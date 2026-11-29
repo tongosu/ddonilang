@@ -1,0 +1,22 @@
+[
+  {
+    "path": "README.md",
+    "bytes": 274,
+    "sha256": "0ce2b925d2d4323e04dd1d90c2ee09b93dd9d717fc74550ab0119165cc1e90b6"
+  },
+  {
+    "path": "SPEC_EXAMPLES_v0.9.3.md",
+    "bytes": 3799,
+    "sha256": "7a547960b4d8ab8ee2e500256f08b7040e122f0d02dbeae45cd916d456683185"
+  },
+  {
+    "path": "SPEC_MANIFEST_v0.9.3.md",
+    "bytes": 2356,
+    "sha256": "fb301afcc4d45873bd5def9d6217b0ab8a29fee71e2abf4e340ce8ca78869de4"
+  },
+  {
+    "path": "SPEC_RD720_724_v0.9.3.md",
+    "bytes": 8601,
+    "sha256": "db8f583b697cac9ca16ed887bd6c4fbf980e37ca6eb946e83aaca2329efbd8f5"
+  }
+]

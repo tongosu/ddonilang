@@ -1,0 +1,18 @@
+{
+  "version": "v0.9.3",
+  "internal_source": "v25.158.0",
+  "rd_scope": [
+    720,
+    721,
+    722,
+    723,
+    724
+  ],
+  "base_version": "v0.9.2",
+  "base_seal_sha256": "78f3761d0b597a893104d460fe8fa4a19c7fca5d1a9c85d82bc8085f7287c3be",
+  "manifest_sha256": "fb301afcc4d45873bd5def9d6217b0ab8a29fee71e2abf4e340ce8ca78869de4",
+  "inventory_sha256": "e824590d3122d977e616d35dbbd22bb915c0f0210ca530948df19b5d8f9610a6",
+  "current_sha256": "504b0a1d141fa1e0ac659e14e0830e4fcdd9b4c633bc08a0e0daa4fe7e43922d",
+  "product_tests": "NOT_RUN",
+  "authority": "Only exact Owner publication approval and public CURRENT activate this edition"
+}
