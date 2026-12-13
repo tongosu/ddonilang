@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_primary_view_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_primary_view_contract_v1"
 RULES = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "primary_view_rules.v1.detjson"
 WORLDS = {
     "rep_math_function_line_v1": "graph",

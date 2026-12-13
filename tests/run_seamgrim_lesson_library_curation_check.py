@@ -14,7 +14,7 @@ LOCAL_PREV = ROOT / "docs" / "studio" / "WORKBENCH_POLISH_V2.md"
 ROADMAP = ROOT / "docs" / "context" / "queue" / "STUDIO_LONG_HORIZON_ROADMAP_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "LESSON_LIBRARY_CURATION_V1.md"
-PACK = ROOT / "pack" / "seamgrim_lesson_library_curation_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_lesson_library_curation_v1"
 RUNNER = ROOT / "tests" / "seamgrim_lesson_library_curation_runner.mjs"
 NEXT = "SEAMGRIM_LESSON_RUN_PRESET_RAIL_V1"
 

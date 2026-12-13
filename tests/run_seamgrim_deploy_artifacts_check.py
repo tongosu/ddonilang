@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -77,13 +78,27 @@ def main() -> int:
         nginx_conf,
         [
             "application/wasm",
-            "location /solutions/seamgrim_ui_mvp/ui/wasm/",
-            "default_type application/wasm",
             "proxy_pass http://ddn-exec-server:8787",
         ],
     )
     if not ok:
         print(f"check=nginx_conf_required_tokens missing={missing}")
+        return 1
+
+    wasm_route = "/solutions/seamgrim_ui_mvp/ui/wasm/"
+    wasm_location = re.search(
+        rf"(?m)^\s*location\s+{re.escape(wasm_route)}\s*\{{([^{{}}]*)\}}",
+        nginx_conf,
+    )
+    if wasm_location is None:
+        print(f"check=nginx_wasm_location missing={wasm_route}")
+        return 1
+    ok, missing = has_all_patterns(
+        wasm_location.group(1),
+        [f"alias /app{wasm_route};", "default_type application/wasm;"],
+    )
+    if not ok:
+        print(f"check=nginx_wasm_location missing={missing}")
         return 1
 
     ok, missing = has_all_patterns(

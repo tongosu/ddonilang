@@ -13,7 +13,7 @@ from _ganada_product_w4w5 import (
 
 LABEL = "ganada_la_editor_stability_check"
 PACK_NAME = "ganada_la_editor_stability_v1"
-PACK = ROOT / "pack" / PACK_NAME
+PACK = ROOT / "tests" / "pack" / PACK_NAME
 
 
 def main() -> None:

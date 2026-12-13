@@ -13,7 +13,7 @@ from _ganada_product_w4w5 import (
 
 LABEL = "ganada_execution_evidence_registry_v3_check"
 PACK_NAME = "ganada_execution_evidence_registry_v3"
-PACK = ROOT / "pack" / PACK_NAME
+PACK = ROOT / "tests" / "pack" / PACK_NAME
 STRONG_KINDS = {"pack_golden_pass", "product_cli_or_runtime_pass", "browser_or_ui_runner_pass", "tooling_runner_or_ci_pass"}
 WEAK_KINDS = {"doc_report", "proposal", "markdown_existence_checker_only", "status_token_only"}
 

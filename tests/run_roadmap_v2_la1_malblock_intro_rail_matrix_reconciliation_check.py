@@ -17,7 +17,7 @@ MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFE
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_la1_malblock_intro_rail_matrix_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_la1_malblock_intro_rail_matrix_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -87,10 +87,10 @@ def check_files_and_docs() -> None:
         CONTRACT,
         RECONCILIATION,
         ROOT / "docs" / "status" / "roadmap_v2" / "라-1_REPORT_20260428.md",
-        ROOT / "pack" / "seamgrim_intro_exec_rail_v1" / "expected" / "intro_exec_rail.detjson",
-        ROOT / "pack" / "block_editor_screen_intro_exec_v1" / "expected" / "block_editor_screen.detjson",
-        ROOT / "pack" / "seamgrim_editor_run_handoff_v1" / "contract.detjson",
-        ROOT / "pack" / "seamgrim_editor_run_transaction_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_intro_exec_rail_v1" / "expected" / "intro_exec_rail.detjson",
+        ROOT / "tests" / "pack" / "block_editor_screen_intro_exec_v1" / "expected" / "block_editor_screen.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_editor_run_handoff_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_editor_run_transaction_v1" / "contract.detjson",
         ROOT / "tests" / "run_seamgrim_intro_exec_rail_check.py",
         ROOT / "tests" / "run_seamgrim_editor_run_handoff_check.py",
         ROOT / "tests" / "run_seamgrim_editor_run_transaction_check.py",

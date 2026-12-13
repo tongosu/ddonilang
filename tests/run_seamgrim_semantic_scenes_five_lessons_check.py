@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_semantic_scenes_five_lessons_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_semantic_scenes_five_lessons_v1"
 LESSONS = [
     "rep_math_function_line_v1",
     "rep_phys_pendulum_wave1_v1",

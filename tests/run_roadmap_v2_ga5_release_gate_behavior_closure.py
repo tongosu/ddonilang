@@ -16,7 +16,7 @@ MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MA
 GUIDE = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_CODEX_GUIDE_20260426.md"
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
-PACK = ROOT / "pack" / "roadmap_v2_ga5_release_gate_behavior_closure_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ga5_release_gate_behavior_closure_v1"
 CONTRACT = PACK / "contract.detjson"
 
 
@@ -76,9 +76,9 @@ def main() -> None:
         PACK / "input.ddn",
         PACK / "golden.jsonl",
         CONTRACT,
-        ROOT / "pack" / "gogae9_w89_self_evolving_code" / "golden.jsonl",
-        ROOT / "pack" / "gogae9_w98_release_gate" / "golden.jsonl",
-        ROOT / "pack" / "gogae9_w99_evolving_universe" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae9_w89_self_evolving_code" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae9_w98_release_gate" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae9_w99_evolving_universe" / "golden.jsonl",
         ROOT / "tools" / "release" / "gogae9_release_gate.py",
     ]:
         require_file(path)

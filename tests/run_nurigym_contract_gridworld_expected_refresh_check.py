@@ -32,13 +32,13 @@ def require_files() -> int:
         REBASE_DOC,
         QUEUE,
         ROOT / "tests" / "run_nuri_gym_contract_check.py",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "RUN_LOG.txt",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "SHA256SUMS.txt",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "RUN_LOG.txt",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "SHA256SUMS.txt",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "expected" / "nurigym.dataset.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "RUN_LOG.txt",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "SHA256SUMS.txt",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "RUN_LOG.txt",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "SHA256SUMS.txt",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "expected" / "nurigym.dataset.jsonl",
     ]
     required.extend(ROOT / rel for rel in EXPECTED_TEXT)
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -52,7 +52,7 @@ def check_expected_files() -> int:
         got = read(ROOT / rel).strip()
         if got != expected:
             return fail("E_NURIGYM_CONTRACT_GRIDWORLD_REFRESH_VALUE", f"{rel}: {got!r}")
-    dataset = read(ROOT / "pack" / "nuri_gym_gridworld_v1" / "expected" / "nurigym.dataset.jsonl")
+    dataset = read(ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "expected" / "nurigym.dataset.jsonl")
     for token in [
         "sha256:062a37291f73fd6b2d09e50392f7228c56a4d030c0958a7ed050b3ecfd0e993a",
         "\"schema\":\"nurigym.dataset.v1\"",

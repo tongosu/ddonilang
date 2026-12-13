@@ -8,7 +8,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const wasmDir = path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "wasm");
 const wasm = await import(pathToFileURL(path.join(wasmDir, "ddonirang_tool.js")));
 await wasm.default(fs.readFileSync(path.join(wasmDir, "ddonirang_tool_bg.wasm")));
-const gridSource = JSON.parse(fs.readFileSync(path.join(root, "pack", "ddn_local_project_graph_v1", "fixtures", "project_run_grid_v1.json"), "utf8"));
+const gridSource = JSON.parse(fs.readFileSync(path.join(root, "tests", "pack", "ddn_local_project_graph_v1", "fixtures", "project_run_grid_v1.json"), "utf8"));
 const fixture = {
   schema: "ddn.gaji_extraction_plan.v1", source: gridSource, selected_modules: ["lib/grid.ddn"],
   gaji_id: "성능가지", version: "1.0.0", description: "검색 규모", tags: ["성능"], profile: "내", origin_project_ref: "project:performance",

@@ -49,7 +49,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str, expected: list[str]) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("exit_code") != 0:
@@ -73,7 +73,7 @@ def require_carried_contract(
     carrier_rule: str,
     direction: str,
 ) -> None:
-    contract = read_json(ROOT / "pack" / pack / "contract.detjson")
+    contract = read_json(ROOT / "tests" / "pack" / pack / "contract.detjson")
     artifact = contract.get("artifact", {})
     if artifact.get("__이음관계종류") != "endpoint_relation_set":
         fail(f"{pack} must use endpoint_relation_set")
@@ -119,15 +119,15 @@ def require_carried_contract(
 def main() -> int:
     for path in [
         ROOT / "CONNECT_MULTI_INNER_SENTENCE_V1E.md",
-        ROOT / "pack" / "connect_flow_v1e_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_multi_inner_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_multi_inner_econ_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1e_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_multi_inner_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_multi_inner_econ_v1" / "golden.jsonl",
         ROOT / "CONNECT_CARRIED_PROPERTY_V1F.md",
     ]:
         require_file(path)
 
     for pack in PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack directory: pack/{pack}")
         for name in ["README.md", "input.ddn", "contract.detjson", "golden.jsonl"]:
@@ -193,7 +193,7 @@ def main() -> int:
         ],
     )
 
-    closure_contract = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure_contract = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure_contract.get("bundled_packs") != BUNDLED:
         fail(f"closure bundled_packs mismatch: {closure_contract.get('bundled_packs')}")
     if closure_contract.get("relation_set_kind") != "endpoint_relation_set":

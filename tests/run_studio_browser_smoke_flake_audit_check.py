@@ -8,9 +8,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_BROWSER_SMOKE_FLAKE_AUDIT_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RC_CHECKER_COST_TRIM_V1.md"
-PACK = ROOT / "pack" / "studio_browser_smoke_flake_audit_v1"
+PACK = ROOT / "tests" / "pack" / "studio_browser_smoke_flake_audit_v1"
 AUDIT = PACK / "browser_smoke_audit.detjson"
-SMOKE_MATRIX = ROOT / "pack" / "studio_public_release_smoke_matrix_v1" / "smoke_matrix.detjson"
+SMOKE_MATRIX = ROOT / "tests" / "pack" / "studio_public_release_smoke_matrix_v1" / "smoke_matrix.detjson"
 
 
 def fail(code: str, message: str) -> int:
@@ -46,7 +46,7 @@ def require_files() -> int:
         PACK / "golden.jsonl",
         SMOKE_MATRIX,
         ROOT / "tests" / "run_studio_public_release_smoke_matrix_check.py",
-        ROOT / "pack" / "studio_rc_checker_cost_trim_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_rc_checker_cost_trim_v1" / "contract.detjson",
     ]
     if AUDIT.exists():
         audit = json.loads(AUDIT.read_text(encoding="utf-8"))

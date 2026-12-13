@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "나-5_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_na5_stdlib_lts_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_na5_stdlib_lts_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,16 +81,16 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_a.txt",
-        ROOT / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_b.txt",
-        ROOT / "pack" / "benchmark_baseline_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_a.txt",
+        ROOT / "tests" / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_b.txt",
+        ROOT / "tests" / "pack" / "benchmark_baseline_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 5마루 단단마루 | 표준 LTS | 호환성, deprecation, benchmark | stdlib LTS suite | 닫힘-동작 |"])
     require_tokens(TRACKER, ["| 52.8 | `나-5` | 표준 LTS | 닫힘-동작 |", "나-5_RECONCILIATION_REPORT_20260609.md"])
     require_tokens(MANIFEST, ["| `나-5` | `roadmap_v2_na4_stdlib_registry_reconciliation_v1`; `lang_history_alias_stdlib_bridge_v1`; `lang_velocity_verlet_stdlib_surface_acceptance_v1`; `benchmark_baseline_v1`; `nurigym_shared_sync_priority_tiebreak_v1`; `roadmap_v2_na5_stdlib_lts_reconciliation_v1` |"])
-    require_tokens(ROOT / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_a.txt", ["sha256:92170b22fced9bb9e0772e56fdb455183722471780f12792f08dba1029d022c4"])
-    require_tokens(ROOT / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_b.txt", ["sha256:4ee178754010d73fb2480d621bb9f84749c42a4c6b57805434ff259d57cdfdf0"])
+    require_tokens(ROOT / "tests" / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_a.txt", ["sha256:92170b22fced9bb9e0772e56fdb455183722471780f12792f08dba1029d022c4"])
+    require_tokens(ROOT / "tests" / "pack" / "nurigym_shared_sync_priority_tiebreak_v1" / "golden_order_b.txt", ["sha256:4ee178754010d73fb2480d621bb9f84749c42a4c6b57805434ff259d57cdfdf0"])
     shared = [
         "NA5_STDLIB_LTS_RECONCILIATION_V1",
         "NA5 stdlib LTS reconciliation 8/8 = 100%",

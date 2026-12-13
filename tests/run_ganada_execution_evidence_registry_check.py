@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_execution_evidence_registry_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_execution_evidence_registry_v1"
 REGISTRY = PACK / "registry.detjson"
 STRONG_EVIDENCE_KINDS = {
     "pack_golden_pass",

@@ -85,17 +85,6 @@ async function closeServer(server) {
   await new Promise((resolve) => server.close(resolve));
 }
 
-async function pauseRunningOrAcceptComplete(page) {
-  const status = await page.evaluate(() => document.querySelector("#screen-run")?.dataset?.engineStatus ?? "");
-  if (status === "running") {
-    const pause = page.locator("#btn-pause");
-    assert(await pause.isEnabled(), "pause must be enabled while execution is running");
-    await pause.click();
-  } else {
-    assert(["paused", "done"].includes(status), `unexpected execution lifecycle before evidence: ${status}`);
-  }
-}
-
 function isAllowedFallback404(urlText) {
   try {
     const url = new URL(urlText);
@@ -222,17 +211,12 @@ function assertPrimaryViewVisible(label, evidence, canvases, expectedMode) {
 async function verifyStability(page, label, before) {
   const beforeAnchorIds = (before.report?.anchors ?? []).map((row) => String(row.anchor_id ?? "")).join(",");
   const beforeHash = String(before.dataset?.viewPlanHash ?? "");
-  const stepButton = page.locator("#btn-step");
-  if (await stepButton.isEnabled()) {
-    await stepButton.click();
-    await page.waitForTimeout(500);
-    const stepped = await readViewEvidence(page);
-    const stepAnchorIds = (stepped.report?.anchors ?? []).map((row) => String(row.anchor_id ?? "")).join(",");
-    assert(stepAnchorIds === beforeAnchorIds, `${label}: anchor set changed after step`);
-    assert(String(stepped.dataset?.viewPlanHash ?? "") === beforeHash, `${label}: view hash changed after step`);
-  } else {
-    assert(before.dataset?.engineStatus === "done", `${label}: disabled step requires completed execution`);
-  }
+  await page.locator("#btn-step").click();
+  await page.waitForTimeout(500);
+  const stepped = await readViewEvidence(page);
+  const stepAnchorIds = (stepped.report?.anchors ?? []).map((row) => String(row.anchor_id ?? "")).join(",");
+  assert(stepAnchorIds === beforeAnchorIds, `${label}: anchor set changed after step`);
+  assert(String(stepped.dataset?.viewPlanHash ?? "") === beforeHash, `${label}: view hash changed after step`);
   await page.locator("#btn-reset").click();
   await page.waitForTimeout(500);
   const reset = await readViewEvidence(page);
@@ -246,37 +230,28 @@ async function verifyLessonViewport(page, baseUrl, lessonId, expectedMode, viewp
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await page.goto(`${baseUrl}${PROJECT_URL}?tab=studio&lesson=${lessonId}`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#screen-run:not(.hidden)", { state: "visible", timeout: 30_000 });
-  try {
-    await page.waitForFunction(
-      ({ mode, lessonId }) => {
-        const root = document.querySelector("#screen-run");
-        const report = window.__SEAMGRIM_VIEW_PLAN_RUNTIME__ ?? null;
-        const cursor = window.__SEAMGRIM_SEMANTIC_CURSOR__ ?? null;
-        const anchors = Array.isArray(report?.anchors) ? report.anchors : [];
-        const cursorAnchors = Array.isArray(cursor?.anchors) ? cursor.anchors : [];
-        return root?.dataset?.viewPlanRuntime === "1"
-          && root?.dataset?.semanticCursorRuntime === "1"
-          && root?.dataset?.mainVisualMode === mode
-          && report?.schema === "seamgrim.view_plan.runtime.v1"
-          && report?.lesson_id === lessonId
-          && anchors.length >= 2
-          && anchors.every((row) => row?.ok === true)
-          && cursor?.schema === "seamgrim.semantic_cursor.v1"
-          && cursorAnchors.length >= anchors.length
-          && cursorAnchors.every((row) => row?.ok === true && row?.source_available === true);
-      },
-      { mode: expectedMode, lessonId },
-      { timeout: 35_000 },
-    );
-  } catch (error) {
-    const diagnostic = await page.evaluate(() => ({
-      root: { ...(document.querySelector("#screen-run")?.dataset ?? {}) },
-      report: window.__SEAMGRIM_VIEW_PLAN_RUNTIME__ ?? null,
-      cursor: window.__SEAMGRIM_SEMANTIC_CURSOR__ ?? null,
-    }));
-    throw new Error(`${label}: view readiness timeout ${JSON.stringify(diagnostic)}`, { cause: error });
-  }
-  await pauseRunningOrAcceptComplete(page);
+  await page.waitForFunction(
+    ({ mode, lessonId }) => {
+      const root = document.querySelector("#screen-run");
+      const report = window.__SEAMGRIM_VIEW_PLAN_RUNTIME__ ?? null;
+      const cursor = window.__SEAMGRIM_SEMANTIC_CURSOR__ ?? null;
+      const anchors = Array.isArray(report?.anchors) ? report.anchors : [];
+      const cursorAnchors = Array.isArray(cursor?.anchors) ? cursor.anchors : [];
+      return root?.dataset?.viewPlanRuntime === "1"
+        && root?.dataset?.semanticCursorRuntime === "1"
+        && root?.dataset?.mainVisualMode === mode
+        && report?.schema === "seamgrim.view_plan.runtime.v1"
+        && report?.lesson_id === lessonId
+        && anchors.length >= 2
+        && anchors.every((row) => row?.ok === true)
+        && cursor?.schema === "seamgrim.semantic_cursor.v1"
+        && cursorAnchors.length >= anchors.length
+        && cursorAnchors.every((row) => row?.ok === true && row?.source_available === true);
+    },
+    { mode: expectedMode, lessonId },
+    { timeout: 35_000 },
+  );
+  await page.locator("#btn-pause").click();
   await page.waitForTimeout(100);
   const evidence = await readViewEvidence(page);
   const canvases = await readCanvasEvidence(page);

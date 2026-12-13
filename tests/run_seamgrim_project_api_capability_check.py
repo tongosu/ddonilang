@@ -20,7 +20,7 @@ TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
 SERVER = TOOLS / "ddn_exec_server.py"
 STORE = TOOLS / "project_store.py"
 CLIENT = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "project_service_client.js"
-PACK = ROOT / "pack" / "seamgrim_project_api_capability_v0"
+PACK = ROOT / "tests" / "pack" / "seamgrim_project_api_capability_v0"
 CLIENT_RUNNER = ROOT / "tests" / "seamgrim_project_service_client_runner.mjs"
 
 sys.path.insert(0, str(TOOLS))

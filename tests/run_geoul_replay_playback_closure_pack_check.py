@@ -9,12 +9,12 @@ from pathlib import Path
 
 PACK_SCHEMA = "ddn.geoul_replay_playback_closure.pack.contract.v1"
 REQUIRED_CASES = {
-    "c00_record_check": ["geoul", "record", "check", "pack/geoul_min_schema_v0/record_ok.jsonl"],
-    "c01_replay_verify": ["replay", "verify", "--geoul", "tools/teul-cli/tests/golden/W35/W35_G01_replay_verify/out/geoul", "--entry", "pack/gogae4_w35_replay_harness/input.ddn"],
-    "c02_story_make": ["story", "make", "--geoul", "tools/teul-cli/tests/golden/W41/W41_G01_timeline_ui/out/geoul", "--out", "pack/geoul_replay_playback_closure_v1/out/story.detjson"],
-    "c03_timeline_make": ["timeline", "make", "--geoul", "tools/teul-cli/tests/golden/W41/W41_G01_timeline_ui/out/geoul", "--story", "tools/teul-cli/tests/golden/W41/W41_G01_timeline_ui/out/geoul/story/story.detjson", "--out", "pack/geoul_replay_playback_closure_v1/out/timeline.detjson"],
-    "c04_key_query": ["geoul", "query", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G01_geoul_query/out/geoul", "--madi", "3", "--key", "점수"],
-    "c05_key_backtrace": ["geoul", "backtrace", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G02_geoul_backtrace/out/geoul", "--key", "점수", "--from", "0", "--to", "5"],
+    "c00_record_check": (["geoul", "record", "check", "tests/pack/geoul_min_schema_v0/record_ok.jsonl"], None),
+    "c01_replay_verify": (["replay", "verify", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--entry", "{{PACK_GOLDEN_OUT}}/input.ddn"], 'w35'),
+    "c02_story_make": (["story", "make", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--out", "{{PACK_GOLDEN_OUT}}/story.detjson"], 'w41'),
+    "c03_timeline_make": (["timeline", "make", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--story", "{{PACK_GOLDEN_OUT}}/input-story.detjson", "--out", "{{PACK_GOLDEN_OUT}}/timeline.detjson"], 'w41'),
+    "c04_key_query": (["geoul", "query", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--madi", "3", "--key", "점수"], 'w43'),
+    "c05_key_backtrace": (["geoul", "backtrace", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--key", "점수", "--from", "0", "--to", "5"], 'w43'),
 }
 
 
@@ -50,7 +50,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Geoul replay/playback closure pack checker")
-    parser.add_argument("--pack", default="pack/geoul_replay_playback_closure_v1")
+    parser.add_argument("--pack", default="tests/pack/geoul_replay_playback_closure_v1")
     args = parser.parse_args()
 
     pack = Path(args.pack)
@@ -86,19 +86,19 @@ def main() -> int:
     if set(golden_index) != set(REQUIRED_CASES):
         return fail("E_GEOUL_REPLAY_PLAYBACK_GOLDEN_SET", f"golden={sorted(golden_index)}")
 
-    for case_id, expected_cmd in REQUIRED_CASES.items():
+    for case_id, (expected_cmd, fixture) in REQUIRED_CASES.items():
         expected = load_json(pack / "cases" / case_id / "expected.json")
         if not isinstance(expected, dict):
             return fail("E_GEOUL_REPLAY_PLAYBACK_EXPECTED", case_id)
         golden_row = golden_index[case_id]
-        if golden_row.get("cmd") != expected_cmd:
+        if golden_row.get("cmd") != expected_cmd or golden_row.get("geoul_fixture") != fixture:
             return fail("E_GEOUL_REPLAY_PLAYBACK_CMD", case_id)
         if golden_row.get("stdout") != expected.get("stdout"):
             return fail("E_GEOUL_REPLAY_PLAYBACK_STDOUT", case_id)
         if case_id in {"c02_story_make", "c03_timeline_make"}:
             if str(golden_row.get("expected_meta", "")).strip() != str(expected.get("expected_meta", "")).strip():
                 return fail("E_GEOUL_REPLAY_PLAYBACK_META", case_id)
-            if not str(golden_row.get("meta_out", "")).strip().startswith("out/"):
+            if not str(golden_row.get("meta_out", "")).strip().startswith("{{PACK_GOLDEN_OUT}}/"):
                 return fail("E_GEOUL_REPLAY_PLAYBACK_META_OUT", case_id)
         if int(golden_row.get("exit_code", -1)) != 0:
             return fail("E_GEOUL_REPLAY_PLAYBACK_EXIT", case_id)

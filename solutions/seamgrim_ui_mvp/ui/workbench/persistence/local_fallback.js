@@ -85,23 +85,19 @@ export function migrateApprovedLocalSnapshot(snapshot = {}) {
 }
 
 export function describePersistenceStatus(status = null) {
-  if(status?.last_error)return `${status.last_error} · 기존 저장본은 유지합니다.`;
   if (!status) {
-    return "저장 전";
-  }
-  if(status.mode==='local_fallback') {
-    return '이 브라우저에만 원문을 임시 저장했습니다. Native 내구 저장이나 세계 이어하기는 아닙니다. 원문을 따로 보관하세요.';
+    return "project: server 저장 전";
   }
   if (status.mode === "server_restore" && status.user_label) {
-    return status.user_label;
+    return `project: ${status.user_label}`;
   }
   if (status.server_saved) {
-    return `서버 저장 완료 ${status.revision_id || ""}`.trim();
+    return `project: server saved ${status.revision_id || ""}`.trim();
   }
   if (status.local_saved) {
-    return status.user_label || "이 기기에만 임시 저장";
+    return `project: ${status.user_label || "이 기기에만 임시 저장"}`;
   }
-  return "저장 안 됨";
+  return "project: 저장 안 됨";
 }
 
 export { stableCanonicalJson };

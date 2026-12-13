@@ -3,14 +3,14 @@
 ## Stable Contract
 
 - 목적:
-  - `teul-cli run --proof-out --proof-cert-key`가 runtime candidate/artifact 위에 실제 cert manifest와 signed `proof_certificate_v1` 번들을 함께 쓰는 최소 signed emit 경로를 고정한다.
+  - `ddonirang-tool run-legacy-latency --project-recording`의 `--proof-out --proof-cert-key`가 runtime candidate/artifact 위에 실제 cert manifest와 signed `proof_certificate_v1` 번들을 함께 쓰는 최소 signed emit 경로를 고정한다.
   - 이 문서는 최종 정본 스키마 논의를 멈추지 않고, 현재 구현이 실제 서명된 bundle까지 만들 수 있음을 검증한다.
 - 대상 surface:
-  - `pack/age4_proof_detjson_smoke_v1/input.ddn`
-  - `pack/age4_proof_detjson_smoke_v1/input_abort.ddn`
-  - `pack/proof_certificate_v1_signed_emit_v1/README.md`
-  - `tools/teul-cli/src/cli/cert.rs`
-  - `tools/teul-cli/src/cli/run.rs`
+  - `tests/pack/age4_proof_detjson_smoke_v1/input.ddn`
+  - `tests/pack/age4_proof_detjson_smoke_v1/input_abort.ddn`
+  - `tests/pack/proof_certificate_v1_signed_emit_v1/README.md`
+  - `tools/common-cli/tool/src/cert_workflow.rs`
+  - `tools/common-cli/tool/src/latency_cli.rs`
   - `tests/proof_certificate_v1_signed_emit_profiles/README.md`
   - `tests/proof_certificate_v1_runtime_emit/README.md`
   - `tests/proof_certificate_v1_promotion/README.md`
@@ -30,8 +30,8 @@
 
 ## Consumer Surface
 
-- `pack/age4_proof_detjson_smoke_v1/README.md`
-- `pack/proof_certificate_v1_signed_emit_v1/README.md`
+- `tests/pack/age4_proof_detjson_smoke_v1/README.md`
+- `tests/pack/proof_certificate_v1_signed_emit_v1/README.md`
 - `tests/proof_certificate_v1_runtime_emit/README.md`
 - `tests/proof_certificate_v1_signed_emit_profiles/README.md`
 - `tests/proof_certificate_v1_signed_contract/README.md`

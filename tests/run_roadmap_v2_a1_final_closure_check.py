@@ -28,9 +28,9 @@ def require_files() -> int:
         ROOT / "ROADMAP_V2_A1_NURIGYM_REBASE_V1.md",
         ROOT / "NURIGYM_DATASET_HASH_EXPECTED_REFRESH_V1.md",
         ROOT / "tests" / "run_nurigym_dataset_hash_expected_refresh_check.py",
-        ROOT / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:

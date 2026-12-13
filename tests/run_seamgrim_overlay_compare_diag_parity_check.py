@@ -9,6 +9,8 @@ import sys
 import uuid
 from pathlib import Path
 
+from _pack_golden_paths import pack_golden_scratch_root
+
 
 def load_diag_lib(root: Path):
     path = root / "tests" / "_seamgrim_ci_diag_lib.py"
@@ -71,13 +73,15 @@ def build_negative_pack(pack_root: Path) -> None:
     )
 
 
-def run_overlay_compare_pack(root: Path, pack_arg: str) -> subprocess.CompletedProcess[str]:
+def run_overlay_compare_pack(root: Path, pack_arg: str, *, use_pack_golden: bool = False) -> subprocess.CompletedProcess[str]:
     cmd = [
         sys.executable,
         "tests/run_seamgrim_overlay_compare_pack.py",
         "--pack-root",
         pack_arg,
     ]
+    if use_pack_golden:
+        cmd.append("--pack-golden")
     return subprocess.run(
         cmd,
         cwd=root,
@@ -104,14 +108,15 @@ def main() -> int:
     diag_mod = load_diag_lib(root)
 
     cli_temp_name = f"_tmp_overlay_compare_diag_cli_{uuid.uuid4().hex[:8]}"
-    cli_pack_dir = root / "pack" / cli_temp_name
-    node_pack_dir = root / "build" / "tmp" / f"overlay_compare_diag_node_{uuid.uuid4().hex[:8]}"
+    scratch = pack_golden_scratch_root()
+    cli_pack_dir = scratch / cli_temp_name
+    node_pack_dir = scratch / f"overlay_compare_diag_node_{uuid.uuid4().hex[:8]}"
 
     try:
         build_negative_pack(cli_pack_dir)
         build_negative_pack(node_pack_dir)
 
-        proc_cli = run_overlay_compare_pack(root, f"pack/{cli_temp_name}")
+        proc_cli = run_overlay_compare_pack(root, str(cli_pack_dir.resolve()), use_pack_golden=True)
         proc_node = run_overlay_compare_pack(root, str(node_pack_dir.resolve()))
 
         if proc_cli.returncode == 0:

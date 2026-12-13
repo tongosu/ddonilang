@@ -18,7 +18,7 @@ MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFE
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_na1_std_core_grid_input_matrix_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_na1_std_core_grid_input_matrix_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -87,11 +87,11 @@ def check_files_and_docs() -> None:
         CONTRACT,
         RECONCILIATION,
         ROOT / "docs" / "status" / "roadmap_v2" / "나-1_REPORT_20260506.md",
-        ROOT / "pack" / "stdlib_1_v1" / "golden.jsonl",
-        ROOT / "pack" / "std_grid_cell_read_write_v1" / "golden.jsonl",
-        ROOT / "pack" / "std_grid_bounds_collision_v1" / "golden.jsonl",
-        ROOT / "pack" / "std_input_map_keyboard_v1" / "golden.jsonl",
-        ROOT / "pack" / "std_input_map_web_snapshot_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_1_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "std_grid_cell_read_write_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "std_grid_bounds_collision_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "std_input_map_keyboard_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "std_input_map_web_snapshot_v1" / "golden.jsonl",
         ROOT / "tests" / "run_stdlib_1_check.py",
         ROOT / "tests" / "run_stdlib_catalog_check.py",
         ROOT / "tests" / "run_roadmap_v2_na2_matrix_status_reconciliation_check.py",

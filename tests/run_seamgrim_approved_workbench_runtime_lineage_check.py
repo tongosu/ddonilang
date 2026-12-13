@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_approved_workbench_runtime_lineage_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_approved_workbench_runtime_lineage_v1"
 RUNNER = ROOT / "tests" / "seamgrim_approved_workbench_runtime_lineage_runner.mjs"
 
 
@@ -37,7 +37,6 @@ def require_files() -> int:
         RUNNER,
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "index.html",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "workbench.js",
-        ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "runtime" / "runtime_bridge.js",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "runtime" / "wasm_vm_runtime.js",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool.js",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool_bg.wasm",
@@ -95,7 +94,7 @@ def require_product_tokens() -> int:
         if token not in html:
             return fail("E_SEAMGRIM_APPROVED_WORKBENCH_RUNTIME_HTML_TOKEN", token)
     for token in [
-        "createRuntimeBridgeV1",
+        "createWasmVm",
         "seamgrim.run_record.v1",
         "seamgrim.input_snapshot.ui.v1",
         "E_RUN_HISTORY_READ_ONLY",

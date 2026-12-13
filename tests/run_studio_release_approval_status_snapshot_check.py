@@ -10,9 +10,9 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_STATUS_SNAP
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_POST_APPROVAL_CHAIN_MAINTENANCE_QUEUE_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_STATUS_SNAPSHOT_V1.md"
-PACK = ROOT / "pack" / "studio_release_approval_status_snapshot_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_approval_status_snapshot_v1"
 SNAPSHOT = PACK / "status_snapshot.detjson"
-QUEUE = ROOT / "pack" / "studio_post_approval_chain_maintenance_queue_v1" / "maintenance_queue.detjson"
+QUEUE = ROOT / "tests" / "pack" / "studio_post_approval_chain_maintenance_queue_v1" / "maintenance_queue.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 BLOCKED = [
     "github_release_create",

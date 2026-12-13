@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 from pathlib import Path
+
+from _run_pack_golden_impl import build_common_cli_lib_test_cmd, resolve_pack_golden_cargo_target_dir
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "NURIGYM_BANDIT_MINIMUM_PACK_V1.md"
-PACK = ROOT / "pack" / "nuri_gym_bandit_v1"
+PACK = ROOT / "tests" / "pack" / "nuri_gym_bandit_v1"
+COMMON = ROOT / "tools" / "common-cli"
 QUEUE = ROOT / "NEXT_WORK_QUEUE_AFTER_CONNECT_V1.md"
 
 
@@ -42,7 +47,7 @@ def require_files() -> int:
         PACK / "input_alt.json",
         PACK / "golden.txt",
         PACK / "golden_alt.txt",
-        ROOT / "core" / "src" / "nurigym" / "bandit.rs",
+        COMMON / "core" / "src" / "nurigym" / "bandit.rs",
         ROOT / "tests" / "run_nurigym_cartpole_pendulum_expected_refresh_check.py",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -99,23 +104,19 @@ def check_pack_files() -> int:
 
 
 def run_focused_tests() -> int:
+    target = resolve_pack_golden_cargo_target_dir(os.environ)
     commands = [
-        ["cargo", "test", "--manifest-path", "core/Cargo.toml", "nurigym_bandit", "--", "--nocapture"],
         [
-            "cargo",
-            "test",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "nurigym_bandit",
-            "--",
-            "--nocapture",
+            "cargo", "test", "--locked", "--offline", "--manifest-path", str(COMMON / "Cargo.toml"),
+            "-p", "ddonirang-core", "--lib", "--target-dir", str(target), "nurigym_bandit", "--", "--nocapture",
         ],
+        build_common_cli_lib_test_cmd(ROOT, "nurigym_bandit"),
     ]
     for command in commands:
         result = run(command)
         if result.returncode != 0:
             return fail("E_NURIGYM_BANDIT_MINIMUM_FOCUSED_TEST", result.stdout.strip())
-        if "running 0 tests" in result.stdout or "0 tests" in result.stdout:
+        if not re.search(r"^running [1-9]\d* tests?\s*$", result.stdout, re.MULTILINE):
             return fail("E_NURIGYM_BANDIT_MINIMUM_ZERO_TESTS", " ".join(command))
     return 0
 
@@ -186,11 +187,11 @@ def check_generated_outputs() -> int:
 
 
 def check_product_dispatch() -> int:
-    text = read(ROOT / "tools" / "teul-cli" / "src" / "cli" / "nurigym.rs")
+    text = read(COMMON / "tool" / "src" / "nurigym_workflow.rs")
     for token in ["nurigym.bandit1d", "run_bandit", "BanditEnv", "arm_left", "arm_right"]:
         if token not in text:
             return fail("E_NURIGYM_BANDIT_MINIMUM_DISPATCH", token)
-    core_mod = read(ROOT / "core" / "src" / "nurigym" / "mod.rs")
+    core_mod = read(COMMON / "core" / "src" / "nurigym" / "mod.rs")
     if "pub mod bandit;" not in core_mod:
         return fail("E_NURIGYM_BANDIT_MINIMUM_CORE_MOD", "pub mod bandit missing")
     return 0

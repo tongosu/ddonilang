@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_offline_live_reaction_parity_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_offline_live_reaction_parity_v1"
 RUNTIME = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "trace_reaction_runtime.js"
 LIVE = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "live_trace_reaction_runtime.js"
 RUNNER = ROOT / "tests" / "seamgrim_offline_live_reaction_parity_runner.mjs"

@@ -44,11 +44,11 @@ def run(cmd: list[str]) -> None:
 def main() -> int:
     require_file(ROOT / "SEUM_ASSERTION_BLOCK_V1.md")
     require_file(ROOT / "STD_GRID_GAME_RULES_MINIMUM_V1.md")
-    require_file(ROOT / "pack" / "std_grid_game_rules_minimum_v1" / "golden.jsonl")
+    require_file(ROOT / "tests" / "pack" / "std_grid_game_rules_minimum_v1" / "golden.jsonl")
     require_file(ROOT / "SEUM_ASSERTION_BLOCK_V1B.md")
 
     for pack in PACKS:
-        base = ROOT / "pack" / pack
+        base = ROOT / "tests" / "pack" / pack
         for name in ["README.md", "input.ddn", "contract.detjson", "golden.jsonl"]:
             require_file(base / name)
         rows = read_jsonl(base / "golden.jsonl")
@@ -57,7 +57,7 @@ def main() -> int:
         if rows[0].get("exit_code") != 0:
             fail(f"{pack} must be a passing compat pack")
 
-    block_contract = read_json(ROOT / "pack" / "seum_assertion_block_v1b" / "contract.detjson")
+    block_contract = read_json(ROOT / "tests" / "pack" / "seum_assertion_block_v1b" / "contract.detjson")
     if block_contract.get("canonical_surface") != "세움{}":
         fail("seum_assertion_block_v1b must canonicalize to 세움{}")
     if block_contract.get("surface_role") != "AGE4 compat/internal alias":
@@ -73,7 +73,7 @@ def main() -> int:
         if item not in preserved:
             fail(f"missing preserved negative boundary: {item}")
 
-    relation_contract = read_json(ROOT / "pack" / "seumssi_relation_bridge_v1" / "contract.detjson")
+    relation_contract = read_json(ROOT / "tests" / "pack" / "seumssi_relation_bridge_v1" / "contract.detjson")
     if relation_contract.get("expected_canonical") != "세움{수식관계: x + y =:= 5}":
         fail("relation bridge canonical mismatch")
     if relation_contract.get("new_proof_type") is not False:
@@ -81,7 +81,7 @@ def main() -> int:
     if relation_contract.get("new_relation_semantics") is not False:
         fail("relation bridge must not introduce new relation semantics")
 
-    block_stdout = read_jsonl(ROOT / "pack" / "seum_assertion_block_v1b" / "golden.jsonl")[0].get("stdout")
+    block_stdout = read_jsonl(ROOT / "tests" / "pack" / "seum_assertion_block_v1b" / "golden.jsonl")[0].get("stdout")
     if not block_stdout or not str(block_stdout[0]).startswith("세움{"):
         fail("seum_assertion_block_v1b stdout must display canonical 세움{}")
     if str(block_stdout[0]).startswith("세움씨{"):
@@ -89,7 +89,7 @@ def main() -> int:
     if block_stdout[-1] != "참":
         fail("seum_assertion_block_v1b 살피기 result must be 참")
 
-    relation_stdout = read_jsonl(ROOT / "pack" / "seumssi_relation_bridge_v1" / "golden.jsonl")[0].get("stdout")
+    relation_stdout = read_jsonl(ROOT / "tests" / "pack" / "seumssi_relation_bridge_v1" / "golden.jsonl")[0].get("stdout")
     if relation_stdout != ["세움{수식관계: x + y =:= 5}", "참"]:
         fail("seumssi_relation_bridge_v1 stdout mismatch")
 

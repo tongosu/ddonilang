@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave2c_local_success_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave2c_local_success_v1"
 FIVE_MIN_MS = 300_000
 
 try:

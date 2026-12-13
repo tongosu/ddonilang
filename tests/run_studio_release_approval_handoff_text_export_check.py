@@ -11,9 +11,9 @@ PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_HANDOFF_V1
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 SOURCE_HANDOFF = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_HANDOFF_V1.md"
 TEXT_EXPORT = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_HANDOFF_V1.txt"
-PACK = ROOT / "pack" / "studio_release_approval_handoff_text_export_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_approval_handoff_text_export_v1"
 MANIFEST = PACK / "text_export_manifest.detjson"
-HANDOFF = ROOT / "pack" / "studio_release_approval_handoff_v1" / "handoff.detjson"
+HANDOFF = ROOT / "tests" / "pack" / "studio_release_approval_handoff_v1" / "handoff.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 
 

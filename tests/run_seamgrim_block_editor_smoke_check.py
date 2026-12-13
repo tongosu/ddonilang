@@ -13,17 +13,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "tests" / "seamgrim_block_editor_runner.mjs"
 PACK_DIRS = [
-    ROOT / "pack" / "block_editor_screen_rpg_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_flow_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_contract_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_prompt_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_runtime_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_view_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_structured_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_expr_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_expr_edit_smoke_v1",
-    ROOT / "pack" / "block_editor_screen_seamgrim_expr_struct_edit_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_rpg_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_flow_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_contract_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_prompt_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_runtime_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_view_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_structured_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_expr_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_expr_edit_smoke_v1",
+    ROOT / "tests" / "pack" / "block_editor_screen_seamgrim_expr_struct_edit_smoke_v1",
 ]
 
 

@@ -10,7 +10,7 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_PACKET_V1.m
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_DRY_RUN_TEXT_SUMMARY_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 PACKET_DOC = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_PACKET_V1.md"
-PACK = ROOT / "pack" / "studio_release_approval_packet_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_approval_packet_v1"
 MANIFEST = PACK / "approval_packet.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 BLOCKED = [
@@ -72,8 +72,8 @@ def require_files() -> int:
         ROOT / "docs" / "studio" / "RELEASE_NOTES_DRAFT_V1.txt",
         ROOT / "docs" / "studio" / "RELEASE_PRE_EXECUTION_DRY_RUN_V1.md",
         ROOT / "docs" / "studio" / "RELEASE_PRE_EXECUTION_DRY_RUN_SUMMARY_V1.txt",
-        ROOT / "pack" / "studio_public_release_execution_gate_v1" / "execution_gate.detjson",
-        ROOT / "pack" / "studio_release_approval_readiness_recheck_v1" / "readiness.detjson",
+        ROOT / "tests" / "pack" / "studio_public_release_execution_gate_v1" / "execution_gate.detjson",
+        ROOT / "tests" / "pack" / "studio_release_approval_readiness_recheck_v1" / "readiness.detjson",
         ROOT / "tests" / "run_studio_release_dry_run_text_summary_check.py",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -202,8 +202,8 @@ def check_packet_sources() -> int:
         if blocked not in packet_text:
             return fail("E_STUDIO_RELEASE_APPROVAL_PACKET_BLOCKED_UNLISTED", blocked)
 
-    readiness = load_json(ROOT / "pack" / "studio_release_approval_readiness_recheck_v1" / "readiness.detjson")
-    gate = load_json(ROOT / "pack" / "studio_public_release_execution_gate_v1" / "execution_gate.detjson")
+    readiness = load_json(ROOT / "tests" / "pack" / "studio_release_approval_readiness_recheck_v1" / "readiness.detjson")
+    gate = load_json(ROOT / "tests" / "pack" / "studio_public_release_execution_gate_v1" / "execution_gate.detjson")
     if readiness.get("required_approval_phrase") != REQUIRED_APPROVAL:
         return fail("E_STUDIO_RELEASE_APPROVAL_PACKET_READINESS_APPROVAL", repr(readiness.get("required_approval_phrase")))
     if gate.get("required_approval_phrase") != REQUIRED_APPROVAL:

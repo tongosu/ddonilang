@@ -765,7 +765,7 @@ async function main() {
       const run = snap?.runs?.[0];
       return snap?.executionLifecycle?.status === "running" && Boolean(run?.server_run_id) && run.server_checkpoint_count >= 1;
     }, "first checkpoint");
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     await waitArchive(page, () => {
       const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
       return snap?.executionLifecycle?.status === "paused" && !snap?.livePump?.in_flight;
@@ -773,14 +773,14 @@ async function main() {
     const firstPause = await page.evaluate(() => window.__SEAMGRIM_APPROVED_WORKBENCH__.getSnapshot());
     const parentLocalRunId = firstPause.activeRunId;
     const checkpointCountAtPause = firstPause.runs[0].server_checkpoint_count;
-    await page.click("[data-testid='lifecycle-run'][data-action='resume']");
+    await page.click("[data-testid='lifecycle-resume']");
     await page.waitForFunction(({ runId, checkpointCount }) => {
       const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
       return snap?.executionLifecycle?.status === "running"
         && snap?.activeRunId === runId
         && snap?.runs?.[0]?.server_checkpoint_count > checkpointCount;
     }, { runId: parentLocalRunId, checkpointCount: checkpointCountAtPause }, { timeout: 45_000 });
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     await waitArchive(page, () => {
       const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
       return snap?.executionLifecycle?.status === "paused" && !snap?.livePump?.in_flight;

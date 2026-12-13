@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
 SERVER = TOOLS / "ddn_exec_server.py"
-PACK = ROOT / "pack" / "seamgrim_workbench_storage_security_recovery_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_workbench_storage_security_recovery_v1"
 sys.path.insert(0, str(TOOLS))
 
 from project_store import (  # noqa: E402

@@ -53,10 +53,10 @@ def main() -> None:
     require_file(ROOT / "docs" / "context" / "proposals" / "STANDARD_GRID_GAME_SET_SPEC_V1_20260406.md")
 
     for pack in REQUIRED_COMPONENT_PACKS + [CLOSURE_PACK]:
-        if not (ROOT / "pack" / pack).is_dir():
+        if not (ROOT / "tests" / "pack" / pack).is_dir():
             fail(f"missing pack: pack/{pack}")
 
-    closure_dir = ROOT / "pack" / CLOSURE_PACK
+    closure_dir = ROOT / "tests" / "pack" / CLOSURE_PACK
     require_file(closure_dir / "README.md")
     require_file(closure_dir / "input.ddn")
     require_file(closure_dir / "golden.jsonl")

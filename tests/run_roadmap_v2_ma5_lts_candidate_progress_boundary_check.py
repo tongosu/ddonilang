@@ -105,7 +105,7 @@ def require_false_claims(payload: dict, label: str) -> None:
 
 
 def check_pack(pack: str) -> None:
-    pack_dir = ROOT / "pack" / pack
+    pack_dir = ROOT / "tests" / "pack" / pack
     contract = load_json(pack_dir / "contract.detjson")
     require_current_progress(contract, f"{pack}/contract")
     require_false_claims(contract, f"{pack}/contract")

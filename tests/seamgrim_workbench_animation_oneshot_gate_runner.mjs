@@ -185,7 +185,7 @@ async function waitForCommittedCount(page, minimum) {
 }
 
 async function pauseAndAssertFrozen(page, label) {
-  await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+  await page.click("[data-testid='lifecycle-pause']");
   await page.waitForFunction(
     () => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.executionLifecycle?.status === "paused",
     null,
@@ -223,7 +223,7 @@ async function assertSameFrameRedrawAndViewBoundary(page, label) {
 async function resumeAndStop(page, label) {
   const beforeResume = await snapshot(page);
   const count = committedStepCount(beforeResume);
-  await page.click("[data-testid='lifecycle-run'][data-action='resume']");
+  await page.click("[data-testid='lifecycle-resume']");
   await waitForCommittedCount(page, count + 1);
   const resumed = await snapshot(page);
   assert(committedStepCount(resumed) > count, `${label}: resume did not advance`);
@@ -354,7 +354,7 @@ async function pauseResumeSequence(page, source) {
   await page.click("[data-testid='lifecycle-run']");
   await waitForCommittedCount(page, 5);
   await pauseAndAssertFrozen(page, "pause-resume-10");
-  await page.click("[data-testid='lifecycle-run'][data-action='resume']");
+  await page.click("[data-testid='lifecycle-resume']");
   await waitForCommittedCount(page, 10);
   await pauseAndAssertFrozen(page, "pause-resume-10-final");
   const hashes = stepStateHashes(await snapshot(page), "auto_step").slice(0, 10);

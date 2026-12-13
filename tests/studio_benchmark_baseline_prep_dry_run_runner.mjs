@@ -84,7 +84,7 @@ async function main() {
   const root = path.resolve(scriptDir, "..");
   const uiRoot = path.join(root, "solutions", "seamgrim_ui_mvp", "ui");
   const rebase = JSON.parse(await fs.readFile(
-    path.join(root, "pack", "roadmap_v2_studio_productization_rebase_v1", "rebase.detjson"),
+    path.join(root, "tests", "pack", "roadmap_v2_studio_productization_rebase_v1", "rebase.detjson"),
     "utf-8",
   ));
   const superLongProgress = rebase.super_long_progress || {};

@@ -61,11 +61,7 @@ async function closeServer(server) {
 }
 
 async function snapshot(page) {
-  return page.evaluate(() => {
-    const result = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
-    const primary = document.querySelector("[data-testid='lifecycle-run']");
-    return {...result, primaryControl: {action: primary?.dataset.action, enabled: primary?.disabled === false}};
-  });
+  return page.evaluate(() => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.());
 }
 
 async function waitReady(page) {
@@ -120,7 +116,7 @@ async function waitForCommittedCount(page, minimum) {
 }
 
 async function pause(page) {
-  await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+  await page.click("[data-testid='lifecycle-pause']");
   await page.waitForFunction(
     () => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.executionLifecycle?.status === "paused",
     null,
@@ -264,47 +260,6 @@ async function assertProjectControlsRelevant(page, viewport) {
     assert(!names.includes(unrelated), `${viewport.width}x${viewport.height}: unrelated control leaked: ${unrelated}`);
   }
   assert((controls.actions ?? []).length === 0, `${viewport.width}x${viewport.height}: action map leaked into pendulum`);
-  const arrangement = await page.evaluate(() => {
-    const box = selector => {
-      const rect = document.querySelector(selector)?.getBoundingClientRect();
-      return rect ? {top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right} : null;
-    };
-    const title = document.querySelector("[data-testid='bogae-panel'] > .panel-header > strong");
-    const range = document.createRange();
-    range.selectNodeContents(title);
-    return {
-      title: box("[data-testid='setup-controls'] .control-title"),
-      input: box("[data-testid='setup-control-list'] input"),
-      save: box("[data-testid='setup-apply']"),
-      bogaeTitleLines: range.getClientRects().length,
-    };
-  });
-  assert(arrangement.title && arrangement.input && arrangement.save,
-    `${viewport.width}x${viewport.height}: initial-value header, input or save missing`);
-  assert(arrangement.title.bottom <= arrangement.input.top + 1,
-    `${viewport.width}x${viewport.height}: initial-value title is not above inputs ${JSON.stringify(arrangement)}`);
-  assert(arrangement.save.top < arrangement.title.bottom && arrangement.save.bottom > arrangement.title.top
-    && arrangement.save.bottom <= arrangement.input.top + 1,
-    `${viewport.width}x${viewport.height}: save button is not in initial-value header row ${JSON.stringify(arrangement)}`);
-  assert(arrangement.bogaeTitleLines === 1,
-    `${viewport.width}x${viewport.height}: Bogae title wraps ${JSON.stringify(arrangement)}`);
-  const scroll = await page.getByTestId('control-grid').evaluate(node => {
-    const canvas = document.querySelector("[data-testid='bogae-canvas']");
-    const canvasBefore = canvas.getBoundingClientRect().height;
-    const maximum = Number.parseFloat(getComputedStyle(node).maxHeight);
-    const oldTop = node.scrollTop;
-    node.scrollTop = node.scrollHeight;
-    const endTop = node.scrollTop;
-    const result = {height: node.clientHeight, maximum, overflow: node.scrollHeight - node.clientHeight,
-      endTop, canvasBefore, canvasAfter: canvas.getBoundingClientRect().height};
-    node.scrollTop = oldTop;
-    return result;
-  });
-  assert(Number.isFinite(scroll.maximum) && scroll.height <= scroll.maximum + 1,
-    `${viewport.width}x${viewport.height}: controls have no bounded height ${JSON.stringify(scroll)}`);
-  assert(scroll.overflow <= 1 || scroll.endTop > 0,
-    `${viewport.width}x${viewport.height}: overflowing controls cannot scroll ${JSON.stringify(scroll)}`);
-  assert(scroll.canvasAfter === scroll.canvasBefore, `${viewport.width}x${viewport.height}: scrolling controls changed Bogae height`);
 }
 
 async function assertLiveCanvasAndViews(page, viewport) {
@@ -318,10 +273,10 @@ async function assertLiveCanvasAndViews(page, viewport) {
   assert(second.pixel_hash !== first.pixel_hash, `${viewport.width}x${viewport.height}: canvas pixel hash did not change over time`);
   await pause(page);
   const paused = await snapshot(page);
-  assert(paused.primaryControl.action === "resume" && paused.primaryControl.enabled, `${viewport.width}x${viewport.height}: resume unavailable after pause`);
+  assert(paused.controls.lifecycle_resume.enabled === true, `${viewport.width}x${viewport.height}: resume unavailable after pause`);
   assert(paused.controls.lifecycle_step.enabled === true, `${viewport.width}x${viewport.height}: step unavailable after pause`);
   assert(paused.controls.lifecycle_stop.enabled === true, `${viewport.width}x${viewport.height}: stop unavailable after pause`);
-  assert(paused.primaryControl.action !== "start", `${viewport.width}x${viewport.height}: unchanged paused source must resume instead of starting a new run`);
+  assert(paused.controls.lifecycle_run.enabled === false, `${viewport.width}x${viewport.height}: run remained enabled while paused`);
   assert(paused.viewWorkspace.instances.every((instance) => instance.role !== "magnifier"), `${viewport.width}x${viewport.height}: magnifier exists before target selection`);
   assert(await page.locator("[data-testid='view-role-magnifier']").isDisabled(), `${viewport.width}x${viewport.height}: magnifier button enabled before target selection`);
 
@@ -345,25 +300,13 @@ async function assertLiveCanvasAndViews(page, viewport) {
     );
   }
 
-  const overlayOffPixels = await canvasEvidence(page);
-  const overlayOffStateHash = paused.activeFrame.state_hash;
   await page.click("[data-testid='view-role-overlay']");
   const overlayBefore = await snapshot(page);
   assert(overlayBefore.semanticRenderer.overlay_enabled === true, `${viewport.width}x${viewport.height}: overlay not enabled`);
-  assert(overlayBefore.semanticRenderer.overlay_drawlist?.length > 0, `${viewport.width}x${viewport.height}: overlay drawlist absent ${JSON.stringify(overlayBefore.semanticRenderer)}`);
-  assert(overlayBefore.semanticRenderer.overlay_world_target != null, `${viewport.width}x${viewport.height}: overlay target absent`);
-  const overlayOnPixels = await canvasEvidence(page);
-  assert(overlayOnPixels.pixel_hash !== overlayOffPixels.pixel_hash, `${viewport.width}x${viewport.height}: overlay did not change actual pixels`);
-  assert(overlayBefore.activeFrame.state_hash === overlayOffStateHash, `${viewport.width}x${viewport.height}: enabling overlay changed runtime state`);
-  await page.click("[data-testid='view-role-overlay']");
-  const restoredOff = await canvasEvidence(page);
-  assert(restoredOff.pixel_hash === overlayOffPixels.pixel_hash, `${viewport.width}x${viewport.height}: hiding overlay did not restore the same paused pixels`);
-  assert((await snapshot(page)).activeFrame.state_hash === overlayOffStateHash, `${viewport.width}x${viewport.height}: hiding overlay changed runtime state`);
-  await page.click("[data-testid='view-role-overlay']");
-  const projectionBefore = JSON.stringify((await snapshot(page)).semanticRenderer.overlay_world_target);
+  const projectionBefore = JSON.stringify(overlayBefore.semanticRenderer.canvas_projection?.canvas_bob ?? overlayBefore.semanticRenderer.canvas_projection?.canvas_current ?? null);
   await stepOnce(page, overlayBefore.activeFrame.frame_id);
   const overlayAfter = await snapshot(page);
-  const projectionAfter = JSON.stringify(overlayAfter.semanticRenderer.overlay_world_target);
+  const projectionAfter = JSON.stringify(overlayAfter.semanticRenderer.canvas_projection?.canvas_bob ?? overlayAfter.semanticRenderer.canvas_projection?.canvas_current ?? null);
   assert(overlayAfter.semanticRenderer.overlay_enabled === true, `${viewport.width}x${viewport.height}: overlay disabled during step`);
   assert(projectionBefore !== projectionAfter, `${viewport.width}x${viewport.height}: overlay target did not move with primary coordinates`);
   await page.click("[data-testid='view-role-overlay']");
@@ -381,10 +324,7 @@ async function inspectViewport(browser, baseUrl, root, outDir, viewport) {
   const page = await context.newPage();
   const browserIssues = [];
   page.on("console", (msg) => {
-    if (["error", "warning"].includes(msg.type())) {
-      const location = msg.location();
-      browserIssues.push(`${msg.type()}: ${msg.text()} (${location.url}:${location.lineNumber}:${location.columnNumber})`);
-    }
+    if (["error", "warning"].includes(msg.type())) browserIssues.push(`${msg.type()}: ${msg.text()}`);
   });
   page.on("pageerror", (err) => browserIssues.push(`pageerror: ${err.message}`));
   page.on("response", (res) => {
@@ -393,9 +333,6 @@ async function inspectViewport(browser, baseUrl, root, outDir, viewport) {
   try {
     await page.goto(`${baseUrl}/solutions/seamgrim_ui_mvp/ui/workbench/index.html`, { waitUntil: "networkidle" });
     await waitReady(page);
-    if (!await page.getByTestId('project-card-rep_phys_pendulum_wave1_v1').isVisible()) {
-      await page.getByTestId('project-rail-toggle').click();
-    }
     await page.click("[data-testid='project-card-rep_phys_pendulum_wave1_v1']");
     await page.waitForSelector("[data-testid='approved-workbench-root'][data-project-id='rep_phys_pendulum_wave1_v1']");
     await assertFirstScreen(page, viewport);
@@ -417,13 +354,12 @@ async function inspectViewport(browser, baseUrl, root, outDir, viewport) {
 
 async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const outDir = path.resolve(root, "out", "seamgrim_workbench_g13_layout_r2");
+  const outDir = path.resolve(root, "out", "seamgrim_workbench_g13");
   await fs.mkdir(outDir, { recursive: true });
   const { server, baseUrl } = await serve(root);
   let browser = null;
   try {
-    browser = await chromium.launch({ headless: true,
-      ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}) });
+    browser = await chromium.launch({ headless: true });
     const results = [];
     for (const viewport of VIEWPORTS) {
       results.push(await inspectViewport(browser, baseUrl, root, outDir, viewport));

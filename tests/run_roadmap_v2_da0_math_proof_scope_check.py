@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "다-0_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_da0_math_proof_scope_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_da0_math_proof_scope_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -129,15 +129,15 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "roadmap_v2_da1_math_first_run_frontier_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "roadmap_v2_da2_symbolic_solve_proof_frontier_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "roadmap_v2_da3_seamgrim_math_view_frontier_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "roadmap_v2_da4_math_package_share_frontier_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "roadmap_v2_da5_math_lts_frontier_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_da1_math_first_run_frontier_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_da2_symbolic_solve_proof_frontier_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_da3_seamgrim_math_view_frontier_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_da4_math_package_share_frontier_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_da5_math_lts_frontier_rebase_v1" / "contract.detjson",
     ]:
         require_file(path)
     for pack in REPRESENTATIVE_PACKS:
-        require_file(ROOT / "pack" / pack / "golden.jsonl")
+        require_file(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     require_tokens(MATRIX, ["| 0마루 씨앗마루 | math/proof 범위 확정 | math_exact/vector/matrix/symbolic/solve/proof_min | math library proposal | 닫힘-동작 |"])
     da0_section = section(GUIDE, "#### 다-0 — math/proof 범위 확정")
     if "| 현재 상태 | 닫힘-동작 |" not in da0_section:

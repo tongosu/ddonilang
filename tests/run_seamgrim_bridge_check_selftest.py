@@ -37,7 +37,7 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     export_graph = root / "solutions" / "seamgrim_ui_mvp" / "tools" / "export_graph.py"
     bridge_check = root / "solutions" / "seamgrim_ui_mvp" / "tools" / "bridge_check.py"
-    input_path = root / "pack" / "seamgrim_graph_v0_basics" / "c01_line_meta_header" / "input.ddn"
+    input_path = root / "tests" / "pack" / "seamgrim_graph_v0_basics" / "c01_line_meta_header" / "input.ddn"
     if not export_graph.exists():
         return fail(f"missing script: {export_graph}")
     if not bridge_check.exists():

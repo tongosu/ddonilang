@@ -19,9 +19,9 @@ DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 SSOT_W98 = ROOT / "docs" / "ssot" / "walks" / "gogae9" / "w98_release_v14" / "README.md"
-RELEASE_DRAFT = ROOT / "pack" / "gogae9_w98_release_gate" / "README.md"
-RELEASE_GOLDEN = ROOT / "pack" / "gogae9_w98_release_gate" / "golden.jsonl"
-PACK = ROOT / "pack" / "roadmap_v2_ga5_grammar_lts_behavior_recheck_v1"
+RELEASE_DRAFT = ROOT / "tests" / "pack" / "gogae9_w98_release_gate" / "README.md"
+RELEASE_GOLDEN = ROOT / "tests" / "pack" / "gogae9_w98_release_gate" / "golden.jsonl"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ga5_grammar_lts_behavior_recheck_v1"
 CONTRACT = PACK / "contract.detjson"
 RECHECK = PACK / "recheck.detjson"
 
@@ -223,7 +223,7 @@ def check_gates() -> None:
 
 
 def main() -> None:
-    closure_contract = ROOT / "pack" / "roadmap_v2_ga5_release_gate_behavior_closure_v1" / "contract.detjson"
+    closure_contract = ROOT / "tests" / "pack" / "roadmap_v2_ga5_release_gate_behavior_closure_v1" / "contract.detjson"
     if RELEASE_GOLDEN.exists() and closure_contract.exists():
         run([sys.executable, "tests/run_roadmap_v2_ga5_release_gate_behavior_closure.py"], timeout=900)
         print("[roadmap-v2-ga5-grammar-lts-behavior-recheck] OK superseded_by=GA5_RELEASE_GATE_BEHAVIOR_CLOSURE_V1")

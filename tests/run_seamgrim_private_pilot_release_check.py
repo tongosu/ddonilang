@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_private_pilot_release_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_pilot_release_contract_v1"
 OUT = ROOT / "out" / "seamgrim_private_pilot_release_check"
 BUILD_SCRIPT = ROOT / "solutions" / "seamgrim_ui_mvp" / "deploy" / "build_private_pilot_release.py"
 FORBIDDEN_PREFIXES = (".git/", "build/", "docs/", "out/", "pack/", "tests/", "work/")

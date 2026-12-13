@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "사-5_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa5_renderer_hardening_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa5_renderer_hardening_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -99,12 +99,12 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "roadmap_v2_sa4_asset_view_share_reconciliation_v1" / "contract.detjson",
-        ROOT / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson",
-        ROOT / "pack" / "bogae_grid2d_smoke_v1" / "expected" / "smoke.detjson",
-        ROOT / "pack" / "std_grid_game_bogae_web_out_determinism_v1" / "golden.jsonl",
-        ROOT / "pack" / "std_grid_game_bogae_viewer_js_dom_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "toolchain_pack_5_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_sa4_asset_view_share_reconciliation_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson",
+        ROOT / "tests" / "pack" / "bogae_grid2d_smoke_v1" / "expected" / "smoke.detjson",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_web_out_determinism_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_viewer_js_dom_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "toolchain_pack_5_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 5마루 단단마루 | renderer hardening | backend parity/perf caps | renderer LTS | 닫힘-동작 |"])
@@ -180,7 +180,7 @@ def check_payload() -> None:
 
 
 def check_evidence_content() -> None:
-    parity = read_json(ROOT / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson")
+    parity = read_json(ROOT / "tests" / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson")
     checks = parity.get("checks")
     if checks != {"same_bogae_hash": True, "same_detbin_bytes": True, "same_state_hash": True}:
         fail(f"backend parity checks mismatch: {checks!r}")
@@ -188,20 +188,20 @@ def check_evidence_content() -> None:
     drawlist = web2d.get("drawlist", {})
     if drawlist.get("integer_pixel_fields") is not True or drawlist.get("cmd_count", 0) < 1:
         fail("backend parity drawlist hardening evidence mismatch")
-    grid = read_json(ROOT / "pack" / "bogae_grid2d_smoke_v1" / "expected" / "smoke.detjson")
+    grid = read_json(ROOT / "tests" / "pack" / "bogae_grid2d_smoke_v1" / "expected" / "smoke.detjson")
     if grid.get("schema") != "ddn.bogae.grid2d_smoke.v1":
         fail("grid2d smoke schema mismatch")
     grid_checks = grid.get("checks", {})
     for key in ["grid2d_square_cells_detected", "integer_pixel_fields", "same_bogae_hash", "same_detbin_bytes", "same_state_hash"]:
         if grid_checks.get(key) is not True:
             fail(f"grid2d smoke check {key} mismatch")
-    determinism = read(ROOT / "pack" / "std_grid_game_bogae_web_out_determinism_v1" / "golden.jsonl")
+    determinism = read(ROOT / "tests" / "pack" / "std_grid_game_bogae_web_out_determinism_v1" / "golden.jsonl")
     if "cmd_count=65" not in determinism or "bogae_hash=blake3:" not in determinism:
         fail("web output determinism golden mismatch")
-    dom_contract = read_json(ROOT / "pack" / "std_grid_game_bogae_viewer_js_dom_closure_v1" / "contract.detjson")
+    dom_contract = read_json(ROOT / "tests" / "pack" / "std_grid_game_bogae_viewer_js_dom_closure_v1" / "contract.detjson")
     if dom_contract.get("harness", {}).get("dom") != "fake":
         fail("viewer DOM harness mismatch")
-    ta5 = read_json(ROOT / "pack" / "toolchain_pack_5_v1" / "contract.detjson")
+    ta5 = read_json(ROOT / "tests" / "pack" / "toolchain_pack_5_v1" / "contract.detjson")
     if ta5.get("roadmap_coordinate") != "타-5" or ta5.get("matrix_closure_tier") != "닫힘-동작":
         fail("TA5 benchmark/LTS support contract mismatch")
 

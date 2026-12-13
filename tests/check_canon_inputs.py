@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import os
 import subprocess
-import sys
 from pathlib import Path
 
 def collect_ddn_files(root: Path):
@@ -17,8 +17,8 @@ def collect_ddn_files(root: Path):
             out.append(path)
     return sorted(out)
 
-def run_check(teul_cli: str, path: Path):
-    cmd = [teul_cli, "canon", str(path), "--check"]
+def run_check(ddonilang: str, path: Path, profile: str, source: str):
+    cmd = [ddonilang, "canon", str(path), "--글판", profile]
     proc = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,
@@ -27,12 +27,16 @@ def run_check(teul_cli: str, path: Path):
         encoding="utf-8",
         errors="replace",
     )
-    return proc.returncode, proc.stdout, proc.stderr
+    if proc.returncode == 0 and source.rstrip() != proc.stdout.rstrip():
+        return 1, "", "E_CANON_CHECK_MISMATCH 정본 불일치"
+    return proc.returncode, "", proc.stderr
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="repo root")
-    ap.add_argument("--teul-cli", default="teul-cli", help="path to teul-cli")
+    ap.add_argument("--ddonilang", default=os.environ.get("DDN_PUBLIC_CLI_BIN") or "ddonilang",
+                    help="공용 ddonilang 실행물 경로")
+    ap.add_argument("--source-profile", default="v1-core-v25", help="검사할 원문 글판")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
@@ -48,7 +52,11 @@ def main():
         if "CANON:SKIP" in text:
             skipped.append(path)
             continue
-        code, out, err = run_check(args.teul_cli, path)
+        try:
+            code, out, err = run_check(args.ddonilang, path, args.source_profile, text)
+        except OSError as error:
+            print(f"E_COMMON_CLI_UNAVAILABLE: {error}")
+            return 2
         if code != 0:
             failures.append((path, out, err))
 

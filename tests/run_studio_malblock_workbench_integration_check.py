@@ -7,10 +7,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "studio_malblock_workbench_integration_v1"
+PACK = ROOT / "tests" / "pack" / "studio_malblock_workbench_integration_v1"
 RUNNER = ROOT / "tests" / "studio_malblock_workbench_integration_runner.mjs"
 HELPER = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "studio_malblock_workbench_integration.js"
-GANADA = ROOT / "pack" / "ganada_la_malblock_workbench_v1" / "workflow.detjson"
+GANADA = ROOT / "tests" / "pack" / "ganada_la_malblock_workbench_v1" / "workflow.detjson"
 NEXT = "STUDIO_DIAGNOSTIC_FIXIT_INTEGRATION_V1"
 
 

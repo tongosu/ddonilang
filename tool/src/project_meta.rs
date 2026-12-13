@@ -233,15 +233,8 @@ fn find_project_meta() -> Result<PathBuf, String> {
     Err("ddn.project.json not found".to_string())
 }
 
-fn build_manifest_dir() -> PathBuf {
-    match option_env!("DDN_BUILD_REPO_ROOT") {
-        Some(root) => Path::new(root).join("tool"),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-    }
-}
-
 fn workspace_root() -> Result<PathBuf, String> {
-    let manifest_dir = build_manifest_dir();
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
         .parent()
         .map(|p| p.to_path_buf())

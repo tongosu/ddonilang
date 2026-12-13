@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ROADMAP = ROOT / "docs" / "context" / "queue" / "STUDIO_LONG_HORIZON_ROADMAP_V1.md"
 REBASE = ROOT / "docs" / "context" / "queue" / "STUDIO_BASELINE_REBASE_V1.md"
-PACK = ROOT / "pack" / "studio_baseline_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "studio_baseline_rebase_v1"
 RETIRED_ROOT_DOCS = [
     ROOT / "NEXT_WORK_QUEUE_AFTER_CONNECT_V1.md",
     ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_CASE_SUITE_CHECK_RUNNER_V1V.md",
@@ -29,7 +29,7 @@ def require_files() -> int:
     required = [
         ROADMAP,
         REBASE,
-        ROOT / "pack" / "connect_flow_v1v_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_flow_v1v_closure_v1" / "contract.detjson",
         PACK / "README.md",
         PACK / "contract.detjson",
         PACK / "input.ddn",
@@ -63,8 +63,8 @@ def require_files() -> int:
         ROOT / "tests" / "seamgrim_ui_common_runner.mjs",
         ROOT / "tests" / "seamgrim_studio_layout_contract_runner.mjs",
         ROOT / "tests" / "seamgrim_lesson_loader_runner.mjs",
-        ROOT / "pack" / "block_editor_roundtrip_v1" / "expected" / "block_editor_roundtrip.detjson",
-        ROOT / "pack" / "seamgrim_malblock_roundtrip_subset_v1" / "expected" / "malblock_roundtrip_subset.detjson",
+        ROOT / "tests" / "pack" / "block_editor_roundtrip_v1" / "expected" / "block_editor_roundtrip.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_malblock_roundtrip_subset_v1" / "expected" / "malblock_roundtrip_subset.detjson",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:

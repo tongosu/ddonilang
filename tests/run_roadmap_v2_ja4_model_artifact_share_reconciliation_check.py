@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "자-4_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_ja4_model_artifact_share_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ja4_model_artifact_share_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 MODEL_HASH = "blake3:e5c511e9bbe54dc9e104d0f9feb279ecd6bee254d15c5ec70fbeacce77a11788"
@@ -100,9 +100,9 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "model_artifact_inference_v1" / "contract.detjson",
-        ROOT / "pack" / "model_artifact_eval_minimum_v1" / "contract.detjson",
-        ROOT / "pack" / "model_artifact_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "model_artifact_inference_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "model_artifact_eval_minimum_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "model_artifact_closure_v1" / "contract.detjson",
         ROOT / "tests" / "run_model_artifact_inference_pack_check.py",
         ROOT / "tests" / "run_model_artifact_eval_minimum_pack_check.py",
         ROOT / "tests" / "run_model_artifact_closure_pack_check.py",
@@ -181,15 +181,15 @@ def check_payload() -> None:
 
 
 def check_evidence_content() -> None:
-    closure = read_json(ROOT / "pack" / "model_artifact_closure_v1" / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / "model_artifact_closure_v1" / "contract.detjson")
     if closure.get("evidence_tier") != "golden_closed" or closure.get("closure_claim") != "yes":
         fail("model_artifact_closure_v1 contract is not golden_closed closure")
     case_ids = {case.get("id") for case in closure.get("cases", [])}
     if case_ids != {"c01_infer_only_mlp", "c02_eval_pass_artifact", "c03_eval_fail_artifact"}:
         fail(f"model artifact closure cases mismatch: {case_ids!r}")
-    require_tokens(ROOT / "pack" / "model_artifact_inference_v1" / "golden.jsonl", [MODEL_HASH])
-    require_tokens(ROOT / "pack" / "model_artifact_closure_v1" / "golden.jsonl", [MODEL_HASH, "c02_eval_pass_artifact", "c03_eval_fail_artifact"])
-    eval_golden = read(ROOT / "pack" / "model_artifact_eval_minimum_v1" / "golden.jsonl")
+    require_tokens(ROOT / "tests" / "pack" / "model_artifact_inference_v1" / "golden.jsonl", [MODEL_HASH])
+    require_tokens(ROOT / "tests" / "pack" / "model_artifact_closure_v1" / "golden.jsonl", [MODEL_HASH, "c02_eval_pass_artifact", "c03_eval_fail_artifact"])
+    eval_golden = read(ROOT / "tests" / "pack" / "model_artifact_eval_minimum_v1" / "golden.jsonl")
     if "artifact_pass.detjson" not in eval_golden or "artifact_fail.detjson" not in eval_golden:
         fail("eval minimum artifact pass/fail evidence missing")
     require_tokens(ROOT / "tests" / "run_model_artifact_inference_pack_check.py", [MODEL_HASH])

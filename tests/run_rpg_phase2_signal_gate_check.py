@@ -27,7 +27,7 @@ def run(cmd: list[str]) -> None:
 def load_golden_stdout(pack_name: str) -> list[str]:
     lines = [
         json.loads(line)
-        for line in (ROOT / "pack" / pack_name / "golden.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (ROOT / "tests" / "pack" / pack_name / "golden.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     assert len(lines) == 1

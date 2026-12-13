@@ -7,26 +7,6 @@ function assert(condition, message) {
   }
 }
 
-function nativeObservationManifest(channels = []) {
-  const nodes = channels.map((channel) => ({
-    name: String(channel?.key ?? channel?.name ?? ""),
-    dtype: String(channel?.dtype ?? "text"),
-    role: String(channel?.role ?? "state"),
-  }));
-  return {
-    schema: "ddn.observation_manifest.v0",
-    version: "20.6.33",
-    nodes,
-    params: [],
-    traces: [],
-    diagnostics: [],
-    default_pivot: {
-      x_channel: nodes[0]?.name ?? "",
-      y_channels: nodes.slice(1, 3).map((node) => node.name),
-    },
-  };
-}
-
 function createMemoryStorage() {
   const table = new Map();
   return {
@@ -169,9 +149,6 @@ async function main() {
   const controlParserPath = path.resolve(root, "solutions/seamgrim_ui_mvp/ui/components/control_parser.js");
   const sliderPanelPath = path.resolve(root, "solutions/seamgrim_ui_mvp/ui/components/slider_panel.js");
   const common = await import(pathToFileURL(modulePath).href);
-  // Owner clean-break: elapsed host time must not become execution dt.
-  assert(!("computeWasmStepDeltaSeconds" in common), "elapsed dt helper retired");
-  assert(!("stepWasmClientWithTimingAndDispatch" in common), "elapsed dt dispatcher retired");
   const runtimeState = await import(pathToFileURL(runtimeStatePath).href);
   const ddnPreprocess = await import(pathToFileURL(ddnPreprocessPath).href);
   const controlParser = await import(pathToFileURL(controlParserPath).href);
@@ -200,6 +177,7 @@ async function main() {
     applyWasmLogicFromSource,
     buildObservationLensGraph,
     collectStateResourceLines,
+    computeWasmStepDeltaSeconds,
     composeObservationRenderState,
     createEmptyObservationState,
     createManagedRafStepLoop,
@@ -233,6 +211,7 @@ async function main() {
     isGraphEmptyForRender,
     syncWasmSettingsControlsFromState,
     stepWasmAndDispatchState,
+    stepWasmClientWithTimingAndDispatch,
     stepWasmClientAndDispatchState,
     stepWasmClientParsed,
     stepWasmWithInputFromSource,
@@ -277,23 +256,27 @@ async function main() {
   }.
 }.
 `);
-  assert(preprocessBogaeBlock.bodyText.includes("모양: {"), "ddn preprocess: native moyang block not preserved");
+  assert(!preprocessBogaeBlock.bodyText.includes("보개 {"), "ddn preprocess: bogae block removed");
+  assert(!preprocessBogaeBlock.bodyText.includes("모양"), "ddn preprocess: moyang block removed");
   assert(
-    preprocessBogaeBlock.bodyText.includes('선(0, 0, bob_x, bob_y, 색="#9ca3af", 굵기=0.02).'),
-    "ddn preprocess: native line primitive not preserved",
+    preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("space2d") 글로) 추가.'),
+    "ddn preprocess: bogae block emits space2d marker",
   );
   assert(
-    preprocessBogaeBlock.bodyText.includes('원(bob_x, bob_y, r=0.08, 색="#38bdf8", 선색="#0ea5e9", 굵기=0.02).'),
-    "ddn preprocess: native circle primitive not preserved",
+    preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("space2d.shape") 글로) 추가.'),
+    "ddn preprocess: bogae block emits shape marker",
   );
   assert(
-    preprocessBogaeBlock.bodyText.includes('점(0, 0, 크기=0.045, 색="#f59e0b").'),
-    "ddn preprocess: native point primitive not preserved",
+    preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("line") 글로) 추가.'),
+    "ddn preprocess: bogae block emits line kind",
   );
   assert(
-    !preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("space2d") 글로) 추가.')
-      && !preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("space2d.shape") 글로) 추가.'),
-    "ddn preprocess: native moyang lowered to legacy observation markers",
+    preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("circle") 글로) 추가.'),
+    "ddn preprocess: bogae block emits circle kind",
+  );
+  assert(
+    preprocessBogaeBlock.bodyText.includes('보개_출력_줄들 <- (보개_출력_줄들, ("point") 글로) 추가.'),
+    "ddn preprocess: bogae block emits point kind",
   );
 
   const preprocessLegacyBogaeAlias = preprocessDdnText(`
@@ -551,13 +534,12 @@ async function main() {
   }.
 }
 `);
-  assert(controlMaegim.source === "none", "control parser: source text cannot own slider semantics");
-  assert(controlMaegim.specs.length === 0, "control parser: inline 매김 does not synthesize sliders");
-  assert(controlMaegim.controlPlanStatus === "missing", "control parser: missing authoritative plan is explicit");
-  assert(
-    controlMaegim.controlPlanDiagnostic?.code === "E_WORKBENCH_CONTROL_PLAN_MISSING",
-    "control parser: missing authoritative plan diagnostic",
-  );
+  const maegimGSpec = controlMaegim.specs.find((item) => item.name === "g");
+  const maegimThetaSpec = controlMaegim.specs.find((item) => item.name === "theta0");
+  assert(controlMaegim.source === "maegim_inline", "control parser: inline 매김 source");
+  assert(maegimGSpec && Math.abs(maegimGSpec.value - 9.8) < 1e-9, "control parser: maegim default g");
+  assert(maegimGSpec && maegimGSpec.min === 1 && maegimGSpec.max === 20 && maegimGSpec.step === 0.1, "control parser: maegim range g");
+  assert(maegimThetaSpec && maegimThetaSpec.min === -1.2 && maegimThetaSpec.max === 1.2, "control parser: maegim range theta0");
   const controlFromJson = buildControlSpecsFromDdn(
     `
 채비: {
@@ -612,11 +594,6 @@ async function main() {
   );
   assert(controlFromJsonFallback.source === "none", "control parser: invalid maegim json no prep fallback");
   assert(controlFromJsonFallback.specs.length === 0, "control parser: invalid maegim json no sliders");
-  assert(controlFromJsonFallback.controlPlanStatus === "invalid", "control parser: invalid maegim json status");
-  assert(
-    controlFromJsonFallback.controlPlanDiagnostic?.code === "E_WORKBENCH_CONTROL_PLAN_INVALID",
-    "control parser: invalid maegim json diagnostic",
-  );
   assert(controlFromJsonFallback.warnings.length === 1, "control parser: invalid maegim json fallback warnings");
   assert(controlFromJsonFallback.warnings[0].name === "g", "control parser: legacy warning keeps name");
   const sliderStatusEl = { textContent: "" };
@@ -629,7 +606,6 @@ async function main() {
 `,
     { maegimControlJson: "" },
   );
-  assert(sliderStatusEl.textContent.includes("E_WORKBENCH_CONTROL_PLAN_MISSING"), "slider panel: missing plan readiness status");
   assert(sliderStatusEl.textContent.includes("구식 범위주석 1건"), "slider panel: legacy warning status");
   const maegimApplied = applyControlValuesToDdnText(
     `
@@ -704,12 +680,6 @@ async function main() {
     },
   };
   const normalizedPriority = normalizeWasmStatePayload(priorityPayload);
-  const receipt = { input_snapshot_sha256: "a".repeat(64), input_snapshot: { input: { dt: "1" } } };
-  const params = { 중력가속도: { raw_i64: "52828097741" } };
-  const withReceipt = normalizeWasmStatePayload({ ...priorityPayload, input_receipt: receipt,
-    state: { ...priorityPayload.state, snapshot_v2: { param_overrides: params } } });
-  assert(withReceipt.input_receipt === receipt, "Rust receipt must survive UI state normalization unchanged");
-  assert(withReceipt.param_overrides === params, "current raw parameter carrier must survive normalization");
   assert(typeof normalizedPriority === "object" && normalizedPriority !== null, "runtime state: normalized payload");
   const priorityViews = extractStructuredViewsFromState(priorityPayload);
   assert(priorityViews && typeof priorityViews === "object", "runtime state: structured views object");
@@ -807,7 +777,6 @@ async function main() {
     ],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLinesPayload.observation_manifest = nativeObservationManifest(outputLinesPayload.channels);
   const outputLineViews = extractStructuredViewsFromState(outputLinesPayload, { preferPatch: false });
   assert(outputLineViews?.space2d && typeof outputLineViews.space2d === "object", "output lines: space2d extracted");
   assert(Array.isArray(outputLineViews.space2d.shapes), "output lines: shapes array");
@@ -838,7 +807,6 @@ async function main() {
     ],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLinesNegativeCoordinatePayload.observation_manifest = nativeObservationManifest(outputLinesNegativeCoordinatePayload.channels);
   const outputLineNegativeCoordinateViews = extractStructuredViewsFromState(outputLinesNegativeCoordinatePayload, { preferPatch: false });
   const negativeCoordinateLine = outputLineNegativeCoordinateViews?.space2d?.shapes?.[0];
   assert(negativeCoordinateLine?.kind === "line", "output lines negative coordinate: line kind");
@@ -851,7 +819,6 @@ async function main() {
     row: ['차림["space2d","space2d.shape","point","x","0.25","y","-0.5","size","0.08","color","#22c55e"]'],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLinesLegacyPayload.observation_manifest = nativeObservationManifest(outputLinesLegacyPayload.channels);
   const outputLineLegacyViews = extractStructuredViewsFromState(outputLinesLegacyPayload, { preferPatch: false });
   assert(outputLineLegacyViews?.space2d && typeof outputLineLegacyViews.space2d === "object", "output lines legacy: space2d extracted");
   assert(Array.isArray(outputLineLegacyViews.space2d.shapes), "output lines legacy: shapes array");
@@ -865,7 +832,6 @@ async function main() {
     row: ['차림["space2d","space2d.shape","point","x","0.25","y","-0.5","그룹","pendulum.body"]'],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLinesGroupPayload.observation_manifest = nativeObservationManifest(outputLinesGroupPayload.channels);
   const outputLineGroupViews = extractStructuredViewsFromState(outputLinesGroupPayload, { preferPatch: false });
   assert(outputLineGroupViews?.space2d && typeof outputLineGroupViews.space2d === "object", "output lines group: space2d extracted");
   assert(Array.isArray(outputLineGroupViews.space2d.shapes), "output lines group: shapes array");
@@ -878,7 +844,6 @@ async function main() {
     row: ['차림["space2d","space2d.shape","line","x1","0","y1","0","x2","-1.970185","y2","-1.000444","stroke","#9ca3af","width","0.02"]'],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLinesLegacyNegativeWrapPayload.observation_manifest = nativeObservationManifest(outputLinesLegacyNegativeWrapPayload.channels);
   const outputLineLegacyNegativeWrapViews = extractStructuredViewsFromState(outputLinesLegacyNegativeWrapPayload, { preferPatch: false });
   assert(outputLineLegacyNegativeWrapViews?.space2d && typeof outputLineLegacyNegativeWrapViews.space2d === "object", "output lines legacy negative wrap: space2d extracted");
   const wrappedLine = outputLineLegacyNegativeWrapViews.space2d.shapes?.[0];
@@ -962,7 +927,6 @@ async function main() {
     row: [JSON.stringify(["text.overlay", "markdown", "도입 설명", "x", "0.0", "y", "0.86"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLinesTextPayload.observation_manifest = nativeObservationManifest(outputLinesTextPayload.channels);
   const outputLineTextViews = extractStructuredViewsFromState(outputLinesTextPayload, { preferPatch: false });
   assert(outputLineTextViews?.text && typeof outputLineTextViews.text === "object", "output lines text: text extracted");
   assert(outputLineTextViews.text.markdown === "도입 설명", "output lines text: markdown value");
@@ -975,7 +939,6 @@ async function main() {
     row: [JSON.stringify(["table.row", "a", "1", "table.row", "b", "2"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputRowsPayload.observation_manifest = nativeObservationManifest(outputRowsPayload.channels);
   const outputRows = extractObservationOutputRowsFromState(outputRowsPayload);
   assert(Array.isArray(outputRows), "output rows: array");
   assert(outputRows.length === 2, "output rows: count");
@@ -996,7 +959,6 @@ async function main() {
     row: [JSON.stringify(["0", "2", "4"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputLogPayload.observation_manifest = nativeObservationManifest(outputLogPayload.channels);
   const outputLog = extractObservationOutputLogFromState(outputLogPayload);
   assert(Array.isArray(outputLog) && outputLog.length === 3, "output log: line count");
   assert(outputLog.every((row) => row.tick === 7), "output log: tick inherited");
@@ -1012,7 +974,6 @@ async function main() {
       { tick: 4, line_no: 1, text: "실패", kind: "error" },
     ],
   };
-  directConsoleLogPayload.observation_manifest = nativeObservationManifest(directConsoleLogPayload.channels);
   const directConsoleLog = extractObservationOutputLogFromState(directConsoleLogPayload);
   assert(directConsoleLog.length === 3, "output log direct: count");
   assert(directConsoleLog[1].kind === "warn", "output log direct: warn keep");
@@ -1024,7 +985,6 @@ async function main() {
     row: [JSON.stringify(["table.row", "0", "y", "0", "main", "table.row", "1", "y", "2", "main"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  outputRowsTableSchemaPayload.observation_manifest = nativeObservationManifest(outputRowsTableSchemaPayload.channels);
   const outputRowsTableSchema = extractObservationOutputRowsFromState(outputRowsTableSchemaPayload);
   assert(outputRowsTableSchema.length === 2, "output rows table schema: count");
   assert(outputRowsTableSchema[0].key === "y" && outputRowsTableSchema[0].value === "0", "output rows table schema: first row");
@@ -1036,7 +996,6 @@ async function main() {
     row: [JSON.stringify(["table.row", "a", "1", "table.row", "broken", "table.row", "b", "2"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  malformedOutputRowsPayload.observation_manifest = nativeObservationManifest(malformedOutputRowsPayload.channels);
   const malformedOutputRows = extractObservationOutputRowsFromState(malformedOutputRowsPayload);
   assert(malformedOutputRows.length === 2, "output rows malformed: skip broken row and keep valid rows");
   assert(
@@ -1053,7 +1012,6 @@ async function main() {
     row: [JSON.stringify(["table.row", "0", "y", "0", "main", "table.row", "1", "broken", "table.row", "2", "y", "4", "main"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  malformedTableSchemaPayload.observation_manifest = nativeObservationManifest(malformedTableSchemaPayload.channels);
   const malformedTableSchemaRows = extractObservationOutputRowsFromState(malformedTableSchemaPayload);
   assert(malformedTableSchemaRows.length === 3, "output rows malformed table schema: count");
   assert(
@@ -1072,7 +1030,6 @@ async function main() {
     row: [JSON.stringify(["table.row", "", "x", "table.row", "b", "2"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  emptyKeyOutputRowsPayload.observation_manifest = nativeObservationManifest(emptyKeyOutputRowsPayload.channels);
   const emptyKeyOutputRows = extractObservationOutputRowsFromState(emptyKeyOutputRowsPayload);
   assert(emptyKeyOutputRows.length === 1, "output rows: empty key row skipped");
   assert(emptyKeyOutputRows[0].key === "b" && emptyKeyOutputRows[0].value === "2", "output rows: empty key skip result");
@@ -1083,7 +1040,6 @@ async function main() {
     row: [JSON.stringify(["0", "1"])],
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
-  fallbackOutputRowsPayload.observation_manifest = nativeObservationManifest(fallbackOutputRowsPayload.channels);
   const fallbackOutputRows = extractObservationOutputRowsFromState(fallbackOutputRowsPayload);
   const fallbackOutputLines = extractObservationOutputLinesFromState(fallbackOutputRowsPayload);
   assert(fallbackOutputRows.length === 2, "fallback output rows: count");
@@ -1116,10 +1072,6 @@ async function main() {
         { name: "y", dtype: "number", role: "상태" },
         { name: "x", dtype: "number", role: "상태" },
       ],
-      params: [],
-      traces: [],
-      diagnostics: [],
-      default_pivot: { x_channel: "x", y_channels: ["y"] },
     },
   };
   const manifestObservation = extractObservationChannelsFromState(manifestPayload);
@@ -1127,7 +1079,7 @@ async function main() {
   assert(manifestObservation.channels[0].key === "y", "manifest channels: manifest order");
   assert(manifestObservation.row[0] === 20, "manifest row: value mapped by key");
   assert(manifestObservation.values.theta === undefined, "manifest values: hidden key absent");
-  assert(manifestObservation.all_values.theta === undefined, "manifest values: hidden raw key not promoted");
+  assert(manifestObservation.all_values.theta === 0.33, "manifest values: hidden key preserved");
 
   const stringChannelPayload = {
     schema: "seamgrim.state.v0",
@@ -1136,8 +1088,8 @@ async function main() {
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
   const stringChannelObservation = extractObservationChannelsFromState(stringChannelPayload);
-  assert(stringChannelObservation.status === "unavailable", "string channels: missing manifest fails closed");
-  assert(stringChannelObservation.channels.length === 0, "string channels: no synthetic semantic channels");
+  assert(stringChannelObservation.channels[0].key === "t", "string channels: key normalize");
+  assert(stringChannelObservation.values.theta === 0.51, "string channels: values map");
 
   const nameChannelPayload = {
     schema: "seamgrim.state.v0",
@@ -1149,8 +1101,8 @@ async function main() {
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
   const nameChannelObservation = extractObservationChannelsFromState(nameChannelPayload);
-  assert(nameChannelObservation.status === "unavailable", "name channels: missing manifest fails closed");
-  assert(nameChannelObservation.values.time === undefined, "name channels: no synthetic semantic values");
+  assert(nameChannelObservation.channels[1].key === "angle", "name channels: key fallback");
+  assert(nameChannelObservation.values.time === 0.04, "name channels: values map");
 
   const lensBase = createObservationLensState({ maxPoints: 240, includeRuns: true, lastFrameToken: null });
   assert(lensBase.maxPoints === 240, "lens state: maxPoints");
@@ -1188,12 +1140,12 @@ async function main() {
     lastKey: 123,
     px: "10.7",
     py: "-9.2",
-    dtText: "-0.1",
+    dt: "-0.1",
   });
   assert(normalizedStepInput.keys === 7, "normalize step input: keys");
   assert(normalizedStepInput.lastKey === "123", "normalize step input: key name");
   assert(normalizedStepInput.px === 10 && normalizedStepInput.py === -9, "normalize step input: point");
-  assert(normalizedStepInput.dtText === "-0.1", "normalize step input: dt text preserved");
+  assert(normalizedStepInput.dt === 0, "normalize step input: dt clamp");
 
   const paramClient = {
     setParamParsed(key, value) {
@@ -1295,6 +1247,29 @@ async function main() {
   assert(writeControls.modeSelect.value === "scalar", "param controls write: mode");
   assert(writeControls.valueInput.value === "10", "param controls write: value");
 
+  const delta0 = computeWasmStepDeltaSeconds({
+    nowMs: 1500,
+    lastTickMs: 1000,
+    dtMin: 0.25,
+    dtMax: 0.4,
+  });
+  assert(delta0.dtSec === 0.4, "step delta: clamp max");
+  const delta1 = computeWasmStepDeltaSeconds({
+    nowMs: 1005,
+    lastTickMs: 1000,
+    dtMin: 0.02,
+    dtMax: 0.5,
+  });
+  assert(delta1.dtSec === 0.02, "step delta: clamp min");
+  const delta2 = computeWasmStepDeltaSeconds({
+    nowMs: 2000,
+    lastTickMs: 1000,
+    fixedDtEnabled: true,
+    fixedDtValue: 0.0333,
+    dtMin: 0.05,
+    dtMax: 0.1,
+  });
+  assert(Math.abs(delta2.dtSec - 0.05) < 1e-9, "step delta: fixed dt + min clamp");
 
   const raf = createFakeRafHarness();
   const rafErrors = [];
@@ -1423,11 +1398,8 @@ async function main() {
     getStateParsed() {
       return { schema: "seamgrim.state.v0", tick_id: 1 };
     },
-    fixed64FromDecimalV1Parsed(dtText) {
-      return { ok: true, value: { high_i32: 0, low_u32: String(dtText).length } };
-    },
-    stepOneWithInputFixed64V1Parsed(keys, lastKey, px, py, high, low) {
-      return { schema: "seamgrim.state.v0", keys, lastKey, px, py, high, low };
+    stepOneWithInputParsed(keys, lastKey, px, py, dt) {
+      return { schema: "seamgrim.state.v0", keys, lastKey, px, py, dt };
     },
   };
   const ensureWasm = async (body) => {
@@ -1504,7 +1476,7 @@ async function main() {
   const stepped = await stepWasmWithInputFromSource({
     sourceText: "매틱:움직씨 = { x <- 4. }.",
     ensureWasm,
-    gatherInput: () => ({ keys: 3, lastKey: "w", px: 10, py: 20, dtText: "0.1" }),
+    gatherInput: () => ({ keys: 3, lastKey: "w", px: 10, py: 20, dt: 0.1 }),
   });
   assert(stepped.state?.keys === 3, "step wasm logic: input keys");
   assert(stepped.state?.lastKey === "w", "step wasm logic: input last key");
@@ -1556,7 +1528,7 @@ async function main() {
   const stepDispatched = await stepWasmAndDispatchState({
     sourceText: "매틱:움직씨 = { x <- 11. }.",
     ensureWasm,
-    gatherInput: () => ({ keys: 9, lastKey: "b", px: 2, py: 3, dtText: "0.2" }),
+    gatherInput: () => ({ keys: 9, lastKey: "b", px: 2, py: 3, dt: 0.2 }),
     patchMode: false,
     onFull: (stateJson) => {
       stepDispatchRendered = stateJson;
@@ -1568,7 +1540,7 @@ async function main() {
   await stepWasmAndDispatchState({
     sourceText: "#설명: step-source\n매틱:움직씨 = { x <- 13. }.",
     ensureWasm,
-    gatherInput: () => ({ keys: 1, lastKey: "c", px: 0, py: 0, dtText: "0.05" }),
+    gatherInput: () => ({ keys: 1, lastKey: "c", px: 0, py: 0, dt: 0.05 }),
     patchMode: false,
     onFullWithSource: (_stateJson, source) => {
       stepDispatchSource = String(source ?? "");
@@ -1580,7 +1552,7 @@ async function main() {
   );
   const directStepped = stepWasmClientParsed({
     client: fakeClient,
-    input: { keys: "5", lastKey: "k", px: "9.8", py: 2, dtText: "0.25" },
+    input: { keys: "5", lastKey: "k", px: "9.8", py: 2, dt: "0.25" },
   });
   assert(directStepped.state?.keys === 5, "step wasm client parsed: keys");
   assert(directStepped.state?.px === 9, "step wasm client parsed: px");
@@ -1590,7 +1562,7 @@ async function main() {
   } catch (err) {
     missingApiError = String(err?.message ?? err);
   }
-  assert(missingApiError.includes("stepOneWithInputFixed64V1Parsed"), "step wasm client parsed: missing api");
+  assert(missingApiError.includes("stepOneWithInputParsed"), "step wasm client parsed: missing api");
 
   assert(
     observationChannelSignature([{ key: "a" }, { key: "b" }]) === "a|b",
@@ -2006,7 +1978,7 @@ async function main() {
   let steppedWithSource = "";
   const steppedDispatchedDirect = stepWasmClientAndDispatchState({
     client: fakeClient,
-    input: { keys: 2, lastKey: "z", px: 1, py: 1, dtText: "0.1" },
+    input: { keys: 2, lastKey: "z", px: 1, py: 1, dt: 0.1 },
     sourceText: "SOURCE:DIRECT",
     patchMode: false,
     onFullWithSource: (_next, source) => {
@@ -2015,6 +1987,49 @@ async function main() {
   });
   assert(steppedDispatchedDirect.state?.schema === "seamgrim.state.v0", "step+dispatch direct: state");
   assert(steppedWithSource === "SOURCE:DIRECT", "step+dispatch direct: source callback");
+  let timedSource = "";
+  const timedStepped = stepWasmClientWithTimingAndDispatch({
+    client: fakeClient,
+    nowMs: 1200,
+    lastTickMs: 1000,
+    fixedDtEnabled: true,
+    fixedDtValue: 0.0333,
+    dtMin: 0.01,
+    dtMax: 0.2,
+    inputEnabled: true,
+    keys: "4.9",
+    lastKey: "ArrowLeft",
+    px: "12.7",
+    py: "-2.2",
+    clearLastKeyWhenFixedDt: true,
+    sourceText: "SOURCE:TIMED",
+    patchMode: false,
+    onFullWithSource: (_next, source) => {
+      timedSource = source;
+    },
+  });
+  assert(timedStepped.nextTickMs === 1200, "timed step: next tick");
+  assert(Math.abs(timedStepped.dtSec - 0.0333) < 1e-9, "timed step: fixed dt");
+  assert(timedStepped.input.keys === 4.9, "timed step: input keys");
+  assert(timedStepped.input.px === 13 && timedStepped.input.py === -2, "timed step: rounded pointer");
+  assert(timedStepped.nextLastKey === "", "timed step: clear last key on fixed dt");
+  assert(timedSource === "SOURCE:TIMED", "timed step: source-aware callback");
+  const timedDisabled = stepWasmClientWithTimingAndDispatch({
+    client: fakeClient,
+    nowMs: 900,
+    lastTickMs: 500,
+    inputEnabled: false,
+    keys: 7,
+    lastKey: "x",
+    px: 99,
+    py: 88,
+    sourceText: "SOURCE:DISABLED",
+    patchMode: false,
+  });
+  assert(timedDisabled.input.keys === 0, "timed step: disabled keys");
+  assert(timedDisabled.input.lastKey === "", "timed step: disabled last key");
+  assert(timedDisabled.input.px === 0 && timedDisabled.input.py === 0, "timed step: disabled pointer");
+  assert(timedDisabled.nextLastKey === "", "timed step: disabled next last key");
   const parsedPatch0 = parsePatchJsonObject('{"schema":"seamgrim.graph.v0"}');
   assert(parsedPatch0?.obj?.schema === "seamgrim.graph.v0", "patch parse: valid json");
   assert(parsePatchJsonObject("{invalid") === null, "patch parse: invalid json");

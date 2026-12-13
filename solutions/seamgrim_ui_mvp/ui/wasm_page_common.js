@@ -1,3 +1,4 @@
+import { immutableRuntimeURL, fetchImmutableRuntime } from './runtime_asset_urls.mjs';
 import { parseGuideMetaHeader } from "./components/guide_meta.js";
 
 const MODULE_BASE_URL = import.meta.url;
@@ -2971,6 +2972,8 @@ function canRequireWasmArtifactManifest() {
 
 function urlWithCacheBust(url, cacheBust) {
   const out = new URL(String(url), MODULE_BASE_URL);
+  const fixed = immutableRuntimeURL(out);
+  if (fixed) return fixed.href;
   const token = String(cacheBust ?? "").trim();
   if (token) {
     out.searchParams.set("v", token);
@@ -3044,7 +3047,7 @@ async function sha256HexForMode(buffer, mode, field) {
 async function fetchArrayBufferOrThrow(url, code, message) {
   let response;
   try {
-    response = await fetch(url, { cache: "no-store" });
+    response = await fetchImmutableRuntime(url);
   } catch (err) {
     throw makeArtifactDiag(code, message, err?.message ?? String(err ?? ""));
   }
@@ -3143,6 +3146,7 @@ async function verifyWasmArtifactManifest({
   return {
     manifest,
     fingerprint,
+    wasmBuffer,
   };
 }
 
@@ -3153,16 +3157,25 @@ export function createWasmLoader({
   artifactManifestPath = null,
   artifactManifestRequired = canRequireWasmArtifactManifest(),
   moduleFactory = null,
+  loadVerifiedModule = null,
   wrapperFactory = null,
   vmFactory = null,
-  fallbackSource = "매틱:움직씨 = { 프레임수 <- 0. 프레임수 <- (프레임수 + 1). }.",
+  fallbackSource = "",
   setStatus,
   clearStatusError,
   loadingStatus = "status: wasm loading...",
   missingExportMessage = "DdnWasmVm export missing",
   formatReadyStatus,
   formatFallbackStatus,
+  onModuleState = null,
+  requiredExports = [],
 } = {}) {
+  let modulePromise=null,moduleState=null;
+  const moduleId=new URL(modulePath,MODULE_BASE_URL).pathname;
+  function publishModule(status,reason=null){
+    moduleState={moduleId,moduleUrl:new URL(modulePath,MODULE_BASE_URL).href,status,reason,artifactFingerprint:lastArtifactFingerprint};
+    try{onModuleState?.(structuredClone(moduleState));}catch{}
+  }
   let vmClient = null;
   let lastBuildInfo = "";
   let lastBuildInfoDiag = null;
@@ -3190,6 +3203,7 @@ export function createWasmLoader({
   }
 
   function reset() {
+    modulePromise=null;moduleState=null;
     vmClient = null;
     lastBuildInfo = "";
     lastBuildInfoDiag = null;
@@ -3201,17 +3215,16 @@ export function createWasmLoader({
     lastArtifactDiag = null;
   }
 
-  async function ensure(source) {
-    if (vmClient) return vmClient;
-
-    if (typeof setStatus === "function") {
-      setStatus(normalizeStatusLines(loadingStatus));
+  async function loadModule() {
+    if (loadVerifiedModule) {
+      const {module, manifest, fingerprint, buildInfo} = await loadVerifiedModule();
+      lastArtifactManifest = manifest;
+      lastArtifactFingerprint = fingerprint;
+      lastBuildInfo = buildInfo;
+      return module;
     }
-    if (typeof clearStatusError === "function") {
-      clearStatusError();
-    }
-
     let wasmModule;
+    let verifiedWasm;
     if (artifactManifestRequired) {
       try {
         const artifact = await verifyWasmArtifactManifest({
@@ -3219,6 +3232,7 @@ export function createWasmLoader({
           cacheBust,
           artifactManifestPath,
         });
+        verifiedWasm = artifact.wasmBuffer;
         lastArtifactManifest = artifact.manifest;
         lastArtifactFingerprint = artifact.fingerprint;
         lastArtifactDiag = null;
@@ -3247,7 +3261,7 @@ export function createWasmLoader({
           cacheBust,
         });
       } else {
-        wasmModule = await import(withCacheBust(modulePath));
+        wasmModule = await import(immutableRuntimeURL(resolveModuleUrl(modulePath))?.href ?? withCacheBust(modulePath));
       }
     } catch (err) {
       lastInitDiag = {
@@ -3259,10 +3273,11 @@ export function createWasmLoader({
     }
     if (typeof wasmModule.default === "function") {
       try {
-        // The generated binding otherwise resolves its .wasm sibling without
-        // the module cache key.  That can pair a newly loaded JavaScript
-        // binding with an older cached binary after a local artifact update.
-        await wasmModule.default({ module_or_path: wasmBinaryUrlForModule(modulePath) });
+        // Manifest verification already supplies the exact binary bytes.
+        // Unverified development loaders keep their existing URL handling.
+        await wasmModule.default({
+          module_or_path: verifiedWasm ?? wasmBinaryUrlForModule(modulePath),
+        });
       } catch (err) {
         lastInitDiag = {
           code: "E_WASM_LOADER_MODULE_INIT_FAILED",
@@ -3297,6 +3312,32 @@ export function createWasmLoader({
       throw new Error(missingExportMessage);
     }
 
+    for(const name of requiredExports){if(typeof wasmModule[name]!=='function')throw Object.assign(new Error(name+' export 누락'),{code:'E_WASM_LOADER_EXPORT_MISSING'});}
+    return wasmModule;
+  }
+  function ensureModule() {
+    if(modulePromise){if(moduleState)publishModule(moduleState.status,moduleState.reason);return modulePromise;}
+    publishModule('loading');
+    modulePromise=loadModule().then(value=>{publishModule('ready');return value;},error=>{
+      const diag=lastInitDiag??lastArtifactDiag;
+      publishModule('failed',{code:String(error?.code??diag?.code??'E_WASM_INITIALIZATION_FAILED'),message:String(error?.message??diag?.message??error),detail:String(error?.detail??diag?.detail??'')});
+      throw error;
+    });
+    return modulePromise;
+  }
+
+  async function ensure(source) {
+    if (vmClient) return vmClient;
+
+    if (typeof setStatus === "function") {
+      setStatus(normalizeStatusLines(loadingStatus));
+    }
+    if (typeof clearStatusError === "function") {
+      clearStatusError();
+    }
+
+    const wasmModule=await ensureModule();
+    const {DdnWasmVm}=wasmModule;
     let wrapper;
     try {
       if (typeof wrapperFactory === "function") {
@@ -3323,7 +3364,6 @@ export function createWasmLoader({
       };
       throw new Error("DdnWasmVmClient export missing");
     }
-    const needsSource = DdnWasmVm.length > 0;
     const sourceText = vmFactory ? String(source ?? "") : stripMetaHeader(source);
     const prepareSourceText = (rawSource) => {
       const text = String(rawSource ?? "");
@@ -3351,46 +3391,13 @@ export function createWasmLoader({
         return text;
       }
     };
-    const preparedSource = vmFactory ? sourceText : prepareSourceText(sourceText);
-    const cleaned = preparedSource.trim();
-
+    const usingFallback = !vmFactory && !sourceText.trim();
+    const sourceToLoad = vmFactory ? "" : usingFallback ? String(fallbackSource ?? "") : sourceText;
     let vm;
-    if (!vmFactory && needsSource && !cleaned) {
-      try {
-        vm = new DdnWasmVm(fallbackSource);
-      } catch (err) {
-        lastInitDiag = {
-          code: "E_WASM_LOADER_VM_CONSTRUCT_FAILED",
-          message: "DdnWasmVm 생성에 실패했습니다.",
-          detail: String(err?.message ?? err ?? ""),
-        };
-        throw err;
-      }
-      try {
-        vmClient = new wrapper.DdnWasmVmClient(vm);
-      } catch (err) {
-        lastInitDiag = {
-          code: "E_WASM_LOADER_CLIENT_CONSTRUCT_FAILED",
-          message: "DdnWasmVmClient 생성에 실패했습니다.",
-          detail: String(err?.message ?? err ?? ""),
-        };
-        throw err;
-      }
-      vmClient.wasmModule = wasmModule;
-      lastInitDiag = null;
-      vmClient.prepareSourceText = prepareSourceText;
-      if (typeof setStatus === "function") {
-        const lines =
-          typeof formatFallbackStatus === "function"
-            ? formatFallbackStatus({ cacheBust, buildInfo: lastBuildInfo })
-            : ["status: wasm ready (fallback)"];
-        setStatus(normalizeStatusLines(lines));
-      }
-      return vmClient;
-    }
-
     try {
-      vm = vmFactory ? await vmFactory(wasmModule) : (needsSource ? new DdnWasmVm(cleaned) : new DdnWasmVm());
+      // The binding has a legacy constructor for creating an empty VM.
+      // Pass every non-empty source through the shared V25 frontdoor below.
+      vm = vmFactory ? await vmFactory(wasmModule) : new DdnWasmVm("");
     } catch (err) {
       lastInitDiag = {
         code: "E_WASM_LOADER_VM_CONSTRUCT_FAILED",
@@ -3412,17 +3419,29 @@ export function createWasmLoader({
     vmClient.wasmModule = wasmModule;
     lastInitDiag = null;
     vmClient.prepareSourceText = prepareSourceText;
-    if (!vmFactory && !needsSource && cleaned) {
+    if (sourceToLoad.trim()) {
       try {
-        vmClient.updateLogic(cleaned);
+        vmClient.updateLogicWithSourceProfile(sourceToLoad, "v1-core-v25");
       } catch (err) {
+        vmClient = null;
+        vm.free?.();
         lastInitDiag = {
           code: "E_WASM_LOADER_CLIENT_UPDATELOGIC_FAILED",
-          message: "DdnWasmVmClient.updateLogic 호출에 실패했습니다.",
+          message: "글판에 맞춰 원문을 불러오지 못했습니다.",
           detail: String(err?.message ?? err ?? ""),
         };
         throw err;
       }
+    }
+    if (usingFallback) {
+      if (typeof setStatus === "function") {
+        const lines =
+          typeof formatFallbackStatus === "function"
+            ? formatFallbackStatus({ cacheBust, buildInfo: lastBuildInfo })
+            : ["status: wasm ready (fallback)"];
+        setStatus(normalizeStatusLines(lines));
+      }
+      return vmClient;
     }
 
     let buildInfo = lastBuildInfo;
@@ -3464,6 +3483,8 @@ export function createWasmLoader({
 
   return {
     ensure,
+    ensureModule,
+    getModuleState:()=>moduleState?structuredClone(moduleState):null,
     reset,
     getLastBuildInfo: () => lastBuildInfo,
     getLastBuildInfoDiag: () => (lastBuildInfoDiag ? { ...lastBuildInfoDiag } : null),

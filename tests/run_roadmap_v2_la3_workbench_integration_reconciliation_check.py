@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "라-3_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_la3_workbench_integration_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_la3_workbench_integration_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,10 +81,10 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "seamgrim_workbench_shell_v1" / "contract.detjson",
-        ROOT / "pack" / "malblock_authoring_ui_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_lesson_authoring_run_integration_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_malblock_workbench_integration_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_workbench_shell_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "malblock_authoring_ui_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_lesson_authoring_run_integration_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_malblock_workbench_integration_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 3마루 작업실마루 | 3모드 작업실 통합 | 편집/확장/전체화면 | three-mode layout pack | 닫힘-동작 |"])

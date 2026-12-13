@@ -1,9 +1,3 @@
-pub mod vc17;
-pub mod vc17_callable_ref;
-// B1 physical material only; typed Bool admission remains a separate checked consumer.
-pub mod logic_callable_registration_r1;
-// Reviewed fixed XY pack; no runtime identity issuance.
-pub mod xy_registration_r1;
 #[derive(Debug, Clone)]
 pub struct FunctionSig {
     pub name: &'static str,
@@ -123,8 +117,6 @@ pub fn canonicalize_type_alias(name: &str) -> &str {
 
 pub fn string_function_sigs() -> Vec<FunctionSig> {
     vec![
-        FunctionSig { name: "UTF8바이트열로", params: &["글"], ret: "바이트열" },
-        FunctionSig { name: "UTF8NFC글로", params: &["바이트열"], ret: "글" },
         FunctionSig {
             name: "길이",
             params: &["글"],
@@ -173,11 +165,11 @@ pub fn string_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "자르기",
             params: &["글", "구분"],
-            ret: "(글)차림",
+            ret: "차림<글>",
         },
         FunctionSig {
             name: "붙이기",
-            params: &["(글)차림", "구분"],
+            params: &["차림<글>", "구분"],
             ret: "글",
         },
         FunctionSig {
@@ -233,12 +225,12 @@ pub fn regex_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "정규캡처하기",
             params: &["대상", "패턴"],
-            ret: "(글)차림",
+            ret: "차림<글>",
         },
         FunctionSig {
             name: "정규이름캡처하기",
             params: &["대상", "패턴"],
-            ret: "(글, 글)짝맞춤",
+            ret: "짝맞춤<글,글>",
         },
         FunctionSig {
             name: "정규바꾸기",
@@ -248,28 +240,23 @@ pub fn regex_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "정규나누기",
             params: &["대상", "패턴"],
-            ret: "(글)차림",
-        },
-    ]
-}
-
-pub fn language_core_collection_constructor_sigs() -> Vec<FunctionSig> {
-    vec![
-        FunctionSig {
-            name: "목록",
-            params: &["요소들..."],
-            ret: "(T)차림",
-        },
-        FunctionSig {
-            name: "차림",
-            params: &["요소들..."],
-            ret: "(T)차림",
+            ret: "차림<글>",
         },
     ]
 }
 
 pub fn list_function_sigs() -> Vec<FunctionSig> {
     vec![
+        FunctionSig {
+            name: "목록",
+            params: &["요소들..."],
+            ret: "차림<T>",
+        },
+        FunctionSig {
+            name: "차림",
+            params: &["요소들..."],
+            ret: "차림<T>",
+        },
         FunctionSig {
             name: "차림.값",
             params: &["대상", "i"],
@@ -278,12 +265,12 @@ pub fn list_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "차림.바꾼값",
             params: &["대상", "i", "값"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "토막내기",
             params: &["차림", "시작", "끝"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "들어있나",
@@ -308,12 +295,12 @@ pub fn list_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "범위",
             params: &["시작", "끝", "간격?"],
-            ret: "(수)차림",
+            ret: "차림<수>",
         },
         FunctionSig {
             name: "표준.범위",
             params: &["시작", "끝", "끝포함"],
-            ret: "(수)차림",
+            ret: "차림<수>",
         },
         FunctionSig {
             name: "첫번째",
@@ -328,47 +315,47 @@ pub fn list_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "뒤집기",
             params: &["차림"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "추가",
             params: &["차림", "요소"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "제거",
             params: &["차림", "인덱스"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "붙이기",
-            params: &["(T)차림", "(T)차림"],
-            ret: "(T)차림",
+            params: &["차림<T>", "차림<T>"],
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "펼치기",
-            params: &["((T)차림)차림"],
-            ret: "(T)차림",
+            params: &["차림<차림<T>>"],
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "정렬",
             params: &["차림", "기준"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "거르기",
             params: &["차림", "조건"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "변환",
             params: &["차림", "함수"],
-            ret: "(U)차림",
+            ret: "차림<U>",
         },
         FunctionSig {
             name: "바꾸기",
             params: &["차림", "함수"],
-            ret: "(U)차림",
+            ret: "차림<U>",
         },
         FunctionSig {
             name: "각각돌며",
@@ -388,12 +375,12 @@ pub fn container_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "모음",
             params: &["요소들..."],
-            ret: "(T)모음",
+            ret: "모음<T>",
         },
         FunctionSig {
             name: "짝맞춤",
             params: &["열쇠", "값", "..."],
-            ret: "(K, V)짝맞춤",
+            ret: "짝맞춤<K,V>",
         },
         FunctionSig {
             name: "찾기?",
@@ -413,7 +400,7 @@ pub fn container_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "짝맞춤.바꾼값",
             params: &["짝맞춤", "열쇠", "값"],
-            ret: "(K, V)짝맞춤",
+            ret: "짝맞춤<K,V>",
         },
     ]
 }
@@ -433,7 +420,7 @@ pub fn stream_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "흐름.차림",
             params: &["흐름"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "흐름.최근값",
@@ -458,7 +445,7 @@ pub fn stream_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "흐름.잘라보기",
             params: &["흐름", "개수"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "이력.만들기",
@@ -473,7 +460,7 @@ pub fn stream_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "이력.차림",
             params: &["흐름"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "이력.최근값",
@@ -498,7 +485,7 @@ pub fn stream_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "이력.잘라보기",
             params: &["흐름", "개수"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "흐름만들기",
@@ -518,7 +505,7 @@ pub fn stream_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "흐름값들",
             params: &["흐름"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "흐름최근",
@@ -543,12 +530,12 @@ pub fn stream_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "흐름잘라보기",
             params: &["흐름", "개수"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
         FunctionSig {
             name: "흐름최근N",
             params: &["흐름", "개수"],
-            ret: "(T)차림",
+            ret: "차림<T>",
         },
     ]
 }
@@ -588,7 +575,7 @@ pub fn input_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "입력사상.방향",
             params: &["입력사상"],
-            ret: "(정수)차림",
+            ret: "차림<정수>",
         },
         FunctionSig {
             name: "입력사상.동작",
@@ -638,7 +625,7 @@ pub fn grid_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "격자.길찾기",
             params: &["격자", "시작x", "시작y", "목표x", "목표y", "막힌값들"],
-            ret: "((정수)차림)차림",
+            ret: "차림<차림<정수>>",
         },
     ]
 }
@@ -653,7 +640,7 @@ pub fn block_piece_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "블록조각.칸목록",
             params: &["블록조각"],
-            ret: "((정수)차림)차림",
+            ret: "차림<차림<정수>>",
         },
         FunctionSig {
             name: "블록조각.이동",
@@ -693,24 +680,17 @@ pub fn physics_1d_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "물리1d.탄성충돌1d",
             params: &["질량1", "속도1", "질량2", "속도2"],
-            ret: "(수)차림",
+            ret: "차림<수>",
         },
     ]
 }
 
 pub fn resource_function_sigs() -> Vec<FunctionSig> {
-    vec![
-        FunctionSig {
-            name: "자원",
-            params: &["글"],
-            ret: "자원핸들",
-        },
-        FunctionSig {
-            name: "자료.열기",
-            params: &["자원핸들"],
-            ret: "묶음",
-        },
-    ]
+    vec![FunctionSig {
+        name: "자원",
+        params: &["글"],
+        ret: "자원핸들",
+    }]
 }
 
 pub fn random_function_sigs() -> Vec<FunctionSig> {
@@ -828,7 +808,7 @@ pub fn grid_game_playable_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "테트로미노.이름목록",
             params: &[],
-            ret: "(글)차림",
+            ret: "차림<글>",
         },
         FunctionSig {
             name: "테트로미노.만들기",
@@ -838,12 +818,12 @@ pub fn grid_game_playable_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "테트로미노.목록",
             params: &[],
-            ret: "(블록조각)차림",
+            ret: "차림<블록조각>",
         },
         FunctionSig {
             name: "격자줄.찬줄목록",
             params: &["격자", "빈값"],
-            ret: "(정수)차림",
+            ret: "차림<정수>",
         },
         FunctionSig {
             name: "격자줄.지우기",
@@ -863,12 +843,12 @@ pub fn grid_game_playable_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "낙하조각.위치",
             params: &["낙하조각"],
-            ret: "(정수)차림",
+            ret: "차림<정수>",
         },
         FunctionSig {
             name: "낙하조각.배치",
             params: &["낙하조각"],
-            ret: "((정수)차림)차림",
+            ret: "차림<차림<정수>>",
         },
         FunctionSig {
             name: "낙하조각.이동",
@@ -1008,7 +988,7 @@ pub fn grid_game_playable_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "격자게임보기.칸목록",
             params: &["격자게임세션", "빈값", "낙하값"],
-            ret: "(묶음)차림",
+            ret: "차림<묶음>",
         },
         FunctionSig {
             name: "격자게임보기.문자판",
@@ -1035,12 +1015,12 @@ pub fn grid_game_playable_function_sigs() -> Vec<FunctionSig> {
                 "칸크기",
                 "막힌값들",
             ],
-            ret: "(묶음)차림",
+            ret: "차림<묶음>",
         },
         FunctionSig {
             name: "격자게임보기.보개목록",
             params: &["격자게임세션", "빈값", "낙하값", "칸크기"],
-            ret: "(묶음)차림",
+            ret: "차림<묶음>",
         },
         FunctionSig {
             name: "격자게임보기.보개크기",
@@ -1079,12 +1059,12 @@ pub fn math_function_sigs() -> Vec<FunctionSig> {
         },
         FunctionSig {
             name: "지니",
-            params: &["(수)차림"],
+            params: &["차림<수>"],
             ret: "수?",
         },
         FunctionSig {
             name: "분위수",
-            params: &["(수)차림", "p(0..1)", "mode?"],
+            params: &["차림<수>", "p(0..1)", "mode?"],
             ret: "수?",
         },
         FunctionSig {
@@ -1165,17 +1145,17 @@ pub fn pack_function_sigs() -> Vec<FunctionSig> {
         FunctionSig {
             name: "키목록",
             params: &["묶음"],
-            ret: "(글)차림",
+            ret: "차림<글>",
         },
         FunctionSig {
             name: "값목록",
             params: &["묶음"],
-            ret: "(값)차림",
+            ret: "차림<값>",
         },
         FunctionSig {
             name: "쌍목록",
             params: &["묶음"],
-            ret: "(차림)차림",
+            ret: "차림<차림>",
         },
         FunctionSig {
             name: "합치기",
@@ -1515,194 +1495,10 @@ pub fn numeric_type_constructor_sigs() -> Vec<FunctionSig> {
     ]
 }
 
-/// RD-123/RD-518: 기본 결과표 생성은 입력 받는자리가 없다.
-
-// Owner-adopted D1 issuance policy A. Raw32 material was drawn once by the
-// responsible standard-view owner; spelling/content hashes are NOT identities.
-// Immutable v1: append successors; never replace this entry or resolve latest.
-const RESULT_TABLE_D1_V1: &str = include_str!("stdlib/result_table_registration_r1.json");
-const RESULT_TABLE_D1_V1_SHA256: &str = "0168cdc420b86e65ba4cfb62ad2e0cb185410b6b870143d5287bf8dbc19c2673";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResultTablePinRole { Time, Columns }
-
-/// Checked material only. This does not activate public dispatch or certify
-/// independent review. No Deserialize or caller-supplied identity constructor.
-#[derive(Clone, Debug)]
-pub struct CheckedResultTableDescriptor {
-    owner: [u8;32], definition: [u8;32], pins: [[u8;32];2], version: u32,
-}
-impl CheckedResultTableDescriptor {
-    pub fn owner(&self) -> &[u8;32] { &self.owner }
-    pub fn definition(&self) -> &[u8;32] { &self.definition }
-    pub fn version(&self) -> u32 { self.version }
-    pub fn pin(&self, role: ResultTablePinRole) -> &[u8;32] {
-        &self.pins[match role { ResultTablePinRole::Time=>0, ResultTablePinRole::Columns=>1 }]
-    }
-    pub fn check_owned_pin(&self, definition: &[u8;32], pin: &[u8;32], role: ResultTablePinRole) -> bool {
-        definition == &self.definition && pin == self.pin(role)
-    }
-    pub fn result_type(&self) -> crate::TypeRef { crate::TypeRef::Named("보기값".into()) }
-    /// Both roles are optional and singular. No len-1 positional heuristic.
-    pub fn argument_slots(&self, roles: &[ResultTablePinRole]) -> Result<[Option<usize>;2], String> {
-        let mut slots=[None,None];
-        for (index,role) in roles.iter().enumerate() {
-            let slot=match role {ResultTablePinRole::Time=>0,ResultTablePinRole::Columns=>1};
-            if slots[slot].replace(index).is_some() {return Err("결과표의 같은 받는자리를 두 번 지정했습니다".into());}
-        }
-        Ok(slots)
-    }
-}
-
-/// Inspection bytes are not a capability and cannot mint a registry record.
-pub fn result_table_registration_material(version:u32) -> Option<(&'static str,&'static str)> {
-    match version {1=>Some((RESULT_TABLE_D1_V1,RESULT_TABLE_D1_V1_SHA256)),_=>None}
-}
-fn result_table_raw_id(text:&str) -> Result<[u8;32],String> {
-    if text.len()!=64 || !text.bytes().all(|c|c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
-        return Err("등록 정체는 정확한 소문자 raw32 표기여야 합니다".into());
-    }
-    let mut id=[0u8;32];
-    for (i,pair) in text.as_bytes().chunks_exact(2).enumerate() {
-        let digit=|b:u8| if b<=b'9' {b-b'0'} else {b-b'a'+10};
-        id[i]=digit(pair[0])*16+digit(pair[1]);
-    }
-    if id==[0;32] {return Err("영 정체를 발급할 수 없습니다".into());}
-    Ok(id)
-}
-fn validate_result_table_record(raw:&str, digest:&str, reserved:&[[u8;32]]) -> Result<CheckedResultTableDescriptor,String> {
-    let fail=||"결과표 등록 자료의 소유·판본·역할·무결성이 맞지 않습니다".to_string();
-    let hash=ddonirang_core::bytes::ByteSequence::new(raw.as_bytes().to_vec()).content_sha256();
-    let actual=hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
-    if actual!=digest {return Err(fail());}
-    let value:serde_json::Value=serde_json::from_str(raw).map_err(|_|fail())?;
-    let object=value.as_object().ok_or_else(fail)?;
-    if object.len()!=6 || value["version"]!=1 || value["callable"]!="표준보기.결과표" || value["result"]!="보기값" {return Err(fail());}
-    let owner=result_table_raw_id(value["owner"].as_str().ok_or_else(fail)?)?;
-    let definition=result_table_raw_id(value["definition"].as_str().ok_or_else(fail)?)?;
-    let rows=value["pins"].as_array().ok_or_else(fail)?;
-    if rows.len()!=2 {return Err(fail());}
-    let mut pins=[[0;32];2];
-    for (i,(role,spelling,expectation)) in [("time","시간","existing_time_policy"),("columns","열들","nonempty_ordered_direct_root_public_observations")].iter().enumerate() {
-        let row=&rows[i];
-        if row.as_object().ok_or_else(fail)?.len()!=6 || row["definition"]!=value["definition"]
-            || row["role"]!=*role || row["spelling"]!=*spelling || row["optional"]!=true || row["expectation"]!=*expectation {return Err(fail());}
-        pins[i]=result_table_raw_id(row["identity"].as_str().ok_or_else(fail)?)?;
-    }
-    let mut used=std::collections::BTreeSet::new();
-    for id in [owner,definition,pins[0],pins[1]] {
-        if reserved.contains(&id) || !used.insert(id) {return Err("등록 정체가 다른 역할·owner와 충돌합니다".into());}
-    }
-    Ok(CheckedResultTableDescriptor {owner,definition,pins,version:1})
-}
-/// Exact lookup only. The reserved set belongs to the integration owner; the
-/// returned descriptor cannot authenticate an arbitrary AST/function spelling.
-pub fn lookup_result_table_registration(owner:&[u8;32], definition:&[u8;32], version:u32,
-    digest:&str, reserved:&[[u8;32]]) -> Result<CheckedResultTableDescriptor,String> {
-    let (raw,fixed_digest)=result_table_registration_material(version).ok_or("결과표 등록 판본이 없습니다")?;
-    if digest!=fixed_digest {return Err("결과표 등록 자료의 정확한 해시가 필요합니다".into());}
-    let checked=validate_result_table_record(raw,fixed_digest,reserved)?;
-    if checked.owner()!=owner || checked.definition()!=definition {return Err("결과표 등록 owner/정의가 다릅니다".into());}
-    Ok(checked)
-}
-
-#[cfg(test)]
-mod result_table_d1_tests {
-    use super::*;
-    fn checked()->CheckedResultTableDescriptor {validate_result_table_record(RESULT_TABLE_D1_V1,RESULT_TABLE_D1_V1_SHA256,&[]).unwrap()}
-    fn altered(mut edit:impl FnMut(&mut serde_json::Value))->bool {
-        let mut row:serde_json::Value=serde_json::from_str(RESULT_TABLE_D1_V1).unwrap();edit(&mut row);
-        let raw=serde_json::to_string(&row).unwrap();
-        let hash=ddonirang_core::bytes::ByteSequence::new(raw.as_bytes().to_vec()).content_sha256();
-        let digest=hash.iter().map(|b|format!("{b:02x}")).collect::<String>();
-        validate_result_table_record(&raw,&digest,&[]).is_err()
-    }
-    #[test] fn result_table_d1_exact_lookup_and_no_latest_fallback() {
-        let c=checked();
-        let v=lookup_result_table_registration(c.owner(),c.definition(),1,RESULT_TABLE_D1_V1_SHA256,&[]).unwrap();
-        assert_eq!(v.definition(),c.definition());
-        assert!(lookup_result_table_registration(c.owner(),c.definition(),2,RESULT_TABLE_D1_V1_SHA256,&[]).is_err());
-        assert!(lookup_result_table_registration(c.owner(),c.definition(),1,"bad",&[]).is_err());
-        assert!(lookup_result_table_registration(&[1;32],c.definition(),1,RESULT_TABLE_D1_V1_SHA256,&[]).is_err());
-        assert!(lookup_result_table_registration(c.owner(),&[1;32],1,RESULT_TABLE_D1_V1_SHA256,&[]).is_err());
-    }
-    #[test] fn result_table_d1_owned_roles_and_independent_optional_slots() {
-        let c=checked();use ResultTablePinRole::*;
-        assert!(c.check_owned_pin(c.definition(),c.pin(Time),Time));
-        assert!(!c.check_owned_pin(c.definition(),c.pin(Time),Columns));
-        assert!(!c.check_owned_pin(&[1;32],c.pin(Time),Time));
-        assert_eq!(c.argument_slots(&[]).unwrap(),[None,None]);
-        assert_eq!(c.argument_slots(&[Columns]).unwrap(),[None,Some(0)]);
-        assert_eq!(c.argument_slots(&[Columns,Time]).unwrap(),[Some(1),Some(0)]);
-        assert!(c.argument_slots(&[Time,Time]).is_err());
-        assert_eq!(c.result_type(),crate::TypeRef::Named("보기값".into()));
-    }
-    #[test] fn result_table_d1_rejects_zero_collision_and_reowned_pin() {
-        assert!(altered(|r|r["owner"]=serde_json::json!("0".repeat(64))));
-        assert!(altered(|r|r["pins"][1]["identity"]=r["pins"][0]["identity"].clone()));
-        assert!(altered(|r|r["pins"][1]["definition"]=r["owner"].clone()));
-        assert!(altered(|r|r["pins"][1]["optional"]=serde_json::json!(false)));
-        let c=checked();
-        for id in [*c.owner(),*c.definition(),*c.pin(ResultTablePinRole::Time),*c.pin(ResultTablePinRole::Columns)] {
-            assert!(validate_result_table_record(RESULT_TABLE_D1_V1,RESULT_TABLE_D1_V1_SHA256,&[id]).is_err());
-        }
-        assert!(validate_result_table_record(RESULT_TABLE_D1_V1,"bad",&[]).is_err());
-    }
-}
-
-pub fn view_function_sigs() -> Vec<FunctionSig> {
-    vec![FunctionSig { name:"표준보기.흩어진점", params:&["가로","세로"], ret:"보기값" },
-    FunctionSig { name:"표준보기.좌표선", params:&["가로","세로"], ret:"보기값" },FunctionSig { name:"표준장면.원", params:&["중심","반지름"], ret:"장면요소값" },
-    FunctionSig { name:"표준장면.다각형", params:&["꼭짓점들"], ret:"장면요소값" },
-    FunctionSig { name:"표준장면.글", params:&["자리","내용"], ret:"장면요소값" },
-    FunctionSig { name:"표준장면.평면", params:&["요소들","가로범위","세로범위"], ret:"장면값" },
-    FunctionSig { name:"표준시간.공통", params:&[], ret:"보개시간값" },
-    FunctionSig { name:"표준시간.고정마디", params:&["번호"], ret:"보개시간값" },
-    FunctionSig { name:"표준시간.상대마디", params:&["차이"], ret:"보개시간값" },
-    FunctionSig { name:"표준보기.장면", params:&["장면","시간"], ret:"보기값" },
-    FunctionSig {
-        name: "표준보기.결과표",
-        params: &["시간"],
-        ret: "보기값",
-    }, FunctionSig {
-        name: "표준보개.으뜸",
-        params: &["보기","시간"],
-        ret: "으뜸보개관계값",
-    }, FunctionSig {
-        name: "표준보개.겹",
-        params: &["보기", "기준", "순서","시간"],
-        ret: "겹보개관계값",
-    }, FunctionSig {
-        name: "표준보개.곁",
-        params: &["보기", "자리","시간"],
-        ret: "곁보개관계값",
-    }, FunctionSig {
-        name: "표준보개.돋",
-        params: &["대상", "보기법","시간"],
-        ret: "돋보개관계값",
-    }, FunctionSig {
-        name: "표준보개.짜임",
-        params: &["관계들"],
-        ret: "보개짜임값",
-    }, FunctionSig { name:"표준장면.그림", params:&["그림쓸감","가로범위","세로범위"], ret:"장면요소값" },
-    FunctionSig { name:"표준장면.면", params:&["꼭짓점들"], ret:"장면요소값" },
-    FunctionSig { name:"표준장면.카메라", params:&["자리","바라봄","위","투영","시야각"], ret:"장면요소값" },
-    FunctionSig { name:"표준장면.입체", params:&["요소들","카메라"], ret:"장면값" }]
-}
-
-/// Alpha2 logical snapshot query. Legacy physical input signatures are unchanged.
-pub fn logical_input_function_sigs() -> Vec<FunctionSig> {
-    vec![FunctionSig { name: "입력사상.사건들", params: &[], ret: "(묶음)차림" },
-        // A3-P4 PROVISIONAL explicit source-owned logical delivery bridge.
-        FunctionSig {name:"입력사상.알림결속",params:&["채널","알림씨","받는이"],ret:"없음"},
-        FunctionSig {name:"조작단계",params:&["순서"],ret:"글"}]
-}
-
 pub fn minimal_stdlib_sigs() -> Vec<FunctionSig> {
     let mut out = Vec::new();
     out.extend(string_function_sigs());
     out.extend(regex_function_sigs());
-    out.extend(language_core_collection_constructor_sigs());
     out.extend(list_function_sigs());
     out.extend(container_function_sigs());
     out.extend(stream_function_sigs());
@@ -1721,8 +1517,6 @@ pub fn minimal_stdlib_sigs() -> Vec<FunctionSig> {
     out.extend(logic_function_sigs());
     out.extend(age1_runtime_function_sigs());
     out.extend(numeric_type_constructor_sigs());
-    out.extend(view_function_sigs());
-    out.extend(logical_input_function_sigs());
     out
 }
 
@@ -1770,26 +1564,6 @@ mod tests {
         assert!(sigs.iter().any(|s| s.name == "큰바른수"));
         assert!(sigs.iter().any(|s| s.name == "나눔수"));
         assert!(sigs.iter().any(|s| s.name == "곱수"));
-    }
-
-    #[test]
-    fn collection_constructor_is_language_core_not_stdlib_provider() {
-        let list_sigs = list_function_sigs();
-        assert!(!list_sigs.iter().any(|sig| sig.name == "목록"));
-        assert!(!list_sigs.iter().any(|sig| sig.name == "차림"));
-
-        let callable_surface = minimal_stdlib_sigs();
-        assert!(callable_surface.iter().any(|sig| sig.name == "목록"));
-        assert!(callable_surface.iter().any(|sig| sig.name == "차림"));
-    }
-
-    #[test]
-    fn signature_types_use_canonical_applied_source_shape() {
-        let sigs = minimal_stdlib_sigs();
-        for sig in sigs {
-            assert!(!sig.params.iter().any(|param| param.contains('<')), "{}", sig.name);
-            assert!(!sig.ret.contains('<'), "{}", sig.name);
-        }
     }
 
     #[test]
@@ -2176,7 +1950,7 @@ mod tests {
             ("입력키?", &[][..], "글?"),
             ("입력키!", &[][..], "글"),
             ("입력사상.만들기", &["묶음?"][..], "입력사상"),
-            ("입력사상.방향", &["입력사상"][..], "(정수)차림"),
+            ("입력사상.방향", &["입력사상"][..], "차림<정수>"),
             ("입력사상.동작", &["입력사상", "이름"][..], "참거짓"),
         ] {
             let sig = sigs
@@ -2193,7 +1967,7 @@ mod tests {
         let sigs = minimal_stdlib_sigs();
         for (name, params, ret) in [
             ("블록조각.만들기", &["칸들"][..], "블록조각"),
-            ("블록조각.칸목록", &["블록조각"][..], "((정수)차림)차림"),
+            ("블록조각.칸목록", &["블록조각"][..], "차림<차림<정수>>"),
             ("블록조각.이동", &["블록조각", "dx", "dy"][..], "블록조각"),
             ("블록조각.회전", &["블록조각", "방향"][..], "블록조각"),
             (
@@ -2265,9 +2039,9 @@ mod tests {
     fn std_tetromino_catalog_stdlib_signatures_are_preserved() {
         let sigs = minimal_stdlib_sigs();
         for (name, params, ret) in [
-            ("테트로미노.이름목록", &[][..], "(글)차림"),
+            ("테트로미노.이름목록", &[][..], "차림<글>"),
             ("테트로미노.만들기", &["이름"][..], "블록조각"),
-            ("테트로미노.목록", &[][..], "(블록조각)차림"),
+            ("테트로미노.목록", &[][..], "차림<블록조각>"),
         ] {
             let sig = sigs
                 .iter()
@@ -2282,7 +2056,7 @@ mod tests {
     fn std_grid_line_stdlib_signatures_are_preserved() {
         let sigs = minimal_stdlib_sigs();
         for (name, params, ret) in [
-            ("격자줄.찬줄목록", &["격자", "빈값"][..], "(정수)차림"),
+            ("격자줄.찬줄목록", &["격자", "빈값"][..], "차림<정수>"),
             ("격자줄.지우기", &["격자", "빈값"][..], "묶음"),
         ] {
             let sig = sigs
@@ -2300,8 +2074,8 @@ mod tests {
         for (name, params, ret) in [
             ("낙하조각.만들기", &["조각", "x", "y"][..], "낙하조각"),
             ("낙하조각.조각", &["낙하조각"][..], "블록조각"),
-            ("낙하조각.위치", &["낙하조각"][..], "(정수)차림"),
-            ("낙하조각.배치", &["낙하조각"][..], "((정수)차림)차림"),
+            ("낙하조각.위치", &["낙하조각"][..], "차림<정수>"),
+            ("낙하조각.배치", &["낙하조각"][..], "차림<차림<정수>>"),
             ("낙하조각.이동", &["낙하조각", "dx", "dy"][..], "낙하조각"),
             ("낙하조각.회전", &["낙하조각", "방향"][..], "낙하조각"),
         ] {
@@ -2362,7 +2136,7 @@ mod tests {
             (
                 "격자게임보기.칸목록",
                 &["격자게임세션", "빈값", "낙하값"][..],
-                "(묶음)차림",
+                "차림<묶음>",
             ),
             (
                 "격자게임보기.문자판",
@@ -2373,7 +2147,7 @@ mod tests {
             (
                 "격자게임보기.보개목록",
                 &["격자게임세션", "빈값", "낙하값", "칸크기"][..],
-                "(묶음)차림",
+                "차림<묶음>",
             ),
             (
                 "격자게임보기.보개크기",
@@ -2397,7 +2171,7 @@ mod tests {
             (
                 "격자게임보기.보개목록",
                 &["격자게임세션", "빈값", "낙하값", "칸크기"][..],
-                "(묶음)차림",
+                "차림<묶음>",
             ),
             (
                 "격자게임보기.보개크기",
@@ -2451,7 +2225,7 @@ mod tests {
                     "칸크기",
                     "막힌값들",
                 ][..],
-                "(묶음)차림",
+                "차림<묶음>",
             ),
         ] {
             let sig = sigs

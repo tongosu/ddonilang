@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_first_run_onboarding_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_first_run_onboarding_v1"
 ONBOARDING = ROOT / "solutions" / "seamgrim_ui_mvp" / "samples" / "onboarding.json"
 SAMPLE_INDEX = ROOT / "solutions" / "seamgrim_ui_mvp" / "samples" / "index.json"
 SAMPLES_README = ROOT / "solutions" / "seamgrim_ui_mvp" / "samples" / "README.md"

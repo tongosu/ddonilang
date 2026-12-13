@@ -17,7 +17,7 @@ CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
-PACK = ROOT / "pack" / "roadmap_v2_post_sa1_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_post_sa1_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 NEXT_FRONTIER = PACK / "next_frontier.detjson"
 
@@ -87,7 +87,7 @@ def check_files() -> None:
         CONTRACT,
         NEXT_FRONTIER,
         ROOT / "docs" / "status" / "roadmap_v2" / "파-1_REPORT_20260508.md",
-        ROOT / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1" / "golden.jsonl",
         ROOT / "tests" / "run_jojo_case_card_schema_check.py",
         ROOT / "tests" / "run_econ_age4_ready_baseline_tax_ceiling_check.py",
         ROOT / "tests" / "run_roadmap_v2_sa1_bogae_graph_space2d_matrix_reconciliation_check.py",

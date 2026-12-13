@@ -1,6 +1,5 @@
 // lang/src/parser.rs
 use crate::ast::*;
-use crate::delivery::MessageTransfer;
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::normalizer::{NormalizationLevel, Normalizer};
 use crate::stdlib::minimal_stdlib_sigs;
@@ -10,201 +9,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub struct Parser {
-    piecewise_definitions: HashMap<NodeId, PiecewiseDefinition>,
     tokens: Vec<Token>,
-    source_epoch: SourceEpoch,
-    type_reference_sites: Option<Vec<(String,Span,bool)>>,
-    source: String,
     pos: usize,
     nid: u64,
     root_hide: bool,
     beat_depth: usize,
-    body_depth: usize,
     chaebi_forbidden_depth: usize,
-    declared_scopes: Vec<DeclaredNames>,
-    declared_type_scopes: Vec<HashMap<String, TypeRef>>,
+    declared_scopes: Vec<HashSet<String>>,
     seed_kind_stack: Vec<SeedKind>,
-    natural_foreach_ids: HashSet<NodeId>,
-    current_item_stack: Vec<(String, TypeRef, Span)>,
-    registered_forms: HashMap<String, String>,
-    registered_form_candidates: HashMap<String, Vec<NodeId>>,
-    registered_call_candidates: HashMap<NodeId, Vec<NodeId>>,
-    authored_call_candidates: HashMap<NodeId, Vec<NodeId>>,
-    authored_call_name_spans: HashMap<NodeId,Span>,
-    authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
-    authored_pin_label_spans: HashMap<NodeId,Span>,
-    static_structure_calls: HashMap<NodeId, StaticStructureBinding>,
-    static_algebra_calls: HashMap<NodeId, StaticAlgebraBinding>,
-    registered_call_spans: HashMap<NodeId, Span>,
-    registered_definitions: HashMap<NodeId, SeedDef>,
-    rd714_niladic_calls: HashMap<NodeId, String>,
-    explicitly_registered_owners: HashSet<String>,
-    product_definitions: HashMap<String, (NodeId, Vec<ParamPin>)>,
-    schema_categories: HashMap<String, SchemaCategory>,
-    schema_header_names: HashSet<String>,
-    schema_construction_nodes: HashSet<NodeId>,
-    sum_definitions: HashMap<String, Vec<SumBranchDecl>>,
-    bytes_calls: HashMap<NodeId, crate::bytes::BytesConversion>,
-    vc17_named_calls: HashMap<NodeId, crate::stdlib::vc17::Definition>,
-    atom_value_occurrences: HashMap<NodeId, AtomValueOccurrence>,
-    retirement_commands: HashMap<NodeId,RetirementCommandBinding>,
-    subject_reference_calls: HashMap<NodeId,SubjectReferenceCallBinding>,
-    manipulation_phase_calls: HashMap<NodeId,ManipulationPhaseCallBinding>,
-    mode: ParseMode,
-    public_callable_context: Option<std::sync::Arc<RegisteredPublicCallableContext>>,
-    public_callable_module: bool,
-    first_callable_ddl: bool,
-    first_callable_context: Option<std::sync::Arc<RegisteredFirstCallableContext>>,
-}
-
-/// Immutable compilation context; neither a source-profile version nor a
-/// persisted semantic identity. The original public source and exact DDL stay
-/// owned here, so callers cannot attach a binding from a different analysis.
-#[derive(Debug, Clone)]
-pub struct RegisteredFirstCallableContext {
-    pub(crate) original: crate::frontdoor::ModuleDirectiveFrontdoorResult,
-    pub(crate) projection: SeedDef,
-    pub(crate) ddl_source: String,
-    pub(crate) ddl_path: String,
-    pub(crate) activation:Option<FirstCallableModuleActivation>,
-    pub(crate) prefix_profile:Option<crate::ddl::CheckedFirstCallableProfile>,
-}
-#[derive(Debug,Clone)]
-pub(crate) struct FirstCallableModuleActivation {
-    pub profile:crate::ddl::CheckedFirstCallableProfile,
-    pub binding:crate::module_directive::ModuleDirectiveEntry,
-}
-
-impl RegisteredFirstCallableContext {
-    /// Checked lexical supply for module-request inspection only. This does
-    /// not satisfy activation; parsing a consumer still requires `옮김`.
-    pub fn with_prefix_profile(mut self,profile:crate::ddl::CheckedFirstCallableProfile)->Self{self.prefix_profile=Some(profile);self}
-
-    pub fn from_public_and_ddl(
-        original: crate::frontdoor::ModuleDirectiveFrontdoorResult,
-        ddl_source: &str, ddl_path: &str,
-        language_profile_identity: &str, registration_revision: u32,
-    ) -> Result<Self, ParseError> {
-        let fail = |span, message: &str| ParseError { span, message: message.into() };
-        if !(ddl_path.ends_with(".ddl") || ddl_path.ends_with(".옮김")) {
-            return Err(fail(Span::new(0, 0), "E_DDL_EXTENSION_UNSUPPORTED: .ddl 또는 .옮김이 필요합니다"));
-        }
-        let binding = crate::ddl::bind_first_callable_ja_declaration(
-            &original, language_profile_identity, registration_revision,
-        ).map_err(|e| ParseError { span: e.span, message: format!("{}: {}", e.code, e.message) })?;
-        let tokens = Lexer::with_first_callable_registration(ddl_source, &binding)
-            .and_then(|mut lexer| lexer.tokenize())
-            .map_err(|e| fail(Span::new(e.pos, e.pos + ddl_source[e.pos..].chars().next().map_or(0, char::len_utf8)), &e.message))?;
-        let mut parser = Parser::new_v25_with_mode(tokens, ParseMode::Strict);
-        parser.source = ddl_source.into();
-        parser.first_callable_ddl = true;
-        let projection = parser.parse_seed_def()?;
-        if !parser.is_at_end() {
-            return Err(parser.error("E_DDL_FIRST_EXTRA_DECLARATION: 첫 범위의 공개 함수 하나만 필요합니다"));
-        }
-        let registry = crate::ddl::FIRST_CALLABLE_JA_REGISTRATION;
-        if projection.canonical_name != registry.callable_name || !projection.alternate_forms.is_empty()
-            || projection.seed_kind != SeedKind::Semssi || projection.body.is_some()
-            || projection.result_type != Some(TypeRef::Named(registry.rational_type_name.into()))
-            || projection.params.len() != 2
-        {
-            return Err(fail(projection.span, "E_DDL_FIRST_PROJECTION_MISMATCH: 실제 원본의 전체 공개 선언과 일치해야 합니다"));
-        }
-        for (index, pin) in projection.params.iter().enumerate() {
-            if pin.pin_name != registry.pin_names[index] || pin.optional || pin.default_value.is_some()
-                || pin.type_ref != TypeRef::Named(registry.rational_type_name.into())
-                || pin.josa_list.as_slice() != [registry.pin_particles[index]]
-            {
-                return Err(fail(pin.span, "E_DDL_FIRST_PIN_PROJECTION_MISMATCH: 필수 핀·타입·역할을 모두 투영해야 합니다"));
-            }
-        }
-        Ok(Self { original, projection, ddl_source: ddl_source.into(), ddl_path: ddl_path.into(),activation:None,prefix_profile:None })
-    }
-
-    /// Compilation-only handoff. Tool's original module/G1 owner remains
-    /// responsible for exported-DDL and durable admission; no serde success.
-    pub fn with_module_activation(mut self,profile:crate::ddl::CheckedFirstCallableProfile,
-        binding:crate::module_directive::ModuleDirectiveEntry)->Result<Self,ParseError>{
-        if binding.local_name.is_empty()||binding.target.is_empty(){return Err(ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_BINDING_REQUIRED".into()});}
-        self.activation=Some(FirstCallableModuleActivation{profile,binding});Ok(self)
-    }
-    pub fn original_public(&self) -> &crate::frontdoor::ModuleDirectiveFrontdoorResult { &self.original }
-    pub fn ddl_source(&self) -> &str { &self.ddl_source }
-    pub fn ddl_path(&self) -> &str { &self.ddl_path }
-    pub fn projection(&self) -> &SeedDef { &self.projection }
-}
-/// Compilation-only whole-public correspondence. Durable identities and
-/// actual export admission remain with the tool's checked source owner.
-#[derive(Debug,Clone)]
-pub struct PublicCallableBinding {
-    pub definition:String,pub pin_identities:Vec<String>,pub original:SeedDef,
-    pub source_path:String,pub source_text:String,
-}
-#[derive(Debug,Clone)]
-pub struct RegisteredPublicCallableContext {
-    pub(crate) profile:crate::ddl::RegisteredSuccessorProfile,
-    pub(crate) bindings:Vec<PublicCallableBinding>,
-    pub(crate) projections:Vec<SeedDef>,pub(crate) ddl_source:String,pub(crate) ddl_path:String,
-    pub(crate) activation:Option<crate::module_directive::ModuleDirectiveEntry>,
-    pub(crate) next_node:u64,
-    pub(crate) consumer_j1:Option<crate::ddl::CheckedJ1Profile>,
-}
-impl RegisteredPublicCallableContext {
-    pub fn from_public_and_ddl(profile:crate::ddl::RegisteredSuccessorProfile,
-        bindings:Vec<PublicCallableBinding>,ddl_source:&str,ddl_path:&str,next_node:u64,
-    )->Result<Self,ParseError>{
-        let fail=|message:&str|ParseError{span:Span::new(0,ddl_source.len()),message:message.into()};
-        if profile.is_logic_builtin(){return Err(fail("E_DDL_PUBLIC_PROFILE_KIND"));}
-        if !(ddl_path.ends_with(".ddl")||ddl_path.ends_with(".옮김"))||ddl_source.len()>16384||bindings.is_empty()
-            ||bindings.len()!=profile.surfaces().len(){return Err(fail("E_DDL_PUBLIC_COVERAGE"));}
-        let tokens=Lexer::with_public_callable_projection(ddl_source,&profile,true)
-            .and_then(|mut lexer|lexer.tokenize()).map_err(|e|ParseError{span:Span::new(e.pos,e.pos+ddl_source.get(e.pos..).and_then(|s|s.chars().next()).map_or(0,char::len_utf8)),message:e.message})?;
-        let mut parser=Parser::new_v25_with_mode(tokens,ParseMode::Strict);parser.source=ddl_source.into();parser.first_callable_ddl=true;
-        let mut projections=Vec::new();
-        while !parser.is_at_end(){projections.push(parser.parse_seed_def()?);if projections.len()>128{return Err(fail("E_DDL_PUBLIC_LIMIT"));}}
-        if projections.len()!=bindings.len(){return Err(fail("E_DDL_PUBLIC_COVERAGE"));}
-        let mut ids=HashSet::new();let mut originals=HashSet::new();
-        for row in profile.surfaces(){
-            let matched=bindings.iter().filter(|binding|binding.definition==row.identity).collect::<Vec<_>>();
-            if matched.len()!=1||!ids.insert(row.identity.clone()){return Err(fail("E_DDL_PUBLIC_DEFINITION_OWNER"));}
-            let binding=matched[0];let original=&binding.original;
-            if !originals.insert(original.canonical_name.clone())||original.seed_kind!=SeedKind::Semssi||original.body.is_none()||!original.type_params.is_empty()||original.proof_header.is_some()||!original.modifiers.is_empty()
-                ||original.params.len()!=row.pins.len()||binding.pin_identities.len()!=row.pins.len()
-                ||original.result_type!=Some(TypeRef::Named("나눔수".into())){return Err(fail("E_DDL_PUBLIC_ORIGINAL_REQUIRED"));}
-            let found=projections.iter().filter(|projection|projection.canonical_name==row.surface).collect::<Vec<_>>();
-            if found.len()!=1{return Err(fail("E_DDL_PUBLIC_COVERAGE"));}let projection=found[0];
-            if projection.seed_kind!=SeedKind::Semssi||projection.body.is_some()||!projection.alternate_forms.is_empty()||!projection.type_params.is_empty()||projection.proof_header.is_some()||!projection.modifiers.is_empty()
-                ||projection.params.len()!=row.pins.len()||projection.result_type!=Some(TypeRef::Named("有理数".into())){return Err(fail("E_DDL_PUBLIC_PROJECTION"));}
-            for (index,pin) in row.pins.iter().enumerate(){
-                let original_pin=&original.params[index];let projected=&projection.params[index];
-                if binding.pin_identities[index]!=pin.identity||original_pin.optional||original_pin.default_value.is_some()
-                    ||original_pin.type_ref!=TypeRef::Named("나눔수".into())||projected.pin_name!=pin.surface
-                    ||projected.type_ref!=TypeRef::Named("有理数".into())||projected.optional||projected.default_value.is_some()
-                    ||projected.josa_list.as_slice()!=[pin.particle.as_str()]{return Err(ParseError{span:projected.span,message:"E_DDL_PUBLIC_PIN_OWNER".into()});}
-            }
-        }
-        Ok(Self{profile,bindings,projections,ddl_source:ddl_source.into(),ddl_path:ddl_path.into(),activation:None,consumer_j1:None,next_node})
-    }
-    pub fn profile(&self)->&crate::ddl::RegisteredSuccessorProfile{&self.profile}
-    pub fn ddl_source(&self)->&str{&self.ddl_source}
-    pub fn ddl_path(&self)->&str{&self.ddl_path}
-    pub fn bindings(&self)->&[PublicCallableBinding]{&self.bindings}
-    /// Selected by the verified consumer artifact, never by a header alone.
-    pub fn with_consumer_j1(mut self,profile:Option<crate::ddl::CheckedJ1Profile>)->Self {
-        self.consumer_j1=profile;self
-    }
-    pub fn consumer_j1(&self)->Option<crate::ddl::CheckedJ1Profile>{self.consumer_j1}
-    pub fn with_module_activation(mut self,binding:crate::module_directive::ModuleDirectiveEntry)->Result<Self,ParseError>{
-        if binding.local_name.is_empty()||binding.target.is_empty(){return Err(ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_BINDING_REQUIRED".into()});}
-        self.activation=Some(binding);Ok(self)
-    }
-}
-
-#[derive(Clone,Default)]
-struct DeclaredNames {
-    // Keep root-hide authorization distinct from ordinary value bindings.
-    explicit: HashSet<String>,
-    ordinary: HashSet<String>,
 }
 struct ArgSuffix {
     josa: Option<String>,
@@ -217,12 +29,7 @@ enum ParsedTypeOperand {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseMode {
-    SuccessorDefault,
-    HistoricalMigrationEvidence,
-}
-impl ParseMode {
-    #[allow(non_upper_case_globals)]
-    pub const Strict: Self = Self::SuccessorDefault;
+    Strict,
 }
 #[derive(Debug, Clone, Copy)]
 enum DimState {
@@ -230,684 +37,39 @@ enum DimState {
     Unknown,
 }
 impl Parser {
-    /// Compiler-local syntax provenance for a known AST type prefix. This
-    /// invokes the same grammar without adding a type resolver or public wire.
-    /// A separate parser owns these sites, so speculative program lookahead
-    /// cannot leave ghost type occurrences in a completed module.
-    pub fn parse_type_reference_prefix(source:&str,tokens:Vec<Token>)
-        ->Result<(TypeRef,Vec<(String,Span,bool)>),ParseError> {
-        let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);
-        parser.source=source.into();parser.type_reference_sites=Some(Vec::new());
-        let ty=parser.parse_type_ref()?;
-        Ok((ty,parser.type_reference_sites.take().unwrap_or_default()))
-    }
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self::new_with_mode(tokens, ParseMode::SuccessorDefault)
+        Self::new_with_mode(tokens, ParseMode::Strict)
     }
-    pub fn new_with_mode(tokens: Vec<Token>, mode: ParseMode) -> Self {
-        Self::new_with_epoch(tokens, SourceEpoch::PreV25, mode)
-    }
-    pub fn new_v25_with_mode(tokens: Vec<Token>, mode: ParseMode) -> Self {
-        Self::new_with_epoch(tokens, SourceEpoch::V25, mode)
-    }
-    fn new_with_epoch(tokens: Vec<Token>, source_epoch: SourceEpoch, mode: ParseMode) -> Self {
+    pub fn new_with_mode(tokens: Vec<Token>, _mode: ParseMode) -> Self {
         Self {
             tokens,
-            source_epoch,
-            type_reference_sites:None,
-            piecewise_definitions: HashMap::new(),
-            source: String::new(),
             pos: 0,
             nid: 1,
             root_hide: false,
             beat_depth: 0,
-            body_depth: 0,
             chaebi_forbidden_depth: 0,
-            declared_scopes: vec![DeclaredNames::default()],
-            declared_type_scopes: vec![HashMap::new()],
+            declared_scopes: vec![HashSet::new()],
             seed_kind_stack: Vec::new(),
-            natural_foreach_ids: HashSet::new(),
-            current_item_stack: Vec::new(),
-            registered_forms: HashMap::new(),
-            registered_form_candidates: HashMap::new(),
-            registered_call_candidates: HashMap::new(),
-            authored_call_candidates: HashMap::new(),
-            authored_call_name_spans: HashMap::new(),
-            authored_argument_order: HashMap::new(),
-            authored_pin_label_spans: HashMap::new(),
-                static_structure_calls: HashMap::new(),
-                static_algebra_calls: HashMap::new(),
-            registered_call_spans: HashMap::new(),
-            registered_definitions: HashMap::new(),
-            rd714_niladic_calls: HashMap::new(),
-            explicitly_registered_owners: HashSet::new(),
-            product_definitions: HashMap::new(),
-            schema_categories: HashMap::new(),
-            schema_header_names: HashSet::new(),
-            schema_construction_nodes: HashSet::new(),
-            sum_definitions: HashMap::new(),
-            bytes_calls: HashMap::new(),
-            vc17_named_calls: HashMap::new(),
-            atom_value_occurrences: HashMap::new(),
-            retirement_commands: HashMap::new(),
-            subject_reference_calls: HashMap::new(),
-            manipulation_phase_calls: HashMap::new(),
-            mode,
-            public_callable_context: None,
-            public_callable_module: false,
-            first_callable_ddl: false,
-            first_callable_context: None,
         }
     }
-
-    /// Reparse retained original tails through the same V25 parser, carrying
-    /// one compilation-node counter across files; no source concatenation or
-    /// path-derived semantic identity is used.
-    pub fn parse_public_original_tail(source:&str,path:&str,next_node:u64)->Result<(CanonProgram,u64),ParseError>{
-        let tokens=Lexer::new(source).tokenize().map_err(|e|ParseError{span:Span::new(e.pos,e.pos+1),message:e.message})?;
-        let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);parser.nid=next_node;
-        let program=parser.parse_program(source.into(),path.into())?;Ok((program,parser.nid))
-    }
-    pub fn parse_with_public_callable_context(source:&str,path:&str,context:std::sync::Arc<RegisteredPublicCallableContext>)->Result<CanonProgram,ParseError>{
-        Self::parse_public_callable_consumer(source,path,context,false)
-    }
-
-    /// Internal building block for a linked J1 module; this does not select
-    /// an execution entry or accept a storage carrier.
-    pub fn parse_with_public_callable_module_context(
-        source:&str,path:&str,context:std::sync::Arc<RegisteredPublicCallableContext>,
-    )->Result<CanonProgram,ParseError>{
-        if context.consumer_j1().is_none(){
-            return Err(ParseError{span:Span::new(0,0),message:"E_J1_PROFILE_REQUIRED".into()});
-        }
-        Self::parse_public_callable_consumer(source,path,context,true)
-    }
-
-    /// Collect only local, uniquely declared targets before validating a module export.
-    pub fn j1_local_export_targets(
-        source: &str,
-        path: &str,
-        syntax: crate::ddl::CheckedJ1Profile,
-    ) -> Result<std::collections::BTreeSet<String>, ParseError> {
-        let program = Self::parse_unlinked_j1_module(source, path, syntax)?;
-        Ok(Self::local_export_targets(&program))
-    }
-
-    fn local_export_targets(program: &CanonProgram) -> std::collections::BTreeSet<String> {
-        let mut counts = HashMap::new();
-        for TopLevelItem::SeedDef(seed) in &program.items {
-            let (count, has_body) = counts.entry(seed.canonical_name.as_str()).or_insert((0, false));
-            *count += 1;
-            *has_body |= seed.body.is_some();
-        }
-        counts.into_iter()
-            .filter(|(_, (count, has_body))| *count == 1 && *has_body)
-            .map(|(name, _)| name.to_owned())
-            .collect()
-    }
-
-    pub fn public_callable_module_prefix(
-        source: &str,
-        path: &str,
-        context: &RegisteredPublicCallableContext,
-    ) -> Result<crate::ModuleDirectiveDocument, ParseError> {
-        Self::public_callable_consumer_tokens(source, path, context, true)
-            .map(|(document, _)| document)
-    }
-
-    fn public_callable_consumer_tokens(
-        source: &str,
-        path: &str,
-        context: &RegisteredPublicCallableContext,
-        module: bool,
-    ) -> Result<(crate::ModuleDirectiveDocument, Vec<Token>), ParseError> {
-        let activation=context.activation.as_ref().ok_or_else(||ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
-        let mut directive_context = crate::ModuleDirectiveContext::default()
-            .with_known_imports([activation.target.clone()]);
-        if module {
-            let syntax = context.consumer_j1().ok_or_else(|| ParseError {
-                span: Span::new(0, 0), message: "E_J1_PROFILE_REQUIRED".into(),
-            })?;
-            directive_context = directive_context.with_public_definitions(
-                Self::j1_local_export_targets(source, path, syntax)?,
-            );
-        }
-        let (document,tokens)=crate::module_directive::public_callable_module_tokens(source,path,&directive_context,&context)?;
-        let imports=document.imports.as_ref().ok_or_else(||ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
-        let request=imports.translation.as_ref().ok_or_else(||ParseError{span:imports.span,message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
-        if imports.entries.as_slice()!=std::slice::from_ref(activation)||(!module && document.exports.is_some())
-            ||request.target_language!=context.profile.canonical_name()||request.target_version!=context.profile.version(){return Err(ParseError{span:imports.span,message:"E_DDL_ACTIVATION_OWNER_OR_PROFILE".into()});}
-        Ok((document, tokens))
-    }
-
-    fn parse_public_callable_consumer(
-        source:&str,path:&str,context:std::sync::Arc<RegisteredPublicCallableContext>,module:bool,
-    )->Result<CanonProgram,ParseError>{
-        let (document, tokens) = Self::public_callable_consumer_tokens(source, path, &context, module)?;
-        let start=source.len()-document.declaration_source.len();
-        let tokens=tokens.into_iter().filter(|token|token.span.start>=start).collect::<Vec<_>>();
-        let syntax=context.consumer_j1();
-        let shows=tokens.iter().filter(|t|matches!(t.kind,TokenKind::KwBoyeojugi)&&t.raw=="表示")
-            .map(|t|t.span.start).collect::<Vec<_>>();
-        let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);
-        parser.nid=context.next_node;parser.public_callable_context=Some(context);
-        parser.public_callable_module=module;
-        let mut program=parser.parse_program(source.into(),path.into())?;
-        if let Some(syntax)=syntax {
-            crate::canonicalizer::resolve_j1_type_roles(&mut program,syntax)?;
-            resolve_j1_expression_roles(&mut program,&shows)?;
-        }
-        Ok(program)
-    }
-
-    pub fn parse_with_first_callable_context(
-        source: &str, path: &str, context: std::sync::Arc<RegisteredFirstCallableContext>,
-    ) -> Result<CanonProgram, ParseError> {
-        let binding = crate::ddl::bind_first_callable_ja_declaration(
-            &context.original, crate::ddl::FIRST_CALLABLE_JA_REGISTRATION.language_profile_identity,
-            crate::ddl::FIRST_CALLABLE_JA_REGISTRATION.registration_revision,
-        ).map_err(|e| ParseError { span: e.span, message: format!("{}: {}", e.code, e.message) })?;
-        let tokens=if let Some(activation)=&context.activation {
-            let directive_context=crate::module_directive::ModuleDirectiveContext::default().with_known_imports([activation.binding.target.clone()]);
-            let (document,tokens)=crate::module_directive::first_callable_module_tokens(source,path,&directive_context,&context)?;
-            let imports=document.imports.as_ref().ok_or_else(||ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
-            let request=imports.translation.as_ref().ok_or_else(||ParseError{span:imports.span,message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
-            let profile=crate::ddl::resolve_first_callable_profile_name(&request.target_language,&request.target_version)
-                .map_err(|e|ParseError{span:request.span,message:e.to_string()})?;
-            if imports.entries.as_slice()!=[activation.binding.clone()] || document.exports.is_some()
-                ||profile.identity()!=activation.profile.identity()||profile.version()!=activation.profile.version(){
-                return Err(ParseError{span:imports.span,message:"E_DDL_ACTIVATION_OWNER_OR_PROFILE: 명시된 실제 모듈·말씨 판본과 다릅니다".into()});
-            }
-            let start=source.len()-document.declaration_source.len();
-            tokens.into_iter().filter(|token|token.span.start>=start).collect()
-        } else {
-            Lexer::with_first_callable_registration(source, &binding).and_then(|mut lexer| lexer.tokenize())
-                .map_err(|e| ParseError { span: Span::new(e.pos, e.pos + source[e.pos..].chars().next().map_or(0, char::len_utf8)), message: e.message })?
-        };
-        let mut parser = Self::new_v25_with_mode(tokens, ParseMode::Strict);
-        parser.nid = context.original.declaration_program.as_ref().unwrap().id.checked_add(1)
-            .ok_or_else(|| ParseError { span: Span::new(0, 0), message: "E_DDL_NODE_LIMIT".into() })?;
-        parser.first_callable_context = Some(context);
-        parser.parse_program(source.into(), path.into())
-    }
-    fn is_sum_match_stmt_start(&self) -> bool {
-        self.sum_match_boundary().is_some()
-    }
-
-    // RD-613 owns a general Expression subject, not an identifier-only form.
-    // Locate its grammatical boundary without rewriting authored source.
-    fn sum_match_boundary(&self) -> Option<(usize,Option<usize>)> {
-        let word=|kind:&TokenKind,text:&str|matches!(kind,TokenKind::Ident(name)|TokenKind::Josa(name) if name==text);
-        let mut depth=0usize;
-        for index in self.pos..self.tokens.len() {
-            let token=&self.tokens[index];
-            if depth==0 {
-                let followed_by_body=self.tokens.get(index+1).is_some_and(|next|word(&next.kind,"따라"))
-                    && self.tokens.get(index+2).is_some_and(|next|matches!(next.kind,TokenKind::LBrace));
-                if followed_by_body && index>self.pos && word(&token.kind,"에") {
-                    return Some((index,None));
-                }
-                if followed_by_body && matches!(&token.kind,TokenKind::Ident(name) if name.len()>'에'.len_utf8() && name.ends_with('에')) {
-                    return Some((index+1,Some(index)));
-                }
-                match &token.kind {
-                    TokenKind::Eof|TokenKind::Semicolon|TokenKind::Arrow|TokenKind::Define => return None,
-                    TokenKind::Dot => {
-                        let postfix=self.tokens.get(index.wrapping_sub(1)).is_some_and(|previous|previous.span.end==token.span.start)
-                            && self.tokens.get(index+1).is_some_and(|next|next.span.start==token.span.end
-                                && matches!(next.kind,TokenKind::Ident(_)|TokenKind::BranchRole(_)));
-                        if !postfix {return None;}
-                    }
-                    _=>{}
-                }
-            }
-            match &token.kind {
-                TokenKind::LParen|TokenKind::LBracket|TokenKind::LBrace=>depth+=1,
-                TokenKind::RParen|TokenKind::RBracket|TokenKind::RBrace=>{
-                    if depth==0 {return None;}
-                    depth-=1;
-                }
-                _=>{}
-            }
-        }
-        None
-    }
-
-    fn is_sum_definition_stmt_start(&self) -> bool {
-        self.check_ident()
-            && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Colon))
-            && self.peek_kind_n_is(2, |kind| matches!(kind, TokenKind::KwGallaessi))
-            && self.peek_kind_n_is(3, |kind| matches!(kind, TokenKind::Define))
-    }
-
-    fn parse_sum_definition_stmt(&mut self) -> Result<Stmt, ParseError> {
-        let start = self.current_span();
-        let name = self.expect_ident("고름씨 이름")?.raw.clone();
-        if self.sum_definitions.contains_key(&name) {
-            return Err(ParseError {
-                span: start,
-                message: format!("E_SUM_DEFINITION_DUPLICATE: `{name}` 고름씨가 이미 선언되었습니다"),
-            });
-        }
-        self.expect(&TokenKind::Colon, ":")?;
-        if self.current().raw!="고름씨" {
-            return Err(self.error("E_SUM_DEFINITION_KIND: 고름씨 선언에는 `고름씨`를 사용해야 합니다"));
-        }
-        self.expect(&TokenKind::KwGallaessi, "고름씨")?;
-        self.expect(&TokenKind::Define, ":=")?;
-        self.expect(&TokenKind::LBrace, "{")?;
-        let mut branches = Vec::new();
-        let mut branch_names = HashSet::new();
-        while !self.check(&TokenKind::RBrace) {
-            let branch_start = self.current_span();
-            let branch_token = match self.current().kind.clone() {
-                TokenKind::BranchRole(branch) => {
-                    let token = self.advance();
-                    (branch, self.to_ast_span(token.span))
-                }
-                _ => return Err(self.error("E_SUM_SCHEMA_BRANCH_NAME_REQUIRED: 고름씨 선언 안에는 소유자 접두어 없이 `$이름`을 사용해야 합니다")),
-            };
-            if !branch_names.insert(branch_token.0.clone()) {
-                return Err(ParseError {
-                    span: branch_token.1,
-                    message: format!("E_SUM_BRANCH_DUPLICATE: `{name}.${}` 갈래가 중복되었습니다", branch_token.0),
-                });
-            }
-            let mut payload = Vec::new();
-            if self.check(&TokenKind::LParen) {
-                self.advance();
-                let mut pins=HashSet::new();
-                loop {
-                    let binder_token = self.expect_ident("고름씨 값 갈래 받는 이름")?;
-                    let binder = binder_token.raw.clone();
-                    if !pins.insert(binder.clone()) {
-                        return Err(ParseError {span:self.to_ast_span(binder_token.span),
-                            message:format!("E_SUM_PAYLOAD_PIN_DUPLICATE: 갈래 받는 이름이 중복되었습니다: {binder}")});
-                    }
-                    self.expect(&TokenKind::Colon, ":")?;
-                    let type_ref = self.parse_type_ref()?;
-                    payload.push(SumBranchPayload {
-                        binder, binder_span:self.to_ast_span(binder_token.span), type_ref,
-                    });
-                    if !self.check(&TokenKind::Comma) {break;}
-                    self.advance();
-                }
-                self.expect(&TokenKind::RParen, ")")?;
-            }
-            self.expect(&TokenKind::Dot, ".")?;
-            branches.push(SumBranchDecl {
-                id: self.next_id(),
-                span: branch_start.merge(&self.previous_span()),
-                name: branch_token.0,
-                payload,
-            });
-        }
-        if branches.is_empty() {
-            return Err(ParseError {
-                span: start,
-                message: "E_SUM_BRANCH_REQUIRED: 고름씨에는 하나 이상의 갈래가 필요합니다".to_string(),
-            });
-        }
-        self.expect(&TokenKind::RBrace, "}")?;
-        let mood = self.consume_stmt_terminator()?;
-        self.sum_definitions.insert(name.clone(), branches.clone());
-        Ok(Stmt::SumDefinition {
-            id: self.next_id(),
-            span: start.merge(&self.previous_span()),
-            mood,
-            name,
-            branches,
-        })
-    }
-
-    fn sum_branch_schemas(&self,owner:&str,applied:Option<&TypeRef>,span:Span)
-        ->Result<Vec<crate::sum_owner::ResolvedSumBranch>,ParseError> {
-        if let Some(kind)=applied {
-            return crate::sum_owner::resolve_applied_sum_owner(kind,span)
-                .map(|resolved|resolved.branches).map_err(|message|ParseError{span,message});
-        }
-        self.sum_definitions.get(owner).map(|branches|branches.iter().map(|branch|
-            crate::sum_owner::ResolvedSumBranch{name:branch.name.clone(),payload:branch.payload.clone()}).collect())
-            .ok_or_else(||ParseError{span,message:format!("E_SUM_OWNER_UNKNOWN: `{owner}` 고름씨가 선언되지 않았습니다")})
-    }
-
-    fn parse_sum_branch_value(&mut self,owner:String,applied_owner:Option<TypeRef>,start:Span)->Result<Expr,ParseError> {
-        let branch_token=self.advance();
-        let TokenKind::BranchRole(branch)=branch_token.kind.clone() else {return Err(self.error("owner.$갈래"));};
-        let definitions=self.sum_branch_schemas(&owner,applied_owner.as_ref(),start)?;
-        let declaration=definitions.iter().find(|schema|schema.name==branch)
-            .ok_or_else(||ParseError{span:self.to_ast_span(branch_token.span),message:format!("E_SUM_BRANCH_UNKNOWN: `{owner}.${branch}` 갈래가 선언되지 않았습니다")})?;
-        let mut payload=Vec::new();
-        if self.check(&TokenKind::LParen) {
-            if declaration.payload.is_empty() {return Err(ParseError{span:self.current_span(),
-                message:format!("E_SUM_BRANCH_NULLARY_PAYLOAD: `{owner}.${branch}`는 값을 받지 않는 갈래입니다")});}
-            self.advance();
-            let mut supplied=HashSet::new();
-            loop {
-                let pin_span=self.current_span();
-                let pin=self.expect_ident("고름씨 값 이름")?.raw.clone();
-                if !declaration.payload.iter().any(|schema|schema.binder==pin) {return Err(ParseError{span:pin_span,
-                    message:format!("E_SUM_BRANCH_PAYLOAD_PIN: `{owner}.${branch}`에 선언되지 않은 값 이름입니다: {pin}")});}
-                if !supplied.insert(pin.clone()) {return Err(ParseError{span:pin_span,
-                    message:format!("E_SUM_BRANCH_PAYLOAD_DUPLICATE: 값 이름이 중복되었습니다: {pin}")});}
-                self.expect(&TokenKind::Equals,"=")?;
-                let value=self.parse_expr()?;
-                payload.push(SumPayloadArgument{pin,span:pin_span,value});
-                if !self.check(&TokenKind::Comma) {break;}
-                self.advance();
-            }
-            self.expect(&TokenKind::RParen,")")?;
-        }
-        if declaration.payload.len()!=payload.len() {return Err(ParseError{span:self.to_ast_span(branch_token.span),
-            message:format!("E_SUM_BRANCH_PAYLOAD_REQUIRED: `{owner}.${branch}`에는 명시적 값이 필요합니다")});}
-        Ok(Expr::new(self.next_id(),start.merge(&self.previous_span()),
-            ExprKind::SumBranchValue{owner,applied_owner,branch,payload}))
-    }
-
-    fn try_parse_sum_match_stmt(&mut self) -> Result<Option<Stmt>, ParseError> {
-        let Some((boundary,attached))=self.sum_match_boundary() else {return Ok(None);};
-        let start = self.current_span();
-        let marker=std::mem::replace(&mut self.tokens[boundary].kind,TokenKind::Eof);
-        let original=attached.map(|index|(index,self.tokens[index].clone()));
-        if let Some(index)=attached {
-            let stem=self.tokens[index].raw.strip_suffix('에').expect("attached case suffix").to_string();
-            self.tokens[index].raw=stem.clone();
-            self.tokens[index].kind=TokenKind::Ident(stem);
-            self.tokens[index].span.end-='에'.len_utf8();
-        }
-        let parsed=self.parse_expr();
-        self.tokens[boundary].kind=marker;
-        if let Some((index,token))=original {self.tokens[index]=token;}
-        let subject=parsed?;
-        if self.pos!=boundary {return Err(self.error("E_SUM_MATCH_SUBJECT_EXPRESSION: `에 따라` 앞에는 하나의 식이 필요합니다"));}
-        if attached.is_none() {
-            self.advance(); // 에
-        }
-        self.advance(); // 따라
-        self.expect(&TokenKind::LBrace, "{")?;
-
-        let mut arms = Vec::new();
-        let mut arm_names = HashSet::new();
-        let mut match_owner: Option<String> = None;
-        let mut match_branches=Vec::new();
-        let mut default_body = None;
-        while !self.check(&TokenKind::RBrace) {
-            if self.check(&TokenKind::KwAniramyeon) {
-                if self.current().raw!="아니면" {
-                    return Err(self.error("E_SUM_MATCH_DEFAULT_RAW: 고름씨 기본 갈래에는 `아니면`만 사용할 수 있습니다"));
-                }
-                if default_body.is_some() {
-                    return Err(ParseError {
-                        span: self.current_span(),
-                        message: "E_SUM_MATCH_DEFAULT_DUPLICATE: `아니면`은 한 번만 허용됩니다".to_string(),
-                    });
-                }
-                self.advance();
-                let body = self.parse_body()?;
-                self.consume_stmt_terminator()?;
-                default_body = Some(body);
-                if !self.check(&TokenKind::RBrace) {
-                    return Err(ParseError {
-                        span: self.current_span(),
-                        message: "E_SUM_MATCH_DEFAULT_LAST: `아니면`은 마지막 갈래여야 합니다".to_string(),
-                    });
-                }
-                break;
-            }
-
-            let arm_start = self.current_span();
-            let owner_span=self.current_span();
-            let (owner,applied_owner)=if self.check(&TokenKind::LParen) {
-                let kind=self.parse_type_ref()?;
-                let resolved=crate::sum_owner::resolve_applied_sum_owner(&kind,owner_span)
-                    .map_err(|message|ParseError{span:owner_span,message})?;
-                (resolved.key,Some(resolved.type_ref))
-            } else {(self.expect_ident("고름씨 소유자")?.raw.clone(),None)};
-            self.expect_adjacent_dot(self.previous_span().end)?;
-            let branch_token = match self.current().kind.clone() {
-                TokenKind::BranchRole(branch) => {
-                    let token = self.advance();
-                    (branch, token)
-                }
-                _ => return Err(self.error("owner.$갈래")),
-            };
-            let branch = branch_token.0;
-            let branch_span = self.to_ast_span(branch_token.1.span);
-            let definitions = self.sum_branch_schemas(&owner,applied_owner.as_ref(),owner_span)?;
-            let declaration = definitions.iter().find(|candidate| candidate.name == branch).cloned().ok_or_else(|| ParseError {
-                span: branch_span,
-                message: format!("E_SUM_BRANCH_UNKNOWN: `{owner}.${branch}` 갈래가 선언되지 않았습니다"),
-            })?;
-            if let Some(expected_owner) = &match_owner {
-                if expected_owner != &owner {
-                    return Err(ParseError {
-                        span: owner_span,
-                        message: "E_SUM_MATCH_OWNER_MISMATCH: 한 `에 따라` 문장은 하나의 정확한 고름씨 소유자만 다룰 수 있습니다".to_string(),
-                    });
-                }
-            } else {
-                match_owner = Some(owner.clone());
-                match_branches=definitions.iter().map(|branch|branch.name.clone()).collect();
-            }
-            if !arm_names.insert(branch.clone()) {
-                return Err(ParseError {
-                    span: branch_span,
-                    message: format!("E_SUM_MATCH_BRANCH_DUPLICATE: `{owner}.${branch}` 갈래가 중복되었습니다"),
-                });
-            }
-            let mut binder = Vec::new();
-            if self.check(&TokenKind::LParen) {
-                if declaration.payload.is_empty() {
-                    return Err(ParseError {
-                        span: self.current_span(),
-                        message: format!("E_SUM_MATCH_NULLARY_BINDER: `{owner}.${branch}`는 값을 받지 않는 갈래입니다"),
-                    });
-                }
-                self.advance();
-                if self.check(&TokenKind::RParen) {
-                    return Err(self.error("E_SUM_MATCH_BINDER_EMPTY: 받는 이름 목록은 비워 둘 수 없습니다"));
-                }
-                let mut selected=HashSet::new();
-                loop {
-                let token = self.expect_ident("값 갈래 받는 이름")?;
-                let pin = token.raw.clone();
-                if !declaration.payload.iter().any(|schema|schema.binder==pin) {
-                    return Err(ParseError {
-                        span: self.to_ast_span(token.span),
-                        message: format!("E_SUM_MATCH_BINDER_UNKNOWN: `{owner}.${branch}`의 선언된 받는 이름만 선택할 수 있습니다: {pin}"),
-                    });
-                }
-                if !selected.insert(pin.clone()) {
-                    return Err(ParseError {span:self.to_ast_span(token.span),
-                        message:format!("E_SUM_MATCH_BINDER_DUPLICATE: 받는 이름이 중복되었습니다: {pin}")});
-                }
-                if self.pattern_name_is_bound(&pin) {
-                    return Err(ParseError {
-                        span: self.to_ast_span(token.span),
-                        message: format!("E_SUM_MATCH_BINDER_CAPTURE: 이미 결속된 이름을 갈래 받는 이름으로 잡을 수 없습니다: {pin}"),
-                    });
-                }
-                binder.push(SumPatternBinder {id:self.next_id(),span:self.to_ast_span(token.span),pin,registered_pin_identity:None});
-                if !self.check(&TokenKind::Comma) {break;}
-                self.advance();
-                }
-                self.expect(&TokenKind::RParen, ")")?;
-            }
-            if !self.check(&TokenKind::KwMajeumyeon) || self.current().raw!="이면" {
-                return Err(self.error("E_SUM_MATCH_ARM_CONDITION: 고름씨 갈래 조건에는 `이면`만 사용할 수 있습니다"));
-            }
-            self.advance();
-            let body = self.parse_sum_match_arm_body(&binder)?;
-            self.consume_stmt_terminator()?;
-            arms.push(SumMatchArm {
-                id: self.next_id(),
-                span: arm_start.merge(&self.previous_span()),
-                owner,
-                applied_owner,
-                branch,
-                binder,
-                body,
-            });
-        }
-        self.expect(&TokenKind::RBrace, "}")?;
-        if arms.is_empty() {
-            return Err(ParseError {
-                span: start,
-                message: "E_SUM_MATCH_ARM_REQUIRED: `에 따라`에는 하나 이상의 갈래가 필요합니다".to_string(),
-            });
-        }
-        if default_body.is_none() {
-            if arms.len() != match_branches.len() || match_branches.iter().any(|branch| !arm_names.contains(branch)) {
-                return Err(ParseError {
-                    span: start,
-                    message: "E_SUM_MATCH_EXHAUSTIVE_REQUIRED: `아니면`이 없으면 선언된 모든 갈래를 정확히 한 번씩 다뤄야 합니다".to_string(),
-                });
-            }
-        }
-        let mood = self.consume_stmt_terminator()?;
-        Ok(Some(Stmt::SumMatch {
-            id: self.next_id(),
-            span: start.merge(&self.previous_span()),
-            mood,
-            subject,
-            arms,
-            default_body,
-        }))
-    }
-
-    fn parse_sum_match_arm_body(&mut self, binders: &[SumPatternBinder]) -> Result<Body, ParseError> {
-        let start = self.current_span();
-        self.expect(&TokenKind::LBrace, "{")?;
-        self.enter_scope();
-        for binder in binders {
-            self.declare_name(&binder.pin);
-        }
-        let mut stmts = Vec::new();
-        while !self.check(&TokenKind::RBrace) {
-            stmts.push(self.parse_stmt(false)?);
-        }
-        self.expect(&TokenKind::RBrace, "}")?;
-        self.exit_scope();
-        Ok(Body {
-            id: self.next_id(),
-            span: start.merge(&self.previous_span()),
-            stmts,
-        })
-    }
-
-    fn expect_adjacent_dot(&mut self, expected_end: usize) -> Result<(), ParseError> {
-        if !self.check(&TokenKind::Dot) || self.current().span.start != expected_end {
-            return Err(self.error("owner.$갈래의 붙은 `.`"));
-        }
-        self.advance();
-        if self.current().span.start != expected_end + 1 {
-            return Err(self.error("owner.$갈래의 붙은 `$`"));
-        }
-        Ok(())
-    }
-
     fn next_id(&mut self) -> NodeId {
         let id = self.nid;
         self.nid += 1;
         id
     }
-    /// Preserve the exact token span supplied by parse_call_name separately
-    /// from the whole call/argument syntax. Neither span selects a target.
-    fn parsed_source_call(&mut self,span:Span,args:Vec<ArgBinding>,func:String,name_span:Span)->Expr {
-        let id=self.next_id();self.authored_call_name_spans.insert(id,name_span);
-        self.authored_argument_order.insert(id,args.iter().map(|arg|arg.id).collect());
-        Expr::new(id,span,ExprKind::Call{args,func})
-    }
-
     pub fn parse_program(
         &mut self,
         source: String,
         file_path: String,
     ) -> Result<CanonProgram, ParseError> {
-        self.parse_program_phase(source, file_path, true, &[])
-    }
-
-    /// Declaration discovery only. Imported call targets are resolved after
-    /// linking; this result must never be used as an executable program.
-    pub fn parse_unlinked_module(
-        &mut self,
-        source: String,
-        file_path: String,
-    ) -> Result<CanonProgram, ParseError> {
-        self.parse_program_phase(source, file_path, false, &[])
-    }
-
-    /// Syntax-only headers from the same already selected module closure.
-    /// This does not resolve or admit a constructor; the linked program must
-    /// still contain its actual declaration and pass ordinary vc04 validation.
-    pub fn parse_unlinked_module_with_schema_headers(&mut self,source:String,file_path:String,headers:&[String])
-        ->Result<CanonProgram,ParseError>{self.parse_program_phase(source,file_path,false,headers)}
-    pub fn discover_schema_header_names(source:&str)->Result<Vec<String>,ParseError>{
-        let(mut lexer,_)=Lexer::with_korean_source_header(source).map_err(|e|ParseError{span:Span::new(e.pos,e.pos+1),message:e.message})?;
-        let tokens=lexer.tokenize().map_err(|e|ParseError{span:Span::new(e.pos,e.pos+1),message:e.message})?;
-        let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);parser.source=source.into();
-        let mut names=parser.scan_schema_header_names().into_iter().collect::<Vec<_>>();names.sort();Ok(names)
-    }
-    fn scan_schema_header_names(&self)->HashSet<String>{
-        let mut names=HashSet::new();let mut depth=0usize;
-        if self.source_epoch==SourceEpoch::V25{for index in 0..self.tokens.len(){
-            if depth==0&&self.is_vc04_schema_header_at(index){names.insert(self.tokens[index].raw.clone());}
-            match self.tokens[index].kind{TokenKind::LBrace=>depth+=1,TokenKind::RBrace=>depth=depth.saturating_sub(1),_=>{}}
-        }}names
-    }
-    fn parse_program_phase(
-        &mut self,
-        source: String,
-        file_path: String,
-        resolve_calls: bool,
-        module_schema_headers:&[String],
-    ) -> Result<CanonProgram, ParseError> {
-        self.source = source.clone();
         self.root_hide = false;
         self.beat_depth = 0;
-        self.body_depth = 0;
         self.chaebi_forbidden_depth = 0;
         self.declared_scopes.clear();
-        self.declared_scopes.push(DeclaredNames::default());
-        self.declared_type_scopes.clear();
-        self.product_definitions.clear();
-        self.schema_categories.clear();
-        self.schema_header_names.clear();
-        self.schema_construction_nodes.clear();
-        // Grammar lookahead only. Actual category/owner/slot admission happens
-        // after the complete program has been parsed, including forward uses.
-        self.schema_header_names=self.scan_schema_header_names();
-        if !resolve_calls{self.schema_header_names.extend(module_schema_headers.iter().cloned());}
-        self.sum_definitions.clear();
-        self.bytes_calls.clear();
-        self.vc17_named_calls.clear();
-        self.atom_value_occurrences.clear();
-        self.retirement_commands.clear();
-        self.subject_reference_calls.clear();
-        self.manipulation_phase_calls.clear();
-        self.declared_type_scopes.push(HashMap::new());
+        self.declared_scopes.push(HashSet::new());
         self.seed_kind_stack.clear();
-        self.natural_foreach_ids.clear();
-        self.current_item_stack.clear();
-        self.registered_forms.clear();
-        self.registered_form_candidates.clear();
-        self.registered_call_candidates.clear();
-        self.authored_call_candidates.clear();
-        self.authored_call_name_spans.clear();
-        self.authored_argument_order.clear();
-        self.authored_pin_label_spans.clear();
-        self.piecewise_definitions.clear();
-        self.static_structure_calls.clear();
-        self.static_algebra_calls.clear();
-        self.registered_call_spans.clear();
-        self.registered_definitions.clear();
-        self.rd714_niladic_calls.clear();
-        self.explicitly_registered_owners.clear();
         let mut items = Vec::new();
-        let mut root_stmts = Vec::new();
         let mut top_level_decl = Vec::new();
-        let mut authored_jjaim_blocks = Vec::new();
-        let mut checked_structure_source = None;
         while !self.is_at_end() {
             if matches!(self.current().kind, TokenKind::Pragma(_)) {
                 return Err(ParseError {
@@ -930,62 +92,16 @@ impl Parser {
                     ),
                 });
             }
-            if self.source_epoch == SourceEpoch::V25 && self.peek_legacy_l11_brace_block() {
-                return Err(ParseError {
-                    span: self.current_span(),
-                    message: "E_V25_DEFINITION_MIGRATION_REQUIRED: V25에서는 이전 brace형 L11 선언을 사용할 수 없습니다. `(<항목>=value) 쓰임.` 또는 `(<항목>=value) 드러냄.`처럼 현재 typed directive를 사용하세요".to_string(),
-                });
-            }
             if matches!(self.current().kind, TokenKind::BogeaMadangBlock(_)) {
                 let _ = self.parse_bogae_madang_block_stmt()?;
                 continue;
             }
-            if self.source_epoch == SourceEpoch::V25 && self.is_profiled_structure_start() {
-                if self.pos != 0 {
-                    return Err(ParseError {
-                        span: self.current_span(),
-                        message: "E_STRUCTURE_SYNTAX: 등록 짜임은 한 원문 전체를 차지해야 합니다".into(),
-                    });
-                }
-                let descriptor = self.parse_profiled_structure()?;
-                let structure = crate::structure_grid::resolve(&source, &file_path)
-                    .ok_or_else(|| ParseError {
-                        span: descriptor.source_group_span.unwrap_or(descriptor.span),
-                        message: "E_STRUCTURE_SYNTAX: 등록된 차림새 이름을 직접 선택해야 합니다".into(),
-                    })??;
-                checked_structure_source = Some(structure.canonical_source);
-                for (span, text) in structure.output {
-                    let expr = Expr {
-                        id: self.next_id(),
-                        span,
-                        kind: ExprKind::Literal(Literal::String(text)),
-                        numeric_literal_source: None,
-                        source_unary_minus: false,
-                        source_group_span: None,
-                    };
-                    root_stmts.push(Stmt::Show {
-                        id: self.next_id(),
-                        span,
-                        mood: Mood::Imperative,
-                        expr,
-                    });
-                }
-                break;
-            }
             if matches!(self.current().kind, TokenKind::JjaimBlock(_)) {
-                let stmt = self.parse_jjaim_block_stmt()?;
-                if let Stmt::MetaBlock { span, .. } = stmt {
-                    authored_jjaim_blocks.push(span);
-                }
+                let _ = self.parse_jjaim_block_stmt()?;
                 continue;
             }
             if self.peek_meta_block_kind().is_some() {
-                let stmt = self.parse_meta_block_stmt()?;
-                // Drawing is executable at the root just as it is in a body.
-                // Keep configuration-only metadata out of the statement stream.
-                if matches!(&stmt, Stmt::MetaBlock { kind: MetaBlockKind::Bogae, .. }) {
-                    root_stmts.push(stmt);
-                }
+                let _ = self.parse_meta_block_stmt()?;
                 continue;
             }
             if let Some(kind) = self.peek_decl_block_kind() {
@@ -993,133 +109,41 @@ impl Parser {
                 top_level_decl.push(stmt);
                 continue;
             }
-            if self.source_epoch == SourceEpoch::V25
-                && self.find_matching_rparen_after_current_lparen().is_some_and(|end|
-                    self.tokens.get(end + 1).is_some_and(|token| token.raw == "두고")) {
-                items.push(self.parse_top_level_item()?);
-            } else if self.is_vc04_schema_start() {
-                items.push(TopLevelItem::SeedDef(self.parse_vc04_schema()?));
-            } else if self.is_sum_definition_stmt_start()
-                || self.is_sum_match_stmt_start()
-                || self.is_root_statement_start() {
-                root_stmts.push(self.parse_stmt(false)?);
-            } else {
-                items.push(self.parse_top_level_item()?);
-            }
+            items.push(self.parse_top_level_item()?);
         }
         if !top_level_decl.is_empty() {
             self.inject_top_level_decl_blocks(&mut items, top_level_decl)?;
         }
         let mut program = CanonProgram {
             id: self.next_id(),
-            source_epoch: self.source_epoch,
             items,
-            root_stmts,
             origin: OriginMap {
-                registered_public_sites: Vec::new(),
-                lexical_names: None,
-                piecewise_definitions: self.piecewise_definitions.clone(),
                 file_path,
                 source,
-                authored_jjaim_blocks,
-                checked_structure_source,
                 node_spans: std::collections::HashMap::new(),
-                registered_sum_pin_order:None,
-                registered_call_candidates: HashMap::new(),
-                authored_call_candidates: HashMap::new(),
-            authored_call_name_spans: HashMap::new(),
-            authored_argument_order: HashMap::new(),
-            authored_pin_label_spans: HashMap::new(),
-                static_structure_calls: HashMap::new(),
-                static_algebra_calls: HashMap::new(),
-                bytes_calls: HashMap::new(),
-            vc17_named_calls: HashMap::new(),
-                atom_value_occurrences: self.atom_value_occurrences.clone(),
-                logic_callable_calls:HashMap::new(),
-                retirement_commands: HashMap::new(),
-                subject_reference_calls: HashMap::new(),
-                manipulation_phase_calls: HashMap::new(),
             },
         };
-        if let Some(context) = &self.first_callable_context {
-            crate::canonicalizer::bind_first_callable_registered_program(&mut program, context)?;
-        }
-        program.origin.authored_call_name_spans = self.authored_call_name_spans.clone();
-        program.origin.authored_pin_label_spans = self.authored_pin_label_spans.clone();
-        if let Some(context)=&self.public_callable_context {
-            crate::canonicalizer::bind_public_callable_registered_program(&mut program,context,self.public_callable_module)?;
-        }
         self.validate_seed_name_conflicts(&program)?;
-        self.bind_registered_forms(&program)?;
-        crate::ordinary_callable::validate_ordinary_callable_admission(&program).map_err(
-            |failure| ParseError {
-                span: Span::new(failure.span_start, failure.span_end),
-                message: failure.diagnostic_message(),
-            },
-        )?;
-        if resolve_calls {
-            self.apply_default_args(&mut program)?;
-        }
-        program.origin.registered_call_candidates = self.registered_call_candidates.clone();
-        program.origin.authored_call_candidates = self.authored_call_candidates.clone();
-        program.origin.authored_argument_order = self.authored_argument_order.clone();
-        program.origin.static_structure_calls = self.static_structure_calls.clone();
-        program.origin.static_algebra_calls = self.static_algebra_calls.clone();
-        program.origin.bytes_calls = self.bytes_calls.clone();
-        program.origin.vc17_named_calls = self.vc17_named_calls.clone();
-        program.origin.retirement_commands = self.retirement_commands.clone();
-        program.origin.subject_reference_calls = self.subject_reference_calls.clone();
-        program.origin.manipulation_phase_calls = self.manipulation_phase_calls.clone();
-        if resolve_calls {crate::vc04_semantics::validate(&mut program)?;}
-        program
-            .origin
-            .node_spans
-            .extend(self.registered_call_spans.clone());
+        self.apply_default_args(&mut program)?;
         self.validate_units(&program)?;
-        validate_record_field_accesses(&program)?;
-        if resolve_calls && program.source_epoch == SourceEpoch::V25 {
-            let names=crate::name_resolution::resolve(&program,&self.tokens);
-            if let Some((span,message))=names.first_admission_error() {
-                return Err(ParseError { span,message:message.into() });
-            }
-            program.origin.lexical_names=Some(names);
-        }
         Ok(program)
     }
     fn enter_scope(&mut self) {
-        self.declared_scopes.push(DeclaredNames::default());
-        self.declared_type_scopes.push(HashMap::new());
+        self.declared_scopes.push(HashSet::new());
     }
     fn exit_scope(&mut self) {
         self.declared_scopes.pop();
-        self.declared_type_scopes.pop();
     }
     fn declare_name(&mut self, name: &str) {
         if let Some(scope) = self.declared_scopes.last_mut() {
-            scope.explicit.insert(name.to_string());
+            scope.insert(name.to_string());
         }
-    }
-    fn declare_typed_name(&mut self, name: &str, type_ref: &TypeRef) {
-        self.declare_name(name);
-        if let Some(scope) = self.declared_type_scopes.last_mut() {
-            scope.insert(name.to_string(), type_ref.clone());
-        }
-    }
-    fn declared_type(&self, name: &str) -> Option<TypeRef> {
-        self.declared_type_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).cloned())
     }
     fn is_declared(&self, name: &str) -> bool {
         self.declared_scopes
             .iter()
             .rev()
-            .any(|scope| scope.explicit.contains(name))
-    }
-    fn pattern_name_is_bound(&self, name: &str) -> bool {
-        self.declared_scopes.iter().rev().any(|scope|
-            scope.explicit.contains(name)||scope.ordinary.contains(name))
+            .any(|scope| scope.contains(name))
     }
     fn in_imja_seed_body(&self) -> bool {
         self.seed_kind_stack
@@ -1144,12 +168,2415 @@ impl Parser {
     fn parse_top_level_item(&mut self) -> Result<TopLevelItem, ParseError> {
         Ok(TopLevelItem::SeedDef(self.parse_seed_def()?))
     }
+    fn parse_seed_def(&mut self) -> Result<SeedDef, ParseError> {
+        let start = self.current_span();
+        let params = if self.check(&TokenKind::LParen) {
+            self.parse_params()?
+        } else {
+            Vec::new()
+        };
+        let name = self.expect_ident("씨앗 이름")?.raw.clone();
+        self.validate_seed_name_tail(&name, self.previous_span())?;
+        self.expect(&TokenKind::Colon, ":")?;
+        let kind = self.parse_seed_kind()?;
+        self.expect(&TokenKind::Equals, "=")?;
+        self.enter_scope();
+        for param in &params {
+            self.declare_name(&param.pin_name);
+        }
+        self.seed_kind_stack.push(kind.clone());
+        let body_result = if self.check(&TokenKind::LBrace) {
+            let body = self.parse_body();
+            match body {
+                Ok(body) => Ok(body),
+                Err(err) => {
+                    self.seed_kind_stack.pop();
+                    self.exit_scope();
+                    return Err(err);
+                }
+            }
+        } else {
+            let expr = self.parse_expr()?;
+            let mood = self.consume_optional_terminator()?;
+            Ok(Body {
+                id: self.next_id(),
+                span: expr.span,
+                stmts: vec![Stmt::Return {
+                    id: self.next_id(),
+                    span: expr.span,
+                    mood,
+                    value: expr,
+                }],
+            })
+        };
+        self.seed_kind_stack.pop();
+        let body = body_result?;
+        self.exit_scope();
+        Ok(SeedDef {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            canonical_name: name,
+            seed_kind: kind,
+            params,
+            body: Some(body),
+            modifiers: Vec::new(),
+        })
+    }
+    fn parse_params(&mut self) -> Result<Vec<ParamPin>, ParseError> {
+        self.expect(&TokenKind::LParen, "(")?;
+        let mut ps = Vec::new();
+        let mut seen_default = false;
+        while !self.check(&TokenKind::RParen) {
+            let s = self.current_span();
+            let name = self.expect_ident("파라미터")?.raw.clone();
+            let type_ref = if self.check(&TokenKind::Colon) {
+                self.advance();
+                self.parse_type_ref()?
+            } else if self.check(&TokenKind::Arrow) || self.check(&TokenKind::Equals) {
+                TypeRef::Infer
+            } else {
+                return Err(
+                    self.error("선언 항목은 `이름:타입 <- 값.` 또는 `이름 <- 값.` 형태여야 합니다")
+                );
+            };
+            let mut josa_list = Vec::new();
+            while self.check(&TokenKind::Tilde) {
+                self.advance();
+                if let TokenKind::Josa(josa) = &self.current().kind {
+                    josa_list.push(josa.clone());
+                    self.advance();
+                } else {
+                    return Err(self.error("조사"));
+                }
+            }
+            let mut optional = false;
+            if self.check(&TokenKind::Question) {
+                self.advance();
+                optional = true;
+            }
+            let mut default_value = None;
+            if self.check(&TokenKind::Equals) {
+                self.advance();
+                default_value = Some(self.parse_expr()?);
+                seen_default = true;
+            } else if seen_default {
+                return Err(self.error("기본값 매개변수 뒤에는 필수 인자를 둘 수 없음"));
+            }
+            ps.push(ParamPin {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                pin_name: name,
+                type_ref,
+                default_value,
+                optional,
+                josa_list,
+            });
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, ")")?;
+        Ok(ps)
+    }
 
-    /// Keep the established callable grammar authoritative for callable
-    /// headers, while admitting the current root-program statement forms.
-    /// In particular, `name <- value.` and the V25 short Definition form
-    /// `name := literal.` must not be reinterpreted as seed definitions merely
-    /// because they appear before any callable.
+    fn parse_type_ref(&mut self) -> Result<TypeRef, ParseError> {
+        let operand = self.parse_type_operand()?;
+        if self.check(&TokenKind::TypeArrow) {
+            self.advance();
+            let params = match operand {
+                ParsedTypeOperand::Single(param) => vec![param],
+                ParsedTypeOperand::FunctionParams(params) => params,
+            };
+            let result = match self.parse_type_operand()? {
+                ParsedTypeOperand::Single(result) => result,
+                ParsedTypeOperand::FunctionParams(_) => {
+                    return Err(ParseError {
+                        span: self.current_span(),
+                        message: "E_FUNCTION_TYPE_ARROW_NON_ASSOCIATIVE: 고차 함수 타입은 안쪽 함수 타입을 괄호로 묶어야 합니다".to_string(),
+                    });
+                }
+            };
+            if self.check(&TokenKind::TypeArrow) {
+                return Err(ParseError {
+                    span: self.current_span(),
+                    message: "E_FUNCTION_TYPE_ARROW_NON_ASSOCIATIVE: `-->`는 비결합입니다. 고차 함수 타입은 괄호로 묶으세요".to_string(),
+                });
+            }
+            if self.check(&TokenKind::RightArrow) {
+                return Err(ParseError {
+                    span: self.current_span(),
+                    message: "E_FUNCTION_TYPE_RIGHT_ARROW_FORBIDDEN: 함수 타입에는 `->`가 아니라 `-->`를 사용하세요".to_string(),
+                });
+            }
+            return Ok(TypeRef::Function {
+                params,
+                result: Box::new(result),
+            });
+        }
+        if self.check(&TokenKind::RightArrow) {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "E_FUNCTION_TYPE_RIGHT_ARROW_FORBIDDEN: 함수 타입에는 `->`가 아니라 `-->`를 사용하세요".to_string(),
+            });
+        }
+        match operand {
+            ParsedTypeOperand::Single(type_ref) => Ok(type_ref),
+            ParsedTypeOperand::FunctionParams(_) => Err(ParseError {
+                span: self.current_span(),
+                message: "E_FUNCTION_TYPE_ARROW_EXPECTED: 타입 목록 뒤에는 `-->`와 결과 타입이 필요합니다".to_string(),
+            }),
+        }
+    }
+
+    fn parse_type_operand(&mut self) -> Result<ParsedTypeOperand, ParseError> {
+        if self.check(&TokenKind::LParen) {
+            self.advance();
+            let mut args = Vec::new();
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                if self.check(&TokenKind::TypeArrow) {
+                    return Ok(ParsedTypeOperand::FunctionParams(args));
+                }
+                return Err(ParseError {
+                    span: self.current_span(),
+                    message: "E_FUNCTION_TYPE_ARROW_EXPECTED: 빈 타입 목록 뒤에는 `-->`와 결과 타입이 필요합니다".to_string(),
+                });
+            }
+            loop {
+                args.push(self.parse_type_ref()?);
+                if self.check(&TokenKind::Comma) {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            self.expect(&TokenKind::RParen, ")")?;
+            if self.check_ident() {
+                let name = self.expect_ident("타입")?.raw.clone();
+                if name == "_" {
+                    return Err(self.error("타입 이름"));
+                }
+                return Ok(ParsedTypeOperand::Single(TypeRef::Applied { name, args }));
+            }
+            if self.check(&TokenKind::TypeArrow) {
+                return Ok(ParsedTypeOperand::FunctionParams(args));
+            }
+            if args.len() == 1 && matches!(args.first(), Some(TypeRef::Function { .. })) {
+                return Ok(ParsedTypeOperand::Single(args.pop().expect("grouped type")));
+            }
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "E_FUNCTION_TYPE_GROUP_INVALID: 괄호 타입 목록에는 적용 타입 이름 또는 `-->`가 필요합니다".to_string(),
+            });
+        }
+        let name = self.expect_ident("타입")?.raw.clone();
+        if name == "_" {
+            Ok(ParsedTypeOperand::Single(TypeRef::Infer))
+        } else {
+            Ok(ParsedTypeOperand::Single(TypeRef::Named(name)))
+        }
+    }
+    fn parse_seed_kind(&mut self) -> Result<SeedKind, ParseError> {
+        let t = self.advance();
+        match &t.kind {
+            TokenKind::KwImeumssi => Ok(SeedKind::Imeumssi),
+            TokenKind::KwUmjikssi => Ok(SeedKind::Umjikssi),
+            TokenKind::KwValueFunc => Ok(SeedKind::Semssi),
+            TokenKind::KwHeureumssi => Ok(SeedKind::Heureumssi),
+            TokenKind::KwGallaessi => Ok(SeedKind::Gallaessi),
+            TokenKind::KwRelationssi => Ok(SeedKind::Relationssi),
+            TokenKind::KwSam => Ok(SeedKind::Sam),
+            TokenKind::KwIeumssi => Ok(SeedKind::Ieumssi),
+            TokenKind::KwSemssi => Ok(SeedKind::Semssi),
+            TokenKind::Ident(name) | TokenKind::Josa(name) => {
+                if let Some(replacement) = legacy_seed_kind_replacement(name) {
+                    return Err(ParseError {
+                        span: self.to_ast_span(t.span),
+                        message: format!(
+                            "`{name}`는 더 이상 허용하지 않습니다. `{replacement}`를 사용하세요"
+                        ),
+                    });
+                }
+                self.validate_ident_token_allow_reserved(&t, &["임자"])?;
+                Ok(SeedKind::Named(name.clone()))
+            }
+            _ => Err(self.error("씨앗 종류")),
+        }
+    }
+    fn parse_body(&mut self) -> Result<Body, ParseError> {
+        let s = self.current_span();
+        self.expect(&TokenKind::LBrace, "{")?;
+        self.enter_scope();
+        let mut stmts = Vec::new();
+        while !self.check(&TokenKind::RBrace) {
+            stmts.push(self.parse_stmt(false)?);
+        }
+        self.expect(&TokenKind::RBrace, "}")?;
+        self.exit_scope();
+        Ok(Body {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            stmts,
+        })
+    }
+
+    fn expect_colon_or_lbrace(&mut self, context: &str) -> Result<(), ParseError> {
+        if self.check(&TokenKind::Colon) {
+            self.advance();
+        }
+        if !self.check(&TokenKind::LBrace) {
+            return Err(self.error(context));
+        }
+        Ok(())
+    }
+
+    fn parse_thunk_body_after_lbrace(&mut self, start: Span) -> Result<Body, ParseError> {
+        self.enter_scope();
+        let mut stmts = Vec::new();
+        while !self.check(&TokenKind::RBrace) {
+            stmts.push(self.parse_stmt(true)?);
+        }
+        self.expect(&TokenKind::RBrace, "}")?;
+        self.exit_scope();
+        Ok(Body {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            stmts,
+        })
+    }
+
+    fn parse_body_with_chaebi_restriction(&mut self) -> Result<Body, ParseError> {
+        self.chaebi_forbidden_depth += 1;
+        let body = self.parse_body();
+        self.chaebi_forbidden_depth = self.chaebi_forbidden_depth.saturating_sub(1);
+        body
+    }
+
+    fn parse_stmt(&mut self, allow_implicit_terminator: bool) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        if matches!(self.current().kind, TokenKind::Pragma(_)) {
+            return Err(ParseError {
+                span: s,
+                message: "길잡이말(#...)은 더 이상 허용하지 않습니다. 설정:/보개:/슬기: 블록을 사용하세요".to_string(),
+            });
+        }
+        if matches!(self.current().kind, TokenKind::BogeaJangmyeonBlock(_)) {
+            return Err(ParseError {
+                span: s,
+                message: "`보개장면`은 더 이상 허용하지 않습니다. `보개마당`을 사용하세요"
+                    .to_string(),
+            });
+        }
+        if matches!(self.current().kind, TokenKind::BogeaMadangBlock(_)) {
+            return self.parse_bogae_madang_block_stmt();
+        }
+        if matches!(self.current().kind, TokenKind::JjaimBlock(_)) {
+            return self.parse_jjaim_block_stmt();
+        }
+        if self.peek_meta_block_kind().is_some() {
+            return self.parse_meta_block_stmt();
+        }
+        if self.check(&TokenKind::KwGoreugi) {
+            return self.parse_choose_stmt();
+        }
+        if self.check(&TokenKind::KwBanbok) {
+            return self.parse_repeat_stmt();
+        }
+        if self.check(&TokenKind::KwMeomchugi) {
+            return self.parse_break_stmt();
+        }
+        if self.check(&TokenKind::KwGeonneottwigi) {
+            return self.parse_continue_stmt();
+        }
+        if self.is_foreach_start() {
+            return self.parse_foreach_stmt();
+        }
+        if self.is_quantifier_start() {
+            return self.parse_quantifier_stmt();
+        }
+        if let Some(legacy) = self.peek_legacy_decl_block_name() {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: format!(
+                    "`{legacy}:`는 더 이상 허용하지 않습니다. 선언 블록은 `채비`만 사용합니다"
+                ),
+            });
+        }
+        if let Some(kind) = self.peek_decl_block_kind() {
+            return self.parse_decl_block(kind);
+        }
+        if self.is_hook_start() {
+            return self.parse_hook_stmt();
+        }
+        if self.is_beat_block_start() {
+            return self.parse_beat_block_stmt();
+        }
+        if self.check(&TokenKind::KwManyak) {
+            return self.parse_manyak_if_stmt();
+        }
+        if let Some(stmt) = self.try_parse_receive_stmt()? {
+            return Ok(stmt);
+        }
+
+        let e = self.parse_expr()?;
+        if self.check(&TokenKind::TypeArrow) {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "E_FUNCTION_TYPE_ARROW_VALUE_POSITION: `-->`는 타입 위치에서만 사용할 수 있습니다".to_string(),
+            });
+        }
+        let mut sender = None;
+        let mut payload = e;
+
+        if Self::token_text_is(&self.current().kind, "의") {
+            self.advance();
+            sender = Some(payload);
+            payload = self.parse_expr()?;
+        }
+
+        if self.check(&TokenKind::DoubleArrow) {
+            self.advance();
+            let receiver = self.parse_expr()?;
+            let mood = self.consume_stmt_terminator()?;
+            return Ok(Stmt::Send {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                sender,
+                payload,
+                receiver,
+            });
+        }
+
+        let e = payload;
+
+        if self.check(&TokenKind::KwNeuljikeobogo) {
+            self.advance();
+            let body = self.parse_body()?;
+            self.validate_guard_body(&body, s.merge(&self.previous_span()))?;
+            let mood = self.consume_optional_terminator()?;
+            return Ok(Stmt::Guard {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                condition: e,
+                body,
+            });
+        }
+
+        if self.check(&TokenKind::KwHaebogo) {
+            self.advance();
+            self.expect(&TokenKind::Colon, ":")?;
+            let body = self.parse_body()?;
+            let mood = self.consume_optional_terminator()?;
+            return Ok(Stmt::Try {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                action: e,
+                body,
+            });
+        }
+
+        if self.check(&TokenKind::KwJeonjehae) || self.check(&TokenKind::KwBojanghago) {
+            let kind = if self.check(&TokenKind::KwJeonjehae) {
+                self.advance();
+                ContractKind::Pre
+            } else {
+                self.advance();
+                ContractKind::Post
+            };
+            let mode = self.parse_contract_mode()?;
+            self.ensure_eval_condition(&e, "계약 조건")?;
+            let else_body = if self.check(&TokenKind::KwAniramyeon) {
+                self.advance();
+                self.parse_body()?
+            } else {
+                return Err(self.error("아니면"));
+            };
+            let then_body = if self.check(&TokenKind::KwMajeumyeon) {
+                self.advance();
+                Some(self.parse_body()?)
+            } else {
+                None
+            };
+            let mood = self.consume_optional_terminator()?;
+            return Ok(Stmt::Contract {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                kind,
+                mode,
+                condition: e,
+                then_body,
+                else_body,
+            });
+        }
+
+        if self.check(&TokenKind::KwIlttae) || self.check(&TokenKind::KwMajeumyeon) {
+            self.advance();
+            return self.parse_if_stmt_from_condition(s, e);
+        }
+
+        if self.check(&TokenKind::KwDongan) {
+            self.advance();
+            self.ensure_eval_condition(&e, "동안 조건")?;
+            self.expect_colon_or_lbrace("동안 본문")?;
+            let body = self.parse_body_with_chaebi_restriction()?;
+            let mood = self.consume_optional_terminator()?;
+            return Ok(Stmt::While {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                condition: e,
+                body,
+            });
+        }
+
+        if matches!(
+            self.current().kind,
+            TokenKind::PlusEqual | TokenKind::MinusEqual
+        ) {
+            return Err(self.error("'+='/'-='는 미지원입니다. '+<-'/'-<-'를 사용하세요"));
+        }
+        if let Some(op) = self.consume_compound_update() {
+            let v = self.parse_expr()?;
+            let deferred_span = self.consume_deferred_marker()?;
+            let deferred = deferred_span.is_some();
+            let mood = self.consume_stmt_terminator()?;
+            if !self.is_simple_target(&e) {
+                return Err(self.error("복합 갱신(+<-, -<-)은 이름 대상만 허용됩니다"));
+            }
+            self.ensure_root_declared_for_write(&e)?;
+            let span = e.span.merge(&v.span);
+            let value_expr = Expr::new(
+                self.next_id(),
+                span,
+                ExprKind::Infix {
+                    left: Box::new(e.clone()),
+                    op: op.to_string(),
+                    right: Box::new(v),
+                },
+            );
+            return Ok(Stmt::Mutate {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                target: e,
+                value: value_expr,
+                deferred,
+                deferred_span,
+            });
+        }
+        if self.consume_right_arrow() {
+            let target = self.parse_expr()?;
+            let deferred_span = self.consume_deferred_marker()?;
+            let deferred = deferred_span.is_some();
+            let mood = self.consume_stmt_terminator()?;
+            self.build_mutate_stmt_from_assignment(s, target, e, mood, deferred, deferred_span)
+        } else if self.consume_arrow() {
+            let value = self.parse_expr()?;
+            let deferred_span = self.consume_deferred_marker()?;
+            let deferred = deferred_span.is_some();
+            let mood = self.consume_stmt_terminator()?;
+            self.build_mutate_stmt_from_assignment(s, e, value, mood, deferred, deferred_span)
+        } else if self.check(&TokenKind::KwBoyeojugi) {
+            self.advance();
+            let mood = self.consume_stmt_terminator()?;
+            Ok(Stmt::Show {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                expr: e,
+            })
+        } else if self.check(&TokenKind::KwTolabogi) {
+            self.advance();
+            let mood = self.consume_stmt_terminator()?;
+            Ok(Stmt::Inspect {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                expr: e,
+            })
+        } else if self.check(&TokenKind::KwDollyeojwo) {
+            self.advance();
+            let mood = self.consume_stmt_terminator()?;
+            Ok(Stmt::Return {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                value: e,
+            })
+        } else {
+            if allow_implicit_terminator && self.check(&TokenKind::RBrace) {
+                return Ok(Stmt::Expr {
+                    id: self.next_id(),
+                    span: s.merge(&self.previous_span()),
+                    mood: Mood::Declarative,
+                    expr: e,
+                });
+            }
+            let mood = self.consume_stmt_terminator()?;
+            Ok(Stmt::Expr {
+                id: self.next_id(),
+                span: s.merge(&self.previous_span()),
+                mood,
+                expr: e,
+            })
+        }
+    }
+
+    fn is_beat_block_start(&self) -> bool {
+        if !self.is_beat_block_head() {
+            return false;
+        }
+        self.peek_kind_n_is(1, |k| matches!(k, TokenKind::LBrace))
+            || (self.peek_kind_n_is(1, |k| matches!(k, TokenKind::Colon))
+                && self.peek_kind_n_is(2, |k| matches!(k, TokenKind::LBrace)))
+    }
+
+    fn is_beat_block_head(&self) -> bool {
+        matches!(self.current().kind, TokenKind::KwBeat)
+    }
+
+    fn token_text_is(token: &TokenKind, expected: &str) -> bool {
+        match token {
+            TokenKind::Ident(name) | TokenKind::Josa(name) => name == expected,
+            TokenKind::KwIlttae => matches!(expected, "일때" | "할때"),
+            TokenKind::KwDongan => expected == "동안",
+            _ => false,
+        }
+    }
+
+    fn try_parse_receive_stmt(&mut self) -> Result<Option<Stmt>, ParseError> {
+        let checkpoint = self.pos;
+        let mut binding = None;
+        let mut condition = None;
+
+        if self.check(&TokenKind::LParen) {
+            if !self.has_receive_binding_head() {
+                return Ok(None);
+            }
+            self.advance();
+            let (TokenKind::Ident(name) | TokenKind::Josa(name)) = self.current().kind.clone()
+            else {
+                self.pos = checkpoint;
+                return Ok(None);
+            };
+            self.advance();
+            binding = Some(name);
+            if !self.check(&TokenKind::RParen) {
+                condition = Some(self.parse_expr()?);
+            }
+            if !self.check(&TokenKind::RParen) {
+                return Err(self.error(")"));
+            }
+            self.advance();
+            if !Self::token_text_is(&self.current().kind, "인") {
+                self.pos = checkpoint;
+                return Ok(None);
+            }
+            self.advance();
+        }
+
+        let Some((kind, start)) = self.try_consume_receive_kind_name() else {
+            self.pos = checkpoint;
+            return Ok(None);
+        };
+        if !Self::token_text_is(&self.current().kind, "받으면") {
+            self.pos = checkpoint;
+            return Ok(None);
+        }
+        if !self.in_imja_seed_body() {
+            return Err(ParseError {
+                span: start,
+                message: "`받으면` 훅은 `임자` 본문 안에서만 사용할 수 있습니다".to_string(),
+            });
+        }
+        self.advance();
+        let body = self.parse_body()?;
+        let mood = self.consume_optional_terminator()?;
+        Ok(Some(Stmt::Receive {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            mood,
+            kind,
+            binding,
+            condition,
+            body,
+        }))
+    }
+
+    fn has_receive_binding_head(&self) -> bool {
+        if !self.check(&TokenKind::LParen) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for idx in self.pos..self.tokens.len() {
+            match self.tokens.get(idx).map(|token| &token.kind) {
+                Some(TokenKind::LParen) => depth += 1,
+                Some(TokenKind::RParen) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let Some(in_token) = self.tokens.get(idx + 1) else {
+                            return false;
+                        };
+                        return Self::token_text_is(&in_token.kind, "인")
+                            && self.receive_tail_starts_at(idx + 2);
+                    }
+                }
+                Some(TokenKind::Eof) | None => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn receive_tail_starts_at(&self, idx: usize) -> bool {
+        let Some(token) = self.tokens.get(idx) else {
+            return false;
+        };
+        let text = match &token.kind {
+            TokenKind::Ident(text) | TokenKind::Josa(text) => text,
+            _ => return false,
+        };
+        let after_kind_idx = if text
+            .strip_suffix('를')
+            .or_else(|| text.strip_suffix('을'))
+            .is_some()
+        {
+            idx + 1
+        } else if self.tokens.get(idx + 1).is_some_and(
+            |token| matches!(&token.kind, TokenKind::Josa(josa) if josa == "을" || josa == "를"),
+        ) {
+            idx + 2
+        } else {
+            return false;
+        };
+        self.tokens
+            .get(after_kind_idx)
+            .is_some_and(|token| Self::token_text_is(&token.kind, "받으면"))
+    }
+
+    fn try_consume_receive_kind_name(&mut self) -> Option<(Option<String>, Span)> {
+        let start = self.current_span();
+        let text = match &self.current().kind {
+            TokenKind::Ident(text) | TokenKind::Josa(text) => text.clone(),
+            _ => return None,
+        };
+        let kind = if let Some(raw) = text.strip_suffix('를').or_else(|| text.strip_suffix('을'))
+        {
+            self.advance();
+            raw.to_string()
+        } else if self.peek_kind_n_is(
+            1,
+            |kind| matches!(kind, TokenKind::Josa(josa) if josa == "을" || josa == "를"),
+        ) {
+            self.advance();
+            self.advance();
+            text
+        } else {
+            return None;
+        };
+        if kind == "알림" {
+            Some((None, start))
+        } else {
+            Some((Some(kind), start))
+        }
+    }
+
+    fn is_hook_start(&self) -> bool {
+        self.is_every_madi_hook_start()
+            || self.is_start_end_hook_start()
+            || self.is_condition_hook_start()
+    }
+
+    fn is_start_end_hook_start(&self) -> bool {
+        if !self.check(&TokenKind::LParen) {
+            return false;
+        }
+        let is_start_end_head = self.peek_kind_n_is(1, |k| {
+            matches!(
+                k,
+                TokenKind::Ident(name) | TokenKind::Josa(name)
+                    if name == "시작" || name == "처음" || name == "끝"
+            )
+        }) && self.peek_kind_n_is(2, |k| matches!(k, TokenKind::RParen));
+        if !is_start_end_head {
+            return false;
+        }
+        self.peek_kind_n_is(3, |k| Self::token_text_is(k, "할때"))
+    }
+
+    fn find_matching_rparen_after_current_lparen(&self) -> Option<usize> {
+        if !self.check(&TokenKind::LParen) {
+            return None;
+        }
+        let mut depth = 0usize;
+        for idx in self.pos..self.tokens.len() {
+            match self.tokens.get(idx).map(|t| &t.kind) {
+                Some(TokenKind::LParen) => depth += 1,
+                Some(TokenKind::RParen) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(idx);
+                    }
+                }
+                Some(TokenKind::Eof) | None => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn is_condition_hook_start(&self) -> bool {
+        if !self.check(&TokenKind::LParen) {
+            return false;
+        }
+        if self.is_every_madi_hook_start() || self.is_start_end_hook_start() {
+            return false;
+        }
+        let Some(rparen_idx) = self.find_matching_rparen_after_current_lparen() else {
+            return false;
+        };
+        let after = rparen_idx + 1;
+        let Some(first) = self.tokens.get(after).map(|t| &t.kind) else {
+            return false;
+        };
+        if matches!(first, TokenKind::Josa(name) if name == "이" || name == "가")
+            && self
+                .tokens
+                .get(after + 1)
+                .map(|t| Self::token_text_is(&t.kind, "될때"))
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        Self::token_text_is(first, "인")
+            && self
+                .tokens
+                .get(after + 1)
+                .map(|t| {
+                    matches!(t.kind, TokenKind::KwDongan) || Self::token_text_is(&t.kind, "동안")
+                })
+                .unwrap_or(false)
+    }
+
+    fn parse_manyak_if_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        self.advance();
+        let condition = self.parse_expr()?;
+        self.expect(&TokenKind::KwIramyeon, "이라면")?;
+        self.parse_if_stmt_from_condition(start, condition)
+    }
+
+    fn parse_if_stmt_from_condition(
+        &mut self,
+        start: Span,
+        condition: Expr,
+    ) -> Result<Stmt, ParseError> {
+        let then_body = self.parse_body()?;
+        let else_body = if let Some(pos) = self.find_if_else_lead_pos() {
+            self.pos = pos;
+            self.advance();
+            Some(self.parse_body()?)
+        } else {
+            None
+        };
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::If {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            mood,
+            condition,
+            then_body,
+            else_body,
+        })
+    }
+
+    fn find_if_else_lead_pos(&self) -> Option<usize> {
+        if matches!(self.current().kind, TokenKind::KwAniramyeon) {
+            return Some(self.pos);
+        }
+        if matches!(
+            self.current().kind,
+            TokenKind::Dot | TokenKind::Question | TokenKind::Bang | TokenKind::Semicolon
+        ) {
+            let next = self.pos + 1;
+            if matches!(
+                self.tokens.get(next).map(|token| &token.kind),
+                Some(TokenKind::KwAniramyeon)
+            ) {
+                return Some(next);
+            }
+        }
+        None
+    }
+
+    fn parse_hook_stmt(&mut self) -> Result<Stmt, ParseError> {
+        if self.is_every_madi_hook_start() {
+            return self.parse_every_madi_hook_stmt();
+        }
+        if self.is_start_end_hook_start() {
+            return self.parse_start_end_hook_stmt();
+        }
+        self.parse_condition_hook_stmt()
+    }
+
+    fn is_every_madi_hook_start(&self) -> bool {
+        if !self.check(&TokenKind::LParen) {
+            return false;
+        }
+        let every_madi = self.peek_kind_n_is(1, |k| {
+            matches!(k, TokenKind::Ident(name) | TokenKind::Josa(name) if name == "매마디" || name == "매틱")
+        }) && self.peek_kind_n_is(2, |k| matches!(k, TokenKind::RParen))
+            && self.peek_kind_n_is(3, |k| Self::token_text_is(k, "마다"));
+        if every_madi {
+            return true;
+        }
+        self.peek_kind_n_is(1, |k| matches!(k, TokenKind::Integer(_)))
+            && self.peek_kind_n_is(2, |k| Self::token_text_is(k, "마디"))
+            && self.peek_kind_n_is(3, |k| matches!(k, TokenKind::RParen))
+            && self.peek_kind_n_is(4, |k| Self::token_text_is(k, "마다"))
+    }
+
+    fn parse_every_madi_hook_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        self.expect(&TokenKind::LParen, "(")?;
+        let kind = match &self.current().kind {
+            TokenKind::Ident(name) | TokenKind::Josa(name)
+                if name == "매마디" || name == "매틱" =>
+            {
+                self.advance();
+                HookKind::EveryMadi
+            }
+            TokenKind::Integer(value) => {
+                let interval = *value;
+                self.advance();
+                if interval <= 0 {
+                    return Err(ParseError {
+                        span: self.current_span(),
+                        message: "양의 정수 마디 간격만 허용됩니다".to_string(),
+                    });
+                }
+                if !Self::token_text_is(&self.current().kind, "마디") {
+                    return Err(self.error("마디"));
+                }
+                self.advance();
+                HookKind::EveryNMadi(interval as u64)
+            }
+            _ => return Err(self.error("매마디 또는 N마디")),
+        };
+        self.expect(&TokenKind::RParen, ")")?;
+        if !Self::token_text_is(&self.current().kind, "마다") {
+            return Err(self.error("마다"));
+        }
+        self.advance();
+        let (body, mood, span) = self.parse_hook_body_and_span(
+            start,
+            "`(매마디)마다` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
+        )?;
+        Ok(Stmt::Hook {
+            id: self.next_id(),
+            span,
+            mood,
+            kind,
+            body,
+        })
+    }
+
+    fn parse_start_end_hook_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        self.expect(&TokenKind::LParen, "(")?;
+        let kind = match &self.current().kind {
+            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "시작" => {
+                self.advance();
+                HookKind::Start
+            }
+            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "처음" => {
+                self.advance();
+                HookKind::Start
+            }
+            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "끝" => {
+                self.advance();
+                HookKind::End
+            }
+            _ => return Err(self.error("시작 또는 끝")),
+        };
+        self.expect(&TokenKind::RParen, ")")?;
+        if !Self::token_text_is(&self.current().kind, "할때") {
+            return Err(self.error("할때"));
+        }
+        self.advance();
+        let (body, mood, span) = self.parse_hook_body_and_span(
+            start,
+            "`(시작)할때`/`(끝)할때` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
+        )?;
+        Ok(Stmt::Hook {
+            id: self.next_id(),
+            span,
+            mood,
+            kind,
+            body,
+        })
+    }
+
+    fn parse_condition_hook_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        self.expect(&TokenKind::LParen, "(")?;
+        let condition = self.parse_expr()?;
+        self.expect(&TokenKind::RParen, ")")?;
+        if matches!(&self.current().kind, TokenKind::Josa(name) if name == "이" || name == "가") {
+            self.advance();
+            if !Self::token_text_is(&self.current().kind, "될때") {
+                return Err(self.error("될때"));
+            }
+            self.advance();
+            let (body, mood, span) = self.parse_hook_body_and_span(
+                start,
+                "`(조건)이 될때` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
+            )?;
+            return Ok(Stmt::HookWhenBecomes {
+                id: self.next_id(),
+                span,
+                mood,
+                condition,
+                body,
+            });
+        }
+        if Self::token_text_is(&self.current().kind, "인") {
+            self.advance();
+            if !matches!(self.current().kind, TokenKind::KwDongan)
+                && !Self::token_text_is(&self.current().kind, "동안")
+            {
+                return Err(self.error("동안"));
+            }
+            self.advance();
+            let (body, mood, span) = self.parse_hook_body_and_span(
+                start,
+                "`(조건)인 동안` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
+            )?;
+            return Ok(Stmt::HookWhile {
+                id: self.next_id(),
+                span,
+                mood,
+                condition,
+                body,
+            });
+        }
+        Err(self.error("훅 조건 머릿말"))
+    }
+
+    fn parse_hook_body_and_span(
+        &mut self,
+        start: Span,
+        colon_message: &str,
+    ) -> Result<(Body, Mood, Span), ParseError> {
+        if self.check(&TokenKind::Colon) {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: colon_message.to_string(),
+            });
+        }
+        let body = self.parse_body_with_chaebi_restriction()?;
+        let mood = self.consume_optional_terminator()?;
+        let span = start.merge(&self.previous_span());
+        Ok((body, mood, span))
+    }
+
+    fn parse_beat_block_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        self.advance();
+        self.expect_colon_or_lbrace("덩이 본문")?;
+        self.expect(&TokenKind::LBrace, "{")?;
+        self.enter_scope();
+        self.beat_depth += 1;
+
+        let mut stmts = Vec::new();
+        while !self.check(&TokenKind::RBrace) {
+            if self.check(&TokenKind::Eof) {
+                self.beat_depth = self.beat_depth.saturating_sub(1);
+                self.exit_scope();
+                return Err(self.error("}"));
+            }
+            match self.parse_stmt(false) {
+                Ok(stmt) => stmts.push(stmt),
+                Err(err) => {
+                    self.beat_depth = self.beat_depth.saturating_sub(1);
+                    self.exit_scope();
+                    return Err(err);
+                }
+            }
+        }
+        self.expect(&TokenKind::RBrace, "}")?;
+        self.beat_depth = self.beat_depth.saturating_sub(1);
+        self.exit_scope();
+        let body = Body {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            stmts,
+        };
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::BeatBlock {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            mood,
+            body,
+        })
+    }
+
+    fn consume_deferred_marker(&mut self) -> Result<Option<Span>, ParseError> {
+        if !matches!(self.current().kind, TokenKind::KwReserve) {
+            return Ok(None);
+        }
+        if self.beat_depth == 0 {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "`미루기` 대입은 `덩이 {}` 안에서만 사용할 수 있습니다".to_string(),
+            });
+        }
+        let span = self.current_span();
+        self.advance();
+        Ok(Some(span))
+    }
+
+    fn peek_meta_block_kind(&self) -> Option<MetaBlockKind> {
+        let name = match &self.current().kind {
+            TokenKind::Ident(name) | TokenKind::Josa(name) => name.as_str(),
+            _ => return None,
+        };
+        let kind = match name {
+            "설정" => MetaBlockKind::Setting,
+            "보개" | "모양" => MetaBlockKind::Bogae,
+            "보임" => MetaBlockKind::Boim,
+            "슬기" => MetaBlockKind::Seulgi,
+            _ => return None,
+        };
+        if self.peek_kind_n_is(1, |k| matches!(k, TokenKind::Colon)) {
+            if self.peek_kind_n_is(2, |k| matches!(k, TokenKind::LBrace)) {
+                return Some(kind);
+            }
+            return None;
+        }
+        if self.peek_kind_n_is(1, |k| matches!(k, TokenKind::LBrace)) {
+            return Some(kind);
+        }
+        None
+    }
+
+    fn parse_meta_block_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        let kind = self
+            .peek_meta_block_kind()
+            .ok_or_else(|| self.error("설정/보개/슬기 블록"))?;
+        self.advance();
+        self.expect_colon_or_lbrace("메타 블록 본문")?;
+        self.expect(&TokenKind::LBrace, "{")?;
+
+        let mut entries = Vec::new();
+        while !self.check(&TokenKind::RBrace) {
+            if self.check(&TokenKind::Eof) {
+                return Err(self.error("}"));
+            }
+            let mut entry = String::new();
+            while !self.check(&TokenKind::Dot) && !self.check(&TokenKind::RBrace) {
+                let token = self.advance();
+                append_meta_entry_token(&mut entry, &token);
+            }
+            if self.check(&TokenKind::Dot) {
+                self.advance();
+            }
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() {
+                entries.push(trimmed.to_string());
+            }
+        }
+        self.expect(&TokenKind::RBrace, "}")?;
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::MetaBlock {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            mood,
+            kind,
+            entries,
+        })
+    }
+
+    fn parse_bogae_madang_block_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        let token = self.advance();
+        let raw = match &token.kind {
+            TokenKind::BogeaMadangBlock(s) => s.clone(),
+            _ => unreachable!(),
+        };
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::MetaBlock {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            mood,
+            kind: MetaBlockKind::BogeaMadang,
+            entries: vec![raw],
+        })
+    }
+
+    fn parse_jjaim_block_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        let token = self.advance();
+        let raw = match &token.kind {
+            TokenKind::JjaimBlock(s) => s.clone(),
+            _ => unreachable!(),
+        };
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::MetaBlock {
+            id: self.next_id(),
+            span: start.merge(&self.previous_span()),
+            mood,
+            kind: MetaBlockKind::Jjaim,
+            entries: vec![raw],
+        })
+    }
+
+    fn peek_decl_block_kind(&self) -> Option<DeclKind> {
+        let Some(t0) = self.tokens.get(self.pos) else {
+            return None;
+        };
+        let TokenKind::Ident(name) = &t0.kind else {
+            return None;
+        };
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return None;
+        };
+        if !matches!(t1.kind, TokenKind::Colon | TokenKind::LBrace) {
+            return None;
+        }
+        match name.as_str() {
+            "채비" => Some(DeclKind::Gureut),
+            "성질" if self.in_imja_seed_body() => Some(DeclKind::Gureut),
+            _ => None,
+        }
+    }
+
+    fn peek_legacy_decl_block_name(&self) -> Option<&'static str> {
+        let Some(t0) = self.tokens.get(self.pos) else {
+            return None;
+        };
+        let TokenKind::Ident(name) = &t0.kind else {
+            return None;
+        };
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return None;
+        };
+        if !matches!(t1.kind, TokenKind::Colon) {
+            return None;
+        }
+        match name.as_str() {
+            "그릇채비" => Some("그릇채비"),
+            "붙박이마련" => Some("붙박이마련"),
+            "붙박이채비" => Some("붙박이채비"),
+            "바탕칸" => Some("바탕칸"),
+            "바탕칸표" => Some("바탕칸표"),
+            _ => None,
+        }
+    }
+
+    fn parse_decl_block(&mut self, _kind: DeclKind) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        let keyword = self.advance().raw.clone(); // consume keyword ident
+        if keyword != "채비" && !(keyword == "성질" && self.in_imja_seed_body()) {
+            return Err(ParseError {
+                span: s,
+                message: "선언 블록 머릿말은 `채비`만 사용합니다. `성질`은 `임자` 본문 안에서만 허용됩니다".to_string(),
+            });
+        }
+        self.expect_colon_or_lbrace("선언 블록 본문")?;
+        self.expect(&TokenKind::LBrace, "{")?;
+        if self.chaebi_forbidden_depth > 0 {
+            return Err(ParseError {
+                span: s,
+                message:
+                    "E_CHAEBI_IN_LOOP: `채비 {}`는 루프/훅/순회 body 안에서 사용할 수 없습니다."
+                        .to_string(),
+            });
+        }
+        let mut items = Vec::new();
+        while !self.check(&TokenKind::RBrace) {
+            let item_start = self.current_span();
+            let name = self.expect_ident("선언 이름")?.raw.clone();
+            if name == "없음" && self.check(&TokenKind::Dot) {
+                return Err(ParseError {
+                    span: self.current_span(),
+                    message:
+                        "채비 항목은 `이름:타입 <- 값.` 형태여야 합니다. 비울 때는 `채비 { }.`를 사용하세요"
+                            .to_string(),
+                });
+            }
+            let type_ref = if self.check(&TokenKind::Colon) {
+                self.advance();
+                self.parse_type_ref()?
+            } else if self.check(&TokenKind::Arrow) || self.check(&TokenKind::Equals) {
+                TypeRef::Infer
+            } else {
+                return Err(
+                    self.error("채비 항목은 `이름:타입 <- 값.` 또는 `이름 <- 값.` 형태여야 합니다")
+                );
+            };
+            let mut item_kind = DeclKind::Gureut;
+            let mut value = None;
+            if self.check(&TokenKind::Arrow) {
+                self.advance();
+                value = Some(self.parse_expr()?);
+            } else if self.check(&TokenKind::Equals) {
+                item_kind = DeclKind::Butbak;
+                self.advance();
+                value = Some(self.parse_expr()?);
+            }
+            self.consume_decl_item_control_suffix_if_present()?;
+            self.expect(&TokenKind::Dot, ".")?;
+            let span = item_start.merge(&self.previous_span());
+            let item = DeclItem {
+                id: self.next_id(),
+                span,
+                name: name.clone(),
+                kind: item_kind,
+                type_ref,
+                value,
+            };
+            self.declare_name(&name);
+            items.push(item);
+        }
+        self.expect(&TokenKind::RBrace, "}")?;
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::DeclBlock {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+            kind: DeclKind::Gureut,
+            items,
+        })
+    }
+
+    fn consume_decl_item_control_suffix_if_present(&mut self) -> Result<(), ParseError> {
+        while self.is_decl_item_control_suffix_head() {
+            self.advance(); // 매김|조건
+            if self.check(&TokenKind::Colon) {
+                self.advance();
+            }
+            self.expect(&TokenKind::LBrace, "{")?;
+            let mut depth = 1usize;
+            while depth > 0 {
+                if self.is_at_end() {
+                    return Err(self.error("`매김/조건` 블록 닫는 `}`가 필요합니다"));
+                }
+                match self.advance().kind {
+                    TokenKind::LBrace => depth += 1,
+                    TokenKind::RBrace => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn is_decl_item_control_suffix_head(&self) -> bool {
+        matches!(
+            &self.current().kind,
+            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "매김" || name == "조건"
+        )
+    }
+
+    fn parse_choose_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        self.expect(&TokenKind::KwGoreugi, "고르기")?;
+        self.expect(&TokenKind::Colon, ":")?;
+        let mut branches = Vec::new();
+        let mut else_body = None;
+        loop {
+            if self.check(&TokenKind::KwAniramyeon) {
+                self.advance();
+                self.expect(&TokenKind::Colon, ":")?;
+                else_body = Some(self.parse_body()?);
+                break;
+            }
+            if self.check(&TokenKind::RBrace) || self.check(&TokenKind::Eof) {
+                break;
+            }
+            let cond = self.parse_expr()?;
+            self.ensure_eval_condition(&cond, "고르기 조건")?;
+            self.expect(&TokenKind::Colon, ":")?;
+            let body = self.parse_body()?;
+            branches.push(ChooseBranch {
+                condition: cond,
+                body,
+            });
+        }
+        let Some(else_body) = else_body else {
+            return Err(self.error("고르기에는 아니면 절이 필요합니다"));
+        };
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::Choose {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+            branches,
+            else_body,
+        })
+    }
+
+    fn parse_repeat_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        self.expect(&TokenKind::KwBanbok, "반복")?;
+        self.expect_colon_or_lbrace("반복 본문")?;
+        let body = self.parse_body_with_chaebi_restriction()?;
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::Repeat {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+            body,
+        })
+    }
+
+    fn parse_break_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        self.expect(&TokenKind::KwMeomchugi, "멈추기")?;
+        let mood = self.consume_stmt_terminator()?;
+        Ok(Stmt::Break {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+        })
+    }
+
+    fn parse_continue_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        self.expect(&TokenKind::KwGeonneottwigi, "건너뛰기")?;
+        let mood = self.consume_stmt_terminator()?;
+        Ok(Stmt::ContinueLoop {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+        })
+    }
+
+    fn is_foreach_start(&self) -> bool {
+        if !self.check(&TokenKind::LParen) {
+            return false;
+        }
+        let mut idx = self.pos + 1;
+        let mut depth = 0usize;
+        let mut saw_name = false;
+        while let Some(token) = self.tokens.get(idx) {
+            match &token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    if depth == 0 {
+                        idx += 1;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Ident(_) | TokenKind::Josa(_) if depth == 0 => {
+                    saw_name = true;
+                }
+                TokenKind::Comma if depth == 0 => {
+                    return false;
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        if !saw_name {
+            return false;
+        }
+        let mut depth = 0usize;
+        while let Some(token) = self.tokens.get(idx) {
+            match &token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    if depth > 0 {
+                        depth -= 1;
+                    }
+                }
+                TokenKind::KwDaehae if depth == 0 => {
+                    return self
+                        .tokens
+                        .get(idx + 1)
+                        .map(|tok| matches!(tok.kind, TokenKind::Colon | TokenKind::LBrace))
+                        .unwrap_or(false);
+                }
+                TokenKind::Dot => {
+                    if !self
+                        .tokens
+                        .get(idx + 1)
+                        .map(|tok| matches!(tok.kind, TokenKind::Ident(_) | TokenKind::Josa(_)))
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+                TokenKind::RBrace | TokenKind::Eof => break,
+                _ => {}
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    fn is_quantifier_start(&self) -> bool {
+        if !matches!(
+            self.current().kind,
+            TokenKind::Ident(_) | TokenKind::Josa(_)
+        ) {
+            return false;
+        }
+        if !self.peek_kind_n_is(
+            1,
+            |kind| matches!(kind, TokenKind::Josa(name) if name == "이" || name == "가"),
+        ) {
+            return false;
+        }
+        if !self.peek_kind_n_is(2, |kind| {
+            matches!(kind, TokenKind::Ident(_) | TokenKind::Josa(_))
+        }) {
+            return false;
+        }
+        if self.peek_kind_n_is(
+            3,
+            |kind| matches!(kind, TokenKind::Ident(name) if name == "낱낱"),
+        ) && self.peek_kind_n_is(
+            4,
+            |kind| matches!(kind, TokenKind::Josa(name) if name == "에"),
+        ) && self.peek_kind_n_is(5, |kind| matches!(kind, TokenKind::KwDaehae))
+        {
+            return self
+                .tokens
+                .get(self.pos + 6)
+                .map(|token| matches!(token.kind, TokenKind::Colon | TokenKind::LBrace))
+                .unwrap_or(false);
+        }
+        if self.peek_kind_n_is(
+            3,
+            |kind| matches!(kind, TokenKind::Ident(name) if name == "중"),
+        ) && self.peek_kind_n_is(
+            4,
+            |kind| matches!(kind, TokenKind::Ident(name) if name == "하나"),
+        ) && self.peek_kind_n_is(
+            5,
+            |kind| matches!(kind, TokenKind::Josa(name) if name == "가"),
+        ) {
+            return self
+                .tokens
+                .get(self.pos + 6)
+                .map(|token| matches!(token.kind, TokenKind::Colon | TokenKind::LBrace))
+                .unwrap_or(false);
+        }
+        if self.peek_kind_n_is(
+            3,
+            |kind| matches!(kind, TokenKind::Ident(name) if name == "중"),
+        ) && self.peek_kind_n_is(
+            4,
+            |kind| matches!(kind, TokenKind::Ident(name) if name == "딱"),
+        ) && self.peek_kind_n_is(
+            5,
+            |kind| matches!(kind, TokenKind::Ident(name) if name == "하나"),
+        ) && self.peek_kind_n_is(
+            6,
+            |kind| matches!(kind, TokenKind::Josa(name) if name == "가"),
+        ) {
+            return self
+                .tokens
+                .get(self.pos + 7)
+                .map(|token| matches!(token.kind, TokenKind::Colon | TokenKind::LBrace))
+                .unwrap_or(false);
+        }
+        false
+    }
+
+    fn parse_foreach_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        self.expect(&TokenKind::LParen, "(")?;
+        let name = self.expect_ident("항목")?.raw.clone();
+        let item_type = if self.check(&TokenKind::Colon) {
+            self.advance();
+            Some(self.parse_type_ref()?)
+        } else {
+            None
+        };
+        self.expect(&TokenKind::RParen, ")")?;
+        let iterable = self.parse_expr()?;
+        if let TokenKind::Josa(value) = &self.current().kind {
+            if value == "에" {
+                self.advance();
+            }
+        }
+        self.expect(&TokenKind::KwDaehae, "대해")?;
+        self.expect_colon_or_lbrace("대해 본문")?;
+        self.enter_scope();
+        self.declare_name(&name);
+        let body = match self.parse_body_with_chaebi_restriction() {
+            Ok(body) => body,
+            Err(err) => {
+                self.exit_scope();
+                return Err(err);
+            }
+        };
+        self.exit_scope();
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::ForEach {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+            item: name,
+            item_type,
+            iterable,
+            body,
+        })
+    }
+
+    fn parse_quantifier_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let s = self.current_span();
+        let variable = self.expect_ident("양화 변수")?.raw.clone();
+        let token = self.advance();
+        let subject = match &token.kind {
+            TokenKind::Josa(name) => name.as_str(),
+            _ => "",
+        };
+        if subject != "이" && subject != "가" {
+            return Err(ParseError {
+                span: self.to_ast_span(token.span),
+                message: "양화 머릿말은 '<변수> 이/가 <영역> ...' 형태여야 합니다".to_string(),
+            });
+        }
+        let domain = self.parse_type_ref()?;
+        let kind = self.parse_quantifier_kind()?;
+        self.expect_colon_or_lbrace("양화 본문")?;
+        self.enter_scope();
+        self.declare_name(&variable);
+        let body = match self.parse_body_with_chaebi_restriction() {
+            Ok(body) => body,
+            Err(err) => {
+                self.exit_scope();
+                return Err(err);
+            }
+        };
+        self.exit_scope();
+        self.validate_quantifier_body(&body, s.merge(&self.previous_span()))?;
+        let mood = self.consume_optional_terminator()?;
+        Ok(Stmt::Quantifier {
+            id: self.next_id(),
+            span: s.merge(&self.previous_span()),
+            mood,
+            kind,
+            variable,
+            domain,
+            body,
+        })
+    }
+
+    fn parse_quantifier_kind(&mut self) -> Result<QuantifierKind, ParseError> {
+        if matches!(&self.current().kind, TokenKind::Ident(name) if name == "낱낱") {
+            self.advance();
+            let token = self.advance();
+            if !matches!(token.kind, TokenKind::Josa(ref name) if name == "에") {
+                return Err(ParseError {
+                    span: self.to_ast_span(token.span),
+                    message: "전칭 양화는 '낱낱에 대해' 형태여야 합니다".to_string(),
+                });
+            }
+            self.expect(&TokenKind::KwDaehae, "대해")?;
+            return Ok(QuantifierKind::ForAll);
+        }
+        if matches!(&self.current().kind, TokenKind::Ident(name) if name == "중") {
+            self.advance();
+            if matches!(&self.current().kind, TokenKind::Ident(name) if name == "딱") {
+                self.advance();
+                let one = self.expect_ident("하나")?;
+                if one.raw != "하나" {
+                    return Err(ParseError {
+                        span: self.to_ast_span(one.span),
+                        message: "유일 양화는 '중 딱 하나가' 형태여야 합니다".to_string(),
+                    });
+                }
+                let subject = self.advance();
+                if !matches!(subject.kind, TokenKind::Josa(ref name) if name == "가") {
+                    return Err(ParseError {
+                        span: self.to_ast_span(subject.span),
+                        message: "유일 양화는 '중 딱 하나가' 형태여야 합니다".to_string(),
+                    });
+                }
+                return Ok(QuantifierKind::ExistsUnique);
+            }
+            let one = self.expect_ident("하나")?;
+            if one.raw != "하나" {
+                return Err(ParseError {
+                    span: self.to_ast_span(one.span),
+                    message: "존재 양화는 '중 하나가' 형태여야 합니다".to_string(),
+                });
+            }
+            let subject = self.advance();
+            if !matches!(subject.kind, TokenKind::Josa(ref name) if name == "가") {
+                return Err(ParseError {
+                    span: self.to_ast_span(subject.span),
+                    message: "존재 양화는 '중 하나가' 형태여야 합니다".to_string(),
+                });
+            }
+            return Ok(QuantifierKind::Exists);
+        }
+        Err(ParseError {
+            span: self.current_span(),
+            message: "양화 머릿말은 '낱낱에 대해' / '중 하나가' / '중 딱 하나가'만 허용됩니다"
+                .to_string(),
+        })
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+        self.parse_pipe()
+    }
+    fn parse_pipe(&mut self) -> Result<Expr, ParseError> {
+        let expr = self.parse_logical_or()?;
+        if !self.check(&TokenKind::KwHaeseo) {
+            return Ok(expr);
+        }
+        let mut stages = vec![expr];
+        while self.check(&TokenKind::KwHaeseo) {
+            if let Some(prev) = stages.last() {
+                match &prev.kind {
+                    ExprKind::Eval {
+                        mode: ThunkEvalMode::Pipe,
+                        ..
+                    } => {}
+                    ExprKind::Eval { .. } => {
+                        return Err(ParseError {
+                            span: prev.span,
+                            message: "Gate0: {..}한것/인것/아닌것/하고 해서 표기는 금지입니다. {..}해서를 사용하세요".to_string(),
+                        });
+                    }
+                    ExprKind::Thunk(_) => {
+                        return Err(ParseError {
+                            span: prev.span,
+                            message: "Gate0: 토막 파이프는 {..}해서로 연결해야 합니다".to_string(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            self.advance();
+            let stage = self.parse_logical_or()?;
+            if !matches!(stage.kind, ExprKind::Call { .. }) {
+                return Err(ParseError {
+                    span: stage.span,
+                    message: "PIPE-CALL-ONLY-01: 파이프 단계는 호출식만 허용합니다".to_string(),
+                });
+            }
+            stages.push(stage);
+        }
+        let span = stages
+            .first()
+            .expect("pipe stage")
+            .span
+            .merge(&stages.last().expect("pipe stage").span);
+        Ok(Expr::new(self.next_id(), span, ExprKind::Pipe { stages }))
+    }
+    fn parse_logical_or(&mut self) -> Result<Expr, ParseError> {
+        let mut l = self.parse_logical_and()?;
+        while self.is_logical_or_op() {
+            let op = self.advance().raw.clone();
+            let r = self.parse_logical_and()?;
+            l = Expr::new(
+                self.next_id(),
+                l.span.merge(&r.span),
+                ExprKind::Infix {
+                    left: Box::new(l),
+                    op,
+                    right: Box::new(r),
+                },
+            );
+        }
+        Ok(l)
+    }
+    fn parse_logical_and(&mut self) -> Result<Expr, ParseError> {
+        let mut l = self.parse_equality()?;
+        while self.is_logical_and_op() {
+            let op = self.advance().raw.clone();
+            let r = self.parse_equality()?;
+            l = Expr::new(
+                self.next_id(),
+                l.span.merge(&r.span),
+                ExprKind::Infix {
+                    left: Box::new(l),
+                    op,
+                    right: Box::new(r),
+                },
+            );
+        }
+        Ok(l)
+    }
+    fn is_logical_and_op(&self) -> bool {
+        matches!(self.current().kind, TokenKind::And)
+            || matches!(&self.current().kind, TokenKind::Ident(name) if name == "그리고")
+    }
+    fn is_logical_or_op(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Or)
+            || matches!(&self.current().kind, TokenKind::Ident(name) if name == "또는")
+    }
+    fn parse_equality(&mut self) -> Result<Expr, ParseError> {
+        let mut l = self.parse_comparison()?;
+        while matches!(
+            self.current().kind,
+            TokenKind::RelationEq | TokenKind::EqEq | TokenKind::NotEq
+        ) {
+            let op = self.advance().raw.clone();
+            let r = self.parse_comparison()?;
+            l = Expr::new(
+                self.next_id(),
+                l.span.merge(&r.span),
+                ExprKind::Infix {
+                    left: Box::new(l),
+                    op,
+                    right: Box::new(r),
+                },
+            );
+        }
+        Ok(l)
+    }
+    fn parse_comparison(&mut self) -> Result<Expr, ParseError> {
+        let mut l = self.parse_range()?;
+        while matches!(
+            self.current().kind,
+            TokenKind::Lt | TokenKind::LtEq | TokenKind::Gt | TokenKind::GtEq
+        ) {
+            let op = self.advance().raw.clone();
+            let r = self.parse_range()?;
+            l = Expr::new(
+                self.next_id(),
+                l.span.merge(&r.span),
+                ExprKind::Infix {
+                    left: Box::new(l),
+                    op,
+                    right: Box::new(r),
+                },
+            );
+        }
+        Ok(l)
+    }
+    fn parse_range(&mut self) -> Result<Expr, ParseError> {
+        let left = self.parse_addition()?;
+        if !matches!(self.current().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+            return Ok(left);
+        }
+        let op = self.advance();
+        let inclusive = matches!(op.kind, TokenKind::DotDotEq);
+        let right = self.parse_addition()?;
+        let span = left.span.merge(&right.span);
+        let mut arg_start = self.new_arg_binding(left);
+        arg_start.resolved_pin = Some("시작".to_string());
+        arg_start.binding_reason = BindingReason::UserFixed;
+        let mut arg_end = self.new_arg_binding(right);
+        arg_end.resolved_pin = Some("끝".to_string());
+        arg_end.binding_reason = BindingReason::UserFixed;
+        let flag_value = if inclusive { 1 } else { 0 };
+        let flag_expr = Expr::new(
+            self.next_id(),
+            self.to_ast_span(op.span),
+            ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(flag_value))),
+        );
+        let mut arg_flag = self.new_arg_binding(flag_expr);
+        arg_flag.resolved_pin = Some("끝포함".to_string());
+        arg_flag.binding_reason = BindingReason::UserFixed;
+        Ok(Expr::new(
+            self.next_id(),
+            span,
+            ExprKind::Call {
+                args: vec![arg_start, arg_end, arg_flag],
+                func: "표준.범위".to_string(),
+            },
+        ))
+    }
+    fn parse_addition(&mut self) -> Result<Expr, ParseError> {
+        let mut l = self.parse_multiplication()?;
+        while matches!(self.current().kind, TokenKind::Plus | TokenKind::Minus) {
+            let op = self.advance().raw.clone();
+            let r = self.parse_multiplication()?;
+            l = Expr::new(
+                self.next_id(),
+                l.span.merge(&r.span),
+                ExprKind::Infix {
+                    left: Box::new(l),
+                    op,
+                    right: Box::new(r),
+                },
+            );
+        }
+        Ok(l)
+    }
+    fn parse_multiplication(&mut self) -> Result<Expr, ParseError> {
+        let mut l = self.parse_unary()?;
+        while matches!(
+            self.current().kind,
+            TokenKind::Star | TokenKind::Slash | TokenKind::Percent
+        ) {
+            let op = self.advance().raw.clone();
+            let r = self.parse_unary()?;
+            l = Expr::new(
+                self.next_id(),
+                l.span.merge(&r.span),
+                ExprKind::Infix {
+                    left: Box::new(l),
+                    op,
+                    right: Box::new(r),
+                },
+            );
+        }
+        Ok(l)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, ParseError> {
+        if self.check(&TokenKind::Minus) {
+            let op_token = self.advance();
+            let rhs = self.parse_unary()?;
+            let zero = Expr::new(
+                self.next_id(),
+                self.to_ast_span(op_token.span),
+                ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(0))),
+            );
+            let span = zero.span.merge(&rhs.span);
+            return Ok(Expr::new(
+                self.next_id(),
+                span,
+                ExprKind::Infix {
+                    left: Box::new(zero),
+                    op: op_token.raw.clone(),
+                    right: Box::new(rhs),
+                },
+            ));
+        }
+        if self.check(&TokenKind::Plus) {
+            self.advance();
+            return self.parse_unary();
+        }
+        self.parse_primary()
+    }
+    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        self.parse_primary_inner(true)
+    }
+    fn parse_primary_inner(&mut self, allow_bare_bound_call: bool) -> Result<Expr, ParseError> {
+        if self.check(&TokenKind::LParen) && self.peek_tagged_template() {
+            return self.parse_tagged_template();
+        }
+        if self.check(&TokenKind::LParen) && self.peek_tagged_formula() {
+            return self.parse_tagged_formula();
+        }
+        let t = self.advance();
+        let mut expr = match &t.kind {
+            TokenKind::Integer(n) => Expr::new(
+                self.next_id(),
+                self.to_ast_span(t.span),
+                ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(*n))),
+            ),
+            TokenKind::Float(raw) => Expr::new(
+                self.next_id(),
+                self.to_ast_span(t.span),
+                ExprKind::Literal(Literal::Fixed64(
+                    Fixed64::parse_decimal(raw).unwrap_or(Fixed64::ZERO),
+                )),
+            ),
+            TokenKind::StringLit(s) => Expr::new(
+                self.next_id(),
+                self.to_ast_span(t.span),
+                ExprKind::Literal(Literal::String(s.clone())),
+            ),
+            TokenKind::Atom(a) => Expr::new(
+                self.next_id(),
+                self.to_ast_span(t.span),
+                ExprKind::Literal(Literal::Atom(a.clone())),
+            ),
+            TokenKind::TemplateBlock(raw) => {
+                let template = self.parse_template_block(raw, self.to_ast_span(t.span), None)?;
+                Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span),
+                    ExprKind::Template(template),
+                )
+            }
+            TokenKind::FormulaBlock(raw) => {
+                let formula =
+                    self.parse_formula_block(raw, self.to_ast_span(t.span), None, false)?;
+                Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span),
+                    ExprKind::Formula(formula),
+                )
+            }
+            TokenKind::AssertionBlock(raw) => {
+                let assertion = self.parse_assertion_block(raw, self.to_ast_span(t.span))?;
+                Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span),
+                    ExprKind::Assertion(assertion),
+                )
+            }
+            TokenKind::StateMachineBlock(raw) => {
+                let machine = self.parse_state_machine_block(raw, self.to_ast_span(t.span))?;
+                Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span),
+                    ExprKind::StateMachine(machine),
+                )
+            }
+            TokenKind::TypeArrow => {
+                return Err(ParseError {
+                    span: self.to_ast_span(t.span),
+                    message: "E_FUNCTION_TYPE_ARROW_VALUE_POSITION: `-->`는 타입 위치에서만 사용할 수 있습니다".to_string(),
+                });
+            }
+            TokenKind::Nuance(level) => {
+                let inner = self.parse_primary()?;
+                Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span).merge(&inner.span),
+                    ExprKind::Nuance {
+                        level: level.clone(),
+                        expr: Box::new(inner),
+                    },
+                )
+            }
+            TokenKind::At => {
+                let path = match &self.current().kind {
+                    TokenKind::StringLit(path) => path.clone(),
+                    _ => return Err(self.error("@\"자원\"")),
+                };
+                let token = self.advance();
+                Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span)
+                        .merge(&self.to_ast_span(token.span)),
+                    ExprKind::Literal(Literal::Resource(path)),
+                )
+            }
+            TokenKind::LBrace => {
+                if let Some(param) = self.try_parse_seed_literal_params()? {
+                    let body = self.parse_expr()?;
+                    let close = self.expect(&TokenKind::RBrace, "}")?;
+                    let span = self
+                        .to_ast_span(t.span)
+                        .merge(&body.span)
+                        .merge(&self.to_ast_span(close.span));
+                    Expr::new(
+                        self.next_id(),
+                        span,
+                        ExprKind::SeedLiteral {
+                            param,
+                            body: Box::new(body),
+                        },
+                    )
+                } else {
+                    let body = self.parse_thunk_body_after_lbrace(self.to_ast_span(t.span))?;
+                    let mut expr = Expr::new(self.next_id(), body.span, ExprKind::Thunk(body));
+                    if let Some(mode) = self.consume_eval_marker(expr.span.end)? {
+                        let span = expr.span.merge(&self.previous_span());
+                        if let ExprKind::Thunk(body) = &expr.kind {
+                            self.validate_eval_body(body, mode, span)?;
+                        }
+                        expr = Expr::new(
+                            self.next_id(),
+                            span,
+                            ExprKind::Eval {
+                                thunk: Box::new(expr),
+                                mode,
+                            },
+                        );
+                    } else if self.check_adjacent_kw_haeseo(expr.span.end) {
+                        let span = expr.span;
+                        if let ExprKind::Thunk(body) = &expr.kind {
+                            self.validate_eval_body(body, ThunkEvalMode::Pipe, span)?;
+                        }
+                        expr = Expr::new(
+                            self.next_id(),
+                            span,
+                            ExprKind::Eval {
+                                thunk: Box::new(expr),
+                                mode: ThunkEvalMode::Pipe,
+                            },
+                        );
+                    }
+                    expr
+                }
+            }
+            TokenKind::LBracket => {
+                let mut args = Vec::new();
+                if !self.check(&TokenKind::RBracket) {
+                    loop {
+                        let value = self.parse_expr()?;
+                        args.push(self.new_arg_binding(value));
+                        if self.check(&TokenKind::Comma) {
+                            self.advance();
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                let close = self.expect(&TokenKind::RBracket, "]")?;
+                let span = self
+                    .to_ast_span(t.span)
+                    .merge(&self.to_ast_span(close.span));
+                Expr::new(
+                    self.next_id(),
+                    span,
+                    ExprKind::Call {
+                        args,
+                        func: "차림".to_string(),
+                    },
+                )
+            }
+            TokenKind::Ident(n) | TokenKind::Josa(n) => {
+                self.validate_ident_token(&t)?;
+                if n == "없음" {
+                    return Ok(Expr::new(
+                        self.next_id(),
+                        self.to_ast_span(t.span),
+                        ExprKind::Literal(Literal::None),
+                    ));
+                }
+                if n == "정규식" && self.check(&TokenKind::LBrace) {
+                    let brace = self.current();
+                    if brace.span.start != t.span.end {
+                        return Err(self.error("Gate0: 정규식{ 는 붙여쓰기만 허용됩니다"));
+                    }
+                    let (regex, span) = self.parse_regex_literal_block(self.to_ast_span(t.span))?;
+                    return Ok(Expr::new(
+                        self.next_id(),
+                        span,
+                        ExprKind::Literal(Literal::Regex(regex)),
+                    ));
+                }
+                let mut e = Expr::new(
+                    self.next_id(),
+                    self.to_ast_span(t.span),
+                    ExprKind::Var(n.clone()),
+                );
+                let mut end = t.span.end;
+                if n == "글무늬" && self.check(&TokenKind::LBrace) {
+                    return Err(self.error("Gate0: 글무늬{ 는 붙여쓰기만 허용됩니다"));
+                }
+                if n == "수식" && self.check(&TokenKind::LBrace) {
+                    return Err(self.error("Gate0: 수식{ 는 붙여쓰기만 허용됩니다"));
+                }
+                if n == "세움" && self.check(&TokenKind::LBrace) {
+                    return Err(self.error("Gate0: 세움{ 는 붙여쓰기만 허용됩니다"));
+                }
+                if n == "상태머신" && self.check(&TokenKind::LBrace) {
+                    return Err(self.error("Gate0: 상태머신{ 는 붙여쓰기만 허용됩니다"));
+                }
+                while self.check(&TokenKind::Dot) {
+                    let dot = self.current();
+                    if dot.span.start != end {
+                        break;
+                    }
+                    let Some(next) = self.tokens.get(self.pos + 1) else {
+                        break;
+                    };
+                    if next.span.start != dot.span.end {
+                        break;
+                    }
+                    self.advance();
+                    let field_token = self.expect_ident("필드")?;
+                    let field = match &field_token.kind {
+                        TokenKind::Ident(name) | TokenKind::Josa(name) => name.clone(),
+                        _ => field_token.raw.clone(),
+                    };
+                    let span = e.span.merge(&self.to_ast_span(field_token.span));
+                    e = Expr::new(
+                        self.next_id(),
+                        span,
+                        ExprKind::FieldAccess {
+                            target: Box::new(e),
+                            field,
+                        },
+                    );
+                    end = field_token.span.end;
+                }
+                if self.check(&TokenKind::LParen) {
+                    return Err(self.error(
+                        "Gate0: 이름(인자) 호출은 금지입니다. (인자) 이름 형태를 사용하세요",
+                    ));
+                }
+                e
+            }
+            TokenKind::LParen => {
+                let mut args = Vec::new();
+                let mut pack_fields = Vec::new();
+                let mut saw_pack = false;
+                if !self.check(&TokenKind::RParen) {
+                    loop {
+                        if self.check_ident() && self.peek_is_colon() {
+                            saw_pack = true;
+                            let name = self.expect_ident("묶음 필드")?.raw.clone();
+                            self.expect(&TokenKind::Colon, ":")?;
+                            let value = self.parse_expr()?;
+                            pack_fields.push((name, value));
+                        } else if saw_pack {
+                            return Err(self.error("묶음 필드는 이름:값 형태여야 합니다"));
+                        } else {
+                            let arg = self.parse_call_arg()?;
+                            args.push(arg);
+                        }
+                        if self.check(&TokenKind::Comma) {
+                            self.advance();
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                let close = self.expect(&TokenKind::RParen, ")")?;
+                let span = self
+                    .to_ast_span(t.span)
+                    .merge(&self.to_ast_span(close.span));
+                if !saw_pack {
+                    if self.check_adjacent_in(close.span.end) {
+                        self.advance();
+                        let mut value_expr = self.parse_primary_inner(false)?;
+                        value_expr = self.parse_index_suffix(value_expr)?;
+                        value_expr = self.parse_at_suffix(value_expr)?;
+                        let func_token = self.expect_ident("함수")?;
+                        let func_name = match &func_token.kind {
+                            TokenKind::Ident(name) | TokenKind::Josa(name) => name.clone(),
+                            _ => return Err(self.error("함수")),
+                        };
+                        if !matches!(func_name.as_str(), "채우기" | "풀기" | "살피기") {
+                            return Err(ParseError {
+                                span: span.merge(&self.to_ast_span(func_token.span)),
+                                message: "Gate0: (주입)인 표기는 채우기/풀기/살피기만 허용됩니다"
+                                    .to_string(),
+                            });
+                        }
+                        let inject = self.parse_injection_fields(args, span)?;
+                        let merged_span = span
+                            .merge(&value_expr.span)
+                            .merge(&self.to_ast_span(func_token.span));
+                        if func_name == "풀기" {
+                            if let ExprKind::Formula(formula) = value_expr.kind {
+                                return Ok(Expr::new(
+                                    self.next_id(),
+                                    merged_span,
+                                    ExprKind::FormulaEval { formula, inject },
+                                ));
+                            }
+                        }
+                        if func_name == "채우기" {
+                            if matches!(value_expr.kind, ExprKind::Template(_)) {
+                                return Err(ParseError {
+                                    span: value_expr.span,
+                                    message: "Gate0: 글무늬{...} 채우기는 금지입니다. (<키=값, ...>) 글무늬{...}를 사용하세요".to_string(),
+                                });
+                            }
+                        }
+                        if func_name == "살피기" {
+                            let pack_expr =
+                                Expr::new(self.next_id(), span, ExprKind::Pack { fields: inject });
+                            let mut arg_value = self.new_arg_binding(value_expr);
+                            arg_value.resolved_pin = Some("세움".to_string());
+                            arg_value.binding_reason = BindingReason::UserFixed;
+                            let mut arg_pack = self.new_arg_binding(pack_expr);
+                            arg_pack.resolved_pin = Some("값들".to_string());
+                            arg_pack.binding_reason = BindingReason::UserFixed;
+                            return Ok(Expr::new(
+                                self.next_id(),
+                                merged_span,
+                                ExprKind::Call {
+                                    args: vec![arg_value, arg_pack],
+                                    func: func_name,
+                                },
+                            ));
+                        }
+                        let pack_expr =
+                            Expr::new(self.next_id(), span, ExprKind::Pack { fields: inject });
+                        let mut arg_value = self.new_arg_binding(value_expr);
+                        arg_value.resolved_pin = Some(
+                            if func_name == "채우기" {
+                                "무늬"
+                            } else {
+                                "식"
+                            }
+                            .to_string(),
+                        );
+                        arg_value.binding_reason = BindingReason::UserFixed;
+                        let mut arg_pack = self.new_arg_binding(pack_expr);
+                        arg_pack.resolved_pin = Some("주입".to_string());
+                        arg_pack.binding_reason = BindingReason::UserFixed;
+                        return Ok(Expr::new(
+                            self.next_id(),
+                            merged_span,
+                            ExprKind::Call {
+                                args: vec![arg_value, arg_pack],
+                                func: func_name,
+                            },
+                        ));
+                    }
+                    if matches!(self.current().kind, TokenKind::TemplateBlock(_))
+                        || (self.check(&TokenKind::LParen) && self.peek_tagged_template())
+                    {
+                        let (template, template_span) =
+                            if matches!(self.current().kind, TokenKind::TemplateBlock(_)) {
+                                let token = self.advance();
+                                let TokenKind::TemplateBlock(raw) = &token.kind else {
+                                    return Err(self.error("글무늬 블록"));
+                                };
+                                (
+                                    self.parse_template_block(
+                                        raw,
+                                        self.to_ast_span(token.span),
+                                        None,
+                                    )?,
+                                    self.to_ast_span(token.span),
+                                )
+                            } else {
+                                let tagged = self.parse_tagged_template()?;
+                                let ExprKind::Template(template) = tagged.kind else {
+                                    return Err(self.error("글무늬 블록"));
+                                };
+                                (template, tagged.span)
+                            };
+                        let inject = self.parse_injection_fields(args, span)?;
+                        let merged_span = span.merge(&template_span);
+                        return Ok(Expr::new(
+                            self.next_id(),
+                            merged_span,
+                            ExprKind::TemplateRender { template, inject },
+                        ));
+                    }
+                    if matches!(self.current().kind, TokenKind::FormulaBlock(_))
+                        || (self.check(&TokenKind::LParen) && self.peek_tagged_formula())
+                    {
+                        let (formula, formula_span) =
+                            if matches!(self.current().kind, TokenKind::FormulaBlock(_)) {
+                                let token = self.advance();
+                                let TokenKind::FormulaBlock(raw) = &token.kind else {
+                                    return Err(self.error("수식 블록"));
+                                };
+                                (
+                                    self.parse_formula_block(
+                                        raw,
+                                        self.to_ast_span(token.span),
+                                        None,
+                                        false,
+                                    )?,
+                                    self.to_ast_span(token.span),
+                                )
+                            } else {
+                                let tagged = self.parse_tagged_formula()?;
+                                let ExprKind::Formula(formula) = tagged.kind else {
+                                    return Err(self.error("수식 블록"));
+                                };
+                                (formula, tagged.span)
+                            };
+                        let inject = self.parse_injection_fields(args, span)?;
+                        let merged_span = span.merge(&formula_span);
+                        return Ok(Expr::new(
+                            self.next_id(),
+                            merged_span,
+                            ExprKind::FormulaEval { formula, inject },
+                        ));
+                    }
+                }
+
+                if saw_pack {
+                    let pack_expr = Expr::new(
+                        self.next_id(),
+                        span,
+                        ExprKind::Pack {
+                            fields: pack_fields,
+                        },
+                    );
+                    if let Some((func_name, func_span)) = self.parse_call_name()? {
+                        let arg = ArgBinding {
+                            id: self.next_id(),
+                            span: pack_expr.span,
+                            expr: pack_expr,
+                            josa: None,
+                            resolved_pin: None,
+                            binding_reason: BindingReason::Positional,
+                        };
+                        return Ok(Expr::new(
+                            self.next_id(),
+                            span.merge(&func_span),
+                            ExprKind::Call {
+                                args: vec![arg],
+                                func: func_name,
+                            },
+                        ));
+                    }
+                    pack_expr
+                } else {
+                    if let Some((func_name, func_span)) = self.parse_call_name()? {
+                        Expr::new(
+                            self.next_id(),
+                            span.merge(&func_span),
+                            ExprKind::Call {
+                                args,
+                                func: func_name,
+                            },
+                        )
+                    } else {
+                        if args.len() == 1
+                            && args[0].josa.is_none()
+                            && args[0].resolved_pin.is_none()
+                        {
+                            args.into_iter().next().unwrap().expr
+                        } else {
+                            return Err(self.error("함수 호출"));
+                        }
+                    }
+                }
+            }
+            _ => return Err(self.error("표현식")),
+        };
+        expr = self.parse_index_suffix(expr)?;
+        expr = self.parse_at_suffix(expr)?;
+        expr = self.parse_not_suffix(expr)?;
+        if allow_bare_bound_call {
+            return self.try_parse_bare_bound_call(expr);
+        }
+        Ok(expr)
+    }
+
+    fn try_parse_seed_literal_params(&mut self) -> Result<Option<String>, ParseError> {
+        if self.check_ident() && self.peek_kind_n_is(1, |k| matches!(k, TokenKind::Pipe)) {
+            let param = self.expect_ident("씨앗 인자")?.raw.clone();
+            self.expect(&TokenKind::Pipe, "|")?;
+            return Ok(Some(param));
+        }
+        if !self.check(&TokenKind::LParen) {
+            return Ok(None);
+        }
+        let checkpoint = self.pos;
+        self.advance();
+        let mut params = Vec::new();
+        loop {
+            if !self.check_ident() {
+                self.pos = checkpoint;
+                return Ok(None);
+            }
+            params.push(self.expect_ident("씨앗 인자")?.raw.clone());
+            if self.check(&TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        if !self.check(&TokenKind::RParen) {
+            self.pos = checkpoint;
+            return Ok(None);
+        }
+        self.advance();
+        if !self.check(&TokenKind::Pipe) {
+            self.pos = checkpoint;
+            return Ok(None);
+        }
+        self.advance();
+        Ok(Some(params.join(", ")))
+    }
     fn current(&self) -> &Token {
         &self.tokens[self.pos]
     }
@@ -1182,12 +2609,6 @@ impl Parser {
             .get(self.pos + 1)
             .map(|t| matches!(t.kind, TokenKind::Equals))
             .unwrap_or(false)
-    }
-    fn peek_legacy_l11_brace_block(&self) -> bool {
-        self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::LBrace))
-            && ["쓰임", "드러냄", "공개"]
-                .iter()
-                .any(|name| Self::token_text_is(&self.current().kind, name))
     }
     fn peek_kind_n_is(&self, n: usize, f: impl FnOnce(&TokenKind) -> bool) -> bool {
         self.tokens
@@ -1228,16 +2649,6 @@ impl Parser {
         false
     }
 
-    fn indexed_root(mut expr: &Expr) -> &Expr {
-        loop {
-            match &expr.kind {
-                ExprKind::Call {func,args} if func == "차림.값" && args.len() == 2 => expr = &args[0].expr,
-                ExprKind::MultiAxisSelection(value) => expr = &value.target,
-                _ => return expr,
-            }
-        }
-    }
-
     fn build_mutate_stmt_from_assignment(
         &mut self,
         stmt_start: Span,
@@ -1247,59 +2658,44 @@ impl Parser {
         deferred: bool,
         deferred_span: Option<Span>,
     ) -> Result<Stmt, ParseError> {
-        if let ExprKind::MultiAxisSelection(selection) = &target.kind {
-            let root = Self::indexed_root(&selection.target);
-            if !matches!(root.kind, ExprKind::Var(_)) {
-                return Err(ParseError {span:root.span,message:"E_TENSOR_TEMPORARY_UPDATE: 임시 텐서에는 다시결속할 수 없습니다".into()});
-            }
-            self.ensure_root_declared_for_write(root)?;
-            if let [TensorAxisSelector::Index(index)] = selection.selectors.as_slice() {
-                return Ok(Stmt::Mutate {id:self.next_id(),span:stmt_start.merge(&self.previous_span()),mood,
-                    target:Expr::new(self.next_id(),target.span,ExprKind::SelectionPlace {
-                        target:selection.target.clone(),index:index.clone(),
-                    }),value,deferred,deferred_span});
-            }
-            let mut selection = selection.clone();
-            selection.writable = true;
-            return Ok(Stmt::Mutate {id:self.next_id(),span:stmt_start.merge(&self.previous_span()),mood,
-                target:Expr::new(self.next_id(),target.span,ExprKind::MultiAxisSelection(selection)),value,deferred,deferred_span});
-        }
         if let ExprKind::Call { func, args } = &target.kind {
             if func == "차림.값" && args.len() == 2 {
                 let target_expr = args[0].expr.clone();
                 let index_expr = args[1].expr.clone();
-                let root = Self::indexed_root(&target_expr);
-                if !matches!(root.kind, ExprKind::Var(_)) {
+                if !matches!(target_expr.kind, ExprKind::Var(_)) {
                     return Err(ParseError {
-                        span: root.span,
+                        span: target_expr.span,
                         message: "차림 인덱스 대입 대상은 이름만 허용됩니다".to_string(),
                     });
                 }
-                self.ensure_root_declared_for_write(root)?;
+                let mut arg_target = self.new_arg_binding(target_expr.clone());
+                arg_target.resolved_pin = Some("대상".to_string());
+                arg_target.binding_reason = BindingReason::UserFixed;
+                let mut arg_index = self.new_arg_binding(index_expr);
+                arg_index.resolved_pin = Some("i".to_string());
+                arg_index.binding_reason = BindingReason::UserFixed;
+                let mut arg_value = self.new_arg_binding(value);
+                arg_value.resolved_pin = Some("값".to_string());
+                arg_value.binding_reason = BindingReason::UserFixed;
+                let value_expr = Expr::new(
+                    self.next_id(),
+                    target.span.merge(&arg_value.span),
+                    ExprKind::Call {
+                        args: vec![arg_target, arg_index, arg_value],
+                        func: "차림.바꾼값".to_string(),
+                    },
+                );
+                self.ensure_root_declared_for_write(&target_expr)?;
                 return Ok(Stmt::Mutate {
                     id: self.next_id(),
                     span: stmt_start.merge(&self.previous_span()),
                     mood,
-                    target: Expr::new(
-                        self.next_id(),
-                        target.span,
-                        ExprKind::SelectionPlace {
-                            target: Box::new(target_expr),
-                            index: Box::new(index_expr),
-                        },
-                    ),
-                    value,
+                    target: target_expr,
+                    value: value_expr,
                     deferred,
                     deferred_span,
                 });
             }
-        }
-        if !self.is_simple_target(&target) {
-            return Err(ParseError {
-                span: target.span,
-                message: "E_PARSE_EXPECTED_TARGET: 대입 대상은 이름 또는 기존 허용 경로여야 합니다"
-                    .to_string(),
-            });
         }
         self.ensure_root_declared_for_write(&target)?;
         Ok(Stmt::Mutate {
@@ -1310,50 +2706,6 @@ impl Parser {
             value,
             deferred,
             deferred_span,
-        })
-    }
-
-    fn build_result_flow_destination(&mut self, destination: Expr) -> Result<Expr, ParseError> {
-        if let ExprKind::MultiAxisSelection(selection) = &destination.kind {
-            if !matches!(selection.target.kind, ExprKind::Var(_)) {
-                return Err(ParseError {span:selection.target.span,message:"E_RESULT_FLOW_ROOT_REQUIRED: 결과흐름의 텐서 root는 이름이어야 합니다".into()});
-            }
-            self.ensure_root_declared_for_write(&selection.target)?;
-            if let [TensorAxisSelector::Index(index)] = selection.selectors.as_slice() {
-                return Ok(Expr::new(self.next_id(),destination.span,ExprKind::SelectionPlace {
-                    target:selection.target.clone(),index:index.clone(),
-                }));
-            }
-            let mut selection = selection.clone();
-            selection.writable = true;
-            return Ok(Expr::new(self.next_id(),destination.span,ExprKind::MultiAxisSelection(selection)));
-        }
-        if let ExprKind::Call { func, args } = &destination.kind {
-            if func == "차림.값" && args.len() == 2 {
-                let target = args[0].expr.clone();
-                let index = args[1].expr.clone();
-                if !matches!(target.kind, ExprKind::Var(_)) {
-                    return Err(ParseError {
-                        span: target.span,
-                        message:
-                            "E_RESULT_FLOW_ROOT_REQUIRED: `->` 대상 차림의 root는 이름이어야 합니다"
-                                .to_string(),
-                    });
-                }
-                self.ensure_root_declared_for_write(&target)?;
-                return Ok(Expr::new(
-                    self.next_id(),
-                    destination.span,
-                    ExprKind::SelectionPlace {
-                        target: Box::new(target),
-                        index: Box::new(index),
-                    },
-                ));
-            }
-        }
-        Err(ParseError {
-            span: destination.span,
-            message: "E_RESULT_FLOW_DESTINATION_PLACE_REQUIRED: `->`의 대상은 indexed writable SelectionPlace여야 합니다".to_string(),
         })
     }
 
@@ -1407,15 +2759,11 @@ impl Parser {
             stmts: decls,
         };
         let seed = SeedDef {
-            type_params: Vec::new(),
-            proof_header: None,
             id: self.next_id(),
             span,
             canonical_name: "매마디".to_string(),
-            alternate_forms: Vec::new(),
             seed_kind: SeedKind::Umjikssi,
             params: Vec::new(),
-            result_type: None,
             body: Some(body),
             modifiers: Vec::new(),
         };
@@ -1425,19 +2773,13 @@ impl Parser {
 
     fn stmt_span(stmt: &Stmt) -> Span {
         match stmt {
-            Stmt::SumDefinition { span, .. }
-            | Stmt::SumMatch { span, .. }
-            | Stmt::DeclBlock { span, .. }
-            | Stmt::Definition { span, .. }
-            | Stmt::DerivedBinding { span, .. }
+            Stmt::DeclBlock { span, .. }
             | Stmt::Mutate { span, .. }
-            | Stmt::ResultFlow { span, .. }
             | Stmt::Expr { span, .. }
             | Stmt::Receive { span, .. }
             | Stmt::Send { span, .. }
             | Stmt::Show { span, .. }
             | Stmt::Inspect { span, .. }
-            | Stmt::PublicObservation { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::If { span, .. }
             | Stmt::Try { span, .. }
@@ -1570,29 +2912,6 @@ impl Parser {
     }
 
     fn parse_call_name(&mut self) -> Result<Option<(String, Span)>, ParseError> {
-        // RD-542 S08: consume only these exact source tokens. Keep the
-        // authored phrase in the AST/canon and the full UTF-8 call-name span.
-        if self.source_epoch == SourceEpoch::V25 {
-            let at = self.pos;
-            let count = if self.tokens.get(at).is_some_and(|t|t.raw=="숫자로")
-                && self.tokens.get(at+1).is_some_and(|t|t.raw=="바꾸기") {Some(2)}
-            else if self.tokens.get(at).is_some_and(|t|t.raw=="숫자")
-                && self.tokens.get(at+1).is_some_and(|t|t.raw=="로"
-                    && self.tokens[at].span.end==t.span.start)
-                && self.tokens.get(at+2).is_some_and(|t|t.raw=="바꾸기") {Some(3)}
-            else {None};
-            if let Some(count)=count {
-                let start=self.to_ast_span(self.tokens[at].span);
-                let end=self.to_ast_span(self.tokens[at+count-1].span);
-                self.pos+=count;
-                return Ok(Some((crate::stdlib::vc17::SUJARO_CALL_TAIL.into(),start.merge(&end))));
-            }
-        }
-        // A particle following a grouped value belongs to the argument,
-        // not to a callable-name segment.
-        if matches!(self.current().kind, TokenKind::Josa(_)) {
-            return Ok(None);
-        }
         if !self.check_ident() {
             return Ok(None);
         }
@@ -1691,11 +3010,9 @@ impl Parser {
             TokenKind::Integer(_)
                 | TokenKind::Float(_)
                 | TokenKind::StringLit(_)
-                | TokenKind::BytesLit(_)
                 | TokenKind::Atom(_)
                 | TokenKind::Variable(_)
                 | TokenKind::Nuance(_)
-                | TokenKind::BranchRole(_)
                 | TokenKind::TemplateBlock(_)
                 | TokenKind::FormulaBlock(_)
                 | TokenKind::Ident(_)
@@ -1766,92 +3083,24 @@ impl Parser {
             if !self.check(&TokenKind::LBracket) {
                 break;
             }
-            let open = self.advance();
-            if matches!(&expr.kind, ExprKind::Var(name) if name == "차림") {
-                let mut elements = Vec::new();
-                if self.check(&TokenKind::RBracket) {
-                    return Err(ParseError {
-                        span: self.to_ast_span(open.span),
-                        message: "E_COLLECTION_CONSTRUCTOR_ELEMENT_TYPE_REQUIRED: 빈 `차림[]`은 원소 타입을 결정할 수 없습니다".to_string(),
-                    });
-                }
-                loop {
-                    elements.push(self.parse_expr()?);
-                    if self.check(&TokenKind::Comma) {
-                        self.advance();
-                        if self.check(&TokenKind::RBracket) {
-                            return Err(self.error("차림 원소"));
-                        }
-                        continue;
-                    }
-                    break;
-                }
-                let close = self.expect(&TokenKind::RBracket, "]")?;
-                let span = expr.span.merge(&self.to_ast_span(close.span));
-                expr = Expr::new(
-                    self.next_id(),
-                    span,
-                    ExprKind::CollectionConstructor { elements },
-                );
-                continue;
-            }
-            if self.check(&TokenKind::RBracket) {
-                return Err(self.error("E_TENSOR_SELECTION: 비어 있는 축 선택은 허용되지 않습니다"));
-            }
-            let mut selectors = Vec::new();
-            loop {
-                if self.check(&TokenKind::Colon) {
-                    self.advance();
-                    selectors.push(TensorAxisSelector::Full);
-                } else {
-                    let index = self.parse_expr()?;
-                    let range = match &index.kind {
-                        ExprKind::Call {func,args} if func == "표준.범위" && args.len() == 3 => Some(args),
-                        _ => None,
-                    };
-                    if let Some(args) = range {
-                        let static_integer = |expr: &Expr| -> Option<u64> {
-                            match &expr.kind {
-                                ExprKind::Literal(Literal::Int(n)) => u64::try_from(*n).ok(),
-                                ExprKind::Literal(Literal::Fixed64(n)) if n.raw_i64() >= 0 && n.frac_part() == 0 => u64::try_from(n.int_part()).ok(),
-                                _ => None,
-                            }
-                        };
-                        if static_integer(&args[2].expr) != Some(0) {
-                            return Err(ParseError {span:index.span,message:"E_SELECTION_HALF_OPEN_RANGE: 선택 범위는 반열림 범위여야 합니다".into()});
-                        }
-                        match (static_integer(&args[0].expr),static_integer(&args[1].expr)) {
-                            (Some(start),Some(end)) => {
-                                if start > end { return Err(ParseError {span:index.span,message:"E_TENSOR_STATIC_RANGE: 범위 시작은 끝을 넘을 수 없습니다".into()}); }
-                                selectors.push(TensorAxisSelector::Range {start,end});
-                            }
-                            _ if matches!(args[0].expr.kind,ExprKind::Literal(_))
-                                && matches!(args[1].expr.kind,ExprKind::Literal(_)) => {
-                                return Err(ParseError {span:index.span,message:"E_TENSOR_STATIC_RANGE: 범위는 0 이상의 정수여야 합니다".into()});
-                            }
-                            // RD-352 permits runtime list bounds. Preserve the
-                            // authored range expression; Tensor still requires
-                            // static bounds at its shared target-owned boundary.
-                            _ => selectors.push(TensorAxisSelector::Index(Box::new(index))),
-                        }
-                    } else { selectors.push(TensorAxisSelector::Index(Box::new(index))); }
-                }
-                if !self.check(&TokenKind::Comma) { break; }
-                self.advance();
-                if self.check(&TokenKind::RBracket) { return Err(self.error("축 선택")); }
-            }
+            self.advance();
+            let index_expr = self.parse_expr()?;
             let close = self.expect(&TokenKind::RBracket, "]")?;
             let span = expr.span.merge(&self.to_ast_span(close.span));
-            if selectors.len()>1 && selectors.iter().any(|selector| matches!(selector,
-                TensorAxisSelector::Index(index) if matches!(&index.kind,
-                    ExprKind::Call {func,..} if func=="표준.범위"))) {
-                return Err(ParseError {span,message:"E_TENSOR_STATIC_RANGE: 다축 범위는 정적이어야 합니다".into()});
-            }
-            // RD-351/357: postfix selection retains its AST category. It must
-            // not become an explicit list-provider call before target typing.
-            expr = Expr::new(self.next_id(), span, ExprKind::MultiAxisSelection(MultiAxisSelection {
-                target: Box::new(expr), selectors, writable: false,
-            }));
+            let mut arg_target = self.new_arg_binding(expr);
+            arg_target.resolved_pin = Some("대상".to_string());
+            arg_target.binding_reason = BindingReason::UserFixed;
+            let mut arg_index = self.new_arg_binding(index_expr);
+            arg_index.resolved_pin = Some("i".to_string());
+            arg_index.binding_reason = BindingReason::UserFixed;
+            expr = Expr::new(
+                self.next_id(),
+                span,
+                ExprKind::Call {
+                    args: vec![arg_target, arg_index],
+                    func: "차림.값".to_string(),
+                },
+            );
         }
         Ok(expr)
     }
@@ -1968,6 +3217,2804 @@ impl Parser {
         };
         self.expect(&TokenKind::RParen, ")")?;
         Ok(mode)
+    }
+
+    fn validate_eval_body(
+        &self,
+        body: &Body,
+        mode: ThunkEvalMode,
+        span: Span,
+    ) -> Result<(), ParseError> {
+        let label = match mode {
+            ThunkEvalMode::Value => "}한것",
+            ThunkEvalMode::Bool => "}인것",
+            ThunkEvalMode::Not => "}아닌것",
+            ThunkEvalMode::Do => "}하고",
+            ThunkEvalMode::Pipe => "}해서",
+        };
+        if matches!(mode, ThunkEvalMode::Bool | ThunkEvalMode::Not) {
+            if self.body_has_mutation(body) {
+                return Err(ParseError {
+                    span,
+                    message: format!("Gate0: {} 안에서는 '<-'를 사용할 수 없습니다", label),
+                });
+            }
+            if self.body_has_eval_do(body) {
+                return Err(ParseError {
+                    span,
+                    message: format!("Gate0: {} 안에서는 '}}하고'를 사용할 수 없습니다", label),
+                });
+            }
+            if self.body_has_random(body) {
+                return Err(ParseError {
+                    span,
+                    message: format!("Gate0: {} 안에서는 무작위 함수를 사용할 수 없습니다", label),
+                });
+            }
+        }
+        if matches!(mode, ThunkEvalMode::Value | ThunkEvalMode::Pipe)
+            && self.body_has_mutation(body)
+        {
+            return Err(ParseError {
+                span,
+                message: format!("Gate0: {} 안에서는 '<-'를 사용할 수 없습니다", label),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_guard_body(&self, body: &Body, span: Span) -> Result<(), ParseError> {
+        if self.body_has_mutation(body) {
+            return Err(ParseError {
+                span,
+                message: "Gate0: 늘지켜보고 안에서는 '<-'를 사용할 수 없습니다".to_string(),
+            });
+        }
+        if self.body_has_eval_do(body) {
+            return Err(ParseError {
+                span,
+                message: "Gate0: 늘지켜보고 안에서는 '}하고'를 사용할 수 없습니다".to_string(),
+            });
+        }
+        if self.body_has_random(body) {
+            return Err(ParseError {
+                span,
+                message: "Gate0: 늘지켜보고 안에서는 무작위 함수를 사용할 수 없습니다".to_string(),
+            });
+        }
+        for stmt in &body.stmts {
+            match stmt {
+                Stmt::Expr { expr, .. } => {
+                    if !matches!(expr.kind, ExprKind::Call { .. }) {
+                        return Err(ParseError {
+                            span: expr.span,
+                            message: "Gate0: 늘지켜보고 안에서는 호출식만 허용합니다".to_string(),
+                        });
+                    }
+                }
+                _ => {
+                    return Err(ParseError {
+                        span,
+                        message: "Gate0: 늘지켜보고 안에서는 호출식만 허용합니다".to_string(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_quantifier_body(&self, body: &Body, span: Span) -> Result<(), ParseError> {
+        if self.body_has_mutation(body) {
+            return Err(ParseError {
+                span,
+                message: "AGE4: 양화 블록 안에서는 '<-'를 사용할 수 없습니다".to_string(),
+            });
+        }
+        if self.body_has_show(body) {
+            return Err(ParseError {
+                span,
+                message: "AGE4: 양화 블록 안에서는 '보여주기'를 사용할 수 없습니다".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn body_has_mutation(&self, body: &Body) -> bool {
+        body.stmts.iter().any(|stmt| self.stmt_has_mutation(stmt))
+    }
+
+    fn body_has_eval_do(&self, body: &Body) -> bool {
+        body.stmts.iter().any(|stmt| self.stmt_has_eval_do(stmt))
+    }
+
+    fn body_has_random(&self, body: &Body) -> bool {
+        body.stmts.iter().any(|stmt| self.stmt_has_random(stmt))
+    }
+
+    fn body_has_show(&self, body: &Body) -> bool {
+        body.stmts.iter().any(|stmt| self.stmt_has_show(stmt))
+    }
+
+    fn stmt_has_mutation(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::DeclBlock { items, .. } => items.iter().any(|item| {
+                item.value
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_mutation(expr))
+            }),
+            Stmt::Mutate { .. } => true,
+            Stmt::Expr { expr, .. } => self.expr_has_mutation(expr),
+            Stmt::Receive {
+                condition, body, ..
+            } => {
+                condition
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_mutation(expr))
+                    || self.body_has_mutation(body)
+            }
+            Stmt::Send {
+                sender,
+                payload,
+                receiver,
+                ..
+            } => {
+                sender
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_mutation(expr))
+                    || self.expr_has_mutation(payload)
+                    || self.expr_has_mutation(receiver)
+            }
+            Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => self.expr_has_mutation(expr),
+            Stmt::Return { value, .. } => self.expr_has_mutation(value),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_mutation(condition)
+                    || self.body_has_mutation(then_body)
+                    || else_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_mutation(body))
+            }
+            Stmt::Try { action, body, .. } => {
+                self.expr_has_mutation(action) || self.body_has_mutation(body)
+            }
+            Stmt::Choose {
+                branches,
+                else_body,
+                ..
+            } => {
+                branches.iter().any(|branch| {
+                    self.expr_has_mutation(&branch.condition)
+                        || self.body_has_mutation(&branch.body)
+                }) || self.body_has_mutation(else_body)
+            }
+            Stmt::Repeat { body, .. } => self.body_has_mutation(body),
+            Stmt::BeatBlock { body, .. } => self.body_has_mutation(body),
+            Stmt::Hook { body, .. } => self.body_has_mutation(body),
+            Stmt::HookWhenBecomes {
+                condition, body, ..
+            }
+            | Stmt::HookWhile {
+                condition, body, ..
+            } => self.expr_has_mutation(condition) || self.body_has_mutation(body),
+            Stmt::While {
+                condition, body, ..
+            } => self.expr_has_mutation(condition) || self.body_has_mutation(body),
+            Stmt::ForEach { iterable, body, .. } => {
+                self.expr_has_mutation(iterable) || self.body_has_mutation(body)
+            }
+            Stmt::Quantifier { body, .. } => self.body_has_mutation(body),
+            Stmt::Break { .. } | Stmt::ContinueLoop { .. } => false,
+            Stmt::Contract {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_mutation(condition)
+                    || self.body_has_mutation(else_body)
+                    || then_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_mutation(body))
+            }
+            Stmt::Guard {
+                condition, body, ..
+            } => self.expr_has_mutation(condition) || self.body_has_mutation(body),
+            Stmt::MetaBlock { .. } => false,
+            Stmt::Pragma { .. } => false,
+        }
+    }
+
+    fn stmt_has_eval_do(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::DeclBlock { items, .. } => items.iter().any(|item| {
+                item.value
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_eval_do(expr))
+            }),
+            Stmt::Expr { expr, .. } => self.expr_has_eval_do(expr),
+            Stmt::Receive {
+                condition, body, ..
+            } => {
+                condition
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_eval_do(expr))
+                    || self.body_has_eval_do(body)
+            }
+            Stmt::Send {
+                sender,
+                payload,
+                receiver,
+                ..
+            } => {
+                sender
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_eval_do(expr))
+                    || self.expr_has_eval_do(payload)
+                    || self.expr_has_eval_do(receiver)
+            }
+            Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => self.expr_has_eval_do(expr),
+            Stmt::Return { value, .. } => self.expr_has_eval_do(value),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_eval_do(condition)
+                    || self.body_has_eval_do(then_body)
+                    || else_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_eval_do(body))
+            }
+            Stmt::Try { action, body, .. } => {
+                self.expr_has_eval_do(action) || self.body_has_eval_do(body)
+            }
+            Stmt::Choose {
+                branches,
+                else_body,
+                ..
+            } => {
+                branches.iter().any(|branch| {
+                    self.expr_has_eval_do(&branch.condition) || self.body_has_eval_do(&branch.body)
+                }) || self.body_has_eval_do(else_body)
+            }
+            Stmt::Repeat { body, .. } => self.body_has_eval_do(body),
+            Stmt::BeatBlock { body, .. } => self.body_has_eval_do(body),
+            Stmt::Hook { body, .. } => self.body_has_eval_do(body),
+            Stmt::HookWhenBecomes {
+                condition, body, ..
+            }
+            | Stmt::HookWhile {
+                condition, body, ..
+            } => self.expr_has_eval_do(condition) || self.body_has_eval_do(body),
+            Stmt::While {
+                condition, body, ..
+            } => self.expr_has_eval_do(condition) || self.body_has_eval_do(body),
+            Stmt::ForEach { iterable, body, .. } => {
+                self.expr_has_eval_do(iterable) || self.body_has_eval_do(body)
+            }
+            Stmt::Quantifier { body, .. } => self.body_has_eval_do(body),
+            Stmt::Break { .. } | Stmt::ContinueLoop { .. } => false,
+            Stmt::Contract {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_eval_do(condition)
+                    || self.body_has_eval_do(else_body)
+                    || then_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_eval_do(body))
+            }
+            Stmt::Guard {
+                condition, body, ..
+            } => self.expr_has_eval_do(condition) || self.body_has_eval_do(body),
+            Stmt::Mutate { .. } => false,
+            Stmt::MetaBlock { .. } => false,
+            Stmt::Pragma { .. } => false,
+        }
+    }
+
+    fn stmt_has_random(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::DeclBlock { items, .. } => items.iter().any(|item| {
+                item.value
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_random(expr))
+            }),
+            Stmt::Expr { expr, .. } => self.expr_has_random(expr),
+            Stmt::Receive {
+                condition, body, ..
+            } => {
+                condition
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_random(expr))
+                    || self.body_has_random(body)
+            }
+            Stmt::Send {
+                sender,
+                payload,
+                receiver,
+                ..
+            } => {
+                sender
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_random(expr))
+                    || self.expr_has_random(payload)
+                    || self.expr_has_random(receiver)
+            }
+            Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => self.expr_has_random(expr),
+            Stmt::Return { value, .. } => self.expr_has_random(value),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_random(condition)
+                    || self.body_has_random(then_body)
+                    || else_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_random(body))
+            }
+            Stmt::Try { action, body, .. } => {
+                self.expr_has_random(action) || self.body_has_random(body)
+            }
+            Stmt::Choose {
+                branches,
+                else_body,
+                ..
+            } => {
+                branches.iter().any(|branch| {
+                    self.expr_has_random(&branch.condition) || self.body_has_random(&branch.body)
+                }) || self.body_has_random(else_body)
+            }
+            Stmt::Repeat { body, .. } => self.body_has_random(body),
+            Stmt::BeatBlock { body, .. } => self.body_has_random(body),
+            Stmt::Hook { body, .. } => self.body_has_random(body),
+            Stmt::HookWhenBecomes {
+                condition, body, ..
+            }
+            | Stmt::HookWhile {
+                condition, body, ..
+            } => self.expr_has_random(condition) || self.body_has_random(body),
+            Stmt::While {
+                condition, body, ..
+            } => self.expr_has_random(condition) || self.body_has_random(body),
+            Stmt::ForEach { iterable, body, .. } => {
+                self.expr_has_random(iterable) || self.body_has_random(body)
+            }
+            Stmt::Quantifier { body, .. } => self.body_has_random(body),
+            Stmt::Break { .. } | Stmt::ContinueLoop { .. } => false,
+            Stmt::Contract {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_random(condition)
+                    || self.body_has_random(else_body)
+                    || then_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_random(body))
+            }
+            Stmt::Guard {
+                condition, body, ..
+            } => self.expr_has_random(condition) || self.body_has_random(body),
+            Stmt::Mutate { .. } => false,
+            Stmt::MetaBlock { .. } => false,
+            Stmt::Pragma { .. } => false,
+        }
+    }
+
+    fn stmt_has_show(&self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Show { .. } | Stmt::Inspect { .. } => true,
+            Stmt::DeclBlock { items, .. } => items.iter().any(|item| {
+                item.value
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_show(expr))
+            }),
+            Stmt::Expr { expr, .. } => self.expr_has_show(expr),
+            Stmt::Receive {
+                condition, body, ..
+            } => {
+                condition
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_show(expr))
+                    || self.body_has_show(body)
+            }
+            Stmt::Send {
+                sender,
+                payload,
+                receiver,
+                ..
+            } => {
+                sender
+                    .as_ref()
+                    .map_or(false, |expr| self.expr_has_show(expr))
+                    || self.expr_has_show(payload)
+                    || self.expr_has_show(receiver)
+            }
+            Stmt::Return { value, .. } => self.expr_has_show(value),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_show(condition)
+                    || self.body_has_show(then_body)
+                    || else_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_show(body))
+            }
+            Stmt::Try { action, body, .. } => {
+                self.expr_has_show(action) || self.body_has_show(body)
+            }
+            Stmt::Choose {
+                branches,
+                else_body,
+                ..
+            } => {
+                branches.iter().any(|branch| {
+                    self.expr_has_show(&branch.condition) || self.body_has_show(&branch.body)
+                }) || self.body_has_show(else_body)
+            }
+            Stmt::Repeat { body, .. } => self.body_has_show(body),
+            Stmt::BeatBlock { body, .. } => self.body_has_show(body),
+            Stmt::Hook { body, .. } => self.body_has_show(body),
+            Stmt::HookWhenBecomes {
+                condition, body, ..
+            }
+            | Stmt::HookWhile {
+                condition, body, ..
+            } => self.expr_has_show(condition) || self.body_has_show(body),
+            Stmt::While {
+                condition, body, ..
+            } => self.expr_has_show(condition) || self.body_has_show(body),
+            Stmt::ForEach { iterable, body, .. } => {
+                self.expr_has_show(iterable) || self.body_has_show(body)
+            }
+            Stmt::Quantifier { body, .. } => self.body_has_show(body),
+            Stmt::Contract {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr_has_show(condition)
+                    || self.body_has_show(else_body)
+                    || then_body
+                        .as_ref()
+                        .map_or(false, |body| self.body_has_show(body))
+            }
+            Stmt::Guard {
+                condition, body, ..
+            } => self.expr_has_show(condition) || self.body_has_show(body),
+            Stmt::Mutate { target, value, .. } => {
+                self.expr_has_show(target) || self.expr_has_show(value)
+            }
+            Stmt::Break { .. }
+            | Stmt::ContinueLoop { .. }
+            | Stmt::MetaBlock { .. }
+            | Stmt::Pragma { .. } => false,
+        }
+    }
+
+    fn expr_has_mutation(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Eval { thunk, .. } => self.expr_exec_has_mutation(thunk),
+            ExprKind::Thunk(_) => false,
+            ExprKind::FieldAccess { target, .. } => self.expr_has_mutation(target),
+            ExprKind::SeedLiteral { body, .. } => self.expr_has_mutation(body),
+            ExprKind::Call { args, .. } => args.iter().any(|arg| self.expr_has_mutation(&arg.expr)),
+            ExprKind::Infix { left, right, .. } => {
+                self.expr_has_mutation(left) || self.expr_has_mutation(right)
+            }
+            ExprKind::Suffix { value, .. } => self.expr_has_mutation(value),
+            ExprKind::Pipe { stages } => stages.iter().any(|stage| self.expr_has_mutation(stage)),
+            ExprKind::Pack { fields } => {
+                fields.iter().any(|(_, expr)| self.expr_has_mutation(expr))
+            }
+            ExprKind::Assertion(_) => false,
+            ExprKind::Formula(_) => false,
+            ExprKind::Template(_) => false,
+            ExprKind::TemplateRender { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_mutation(expr))
+            }
+            ExprKind::FormulaEval { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_mutation(expr))
+            }
+            ExprKind::Nuance { expr, .. } => self.expr_has_mutation(expr),
+            _ => false,
+        }
+    }
+
+    fn expr_exec_has_mutation(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Thunk(body) => self.body_has_mutation(body),
+            ExprKind::Eval { thunk, .. } => self.expr_exec_has_mutation(thunk),
+            _ => self.expr_has_mutation(expr),
+        }
+    }
+
+    fn expr_has_eval_do(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Eval { thunk, mode } => {
+                if matches!(mode, ThunkEvalMode::Do) {
+                    return true;
+                }
+                self.expr_has_eval_do(thunk)
+            }
+            ExprKind::Thunk(_) => false,
+            ExprKind::FieldAccess { target, .. } => self.expr_has_eval_do(target),
+            ExprKind::SeedLiteral { body, .. } => self.expr_has_eval_do(body),
+            ExprKind::Call { args, .. } => args.iter().any(|arg| self.expr_has_eval_do(&arg.expr)),
+            ExprKind::Infix { left, right, .. } => {
+                self.expr_has_eval_do(left) || self.expr_has_eval_do(right)
+            }
+            ExprKind::Suffix { value, .. } => self.expr_has_eval_do(value),
+            ExprKind::Pipe { stages } => stages.iter().any(|stage| self.expr_has_eval_do(stage)),
+            ExprKind::Pack { fields } => fields.iter().any(|(_, expr)| self.expr_has_eval_do(expr)),
+            ExprKind::Assertion(_) => false,
+            ExprKind::Formula(_) => false,
+            ExprKind::Template(_) => false,
+            ExprKind::TemplateRender { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_eval_do(expr))
+            }
+            ExprKind::FormulaEval { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_eval_do(expr))
+            }
+            ExprKind::Nuance { expr, .. } => self.expr_has_eval_do(expr),
+            _ => false,
+        }
+    }
+
+    fn expr_has_random(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Eval { thunk, .. } => self.expr_exec_has_random(thunk),
+            ExprKind::Thunk(_) => false,
+            ExprKind::FieldAccess { target, .. } => self.expr_has_random(target),
+            ExprKind::SeedLiteral { body, .. } => self.expr_has_random(body),
+            ExprKind::Call { func, args } => {
+                if is_random_func(func) {
+                    return true;
+                }
+                args.iter().any(|arg| self.expr_has_random(&arg.expr))
+            }
+            ExprKind::Infix { left, right, .. } => {
+                self.expr_has_random(left) || self.expr_has_random(right)
+            }
+            ExprKind::Suffix { value, .. } => self.expr_has_random(value),
+            ExprKind::Pipe { stages } => stages.iter().any(|stage| self.expr_has_random(stage)),
+            ExprKind::Pack { fields } => fields.iter().any(|(_, expr)| self.expr_has_random(expr)),
+            ExprKind::Assertion(_) => false,
+            ExprKind::Formula(_) => false,
+            ExprKind::Template(_) => false,
+            ExprKind::TemplateRender { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_random(expr))
+            }
+            ExprKind::FormulaEval { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_random(expr))
+            }
+            ExprKind::Nuance { expr, .. } => self.expr_has_random(expr),
+            _ => false,
+        }
+    }
+
+    fn expr_has_show(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Eval { thunk, .. } => self.expr_exec_has_show(thunk),
+            ExprKind::Thunk(_) => false,
+            ExprKind::FieldAccess { target, .. } => self.expr_has_show(target),
+            ExprKind::SeedLiteral { body, .. } => self.expr_has_show(body),
+            ExprKind::Call { args, .. } => args.iter().any(|arg| self.expr_has_show(&arg.expr)),
+            ExprKind::Infix { left, right, .. } => {
+                self.expr_has_show(left) || self.expr_has_show(right)
+            }
+            ExprKind::Suffix { value, .. } => self.expr_has_show(value),
+            ExprKind::Pipe { stages } => stages.iter().any(|stage| self.expr_has_show(stage)),
+            ExprKind::Pack { fields } => fields.iter().any(|(_, expr)| self.expr_has_show(expr)),
+            ExprKind::Assertion(_) => false,
+            ExprKind::Formula(_) => false,
+            ExprKind::Template(_) => false,
+            ExprKind::StateMachine(_) => false,
+            ExprKind::TemplateRender { inject, .. } | ExprKind::FormulaEval { inject, .. } => {
+                inject.iter().any(|(_, expr)| self.expr_has_show(expr))
+            }
+            ExprKind::Nuance { expr, .. } => self.expr_has_show(expr),
+            _ => false,
+        }
+    }
+
+    fn expr_exec_has_show(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Thunk(body) => self.body_has_show(body),
+            ExprKind::Eval { thunk, .. } => self.expr_exec_has_show(thunk),
+            _ => self.expr_has_show(expr),
+        }
+    }
+
+    fn expr_exec_has_random(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Thunk(body) => self.body_has_random(body),
+            ExprKind::Eval { thunk, .. } => self.expr_exec_has_random(thunk),
+            _ => self.expr_has_random(expr),
+        }
+    }
+
+    fn parse_at_payload(&mut self, at_end: usize) -> Result<AtSuffix, ParseError> {
+        if let TokenKind::StringLit(path) = &self.current().kind {
+            let path = path.clone();
+            let token = self.advance();
+            if token.span.start != at_end {
+                return Err(self.error("@ 뒤 자원은 붙여서 써야 합니다"));
+            }
+            return Ok(AtSuffix::Asset(path));
+        }
+        let unit = self.parse_unit_chain(at_end)?;
+        if !is_known_unit(&unit) {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: format!(
+                    "단위 '{}'를 알 수 없습니다. 핀 고정은 값:핀을 사용하세요",
+                    unit
+                ),
+            });
+        }
+        Ok(AtSuffix::Unit(unit))
+    }
+
+    fn parse_unit_chain(&mut self, at_end: usize) -> Result<String, ParseError> {
+        let mut out = String::new();
+        let mut prev_end = at_end;
+        while !self.is_at_end() {
+            let token = self.current().clone();
+            if token.span.start != prev_end {
+                break;
+            }
+            match &token.kind {
+                TokenKind::Ident(name) => out.push_str(name),
+                TokenKind::Integer(n) => out.push_str(&n.to_string()),
+                TokenKind::Slash => out.push('/'),
+                TokenKind::Caret => out.push('^'),
+                _ => break,
+            }
+            prev_end = token.span.end;
+            self.advance();
+        }
+        if out.is_empty() {
+            return Err(self.error("@ 뒤 단위 또는 자원"));
+        }
+        Ok(out)
+    }
+
+    fn infer_mood_from_suffix(&self) -> Mood {
+        let interrogative = ["까", "니", "냐", "나요", "습니까", "인가", "인가요"];
+        let suggestive = ["자", "합시다"];
+        let imperative = ["해줘", "주세요", "하세요", "해라", "하라", "줘"];
+        let exclamative = ["야", "네", "구나"];
+
+        let mut idx = self.pos;
+        while idx > 0 {
+            idx -= 1;
+            match &self.tokens[idx].kind {
+                TokenKind::Ident(raw) => {
+                    if interrogative.iter().any(|s| raw.ends_with(s)) {
+                        return Mood::Interrogative;
+                    }
+                    if suggestive.iter().any(|s| raw.ends_with(s)) {
+                        return Mood::Suggestive;
+                    }
+                    if imperative.iter().any(|s| raw.ends_with(s)) {
+                        return Mood::Imperative;
+                    }
+                    if exclamative.iter().any(|s| raw.ends_with(s)) {
+                        return Mood::Exclamative;
+                    }
+                    return Mood::Declarative;
+                }
+                TokenKind::Dot
+                | TokenKind::Question
+                | TokenKind::Bang
+                | TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace => {
+                    continue;
+                }
+                _ => return Mood::Declarative,
+            }
+        }
+
+        Mood::Declarative
+    }
+
+    fn parse_arg_suffix(&mut self) -> Result<ArgSuffix, ParseError> {
+        let mut fixed_pin = None;
+        let mut josa = None;
+        if self.check(&TokenKind::Colon) {
+            self.advance();
+            let pin = self.expect_ident("핀")?.raw.clone();
+            fixed_pin = Some(pin);
+        }
+        if self.check(&TokenKind::Tilde) {
+            self.advance();
+            if let TokenKind::Josa(value) = &self.current().kind {
+                josa = Some(value.clone());
+                self.advance();
+            } else {
+                return Err(self.error("~ 뒤 조사"));
+            }
+        } else if let TokenKind::Josa(value) = &self.current().kind {
+            josa = Some(value.clone());
+            self.advance();
+        }
+        if self.check(&TokenKind::At) {
+            return Err(self.error("접미 순서는 값@단위/자원:핀~조사 여야 합니다 (@는 :핀 앞)"));
+        }
+        if self.check(&TokenKind::Colon) {
+            return Err(self.error("접미 순서는 값@단위/자원:핀~조사 여야 합니다 (:핀은 ~조사 앞)"));
+        }
+        if self.check(&TokenKind::Tilde) {
+            return Err(self.error("접미 순서는 값@단위/자원:핀~조사 여야 합니다 (~조사는 맨 끝)"));
+        }
+        let reason = if fixed_pin.is_some() {
+            BindingReason::UserFixed
+        } else if josa.is_some() {
+            BindingReason::Dictionary
+        } else {
+            BindingReason::Positional
+        };
+        Ok(ArgSuffix {
+            josa,
+            binding_reason: reason,
+            fixed_pin,
+        })
+    }
+
+    fn try_parse_arg_suffix(&mut self) -> Result<Option<ArgSuffix>, ParseError> {
+        let colon_starts_pin = self.check(&TokenKind::Colon)
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .map(|token| matches!(token.kind, TokenKind::Ident(_) | TokenKind::Josa(_)))
+                .unwrap_or(false);
+        if !(colon_starts_pin
+            || self.check(&TokenKind::Tilde)
+            || matches!(self.current().kind, TokenKind::Josa(_)))
+        {
+            return Ok(None);
+        }
+        self.parse_arg_suffix().map(Some)
+    }
+
+    fn bind_arg_with_suffix(&mut self, expr: Expr, suffix: ArgSuffix) -> ArgBinding {
+        ArgBinding {
+            id: self.next_id(),
+            span: expr.span,
+            expr,
+            josa: suffix.josa,
+            resolved_pin: suffix.fixed_pin,
+            binding_reason: suffix.binding_reason,
+        }
+    }
+
+    fn try_parse_bare_bound_call(&mut self, first_expr: Expr) -> Result<Expr, ParseError> {
+        let checkpoint = self.pos;
+        let Some(first_suffix) = self.try_parse_arg_suffix()? else {
+            return Ok(first_expr);
+        };
+
+        let mut args = vec![self.bind_arg_with_suffix(first_expr.clone(), first_suffix)];
+        loop {
+            let arg_checkpoint = self.pos;
+            if !self.token_starts_expr(&self.current().kind) {
+                break;
+            }
+            let expr = self.parse_primary_inner(false)?;
+            let Some(suffix) = self.try_parse_arg_suffix()? else {
+                self.pos = arg_checkpoint;
+                break;
+            };
+            args.push(self.bind_arg_with_suffix(expr, suffix));
+        }
+
+        if let Some((func_name, func_span)) = self.parse_call_name()? {
+            let span = args
+                .first()
+                .map(|arg| arg.span)
+                .unwrap_or(first_expr.span)
+                .merge(&func_span);
+            return Ok(Expr::new(
+                self.next_id(),
+                span,
+                ExprKind::Call {
+                    args,
+                    func: func_name,
+                },
+            ));
+        }
+
+        self.pos = checkpoint;
+        Ok(first_expr)
+    }
+
+    fn parse_call_arg(&mut self) -> Result<ArgBinding, ParseError> {
+        if self.check_ident() && self.peek_is_equals() {
+            let pin = self.expect_ident("핀")?.raw.clone();
+            self.expect(&TokenKind::Equals, "=")?;
+            let arg_expr = self.parse_expr()?;
+            let suffix = self.parse_arg_suffix()?;
+            return Ok(ArgBinding {
+                id: self.next_id(),
+                span: arg_expr.span,
+                expr: arg_expr,
+                josa: suffix.josa,
+                resolved_pin: Some(pin),
+                binding_reason: BindingReason::UserFixed,
+            });
+        }
+        let arg_expr = self.parse_expr()?;
+        let suffix = self.parse_arg_suffix()?;
+        Ok(ArgBinding {
+            id: self.next_id(),
+            span: arg_expr.span,
+            expr: arg_expr,
+            josa: suffix.josa,
+            resolved_pin: suffix.fixed_pin,
+            binding_reason: suffix.binding_reason,
+        })
+    }
+
+    fn parse_injection_fields(
+        &mut self,
+        args: Vec<ArgBinding>,
+        span: Span,
+    ) -> Result<Vec<(String, Expr)>, ParseError> {
+        let mut fields = Vec::new();
+        let mut seen = HashSet::new();
+        for arg in args {
+            if arg.josa.is_some() {
+                return Err(ParseError {
+                    span,
+                    message: "주입은 이름=값 형태만 허용됩니다".to_string(),
+                });
+            }
+            let Some(pin) = arg.resolved_pin else {
+                return Err(ParseError {
+                    span,
+                    message: "주입은 이름=값 형태만 허용됩니다".to_string(),
+                });
+            };
+            if !matches!(arg.binding_reason, BindingReason::UserFixed) {
+                return Err(ParseError {
+                    span,
+                    message: "주입은 이름=값 형태만 허용됩니다".to_string(),
+                });
+            }
+            if seen.contains(&pin) {
+                return Err(ParseError {
+                    span,
+                    message: format!("주입 키 '{}'가 중복되었습니다", pin),
+                });
+            }
+            seen.insert(pin.clone());
+            fields.push((pin, arg.expr));
+        }
+        Ok(fields)
+    }
+
+    fn peek_tagged_template(&self) -> bool {
+        let Some(t0) = self.tokens.get(self.pos) else {
+            return false;
+        };
+        if !matches!(t0.kind, TokenKind::LParen) {
+            return false;
+        }
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        if !matches!(t1.kind, TokenKind::Atom(_)) {
+            return false;
+        }
+        let Some(t2) = self.tokens.get(self.pos + 2) else {
+            return false;
+        };
+        if !matches!(t2.kind, TokenKind::RParen) {
+            return false;
+        }
+        let Some(t3) = self.tokens.get(self.pos + 3) else {
+            return false;
+        };
+        matches!(t3.kind, TokenKind::TemplateBlock(_))
+    }
+
+    fn parse_tagged_template(&mut self) -> Result<Expr, ParseError> {
+        let lparen = self.expect(&TokenKind::LParen, "(")?;
+        let tag_token = self.advance();
+        let tag = match tag_token.kind {
+            TokenKind::Atom(tag) => tag,
+            _ => {
+                return Err(ParseError {
+                    span: self.to_ast_span(tag_token.span),
+                    message: "글무늬 태그는 (#tag) 형태여야 합니다".to_string(),
+                })
+            }
+        };
+        self.expect(&TokenKind::RParen, ")")?;
+        let template_token = self.advance();
+        let TokenKind::TemplateBlock(raw) = &template_token.kind else {
+            return Err(ParseError {
+                span: self.to_ast_span(template_token.span),
+                message: "글무늬 블록이 필요합니다".to_string(),
+            });
+        };
+        let span = self
+            .to_ast_span(lparen.span)
+            .merge(&self.to_ast_span(template_token.span));
+        let template = self.parse_template_block(raw, span, Some(tag))?;
+        Ok(Expr::new(
+            self.next_id(),
+            span,
+            ExprKind::Template(template),
+        ))
+    }
+
+    fn peek_tagged_formula(&self) -> bool {
+        let Some(t0) = self.tokens.get(self.pos) else {
+            return false;
+        };
+        if !matches!(t0.kind, TokenKind::LParen) {
+            return false;
+        }
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        if !matches!(t1.kind, TokenKind::Atom(_)) {
+            return false;
+        }
+        let Some(t2) = self.tokens.get(self.pos + 2) else {
+            return false;
+        };
+        if !matches!(t2.kind, TokenKind::RParen) {
+            return false;
+        }
+        let Some(t3) = self.tokens.get(self.pos + 3) else {
+            return false;
+        };
+        matches!(t3.kind, TokenKind::FormulaBlock(_))
+    }
+
+    fn parse_tagged_formula(&mut self) -> Result<Expr, ParseError> {
+        let lparen = self.expect(&TokenKind::LParen, "(")?;
+        let tag_token = self.advance();
+        let tag = match tag_token.kind {
+            TokenKind::Atom(tag) => tag,
+            _ => {
+                return Err(ParseError {
+                    span: self.to_ast_span(tag_token.span),
+                    message: "수식 태그는 (#tag) 형태여야 합니다".to_string(),
+                })
+            }
+        };
+        self.expect(&TokenKind::RParen, ")")?;
+        let formula_token = self.advance();
+        let TokenKind::FormulaBlock(raw) = &formula_token.kind else {
+            return Err(ParseError {
+                span: self.to_ast_span(formula_token.span),
+                message: "수식 블록이 필요합니다".to_string(),
+            });
+        };
+        let span = self
+            .to_ast_span(lparen.span)
+            .merge(&self.to_ast_span(formula_token.span));
+        let formula = self.parse_formula_block(raw, span, Some(tag), true)?;
+        Ok(Expr::new(self.next_id(), span, ExprKind::Formula(formula)))
+    }
+
+    fn parse_regex_literal_block(
+        &mut self,
+        ident_span: Span,
+    ) -> Result<(RegexLiteral, Span), ParseError> {
+        let open = self.expect(&TokenKind::LBrace, "{")?;
+        let pattern_token = self.current().clone();
+        let pattern = match &pattern_token.kind {
+            TokenKind::StringLit(value) => value.clone(),
+            _ => {
+                return Err(ParseError {
+                    span: self.to_ast_span(pattern_token.span),
+                    message: "정규식 본문은 첫째 인자로 문자열 패턴이 필요합니다".to_string(),
+                })
+            }
+        };
+        self.advance();
+
+        let mut flags = String::new();
+        if self.check(&TokenKind::Comma) {
+            self.advance();
+            let flags_token = self.current().clone();
+            flags = match &flags_token.kind {
+                TokenKind::StringLit(value) => normalize_regex_flags(value),
+                _ => {
+                    return Err(ParseError {
+                        span: self.to_ast_span(flags_token.span),
+                        message: "정규식 둘째 인자는 문자열 깃발이어야 합니다".to_string(),
+                    })
+                }
+            };
+            self.advance();
+        }
+
+        if self.check(&TokenKind::Comma) {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "정규식은 패턴과 깃발만 허용됩니다".to_string(),
+            });
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "}")?;
+        let span = ident_span
+            .merge(&self.to_ast_span(open.span))
+            .merge(&self.to_ast_span(close.span));
+        Ok((RegexLiteral { pattern, flags }, span))
+    }
+
+    fn parse_template_block(
+        &self,
+        raw: &str,
+        span: Span,
+        tag: Option<String>,
+    ) -> Result<Template, ParseError> {
+        let body = self.decode_template_body(raw, span)?;
+        let parts = self.parse_template_parts(&body, span)?;
+        Ok(Template {
+            raw: body,
+            parts,
+            tag,
+        })
+    }
+
+    fn parse_formula_block(
+        &self,
+        raw: &str,
+        span: Span,
+        tag: Option<String>,
+        explicit_tag: bool,
+    ) -> Result<Formula, ParseError> {
+        let body = self.normalize_formula_body(raw);
+        let dialect = match tag.as_deref() {
+            Some("ascii") => FormulaDialect::Ascii,
+            Some("ascii1") => FormulaDialect::Ascii1,
+            Some("latex") => FormulaDialect::Latex,
+            Some(other) => FormulaDialect::Other(other.to_string()),
+            None => FormulaDialect::Ascii,
+        };
+        if matches!(dialect, FormulaDialect::Ascii | FormulaDialect::Ascii1)
+            && !formula_body_is_ascii(&body)
+        {
+            return Err(ParseError {
+                span,
+                message: "FATAL:FORMULA_BODY_NONASCII".to_string(),
+            });
+        }
+        Ok(Formula {
+            raw: body,
+            dialect,
+            explicit_tag,
+        })
+    }
+
+    fn parse_state_machine_block(&self, raw: &str, span: Span) -> Result<StateMachine, ParseError> {
+        let clauses = split_state_machine_clauses(raw);
+        let mut states = Vec::new();
+        let mut initial: Option<String> = None;
+        let mut transitions = Vec::new();
+        let mut checks = Vec::new();
+
+        for clause in clauses {
+            if let Some(prefix) = clause.strip_suffix("으로 이뤄짐") {
+                if !states.is_empty() {
+                    return Err(ParseError {
+                        span,
+                        message: "상태머신: 상태 선언은 한 번만 허용됩니다".to_string(),
+                    });
+                }
+                states = prefix
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+                if states.is_empty() {
+                    return Err(ParseError {
+                        span,
+                        message: "상태머신: 하나 이상의 상태가 필요합니다".to_string(),
+                    });
+                }
+                continue;
+            }
+            if let Some(prefix) = clause.strip_suffix("으로 시작") {
+                let name = prefix.trim();
+                if name.is_empty() {
+                    return Err(ParseError {
+                        span,
+                        message: "상태머신: 시작 상태 이름이 필요합니다".to_string(),
+                    });
+                }
+                initial = Some(name.to_string());
+                continue;
+            }
+            if let Some(rest) = clause.strip_prefix("바뀔때마다 ") {
+                let Some(check) = rest.strip_suffix(" 살피기") else {
+                    return Err(ParseError {
+                        span,
+                        message: "상태머신: 바뀔때마다 절은 '<세움값> 살피기'만 허용됩니다"
+                            .to_string(),
+                    });
+                };
+                let check = check.trim();
+                if check.is_empty() {
+                    return Err(ParseError {
+                        span,
+                        message: "상태머신: 바뀔때마다 절에는 세움값 이름이 필요합니다".to_string(),
+                    });
+                }
+                checks.push(check.to_string());
+                continue;
+            }
+            if let Some((from, rhs)) = clause.split_once(" 에서 ") {
+                if let Some((to, guard_name, action_name)) =
+                    parse_state_machine_transition_clause(rhs)
+                {
+                    let from = from.trim();
+                    let to = to.trim();
+                    if from.is_empty() || to.is_empty() {
+                        return Err(ParseError {
+                            span,
+                            message: "상태머신: 전이에는 출발/도착 상태가 모두 필요합니다"
+                                .to_string(),
+                        });
+                    }
+                    transitions.push(StateTransition {
+                        from: from.to_string(),
+                        to: to.to_string(),
+                        guard_name,
+                        action_name,
+                    });
+                    continue;
+                }
+            }
+            return Err(ParseError {
+                span,
+                message: format!("상태머신: 해석할 수 없는 절입니다: {}", clause),
+            });
+        }
+
+        if states.is_empty() {
+            return Err(ParseError {
+                span,
+                message: "상태머신: '으로 이뤄짐' 절이 필요합니다".to_string(),
+            });
+        }
+        let initial = initial.ok_or_else(|| ParseError {
+            span,
+            message: "상태머신: '으로 시작' 절이 필요합니다".to_string(),
+        })?;
+        if !states.iter().any(|state| state == &initial) {
+            return Err(ParseError {
+                span,
+                message: format!("E_STATE_UNDECLARED: {}", initial),
+            });
+        }
+        for transition in &transitions {
+            if !states.iter().any(|state| state == &transition.from) {
+                return Err(ParseError {
+                    span,
+                    message: format!("E_STATE_UNDECLARED: {}", transition.from),
+                });
+            }
+            if !states.iter().any(|state| state == &transition.to) {
+                return Err(ParseError {
+                    span,
+                    message: format!("E_STATE_UNDECLARED: {}", transition.to),
+                });
+            }
+        }
+
+        Ok(StateMachine {
+            states,
+            initial,
+            transitions,
+            on_transition_checks: checks,
+        })
+    }
+
+    fn parse_assertion_block(&self, raw: &str, span: Span) -> Result<Assertion, ParseError> {
+        let body_source = raw.replace("\r\n", "\n").replace('\r', "\n");
+        let wrapped = format!("검사:셈씨 = {{{}}}", body_source);
+        let tokens = Lexer::new(&wrapped).tokenize().map_err(|err| ParseError {
+            span,
+            message: err.message,
+        })?;
+        let mut parser = Parser::new_with_mode(tokens, ParseMode::Strict);
+        let program = match parser.parse_program(wrapped, "#assertion".to_string()) {
+            Ok(program) => program,
+            Err(_) => {
+                if let Some((lhs, rhs)) = parse_symbolic_equivalence_assertion(&body_source) {
+                    return Ok(Assertion {
+                        body_source,
+                        canon: format!("세움{{수식동치: {} = {}}}", lhs, rhs),
+                    });
+                }
+                if let Some((lhs, rhs)) = parse_symbolic_relation_assertion(&body_source) {
+                    return Ok(Assertion {
+                        body_source,
+                        canon: format!("세움{{수식관계: {} =:= {}}}", lhs, rhs),
+                    });
+                }
+                return Err(ParseError {
+                    span,
+                    message: "세움: 유효한 본문을 해석할 수 없습니다".to_string(),
+                });
+            }
+        };
+        let mut normalizer = Normalizer::new(NormalizationLevel::N1);
+        let normalized = normalizer.normalize_program(&program);
+        let open = normalized.find('{').ok_or_else(|| ParseError {
+            span,
+            message: "세움: 본문 시작을 찾을 수 없습니다".to_string(),
+        })?;
+        let close = normalized.rfind('}').ok_or_else(|| ParseError {
+            span,
+            message: "세움: 본문 끝을 찾을 수 없습니다".to_string(),
+        })?;
+        let canon = format!("세움{}", &normalized[open..=close]);
+        Ok(Assertion { body_source, canon })
+    }
+
+    fn normalize_formula_body(&self, raw: &str) -> String {
+        raw.replace("\r\n", "\n").replace('\r', "\n")
+    }
+
+    fn decode_template_body(&self, raw: &str, span: Span) -> Result<String, ParseError> {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+            return self.unescape_string_literal(trimmed, span);
+        }
+        Ok(self.normalize_raw_template(raw))
+    }
+
+    fn unescape_string_literal(&self, raw: &str, span: Span) -> Result<String, ParseError> {
+        if !raw.starts_with('"') || !raw.ends_with('"') || raw.len() < 2 {
+            return Err(ParseError {
+                span,
+                message: "글무늬 문자열은 \"...\" 형태여야 합니다".to_string(),
+            });
+        }
+        let body = &raw[1..raw.len() - 1];
+        let chars: Vec<char> = body.chars().collect();
+        let mut out = String::new();
+        let mut idx = 0usize;
+        while idx < chars.len() {
+            let ch = chars[idx];
+            if ch == '\\' {
+                idx += 1;
+                out.push_str(&self.decode_text_escape_chars(&chars, &mut idx, span)?);
+                continue;
+            }
+            out.push(ch);
+            idx += 1;
+        }
+        Ok(out)
+    }
+
+    fn decode_text_escape_chars(
+        &self,
+        chars: &[char],
+        idx: &mut usize,
+        span: Span,
+    ) -> Result<String, ParseError> {
+        if *idx >= chars.len() {
+            return Err(ParseError {
+                span,
+                message: "글무늬 문자열이 닫히지 않았습니다".to_string(),
+            });
+        }
+        for (surface, value) in [
+            ("줄", "\n"),
+            ("칸", "\t"),
+            ("앞", "\r"),
+            ("따옴", "\""),
+            ("역빗금", "\\"),
+        ] {
+            if chars_match_at(chars, *idx, surface) {
+                *idx += surface.chars().count();
+                return Ok(value.to_string());
+            }
+        }
+        for surface in ["반전끝", "굵게끝", "반전", "굵게", "되돌림"] {
+            if chars_match_at(chars, *idx, surface) {
+                *idx += surface.chars().count();
+                return Ok(format!("\\{}", surface));
+            }
+        }
+        for surface in ["색", "배경"] {
+            if chars_match_at(chars, *idx, surface) {
+                *idx += surface.chars().count();
+                return self.decode_rich_markup_escape_chars(surface, chars, idx, span);
+            }
+        }
+        let ch = chars[*idx];
+        match ch {
+            'n' => {
+                *idx += 1;
+                Ok("\n".to_string())
+            }
+            'r' => {
+                *idx += 1;
+                Ok("\r".to_string())
+            }
+            't' => {
+                *idx += 1;
+                Ok("\t".to_string())
+            }
+            '"' => {
+                *idx += 1;
+                Ok("\"".to_string())
+            }
+            '\\' => {
+                *idx += 1;
+                Ok("\\".to_string())
+            }
+            other => Err(ParseError {
+                span,
+                message: format!("알 수 없는 글 이스케이프: \\{}", other),
+            }),
+        }
+    }
+
+    fn decode_rich_markup_escape_chars(
+        &self,
+        name: &str,
+        chars: &[char],
+        idx: &mut usize,
+        span: Span,
+    ) -> Result<String, ParseError> {
+        if chars.get(*idx).copied() != Some('{') {
+            return Err(ParseError {
+                span,
+                message: format!("콘솔 {} 표지는 '{{...}}'가 필요합니다", name),
+            });
+        }
+        *idx += 1;
+        let mut body = String::new();
+        while *idx < chars.len() {
+            let ch = chars[*idx];
+            *idx += 1;
+            if ch == '}' {
+                return Ok(format!("\\{}{{{}}}", name, body));
+            }
+            if ch == '\n' || ch == '\r' {
+                return Err(ParseError {
+                    span,
+                    message: "콘솔 표지 본문이 닫히지 않았습니다".to_string(),
+                });
+            }
+            body.push(ch);
+        }
+        Err(ParseError {
+            span,
+            message: "콘솔 표지 본문이 닫히지 않았습니다".to_string(),
+        })
+    }
+
+    fn normalize_raw_template(&self, raw: &str) -> String {
+        let mut text = raw.replace("\r\n", "\n").replace('\r', "\n");
+        if text.starts_with('\n') {
+            text.remove(0);
+        }
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        let mut min_indent: Option<usize> = None;
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let indent = line
+                .chars()
+                .take_while(|ch| matches!(ch, ' ' | '\t'))
+                .count();
+            min_indent = Some(min_indent.map_or(indent, |min| min.min(indent)));
+        }
+        let indent = min_indent.unwrap_or(0);
+        let mut dedented = String::new();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let mut idx = 0usize;
+            let mut removed = 0usize;
+            for (i, ch) in line.char_indices() {
+                if removed < indent && matches!(ch, ' ' | '\t') {
+                    removed += 1;
+                    idx = i + ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            dedented.push_str(&line[idx..]);
+            if lines.peek().is_some() {
+                dedented.push('\n');
+            }
+        }
+        let mut out = String::new();
+        let mut lines = dedented.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            if line.ends_with('\\') {
+                out.push_str(&line[..line.len() - 1]);
+                continue;
+            }
+            out.push_str(line);
+            if lines.peek().is_some() {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn parse_template_parts(
+        &self,
+        body: &str,
+        span: Span,
+    ) -> Result<Vec<TemplatePart>, ParseError> {
+        let mut parts = Vec::new();
+        let mut buf = String::new();
+        let mut chars = body.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '{' {
+                if matches!(chars.peek(), Some('{')) {
+                    chars.next();
+                    buf.push('{');
+                    continue;
+                }
+                if !buf.is_empty() {
+                    parts.push(TemplatePart::Text(std::mem::take(&mut buf)));
+                }
+                let mut placeholder = String::new();
+                let mut closed = false;
+                while let Some(pc) = chars.next() {
+                    if pc == '}' {
+                        closed = true;
+                        break;
+                    }
+                    if pc == '{' {
+                        return Err(ParseError {
+                            span,
+                            message: "글무늬 자리표시자 안에는 '{'를 사용할 수 없습니다"
+                                .to_string(),
+                        });
+                    }
+                    placeholder.push(pc);
+                }
+                if !closed {
+                    return Err(ParseError {
+                        span,
+                        message: "글무늬 자리표시자가 닫히지 않았습니다".to_string(),
+                    });
+                }
+                let placeholder = placeholder.trim();
+                if placeholder.is_empty() {
+                    return Err(ParseError {
+                        span,
+                        message: "글무늬 자리표시자 키가 비었습니다".to_string(),
+                    });
+                }
+                let (path, format) = if let Some((left, right)) = placeholder.split_once('|') {
+                    let format_raw = right.trim();
+                    if !format_raw.starts_with('@') {
+                        return Err(ParseError {
+                            span,
+                            message: "글무늬 자리표시자 포맷은 @로 시작해야 합니다".to_string(),
+                        });
+                    }
+                    let format = self.parse_template_format(&format_raw[1..], span)?;
+                    (left.trim(), Some(format))
+                } else {
+                    (placeholder, None)
+                };
+                let path = self.parse_template_path(path, span)?;
+                parts.push(TemplatePart::Placeholder(TemplatePlaceholder {
+                    path,
+                    format,
+                }));
+                continue;
+            }
+            if ch == '}' {
+                if matches!(chars.peek(), Some('}')) {
+                    chars.next();
+                    buf.push('}');
+                    continue;
+                }
+                return Err(ParseError {
+                    span,
+                    message: "글무늬 본문에 '}'가 잘못 쓰였습니다".to_string(),
+                });
+            }
+            buf.push(ch);
+        }
+        if !buf.is_empty() {
+            parts.push(TemplatePart::Text(buf));
+        }
+        Ok(parts)
+    }
+
+    fn parse_template_path(&self, raw: &str, span: Span) -> Result<Vec<String>, ParseError> {
+        let mut out = Vec::new();
+        for seg in raw.split('.') {
+            if seg.is_empty() {
+                return Err(ParseError {
+                    span,
+                    message: "글무늬 자리표시자 경로가 비어 있습니다".to_string(),
+                });
+            }
+            if !seg.chars().all(|c| matches!(c, '가'..='힣' | 'ㄱ'..='ㅎ' | 'ㅏ'..='ㅣ' | 'a'..='z' | 'A'..='Z' | '0'..='9' | '_')) {
+                return Err(ParseError { span, message: "글무늬 자리표시자 키에는 식별자 문자를 사용해야 합니다".to_string() });
+            }
+            out.push(seg.to_string());
+        }
+        Ok(out)
+    }
+
+    fn parse_template_format(&self, raw: &str, span: Span) -> Result<TemplateFormat, ParseError> {
+        if raw.is_empty() {
+            return Err(ParseError {
+                span,
+                message: "글무늬 포맷이 비었습니다".to_string(),
+            });
+        }
+        if let Some(rest) = raw.strip_prefix('.') {
+            let mut digits = String::new();
+            let mut chars = rest.chars();
+            while let Some(ch) = chars.next() {
+                if ch.is_ascii_digit() {
+                    digits.push(ch);
+                } else {
+                    let unit: String = std::iter::once(ch).chain(chars).collect();
+                    let precision = digits.parse::<u8>().map_err(|_| ParseError {
+                        span,
+                        message: "글무늬 포맷 소수 자릿수가 올바르지 않습니다".to_string(),
+                    })?;
+                    if precision > 9 {
+                        return Err(ParseError {
+                            span,
+                            message: "글무늬 포맷 소수 자릿수는 0..9 범위입니다".to_string(),
+                        });
+                    }
+                    return Ok(TemplateFormat {
+                        raw: format!("@{}", raw),
+                        width: None,
+                        zero_pad: false,
+                        precision: Some(precision),
+                        unit: Some(unit),
+                    });
+                }
+            }
+            if digits.is_empty() {
+                return Err(ParseError {
+                    span,
+                    message: "글무늬 포맷 소수 자릿수가 비었습니다".to_string(),
+                });
+            }
+            let precision = digits.parse::<u8>().map_err(|_| ParseError {
+                span,
+                message: "글무늬 포맷 소수 자릿수가 올바르지 않습니다".to_string(),
+            })?;
+            if precision > 9 {
+                return Err(ParseError {
+                    span,
+                    message: "글무늬 포맷 소수 자릿수는 0..9 범위입니다".to_string(),
+                });
+            }
+            return Ok(TemplateFormat {
+                raw: format!("@{}", raw),
+                width: None,
+                zero_pad: false,
+                precision: Some(precision),
+                unit: None,
+            });
+        }
+        let mut zero_pad = false;
+        let mut digits = raw;
+        if let Some(rest) = raw.strip_prefix('0') {
+            zero_pad = true;
+            digits = rest;
+        }
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            return Err(ParseError {
+                span,
+                message: "글무늬 포맷 폭은 숫자여야 합니다".to_string(),
+            });
+        }
+        let width = digits.parse::<usize>().map_err(|_| ParseError {
+            span,
+            message: "글무늬 포맷 폭이 올바르지 않습니다".to_string(),
+        })?;
+        if width < 1 || width > 99 {
+            return Err(ParseError {
+                span,
+                message: "글무늬 포맷 폭은 1..99 범위입니다".to_string(),
+            });
+        }
+        Ok(TemplateFormat {
+            raw: format!("@{}", raw),
+            width: Some(width),
+            zero_pad,
+            precision: None,
+            unit: None,
+        })
+    }
+
+    fn validate_seed_name_conflicts(&self, program: &CanonProgram) -> Result<(), ParseError> {
+        let mut names: HashMap<String, Span> = HashMap::new();
+        for item in &program.items {
+            let TopLevelItem::SeedDef(seed) = item;
+            names.insert(seed.canonical_name.clone(), seed.span);
+        }
+        for item in &program.items {
+            let TopLevelItem::SeedDef(seed) = item;
+            let name = &seed.canonical_name;
+            if let Some(base) = name.strip_suffix("하") {
+                if !base.is_empty() && names.contains_key(base) {
+                    return Err(ParseError {
+                        span: seed.span,
+                        message: format!(
+                            "E_SEED_NAME_CONFLICT_HA: '{}'와 '{}'를 동시에 정의할 수 없습니다",
+                            base, name
+                        ),
+                    });
+                }
+            } else {
+                let ha_name = format!("{}하", name);
+                if names.contains_key(&ha_name) {
+                    return Err(ParseError {
+                        span: seed.span,
+                        message: format!(
+                            "E_SEED_NAME_CONFLICT_HA: '{}'와 '{}'를 동시에 정의할 수 없습니다",
+                            name, ha_name
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_seed_name_tail(&self, name: &str, span: Span) -> Result<(), ParseError> {
+        let tails = ["기", "하기", "고", "하고", "면", "하면", "면서", "하면서"];
+        if tails.iter().any(|tail| name.ends_with(tail)) {
+            return Err(ParseError {
+                span,
+                message: format!("Gate0: 정의 이름에는 꼬리({})를 붙일 수 없습니다", name),
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_default_args(&mut self, program: &mut CanonProgram) -> Result<(), ParseError> {
+        let mut signatures = HashMap::new();
+        for item in &program.items {
+            let TopLevelItem::SeedDef(seed) = item;
+            signatures.insert(seed.canonical_name.clone(), seed.params.clone());
+        }
+        let mut known_seeds: HashSet<String> = signatures.keys().cloned().collect();
+        for sig in minimal_stdlib_sigs() {
+            known_seeds.insert(sig.name.to_string());
+        }
+
+        for item in &mut program.items {
+            let TopLevelItem::SeedDef(seed) = item;
+            if let Some(body) = &mut seed.body {
+                self.apply_defaults_in_body(body, &signatures, &known_seeds)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn validate_units(&self, program: &CanonProgram) -> Result<(), ParseError> {
+        for item in &program.items {
+            let TopLevelItem::SeedDef(seed) = item;
+            if let Some(body) = &seed.body {
+                self.validate_body_units(body)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_body_units(&self, body: &Body) -> Result<(), ParseError> {
+        for stmt in &body.stmts {
+            self.validate_stmt_units(stmt)?;
+        }
+        Ok(())
+    }
+
+    fn validate_stmt_units(&self, stmt: &Stmt) -> Result<(), ParseError> {
+        match stmt {
+            Stmt::DeclBlock { items, .. } => {
+                for item in items {
+                    if let Some(value) = &item.value {
+                        self.infer_expr_dim(value)?;
+                    }
+                }
+                Ok(())
+            }
+            Stmt::Mutate { target, value, .. } => {
+                let target_dim = self.infer_expr_dim(target)?;
+                let value_dim = self.infer_expr_dim(value)?;
+                if let (DimState::Known(left), DimState::Known(right)) = (target_dim, value_dim) {
+                    if left != right {
+                        return Err(self.unit_mismatch_error(value.span, left, right));
+                    }
+                }
+                Ok(())
+            }
+            Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
+                self.infer_expr_dim(expr)?;
+                Ok(())
+            }
+            Stmt::Receive {
+                condition, body, ..
+            } => {
+                if let Some(condition) = condition {
+                    self.infer_expr_dim(condition)?;
+                }
+                self.validate_body_units(body)
+            }
+            Stmt::Send {
+                sender,
+                payload,
+                receiver,
+                ..
+            } => {
+                if let Some(sender) = sender {
+                    self.infer_expr_dim(sender)?;
+                }
+                self.infer_expr_dim(payload)?;
+                self.infer_expr_dim(receiver)?;
+                Ok(())
+            }
+            Stmt::Return { value, .. } => {
+                self.infer_expr_dim(value)?;
+                Ok(())
+            }
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.infer_expr_dim(condition)?;
+                self.validate_body_units(then_body)?;
+                if let Some(body) = else_body {
+                    self.validate_body_units(body)?;
+                }
+                Ok(())
+            }
+            Stmt::Try { action, body, .. } => {
+                self.infer_expr_dim(action)?;
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::Choose {
+                branches,
+                else_body,
+                ..
+            } => {
+                for branch in branches {
+                    self.infer_expr_dim(&branch.condition)?;
+                    self.validate_body_units(&branch.body)?;
+                }
+                self.validate_body_units(else_body)?;
+                Ok(())
+            }
+            Stmt::Repeat { body, .. } => {
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::BeatBlock { body, .. } => {
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::Hook { body, .. } => {
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::HookWhenBecomes {
+                condition, body, ..
+            }
+            | Stmt::HookWhile {
+                condition, body, ..
+            } => {
+                self.infer_expr_dim(condition)?;
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::While {
+                condition, body, ..
+            } => {
+                self.infer_expr_dim(condition)?;
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::ForEach { iterable, body, .. } => {
+                self.infer_expr_dim(iterable)?;
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::Quantifier { body, .. } => {
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::Break { .. } | Stmt::ContinueLoop { .. } => Ok(()),
+            Stmt::Contract {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.infer_expr_dim(condition)?;
+                if let Some(body) = then_body {
+                    self.validate_body_units(body)?;
+                }
+                self.validate_body_units(else_body)?;
+                Ok(())
+            }
+            Stmt::Guard {
+                condition, body, ..
+            } => {
+                self.infer_expr_dim(condition)?;
+                self.validate_body_units(body)?;
+                Ok(())
+            }
+            Stmt::MetaBlock { .. } => Ok(()),
+            Stmt::Pragma { .. } => Ok(()),
+        }
+    }
+
+    fn infer_expr_dim(&self, expr: &Expr) -> Result<DimState, ParseError> {
+        match &expr.kind {
+            ExprKind::Literal(lit) => match lit {
+                Literal::Int(_) | Literal::Fixed64(_) => Ok(DimState::Known(UnitDim::NONE)),
+                _ => Ok(DimState::Unknown),
+            },
+            ExprKind::Var(_) => Ok(DimState::Unknown),
+            ExprKind::FieldAccess { target, .. } => {
+                self.infer_expr_dim(target)?;
+                Ok(DimState::Unknown)
+            }
+            ExprKind::Call { args, .. } => {
+                for arg in args {
+                    self.infer_expr_dim(&arg.expr)?;
+                }
+                Ok(DimState::Unknown)
+            }
+            ExprKind::Thunk(body) => {
+                self.validate_body_units(body)?;
+                Ok(DimState::Unknown)
+            }
+            ExprKind::Eval { thunk, mode } => {
+                self.infer_expr_dim(thunk)?;
+                if matches!(mode, ThunkEvalMode::Bool | ThunkEvalMode::Not) {
+                    Ok(DimState::Known(UnitDim::NONE))
+                } else {
+                    Ok(DimState::Unknown)
+                }
+            }
+            ExprKind::Pipe { stages } => {
+                for stage in stages {
+                    self.infer_expr_dim(stage)?;
+                }
+                Ok(DimState::Unknown)
+            }
+            ExprKind::FlowValue => Ok(DimState::Unknown),
+            ExprKind::Pack { fields } => {
+                for (_, value) in fields {
+                    self.infer_expr_dim(value)?;
+                }
+                Ok(DimState::Unknown)
+            }
+            ExprKind::Assertion(_) => Ok(DimState::Unknown),
+            ExprKind::Formula(_) => Ok(DimState::Unknown),
+            ExprKind::Template(_) => Ok(DimState::Unknown),
+            ExprKind::StateMachine(_) => Ok(DimState::Unknown),
+            ExprKind::TemplateRender { inject, .. } => {
+                for (_, value) in inject {
+                    self.infer_expr_dim(value)?;
+                }
+                Ok(DimState::Unknown)
+            }
+            ExprKind::FormulaEval { inject, .. } => {
+                for (_, value) in inject {
+                    self.infer_expr_dim(value)?;
+                }
+                Ok(DimState::Unknown)
+            }
+            ExprKind::SeedLiteral { body, .. } => {
+                self.infer_expr_dim(body)?;
+                Ok(DimState::Unknown)
+            }
+            ExprKind::Nuance { expr, .. } => self.infer_expr_dim(expr),
+            ExprKind::Suffix { value, at } => match at {
+                AtSuffix::Unit(unit) => {
+                    let base_dim = self.infer_expr_dim(value)?;
+                    let Some(spec) = unit_spec_from_symbol(unit) else {
+                        return Ok(DimState::Unknown);
+                    };
+                    if let DimState::Known(dim) = base_dim {
+                        if dim != UnitDim::NONE && dim != spec.dim {
+                            return Err(self.unit_mismatch_error(expr.span, dim, spec.dim));
+                        }
+                    }
+                    Ok(DimState::Known(spec.dim))
+                }
+                AtSuffix::Asset(_) => {
+                    self.infer_expr_dim(value)?;
+                    Ok(DimState::Unknown)
+                }
+            },
+            ExprKind::Infix { left, op, right } => {
+                let left_dim = self.infer_expr_dim(left)?;
+                let right_dim = self.infer_expr_dim(right)?;
+                match op.as_str() {
+                    "+" | "-" | "%" => self.combine_add_sub(expr.span, left_dim, right_dim),
+                    "*" => self.combine_mul(expr.span, left_dim, right_dim),
+                    "/" => self.combine_div(expr.span, left_dim, right_dim),
+                    "=:=" => Ok(DimState::Unknown),
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                        if let (DimState::Known(left), DimState::Known(right)) =
+                            (left_dim, right_dim)
+                        {
+                            if left != right {
+                                return Err(self.unit_mismatch_error(expr.span, left, right));
+                            }
+                        }
+                        Ok(DimState::Known(UnitDim::NONE))
+                    }
+                    _ => Ok(DimState::Unknown),
+                }
+            }
+        }
+    }
+
+    fn combine_add_sub(
+        &self,
+        span: Span,
+        left_dim: DimState,
+        right_dim: DimState,
+    ) -> Result<DimState, ParseError> {
+        if let (DimState::Known(left), DimState::Known(right)) = (left_dim, right_dim) {
+            if left != right {
+                return Err(self.unit_mismatch_error(span, left, right));
+            }
+            return Ok(DimState::Known(left));
+        }
+        Ok(DimState::Unknown)
+    }
+
+    fn combine_mul(
+        &self,
+        _span: Span,
+        left_dim: DimState,
+        right_dim: DimState,
+    ) -> Result<DimState, ParseError> {
+        if let (DimState::Known(left), DimState::Known(right)) = (left_dim, right_dim) {
+            return Ok(DimState::Known(left.add(right)));
+        }
+        Ok(DimState::Unknown)
+    }
+
+    fn combine_div(
+        &self,
+        _span: Span,
+        left_dim: DimState,
+        right_dim: DimState,
+    ) -> Result<DimState, ParseError> {
+        if let (DimState::Known(left), DimState::Known(right)) = (left_dim, right_dim) {
+            return Ok(DimState::Known(left.sub(right)));
+        }
+        Ok(DimState::Unknown)
+    }
+
+    fn unit_mismatch_error(&self, span: Span, left: UnitDim, right: UnitDim) -> ParseError {
+        ParseError {
+            span,
+            message: format!(
+                "단위 차원이 다릅니다: {} vs {}",
+                left.format(),
+                right.format()
+            ),
+        }
+    }
+
+    fn apply_defaults_in_body(
+        &mut self,
+        body: &mut Body,
+        signatures: &HashMap<String, Vec<ParamPin>>,
+        known_seeds: &HashSet<String>,
+    ) -> Result<(), ParseError> {
+        for stmt in &mut body.stmts {
+            match stmt {
+                Stmt::DeclBlock { items, .. } => {
+                    for item in items {
+                        if let Some(value) = &mut item.value {
+                            self.apply_defaults_in_expr(value, signatures, known_seeds)?;
+                        }
+                    }
+                }
+                Stmt::Mutate { target, value, .. } => {
+                    self.apply_defaults_in_expr(target, signatures, known_seeds)?;
+                    self.apply_defaults_in_expr(value, signatures, known_seeds)?;
+                }
+                Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
+                    self.apply_defaults_in_expr(expr, signatures, known_seeds)?
+                }
+                Stmt::Receive {
+                    condition, body, ..
+                } => {
+                    if let Some(condition) = condition {
+                        self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
+                    }
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::Send {
+                    sender,
+                    payload,
+                    receiver,
+                    ..
+                } => {
+                    if let Some(sender) = sender {
+                        self.apply_defaults_in_expr(sender, signatures, known_seeds)?;
+                    }
+                    self.apply_defaults_in_expr(payload, signatures, known_seeds)?;
+                    self.apply_defaults_in_expr(receiver, signatures, known_seeds)?;
+                }
+                Stmt::Return { value, .. } => {
+                    self.apply_defaults_in_expr(value, signatures, known_seeds)?
+                }
+                Stmt::If {
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
+                    self.apply_defaults_in_body(then_body, signatures, known_seeds)?;
+                    if let Some(body) = else_body {
+                        self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                    }
+                }
+                Stmt::Try { action, body, .. } => {
+                    self.apply_defaults_in_expr(action, signatures, known_seeds)?;
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::Choose {
+                    branches,
+                    else_body,
+                    ..
+                } => {
+                    for branch in branches.iter_mut() {
+                        self.apply_defaults_in_expr(
+                            &mut branch.condition,
+                            signatures,
+                            known_seeds,
+                        )?;
+                        self.apply_defaults_in_body(&mut branch.body, signatures, known_seeds)?;
+                    }
+                    self.apply_defaults_in_body(else_body, signatures, known_seeds)?;
+                }
+                Stmt::Repeat { body, .. } => {
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::BeatBlock { body, .. } => {
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::Hook { body, .. } => {
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::HookWhenBecomes {
+                    condition, body, ..
+                }
+                | Stmt::HookWhile {
+                    condition, body, ..
+                } => {
+                    self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::While {
+                    condition, body, ..
+                } => {
+                    self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::ForEach { iterable, body, .. } => {
+                    self.apply_defaults_in_expr(iterable, signatures, known_seeds)?;
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::Quantifier { body, .. } => {
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}
+                Stmt::Contract {
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
+                    if let Some(body) = then_body {
+                        self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                    }
+                    self.apply_defaults_in_body(else_body, signatures, known_seeds)?;
+                }
+                Stmt::Guard {
+                    condition, body, ..
+                } => {
+                    self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                }
+                Stmt::MetaBlock { .. } => {}
+                Stmt::Pragma { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_defaults_in_expr(
+        &mut self,
+        expr: &mut Expr,
+        signatures: &HashMap<String, Vec<ParamPin>>,
+        known_seeds: &HashSet<String>,
+    ) -> Result<(), ParseError> {
+        match &mut expr.kind {
+            ExprKind::Call { args, func } => {
+                for arg in args.iter_mut() {
+                    self.apply_defaults_in_expr(&mut arg.expr, signatures, known_seeds)?;
+                }
+                let func_name = func.clone();
+                let resolved = self.resolve_call_target(&func_name, known_seeds, expr.span)?;
+                if *func != resolved.1 {
+                    *func = resolved.1;
+                }
+                if self.is_transform_call(&resolved.0) {
+                    self.normalize_transform_call(args, &resolved.0, expr.span)?;
+                } else {
+                    self.apply_defaults_to_call(args, &resolved.0, expr.span, signatures)?;
+                }
+            }
+            ExprKind::FieldAccess { target, .. } => {
+                self.apply_defaults_in_expr(target, signatures, known_seeds)?;
+            }
+            ExprKind::Infix { left, right, .. } => {
+                self.apply_defaults_in_expr(left, signatures, known_seeds)?;
+                self.apply_defaults_in_expr(right, signatures, known_seeds)?;
+            }
+            ExprKind::Suffix { value, .. } => {
+                self.apply_defaults_in_expr(value, signatures, known_seeds)?;
+            }
+            ExprKind::Thunk(body) => {
+                self.apply_defaults_in_body(body, signatures, known_seeds)?;
+            }
+            ExprKind::Eval { thunk, .. } => {
+                self.apply_defaults_in_expr(thunk, signatures, known_seeds)?;
+            }
+            ExprKind::Pipe { stages } => {
+                self.apply_defaults_in_pipe(stages, signatures, known_seeds)?;
+            }
+            ExprKind::Pack { fields } => {
+                for (_, value) in fields.iter_mut() {
+                    self.apply_defaults_in_expr(value, signatures, known_seeds)?;
+                }
+            }
+            ExprKind::TemplateRender { inject, .. } => {
+                for (_, value) in inject.iter_mut() {
+                    self.apply_defaults_in_expr(value, signatures, known_seeds)?;
+                }
+            }
+            ExprKind::FormulaEval { inject, .. } => {
+                for (_, value) in inject.iter_mut() {
+                    self.apply_defaults_in_expr(value, signatures, known_seeds)?;
+                }
+            }
+            ExprKind::Nuance { expr, .. } => {
+                self.apply_defaults_in_expr(expr, signatures, known_seeds)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn apply_defaults_in_pipe(
+        &mut self,
+        stages: &mut Vec<Expr>,
+        signatures: &HashMap<String, Vec<ParamPin>>,
+        known_seeds: &HashSet<String>,
+    ) -> Result<(), ParseError> {
+        for index in 0..stages.len() {
+            let prev_is_template = if index > 0 {
+                matches!(stages[index - 1].kind, ExprKind::Template(_))
+            } else {
+                false
+            };
+            let stage = &mut stages[index];
+            match &mut stage.kind {
+                ExprKind::Call { args, func } => {
+                    for arg in args.iter_mut() {
+                        self.apply_defaults_in_expr(&mut arg.expr, signatures, known_seeds)?;
+                    }
+                    let func_name = func.clone();
+                    let resolved = self.resolve_call_target(&func_name, known_seeds, stage.span)?;
+                    if *func != resolved.1 {
+                        *func = resolved.1;
+                    }
+                    if index > 0 && resolved.0 == "채우기" && prev_is_template {
+                        return Err(ParseError {
+                            span: stage.span,
+                            message: "Gate0: 글무늬{...} 해서 (키=값, ...) 채우기는 금지입니다. (<키=값, ...>) 글무늬{...}를 사용하세요".to_string(),
+                        });
+                    }
+                    if index > 0 {
+                        if let Some(params) = signatures.get(&resolved.0) {
+                            self.inject_flow_into_call(args, params, stage.span)?;
+                        } else if self.is_transform_call(&resolved.0) {
+                            self.inject_flow_into_transform(args, &resolved.0, stage.span)?;
+                        }
+                    }
+                    if self.is_transform_call(&resolved.0) {
+                        self.normalize_transform_call(args, &resolved.0, stage.span)?;
+                    } else {
+                        self.apply_defaults_to_call(args, &resolved.0, stage.span, signatures)?;
+                    }
+                }
+                _ => {
+                    self.apply_defaults_in_expr(stage, signatures, known_seeds)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn inject_flow_into_call(
+        &mut self,
+        args: &mut Vec<ArgBinding>,
+        params: &[ParamPin],
+        span: Span,
+    ) -> Result<(), ParseError> {
+        if args
+            .iter()
+            .any(|arg| matches!(arg.binding_reason, BindingReason::FlowInjected))
+        {
+            return Ok(());
+        }
+        let used = self.collect_used_pins_for_flow(args, params, span)?;
+        let mut object_candidates = Vec::new();
+        for (idx, param) in params.iter().enumerate() {
+            if used[idx] {
+                continue;
+            }
+            if param.josa_list.iter().any(|j| j == "을" || j == "를") {
+                object_candidates.push(idx);
+            }
+        }
+        let target = if object_candidates.len() == 1 {
+            Some(object_candidates[0])
+        } else if object_candidates.len() > 1 {
+            return Err(ParseError {
+                span,
+                message: "PIPE-FLOW-INJECT-AMBIGUOUS: 흐름값 주입 대상이 모호합니다".to_string(),
+            });
+        } else {
+            let mut missing_required = Vec::new();
+            for (idx, param) in params.iter().enumerate() {
+                if used[idx] {
+                    continue;
+                }
+                if !param.optional && param.default_value.is_none() {
+                    missing_required.push(idx);
+                }
+            }
+            if missing_required.len() == 1 {
+                Some(missing_required[0])
+            } else if missing_required.len() > 1 {
+                return Err(ParseError {
+                    span,
+                    message: "PIPE-FLOW-INJECT-AMBIGUOUS: 흐름값 주입 대상이 모호합니다"
+                        .to_string(),
+                });
+            } else {
+                None
+            }
+        };
+
+        if let Some(idx) = target {
+            let expr = Expr::new(self.next_id(), span, ExprKind::FlowValue);
+            args.push(ArgBinding {
+                id: self.next_id(),
+                span,
+                expr,
+                josa: None,
+                resolved_pin: Some(params[idx].pin_name.clone()),
+                binding_reason: BindingReason::FlowInjected,
+            });
+        }
+        Ok(())
+    }
+
+    fn is_transform_call(&self, func: &str) -> bool {
+        matches!(func, "채우기" | "풀기")
+    }
+
+    fn inject_flow_into_transform(
+        &mut self,
+        args: &mut Vec<ArgBinding>,
+        func: &str,
+        span: Span,
+    ) -> Result<(), ParseError> {
+        if args
+            .iter()
+            .any(|arg| matches!(arg.binding_reason, BindingReason::FlowInjected))
+        {
+            return Ok(());
+        }
+        let expr = Expr::new(self.next_id(), span, ExprKind::FlowValue);
+        args.insert(
+            0,
+            ArgBinding {
+                id: self.next_id(),
+                span,
+                expr,
+                josa: None,
+                resolved_pin: if func == "채우기" {
+                    Some("무늬".to_string())
+                } else {
+                    Some("식".to_string())
+                },
+                binding_reason: BindingReason::FlowInjected,
+            },
+        );
+        Ok(())
+    }
+
+    fn normalize_transform_call(
+        &mut self,
+        args: &mut Vec<ArgBinding>,
+        func: &str,
+        span: Span,
+    ) -> Result<(), ParseError> {
+        let mut value_expr: Option<Expr> = None;
+        let mut pack_expr: Option<Expr> = None;
+        let mut pack_fields: Vec<(String, Expr)> = Vec::new();
+        let mut seen_keys = HashSet::new();
+
+        for arg in args.drain(..) {
+            if matches!(arg.binding_reason, BindingReason::FlowInjected) {
+                if value_expr.is_some() {
+                    return Err(ParseError {
+                        span,
+                        message: format!("{}: 흐름값이 중복되었습니다", func),
+                    });
+                }
+                value_expr = Some(arg.expr);
+                continue;
+            }
+            if let Some(pin) = &arg.resolved_pin {
+                if pin == "무늬" || pin == "식" {
+                    if value_expr.is_some() {
+                        return Err(ParseError {
+                            span,
+                            message: format!("{}: 값 인자가 중복되었습니다", func),
+                        });
+                    }
+                    value_expr = Some(arg.expr);
+                    continue;
+                }
+                if pin == "주입" {
+                    if pack_expr.is_some() || !pack_fields.is_empty() {
+                        return Err(ParseError {
+                            span,
+                            message: format!("{}: 주입은 하나만 허용됩니다", func),
+                        });
+                    }
+                    pack_expr = Some(arg.expr);
+                    continue;
+                }
+                if seen_keys.contains(pin) {
+                    return Err(ParseError {
+                        span,
+                        message: format!("{}: 키 '{}'가 중복되었습니다", func, pin),
+                    });
+                }
+                seen_keys.insert(pin.clone());
+                pack_fields.push((pin.clone(), arg.expr));
+                continue;
+            }
+            if value_expr.is_none() {
+                value_expr = Some(arg.expr);
+                continue;
+            }
+            return Err(ParseError {
+                span,
+                message: format!("{}: 인자는 값:핀 또는 파이프 값만 허용됩니다", func),
+            });
+        }
+
+        let Some(value_expr) = value_expr else {
+            return Err(ParseError {
+                span,
+                message: format!("{}: 값 인자가 필요합니다", func),
+            });
+        };
+        if func == "채우기" && matches!(value_expr.kind, ExprKind::Template(_)) {
+            return Err(ParseError {
+                span: value_expr.span,
+                message: "Gate0: 글무늬{...} 채우기는 금지입니다. (<키=값, ...>) 글무늬{...}를 사용하세요".to_string(),
+            });
+        }
+        let pack_expr = if let Some(pack_expr) = pack_expr {
+            pack_expr
+        } else {
+            Expr::new(
+                self.next_id(),
+                span,
+                ExprKind::Pack {
+                    fields: pack_fields,
+                },
+            )
+        };
+
+        let mut value_arg = self.new_arg_binding(value_expr);
+        value_arg.resolved_pin = Some(if func == "채우기" { "무늬" } else { "식" }.to_string());
+        let mut pack_arg = self.new_arg_binding(pack_expr);
+        pack_arg.resolved_pin = Some("주입".to_string());
+        args.push(value_arg);
+        args.push(pack_arg);
+        Ok(())
+    }
+
+    fn collect_used_pins_for_flow(
+        &self,
+        args: &[ArgBinding],
+        params: &[ParamPin],
+        span: Span,
+    ) -> Result<Vec<bool>, ParseError> {
+        let mut used = vec![false; params.len()];
+        let mut positional = Vec::new();
+
+        for arg in args {
+            if let Some(fixed_pin) = &arg.resolved_pin {
+                let idx = params
+                    .iter()
+                    .position(|p| p.pin_name == *fixed_pin)
+                    .ok_or_else(|| ParseError {
+                        span,
+                        message: format!("핀 '{}'을(를) 찾을 수 없습니다", fixed_pin),
+                    })?;
+                if used[idx] {
+                    return Err(ParseError {
+                        span,
+                        message: format!("핀 '{}' 인자가 중복되었습니다", params[idx].pin_name),
+                    });
+                }
+                if let Some(josa) = &arg.josa {
+                    if !params[idx].josa_list.iter().any(|j| j == josa) {
+                        return Err(ParseError {
+                            span,
+                            message: format!(
+                                "핀 '{}'에 조사 '{}'를 사용할 수 없습니다",
+                                params[idx].pin_name, josa
+                            ),
+                        });
+                    }
+                }
+                used[idx] = true;
+                continue;
+            }
+            if let Some(josa) = &arg.josa {
+                let candidates: Vec<usize> = params
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.josa_list.iter().any(|j| j == josa))
+                    .map(|(i, _)| i)
+                    .collect();
+                if candidates.is_empty() {
+                    return Err(ParseError {
+                        span,
+                        message: format!("조사 '{}'에 해당하는 핀이 없습니다", josa),
+                    });
+                }
+                if candidates.len() > 1 {
+                    return Err(ParseError {
+                        span,
+                        message: format!("조사 '{}'가 모호합니다: 값:핀으로 고정하세요", josa),
+                    });
+                }
+                let idx = candidates[0];
+                if used[idx] {
+                    return Err(ParseError {
+                        span,
+                        message: format!("핀 '{}' 인자가 중복되었습니다", params[idx].pin_name),
+                    });
+                }
+                used[idx] = true;
+                continue;
+            }
+            positional.push(arg);
+        }
+
+        let mut pos_iter = positional.into_iter();
+        for used_slot in used.iter_mut() {
+            if *used_slot {
+                continue;
+            }
+            if pos_iter.next().is_some() {
+                *used_slot = true;
+            } else {
+                break;
+            }
+        }
+        Ok(used)
+    }
+
+    fn resolve_call_target(
+        &self,
+        func: &str,
+        known_seeds: &HashSet<String>,
+        span: Span,
+    ) -> Result<(String, String), ParseError> {
+        if known_seeds.contains(func) {
+            return Ok((func.to_string(), func.to_string()));
+        }
+        // '-서' 꼬리는 금지 (단, '면서'/'하면서'는 허용 꼬리)
+        if func.ends_with("서") && !func.ends_with("면서") && !func.ends_with("하면서") {
+            return Err(ParseError {
+                span,
+                message:
+                    "Gate0: '-서' 꼬리는 문법 오류입니다. '~기 해서' 또는 '~하기 해서'를 사용하세요"
+                        .to_string(),
+            });
+        }
+        let tail_pairs = [
+            ("기", "하기"),
+            ("고", "하고"),
+            ("면", "하면"),
+            ("면서", "하면서"),
+        ];
+        for (short_tail, long_tail) in tail_pairs {
+            if func.ends_with(long_tail) {
+                return self.resolve_call_tail_candidates(
+                    func,
+                    short_tail,
+                    Some(long_tail),
+                    known_seeds,
+                    span,
+                );
+            }
+        }
+        for (short_tail, _) in tail_pairs {
+            if func.ends_with(short_tail) {
+                return self.resolve_call_tail_candidates(
+                    func,
+                    short_tail,
+                    None,
+                    known_seeds,
+                    span,
+                );
+            }
+        }
+        Ok((func.to_string(), func.to_string()))
+    }
+
+    fn resolve_call_tail_candidates(
+        &self,
+        func: &str,
+        short_tail: &str,
+        long_tail: Option<&str>,
+        known_seeds: &HashSet<String>,
+        span: Span,
+    ) -> Result<(String, String), ParseError> {
+        let mut candidates = Vec::new();
+        if let Some(long_tail) = long_tail {
+            if let Some(stem) = func.strip_suffix(long_tail) {
+                if !stem.is_empty() {
+                    candidates.push(stem);
+                }
+            }
+        }
+        if let Some(stem) = func.strip_suffix(short_tail) {
+            if !stem.is_empty() {
+                candidates.push(stem);
+            }
+        }
+        candidates.sort();
+        candidates.dedup();
+        let mut matches: Vec<&str> = candidates
+            .into_iter()
+            .filter(|stem| known_seeds.contains(*stem))
+            .collect();
+        if matches.is_empty() {
+            return Err(ParseError {
+                span,
+                message: format!("E_CALL_TAIL_NO_SEED: '{}'에 대응하는 씨앗이 없습니다", func),
+            });
+        }
+        if matches.len() > 1 {
+            matches.sort();
+            return Err(ParseError {
+                span,
+                message: format!(
+                    "E_CALL_TAIL_AMBIGUOUS: '{}'는 다음 씨앗 중 모호합니다: {}",
+                    func,
+                    matches.join(", ")
+                ),
+            });
+        }
+        let stem = matches[0];
+        let canonical_call = format!("{}{}", stem, short_tail);
+        Ok((stem.to_string(), canonical_call))
+    }
+
+    fn apply_defaults_to_call(
+        &mut self,
+        args: &mut Vec<ArgBinding>,
+        func: &str,
+        span: Span,
+        signatures: &HashMap<String, Vec<ParamPin>>,
+    ) -> Result<(), ParseError> {
+        let Some(params) = signatures.get(func) else {
+            return Ok(());
+        };
+        let mut bound = vec![None; params.len()];
+        let mut used = vec![false; params.len()];
+        let mut positional = Vec::new();
+
+        for mut arg in args.drain(..) {
+            if let Some(fixed_pin) = &arg.resolved_pin {
+                let idx = params
+                    .iter()
+                    .position(|p| p.pin_name == *fixed_pin)
+                    .ok_or_else(|| ParseError {
+                        span,
+                        message: format!("핀 '{}'을 찾을 수 없습니다", fixed_pin),
+                    })?;
+                if used[idx] {
+                    return Err(ParseError {
+                        span,
+                        message: format!("핀 '{}'에 인자가 중복되었습니다", params[idx].pin_name),
+                    });
+                }
+                if let Some(josa) = &arg.josa {
+                    if !params[idx].josa_list.iter().any(|j| j == josa) {
+                        return Err(ParseError {
+                            span,
+                            message: format!(
+                                "핀 '{}'에 조사 '{}'는 허용되지 않습니다",
+                                params[idx].pin_name, josa
+                            ),
+                        });
+                    }
+                }
+                if !matches!(arg.binding_reason, BindingReason::FlowInjected) {
+                    arg.binding_reason = BindingReason::UserFixed;
+                }
+                bound[idx] = Some(arg);
+                used[idx] = true;
+                continue;
+            }
+            if let Some(josa) = arg.josa.clone() {
+                let candidates: Vec<usize> = params
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.josa_list.iter().any(|j| j == &josa))
+                    .map(|(i, _)| i)
+                    .collect();
+                if candidates.is_empty() {
+                    let mut arg = arg;
+                    let _ = self.merge_josa_into_expr(&mut arg.expr, &josa);
+                    arg.josa = None;
+                    if !matches!(arg.binding_reason, BindingReason::FlowInjected) {
+                        arg.binding_reason = BindingReason::Positional;
+                    }
+                    positional.push(arg);
+                    continue;
+                }
+                if candidates.len() > 1 {
+                    return Err(ParseError {
+                        span,
+                        message: format!(
+                            "조사 '{}'가 모호합니다. 값:핀 또는 ~조사로 고정하세요",
+                            josa
+                        ),
+                    });
+                }
+                let idx = candidates[0];
+                if used[idx] {
+                    return Err(ParseError {
+                        span,
+                        message: format!("핀 '{}'에 인자가 중복되었습니다", params[idx].pin_name),
+                    });
+                }
+                let mut arg = arg;
+                arg.resolved_pin = Some(params[idx].pin_name.clone());
+                arg.binding_reason = if matches!(arg.binding_reason, BindingReason::UserFixed) {
+                    BindingReason::UserFixed
+                } else {
+                    BindingReason::Dictionary
+                };
+                bound[idx] = Some(arg);
+                used[idx] = true;
+            } else {
+                positional.push(arg);
+            }
+        }
+
+        let mut pos_iter = positional.into_iter();
+        for (idx, slot) in bound.iter_mut().enumerate() {
+            if slot.is_some() {
+                continue;
+            }
+            if let Some(mut arg) = pos_iter.next() {
+                arg.resolved_pin = Some(params[idx].pin_name.clone());
+                arg.binding_reason = BindingReason::Positional;
+                *slot = Some(arg);
+                continue;
+            }
+            if let Some(default_value) = &params[idx].default_value {
+                let mut arg = self.new_arg_binding(default_value.clone());
+                arg.resolved_pin = Some(params[idx].pin_name.clone());
+                *slot = Some(arg);
+                continue;
+            }
+            if params[idx].optional {
+                let expr = Expr::new(self.next_id(), span, ExprKind::Literal(Literal::None));
+                let mut arg = self.new_arg_binding(expr);
+                arg.resolved_pin = Some(params[idx].pin_name.clone());
+                *slot = Some(arg);
+                continue;
+            }
+            return Err(ParseError {
+                span,
+                message: format!("필수 인자 '{}' 누락", params[idx].pin_name),
+            });
+        }
+
+        if pos_iter.next().is_some() {
+            return Err(ParseError {
+                span,
+                message: "인자 수가 너무 많습니다".to_string(),
+            });
+        }
+
+        *args = bound.into_iter().flatten().collect();
+        Ok(())
+    }
+
+    fn merge_josa_into_expr(&self, expr: &mut Expr, josa: &str) -> bool {
+        match &mut expr.kind {
+            ExprKind::Var(name) => {
+                name.push_str(josa);
+                true
+            }
+            ExprKind::FieldAccess { field, .. } => {
+                field.push_str(josa);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn new_arg_binding(&mut self, expr: Expr) -> ArgBinding {
@@ -2207,494 +6254,16 @@ fn parse_state_machine_transition_clause(
     Some((to, guard_name, action_name))
 }
 
-pub fn resolve_known_call_target(
-    func: &str,
-    known_seeds: &HashSet<String>,
-    span: Span,
-) -> Result<(String, String), ParseError> {
-    if known_seeds.contains(func) {
-        return Ok((func.to_string(), func.to_string()));
-    }
-    if func.ends_with("서") && !func.ends_with("면서") && !func.ends_with("하면서") {
-        return Err(ParseError {
-            span,
-            message:
-                "Gate0: '-서' 꼬리는 문법 오류입니다. '~기 해서' 또는 '~하기 해서'를 사용하세요"
-                    .to_string(),
-        });
-    }
-    let tail_pairs = [
-        ("기", "하기"),
-        ("고", "하고"),
-        ("면", "하면"),
-        ("면서", "하면서"),
-    ];
-    for (short_tail, long_tail) in tail_pairs {
-        if func.ends_with(long_tail) {
-            return resolve_call_tail_candidates(
-                func,
-                short_tail,
-                Some(long_tail),
-                known_seeds,
-                span,
-            );
-        }
-    }
-    for (short_tail, _) in tail_pairs {
-        if func.ends_with(short_tail) {
-            return resolve_call_tail_candidates(func, short_tail, None, known_seeds, span);
-        }
-    }
-    Ok((func.to_string(), func.to_string()))
-}
-
-fn resolve_call_tail_candidates(
-    func: &str,
-    short_tail: &str,
-    long_tail: Option<&str>,
-    known_seeds: &HashSet<String>,
-    span: Span,
-) -> Result<(String, String), ParseError> {
-    let mut candidates = Vec::new();
-    if let Some(long_tail) = long_tail {
-        if let Some(stem) = func.strip_suffix(long_tail) {
-            if !stem.is_empty() {
-                candidates.push(stem);
-            }
-        }
-    }
-    if let Some(stem) = func.strip_suffix(short_tail) {
-        if !stem.is_empty() {
-            candidates.push(stem);
-        }
-    }
-    candidates.sort();
-    candidates.dedup();
-    let mut matches: Vec<&str> = candidates
-        .into_iter()
-        .filter(|stem| known_seeds.contains(*stem))
-        .collect();
-    if matches.is_empty() {
-        return Err(ParseError {
-            span,
-            message: format!("E_CALL_TAIL_NO_SEED: '{}'에 대응하는 씨앗이 없습니다", func),
-        });
-    }
-    if matches.len() > 1 {
-        matches.sort();
-        return Err(ParseError {
-            span,
-            message: format!(
-                "E_CALL_TAIL_AMBIGUOUS: '{}'는 다음 씨앗 중 모호합니다: {}",
-                func,
-                matches.join(", ")
-            ),
-        });
-    }
-    let stem = matches[0];
-    let canonical_call = format!("{}{}", stem, short_tail);
-    Ok((stem.to_string(), canonical_call))
-}
-
-#[derive(Clone, Debug)]
-enum FieldShape {
-    Unknown,
-    Scalar,
-    Record(HashMap<String, FieldShape>),
-}
-
-fn validate_record_field_accesses(program: &CanonProgram) -> Result<(), ParseError> {
-    let root = Body { id: program.id, span: Span::new(0, program.origin.source.len()),
-        stmts: program.root_stmts.clone() };
-    validate_field_body(&root, &mut HashMap::new())?;
-    for item in &program.items {
-        let TopLevelItem::SeedDef(seed) = item;
-        let mut env = HashMap::new();
-        for param in &seed.params {
-            env.insert(param.pin_name.clone(), FieldShape::Unknown);
-            if let Some(default) = &param.default_value {
-                validate_field_expr(default, &env)?;
-            }
-        }
-        if let Some(body) = &seed.body {
-            validate_field_body(body, &mut env)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_field_body(
-    body: &Body,
-    env: &mut HashMap<String, FieldShape>,
-) -> Result<(), ParseError> {
-    for stmt in &body.stmts {
-        match stmt {
-            Stmt::SumDefinition { .. } => {}
-            Stmt::SumMatch { subject, arms, default_body, .. } => {
-                validate_field_expr(subject, env)?;
-                for arm in arms {
-                    let mut nested = env.clone();
-                    for binder in &arm.binder { nested.insert(binder.pin.clone(), FieldShape::Unknown); }
-                    validate_field_body(&arm.body, &mut nested)?;
-                }
-                if let Some(body) = default_body { validate_field_body(body, &mut env.clone())?; }
-            }
-            Stmt::DeclBlock { items, .. } => {
-                for item in items {
-                    let shape = match &item.value {
-                        Some(value) => validate_field_expr(value, env)?,
-                        None => FieldShape::Unknown,
-                    };
-                    env.insert(item.name.clone(), shape);
-                }
-            }
-            Stmt::Definition { name, value, .. } | Stmt::DerivedBinding {name,value,..} => {
-                let shape = validate_field_expr(value, env)?;
-                env.insert(name.clone(), shape);
-            }
-            Stmt::Mutate { target, value, .. } => {
-                let shape = validate_field_expr(value, env)?;
-                validate_field_expr(target, env)?;
-                if let ExprKind::Var(name) = &target.kind {
-                    env.insert(name.clone(), shape);
-                }
-            }
-            Stmt::ResultFlow {
-                producer,
-                destination,
-                ..
-            } => {
-                validate_field_expr(producer, env)?;
-                validate_field_expr(destination, env)?;
-            }
-            Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
-                validate_field_expr(expr, env)?;
-            }
-            Stmt::PublicObservation { fields, .. } => {
-                for field in fields {
-                    validate_field_expr(&field.value, env)?;
-                }
-            }
-            Stmt::Receive {
-                condition, body, ..
-            } => {
-                if let Some(condition) = condition {
-                    validate_field_expr(condition, env)?;
-                }
-                validate_field_body(body, &mut env.clone())?;
-            }
-            Stmt::Send {
-                sender,
-                payload,
-                receiver,
-                ..
-            } => {
-                if let Some(sender) = sender {
-                    validate_field_expr(sender, env)?;
-                }
-                validate_field_expr(payload, env)?;
-                validate_field_expr(receiver, env)?;
-            }
-            Stmt::Return { value, .. } => {
-                validate_field_expr(value, env)?;
-            }
-            Stmt::If {
-                condition,
-                then_body,
-                else_body,
-                ..
-            } => {
-                validate_field_expr(condition, env)?;
-                validate_field_body(then_body, &mut env.clone())?;
-                if let Some(else_body) = else_body {
-                    validate_field_body(else_body, &mut env.clone())?;
-                }
-            }
-            Stmt::Try { action, body, .. } => {
-                validate_field_expr(action, env)?;
-                validate_field_body(body, &mut env.clone())?;
-            }
-            Stmt::Choose {
-                branches,
-                else_body,
-                ..
-            } => {
-                for branch in branches {
-                    validate_field_expr(&branch.condition, env)?;
-                    validate_field_body(&branch.body, &mut env.clone())?;
-                }
-                validate_field_body(else_body, &mut env.clone())?;
-            }
-            Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::Hook { body, .. } => {
-                validate_field_body(body, &mut env.clone())?
-            }
-            Stmt::While {
-                condition, body, ..
-            }
-            | Stmt::Guard {
-                condition, body, ..
-            }
-            | Stmt::HookWhenBecomes {
-                condition, body, ..
-            }
-            | Stmt::HookWhile {
-                condition, body, ..
-            } => {
-                validate_field_expr(condition, env)?;
-                validate_field_body(body, &mut env.clone())?;
-            }
-            Stmt::ForEach {
-                item,
-                iterable,
-                body,
-                ..
-            } => {
-                validate_field_expr(iterable, env)?;
-                let mut nested = env.clone();
-                nested.insert(item.clone(), FieldShape::Unknown);
-                validate_field_body(body, &mut nested)?;
-            }
-            Stmt::Quantifier { variable, body, .. } => {
-                let mut nested = env.clone();
-                nested.insert(variable.clone(), FieldShape::Unknown);
-                validate_field_body(body, &mut nested)?;
-            }
-            Stmt::Contract {
-                condition,
-                then_body,
-                else_body,
-                ..
-            } => {
-                validate_field_expr(condition, env)?;
-                if let Some(then_body) = then_body {
-                    validate_field_body(then_body, &mut env.clone())?;
-                }
-                validate_field_body(else_body, &mut env.clone())?;
-            }
-            Stmt::Break { .. }
-            | Stmt::ContinueLoop { .. }
-            | Stmt::MetaBlock { .. }
-            | Stmt::Pragma { .. } => {}
-        }
-    }
-    Ok(())
-}
-
-fn validate_field_expr(
-    expr: &Expr,
-    env: &HashMap<String, FieldShape>,
-) -> Result<FieldShape, ParseError> {
-    match &expr.kind {
-        ExprKind::SumBranchValue { payload, .. } => {
-            for payload in payload { validate_field_expr(&payload.value, env)?; }
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::ProductConstruction { fields, .. } => {
-            let mut shape = HashMap::new();
-            for field in fields {
-                let name = field.resolved_pin.as_ref().ok_or_else(|| ParseError {
-                    span: field.span, message: "E_PRODUCT_NAMED_FIELD_REQUIRED: 구성 필드 이름이 없습니다".into()
-                })?;
-                shape.insert(name.clone(), validate_field_expr(&field.expr, env)?);
-            }
-            Ok(FieldShape::Record(shape))
-        }
-        ExprKind::Tensor(value) => {
-            validate_field_expr(value.input(), env)?;
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::MultiAxisSelection(value) => {
-            for child in value.children() { validate_field_expr(child, env)?; }
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::Literal(_) | ExprKind::Formula(_) | ExprKind::Template(_) => Ok(FieldShape::Scalar),
-        ExprKind::Var(name) => Ok(env.get(name).cloned().unwrap_or(FieldShape::Unknown)),
-        ExprKind::FieldAccess { target, field, field_span } => match validate_field_expr(target, env)? {
-            FieldShape::Record(fields) => fields.get(field).cloned().ok_or_else(|| ParseError {
-                span: *field_span,
-                message: format!("E_FIELD_MISSING: 묶음에 `{field}` 필드가 없습니다; `A.B`의 B 이름을 확인하세요"),
-            }),
-            FieldShape::Scalar => Err(ParseError {
-                span: *field_span,
-                message: format!("E_FIELD_TARGET_TYPE: `{field}` 앞의 값은 이름형 값꾸러미가 아닙니다"),
-            }),
-            FieldShape::Unknown => Ok(FieldShape::Unknown),
-        },
-        ExprKind::Pack { fields } => {
-            let mut shape = HashMap::new();
-            for (name, value) in fields {
-                shape.insert(name.clone(), validate_field_expr(value, env)?);
-            }
-            Ok(FieldShape::Record(shape))
-        }
-        ExprKind::SeedLiteral { body, .. }
-        | ExprKind::Nuance { expr: body, .. }
-        | ExprKind::Suffix { value: body, .. } => {
-            validate_field_expr(body, env)?;
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::Call { args, .. } => {
-            for arg in args {
-                validate_field_expr(&arg.expr, env)?;
-            }
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::CollectionConstructor { elements } | ExprKind::TupleConstructor { elements } => {
-            for element in elements {
-                validate_field_expr(element, env)?;
-            }
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::SelectionPlace { target, index } => {
-            validate_field_expr(target, env)?;
-            validate_field_expr(index, env)?;
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::Infix { left, right, .. } => {
-            validate_field_expr(left, env)?;
-            validate_field_expr(right, env)?;
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::FunctionBlock{statements,result}=>{let mut nested=env.clone();validate_field_body(statements,&mut nested)?;validate_field_expr(result,&mut nested)},
-        ExprKind::Thunk(body) => {
-            validate_field_body(body, &mut env.clone())?;
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::Eval { thunk, .. } => {
-            validate_field_expr(thunk, env)?;
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::Pipe { stages } => {
-            for stage in stages {
-                validate_field_expr(stage, env)?;
-            }
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::TemplateRender { inject, .. } | ExprKind::FormulaEval { inject, .. } => {
-            for (_, value) in inject {
-                validate_field_expr(value, env)?;
-            }
-            Ok(FieldShape::Unknown)
-        }
-        ExprKind::FlowValue | ExprKind::Assertion(_) | ExprKind::StateMachine(_) => Ok(FieldShape::Unknown),
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ParseError {
     pub span: Span,
     pub message: String,
 }
 
-pub const STRUCTURE_PROFILE_REGISTRY_UNAVAILABLE: &str = "E_STRUCTURE_PROFILE_REGISTRY_UNAVAILABLE";
-
 impl ParseError {
-    /// Additional source-pack diagnostics are selected only by the J1 producer;
-    /// the existing code() projection stays unchanged for every old profile.
-    pub fn j1_source_code(&self)->&'static str{
-        for code in ["E_MULTILANG_FULLWIDTH_SYNTAX","E_MULTILANG_UNREGISTERED_SURFACE",
-            "E_J1_HEADER_PROFILE_MISMATCH","E_J1_PROFILE_UNSUPPORTED","E_J1_ROLE_AMBIGUOUS",
-            "E_J1_UNREGISTERED_SURFACE","E_J1_DUPLICATE_HEADER","E_FIXED64_LITERAL_RANGE",
-            // Tags emitted by the same checked J1/B1 source producer. Consumers
-            // use this error directly, never reverse-parse a formatted report.
-            "E_DDL_ACTIVATION_REQUIRED","E_DDL_ACTIVATION_OWNER_OR_PROFILE","E_DDL_PUBLIC_PIN_OWNER",
-            "E_LOGIC_SOURCE_LIMIT","E_LOGIC_SOURCE_CALL_NAME_REQUIRED","E_LOGIC_ALIAS_SHADOWED",
-            "E_LOGIC_CALL_UNREGISTERED","E_LOGIC_CALL_ARITY","E_LOGIC_CALL_EXPLICIT_PIN_REQUIRED",
-            "E_LOGIC_CALL_PIN_OWNER","E_LOGIC_QUALIFIED_CALL_REQUIRED"]{
-            if self.message==code || self.message.starts_with(&format!("{code}:")){return code;}
-        }
-        self.code()
-    }
     pub fn code(&self) -> &'static str {
-        if let Some(code) = crate::structure_grid::diagnostic_code(&self.message) {
-            return code;
-        }
-
-        // Preserve producer-owned machine codes before presentation. UTF-8 spans
-        // remain the actual ParseError span; no rendered-message position parsing.
-        for code in [
-            STRUCTURE_PROFILE_REGISTRY_UNAVAILABLE,
-            "E_PROOF_ARGUMENT_BINDING",
-            "E_PROOF_ARGUMENT_COUNT",
-            "E_PROOF_ASSUMPTION",
-            "E_PROOF_BINDER_DUPLICATE",
-            "E_PROOF_BUDGET",
-            "E_PROOF_CALL_AMBIGUOUS",
-            "E_PROOF_CALL_SHADOWED",
-            "E_PROOF_CALL_UNRESOLVED",
-            "E_PROOF_CALL_UNSUPPORTED",
-            "E_PROOF_CONTEXT_MISMATCH",
-            "E_PROOF_COORDINATE_ADMISSION",
-            "E_PROOF_COORDINATE_ASSUMPTIONS",
-            "E_PROOF_COORDINATE_DEFINITION",
-            "E_PROOF_COORDINATE_LITERAL",
-            "E_PROOF_COORDINATE_TYPE",
-            "E_PROOF_COORDINATE_UNSUPPORTED",
-            "E_PROOF_DEFINITION",
-            "E_PROOF_EVIDENCE",
-            "E_PROOF_GOAL",
-            "E_PROOF_IDENTITY_DEFINITION",
-            "E_PROOF_INFERENCE_UNRESOLVED",
-            "E_PROOF_NUMERIC_CONTEXT",
-            "E_PROOF_NUMERIC_CONTRACT",
-            "E_PROOF_NUMERIC_SUPPLY_REQUIRED",
-            "E_PROOF_NUMERIC_TYPE",
-            "E_PROOF_PROJECTION",
-            "E_PROOF_RESULT",
-            "E_PROOF_ROOT_UNSUPPORTED",
-            "E_PROOF_RULE_UNSUPPORTED",
-            "E_PROOF_STALE_SOURCE",
-            "E_PROOF_STRUCTURE_ADMISSION",
-            "E_PROOF_STRUCTURE_CONSUMPTION",
-            "E_PROOF_STRUCTURE_DESCRIPTOR",
-            "E_PROOF_STRUCTURE_EXECUTION",
-            "E_PROOF_STRUCTURE_MEMBER",
-            "E_PROOF_STRUCTURE_POLICY",
-            "E_PROOF_STRUCTURE_TYPE",
-            "E_PROOF_SUBSTITUTION",
-            "E_PROOF_TYPE",
-        ] {
-            if self.message==code || self.message.strip_prefix(code).is_some_and(|rest|rest.starts_with(':')) {
-                return code;
-            }
-        }
-
-        for code in ["E_VC04_RETIRE_AMBIGUOUS", "E_VC04_RETIRE_BINDING", "E_VC04_RETIRE_PIN", "E_VC04_RETIRE_TARGET", "E_VC04_COMMAND_VALUE", "E_VC04_PURE_WORLD_WRITE", "E_SCHEMA_CONSTRUCTION_SURFACE",
-            "E_PRODUCT_DEFINITION_DUPLICATE", "E_PRODUCT_SCHEMA_BODY", "E_PRODUCT_FIELD_SCHEMA", "E_PRODUCT_FIELD_DUPLICATE",
-            "E_PRODUCT_NAMED_FIELD_REQUIRED", "E_PRODUCT_FIELD_UNKNOWN", "E_PRODUCT_FIELD_MISSING",
-            "E_RUNTIME_TYPE_MISMATCH", "E_BYTES_ARGUMENT_BINDING", "E_BYTES_LITERAL_INVALID",
-            "E_TYPE_MISMATCH", "E_CALL_POSITIONAL_ARGUMENT_EXCESS"] {
-            if self.message.starts_with(code) { return code; }
-        }
-        if self.message.starts_with("E_V25_IF_SURFACE:") {
-            return "E_V25_IF_SURFACE";
-        }
-        if self
-            .message
-            .starts_with("E_V25_DEFINITION_MIGRATION_REQUIRED:")
-        {
-            return "E_V25_DEFINITION_MIGRATION_REQUIRED";
-        }
-        if self.message.starts_with("E_PARSE_EXPECTED_TARGET:") {
-            return "E_PARSE_EXPECTED_TARGET";
-        }
         if self.message.starts_with("E_CHAEBI_IN_LOOP:") {
             return "E_CHAEBI_IN_LOOP";
-        }
-        if self.message.starts_with("E_BOIM_LEGACY_REMOVED:") {
-            return "E_BOIM_LEGACY_REMOVED";
-        }
-        if self.message.starts_with("E_BOIM_EMPTY_PACK:") {
-            return "E_BOIM_EMPTY_PACK";
-        }
-        if self.message.starts_with("E_BOIM_DUPLICATE_FIELD:") {
-            return "E_BOIM_DUPLICATE_FIELD";
-        }
-        if self.message.starts_with("E_BOIM_FIXED_BINDING_FORBIDDEN:") {
-            return "E_BOIM_FIXED_BINDING_FORBIDDEN";
-        }
-        if self.message.starts_with("E_BOIM_FIELD_NAME_REQUIRED:") {
-            return "E_BOIM_FIELD_NAME_REQUIRED";
         }
         if self.message.starts_with("E_SEED_NAME_CONFLICT_HA:") {
             return "E_SEED_NAME_CONFLICT_HA";
@@ -2704,45 +6273,6 @@ impl ParseError {
         }
         if self.message.starts_with("E_CALL_TAIL_AMBIGUOUS:") {
             return "E_CALL_TAIL_AMBIGUOUS";
-        }
-        if self.message.starts_with("E_CURRENT_ITEM_AMBIGUOUS:") {
-            return "E_CURRENT_ITEM_AMBIGUOUS";
-        }
-        if self.message.starts_with("E_CURRENT_ITEM_NO_REQUIRED_PIN:") {
-            return "E_CURRENT_ITEM_NO_REQUIRED_PIN";
-        }
-        if self.message.starts_with("E_CURRENT_ITEM_TYPE_MISMATCH:") {
-            return "E_CURRENT_ITEM_TYPE_MISMATCH";
-        }
-        if self.message.starts_with("E_CURRENT_ITEM_OWNERSHIP_UNSAFE:") {
-            return "E_CURRENT_ITEM_OWNERSHIP_UNSAFE";
-        }
-        if self.message.starts_with("E_CALL_REQUIRED_PIN_MISSING:") {
-            return "E_CALL_REQUIRED_PIN_MISSING";
-        }
-        if self
-            .message
-            .starts_with("E_FIELD_POSSESSIVE_SURFACE_FORBIDDEN:")
-        {
-            return "E_FIELD_POSSESSIVE_SURFACE_FORBIDDEN";
-        }
-        if self.message.starts_with("E_FIELD_MISSING:") {
-            return "E_FIELD_MISSING";
-        }
-        if self.message.starts_with("E_FIELD_TARGET_TYPE:") {
-            return "E_FIELD_TARGET_TYPE";
-        }
-        if self
-            .message
-            .starts_with("E_NATURAL_FOREACH_BINDER_NAME_REQUIRED:")
-        {
-            return "E_NATURAL_FOREACH_BINDER_NAME_REQUIRED";
-        }
-        if self
-            .message
-            .starts_with("E_NATURAL_FOREACH_COLON_FORBIDDEN:")
-        {
-            return "E_NATURAL_FOREACH_COLON_FORBIDDEN";
         }
         if self.message.contains("조사 '")
             && self.message.contains("모호합니다")
@@ -2771,420 +6301,3 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
-
-#[cfg(test)]
-mod wo09_signed_min_tests {
-    use super::*;
-    use crate::lexer::Lexer;
-
-    fn expression(source: &str) -> Expr {
-        let mut parser = Parser::new(Lexer::new(source).tokenize().unwrap());
-        let result = parser.parse_unary().unwrap();
-        assert!(matches!(parser.current().kind, TokenKind::Eof));
-        result
-    }
-
-    #[test]
-    fn wo09_signed_min_keeps_ordinary_negative_ast_and_primary_tail() {
-        let ordinary = expression("-0.5");
-        let ExprKind::Infix { left, op, right } = ordinary.kind else { panic!("ordinary negative AST changed") };
-        assert_eq!(op, "-");
-        assert!(matches!(left.kind, ExprKind::Literal(Literal::Fixed64(v)) if v.raw_i64() == 0));
-        assert!(matches!(right.kind, ExprKind::Literal(Literal::Fixed64(v)) if v.raw_i64() == 1i64 << 31));
-        for source in ["-2147483648", "(-2147483648)"] {
-            assert!(matches!(expression(source).kind, ExprKind::Literal(Literal::Fixed64(v)) if v.raw_i64() == i64::MIN));
-        }
-        let ExprKind::Suffix { value, at } = expression("-2147483648@m").kind else { panic!("unit suffix lost") };
-        assert!(matches!(value.kind, ExprKind::Literal(Literal::Fixed64(v)) if v.raw_i64() == i64::MIN));
-        assert!(matches!(at, AtSuffix::Unit(ref unit) if unit == "m"));
-        assert!(matches!(expression("-2147483648 아님").kind, ExprKind::Call { ref func, .. } if func == "아님"));
-        let ExprKind::Infix { left, op, right } = expression("- -2147483648").kind else { panic!("outer negation lost") };
-        assert_eq!(op, "-");
-        assert!(matches!(left.kind, ExprKind::Literal(Literal::Fixed64(v)) if v.raw_i64() == 0));
-        assert!(matches!(right.kind, ExprKind::Literal(Literal::Fixed64(v)) if v.raw_i64() == i64::MIN));
-    }
-}
-
-#[cfg(test)]
-mod wo24_incomplete_expression_tests {
-    #[test]
-    fn wo24_incomplete_expression_eof_rejects_without_recursing() {
-        for raw in ["x <- (", "값 <- (", "값 := (", "값 <- ((", "값 <- [", "값 <- {"] {
-            for suffix in ["", "\n"] {
-                let source = format!("{raw}{suffix}");
-                let error = crate::parse_v25(&source, "incomplete.ddn").unwrap_err();
-                assert_eq!(error.code(), "E_PARSE", "{source:?}: {error:?}");
-                assert!(error.span.start <= error.span.end && error.span.end <= source.len());
-                assert!(source.is_char_boundary(error.span.start) && source.is_char_boundary(error.span.end));
-            }
-        }
-    }
-
-    #[test]
-    fn wo24_existing_incomplete_errors_and_complete_expressions_remain_supported() {
-        for source in ["(", "(1", "값 <- (1", "\"가\" 보여주기("] {
-            assert_eq!(crate::parse_v25(source, "existing.ddn").unwrap_err().code(), "E_PARSE");
-        }
-        for source in ["값 <- (1 + 2).", "값 <- ((1 + 2))."] {
-            crate::parse_v25(source, "complete.ddn").unwrap();
-        }
-    }
-}
-
-mod statements;
-
-mod elaboration;
-
-mod contracts_literals;
-
-mod expressions;
-
-mod callables;
-mod piecewise;
-pub(crate) mod logic_callable;
-pub use logic_callable::{RegisteredLogicCallableContext,ResolvedLogicCall};
-
-#[cfg(test)]
-mod multilang_first_tests {
-    use super::*;
-    use std::sync::Arc;
-    pub const ORIGINAL: &str = "(총액합하다=총액합하다) 드러냄.\n(금액:나눔수~에, 세액:나눔수~을~를) 총액합하다{총액합하기}:나눔수:셈씨 := { 총액합하다 <- 금액 + 세액. }.\n";
-    pub const DDL: &str = "#!日本語\n(金額:有理数~に, 税額:有理数~を) 合計する:有理数:関数 :={...}.\n";
-    const CALL: &str = "#!日本語\n金額:有理数 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
-
-    fn context(ddl: &str) -> Result<Arc<RegisteredFirstCallableContext>, ParseError> {
-        let public = crate::parse_module_directive_frontdoor_with_mode(ORIGINAL, "세금.ddn", ParseMode::Strict,
-            &crate::ModuleDirectiveContext::default().with_public_definitions(["총액합하다"])).unwrap();
-        RegisteredFirstCallableContext::from_public_and_ddl(public, ddl, "세금.일본어.ddl", "language-profile:ja", 1).map(Arc::new)
-    }
-
-    #[test]
-    fn multilang_first_common_ddl_parser_preserves_source_and_has_no_executable_projection_body() {
-        let context = context(DDL).unwrap();
-        assert!(context.projection.body.is_none());
-        assert!(context.original.declaration_program.as_ref().unwrap().items.iter().all(|TopLevelItem::SeedDef(seed)| seed.body.is_some()));
-        let binding = crate::ddl::bind_first_callable_ja_declaration(&context.original, "language-profile:ja", 1).unwrap();
-        let tokens = Lexer::with_first_callable_registration(DDL, &binding).unwrap().tokenize().unwrap();
-        for token in tokens.iter().filter(|token| !matches!(token.kind, TokenKind::Eof)) {
-            assert_eq!(&DDL[token.span.start..token.span.end], token.raw);
-        }
-        assert_eq!(context.ddl_source(), DDL);
-        assert_eq!(context.projection.params[0].josa_list, ["に"]);
-    }
-
-    #[test]
-    fn multilang_first_scoped_binding_keeps_local_names_and_original_definition_candidates() {
-        let context = context(DDL).unwrap();
-        let program = Parser::parse_with_first_callable_context(CALL, "利用.ddn", context.clone()).unwrap();
-        assert_eq!(program.origin.source, CALL);
-        let TopLevelItem::SeedDef(original) = &context.original.declaration_program.as_ref().unwrap().items[0];
-        let TopLevelItem::SeedDef(actual) = &program.items[0];
-        assert_eq!(actual.id, original.id);
-        assert_eq!(actual.params[0].id, original.params[0].id);
-        assert_eq!(actual.params[1].id, original.params[1].id);
-        let Stmt::Definition { name, value, type_ref, .. } = &program.root_stmts[0] else { panic!("definition"); };
-        assert_eq!(name, "金額"); // a local binder is not the public pin
-        assert_eq!(*type_ref, TypeRef::Named("나눔수".into()));
-        let ExprKind::Call { func, args } = &value.kind else { panic!("call"); };
-        assert_eq!(func, &original.canonical_name);
-        assert_eq!(args[0].resolved_pin.as_deref(), Some("금액"));
-        assert_eq!(args[1].resolved_pin.as_deref(), Some("세액"));
-        assert_eq!(program.origin.authored_call_candidates.get(&value.id), Some(&vec![original.id]));
-    }
-
-    #[test]
-    fn multilang_first_ddl_refuses_partial_projection_actual_body_and_unsupported_forms() {
-        for ddl in [DDL.replace(", 税額:有理数~を", ""), DDL.replace("{...}", "{ 合計する. }"),
-            DDL.replace("金額:有理数", "金額:関数"), DDL.replace("合計する:", "合計する{合計する}:"),
-            format!("{DDL}{DDL}"), DDL.replace("#!日本語", "#!ja")] {
-            assert!(context(&ddl).is_err(), "{ddl}");
-        }
-    }
-
-    #[test]
-    fn multilang_first_refuses_unknown_fullwidth_and_language_fallback_with_utf8_spans() {
-        let context = context(DDL).unwrap();
-        for source in [CALL.replace("100", "１００"), CALL.replace("合計する", "合計する余"),
-            CALL.replace("有理数", "rational"), CALL.replace("税額", "세액"), format!("{CALL}#!日本語\n")] {
-            assert!(Parser::parse_with_first_callable_context(&source, "利用.ddn", context.clone()).is_err(), "{source}");
-        }
-        let source = CALL.replace("\n金額", "\r\n// 😀\r\n余金額");
-        let failure = Parser::parse_with_first_callable_context(&source, "利用.ddn", context).unwrap_err();
-        assert_eq!(failure.span.start, source.find('余').unwrap());
-        assert_eq!(&source[failure.span.start..failure.span.end], "余");
-    }
-
-    #[test]
-    fn multilang_first_common_required_pin_and_unknown_pin_rejections() {
-        let context = context(DDL).unwrap();
-        for source in [CALL.replace(", 税額=(10,1) 有理数", ""),
-            CALL.replace("税額=(10,1)", "有理数=(10,1)"),
-            CALL.replace("税額=(10,1)", "金額=(10,1)")] {
-            assert!(Parser::parse_with_first_callable_context(&source, "利用.ddn", context.clone()).is_err(), "{source}");
-        }
-        assert!(Lexer::new(DDL).tokenize().is_err());
-        assert!(crate::parse_v25(CALL, "利用.ddn").is_err());
-    }
-}
-
-#[cfg(test)]
-mod r14_closed_profile_activation_tests {
-use super::*;
-const ORIGINAL:&str="(총액합하다=총액합하다) 드러냄.\n(금액:나눔수~에, 세액:나눔수~을~를)\n총액합하다{총액합하기}:나눔수:셈씨 := {\n    총액합하다 <- 금액 + 세액.\n}.\n";
-const DDL:&str="#!日本語\n(金額:有理数~に, 税額:有理数~を)\n合計する:有理数:関数 :={...}.\n";
-
- fn context()->std::sync::Arc<RegisteredFirstCallableContext>{
-  let public=crate::parse_module_directive_frontdoor_with_mode(ORIGINAL,"세금.ddn",ParseMode::Strict,&crate::ModuleDirectiveContext::default().with_public_definitions(["총액합하다"])).unwrap();
-  let base=RegisteredFirstCallableContext::from_public_and_ddl(public,DDL,"세금.ddl","language-profile:ja",1).unwrap();
-  std::sync::Arc::new(base.with_module_activation(crate::ddl::issued_first_callable_profile().unwrap(),crate::module_directive::ModuleDirectiveEntry{local_name:"세금".into(),target:"./세금".into()}).unwrap())
- }
- fn source()->String{format!("#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"{}\")) 쓰임.\n金額 <- (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n",crate::ddl::issued_first_callable_profile().unwrap().version())}
- #[test]fn r14_real_registry_exact_and_legacy_labels_refuse(){
-  let p=crate::ddl::issued_first_callable_profile().unwrap();assert!(p.identity().starts_with("language-profile:"));assert_ne!(p.identity(),"language-profile:ja");
-  crate::ddl::lookup_first_callable_profile(p.identity(),p.version(),p.content_sha256(),p.registration_revision()).unwrap();
-  for (id,v,h,rev) in [("language-profile:ja",p.version(),p.content_sha256(),1),(p.identity(),"first-callable-ja-r1",p.content_sha256(),1),(p.identity(),p.version(),"0000000000000000000000000000000000000000000000000000000000000000",1),(p.identity(),p.version(),p.content_sha256(),0)]{
-   assert!(crate::ddl::lookup_first_callable_profile(id,v,h,rev).is_err());
-  }
-  for name in ["ja","日本語 ","日本","English"]{assert!(crate::ddl::resolve_first_callable_profile_name(name,p.version()).is_err());}
- }
- #[test]fn r14_module_activation_uses_common_body_and_canon(){
-  let ctx=context();let raw=source();let program=Parser::parse_with_first_callable_context(&raw,"利用.ddn",ctx.clone()).unwrap();assert_eq!(program.origin.source,raw);assert_eq!(program.root_stmts.len(),1);assert_eq!(program.items.len(),1);
-  let canon=crate::canonicalizer::canonicalize_first_callable_registered_source(&program,&ctx).unwrap();assert!(canon.contains("옮김="));assert!(canon.starts_with("#!日本語\n"));Parser::parse_with_first_callable_context(&canon,"正本.ddn",ctx).unwrap();
- }
-
- #[test]fn r14_korean_entry_japanese_call_preserves_raw_and_rejects_unregistered_surface(){
-  let ctx=context();let prefix=source().lines().nth(1).unwrap().to_string();
-  let raw=format!("{prefix}\n실행:움직씨 := {{ ((金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する) 보여주기. }}.\n");
-  let program=Parser::parse_with_first_callable_context(&raw,"main.ddn",ctx.clone()).unwrap();
-  assert_eq!(program.origin.source,raw);assert!(program.root_stmts.is_empty());assert_eq!(program.items.len(),2);
-  let entry=program.items.iter().find_map(|TopLevelItem::SeedDef(seed)|(seed.canonical_name=="실행").then_some(seed)).unwrap();
-  assert_eq!(&raw[entry.span.start..entry.span.end],"실행:움직씨 := { ((金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する) 보여주기. }.");
-  let canon=crate::canonicalizer::canonicalize_first_callable_registered_source(&program,&ctx).unwrap();
-  assert!(canon.contains("움직씨"));assert!(canon.contains("合計する"));assert!(!canon.contains("총액합하다"));assert!(!canon.starts_with("#!日本語"));
-  Parser::parse_with_first_callable_context(&canon,"main.ddn",ctx.clone()).unwrap();
-  assert!(crate::parse_v25_with_mode(&raw,"main.ddn",ParseMode::Strict).is_err());
-  for bad in [raw.replace("合計する","未登録"),raw.replace("(100,1)","（100,1）"),raw.replace("税額=","余分="),raw.replace("실행:움직씨","실행:셈씨"),raw.replace("움직씨 := {","움직씨 := { 0 보여주기."),raw.replace("대상판본=\"1\"","대상판본=\"latest\"")]{
-   assert!(Parser::parse_with_first_callable_context(&bad,"main.ddn",ctx.clone()).is_err(),"{bad}");
-  }
- }
- #[test]fn r14_missing_duplicate_wrong_profile_module_and_bad_pin_refuse(){
-  let ctx=context();let raw=source();let prefix=raw.lines().nth(1).unwrap();for bad in [raw.replace(prefix,""),raw.replace("./세금","./다른모듈"),raw.replace("대상판본=\"1\"","대상판본=\"latest\""),raw.replace(", 税額=(10,1) 有理数",""),raw.replace(prefix,&format!("{prefix}\n{prefix}"))]{assert!(Parser::parse_with_first_callable_context(&bad,"利用.ddn",ctx.clone()).is_err(),"{bad}");}
- }
-}
-
-
-/// J1 role resolution operates on shared tokens, never translated source text.
-pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->Result<Vec<Token>,ParseError>{
-    let mut tokens = Lexer::tokenize_j1_source(source, profile)
-        .map_err(|(error, span)| ParseError { span: Span::new(span.start, span.end), message: error.message })?;
-    for index in 0..tokens.len(){
-        let TokenKind::Ident(name)=&tokens[index].kind else{continue};let name=name.clone();
-        let colon=index>0&&matches!(tokens[index-1].kind,TokenKind::Colon);
-        let after_value=index>0&&matches!(tokens[index-1].kind,TokenKind::RParen|TokenKind::RBracket);
-        let expression_end=index>0&&matches!(tokens[index-1].kind,TokenKind::RParen|TokenKind::RBracket|TokenKind::Ident(_)|TokenKind::Josa(_)|TokenKind::Integer(_)|TokenKind::Float(_)|TokenKind::StringLit(_));
-        let next=tokens.get(index+1).map(|t|&t.kind);
-        let kind=match name.as_str(){
-            "手続き" if colon=>Some(TokenKind::KwUmjikssi),
-            "関数" if colon=>Some(TokenKind::KwSemssi),
-            "有理数" if colon||after_value=>Some(TokenKind::Ident("나눔수".into())),
-            "真偽" if colon=>Some(TokenKind::Ident("참거짓".into())),
-            "列" if matches!(next,Some(TokenKind::LBracket))=>{
-                Some(TokenKind::Ident("차림".into()))
-            },
-            "表示" if expression_end&&matches!(next,Some(TokenKind::Dot))=>{
-                Some(TokenKind::KwBoyeojugi)
-            },
-            _=>None,
-        };
-        if let Some(kind)=kind{tokens[index].kind=kind;}
-    }Ok(tokens)
-}
-impl Parser {
-    /// Shared declaration-only grammar for a producer-selected J1 DDL text.
-    /// Parsing returns syntax, never an exported library or activation authority.
-    /// The owner must still validate the complete Definition/Pin/type denominator.
-    pub fn parse_j1_ddl_declarations(source:&str,path:&str,profile:crate::ddl::CheckedJ1Profile)
-        ->Result<Vec<SeedDef>,ParseError>{
-        if source.len()>16384||!(path.ends_with(".ddl")||path.ends_with(".옮김")){
-            return Err(ParseError{span:Span::new(0,0),message:"E_DDL_DECLARATION_INPUT".into()});
-        }
-        let tokens=j1_role_tokens(source,profile)?;
-        let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);
-        parser.source=source.into();parser.first_callable_ddl=true;
-        let mut declarations=Vec::new();
-        while !parser.is_at_end(){
-            declarations.push(parser.parse_seed_def()?);
-            if declarations.len()>128{return Err(ParseError{span:parser.current_span(),message:"E_DDL_PUBLIC_LIMIT".into()});}
-        }
-        Ok(declarations)
-    }
-    /// Declaration discovery only. Candidate spellings allow prefix syntax
-    /// inspection; real graph/public owners must validate targets afterwards.
-    pub fn parse_unlinked_j1_module(source:&str,path:&str,profile:crate::ddl::CheckedJ1Profile)->Result<CanonProgram,ParseError>{
-        Self::parse_j1_public_original(source,path,1,profile).map(|(program,_)|program)
-    }
-    pub fn parse_j1_public_original(source:&str,path:&str,next_node:u64,profile:crate::ddl::CheckedJ1Profile)->Result<(CanonProgram,u64),ParseError>{
-        Self::parse_j1_module_source(source,path,next_node,profile,false)
-    }
-
-    fn parse_j1_module_source(
-        source:&str,path:&str,next_node:u64,profile:crate::ddl::CheckedJ1Profile,resolve_calls:bool,
-    )->Result<(CanonProgram,u64),ParseError>{
-        let tokens=j1_role_tokens(source,profile)?;
-        let candidates=tokens.iter().filter_map(|token|match &token.kind{
-            TokenKind::Ident(name)|TokenKind::Josa(name)|TokenKind::StringLit(name)=>Some(name.clone()),_=>None,
-        }).collect::<Vec<_>>();
-        let context=crate::module_directive::ModuleDirectiveContext::default().with_known_imports(candidates.clone()).with_public_definitions(candidates);
-        let (document,tokens)=crate::module_directive::j1_module_tokens(source,path,&context,profile)?;
-        let start=source.len()-document.declaration_source.len();
-        let tokens=tokens.into_iter().filter(|token|token.span.start>=start).collect::<Vec<_>>();
-        let shows=tokens.iter().filter(|token|matches!(token.kind,TokenKind::KwBoyeojugi)&&token.raw=="表示").map(|token|token.span.start).collect::<Vec<_>>();
-        let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);parser.nid=next_node;
-        let mut program=parser.parse_program_phase(source.into(),path.into(),resolve_calls,&[])?;
-        crate::canonicalizer::resolve_j1_type_roles(&mut program,profile)?;
-        resolve_j1_expression_roles(&mut program,&shows)?;Ok((program,parser.nid))
-    }
-    pub fn parse_j1_v25_with_mode(source:&str,path:&str,profile:crate::ddl::CheckedJ1Profile,mode:ParseMode)->Result<CanonProgram,ParseError>{
-        let tokens=j1_role_tokens(source,profile)?;
-        Self::parse_j1_tokens(source,path,tokens,mode,profile)
-    }
-
-    /// Imported checked definitions reserve their existing node range.
-    pub fn parse_j1_linked_public_consumer(
-        source: &str, path: &str, profile: crate::ddl::CheckedJ1Profile,
-        context: &RegisteredPublicCallableContext,
-    ) -> Result<CanonProgram, ParseError> {
-        let tokens = j1_role_tokens(source, profile)?;
-        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, context.next_node)
-    }
-
-    pub(crate) fn parse_j1_tokens(source:&str,path:&str,tokens:Vec<Token>,mode:ParseMode,profile:crate::ddl::CheckedJ1Profile)->Result<CanonProgram,ParseError>{
-        Self::parse_j1_tokens_from(source, path, tokens, mode, profile, 1)
-    }
-
-    fn parse_j1_tokens_from(
-        source: &str, path: &str, tokens: Vec<Token>, mode: ParseMode,
-        profile: crate::ddl::CheckedJ1Profile, next_node: NodeId,
-    ) -> Result<CanonProgram, ParseError> {
-        let show_roles=tokens.iter().filter(|t|matches!(t.kind,TokenKind::KwBoyeojugi)&&t.raw=="表示").map(|t|t.span.start).collect::<Vec<_>>();
-        let mut parser=Self::new_v25_with_mode(tokens,mode);
-        parser.nid = next_node;
-        let mut program=parser.parse_program(source.into(),path.into())?;
-        crate::canonicalizer::resolve_j1_type_roles(&mut program,profile)?;
-        resolve_j1_expression_roles(&mut program,&show_roles)?;Ok(program)
-    }
-}
-#[cfg(test)]
-mod r31_j1_parser_tests {
-    use super::*;
-    #[test] fn r31_j1_actual_definition_and_output_use_existing_ast(){
-        let raw="#!日本語\n(金額:有理数~に, 税額:有理数~を) 合計:有理数:関数 := { 合計 <- 金額 + 税額. }.\n";
-        let p=Parser::parse_j1_v25_with_mode(raw,"calc.ddn",crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE).unwrap(),ParseMode::Strict).unwrap();
-        assert_eq!(p.origin.source,raw);let TopLevelItem::SeedDef(seed)=&p.items[0];
-        assert_eq!(seed.canonical_name,"合計");assert_eq!(seed.seed_kind,SeedKind::Semssi);
-        assert_eq!(seed.params[0].type_ref,TypeRef::Named("나눔수".into()));assert_eq!(seed.params[0].pin_name,"金額");
-        let raw="#!日本語\n実行:手続き := { ((3,1) 有理数) 表示. }.";
-        let p=Parser::parse_j1_v25_with_mode(raw,"main.ddn",crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE).unwrap(),ParseMode::Strict).unwrap();
-        let TopLevelItem::SeedDef(seed)=&p.items[0];assert_eq!(seed.seed_kind,SeedKind::Umjikssi);
-        assert!(matches!(seed.body.as_ref().unwrap().stmts[0],Stmt::Show{..}));
-    }
-}
-
-fn resolve_j1_expression_roles(program:&mut CanonProgram,show_roles:&[usize])->Result<(),ParseError>{
-    fn expr(e:&mut Expr,bound:&HashSet<String>)->Result<(),ParseError>{
-        match &mut e.kind{
-            ExprKind::Var(name) if matches!(name.as_str(),"真"|"偽")&&!bound.contains(name)=>e.kind=ExprKind::Literal(Literal::Bool(name=="真")),
-            ExprKind::Call{func,args}=>{
-                if func=="有理数"{
-                    if bound.contains(func){return Err(ParseError{span:e.span,message:"E_J1_ROLE_AMBIGUOUS: 나눔수 생성 역할과 사용자 함수가 충돌합니다".into()});}
-                    *func="나눔수".into();
-                }
-                for arg in args{expr(&mut arg.expr,bound)?;}
-            },
-            ExprKind::Infix{left,right,..}=>{expr(left,bound)?;expr(right,bound)?;},
-            ExprKind::CollectionConstructor{elements}=>{
-                if bound.contains("列"){return Err(ParseError{span:e.span,message:"E_J1_ROLE_AMBIGUOUS: 목록 역할과 사용자 이름이 충돌합니다".into()});}
-                for element in elements{expr(element,bound)?;}
-            },
-            _=>{},
-        }Ok(())
-    }
-    fn stmts(stmts:&mut [Stmt],bound:&mut HashSet<String>,show_roles:&[usize])->Result<(),ParseError>{
-        for stmt in stmts{match stmt{
-            Stmt::Show{expr:e,span,..}=>{
-                if bound.contains("表示")&&show_roles.iter().any(|at|span.start<=*at&&*at<span.end){return Err(ParseError{span:*span,message:"E_J1_ROLE_AMBIGUOUS: 출력 역할과 보이는 사용자 이름이 충돌합니다".into()});}
-                expr(e,bound)?;
-            },
-            Stmt::Expr{expr:e,..}|Stmt::Return{value:e,..}=>expr(e,bound)?,
-            Stmt::Definition{name,value,..}=>{expr(value,bound)?;bound.insert(name.clone());},
-            Stmt::Mutate{target,value,..}=>{expr(value,bound)?;if let ExprKind::Var(name)=&target.kind{bound.insert(name.clone());}},
-            _=>{},
-        }}Ok(())
-    }
-    let global=program.items.iter().map(|TopLevelItem::SeedDef(seed)|seed.canonical_name.clone()).collect::<HashSet<_>>();
-    for TopLevelItem::SeedDef(seed) in &mut program.items{
-        let mut bound=global.clone();bound.extend(seed.params.iter().map(|pin|pin.pin_name.clone()));
-        if let Some(body)=&mut seed.body{stmts(&mut body.stmts,&mut bound,show_roles)?;}
-    }
-    stmts(&mut program.root_stmts,&mut global.clone(),show_roles)
-}
-#[cfg(test)]
-mod r31_j1_scope_tests{
-    use super::*;
-    fn parse(s:&str)->Result<CanonProgram,ParseError>{Parser::parse_j1_v25_with_mode(s,"main.ddn",crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE).unwrap(),ParseMode::Strict)}
-    #[test]fn r31_j1_role_spellings_are_not_global_user_name_reservations(){
-        let p=parse("#!日本語\n(表示:有理数~を) F:有理数:関数 := { F <- 表示. }.\n実行:手続き := { ((3,1) 有理数) 表示. }.").unwrap();
-        assert_eq!(p.items.len(),2);
-        let p=parse("#!日本語\n(真:真偽~を) F:真偽:関数 := { F <- 真. }.\n実行:手続き := { 真 表示. }.").unwrap();
-        let TopLevelItem::SeedDef(seed)=&p.items[1];assert!(matches!(&seed.body.as_ref().unwrap().stmts[0],Stmt::Show{expr:Expr{kind:ExprKind::Literal(Literal::Bool(true)),..},..}));
-        assert!(parse("#!日本語\n(表示:有理数~を) F:有理数:関数 := { ((1,1) 有理数) 表示. }.").unwrap_err().message.contains("ROLE_AMBIGUOUS"));
-    }
-}
-
-#[cfg(test)]
-mod r31_pin_label_source_tests{
-    use super::*;
-    fn arg(program:&CanonProgram)->&ArgBinding{
-        let seed=program.items.iter().map(|TopLevelItem::SeedDef(seed)|seed)
-            .find(|seed|matches!(seed.seed_kind,SeedKind::Umjikssi)).unwrap();
-        let Stmt::Show{expr,..}=&seed.body.as_ref().unwrap().stmts[0] else{panic!("show")};
-        let ExprKind::Call{args,..}=&expr.kind else{panic!("call")}; &args[0]
-    }
-    #[test]fn r31_j1_pin_label_ko_value_range_stays_separate(){
-        let raw="실행:움직씨 := { ((값=거짓) 아님) 보여주기. }.";
-        let program=crate::parse_v25_with_mode(raw,"main.ddn",ParseMode::Strict).unwrap();
-        let arg=arg(&program);let label=program.origin.authored_pin_label_spans[&arg.id];
-        assert_eq!(&raw[label.start..label.end],"값");assert_eq!(&raw[arg.span.start..arg.span.end],"거짓");
-        assert_eq!(arg.span,arg.expr.span);assert_ne!(label,arg.span);
-    }
-    #[test]fn r31_j1_pin_label_japanese_token_survives_canonicalization(){
-        let raw="#!日本語\n(値:真偽) F:真偽:関数 := { F <- 値. }.\n実行:手続き := { ((値=偽) F) 表示. }.";
-        let syntax=crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE).unwrap();
-        let mut program=Parser::parse_j1_v25_with_mode(raw,"main.ddn",syntax,ParseMode::Strict).unwrap();
-        crate::canonicalize(&mut program).unwrap();
-        let arg=arg(&program);let label=program.origin.authored_pin_label_spans[&arg.id];
-        assert_eq!(&raw[label.start..label.end],"値");assert_eq!(&raw[arg.span.start..arg.span.end],"偽");
-        assert_eq!(label.end-label.start,3);assert_eq!(arg.span,arg.expr.span);assert_eq!(program.origin.source,raw);
-    }
-}
-
-
-#[cfg(test)]
-mod type_reference_prefix_sites {
-    use super::*;
-    fn parse(source:&str)->(TypeRef,Vec<(String,Span,bool)>){
-        let tokens=Lexer::new(source).tokenize().unwrap();Parser::parse_type_reference_prefix(source,tokens).unwrap()
-    }
-    #[test]
-    fn named_type_and_applied_constructor_have_distinct_exact_syntax_roles(){
-        let source="(점수표)차림";let(ty,sites)=parse(source);
-        assert_eq!(ty,TypeRef::Applied{name:"차림".into(),args:vec![TypeRef::Named("점수표".into())]});
-        assert_eq!(sites.len(),2);assert!(sites[0].2);assert!(!sites[1].2);
-        for(name,span,_)in sites{assert_eq!(&source[span.start..span.end],name);}
-    }
-    #[test]
-    fn proof_expression_variables_are_not_named_type_sites(){
-        let(ty,sites)=parse("(점수표 != 0)보임");assert!(matches!(ty,TypeRef::Applied{..}));
-        assert!(sites.iter().all(|(_,_,named)|!*named));
-    }
-}

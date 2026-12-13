@@ -53,7 +53,7 @@ def check_pack_golden() -> None:
 
 
 def require_common_contract(pack: str) -> dict:
-    contract = read_json(ROOT / "pack" / pack / "contract.detjson")
+    contract = read_json(ROOT / "tests" / "pack" / pack / "contract.detjson")
     expected_false = [
         "runtime_claim",
         "parser_landed_claim",
@@ -79,7 +79,7 @@ def check_umbrella() -> None:
         fail(f"umbrella vocabulary mismatch: {contract.get('reaction_vocabulary')!r}")
     if contract.get("subpacks") != PACKS[1:]:
         fail(f"umbrella subpacks mismatch: {contract.get('subpacks')!r}")
-    catalog = read_json(ROOT / "pack" / "sim_constraint_reaction_v1" / "constraint_reaction_catalog.detjson")
+    catalog = read_json(ROOT / "tests" / "pack" / "sim_constraint_reaction_v1" / "constraint_reaction_catalog.detjson")
     if catalog.get("schema") != "ddn.declarative_closure.constraint_reaction.red.v1":
         fail("catalog schema mismatch")
     if catalog.get("reaction_vocabulary") != VOCAB:
@@ -94,7 +94,7 @@ def check_fixture_pack(pack: str, fixture_name: str, expected_reaction: str | No
     contract = require_common_contract(pack)
     if expected_reaction is not None and contract.get("reaction") != expected_reaction:
         fail(f"{pack} reaction mismatch: {contract.get('reaction')!r}")
-    fixture = read_json(ROOT / "pack" / pack / fixture_name)
+    fixture = read_json(ROOT / "tests" / "pack" / pack / fixture_name)
     for key in ["accepted_product_surface", "runtime_landed", "parser_landed"]:
         if fixture.get(key) is not False:
             fail(f"{pack}/{fixture_name} {key} must be false")
@@ -108,7 +108,7 @@ def check_chain() -> None:
     contract = require_common_contract("sim_mageum_chain_v1")
     if contract.get("reactions") != ["조임", "감쌈"]:
         fail(f"chain contract reactions mismatch: {contract.get('reactions')!r}")
-    fixture = read_json(ROOT / "pack" / "sim_mageum_chain_v1" / "chain_fixture.detjson")
+    fixture = read_json(ROOT / "tests" / "pack" / "sim_mageum_chain_v1" / "chain_fixture.detjson")
     if fixture.get("reactions") != ["조임", "감쌈"]:
         fail(f"chain fixture reactions mismatch: {fixture.get('reactions')!r}")
     for key in ["accepted_product_surface", "runtime_landed", "parser_landed"]:
@@ -118,7 +118,7 @@ def check_chain() -> None:
 
 def check_diag() -> None:
     require_common_contract("lang_mageum_diag_v1")
-    payload = read_json(ROOT / "pack" / "lang_mageum_diag_v1" / "diagnostics.detjson")
+    payload = read_json(ROOT / "tests" / "pack" / "lang_mageum_diag_v1" / "diagnostics.detjson")
     codes = [row.get("code") for row in payload.get("diagnostics", [])]
     if codes != [
         "E_MAGEUM_RUNTIME_UNLANDED",

@@ -35,7 +35,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -52,20 +52,20 @@ def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_CASE_SUITE_DETAIL_REPORT_V1S.md",
         ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_CASE_SUITE_V1R.md",
-        ROOT / "pack" / "connect_flow_v1r_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_solve_range_case_suite_pass_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_solve_range_case_suite_mixed_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1r_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_range_case_suite_pass_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_range_case_suite_mixed_v1" / "golden.jsonl",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
-    required.append(ROOT / "pack" / UNSUPPORTED / "malformed.ddn")
+    required.append(ROOT / "tests" / "pack" / UNSUPPORTED / "malformed.ddn")
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
         return fail("E_CONNECT_CASE_SUITE_DETAIL_MISSING", str(missing))
@@ -73,7 +73,7 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    pass_contract = read_json(ROOT / "pack" / PASS / "contract.detjson")
+    pass_contract = read_json(ROOT / "tests" / "pack" / PASS / "contract.detjson")
     if pass_contract.get("section_separator") != "blank_line":
         return fail("E_CONNECT_CASE_SUITE_DETAIL_SEPARATOR", str(pass_contract))
     if pass_contract.get("summary_header") != SUMMARY_HEADER:
@@ -81,23 +81,23 @@ def check_contracts() -> int:
     if pass_contract.get("expected_case_sections") != ["## voltage-pass", "## flow-pass"]:
         return fail("E_CONNECT_CASE_SUITE_DETAIL_CASES", str(pass_contract))
 
-    mixed_contract = read_json(ROOT / "pack" / MIXED / "contract.detjson")
+    mixed_contract = read_json(ROOT / "tests" / "pack" / MIXED / "contract.detjson")
     required_rows = mixed_contract.get("required_rows") or []
     if "unexpected-success\t실패\t통과\t거짓" not in required_rows:
         return fail("E_CONNECT_CASE_SUITE_DETAIL_MIXED_CONTRACT", str(required_rows))
 
-    unit_contract = read_json(ROOT / "pack" / UNIT / "contract.detjson")
+    unit_contract = read_json(ROOT / "tests" / "pack" / UNIT / "contract.detjson")
     if unit_contract.get("expected_unit") != "KRW":
         return fail("E_CONNECT_CASE_SUITE_DETAIL_UNIT_CONTRACT", str(unit_contract))
 
-    unsupported_contract = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported_contract = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     if unsupported_contract.get("expected_error_codes") != [
         "connect_case_suite_detail_expected_suite",
         "connect_case_suite_detail_malformed_case_result",
     ]:
         return fail("E_CONNECT_CASE_SUITE_DETAIL_UNSUPPORTED_CONTRACT", str(unsupported_contract))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_CASE_SUITE_DETAIL_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     return 0

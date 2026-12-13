@@ -10,6 +10,8 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+from _run_pack_golden_impl import build_common_cli_cmd
 from urllib.parse import urlparse
 
 
@@ -86,17 +88,12 @@ def run_seed_cli_step_with_product_preprocess(root: Path, name: str, lesson_rel:
     with tempfile.TemporaryDirectory(prefix="seamgrim_runtime_5min_seed_") as temp_dir:
         lesson_copy = Path(temp_dir) / lesson_path.name
         lesson_copy.write_text(sanitized_text, encoding="utf-8")
-        cmd = [
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        cmd = build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "run",
             str(lesson_copy),
             "--madi",
             str(max(1, int(madi))),
-        ]
+        ])
         return run_step(root, name, cmd)
 
 
@@ -179,18 +176,6 @@ def main() -> int:
     parser.add_argument("--madi", type=int, default=30)
     parser.add_argument("--skip-seed-cli", action="store_true")
     parser.add_argument("--skip-ui-common", action="store_true")
-    parser.add_argument(
-        "--skip-showcase-check",
-        action="store_true",
-        help="skip pendulum+tetris showcase check step",
-    )
-    parser.add_argument(
-        "--showcase-smoke",
-        action="store_true",
-        help="run showcase check with real execution smoke for mini/full_preprocessed",
-    )
-    parser.add_argument("--showcase-smoke-madi-pendulum", type=int, default=20)
-    parser.add_argument("--showcase-smoke-madi-tetris", type=int, default=20)
     parser.add_argument("--browse-selection-json-out", default="")
     parser.add_argument(
         "--browse-selection-strict",
@@ -358,28 +343,6 @@ def main() -> int:
         )
         steps.append(run_step(root, "ui_pendulum_runner", ["node", "tests/seamgrim_pendulum_bogae_runner.mjs"]))
         steps.append(run_step(root, "wasm_vm_runtime_runner", ["node", "tests/seamgrim_wasm_vm_runtime_runner.mjs"]))
-    if not args.skip_showcase_check:
-        showcase_cmd = [py, "tests/run_pendulum_tetris_showcase_check.py"]
-        if args.showcase_smoke:
-            showcase_cmd.extend(
-                [
-                    "--with-smoke",
-                    "--smoke-mode",
-                    "web",
-                    "--smoke-madi-pendulum",
-                    str(max(1, int(args.showcase_smoke_madi_pendulum))),
-                    "--smoke-madi-tetris",
-                    str(max(1, int(args.showcase_smoke_madi_tetris))),
-                ]
-            )
-        steps.append(
-            run_step(
-                root,
-                "pendulum_tetris_showcase_check",
-                showcase_cmd,
-            )
-        )
-
     for step in steps:
         print_step(step)
 

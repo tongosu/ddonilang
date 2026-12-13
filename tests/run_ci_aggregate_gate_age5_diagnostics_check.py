@@ -419,9 +419,9 @@ EVENT_MODEL_IR_PACK_REQUIRED_CASE_TOKENS = [
 ]
 
 BOGAE_MADANG_ALIAS_PACK_REQUIRED_CASE_TOKENS = [
-    "c01_alias_warn",
-    "W_BOGAE_MADANG_ALIAS_DEPRECATED",
-    "c02_canonical_no_warn",
+    "v25_alias_rejected",
+    "E_PARSE",
+    "v25_canonical_accepted",
 ]
 
 JJAIM_BLOCK_STUB_PACK_REQUIRED_CASE_TOKENS = [
@@ -570,7 +570,7 @@ def main() -> int:
             print(f" - missing event-model-selftest token: {token}")
         return 1
 
-    exec_policy_map_pack = root / "pack" / "seamgrim_exec_policy_effect_map_v1" / "golden.jsonl"
+    exec_policy_map_pack = root / "tests" / "pack" / "seamgrim_exec_policy_effect_map_v1" / "golden.jsonl"
     if not exec_policy_map_pack.exists():
         print(f"missing target: {exec_policy_map_pack}")
         return 1
@@ -586,7 +586,7 @@ def main() -> int:
             print(f" - missing exec-policy-map token: {token}")
         return 1
 
-    block_header_pack = root / "pack" / "block_header_no_colon" / "golden.jsonl"
+    block_header_pack = root / "tests" / "pack" / "block_header_no_colon" / "golden.jsonl"
     if not block_header_pack.exists():
         print(f"missing target: {block_header_pack}")
         return 1
@@ -602,7 +602,7 @@ def main() -> int:
             print(f" - missing block-header token: {token}")
         return 1
 
-    jjaim_flatten_ir_pack = root / "pack" / "seamgrim_guseong_flatten_ir_v1" / "golden.jsonl"
+    jjaim_flatten_ir_pack = root / "tests" / "pack" / "seamgrim_guseong_flatten_ir_v1" / "golden.jsonl"
     if not jjaim_flatten_ir_pack.exists():
         print(f"missing target: {jjaim_flatten_ir_pack}")
         return 1
@@ -618,7 +618,7 @@ def main() -> int:
             print(f" - missing jjaim-flatten-ir token: {token}")
         return 1
 
-    jjaim_flatten_diag_pack = root / "pack" / "seamgrim_guseong_flatten_diag_v1" / "golden.jsonl"
+    jjaim_flatten_diag_pack = root / "tests" / "pack" / "seamgrim_guseong_flatten_diag_v1" / "golden.jsonl"
     if not jjaim_flatten_diag_pack.exists():
         print(f"missing target: {jjaim_flatten_diag_pack}")
         return 1
@@ -634,7 +634,7 @@ def main() -> int:
             print(f" - missing jjaim-flatten-diag token: {token}")
         return 1
 
-    event_model_ir_pack = root / "pack" / "seamgrim_event_model_ir_v1" / "golden.jsonl"
+    event_model_ir_pack = root / "tests" / "pack" / "seamgrim_event_model_ir_v1" / "golden.jsonl"
     if not event_model_ir_pack.exists():
         print(f"missing target: {event_model_ir_pack}")
         return 1
@@ -650,7 +650,7 @@ def main() -> int:
             print(f" - missing event-model-ir token: {token}")
         return 1
 
-    moyang_template_pack = root / "pack" / "seamgrim_moyang_template_instance_view_boundary_v1" / "golden.jsonl"
+    moyang_template_pack = root / "tests" / "pack" / "seamgrim_moyang_template_instance_view_boundary_v1" / "golden.jsonl"
     if not moyang_template_pack.exists():
         print(f"missing target: {moyang_template_pack}")
         return 1
@@ -666,7 +666,7 @@ def main() -> int:
             print(f" - missing moyang-template token: {token}")
         return 1
 
-    guideblock_keys_pack = root / "pack" / "guideblock_keys_basics" / "golden.jsonl"
+    guideblock_keys_pack = root / "tests" / "pack" / "guideblock_keys_basics" / "golden.jsonl"
     if not guideblock_keys_pack.exists():
         print(f"missing target: {guideblock_keys_pack}")
         return 1
@@ -682,7 +682,7 @@ def main() -> int:
             print(f" - missing guideblock token: {token}")
         return 1
 
-    exec_policy_diag_pack = root / "pack" / "seamgrim_exec_policy_effect_diag_v1" / "golden.jsonl"
+    exec_policy_diag_pack = root / "tests" / "pack" / "seamgrim_exec_policy_effect_diag_v1" / "golden.jsonl"
     if not exec_policy_diag_pack.exists():
         print(f"missing target: {exec_policy_diag_pack}")
         return 1
@@ -698,7 +698,7 @@ def main() -> int:
             print(f" - missing exec-policy-diag token: {token}")
         return 1
 
-    bogae_madang_alias_pack = root / "pack" / "seamgrim_bogae_madang_alias_v1" / "golden.jsonl"
+    bogae_madang_alias_pack = root / "tests" / "pack" / "seamgrim_bogae_madang_alias_v1" / "golden.jsonl"
     if not bogae_madang_alias_pack.exists():
         print(f"missing target: {bogae_madang_alias_pack}")
         return 1
@@ -714,7 +714,7 @@ def main() -> int:
             print(f" - missing bogae-madang token: {token}")
         return 1
 
-    jjaim_block_stub_pack = root / "pack" / "seamgrim_jjaim_block_stub_canon_v1" / "golden.jsonl"
+    jjaim_block_stub_pack = root / "tests" / "pack" / "seamgrim_jjaim_block_stub_canon_v1" / "golden.jsonl"
     if not jjaim_block_stub_pack.exists():
         print(f"missing target: {jjaim_block_stub_pack}")
         return 1

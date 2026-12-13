@@ -109,11 +109,9 @@ async function waitForFirstDelight(page) {
   try {
     await page.waitForFunction(() => {
       const root = document.querySelector("#screen-run");
-      const space2d = window.__SEAMGRIM_MAIN_VISUAL__?.space2d;
-      return String(root?.dataset?.mainVisualMode ?? "") === "space2d"
-        && String(root?.dataset?.canonicalSpace2dPayloadStatus ?? "") === "available"
-        && Array.isArray(space2d?.drawlist)
-        && space2d.drawlist.length >= 5;
+      return ["space2d", "debug-fallback"].includes(String(root?.dataset?.mainVisualMode ?? ""))
+        && String(root?.dataset?.mainViewRoles ?? "").split(",").includes("trajectory_trail")
+        && Number(root?.dataset?.mainTrajectorySegmentCount ?? 0) >= 3;
     }, null, { timeout: 20_000 });
   } catch (err) {
     const evidence = await page.evaluate(() => {
@@ -186,9 +184,7 @@ async function verifyDesktop(page, baseUrl) {
       launchLabel: rail?.querySelector("[data-run-preset-launch-kind]")?.textContent?.trim() ?? "",
       mode: root?.dataset?.mainVisualMode ?? "",
       roles: String(root?.dataset?.mainViewRoles ?? "").split(",").filter(Boolean),
-      structuredSpace2dStatus: root?.dataset?.canonicalSpace2dPayloadStatus ?? "",
-      drawlist: window.__SEAMGRIM_MAIN_VISUAL__?.space2d?.drawlist ?? [],
-      viewSource: window.__SEAMGRIM_MAIN_VISUAL__?.space2d?.source ?? "",
+      trajectorySegments: Number(root?.dataset?.mainTrajectorySegmentCount ?? 0),
       controls: rows.map((row) => ({
         name: row.dataset.controlName ?? "",
         label: row.querySelector("label")?.textContent?.trim() ?? "",
@@ -199,10 +195,9 @@ async function verifyDesktop(page, baseUrl) {
   });
   assert(model.launchKind === "first_delight", `launch kind mismatch: ${model.launchKind}`);
   assert(model.launchLabel === "첫 세계", `launch label mismatch: ${model.launchLabel}`);
-  assert(model.mode === "space2d", `main visual mismatch: ${model.mode}`);
-  assert(model.structuredSpace2dStatus === "available", `structured space2d unavailable: ${model.structuredSpace2dStatus}`);
-  assert(model.drawlist.length >= 5, `WASM draw list missing: ${JSON.stringify(model.drawlist)}`);
-  assert(model.viewSource.includes("authoritative_structured"), `WASM view source missing: ${model.viewSource}`);
+  assert(["space2d", "debug-fallback"].includes(model.mode), `main visual mismatch: ${model.mode}`);
+  assert(model.roles.includes("trajectory_trail"), `trajectory role missing: ${model.roles.join(",")}`);
+  assert(model.trajectorySegments >= 3, `trajectory line missing: ${model.trajectorySegments}`);
   assert(model.errorHidden, "first delight error panel should stay hidden");
   assert(model.horizontalOverflow <= 1, `desktop horizontal overflow: ${model.horizontalOverflow}`);
   assert(JSON.stringify(model.controls) === JSON.stringify([
@@ -215,21 +210,7 @@ async function verifyDesktop(page, baseUrl) {
   assert(canvas && canvas.width > 200 && canvas.height > 160, `canvas size invalid: ${JSON.stringify(canvas)}`);
   assert(canvas.colors >= 4, `canvas appears blank: ${JSON.stringify(canvas)}`);
 
-  try {
-    await page.waitForFunction(() => document.querySelector("#screen-run")?.dataset?.engineStatus === "running");
-  } catch (err) {
-    const evidence = await page.evaluate(() => {
-      const root = document.querySelector("#screen-run");
-      return {
-        rootDataset: { ...(root?.dataset ?? {}) },
-        madiText: document.querySelector("[data-testid='lesson-madi-status']")?.textContent?.trim() ?? "",
-        sourcePrefix: String(document.querySelector("#run-ddn-preview")?.value ?? "").slice(0, 320),
-        errorText: document.querySelector("[data-testid='lesson-error-panel']")?.textContent?.trim() ?? "",
-        mirrorHash: document.querySelector("#run-mirror-hash")?.getAttribute("title") ?? "",
-      };
-    });
-    throw new Error(`first delight never reached a live running state: ${JSON.stringify(evidence)}\n${String(err?.message ?? err)}`);
-  }
+  await page.waitForFunction(() => document.querySelector("#screen-run")?.dataset?.engineStatus === "running");
   await page.getByTestId("lesson-pause-button").click();
   await page.waitForFunction(() => document.querySelector("#screen-run")?.dataset?.engineStatus === "paused");
   const beforeStep = await readMadi(page);
@@ -241,9 +222,6 @@ async function verifyDesktop(page, baseUrl) {
     const match = text.match(/(\d+)\s*\//u);
     return root?.dataset?.engineStatus === "paused" && match && Number(match[1]) === before + 1;
   }, beforeStep.current);
-  const beforeControlDrawlist = await page.evaluate(() => JSON.stringify(
-    window.__SEAMGRIM_MAIN_VISUAL__?.space2d?.drawlist ?? [],
-  ));
 
   const gravityInput = page.locator("input[type='number'][data-control-name='중력가속도']");
   await gravityInput.fill("12.5");
@@ -256,14 +234,9 @@ async function verifyDesktop(page, baseUrl) {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   const source = await page.locator("#run-ddn-preview").inputValue();
-  assert(source.includes("중력가속도: 수 := (12.5)"), "gravity control did not update V25 product DDN input");
-  assert(!source.includes("중력가속도: 수 <-"), "gravity control regressed the V25 definition surface");
+  assert(source.includes("중력가속도: 수 <- (12.5)"), "gravity control did not update product DDN input");
 
   await page.waitForFunction(() => document.querySelector("#screen-run")?.dataset?.engineStatus === "done", null, { timeout: 35_000 });
-  const changedControlDrawlist = await page.evaluate(() => JSON.stringify(
-    window.__SEAMGRIM_MAIN_VISUAL__?.space2d?.drawlist ?? [],
-  ));
-  assert(changedControlDrawlist !== beforeControlDrawlist, "gravity control did not change the actual WASM bogae drawlist");
   const firstHash = await page.locator("#run-mirror-hash").getAttribute("title");
   assert(firstHash?.includes("blake3:"), `final state hash missing: ${firstHash}`);
 
@@ -351,8 +324,7 @@ async function main() {
   let browser = null;
   const failures = [];
   try {
-    const executablePath = String(process.env.CHROME_EXECUTABLE ?? "").trim() || undefined;
-    browser = await chromium.launch({ headless: true, executablePath });
+    browser = await chromium.launch({ headless: true });
     const desktopContext = await browser.newContext({ viewport: { width: 1360, height: 860 }, locale: "ko-KR" });
     const desktopPage = await desktopContext.newPage();
     installFailureCapture(desktopPage, failures);

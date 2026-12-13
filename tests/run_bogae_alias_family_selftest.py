@@ -7,12 +7,8 @@ from pathlib import Path
 
 README_PATH = Path("tests/bogae_alias_family/README.md")
 SHAPE_ALIAS_README = Path("tests/bogae_shape_alias_contract/README.md")
-SEAMGRIM_ALIAS_README = Path("pack/seamgrim_bogae_madang_alias_v1/README.md")
-SEAMGRIM_GOLDEN = Path("pack/seamgrim_bogae_madang_alias_v1/golden.jsonl")
-W12_MAIN = Path("tools/teul-cli/tests/golden/W12/W12_G04_bogae_basic_rect_hash/main.ddn")
-W13_MAIN = Path("tools/teul-cli/tests/golden/W13/W13_G01_web_view_artifacts/main.ddn")
-W21_OFF_MAIN = Path("tools/teul-cli/tests/golden/W21/W21_G01_overlay_off/main.ddn")
-W21_ON_MAIN = Path("tools/teul-cli/tests/golden/W21/W21_G02_overlay_on/main.ddn")
+SEAMGRIM_ALIAS_README = Path("tests/pack/seamgrim_bogae_madang_alias_v1/README.md")
+SEAMGRIM_GOLDEN = Path("tests/pack/seamgrim_bogae_madang_alias_v1/golden.jsonl")
 SANITY_GATE = Path("tests/run_ci_sanity_gate.py")
 
 POINTERS = (
@@ -24,11 +20,7 @@ README_SNIPPETS = (
     "## Stable Contract",
     "## Stable Transport Contract",
     "`tests/bogae_shape_alias_contract/README.md`",
-    "`pack/seamgrim_bogae_madang_alias_v1/README.md`",
-    "`tools/teul-cli/tests/golden/W12/W12_G04_bogae_basic_rect_hash/main.ddn`",
-    "`tools/teul-cli/tests/golden/W13/W13_G01_web_view_artifacts/main.ddn`",
-    "`tools/teul-cli/tests/golden/W21/W21_G01_overlay_off/main.ddn`",
-    "`tools/teul-cli/tests/golden/W21/W21_G02_overlay_on/main.ddn`",
+    "`tests/pack/seamgrim_bogae_madang_alias_v1/README.md`",
     "`bogae_bg`",
     "`생김새.결`",
     "`보개장면`",
@@ -72,14 +64,6 @@ def ensure_pointers(path: Path) -> None:
             raise ValueError(f"missing pointer in {path}: {pointer}")
 
 
-def ensure_golden_surface(path: Path) -> None:
-    text = path.read_text(encoding="utf-8")
-    if "bogae_bg" not in text:
-        raise ValueError(f"{path}: missing legacy bogae_bg")
-    if "생김새.결" not in text:
-        raise ValueError(f"{path}: missing canonical 생김새.결")
-
-
 def load_jsonl(path: Path) -> list[dict]:
     return [
         json.loads(line)
@@ -94,24 +78,25 @@ def ensure_seamgrim_alias_contract() -> None:
         raise ValueError(f"{SEAMGRIM_GOLDEN}: expected 2 rows")
     alias_row = rows[0]
     canon_row = rows[1]
-    if alias_row.get("expected_warning_code") != "W_BOGAE_MADANG_ALIAS_DEPRECATED":
-        raise ValueError(f"{SEAMGRIM_GOLDEN}: missing expected warning code")
-    if alias_row.get("cmd", [None])[0] != "canon":
-        raise ValueError(f"{SEAMGRIM_GOLDEN}: alias row is not canon command")
-    if canon_row.get("cmd", [None])[0] != "canon":
-        raise ValueError(f"{SEAMGRIM_GOLDEN}: canonical row is not canon command")
+    if (
+        alias_row.get("expected_error_code") != "E_PARSE"
+        or alias_row.get("exit_code") != 1
+        or alias_row.get("cmd", [None])[0] != "검사"
+        or canon_row.get("cmd", [None])[0] != "canon"
+        or canon_row.get("exit_code") != 0
+        or canon_row.get("stderr") != []
+    ):
+        raise ValueError(f"{SEAMGRIM_GOLDEN}: unexpected V25 alias or canonical case")
+    if any(
+        row.get("cli_binary") != "public" or "v1-core-v25" not in row.get("cmd", [])
+        for row in rows
+    ):
+        raise ValueError(f"{SEAMGRIM_GOLDEN}: both cases require the public V25 entry point")
 
     alias_input = (SEAMGRIM_GOLDEN.parent / "c01_alias_warn" / "input.ddn").read_text(encoding="utf-8")
-    alias_output = (SEAMGRIM_GOLDEN.parent / "c01_alias_warn" / "expected_canon.ddn").read_text(
-        encoding="utf-8"
-    )
-    canon_input = (SEAMGRIM_GOLDEN.parent / "c02_canonical_no_warn" / "input.ddn").read_text(
-        encoding="utf-8"
-    )
+    canon_input = (SEAMGRIM_GOLDEN.parent / "c02_canonical_no_warn" / "input.ddn").read_text(encoding="utf-8")
     if "보개장면" not in alias_input:
         raise ValueError("seamgrim alias input missing 보개장면")
-    if "보개마당" not in alias_output:
-        raise ValueError("seamgrim alias canon output missing 보개마당")
     if "보개마당" not in canon_input:
         raise ValueError("seamgrim canonical input missing 보개마당")
 
@@ -136,15 +121,11 @@ def main() -> int:
                 '[py, "tests/run_bogae_alias_family_transport_contract_summary_selftest.py"]',
             ),
         )
-        ensure_golden_surface(W12_MAIN)
-        ensure_golden_surface(W13_MAIN)
-        ensure_golden_surface(W21_OFF_MAIN)
-        ensure_golden_surface(W21_ON_MAIN)
         ensure_seamgrim_alias_contract()
     except ValueError as exc:
         return fail(str(exc))
 
-    print("[bogae-alias-family-selftest] ok surfaces=4 seamgrim_rows=2")
+    print("[bogae-alias-family-selftest] ok seamgrim_rows=2")
     return 0
 
 

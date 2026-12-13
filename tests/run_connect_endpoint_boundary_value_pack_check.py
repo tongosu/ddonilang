@@ -38,7 +38,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -49,18 +49,18 @@ def read_rows(pack: str) -> list[dict]:
 def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_V1J.md",
-        ROOT / "pack" / "connect_flow_v1j_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_solve_result_remap_success_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_formula_relation_solve_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1j_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_result_remap_success_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_formula_relation_solve_v1" / "golden.jsonl",
         ROOT / "CONNECT_ENDPOINT_BOUNDARY_VALUE_INJECTION_V1K.md",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -70,7 +70,7 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    injection = read_json(ROOT / "pack" / INJECTION / "contract.detjson")
+    injection = read_json(ROOT / "tests" / "pack" / INJECTION / "contract.detjson")
     if injection.get("schema") != "ddn.connect_endpoint_boundary_value.pack.contract.v1":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_INJECTION_SCHEMA", str(injection))
     if injection.get("output_kind") != "endpoint_formula_relation_set_with_values":
@@ -82,7 +82,7 @@ def check_contracts() -> int:
     if injection.get("solver_auto_run") is not False:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_INJECTION_AUTORUN", str(injection))
 
-    solve = read_json(ROOT / "pack" / SOLVE_REMAP / "contract.detjson")
+    solve = read_json(ROOT / "tests" / "pack" / SOLVE_REMAP / "contract.detjson")
     if solve.get("output_kind") != "endpoint_solve_result":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_SOLVE_KIND", str(solve.get("output_kind")))
     if solve.get("expected_result_kind") != "성공":
@@ -90,14 +90,14 @@ def check_contracts() -> int:
     if solve.get("explicit_solver_call") != "방정식풀기" or solve.get("solver_auto_run") is not False:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_SOLVE_AUTORUN", str(solve))
 
-    unsupported = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     markers = unsupported.get("expected_error_codes")
     if markers != ERROR_MARKERS:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_UNSUPPORTED_MARKERS", str(markers))
     if unsupported.get("golden_case") != "duplicate_endpoint_path":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_UNSUPPORTED_CASE", str(unsupported))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_VALUE_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     if closure.get("solver_auto_run") is not False:

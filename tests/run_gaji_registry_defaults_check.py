@@ -1,34 +1,31 @@
 #!/usr/bin/env python
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
-REQUIRED_TOKEN_MAP = {
-    "tools/teul-cli/src/main.rs": [
-        "fn gaji_install_main_cli_defaults_follow_dr169()",
-        "fn gaji_update_main_cli_defaults_follow_dr169()",
-        "fn gaji_vendor_main_cli_defaults_follow_dr169()",
-        "strict-registry default must be false",
-        "frozen-lockfile default must be false",
-        "deny-yanked-locked default must be false in non-strict mode",
-    ],
-}
+DECLARATIONS = "tools/common-cli/tool/src/gaji_local_deploy.rs"
+COMMANDS = ("Install", "Update", "Vendor")
+OPT_IN_FLAGS = ("strict-registry", "frozen-lockfile", "deny-yanked-locked")
 
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    missing: list[str] = []
-
-    for rel_path, tokens in REQUIRED_TOKEN_MAP.items():
-        target = root / rel_path
-        if not target.exists():
-            print(f"missing target: {target}")
-            return 1
-        text = target.read_text(encoding="utf-8")
-        for token in tokens:
-            if token not in text:
-                missing.append(f"{rel_path}::{token}")
+    target = root / DECLARATIONS
+    if not target.is_file():
+        print(f"missing target: {target}")
+        return 1
+    text = target.read_text(encoding="utf-8")
+    missing = []
+    for command in COMMANDS:
+        declaration = re.search(rf"(?ms)^    {command} \{{\n(.*?)^    \}},", text)
+        for flag in OPT_IN_FLAGS:
+            # Clap derives an opt-in flag from a bare bool field.
+            field = flag.replace("-", "_")
+            pattern = rf'^\s*#\[arg\(long = "{flag}"\)\]\s*{field}: bool,\s*$'
+            if declaration is None or not re.search(pattern, declaration[1], re.MULTILINE):
+                missing.append(f"{DECLARATIONS}::{command} --{flag}")
 
     if missing:
         print("gaji registry defaults check failed:")

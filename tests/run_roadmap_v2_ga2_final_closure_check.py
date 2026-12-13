@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "ROADMAP_V2_GA2_FINAL_CLOSURE_V1.md"
 QUEUE = ROOT / "NEXT_WORK_QUEUE_AFTER_CONNECT_V1.md"
 REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "가-2_REPORT_20260604.md"
-LANG_CORE_2_EXPECTED = ROOT / "pack" / "lang_core_2_v1" / "expected" / "lang_core_2.detjson"
+LANG_CORE_2_EXPECTED = ROOT / "tests" / "pack" / "lang_core_2_v1" / "expected" / "lang_core_2.detjson"
 
 
 def fail(code: str, message: str) -> int:
@@ -26,7 +26,7 @@ def require_files() -> int:
         DOC,
         ROOT / "LANG_CORE_2_REPRESENTATIVE_GRAMMAR_PACK_V1.md",
         ROOT / "ROADMAP_V2_GA2_REPRESENTATIVE_GRAMMAR_REBASE_V1.md",
-        ROOT / "pack" / "lang_core_2_v1" / "fixtures" / "cases.detjson",
+        ROOT / "tests" / "pack" / "lang_core_2_v1" / "fixtures" / "cases.detjson",
         LANG_CORE_2_EXPECTED,
         ROOT / "tests" / "run_lang_core_2_check.py",
         ROOT / "tests" / "run_lang_core_2_representative_grammar_pack_check.py",

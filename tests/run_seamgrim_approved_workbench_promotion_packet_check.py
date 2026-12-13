@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_approved_workbench_promotion_packet_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_approved_workbench_promotion_packet_v1"
 REPORT = ROOT / "docs" / "reports" / "impl" / "SEAMGRIM_APPROVED_WORKBENCH_PROMOTION_PACKET_V1_20260713.md"
 
 
@@ -65,7 +65,7 @@ def require_contract() -> int:
     if not isinstance(deps, list) or len(deps) != 4:
         return fail("E_SEAMGRIM_APPROVED_WORKBENCH_PROMOTION_DEPS", repr(deps))
     for pack_name in deps:
-        if not (ROOT / "pack" / str(pack_name) / "contract.detjson").exists():
+        if not (ROOT / "tests" / "pack" / str(pack_name) / "contract.detjson").exists():
             return fail("E_SEAMGRIM_APPROVED_WORKBENCH_PROMOTION_DEP_MISSING", str(pack_name))
     return 0
 

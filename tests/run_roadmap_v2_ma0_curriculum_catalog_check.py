@@ -20,8 +20,8 @@ DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 LESSON_CATALOG = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "index.json"
-EVIDENCE_REGISTRY = ROOT / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
-PACK = ROOT / "pack" / "roadmap_v2_ma0_curriculum_catalog_v1"
+EVIDENCE_REGISTRY = ROOT / "tests" / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ma0_curriculum_catalog_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -164,13 +164,13 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "education_curriculum_template_v1" / "README.md",
+        ROOT / "tests" / "pack" / "education_curriculum_template_v1" / "README.md",
         ROOT / "tests" / "run_education_curriculum_template_check.py",
         ROOT / "tests" / "run_seamgrim_education_curriculum_template_check.py",
     ]:
         require_file(path)
     for pack in CURRICULUM_PACKS:
-        require_file(ROOT / "pack" / pack / "golden.jsonl")
+        require_file(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     require_tokens(MATRIX, ["| 0마루 씨앗마루 | 교과 카탈로그 | 수학/물리/경제/과학 차시 목록 | curriculum catalog | 닫힘-동작 |"])
     ma0_section = section(GUIDE, "#### 마-0 — 교과 카탈로그")
     if "| 현재 상태 | 닫힘-동작 |" not in ma0_section:

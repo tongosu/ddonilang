@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "gogae9_w90_meta_universe"
+PACK = ROOT / "tests" / "pack" / "gogae9_w90_meta_universe"
 
 
 def run(cmd: list[str]) -> None:

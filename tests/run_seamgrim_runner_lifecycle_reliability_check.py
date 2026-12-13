@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_runner_lifecycle_reliability_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_runner_lifecycle_reliability_v1"
 MATRIX_EVIDENCE = ROOT / "out" / "seamgrim_runner_lifecycle_reliability_v1" / "g4_matrix_latest.detjson"
 
 

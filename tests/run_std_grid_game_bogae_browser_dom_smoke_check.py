@@ -122,7 +122,7 @@ def require_generated_assets() -> Path:
 
 
 def require_pack() -> None:
-    pack_dir = ROOT / "pack" / PACK
+    pack_dir = ROOT / "tests" / "pack" / PACK
     require_dir(pack_dir)
     require_file(pack_dir / "README.md")
     require_file(pack_dir / "input.ddn")
@@ -151,7 +151,7 @@ def require_pack() -> None:
 
 def main() -> None:
     require_file(ROOT / "tests" / "std_grid_game_bogae_browser_dom_smoke_runner.mjs")
-    require_file(ROOT / "pack" / LIVE_ASSETS / "golden.jsonl")
+    require_file(ROOT / "tests" / "pack" / LIVE_ASSETS / "golden.jsonl")
     require_node_and_playwright()
     require_pack()
 

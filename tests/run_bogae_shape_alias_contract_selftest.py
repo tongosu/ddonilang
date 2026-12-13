@@ -6,13 +6,13 @@ from pathlib import Path
 
 
 README_PATH = Path("tests/bogae_shape_alias_contract/README.md")
-API_CATALOG_README = Path("pack/bogae_api_catalog_v1_basic/README.md")
-BG_KEY_README = Path("pack/bogae_bg_key_v1/README.md")
-CANVAS_PRECEDENCE_README = Path("pack/bogae_canvas_key_precedence_v1/README.md")
-CANVAS_SSOT_PRECEDENCE_README = Path("pack/bogae_canvas_ssot_key_precedence_v1/README.md")
-LISTKEY_README = Path("pack/bogae_drawlist_listkey_v1/README.md")
-TRAIT_ALIAS_README = Path("pack/bogae_drawlist_trait_alias_v1/README.md")
-TRAIT_SSOT_ALIAS_README = Path("pack/bogae_shape_trait_ssot_alias_v1/README.md")
+API_CATALOG_README = Path("tests/pack/bogae_api_catalog_v1_basic/README.md")
+BG_KEY_README = Path("tests/pack/bogae_bg_key_v1/README.md")
+CANVAS_PRECEDENCE_README = Path("tests/pack/bogae_canvas_key_precedence_v1/README.md")
+CANVAS_SSOT_PRECEDENCE_README = Path("tests/pack/bogae_canvas_ssot_key_precedence_v1/README.md")
+LISTKEY_README = Path("tests/pack/bogae_drawlist_listkey_v1/README.md")
+TRAIT_ALIAS_README = Path("tests/pack/bogae_drawlist_trait_alias_v1/README.md")
+TRAIT_SSOT_ALIAS_README = Path("tests/pack/bogae_shape_trait_ssot_alias_v1/README.md")
 SANITY_GATE = Path("tests/run_ci_sanity_gate.py")
 
 PACK_POINTERS = (
@@ -100,12 +100,12 @@ def main() -> int:
             ),
         )
 
-        bg_hashes = collect_hashes(Path("pack/bogae_bg_key_v1/golden.jsonl"))
-        canvas_hashes = collect_hashes(Path("pack/bogae_canvas_key_precedence_v1/golden.jsonl"))
-        canvas_ssot_hashes = collect_hashes(Path("pack/bogae_canvas_ssot_key_precedence_v1/golden.jsonl"))
-        list_hashes = collect_hashes(Path("pack/bogae_drawlist_listkey_v1/golden.jsonl"))
-        trait_hashes = collect_hashes(Path("pack/bogae_drawlist_trait_alias_v1/golden.jsonl"))
-        trait_ssot_hashes = collect_hashes(Path("pack/bogae_shape_trait_ssot_alias_v1/golden.jsonl"))
+        bg_hashes = collect_hashes(Path("tests/pack/bogae_bg_key_v1/golden.jsonl"))
+        canvas_hashes = collect_hashes(Path("tests/pack/bogae_canvas_key_precedence_v1/golden.jsonl"))
+        canvas_ssot_hashes = collect_hashes(Path("tests/pack/bogae_canvas_ssot_key_precedence_v1/golden.jsonl"))
+        list_hashes = collect_hashes(Path("tests/pack/bogae_drawlist_listkey_v1/golden.jsonl"))
+        trait_hashes = collect_hashes(Path("tests/pack/bogae_drawlist_trait_alias_v1/golden.jsonl"))
+        trait_ssot_hashes = collect_hashes(Path("tests/pack/bogae_shape_trait_ssot_alias_v1/golden.jsonl"))
 
         if len(set(bg_hashes)) != 1:
             raise ValueError("bogae_bg_key_v1 hash set is not stable")

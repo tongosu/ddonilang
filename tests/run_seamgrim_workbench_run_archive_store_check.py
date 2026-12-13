@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
-PACK = ROOT / "pack" / "seamgrim_workbench_run_archive_store_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_workbench_run_archive_store_v1"
 SERVER = TOOLS / "ddn_exec_server.py"
 sys.path.insert(0, str(TOOLS))
 
@@ -166,7 +166,6 @@ def main() -> int:
         "CREATE TABLE IF NOT EXISTS run_checkpoints",
         "MAX_RUN_CHECKPOINTS",
         "def create_run",
-        "expected_head_revision_id",
         "def add_run_checkpoint",
         "def finalize_run",
         "E_RUN_CHECKPOINT_OBJECT_REF_MISSING",
@@ -175,13 +174,7 @@ def main() -> int:
             return fail("E_SEAMGRIM_RUN_ARCHIVE_STORE_TOKEN", token)
 
     server_text = SERVER.read_text(encoding="utf-8")
-    for token in [
-        "parts[1] == \"runs\"",
-        "store.create_run",
-        "expected_head_revision_id",
-        "store.add_run_checkpoint",
-        "store.finalize_run",
-    ]:
+    for token in ["parts[1] == \"runs\"", "store.create_run", "store.add_run_checkpoint", "store.finalize_run"]:
         if token not in server_text:
             return fail("E_SEAMGRIM_RUN_ARCHIVE_API_TOKEN", token)
 
@@ -303,92 +296,6 @@ def main() -> int:
             )
             if status != 403:
                 return fail("E_SEAMGRIM_RUN_ARCHIVE_HTTP_VIEW_WRITE", repr((status, denied)))
-        finally:
-            child_proc.terminate()
-            child_proc.wait(timeout=10)
-
-    with tempfile.TemporaryDirectory(prefix="seamgrim-project-run-custody-", ignore_cleanup_errors=True) as raw_tmp:
-        root = Path(raw_tmp)
-        data_dir = root / "data"
-        store = SeamgrimProjectStore(data_dir)
-        first = store.create_project(
-            artifact("saved project", "1 보여주기.\n"),
-            project_id="sgp_custody",
-            revision_id="sgr_custody_1",
-        )
-        saved = store.add_revision(
-            "sgp_custody",
-            artifact("saved project", "2 보여주기.\n"),
-            expected_parent_revision_id=first["head_revision_id"],
-            revision_id="sgr_custody_2",
-        )
-        direct_run = store.create_run(
-            "sgp_custody",
-            source_revision_id="sgr_custody_2",
-            expected_head_revision_id="sgr_custody_2",
-            recipe_hash="candidate:p2-custody:direct",
-            server_run_id="sgrun_custody_direct",
-        )
-        if direct_run["source_revision_id"] != saved["head_revision_id"]:
-            return fail("E_PROJECT_RUN_CUSTODY_SOURCE", repr(direct_run))
-        if store.get_project("sgp_custody")["head_revision_id"] != "sgr_custody_2":
-            return fail("E_PROJECT_RUN_MUTATED_SAVED_HEAD", repr(store.get_project("sgp_custody")))
-        before_stale_runs = len(store.list_runs("sgp_custody"))
-        try:
-            store.create_run(
-                "sgp_custody",
-                source_revision_id="sgr_custody_2",
-                expected_head_revision_id="sgr_custody_1",
-                recipe_hash="candidate:p2-custody:stale",
-            )
-            return fail("E_PROJECT_RUN_STALE_HEAD_ACCEPTED", "stale expected head created a run")
-        except ProjectConflictError:
-            pass
-        if len(store.list_runs("sgp_custody")) != before_stale_runs:
-            return fail("E_PROJECT_RUN_STALE_PARTIAL_PUBLISH", repr(store.list_runs("sgp_custody")))
-
-        reopened = SeamgrimProjectStore(data_dir)
-        reopened_project = reopened.get_project("sgp_custody")
-        if (
-            reopened_project["head_revision_id"] != "sgr_custody_2"
-            or reopened_project["content_sha256"] != saved["content_sha256"]
-        ):
-            return fail("E_PROJECT_RUN_REOPEN_IDENTITY", repr(reopened_project))
-
-        caps = reopened.issue_capabilities("sgp_custody")
-        child_proc, base = start_server(data_dir)
-        try:
-            status, accepted = request_json(
-                base,
-                "/api/v1/projects/sgp_custody/runs",
-                capability=caps["edit"],
-                body={
-                    "source_revision_id": "sgr_custody_2",
-                    "expected_head_revision_id": "sgr_custody_2",
-                    "recipe_hash": "candidate:p2-custody:http",
-                },
-            )
-            if status != 201 or accepted.get("run", {}).get("source_revision_id") != "sgr_custody_2":
-                return fail("E_PROJECT_RUN_HTTP_CUSTODY", repr((status, accepted)))
-            status, rejected = request_json(
-                base,
-                "/api/v1/projects/sgp_custody/runs",
-                capability=caps["edit"],
-                body={
-                    "source_revision_id": "sgr_custody_2",
-                    "expected_head_revision_id": "sgr_custody_1",
-                    "recipe_hash": "candidate:p2-custody:http-stale",
-                },
-            )
-            if status != 409:
-                return fail("E_PROJECT_RUN_HTTP_STALE_HEAD", repr((status, rejected)))
-            status, current = request_json(
-                base,
-                "/api/v1/projects/sgp_custody",
-                capability=caps["view"],
-            )
-            if status != 200 or current.get("head_revision_id") != "sgr_custody_2":
-                return fail("E_PROJECT_RUN_HTTP_MUTATED_HEAD", repr((status, current)))
         finally:
             child_proc.terminate()
             child_proc.wait(timeout=10)

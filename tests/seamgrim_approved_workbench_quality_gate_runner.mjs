@@ -184,7 +184,7 @@ async function prepareRuntimeViewActions(page) {
       && Boolean(snap?.semanticRenderer)
       && Number(snap?.runs?.[0]?.frame_count ?? 0) >= 1;
   }, null, { timeout: 60000 });
-  await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+  await page.click("[data-testid='lifecycle-pause']");
   await page.waitForFunction(() => {
     const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
     const side = document.querySelector("[data-testid='view-role-side']");

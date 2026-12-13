@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_BROWSER_SMOKE_MATRIX_HARDENING_V1.md"
 REPORT = ROOT / "docs" / "studio" / "BROWSER_SMOKE_MATRIX_HARDENING_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "studio_browser_smoke_matrix_hardening_v1"
+PACK = ROOT / "tests" / "pack" / "studio_browser_smoke_matrix_hardening_v1"
 MATRIX = PACK / "smoke_matrix.detjson"
 CHECKER = ROOT / "tests" / "run_studio_browser_smoke_matrix_hardening_check.py"
 PREV_CHECKER = ROOT / "tests" / "run_studio_numeric_result_report_consolidation_check.py"
@@ -99,7 +99,7 @@ def check_required_files() -> None:
             required.extend([
                 ROOT / str(item.get("checker", "")),
                 ROOT / str(item.get("runner", "")),
-                ROOT / "pack" / str(item.get("pack", "")) / "golden.jsonl",
+                ROOT / "tests" / "pack" / str(item.get("pack", "")) / "golden.jsonl",
             ])
     for path in required:
         require(path)

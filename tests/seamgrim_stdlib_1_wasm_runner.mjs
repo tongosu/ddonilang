@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { publicCliCommand } from "./_common_cli_command.mjs";
 
 function fail(message) {
   console.error(`[seamgrim-stdlib-1-wasm] fail: ${message}`);
@@ -30,11 +31,8 @@ async function initWasm(root) {
 }
 
 function runCli(root, sourcePath) {
-  const proc = spawnSync(
-    "cargo",
-    ["run", "-q", "--manifest-path", "tools/teul-cli/Cargo.toml", "--", "run", sourcePath],
-    { cwd: root, encoding: "utf8", windowsHide: true },
-  );
+  const [command, ...args] = publicCliCommand(root, ["실행", sourcePath, "--글판", "v1-core-v25"]);
+  const proc = spawnSync(command, args, { cwd: root, encoding: "utf8", windowsHide: true });
   if (proc.status !== 0) {
     fail(`cli failed: ${proc.stderr || proc.stdout}`);
   }
@@ -59,7 +57,7 @@ async function runWasm(runtime, source) {
 
 async function main() {
   const root = process.cwd();
-  const sourcePath = path.join(root, "pack", "stdlib_1_v1", "wasm_cli_stdlib_1.ddn");
+  const sourcePath = path.join(root, "tests", "pack", "stdlib_1_v1", "wasm_cli_stdlib_1.ddn");
   const source = await fs.readFile(sourcePath, "utf8");
   const cli = runCli(root, sourcePath);
   const wasm = await runWasm(await initWasm(root), source);

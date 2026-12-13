@@ -28,7 +28,7 @@ async function main() {
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const mode = process.argv[2] ?? "graph";
   const fixturePath =
-    process.argv[3] ?? path.join(rootDir, "pack", "ddn_local_project_graph_v1", "fixtures", "project_graph_v1.json");
+    process.argv[3] ?? path.join(rootDir, "tests", "pack", "ddn_local_project_graph_v1", "fixtures", "project_graph_v1.json");
   const sourceJson = await fs.readFile(path.resolve(fixturePath), "utf8");
   const wasmModule = await initWasm(rootDir);
   if (mode === "graph") {

@@ -16,7 +16,7 @@ DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
-PACK = ROOT / "pack" / "roadmap_v2_next_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_next_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 NEXT_FRONTIER = PACK / "next_frontier.detjson"
 
@@ -87,7 +87,7 @@ def check_files() -> None:
         ROOT / "STD_EVENT_MINIMUM_CLOSURE_V1.md",
         ROOT / "STD_CORE_GRID_UNIT_CLOSURE_V1.md",
         ROOT / "STD_RANDOM_BAG_MINIMUM_V1.md",
-        ROOT / "pack" / "std_event_minimum_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_event_minimum_closure_v1" / "contract.detjson",
         ROOT / "tests" / "run_roadmap_v2_na2_unit_random_event_rebase_check.py",
         ROOT / "tests" / "run_roadmap_v2_na2_event_minimum_closure_rebase_check.py",
         ROOT / "tests" / "run_std_event_minimum_closure_check.py",
@@ -203,7 +203,7 @@ def check_matrix_transition() -> None:
                 require_file(ROOT / "ROADMAP_V2_NA2_MATRIX_STATUS_RECONCILIATION_V1.md")
                 require_file(ROOT / "tests" / "run_roadmap_v2_na2_matrix_status_reconciliation_check.py")
                 require_file(
-                    ROOT
+                    ROOT / "tests"
                     / "pack"
                     / "roadmap_v2_na2_matrix_status_reconciliation_v1"
                     / "reconciliation.detjson"

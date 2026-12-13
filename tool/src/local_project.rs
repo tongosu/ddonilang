@@ -1,48 +1,16 @@
-// 패닉 감사 F5(가), 이 모듈과 분리한 자식 구현의 한정 경계:
-// windows(2)가 만든 pair의 [0]/[1]은 항상 유효하다. 드라이브 접두사 검사는
-// bytes.len()>=2의 단락 평가 뒤에만 바이트 둘을 읽는다.
-// 닫힌 serde_json::Value/String 및 (String,String,usize) 차림을 자체 Vec writer로
-// 직렬화하는 expect는 사용자 정의 Serialize나 파일 I/O를 호출하지 않는다.
-// 임의 T:Serialize, 다른 자료형 직렬화, graph/map 생산자와 source-boundary 배열은
-// 이 설명으로 안전 판정하지 않는다. JSON 생성 매크로·할당·재귀도 별도 감사 대상이다.
-// 추가 F5 생산자 감사: 원문 토큰의 index/open/close는 같은 불변 token 차림의
-// 길이를 검사한 반복 안에서만 읽는다. parse_work_root의 Modules 필드는 파서가
-// 필수 존재와 형식을 확인한 뒤 같은 불변 root에서 읽는다.
-// 모듈 추출 pending은 검증된 graph 모듈 이름에서만 늘어나고 remaining은 그 키의
-// 부분집합이다. 포함할 경로도 같은 정규 원문 map의 closure에서만 공급한다.
-// 이 경계의 산술·재귀 한도와 raw 머리 레코드 조회의 별도 오류를 혼동하지 않는다.
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
-
-use crate::work_cost::{
-    StandardResourceLimitsV1, WorkCostCounters, WorkCostMeter, WorkCostReceipt,
-    E_WORK_COST_REGISTRY_MISSING_CANDIDATE,
-};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::domain_evidence_manifest::{
-    evidence_manifest_identity, parse_and_validate_domain_evidence_manifest, EvidenceCellStatus,
-    EvidenceDatasetRowTarget, EvidenceDatasetTarget, EvidenceManifestIdentity,
-};
-use crate::gate0_registry::{
-    build_project_asset_registry_from_manifest, ProjectAssetRegistry, SealedDatasetAssetIdentity,
-};
-use crate::host_resource::{self, HostResourceRequest, PreparedHostResources};
 use crate::runtime_surface;
-use crate::sealed_domain_dataset::{
-    DatasetCell, DatasetSource, MissingReason, SealedDomainDataset, SEALED_DOMAIN_DATASET_SCHEMA,
-};
-use ddonirang_core::ResourceHandle;
 use ddonirang_lang::{
-    parse_module_directive_prefix, resolve_known_call_target, Body, Expr, ExprKind, Lexer,
-    ModuleDirectiveContext, ParseMode, Span, Stmt, Token, TokenKind, TopLevelItem,
+    Body, Expr, ExprKind, Lexer, ParseMode, Stmt, Token, TokenKind, TopLevelItem,
 };
 
 pub const VIRTUAL_PROJECT_SOURCE_SCHEMA: &str = "ddn.virtual_project_source.v1";
@@ -53,10 +21,7 @@ pub const PROJECT_GRAPH_SCHEMA: &str = "ddn.local_project_graph.v1";
 pub const PROJECT_SYMBOL_BOUNDARY_SCHEMA: &str = "ddn.local_project_symbol_boundary.v1";
 pub const LOCAL_GAJI_LOCK_SCHEMA: &str = "ddn.local_gaji_lock.v1";
 pub const LOCAL_PROJECT_RUN_SUMMARY_SCHEMA: &str = "ddn.local_project_run_summary.v1";
-pub const LOCAL_PROJECT_RUN_SEMANTIC_IDENTITY: &str = "ddn.project-run.v1";
 pub const PROJECT_EDIT_PLAN_SCHEMA: &str = "ddn.local_project_edit_plan.v1";
-pub const PROJECT_EXECUTION_RECIPE_REQUEST_SCHEMA: &str =
-    "ddn.local_project.execution_recipe_request.v1";
 pub const GAJI_EXTRACTION_PLAN_SCHEMA: &str = "ddn.gaji_extraction_plan.v1";
 pub const LOCAL_GAJI_ARTIFACT_SCHEMA: &str = "ddn.local_gaji_artifact.v1";
 pub const LOCAL_GOTGAN_STORE_SCHEMA: &str = "ddn.local_gotgan_store.v1";
@@ -74,57 +39,30 @@ pub const PROJECT_ROOT_FILE: &str = "뿌리.ddn";
 pub const PROJECT_JSON_FILE: &str = "ddn.project.json";
 const LEGACY_ROOT_FILES: &[&str] = &["프로젝트.ddn", "project.ddn"];
 
-fn require_beta_project_feature(code: &'static str, message: &str) -> Result<(), LocalProjectError> {
-    if cfg!(feature = "beta-project-features") {
-        Ok(())
-    } else {
-        Err(LocalProjectError::new(code, message))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct LocalProjectError {
     pub code: &'static str,
     pub message: String,
     pub path: Option<String>,
     pub source_span: Option<(usize, usize)>,
-    pub phase: Option<&'static str>,
-    pub cause: Option<Box<crate::preprocess::ExecutionDiagnostic>>,
-    pub offending_field: Option<String>,
-    pub expected: Option<String>,
-    pub actual: Option<String>,
 }
 
 impl LocalProjectError {
-    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
             path: None,
             source_span: None,
-            phase: None,
-            cause: None,
-            offending_field: None,
-            expected: None,
-            actual: None,
         }
     }
 
-    pub(crate) fn with_path(
-        code: &'static str,
-        path: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Self {
+    fn with_path(code: &'static str, path: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
             path: Some(path.into()),
             source_span: None,
-            phase: None,
-            cause: None,
-            offending_field: None,
-            expected: None,
-            actual: None,
         }
     }
 
@@ -139,49 +77,7 @@ impl LocalProjectError {
             message: message.into(),
             path: Some(path.into()),
             source_span: Some(source_span),
-            phase: None,
-            cause: None,
-            offending_field: None,
-            expected: None,
-            actual: None,
         }
-    }
-
-    /// Preserve an actual producer failure across the source-admission boundary.
-    /// No display-message parsing or new analysis is used to recover fields.
-    pub(crate) fn into_execution_diagnostic(self)->crate::preprocess::ExecutionDiagnostic{
-        crate::preprocess::ExecutionDiagnostic{code:self.code,message:self.message,
-            source_path:self.path.unwrap_or_default(),span:self.source_span,
-            phase:self.phase.unwrap_or("project_prepare"),cause:self.cause,
-            offending_field:self.offending_field,expected:self.expected,actual:self.actual}
-    }
-
-    fn from_execution_diagnostic(err: crate::preprocess::ExecutionDiagnostic) -> Self {
-        Self {
-            code: err.code,
-            message: err.message.clone(),
-            path: Some(err.source_path.clone()),
-            source_span: err.span,
-            phase: Some(err.phase),
-            cause: err.cause.clone(),
-            offending_field: err.offending_field.clone(),
-            expected: err.expected.clone(),
-            actual: err.actual.clone(),
-        }
-    }
-
-    fn execution_diagnostic_json(err: &crate::preprocess::ExecutionDiagnostic) -> JsonValue {
-        json!({
-            "code": err.code,
-            "message": err.message,
-            "source_path": err.source_path,
-            "span": err.span.map(|(start, end)| json!({"start": start, "end": end})),
-            "phase": err.phase,
-            "cause": err.cause.as_deref().map(Self::execution_diagnostic_json),
-            "offending_field": err.offending_field,
-            "expected": err.expected,
-            "actual": err.actual,
-        })
     }
 
     pub fn to_json_value(&self) -> JsonValue {
@@ -190,14 +86,6 @@ impl LocalProjectError {
             "code": self.code,
             "message": self.message,
             "path": self.path,
-            "source_ref": self.path,
-            "source_path": self.path,
-            "severity": "fatal",
-            "phase": self.phase,
-            "cause": self.cause.as_deref().map(Self::execution_diagnostic_json),
-            "offending_field": self.offending_field,
-            "expected": self.expected,
-            "actual": self.actual,
         });
         if let Some((start, end)) = self.source_span {
             if let Some(object) = value.as_object_mut() {
@@ -229,8 +117,6 @@ pub struct VirtualProjectSource {
     pub schema: String,
     #[serde(default)]
     pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package_hash: Option<String>,
     pub root_path: String,
     pub entry_path: String,
     pub files: Vec<VirtualProjectFileSource>,
@@ -280,10 +166,6 @@ pub enum ProjectEditOperation {
     SetEntry {
         path: String,
     },
-    BindSealedDataset {
-        binding_name: String,
-        dataset_handle: String,
-    },
 }
 
 fn default_ddn_source_role() -> String {
@@ -314,24 +196,6 @@ pub struct ProjectEditPlan {
     pub project_source: VirtualProjectSource,
     pub atomic_apply: bool,
     pub lock_stale: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectExecutionRecipeRequest {
-    pub schema: String,
-    pub prepare_link_sha256: String,
-    pub recipe_version: u64,
-    pub setup: JsonValue,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProjectExecutionRecipeIdentity {
-    pub schema: &'static str,
-    pub prepare_link_sha256: String,
-    pub recipe_version: u64,
-    pub setup: JsonValue,
-    pub execution_recipe_sha256: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -488,17 +352,9 @@ pub struct GajiLifecyclePlanRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GajiLifecycleOperation {
-    Install {
-        alias: String,
-        artifact: LocalGajiArtifact,
-    },
-    Update {
-        alias: String,
-        artifact: LocalGajiArtifact,
-    },
-    Remove {
-        alias: String,
-    },
+    Install { alias: String, artifact: LocalGajiArtifact },
+    Update { alias: String, artifact: LocalGajiArtifact },
+    Remove { alias: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -604,8 +460,6 @@ pub struct LocalProjectGraph {
     pub targets: BTreeMap<String, String>,
     pub module_paths: BTreeMap<String, String>,
     pub gaji_aliases: BTreeMap<String, String>,
-    pub module_sources: BTreeMap<String, Vec<String>>,
-    pub start_definition: Option<String>,
     pub file_count: usize,
     pub files: Vec<NormalizedProjectFile>,
     pub project_graph_sha256: String,
@@ -687,23 +541,13 @@ pub struct LocalProjectRunSummary {
     pub project_graph_sha256: String,
     pub lock_sha256: Option<String>,
     pub symbol_boundary_sha256: String,
-    pub output_rows: Vec<JsonValue>,
+    pub output_rows: Vec<String>,
     pub runtime_output_log_texts: Vec<String>,
     pub runtime_final_row: JsonValue,
     pub runtime_state_hash: String,
-    pub runtime_engine_state: JsonValue,
     pub runtime_execution_envelope: JsonValue,
-    pub work_cost_receipt: WorkCostReceipt,
     pub execution_preparation: JsonValue,
     pub project_observation_trace: JsonValue,
-    pub project_observation_trace_hash: String,
-    pub project_observation_table_projection: JsonValue,
-    pub sealed_dataset_assets: Vec<SealedDatasetAssetIdentity>,
-    pub domain_evidence_manifests: Vec<EvidenceManifestIdentity>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_resource_transcript: Option<JsonValue>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_resource_receipt: Option<JsonValue>,
     pub linked_execution_source: String,
     pub linked_execution_canonical_ddn: String,
     pub linked_execution_source_sha256: String,
@@ -717,7 +561,6 @@ pub struct LocalProjectRunSummary {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalProjectPrepareLink {
-    pub source_profile_identity: &'static str,
     pub schema: &'static str,
     pub frontdoor: &'static str,
     pub root_path: String,
@@ -735,8 +578,6 @@ pub struct LocalProjectPrepareLink {
     pub linked_execution_source_sha256: String,
     pub runtime_execution_envelope: JsonValue,
     pub symbol_boundary: LocalProjectSymbolBoundary,
-    pub sealed_dataset_assets: Vec<SealedDatasetAssetIdentity>,
-    pub domain_evidence_manifests: Vec<EvidenceManifestIdentity>,
     pub diagnostics: Vec<ProjectDiagnostic>,
     pub state_hash_formula_change: bool,
     pub prepare_link_sha256: String,
@@ -751,22 +592,21 @@ struct PendingFile {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ParsedImport {
-    pub(crate) alias: String,
-    pub(crate) source: String,
+struct ParsedImport {
+    alias: String,
+    source: String,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ParsedExport {
-    pub(crate) external_name: String,
-    pub(crate) internal_name: String,
+struct ParsedExport {
+    external_name: String,
+    internal_name: String,
 }
 
 #[derive(Debug, Clone)]
 struct AliasShowRequest {
     alias: String,
     symbol: String,
-    source_span: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -784,59 +624,8 @@ struct SymbolValue {
 
 #[derive(Debug, Clone)]
 struct LinkedProject {
-    original_declarations: Vec<(String,ddonirang_lang::SeedDef)>,
-    requires_registered_nominal_owner: bool,
     symbol_boundary: LocalProjectSymbolBoundary,
     execution_source: String,
-    execution_source_map: Vec<LinkedSourceSegment>,
-    start_definition: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct LinkedSourceSegment {
-    generated_start: usize,
-    generated_end: usize,
-    source_path: String,
-    source_boundaries: Vec<usize>,
-}
-
-#[derive(Debug, Clone)]
-struct MappedSourceText {
-    text: String,
-    source_boundaries: Vec<usize>,
-}
-
-impl LinkedProject {
-    fn remap_execution_diagnostic(
-        &self,
-        err: crate::preprocess::ExecutionDiagnostic,
-    ) -> crate::preprocess::ExecutionDiagnostic {
-        remap_execution_diagnostic(&self.execution_source_map, err)
-    }
-}
-
-fn remap_execution_diagnostic(
-    execution_source_map: &[LinkedSourceSegment],
-    err: crate::preprocess::ExecutionDiagnostic,
-) -> crate::preprocess::ExecutionDiagnostic {
-    let Some((start, end)) = err.span else {
-        return err;
-    };
-    let Some(segment) = execution_source_map
-        .iter()
-        .find(|segment| start >= segment.generated_start && end <= segment.generated_end)
-    else {
-        return err;
-    };
-    let relative_start = start - segment.generated_start;
-    let relative_end = end - segment.generated_start;
-    let Some(source_start) = segment.source_boundaries.get(relative_start).copied() else {
-        return err;
-    };
-    let Some(source_end) = segment.source_boundaries.get(relative_end).copied() else {
-        return err;
-    };
-    err.remap_source(segment.source_path.clone(), (source_start, source_end))
 }
 
 #[derive(Debug, Clone)]
@@ -879,75 +668,565 @@ pub fn build_project_edit_plan_json(input_json: &str) -> Result<String, LocalPro
     Ok(to_canonical_json_line(&plan))
 }
 
-pub fn build_project_execution_recipe_json(input_json: &str) -> Result<String, LocalProjectError> {
-    let request: ProjectExecutionRecipeRequest =
-        serde_json::from_str(input_json).map_err(|err| {
-            LocalProjectError::new(
-                "E_PROJECT_EXECUTION_RECIPE_JSON",
-                format!("실행 recipe 요청 JSON이 올바르지 않습니다: {err}"),
-            )
-        })?;
-    let identity = build_project_execution_recipe(request)?;
-    Ok(to_canonical_json_line(&identity))
+pub fn build_gaji_extraction_plan_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let request: GajiExtractionPlanRequest = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new(
+            "E_GAJI_EXTRACTION_REQUEST_JSON",
+            format!("가지 추출 요청 JSON이 올바르지 않습니다: {err}"),
+        )
+    })?;
+    let plan = build_gaji_extraction_plan(request)?;
+    Ok(to_canonical_json_line(&plan))
 }
 
-pub fn build_project_execution_recipe(
-    request: ProjectExecutionRecipeRequest,
-) -> Result<ProjectExecutionRecipeIdentity, LocalProjectError> {
-    require_beta_project_feature("E_ALPHA_DATASET_UNSUPPORTED", "자료셋과 실행 자료 연결은 베타에서 지원할 예정입니다")?;
-    if request.schema != PROJECT_EXECUTION_RECIPE_REQUEST_SCHEMA {
-        return Err(LocalProjectError::new(
-            "E_PROJECT_EXECUTION_RECIPE_SCHEMA",
-            format!("schema는 {PROJECT_EXECUTION_RECIPE_REQUEST_SCHEMA} 이어야 합니다"),
-        ));
+pub fn build_local_gaji_artifact_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let request: GajiExtractionPlanRequest = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new(
+            "E_GAJI_ARTIFACT_REQUEST_JSON",
+            format!("가지 artifact 요청 JSON이 올바르지 않습니다: {err}"),
+        )
+    })?;
+    let artifact = build_local_gaji_artifact(request)?;
+    Ok(to_canonical_json_line(&artifact))
+}
+
+pub fn verify_local_gaji_artifact_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let artifact: LocalGajiArtifact = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new(
+            "E_GAJI_ARTIFACT_JSON",
+            format!("가지 artifact JSON을 읽을 수 없습니다: {err}"),
+        )
+    })?;
+    verify_local_gaji_artifact(&artifact)?;
+    Ok(to_canonical_json_line(&json!({
+        "schema": "ddn.local_gaji_artifact_verification.v1",
+        "status": "PASS",
+        "gaji_id": artifact.gaji_id,
+        "version": artifact.version,
+        "content_sha256": artifact.content_sha256,
+        "package_sha256": artifact.package_sha256,
+    })))
+}
+
+pub fn publish_local_gotgan_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let request: LocalGotganPublishRequest = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new("E_GOTGAN_PUBLISH_JSON", format!("내 가지곳간 발행 요청을 읽을 수 없습니다: {err}"))
+    })?;
+    if request.schema != "ddn.local_gotgan_publish_request.v1" {
+        return Err(LocalProjectError::new("E_GOTGAN_PUBLISH_SCHEMA", "지원하지 않는 가지곳간 발행 schema입니다"));
     }
-    if request.prepare_link_sha256.len() != 64
-        || !request
-            .prepare_link_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return Err(LocalProjectError::new(
-            "E_PROJECT_EXECUTION_RECIPE_PREPARE_LINK",
-            "실행 recipe에는 검증된 prepare/link sha256가 필요합니다",
-        ));
+    let store = publish_local_gotgan(request.store, request.artifact)?;
+    Ok(to_canonical_json_line(&store))
+}
+
+pub fn search_local_gotgan_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let request: LocalGotganSearchRequest = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new("E_GOTGAN_SEARCH_JSON", format!("가지 선반 검색 요청을 읽을 수 없습니다: {err}"))
+    })?;
+    if request.schema != "ddn.local_gotgan_search_request.v1" {
+        return Err(LocalProjectError::new("E_GOTGAN_SEARCH_SCHEMA", "지원하지 않는 가지 선반 검색 schema입니다"));
     }
-    if !request.setup.is_object() {
-        return Err(LocalProjectError::new(
-            "E_PROJECT_EXECUTION_RECIPE_SETUP",
-            "실행 recipe setup은 JSON object여야 합니다",
-        ));
+    let rows = search_local_gotgan(&request.store, &request.query, &request.profiles)?;
+    Ok(to_canonical_json_line(&json!({
+        "schema": "ddn.local_gotgan_search_result.v1",
+        "query": request.query,
+        "profiles": request.profiles,
+        "rows": rows,
+    })))
+}
+
+pub fn build_gaji_lifecycle_plan_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let request: GajiLifecyclePlanRequest = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new("E_GAJI_LIFECYCLE_JSON", format!("가지 lifecycle 요청을 읽을 수 없습니다: {err}"))
+    })?;
+    let plan = build_gaji_lifecycle_plan(request)?;
+    Ok(to_canonical_json_line(&plan))
+}
+
+pub fn build_gaji_lifecycle_plan(request: GajiLifecyclePlanRequest) -> Result<GajiLifecyclePlan, LocalProjectError> {
+    if request.schema != GAJI_LIFECYCLE_PLAN_SCHEMA {
+        return Err(LocalProjectError::new("E_GAJI_LIFECYCLE_SCHEMA", "지원하지 않는 가지 lifecycle schema입니다"));
     }
-    let hash_input = json!({
-        "schema": "ddn.local_project.execution_recipe.hash_input.v1",
-        "prepare_link_sha256": request.prepare_link_sha256,
-        "recipe_version": request.recipe_version,
-        "setup": request.setup,
-    });
-    let execution_recipe_sha256 = sha256_hex(
-        serde_json::to_string(&hash_input)
-            .expect("recipe hash input")
-            .as_bytes(),
-    );
-    Ok(ProjectExecutionRecipeIdentity {
-        schema: "ddn.local_project.execution_recipe.v1",
-        prepare_link_sha256: hash_input["prepare_link_sha256"]
-            .as_str()
-            .expect("validated prepare link")
-            .to_string(),
-        recipe_version: request.recipe_version,
-        setup: hash_input["setup"].clone(),
-        execution_recipe_sha256,
+    let before_source_sha256 = virtual_project_source_sha256(&request.source)?;
+    if before_source_sha256 != request.expected_source_sha256 {
+        return Err(LocalProjectError::new("E_GAJI_LIFECYCLE_SOURCE_STALE", "현재 project source hash가 계획 기준과 다릅니다"));
+    }
+    let before_graph = build_project_graph(request.source.clone())?;
+    let embedded_lock_sha256 = request.source.files.iter().find(|file| file.path == "ddn.lock")
+        .and_then(|file| serde_json::from_str::<serde_json::Value>(&file.utf8_text).ok())
+        .and_then(|value| value.get("lock_sha256").and_then(|item| item.as_str()).map(str::to_string));
+    let mut unlocked_source = request.source.clone();
+    unlocked_source.files.retain(|file| file.path != "ddn.lock");
+    let before_lock = if before_graph.gaji_aliases.is_empty() { None } else { Some(build_project_gaji_lock(unlocked_source, false)?) };
+    let before_lock_sha256 = before_lock.as_ref().map(|lock| lock.lock_sha256.clone());
+    if request.expected_lock_sha256.is_some() && request.expected_lock_sha256 != embedded_lock_sha256 {
+        return Err(LocalProjectError::new("E_GAJI_LIFECYCLE_LOCK_STALE", "현재 ddn.lock hash가 계획 기준과 다릅니다"));
+    }
+    let mut source = request.source;
+    source.files.retain(|file| file.path != "ddn.lock");
+    let (operation, alias, affected_files, version_diff) = match request.operation {
+        GajiLifecycleOperation::Install { alias, artifact } => {
+            if before_graph.gaji_aliases.contains_key(&alias) {
+                return Err(LocalProjectError::new("E_GAJI_ALIAS_EXISTS", format!("가지 alias {alias}가 이미 설치되어 있습니다")));
+            }
+            let affected = install_artifact_into_source(&mut source, &alias, &artifact, false)?;
+            ("install", alias, affected, None)
+        }
+        GajiLifecycleOperation::Update { alias, artifact } => {
+            if !before_graph.gaji_aliases.contains_key(&alias) {
+                return Err(LocalProjectError::new("E_GAJI_ALIAS_MISSING", format!("갱신할 가지 alias {alias}가 없습니다")));
+            }
+            let old_path = before_graph.gaji_aliases.get(&alias).expect("alias");
+            let old_id = gaji_id_from_vendor_path(old_path)?.to_string();
+            let old_artifact = installed_artifact_from_source(&source, &old_id)?;
+            let version_diff = diff_gaji_artifacts(Some(&old_artifact), Some(&artifact));
+            let root_text = source.files.iter().find(|file| file.path == source.root_path).map(|file| file.utf8_text.clone());
+            source.files.retain(|file| !file.path.starts_with(&format!("vendor/{old_id}/")));
+            let affected = install_artifact_into_source(&mut source, &alias, &artifact, true)?;
+            if old_id == artifact.gaji_id {
+                if let (Some(original), Some(root)) = (root_text, source.files.iter_mut().find(|file| file.path == source.root_path)) {
+                    root.utf8_text = original;
+                }
+            }
+            ("update", alias, affected, Some(version_diff))
+        }
+        GajiLifecycleOperation::Remove { alias } => {
+            let old_path = before_graph.gaji_aliases.get(&alias).ok_or_else(|| LocalProjectError::new("E_GAJI_ALIAS_MISSING", format!("제거할 가지 alias {alias}가 없습니다")))?;
+            let old_id = gaji_id_from_vendor_path(old_path)?.to_string();
+            for file in &source.files {
+                if file.path.starts_with("vendor/") || file.path == source.root_path { continue; }
+                if parse_imports(&file.utf8_text, &file.path)?.iter().any(|item| {
+                    item.alias == alias || resolve_import_source_path(&file.path, &item.source)
+                        .is_ok_and(|path| path.starts_with(&format!("vendor/{old_id}/")))
+                }) {
+                    return Err(LocalProjectError::with_path("E_GAJI_REMOVE_REFERENCED", &file.path, format!("쓰임 alias {alias}를 참조 중이므로 제거할 수 없습니다")));
+                }
+            }
+            let old_artifact = installed_artifact_from_source(&source, &old_id)?;
+            source.files.retain(|file| !file.path.starts_with(&format!("vendor/{old_id}/")));
+            set_project_gaji_alias(&mut source, &alias, None)?;
+            ("remove", alias, vec![format!("vendor/{old_id}")], Some(diff_gaji_artifacts(Some(&old_artifact), None)))
+        }
+    };
+    let after_graph = build_project_graph(source.clone())?;
+    let after_lock = if after_graph.gaji_aliases.is_empty() { None } else { Some(build_project_gaji_lock(source.clone(), false)?) };
+    if let Some(lock) = &after_lock {
+        source.files.push(VirtualProjectFileSource { path: "ddn.lock".to_string(), role: "lock".to_string(), utf8_text: to_canonical_json_line(lock) });
+        source.files.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    normalize_virtual_project_source(source.clone())?;
+    let after_source_sha256 = virtual_project_source_sha256(&source)?;
+    Ok(GajiLifecyclePlan {
+        schema: GAJI_LIFECYCLE_PLAN_SCHEMA,
+        operation,
+        alias,
+        before_source_sha256,
+        after_source_sha256,
+        before_lock_sha256,
+        after_lock_sha256: after_lock.map(|lock| lock.lock_sha256),
+        affected_files,
+        version_diff,
+        diagnostics: Vec::new(),
+        project_source: source,
+        atomic_apply: true,
     })
 }
 
-mod saved_dependencies;
-pub(crate) use saved_dependencies::{VerifiedSavedDependencySupply, verify_saved_dependency_supply};
+fn install_artifact_into_source(source: &mut VirtualProjectSource, alias: &str, artifact: &LocalGajiArtifact, replace_alias: bool) -> Result<Vec<String>, LocalProjectError> {
+    verify_local_gaji_artifact(artifact)?;
+    let prefix = format!("vendor/{}", artifact.gaji_id);
+    if source.files.iter().any(|file| file.path == prefix || file.path.starts_with(&format!("{prefix}/"))) {
+        return Err(LocalProjectError::new("E_GAJI_VENDOR_CONFLICT", "같은 가지 vendor 경로가 이미 존재합니다"));
+    }
+    let mut affected = Vec::new();
+    let metadata_path = format!("{prefix}/artifact.detjson");
+    affected.push(metadata_path.clone());
+    source.files.push(VirtualProjectFileSource {
+        path: metadata_path,
+        role: "metadata".to_string(),
+        utf8_text: to_canonical_json_line(artifact),
+    });
+    for file in &artifact.files {
+        if file.path == "artifact.detjson" { continue; }
+        let path = format!("{prefix}/{}", file.path);
+        affected.push(path.clone());
+        source.files.push(VirtualProjectFileSource { path, role: if file.path == "gaji.toml" { "gaji_manifest".to_string() } else { "ddn_source".to_string() }, utf8_text: file.utf8_text.clone() });
+    }
+    if artifact.provenance.extraction_modules.is_empty() {
+        return Err(LocalProjectError::new("E_GAJI_ENTRY_MODULE_MISSING", "가지 계보에 추출 모듈이 없습니다"));
+    }
+    set_project_gaji_alias(source, alias, Some(&prefix))?;
+    if replace_alias { affected.push(format!("@alias:{alias}")); }
+    Ok(affected)
+}
 
-mod gaji_lifecycle;
-use gaji_lifecycle::*;
-pub(crate) use gaji_lifecycle::v25_package_metadata_roles;
-pub use gaji_lifecycle::{build_gaji_extraction_plan_json, build_local_gaji_artifact_json, verify_local_gaji_artifact_json, publish_local_gotgan_json, search_local_gotgan_json, build_gaji_lifecycle_plan_json, build_gaji_lifecycle_plan, publish_local_gotgan, search_local_gotgan, build_local_gaji_artifact, verify_local_gaji_artifact, build_gaji_extraction_plan};
+fn installed_artifact_from_source(source: &VirtualProjectSource, id: &str) -> Result<LocalGajiArtifact, LocalProjectError> {
+    let path = format!("vendor/{id}/artifact.detjson");
+    let file = source.files.iter().find(|file| file.path == path).ok_or_else(|| {
+        LocalProjectError::with_path("E_GAJI_INSTALLED_METADATA_MISSING", &path, "갱신·되돌리기에 필요한 설치 artifact metadata가 없습니다")
+    })?;
+    let artifact: LocalGajiArtifact = serde_json::from_str(&file.utf8_text).map_err(|err| {
+        LocalProjectError::with_path("E_GAJI_INSTALLED_METADATA_INVALID", &path, format!("설치 artifact metadata가 올바르지 않습니다: {err}"))
+    })?;
+    verify_local_gaji_artifact(&artifact)?;
+    Ok(artifact)
+}
+
+fn diff_gaji_artifacts(before: Option<&LocalGajiArtifact>, after: Option<&LocalGajiArtifact>) -> GajiVersionDiff {
+    let before_files = before.map(|item| item.files.iter().map(|file| (file.path.clone(), file.sha256.clone())).collect::<BTreeMap<_, _>>()).unwrap_or_default();
+    let after_files = after.map(|item| item.files.iter().map(|file| (file.path.clone(), file.sha256.clone())).collect::<BTreeMap<_, _>>()).unwrap_or_default();
+    let before_symbols = before.map(|item| item.public_symbols.iter().map(|symbol| format!("{}:{}", symbol.module_path, symbol.external_name)).collect::<BTreeSet<_>>()).unwrap_or_default();
+    let after_symbols = after.map(|item| item.public_symbols.iter().map(|symbol| format!("{}:{}", symbol.module_path, symbol.external_name)).collect::<BTreeSet<_>>()).unwrap_or_default();
+    let added_files = after_files.keys().filter(|path| !before_files.contains_key(*path)).cloned().collect();
+    let removed_files = before_files.keys().filter(|path| !after_files.contains_key(*path)).cloned().collect::<Vec<_>>();
+    let changed_files = after_files.iter().filter(|(path, hash)| before_files.get(*path).is_some_and(|old| old != *hash)).map(|(path, _)| path.clone()).collect();
+    let added_public_symbols = after_symbols.difference(&before_symbols).cloned().collect();
+    let removed_public_symbols = before_symbols.difference(&after_symbols).cloned().collect::<Vec<_>>();
+    let dependency_changed = before.map(|item| &item.dependencies) != after.map(|item| &item.dependencies);
+    let risky = !removed_files.is_empty() || !removed_public_symbols.is_empty() || dependency_changed;
+    GajiVersionDiff {
+        from_version: before.map(|item| item.version.clone()),
+        to_version: after.map(|item| item.version.clone()),
+        added_files, removed_files, changed_files, added_public_symbols, removed_public_symbols, dependency_changed, risky,
+    }
+}
+
+fn set_project_gaji_alias(source: &mut VirtualProjectSource, alias: &str, path: Option<&str>) -> Result<(), LocalProjectError> {
+    if alias.trim().is_empty() || alias.contains('.') { return Err(LocalProjectError::new("E_GAJI_ALIAS_INVALID", "가지 alias가 올바르지 않습니다")); }
+    let root = source.files.iter_mut().find(|file| file.path == source.root_path).ok_or_else(|| LocalProjectError::new("E_PROJECT_ROOT_MISSING", "뿌리.ddn이 없습니다"))?;
+    let mut pairs = extract_project_block(&root.utf8_text).map(|block| parse_string_pairs_from_named_block(block, "가지")).transpose()?.unwrap_or_default();
+    match path { Some(value) => { pairs.insert(alias.to_string(), value.to_string()); }, None => { pairs.remove(alias); } }
+    let body = pairs.iter().map(|(key, value)| format!("\n  {key}: \"./{value}\".")).collect::<String>() + "\n ";
+    if let Some((start, end)) = extract_named_block_range(&root.utf8_text, "가지") {
+        root.utf8_text.replace_range(start..end, &body);
+    } else if let Some(project_pos) = root.utf8_text.find("프로젝트") {
+        let open = project_pos + root.utf8_text[project_pos..].find('{').ok_or_else(|| LocalProjectError::new("E_PROJECT_BLOCK_MISSING", "프로젝트 블록이 없습니다"))?;
+        let close = find_matching_brace(&root.utf8_text, open).ok_or_else(|| LocalProjectError::new("E_PROJECT_BLOCK_MISSING", "프로젝트 블록이 닫히지 않았습니다"))?;
+        root.utf8_text.insert_str(close, &format!(" 가지 {{{body} }}"));
+    }
+    Ok(())
+}
+
+pub fn publish_local_gotgan(
+    mut store: LocalGotganStore,
+    artifact: LocalGajiArtifact,
+) -> Result<LocalGotganStore, LocalProjectError> {
+    if store.schema != LOCAL_GOTGAN_STORE_SCHEMA {
+        return Err(LocalProjectError::new("E_GOTGAN_STORE_SCHEMA", "지원하지 않는 local gotgan schema입니다"));
+    }
+    verify_local_gaji_artifact(&artifact)?;
+    for current in &store.artifacts {
+        verify_local_gaji_artifact(current)?;
+        if current.profile == artifact.profile && current.gaji_id == artifact.gaji_id && current.version == artifact.version {
+            if current.package_sha256 == artifact.package_sha256 {
+                return Ok(store);
+            }
+            return Err(LocalProjectError::new(
+                "E_GOTGAN_VERSION_IMMUTABLE",
+                "같은 profile/id/version에 다른 bytes를 덮어쓸 수 없습니다",
+            ));
+        }
+    }
+    store.artifacts.push(artifact);
+    store.artifacts.sort_by(|a, b| {
+        (&a.profile, &a.gaji_id, &a.version, &a.package_sha256)
+            .cmp(&(&b.profile, &b.gaji_id, &b.version, &b.package_sha256))
+    });
+    Ok(store)
+}
+
+pub fn search_local_gotgan(
+    store: &LocalGotganStore,
+    query: &str,
+    profiles: &[String],
+) -> Result<Vec<LocalGotganSearchRow>, LocalProjectError> {
+    if store.schema != LOCAL_GOTGAN_STORE_SCHEMA {
+        return Err(LocalProjectError::new("E_GOTGAN_STORE_SCHEMA", "지원하지 않는 local gotgan schema입니다"));
+    }
+    let needle = query.trim().to_lowercase();
+    let profile_set = profiles.iter().cloned().collect::<BTreeSet<_>>();
+    let mut rows = Vec::new();
+    for artifact in &store.artifacts {
+        verify_local_gaji_artifact(artifact)?;
+        if !profile_set.is_empty() && !profile_set.contains(&artifact.profile) {
+            continue;
+        }
+        let symbols = artifact.public_symbols.iter().map(|item| item.external_name.clone()).collect::<Vec<_>>();
+        let haystack = format!("{} {} {} {}", artifact.gaji_id, artifact.description, artifact.tags.join(" "), symbols.join(" ")).to_lowercase();
+        if !needle.is_empty() && !haystack.contains(&needle) {
+            continue;
+        }
+        rows.push(LocalGotganSearchRow {
+            profile: artifact.profile.clone(),
+            gaji_id: artifact.gaji_id.clone(),
+            version: artifact.version.clone(),
+            description: artifact.description.clone(),
+            tags: artifact.tags.clone(),
+            public_symbols: symbols,
+            content_sha256: artifact.content_sha256.clone(),
+            package_sha256: artifact.package_sha256.clone(),
+            origin_project_ref: artifact.provenance.origin_project_ref.clone(),
+            relation: artifact.provenance.relation.clone(),
+        });
+    }
+    rows.sort_by(|a, b| (&a.gaji_id, &a.profile, &a.version).cmp(&(&b.gaji_id, &b.profile, &b.version)));
+    Ok(rows)
+}
+
+pub fn build_local_gaji_artifact(
+    request: GajiExtractionPlanRequest,
+) -> Result<LocalGajiArtifact, LocalProjectError> {
+    if !matches!(request.relation.as_str(), "extracted" | "remix") {
+        return Err(LocalProjectError::new("E_GAJI_LINEAGE_RELATION", "가지 relation은 extracted 또는 remix여야 합니다"));
+    }
+    if request.relation == "remix" && request.origin_gaji.as_deref().is_none_or(str::is_empty) {
+        return Err(LocalProjectError::new("E_GAJI_REMIX_ORIGIN_REQUIRED", "리믹스에는 원본 가지 id@version 계보가 필요합니다"));
+    }
+    let source = request.source.clone();
+    let description = request.description.clone();
+    let tags = request.tags.clone();
+    let origin_gaji = request.origin_gaji.clone();
+    let relation = request.relation.clone();
+    let plan = build_gaji_extraction_plan(request)?;
+    let text_by_path = source.files.into_iter().map(|file| (file.path, file.utf8_text)).collect::<BTreeMap<_, _>>();
+    let mut manifest = format!(
+        "id = \"{}\"\nversion = \"{}\"\ncontent_sha256 = \"{}\"\n",
+        plan.gaji_id, plan.version, plan.content_sha256
+    );
+    manifest.push_str("\n[requires]\ndet_tier = \"D-STRICT\"\nopenness = \"closed\"\n");
+    let mut files = vec![local_gaji_artifact_file("gaji.toml", manifest)];
+    for path in &plan.included_modules {
+        let text = text_by_path.get(path).ok_or_else(|| {
+            LocalProjectError::with_path("E_GAJI_ARTIFACT_SOURCE_MISSING", path, "추출 source 파일이 없습니다")
+        })?;
+        files.push(local_gaji_artifact_file(&format!("ddn/{path}"), text.clone()));
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let package_sha256 = local_gaji_artifact_package_hash(&files);
+    let artifact = LocalGajiArtifact {
+        schema: LOCAL_GAJI_ARTIFACT_SCHEMA.to_string(),
+        gaji_id: plan.gaji_id,
+        version: plan.version,
+        profile: plan.profile,
+        description,
+        tags,
+        manifest_path: "gaji.toml".to_string(),
+        content_sha256: plan.content_sha256,
+        package_sha256,
+        public_symbols: plan.public_symbols,
+        dependencies: plan.external_gaji_dependencies,
+        provenance: LocalGajiArtifactProvenance {
+            origin_project_ref: plan.origin_project_ref,
+            origin_gaji,
+            relation,
+            extraction_modules: plan.selected_modules,
+        },
+        files,
+    };
+    verify_local_gaji_artifact(&artifact)?;
+    Ok(artifact)
+}
+
+pub fn verify_local_gaji_artifact(artifact: &LocalGajiArtifact) -> Result<(), LocalProjectError> {
+    if artifact.schema != LOCAL_GAJI_ARTIFACT_SCHEMA {
+        return Err(LocalProjectError::new("E_GAJI_ARTIFACT_SCHEMA", "지원하지 않는 가지 artifact schema입니다"));
+    }
+    if artifact.manifest_path != "gaji.toml" || artifact.files.iter().all(|file| file.path != "gaji.toml") {
+        return Err(LocalProjectError::new("E_GAJI_MANIFEST_MISSING", "가지 artifact에 gaji.toml이 필요합니다"));
+    }
+    if artifact.files.iter().all(|file| file.path != "ddn" && !file.path.starts_with("ddn/")) {
+        return Err(LocalProjectError::new("E_GAJI_DDN_MISSING", "가지 artifact에 ddn/ source가 필요합니다"));
+    }
+    if artifact.files.len() > GAJI_ARTIFACT_MAX_FILES {
+        return Err(LocalProjectError::new("E_GAJI_ARTIFACT_FILE_COUNT_BOUND", format!("가지 파일은 최대 {GAJI_ARTIFACT_MAX_FILES}개입니다")));
+    }
+    let total_bytes = artifact.files.iter().try_fold(0usize, |total, file| total.checked_add(file.byte_length))
+        .ok_or_else(|| LocalProjectError::new("E_GAJI_ARTIFACT_TOTAL_BOUND", "가지 전체 byte 합이 범위를 넘었습니다"))?;
+    if total_bytes > GAJI_ARTIFACT_MAX_TOTAL_BYTES {
+        return Err(LocalProjectError::new("E_GAJI_ARTIFACT_TOTAL_BOUND", format!("가지 전체 크기는 최대 {GAJI_ARTIFACT_MAX_TOTAL_BYTES} bytes입니다")));
+    }
+    let mut seen = BTreeSet::new();
+    let mut folded_seen = BTreeSet::new();
+    for file in &artifact.files {
+        let path = normalize_project_path(&file.path)?;
+        if path != file.path || !seen.insert(path.clone()) || !folded_seen.insert(path.to_lowercase()) {
+            return Err(LocalProjectError::with_path("E_GAJI_ARTIFACT_PATH_DUPLICATE", path, "정규화 뒤 중복 artifact 경로입니다"));
+        }
+        if file.byte_length > GAJI_ARTIFACT_MAX_SINGLE_FILE_BYTES {
+            return Err(LocalProjectError::with_path("E_GAJI_ARTIFACT_FILE_BOUND", path, format!("가지 단일 파일은 최대 {GAJI_ARTIFACT_MAX_SINGLE_FILE_BYTES} bytes입니다")));
+        }
+        if file.path == "gaji.toml" && file.byte_length > GAJI_ARTIFACT_MAX_MANIFEST_BYTES {
+            return Err(LocalProjectError::with_path("E_GAJI_MANIFEST_BOUND", path, format!("gaji.toml은 최대 {GAJI_ARTIFACT_MAX_MANIFEST_BYTES} bytes입니다")));
+        }
+        if file.byte_length != file.utf8_text.len() || file.sha256 != sha256_hex(file.utf8_text.as_bytes()) {
+            return Err(LocalProjectError::with_path("E_GAJI_ARTIFACT_FILE_HASH", path, "가지 파일 길이 또는 hash가 일치하지 않습니다"));
+        }
+    }
+    if artifact.package_sha256 != local_gaji_artifact_package_hash(&artifact.files) {
+        return Err(LocalProjectError::new("E_GAJI_ARTIFACT_PACKAGE_HASH", "가지 package hash가 일치하지 않습니다"));
+    }
+    let manifest = artifact.files.iter().find(|file| file.path == "gaji.toml").expect("checked manifest");
+    let expected_content_row = format!("content_sha256 = \"{}\"", artifact.content_sha256);
+    if !manifest.utf8_text.lines().any(|line| line.trim() == expected_content_row) {
+        return Err(LocalProjectError::new("E_GAJI_MANIFEST_CONTENT_HASH", "manifest content hash가 artifact와 일치하지 않습니다"));
+    }
+    Ok(())
+}
+
+fn local_gaji_artifact_file(path: &str, utf8_text: String) -> LocalGajiArtifactFile {
+    LocalGajiArtifactFile {
+        path: path.to_string(),
+        byte_length: utf8_text.len(),
+        sha256: sha256_hex(utf8_text.as_bytes()),
+        utf8_text,
+    }
+}
+
+fn local_gaji_artifact_package_hash(files: &[LocalGajiArtifactFile]) -> String {
+    let mut rows = files.iter().map(|file| (&file.path, &file.sha256, file.byte_length)).collect::<Vec<_>>();
+    rows.sort();
+    sha256_hex(serde_json::to_string(&rows).expect("artifact package hash rows").as_bytes())
+}
+
+pub fn build_gaji_extraction_plan(
+    request: GajiExtractionPlanRequest,
+) -> Result<GajiExtractionPlan, LocalProjectError> {
+    if request.schema != GAJI_EXTRACTION_PLAN_SCHEMA {
+        return Err(LocalProjectError::new(
+            "E_GAJI_EXTRACTION_SCHEMA",
+            format!("schema는 {GAJI_EXTRACTION_PLAN_SCHEMA} 이어야 합니다"),
+        ));
+    }
+    if request.gaji_id.trim().is_empty()
+        || request.gaji_id.contains(char::is_whitespace)
+        || request.gaji_id.contains('/')
+        || request.gaji_id.contains('\\')
+    {
+        return Err(LocalProjectError::new(
+            "E_GAJI_ID_INVALID",
+            "가지 id는 비어 있거나 공백·경로 구분자를 포함할 수 없습니다",
+        ));
+    }
+    if request.version.trim().is_empty() {
+        return Err(LocalProjectError::new("E_GAJI_VERSION_INVALID", "가지 version이 필요합니다"));
+    }
+    if !matches!(request.profile.as_str(), "표준" | "나눔" | "내") {
+        return Err(LocalProjectError::new(
+            "E_GOTGAN_PROFILE_INVALID",
+            "profile은 표준/나눔/내 중 하나여야 합니다",
+        ));
+    }
+    if request.selected_modules.is_empty() {
+        return Err(LocalProjectError::new(
+            "E_GAJI_MODULE_SELECTION_EMPTY",
+            "가지로 묶을 모듈을 하나 이상 선택하세요",
+        ));
+    }
+    let graph = build_project_graph(request.source.clone())?;
+    let source_project_sha256 = virtual_project_source_sha256(&request.source)?;
+    let text_by_path = request
+        .source
+        .files
+        .iter()
+        .map(|file| Ok((normalize_project_path(&file.path)?, file.utf8_text.clone())))
+        .collect::<Result<BTreeMap<_, _>, LocalProjectError>>()?;
+    let mut selected_modules = request
+        .selected_modules
+        .iter()
+        .map(|path| normalize_project_reference(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    selected_modules.sort();
+    selected_modules.dedup();
+    let mut modules = BTreeMap::new();
+    for path in &selected_modules {
+        if path == &graph.root_path || path == &graph.entry_path {
+            return Err(LocalProjectError::with_path(
+                "E_GAJI_MODULE_SELECTION_INVALID",
+                path,
+                "뿌리 또는 진입 파일은 재사용 모듈 추출 대상으로 선택할 수 없습니다",
+            ));
+        }
+        collect_module_info(path, path, &text_by_path, &mut modules, &mut Vec::new())?;
+    }
+    let included_modules = modules
+        .keys()
+        .filter(|path| !path.starts_with("vendor/"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut external_gaji_dependencies = BTreeMap::new();
+    for (alias, vendor_path) in &graph.gaji_aliases {
+        if modules.keys().any(|path| path == vendor_path || path.starts_with(&format!("{vendor_path}/"))) {
+            external_gaji_dependencies.insert(alias.clone(), vendor_path.clone());
+        }
+    }
+    let mut public_symbols = Vec::new();
+    for path in &included_modules {
+        let info = modules.get(path).expect("included module metadata");
+        for (external_name, internal_name) in &info.exports {
+            public_symbols.push(GajiPublicSymbol {
+                module_path: path.clone(),
+                external_name: external_name.clone(),
+                internal_name: internal_name.clone(),
+            });
+        }
+    }
+    public_symbols.sort_by(|a, b| {
+        (&a.module_path, &a.external_name, &a.internal_name)
+            .cmp(&(&b.module_path, &b.external_name, &b.internal_name))
+    });
+    if public_symbols.is_empty() {
+        return Err(LocalProjectError::new(
+            "E_GAJI_PUBLIC_API_EMPTY",
+            "선택한 모듈 dependency closure에 드러냄 공개 심볼이 없습니다",
+        ));
+    }
+    let selected_set = selected_modules.iter().cloned().collect::<BTreeSet<_>>();
+    let mut files = Vec::new();
+    for path in &included_modules {
+        let text = text_by_path.get(path).expect("included source text");
+        files.push(GajiExtractionFile {
+            path: path.clone(),
+            byte_length: text.len(),
+            sha256: sha256_hex(text.as_bytes()),
+            selected: selected_set.contains(path),
+        });
+    }
+    let included_set = included_modules.iter().cloned().collect::<BTreeSet<_>>();
+    let excluded_files = text_by_path
+        .keys()
+        .filter(|path| !included_set.contains(*path))
+        .cloned()
+        .collect::<Vec<_>>();
+    let content_sha256 = sha256_hex(
+        serde_json::to_string(&json!({
+            "schema": "ddn.gaji_extraction_content_hash_input.v1",
+            "gaji_id": request.gaji_id,
+            "version": request.version,
+            "files": files,
+            "public_symbols": public_symbols,
+            "external_gaji_dependencies": external_gaji_dependencies,
+        }))
+        .expect("gaji extraction hash input")
+        .as_bytes(),
+    );
+    Ok(GajiExtractionPlan {
+        schema: GAJI_EXTRACTION_PLAN_SCHEMA,
+        gaji_id: request.gaji_id,
+        version: request.version,
+        profile: request.profile,
+        origin_project_ref: request.origin_project_ref,
+        source_project_sha256,
+        selected_modules,
+        included_modules,
+        excluded_files,
+        public_symbols,
+        external_gaji_dependencies,
+        files,
+        content_sha256,
+        diagnostics: Vec::new(),
+        publishable: true,
+    })
+}
 
 pub fn virtual_project_source_sha256_json(input_json: &str) -> Result<String, LocalProjectError> {
     let source: VirtualProjectSource = serde_json::from_str(input_json).map_err(|err| {
@@ -976,9 +1255,449 @@ pub fn virtual_project_source_sha256(
     Ok(sha256_hex(&canonical))
 }
 
-mod source_edits;
-use source_edits::*;
-pub use source_edits::{build_project_edit_plan, project_source_profile};
+pub fn build_project_edit_plan(
+    request: ProjectEditPlanRequest,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let before_hash = virtual_project_source_sha256(&request.source)?;
+    if request.expected_source_sha256 != before_hash {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_EDIT_SOURCE_CONFLICT",
+            "현재 project source hash가 계획 요청 시점과 달라 atomic apply를 거부했습니다",
+        ));
+    }
+    match request.operation {
+        ProjectEditOperation::RenameFile { from_path, to_path } => {
+            build_rename_file_plan(request.source, &before_hash, &from_path, &to_path)
+        }
+        ProjectEditOperation::AddFile {
+            path,
+            utf8_text,
+            role,
+        } => build_add_file_plan(
+            request.source,
+            &before_hash,
+            &path,
+            &utf8_text,
+            &role,
+            "add_file",
+        ),
+        ProjectEditOperation::AddModule { path, module_name } => {
+            let module_name = module_name.trim();
+            if module_name.is_empty() || module_name.contains('.') || module_name.contains('"') {
+                return Err(LocalProjectError::new(
+                    "E_PROJECT_MODULE_NAME_INVALID",
+                    "모듈 이름은 비어 있지 않은 한 이름이어야 합니다",
+                ));
+            }
+            let template = format!("# {module_name} 모듈\n드러냄 {{ 값. }}\n\n값 <- 0.\n");
+            build_add_file_plan(
+                request.source,
+                &before_hash,
+                &path,
+                &template,
+                "ddn_source",
+                "add_module",
+            )
+        }
+        ProjectEditOperation::DuplicateFile { from_path, to_path } => {
+            build_duplicate_file_plan(request.source, &before_hash, &from_path, &to_path)
+        }
+        ProjectEditOperation::DeleteFile { path } => {
+            build_delete_file_plan(request.source, &before_hash, &path)
+        }
+        ProjectEditOperation::SetEntry { path } => {
+            build_set_entry_plan(request.source, &before_hash, &path)
+        }
+    }
+}
+
+fn build_rename_file_plan(
+    mut source: VirtualProjectSource,
+    before_hash: &str,
+    from_path: &str,
+    to_path: &str,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let from_path = normalize_project_path(from_path)?;
+    let to_path = normalize_project_path(to_path)?;
+    if from_path == PROJECT_ROOT_FILE {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ROOT_RENAME_FORBIDDEN",
+            from_path,
+            "뿌리.ddn은 이름을 바꿀 수 없습니다",
+        ));
+    }
+    if source.files.iter().any(|file| file.path == to_path) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_PATH_DUPLICATE",
+            to_path,
+            "바꿀 경로가 이미 존재합니다",
+        ));
+    }
+    if !source.files.iter().any(|file| file.path == from_path) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_EDIT_FILE_MISSING",
+            from_path,
+            "이름을 바꿀 파일이 없습니다",
+        ));
+    }
+
+    let mut patches = Vec::new();
+    let mut affected_files = BTreeSet::new();
+    let mut affected_references = Vec::new();
+    for file in &mut source.files {
+        if file.path.ends_with(".ddn") {
+            let block_names: &[&str] = if file.path == source.root_path {
+                &["프로젝트"]
+            } else {
+                &["쓰임"]
+            };
+            for block_name in block_names {
+                let edits =
+                    structural_path_edits(&file.utf8_text, block_name, &from_path, &to_path)?;
+                if !edits.is_empty() {
+                    let original_path = file.path.clone();
+                    apply_text_edits(&mut file.utf8_text, &edits);
+                    affected_files.insert(original_path.clone());
+                    for (start, end, before, after) in edits {
+                        affected_references.push(format!("{original_path}:{start}-{end}"));
+                        patches.push(ProjectEditPatch {
+                            path: original_path.clone(),
+                            start,
+                            end,
+                            before,
+                            after,
+                            reason: "structured_project_reference",
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let renamed = source
+        .files
+        .iter_mut()
+        .find(|file| file.path == from_path)
+        .expect("checked");
+    renamed.path = to_path.clone();
+    patches.push(ProjectEditPatch {
+        path: from_path.clone(),
+        start: 0,
+        end: 0,
+        before: from_path.clone(),
+        after: to_path.clone(),
+        reason: "file_path",
+    });
+    affected_files.insert(from_path.clone());
+    affected_files.insert(to_path.clone());
+    if source.entry_path == from_path {
+        source.entry_path = to_path.clone();
+    }
+    let after_hash = virtual_project_source_sha256(&source)?;
+    Ok(ProjectEditPlan {
+        schema: PROJECT_EDIT_PLAN_SCHEMA,
+        operation: "rename_file",
+        before_source_sha256: before_hash.to_string(),
+        after_source_sha256: after_hash,
+        affected_files: affected_files.into_iter().collect(),
+        affected_symbols: Vec::new(),
+        affected_references,
+        patches,
+        diagnostics: Vec::new(),
+        project_source: source,
+        atomic_apply: true,
+        lock_stale: true,
+    })
+}
+
+fn build_add_file_plan(
+    mut source: VirtualProjectSource,
+    before_hash: &str,
+    path: &str,
+    utf8_text: &str,
+    role: &str,
+    operation: &'static str,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let path = normalize_project_path(path)?;
+    if source.files.iter().any(|file| file.path == path) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_PATH_DUPLICATE",
+            path,
+            "추가할 경로가 이미 존재합니다",
+        ));
+    }
+    if role == "ddn_source" && !path.ends_with(".ddn") {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_DDN_EXTENSION",
+            path,
+            "DDN source 파일 경로는 .ddn으로 끝나야 합니다",
+        ));
+    }
+    source.files.push(VirtualProjectFileSource {
+        path: path.clone(),
+        role: role.to_string(),
+        utf8_text: utf8_text.to_string(),
+    });
+    finish_simple_edit_plan(
+        source,
+        before_hash,
+        operation,
+        vec![path.clone()],
+        vec![ProjectEditPatch {
+            path,
+            start: 0,
+            end: 0,
+            before: String::new(),
+            after: utf8_text.to_string(),
+            reason: "file_add",
+        }],
+        Vec::new(),
+    )
+}
+
+fn build_duplicate_file_plan(
+    source: VirtualProjectSource,
+    before_hash: &str,
+    from_path: &str,
+    to_path: &str,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let from_path = normalize_project_path(from_path)?;
+    if from_path == PROJECT_ROOT_FILE {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ROOT_DUPLICATE_FORBIDDEN",
+            from_path,
+            "뿌리.ddn은 복제할 수 없습니다",
+        ));
+    }
+    let original = source
+        .files
+        .iter()
+        .find(|file| file.path == from_path)
+        .ok_or_else(|| {
+            LocalProjectError::with_path(
+                "E_PROJECT_EDIT_FILE_MISSING",
+                from_path,
+                "복제할 파일이 없습니다",
+            )
+        })?;
+    let text = original.utf8_text.clone();
+    let role = original.role.clone();
+    build_add_file_plan(source, before_hash, to_path, &text, &role, "duplicate_file")
+}
+
+fn build_delete_file_plan(
+    mut source: VirtualProjectSource,
+    before_hash: &str,
+    path: &str,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let path = normalize_project_path(path)?;
+    if path == PROJECT_ROOT_FILE || path == source.root_path {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ROOT_DELETE_FORBIDDEN",
+            path,
+            "뿌리.ddn은 삭제할 수 없습니다",
+        ));
+    }
+    if path == source.entry_path {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_DELETE_FORBIDDEN",
+            path,
+            "현재 진입 파일은 삭제할 수 없습니다. 먼저 진입 파일을 바꾸세요",
+        ));
+    }
+    if !source.files.iter().any(|file| file.path == path) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_EDIT_FILE_MISSING",
+            path,
+            "삭제할 파일이 없습니다",
+        ));
+    }
+    let mut references = Vec::new();
+    for file in &source.files {
+        if !file.path.ends_with(".ddn") || file.path == path {
+            continue;
+        }
+        for import in parse_imports(&file.utf8_text, &file.path)? {
+            if resolve_import_source_path(&file.path, &import.source)? == path {
+                references.push(format!("{}:쓰임.{}", file.path, import.alias));
+            }
+        }
+    }
+    if !references.is_empty() {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_FILE_REFERENCED",
+            path,
+            format!(
+                "참조 중인 모듈은 삭제할 수 없습니다: {}",
+                references.join(", ")
+            ),
+        ));
+    }
+    let removed = source
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .expect("checked")
+        .utf8_text
+        .clone();
+    source.files.retain(|file| file.path != path);
+    finish_simple_edit_plan(
+        source,
+        before_hash,
+        "delete_file",
+        vec![path.clone()],
+        vec![ProjectEditPatch {
+            path,
+            start: 0,
+            end: removed.len(),
+            before: removed,
+            after: String::new(),
+            reason: "file_delete",
+        }],
+        Vec::new(),
+    )
+}
+
+fn build_set_entry_plan(
+    mut source: VirtualProjectSource,
+    before_hash: &str,
+    path: &str,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let path = normalize_project_path(path)?;
+    let candidate = source
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| {
+            LocalProjectError::with_path(
+                "E_PROJECT_ENTRY_MISSING",
+                path.clone(),
+                "진입 파일이 프로젝트에 없습니다",
+            )
+        })?;
+    if candidate.role != "ddn_source" || !path.ends_with(".ddn") {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_ROLE",
+            path,
+            "진입 파일은 DDN source여야 합니다",
+        ));
+    }
+    let old_entry = source.entry_path.clone();
+    let mut patches = Vec::new();
+    let root = source
+        .files
+        .iter_mut()
+        .find(|file| file.path == source.root_path)
+        .expect("normalized root");
+    let edits = structural_path_edits(&root.utf8_text, "프로젝트", &old_entry, &path)?;
+    apply_text_edits(&mut root.utf8_text, &edits);
+    for (start, end, before, after) in edits {
+        patches.push(ProjectEditPatch {
+            path: root.path.clone(),
+            start,
+            end,
+            before,
+            after,
+            reason: "entry_reference",
+        });
+    }
+    source.entry_path = path.clone();
+    patches.push(ProjectEditPatch {
+        path: "@project.entry_path".to_string(),
+        start: 0,
+        end: old_entry.len(),
+        before: old_entry,
+        after: path.clone(),
+        reason: "entry_path",
+    });
+    finish_simple_edit_plan(
+        source,
+        before_hash,
+        "set_entry",
+        vec![path],
+        patches,
+        Vec::new(),
+    )
+}
+
+fn finish_simple_edit_plan(
+    source: VirtualProjectSource,
+    before_hash: &str,
+    operation: &'static str,
+    affected_files: Vec<String>,
+    patches: Vec<ProjectEditPatch>,
+    affected_references: Vec<String>,
+) -> Result<ProjectEditPlan, LocalProjectError> {
+    let after_hash = virtual_project_source_sha256(&source)?;
+    Ok(ProjectEditPlan {
+        schema: PROJECT_EDIT_PLAN_SCHEMA,
+        operation,
+        before_source_sha256: before_hash.to_string(),
+        after_source_sha256: after_hash,
+        affected_files,
+        affected_symbols: Vec::new(),
+        affected_references,
+        patches,
+        diagnostics: Vec::new(),
+        project_source: source,
+        atomic_apply: true,
+        lock_stale: true,
+    })
+}
+
+fn structural_path_edits(
+    text: &str,
+    block_name: &str,
+    from_path: &str,
+    to_path: &str,
+) -> Result<Vec<(usize, usize, String, String)>, LocalProjectError> {
+    let Some((block_start, block_end)) = extract_named_block_range(text, block_name) else {
+        return Ok(Vec::new());
+    };
+    let block = &text[block_start..block_end];
+    let tokens = Lexer::new(block).tokenize().map_err(|err| {
+        LocalProjectError::new(
+            "E_PROJECT_EDIT_LEX",
+            format!("구조 참조 분석에 실패했습니다: {err}"),
+        )
+    })?;
+    let mut edits = Vec::new();
+    for token in tokens {
+        let TokenKind::StringLit(value) = token.kind else {
+            continue;
+        };
+        let Ok(resolved) = normalize_project_reference(&value) else {
+            continue;
+        };
+        let resolved = if resolved.ends_with(".ddn") {
+            resolved
+        } else {
+            format!("{resolved}.ddn")
+        };
+        if resolved != from_path {
+            continue;
+        }
+        let replacement_value = if value.ends_with(".ddn") {
+            to_path.to_string()
+        } else {
+            to_path.trim_end_matches(".ddn").to_string()
+        };
+        let replacement_value = if value.starts_with("./") {
+            format!("./{replacement_value}")
+        } else {
+            replacement_value
+        };
+        let start = block_start + token.span.start;
+        let end = block_start + token.span.end;
+        edits.push((start, end, token.raw, format!("\"{replacement_value}\"")));
+    }
+    Ok(edits)
+}
+
+fn apply_text_edits(text: &mut String, edits: &[(usize, usize, String, String)]) {
+    for (start, end, _, after) in edits.iter().rev() {
+        text.replace_range(*start..*end, after);
+    }
+}
 
 pub fn discover_virtual_project_root_json(input_json: &str) -> Result<String, LocalProjectError> {
     let request: ProjectRootDiscoveryRequest = serde_json::from_str(input_json).map_err(|err| {
@@ -1059,154 +1778,6 @@ pub fn build_project_run_summary_json(
     Ok(to_canonical_json_line(&summary))
 }
 
-pub fn build_project_run_summary_with_supported_profile_json(
-    input_json: &str,
-    target: &str,
-    inspect_graph: bool,
-    inspect_lock: bool,
-) -> Result<String, LocalProjectError> {
-    let source: VirtualProjectSource = serde_json::from_str(input_json).map_err(|err| {
-        LocalProjectError::new(
-            "E_VIRTUAL_PROJECT_JSON_INVALID",
-            format!("virtual project JSON을 읽을 수 없습니다: {err}"),
-        )
-    })?;
-    let summary = build_project_run_summary_with_supported_profile(
-        source,
-        target,
-        inspect_graph,
-        inspect_lock,
-    )?;
-    Ok(to_canonical_json_line(&summary))
-}
-
-pub fn build_project_run_summary_with_supported_profile_host_resources_json(
-    input_json: &str,
-    target: &str,
-    inspect_graph: bool,
-    inspect_lock: bool,
-    host_resource_request_json: &str,
-) -> Result<String, LocalProjectError> {
-    let source: VirtualProjectSource = serde_json::from_str(input_json).map_err(|err| {
-        LocalProjectError::new(
-            "E_VIRTUAL_PROJECT_JSON_INVALID",
-            format!("virtual project JSON을 읽을 수 없습니다: {err}"),
-        )
-    })?;
-    let request = host_resource::parse_request_json(host_resource_request_json)
-        .map_err(|error| LocalProjectError::new("E_HOST_RESOURCE_REQUEST", error))?;
-    let summary = build_project_run_summary_with_supported_profile_and_host_resources(
-        source,
-        target,
-        inspect_graph,
-        inspect_lock,
-        &request,
-    )?;
-    Ok(to_canonical_json_line(&summary))
-}
-
-pub fn build_project_run_summary_with_supported_profile_prepared_host_resources_json(
-    input_json: &str,
-    target: &str,
-    inspect_graph: bool,
-    inspect_lock: bool,
-    prepared: &PreparedHostResources,
-) -> Result<String, LocalProjectError> {
-    let source: VirtualProjectSource = serde_json::from_str(input_json).map_err(|err| {
-        LocalProjectError::new(
-            "E_VIRTUAL_PROJECT_JSON_INVALID",
-            format!("virtual project JSON을 읽을 수 없습니다: {err}"),
-        )
-    })?;
-    let summary = build_project_run_summary_with_supported_profile_and_prepared_host_resources(
-        source,
-        target,
-        inspect_graph,
-        inspect_lock,
-        prepared,
-    )?;
-    Ok(to_canonical_json_line(&summary))
-}
-
-pub fn write_project_run_artifact_atomic(path: &Path, text: &str) -> Result<(), LocalProjectError> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|error| {
-        LocalProjectError::with_path(
-            "E_PROJECT_RUN_WRITE",
-            parent.display().to_string(),
-            format!("출력 폴더를 만들 수 없습니다: {error}"),
-        )
-    })?;
-    if path.is_dir() {
-        return Err(LocalProjectError::with_path(
-            "E_PROJECT_RUN_WRITE",
-            path.display().to_string(),
-            "출력 경로가 폴더입니다",
-        ));
-    }
-    let file_name = path.file_name().ok_or_else(|| {
-        LocalProjectError::with_path(
-            "E_PROJECT_RUN_WRITE",
-            path.display().to_string(),
-            "출력 파일 이름이 없습니다",
-        )
-    })?;
-    let file_name = file_name.to_string_lossy();
-    let nonce = std::process::id();
-    let temp = parent.join(format!(".{file_name}.ddn-project-run-tmp-{nonce}"));
-    let backup = parent.join(format!(".{file_name}.ddn-project-run-backup-{nonce}"));
-    if temp.exists() || backup.exists() {
-        return Err(LocalProjectError::with_path(
-            "E_PROJECT_RUN_WRITE",
-            path.display().to_string(),
-            "이전 atomic 출력 잔여가 있습니다",
-        ));
-    }
-    fs::write(&temp, text.as_bytes()).map_err(|error| {
-        LocalProjectError::with_path(
-            "E_PROJECT_RUN_WRITE",
-            temp.display().to_string(),
-            format!("임시 출력 파일을 쓸 수 없습니다: {error}"),
-        )
-    })?;
-
-    let had_existing = path.exists();
-    if had_existing {
-        if let Err(error) = fs::rename(path, &backup) {
-            let _ = fs::remove_file(&temp);
-            return Err(LocalProjectError::with_path(
-                "E_PROJECT_RUN_WRITE",
-                path.display().to_string(),
-                format!("기존 출력을 보존할 수 없습니다: {error}"),
-            ));
-        }
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        if had_existing && backup.exists() {
-            let _ = fs::rename(&backup, path);
-        }
-        let _ = fs::remove_file(&temp);
-        return Err(LocalProjectError::with_path(
-            "E_PROJECT_RUN_WRITE",
-            path.display().to_string(),
-            format!("최종 출력을 atomic replacement할 수 없습니다: {error}"),
-        ));
-    }
-    if backup.exists() {
-        fs::remove_file(&backup).map_err(|error| {
-            LocalProjectError::with_path(
-                "E_PROJECT_RUN_WRITE",
-                backup.display().to_string(),
-                format!("교체 후 백업을 정리할 수 없습니다: {error}"),
-            )
-        })?;
-    }
-    Ok(())
-}
-
 pub fn build_project_prepare_link_json(
     input_json: &str,
     target: &str,
@@ -1235,61 +1806,9 @@ pub fn build_disk_project_run_summary_json(
     Ok(to_canonical_json_line(&summary))
 }
 
-pub fn build_disk_project_run_summary_with_supported_profile_json(
-    start: &Path,
-    explicit_project: Option<&Path>,
-    target: &str,
-    inspect_graph: bool,
-    inspect_lock: bool,
-) -> Result<String, LocalProjectError> {
-    let source = build_virtual_project_source_from_disk(start, explicit_project)?;
-    let summary = build_project_run_summary_with_supported_profile(
-        source,
-        target,
-        inspect_graph,
-        inspect_lock,
-    )?;
-    Ok(to_canonical_json_line(&summary))
-}
-
-pub fn build_disk_project_run_summary_with_supported_profile_prepared_host_resources_json(
-    start: &Path,
-    explicit_project: Option<&Path>,
-    target: &str,
-    inspect_graph: bool,
-    inspect_lock: bool,
-    prepared: &PreparedHostResources,
-) -> Result<String, LocalProjectError> {
-    let source = build_virtual_project_source_from_disk(start, explicit_project)?;
-    let summary = build_project_run_summary_with_supported_profile_and_prepared_host_resources(
-        source,
-        target,
-        inspect_graph,
-        inspect_lock,
-        prepared,
-    )?;
-    Ok(to_canonical_json_line(&summary))
-}
-
 pub fn build_project_graph(
     source: VirtualProjectSource,
 ) -> Result<LocalProjectGraph, LocalProjectError> {
-    build_project_graph_selected(source,None)
-}
-pub(crate) fn build_project_graph_with_j1_profile(source:VirtualProjectSource,profile:ddonirang_lang::ddl::CheckedJ1Profile)->Result<LocalProjectGraph,LocalProjectError>{
-    build_project_graph_selected(source,Some(profile))
-}
-fn build_project_graph_selected(source:VirtualProjectSource,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<LocalProjectGraph,LocalProjectError>{
-    if let Some(file) = source.files.iter().find(|file| j1.is_none() && normalize_role(&file.role) == "ddn_source"
-        && crate::ddn_runtime::first_callable_header_requires_context(&file.utf8_text)) {
-        return Err(LocalProjectError::with_path("E_MULTILANG_PROJECT_CONTEXT_REQUIRED", &file.path,
-            "日本語のDDL・原本・版を既存のモジュール結束に渡す実際の契約が必要です"));
-    }
-    if source.files.iter().any(|file| matches!(normalize_role(&file.role).as_str(), "root" | "ddn_source")
-        && ddonirang_lang::has_model_surface(&file.utf8_text)) {
-        require_beta_project_feature("E_ALPHA_MODEL_PROJECT_UNSUPPORTED", "정식 작품의 모형 연결은 알파에서 지원하지 않습니다. 한 파일 모형 실행과는 별도 기능입니다")?;
-    }
-    if j1.is_none(){project_source_profile(&source, None)?;}
     let normalized_manifest = normalize_virtual_project_source(source.clone())?;
     let root_path = normalized_manifest.root_path.clone();
     let entry_from_source = normalized_manifest.entry_path.clone();
@@ -1307,123 +1826,71 @@ fn build_project_graph_selected(source:VirtualProjectSource,j1:Option<ddonirang_
             "project graph를 만들 root 파일이 없습니다",
         )
     })?;
-    let parsed_root=match j1{Some(profile)=>ddonirang_lang::work_root::parse_work_root_with_j1_profile(root_text,profile),None=>ddonirang_lang::work_root::parse_work_root(root_text)};
-    let directive = parsed_root.map_err(|error| {
-        LocalProjectError::with_path_span("E_PROJECT_ROOT_PARSE", &root_path,
-            error.message, (error.span.start, error.span.end))
-    })?;
-    for field in [ddonirang_lang::work_root::RootField::ExecutionContract,
-        ddonirang_lang::work_root::RootField::View, ddonirang_lang::work_root::RootField::Exports] {
-        if directive.field(field).is_some() {
-            return Err(LocalProjectError::with_path("E_PROJECT_CONFIGURATION_UNSUPPORTED", &root_path,
-                "이 알파 실행기는 명시 실행계약·보개·가지 내놓음을 아직 결속하지 못합니다. 값을 무시하고 실행하지 않습니다"));
+    for (path, text) in &text_by_path {
+        if path != &root_path && contains_project_block(text) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_BLOCK_OUTSIDE_ROOT",
+                path,
+                "프로젝트 {} 블록은 뿌리.ddn에서만 허용됩니다",
+            ));
         }
     }
-    let declarations = directive.typed_modules().map_err(|error| {
-        LocalProjectError::with_path_span("E_PROJECT_MODULE_DECLARATION", &root_path,
-            error.message, (error.span.start, error.span.end))
+    let project_block = extract_project_block(root_text).ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_BLOCK_MISSING",
+            root_path.clone(),
+            "뿌리.ddn에 프로젝트 {} 블록이 없습니다",
+        )
     })?;
-    let start = directive.typed_start().map_err(|error| {
-        LocalProjectError::with_path_span("E_PROJECT_START_DECLARATION", &root_path,
-            error.message, (error.span.start, error.span.end))
+    let project_name =
+        extract_ddn_string_field(project_block, "이름").unwrap_or_else(|| "이름없음".to_string());
+    let first_entry = extract_ddn_string_field(project_block, "첫글").ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_MISSING",
+            root_path.clone(),
+            "프로젝트 {} 안에 첫글이 필요합니다",
+        )
     })?;
-    let mut module_paths = BTreeMap::new();
-    let mut module_sources = BTreeMap::new();
-    let mut owned_paths = BTreeSet::new();
-    for module in declarations {
-        let resolve = |raw: &str| {
-            let relative = normalize_project_reference(raw)?;
-            let base = parent_dir(&root_path);
-            normalize_project_path(&if base.is_empty() { relative } else { format!("{base}/{relative}") })
-        };
-        let head = resolve(&module.head)?;
-        let mut closure = Vec::new();
-        for raw in module.sources {
-            let path = resolve(raw.trim_end_matches('/'))?;
-            let expanded = if text_by_path.contains_key(&path) { vec![path.clone()] } else {
-                let prefix = format!("{path}/");
-                let matches = role_by_path.iter().filter(|(candidate, role)|
-                    candidate.starts_with(&prefix) && role.as_str() == "ddn_source")
-                    .map(|(candidate, _)| candidate.clone()).collect::<Vec<_>>();
-                if matches.is_empty() {
-                    return Err(LocalProjectError::with_path("E_PROJECT_MODULE_SOURCE_MISSING", &path,
-                        "선언한 원문 파일 또는 폴더 안의 원문이 입력 집합에 없습니다"));
-                }
-                matches
-            };
-            for path in expanded {
-                if closure.contains(&path) {
-                    return Err(LocalProjectError::with_path("E_PROJECT_MODULE_SOURCE_DUPLICATE", &path,
-                        "모듈 원문 집합이 겹치거나 중복 지정되어 있습니다"));
-                }
-                closure.push(path);
-            }
-        }
-        if !closure.contains(&head) {
-            return Err(LocalProjectError::with_path("E_PROJECT_HEAD_OUTSIDE_SOURCE_CLOSURE", &head,
-                "모듈 머리는 명시한 원문 집합에 포함되어야 합니다"));
-        }
-        closure.sort();
-        for path in &closure {
-            if path == &root_path || !text_by_path.contains_key(path) {
-                return Err(LocalProjectError::with_path("E_PROJECT_MODULE_SOURCE_MISSING", path,
-                    "모듈 머리와 원문은 닫힌 입력 집합의 원문 파일이어야 합니다"));
-            }
-            if !owned_paths.insert(path.clone()) {
-                return Err(LocalProjectError::with_path("E_PROJECT_MODULE_SOURCE_MULTIPLE_OWNERS", path,
-                    "같은 원문 파일을 둘 이상의 모듈이 소유할 수 없습니다"));
-            }
-        }
-        module_paths.insert(module.name.clone(), head);
-        module_sources.insert(module.name, closure);
-    }
-    for (path, role) in &role_by_path {
-        if path != &root_path && role == "ddn_source" && !owned_paths.contains(path) {
-            return Err(LocalProjectError::with_path("E_PROJECT_UNDECLARED_SOURCE", path,
-                "입력 원문이 얽음의 모듬에 선언되어 있지 않습니다"));
-        }
-    }
-    let (entry_path, start_definition) = match start {
-        Some(start) => {
-            let head = module_paths.get(&start.module).ok_or_else(|| {
-                LocalProjectError::with_path("E_PROJECT_START_MODULE_MISSING", &root_path,
-                    "시작 모듈이 모듬에 선언되어 있지 않습니다")
-            })?;
-            (head.clone(), Some(start.definition))
-        }
-        None => (String::new(), None),
-    };
-    if !entry_path.is_empty() && entry_path != entry_from_source {
+    let entry_path = normalize_project_reference(&first_entry)?;
+    if entry_path != entry_from_source {
         return Err(LocalProjectError::with_path(
             "E_PROJECT_ENTRY_CONFLICT",
             root_path.clone(),
-            format!("호출의 entry({entry_from_source})와 얽음의 시작 머리({entry_path})가 다릅니다"),
+            format!("virtual entry({entry_from_source})와 프로젝트 첫글({entry_path})이 다릅니다"),
         ));
     }
-    if !entry_path.is_empty() && !text_by_path.contains_key(&entry_path) {
+    if !text_by_path.contains_key(&entry_path) {
         return Err(LocalProjectError::with_path(
             "E_PROJECT_ENTRY_MISSING",
             entry_path.clone(),
             "프로젝트 첫글 파일이 없습니다",
         ));
     }
-    if let Some(profile)=j1{
-        for path in &owned_paths{
-            Lexer::tokenize_j1_source(&text_by_path[path], profile)
-                .map_err(|(error, range)| {
-                    let span = Span::new(range.start, range.end);
-                    // Preserve this actual lexer failure through the existing
-                    // source-pack diagnostic projection, not formatted output.
-                    let failure=ddonirang_lang::ParseError{span,message:error.message};
-                    let mut error=LocalProjectError::with_path_span(failure.j1_source_code(),path,
-                        failure.message,(span.start,span.end));error.phase=Some("lang_lex");error
-                })?;
+    ensure_project_json_entry_matches_texts(&text_by_path, "", &root_path)?;
+
+    let mut targets = parse_string_pairs_from_named_block(project_block, "목표")?;
+    targets
+        .entry("앱".to_string())
+        .or_insert_with(|| entry_path.clone());
+    for (target, path) in targets.iter_mut() {
+        let normalized = normalize_project_reference(path)?;
+        if !text_by_path.contains_key(&normalized) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_TARGET_MISSING",
+                normalized,
+                format!("목표 {target} 파일이 없습니다"),
+            ));
         }
+        *path = normalized;
     }
-    let project_name = root_path.clone(); // Display only; no source authority.
-    let mut targets = BTreeMap::new();
-    if let Some(definition) = &start_definition { targets.insert(definition.clone(), entry_path.clone()); }
-    let gaji_aliases = v25_installed_gaji_aliases(&module_paths, &module_sources, &text_by_path)?;
+    let mut module_paths = parse_string_pairs_from_named_block(project_block, "모듈길")?;
+    for path in module_paths.values_mut() {
+        *path = normalize_project_reference_allow_root(path)?;
+    }
+    let mut gaji_aliases = parse_string_pairs_from_named_block(project_block, "가지")?;
+    for path in gaji_aliases.values_mut() {
+        *path = normalize_project_reference(path)?;
+    }
     let files = normalized_manifest.files.clone();
     let hash_input = serde_json::to_string(&json!({
         "schema": "ddn.local_project_graph.hash_input.v1",
@@ -1433,8 +1900,6 @@ fn build_project_graph_selected(source:VirtualProjectSource,j1:Option<ddonirang_
         "targets": targets,
         "module_paths": module_paths,
         "gaji_aliases": gaji_aliases,
-        "module_sources": module_sources,
-        "start_definition": start_definition,
         "files": files,
     }))
     .expect("graph hash input serialization");
@@ -1447,8 +1912,6 @@ fn build_project_graph_selected(source:VirtualProjectSource,j1:Option<ddonirang_
         targets,
         module_paths,
         gaji_aliases,
-        module_sources,
-        start_definition,
         file_count: files.len(),
         files,
         project_graph_sha256,
@@ -1462,129 +1925,1887 @@ pub fn build_project_symbol_boundary(
     build_linked_project(source, None).map(|linked| linked.symbol_boundary)
 }
 
-pub(crate) fn validate_project_module_boundary_for_authoring(
+fn build_linked_project(
     source: VirtualProjectSource,
-) -> Result<(), LocalProjectError> {
-    build_linked_project_with_options(source, None, false, None).map(|_| ())
+    target_path_override: Option<&str>,
+) -> Result<LinkedProject, LocalProjectError> {
+    build_linked_project_with_options(source, target_path_override, true)
 }
 
-/// Bounded authored preparation reuses the product linker without execution.
-/// Its byte map is private provenance, not a new public source-map wire.
-#[derive(Debug)]
-pub(crate) struct AuthoredPreparation {
-    pub source: String,
-    pub target_path: String,
-    pub start_definition: Option<String>,
-    source_map: Vec<LinkedSourceSegment>,
-    imported_definitions: BTreeSet<(String,String,String)>,
-    pub(crate) original_declarations: Vec<(String,ddonirang_lang::SeedDef)>,
-    pub(crate) requires_registered_nominal_owner:bool,
-}
+fn build_linked_project_with_options(
+    source: VirtualProjectSource,
+    target_path_override: Option<&str>,
+    run_for_symbol_values: bool,
+) -> Result<LinkedProject, LocalProjectError> {
+    let graph = build_project_graph(source.clone())?;
+    let entry_path = target_path_override
+        .unwrap_or(&graph.entry_path)
+        .to_string();
+    let mut text_by_path = BTreeMap::new();
+    for file in source.files {
+        let path = normalize_project_path(&file.path)?;
+        text_by_path.insert(path, file.utf8_text);
+    }
+    let entry_text = text_by_path.get(&entry_path).ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_MISSING",
+            entry_path.clone(),
+            "entry 파일이 없습니다",
+        )
+    })?;
+    let mut modules = BTreeMap::new();
+    collect_module_info(
+        &entry_path,
+        &entry_path,
+        &text_by_path,
+        &mut modules,
+        &mut Vec::new(),
+    )?;
 
-impl AuthoredPreparation {
-    pub fn permits_import(&self,importer_head:&str,owner_head:&str,name:&str)->bool {
-        self.imported_definitions.contains(&(importer_head.into(),owner_head.into(),name.into()))
-    }
-    pub(crate) fn mapped_parse_diagnostic(&self,error:&ddonirang_lang::ParseError)->Option<crate::preprocess::ExecutionDiagnostic>{
-        // Only the actual linked parser's span and this preparation's map may
-        // identify an original document. An unmapped error keeps its raw form.
-        let (path,span)=self.original_span(error.span).ok()?;
-        let mut diagnostic=crate::preprocess::ExecutionDiagnostic::execution_mode_parse(error.clone(),&path)
-            .remap_source(path,(span.start,span.end));
-        diagnostic.phase="project_link_parse";
-        Some(diagnostic)
-    }
-    pub fn original_span(&self, span: Span) -> Result<(String, Span), String> {
-        let segment = self.source_map.iter().find(|segment|
-            span.start >= segment.generated_start && span.end <= segment.generated_end)
-            .ok_or_else(|| "E_AUTHORED_BOGAE_SOURCE_MAP: 연결 정의의 원래 소유 원문을 해소할 수 없습니다".to_string())?;
-        let start = segment.source_boundaries.get(span.start-segment.generated_start).copied();
-        let end = segment.source_boundaries.get(span.end-segment.generated_start).copied();
-        match (start,end) {
-            (Some(start),Some(end)) if start <= end => Ok((segment.source_path.clone(),Span::new(start,end))),
-            _ => Err("E_AUTHORED_BOGAE_SOURCE_MAP: 연결 정의의 원래 byte 범위를 해소할 수 없습니다".into()),
+    let mut resolved_imports = Vec::new();
+    let mut resolved_exports = Vec::new();
+    for info in modules.values() {
+        resolved_imports.extend(info.imports.iter().cloned());
+        for (external_name, internal_name) in &info.exports {
+            resolved_exports.push(ResolvedExport {
+                module_path: info.path.clone(),
+                external_name: external_name.clone(),
+                internal_name: internal_name.clone(),
+            });
         }
     }
+    resolved_imports.sort_by(|a, b| {
+        (&a.importer_path, &a.alias, &a.resolved_path).cmp(&(
+            &b.importer_path,
+            &b.alias,
+            &b.resolved_path,
+        ))
+    });
+    resolved_exports.sort_by(|a, b| {
+        (&a.module_path, &a.external_name, &a.internal_name).cmp(&(
+            &b.module_path,
+            &b.external_name,
+            &b.internal_name,
+        ))
+    });
+
+    let show_requests = collect_alias_show_requests_from_ast(entry_text, &entry_path)?;
+    let mut resolved_symbols = Vec::new();
+    let mut entry_rewrites = BTreeMap::new();
+    for request in show_requests {
+        let entry_info = modules.get(&entry_path).expect("entry info exists");
+        let import = entry_info
+            .imports
+            .iter()
+            .find(|item| item.alias == request.alias)
+            .ok_or_else(|| {
+                LocalProjectError::with_path(
+                    "E_ALIAS_UNKNOWN",
+                    entry_path.clone(),
+                    format!("알 수 없는 쓰임 alias입니다: {}", request.alias),
+                )
+            })?;
+        let resolved = resolve_exported_symbol(
+            &modules,
+            &import.resolved_path,
+            &request.symbol,
+            &mut Vec::new(),
+        )?;
+        let final_row_key = resolved.internal_name.clone();
+        entry_rewrites.insert(
+            format!("{}.{}", request.alias, request.symbol),
+            final_row_key.clone(),
+        );
+        resolved_symbols.push(ResolvedSymbol {
+            alias: request.alias,
+            symbol: request.symbol,
+            module_path: resolved.module_path,
+            internal_name: resolved.internal_name,
+            value: String::new(),
+        });
+    }
+
+    let mut module_graph_order = modules.keys().cloned().collect::<Vec<_>>();
+    module_graph_order.sort();
+    let module_graph_sha256 = sha256_hex(
+        serde_json::to_string(&json!({
+            "schema": "ddn.local_project.module_graph.hash_input.v1",
+            "order": module_graph_order.clone(),
+            "imports": resolved_imports.clone(),
+            "exports": resolved_exports.clone(),
+        }))
+        .expect("module graph hash input serialization")
+        .as_bytes(),
+    );
+
+    let execution_source = build_execution_source(
+        &entry_path,
+        &module_graph_order,
+        &modules,
+        &text_by_path,
+        &entry_rewrites,
+    )?;
+    let output_rows = if run_for_symbol_values {
+        let runtime =
+            runtime_surface::run_summary_from_source(&execution_source, &entry_path, Some(1))
+                .map_err(|err| {
+                    LocalProjectError::with_path(
+                        "E_PROJECT_RUNTIME",
+                        entry_path.clone(),
+                        format!("프로젝트 linked source 실제 실행 실패: {err}"),
+                    )
+                })?;
+        let output_rows = json_string_array(runtime.get("output_log_texts"));
+        let final_row = runtime
+            .get("final_row")
+            .and_then(JsonValue::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for symbol in &mut resolved_symbols {
+            symbol.value = final_row
+                .get(&symbol.internal_name)
+                .map(json_scalar_to_output_text)
+                .unwrap_or_default();
+        }
+        output_rows
+    } else {
+        Vec::new()
+    };
+
+    let hash_input = serde_json::to_string(&json!({
+        "schema": "ddn.local_project_symbol_boundary.hash_input.v1",
+        "entry_path": entry_path,
+        "module_graph_order": module_graph_order.clone(),
+        "module_graph_sha256": module_graph_sha256.clone(),
+        "imports": resolved_imports.clone(),
+        "exports": resolved_exports.clone(),
+        "resolved_symbols": resolved_symbols.clone(),
+        "output_rows": output_rows.clone(),
+    }))
+    .expect("symbol boundary hash input serialization");
+    let symbol_boundary_sha256 = sha256_hex(hash_input.as_bytes());
+    Ok(LinkedProject {
+        symbol_boundary: LocalProjectSymbolBoundary {
+            schema: PROJECT_SYMBOL_BOUNDARY_SCHEMA,
+            entry_path,
+            module_graph_order,
+            module_graph_sha256,
+            imports: resolved_imports,
+            exports: resolved_exports,
+            resolved_symbols,
+            output_rows,
+            symbol_boundary_sha256,
+            diagnostics: Vec::new(),
+        },
+        execution_source,
+    })
 }
 
-pub(crate) fn prepare_public_callable_authored_execution(source:VirtualProjectSource,artifact:&crate::authored_project::PublicCallableProjectArtifactV4)->Result<AuthoredPreparation,LocalProjectError>{
-    project_linking::prepare_public_callable_authored_execution(source,artifact)
-}
-pub(crate) fn prepare_logic_callable_authored_execution(source:VirtualProjectSource,syntax:ddonirang_lang::ddl::CheckedJ1Profile,
-    context:Arc<ddonirang_lang::parser::RegisteredLogicCallableContext>,
-)->Result<AuthoredPreparation,LocalProjectError>{
-    project_linking::prepare_logic_callable_authored_execution(source,syntax,context)
-}
-pub(crate) fn prepare_authored_execution_with_first_callable(source:VirtualProjectSource,first:&crate::authored_project::FirstCallableAuthoredContext)->Result<AuthoredPreparation,LocalProjectError>{
-    project_linking::prepare_first_callable_authored_execution(source,first)
-}
-
-pub(crate) fn prepare_authored_execution(source: VirtualProjectSource)
-    -> Result<AuthoredPreparation,LocalProjectError> {
-    prepare_authored_execution_selected(source,None)
-}
-pub(crate) fn prepare_authored_execution_with_j1_profile(source:VirtualProjectSource,profile:ddonirang_lang::ddl::CheckedJ1Profile)->Result<AuthoredPreparation,LocalProjectError>{
-    prepare_authored_execution_selected(source,Some(profile))
-}
-fn prepare_authored_execution_selected(source:VirtualProjectSource,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<AuthoredPreparation,LocalProjectError>{
-    let linked=match j1{Some(profile)=>project_linking::build_linked_project_with_j1_profile(source,None,false,None,profile),None=>build_linked_project_with_options(source,None,false,None)}?;
-    Ok(AuthoredPreparation::from_linked_project(linked))
-}
-
-pub(crate) fn link_checked_logic_module(
-    source: VirtualProjectSource,
-    path: &str,
-    syntax: ddonirang_lang::ddl::CheckedJ1Profile,
-    context: Arc<ddonirang_lang::parser::RegisteredLogicCallableContext>,
-) -> Result<(AuthoredPreparation, ddonirang_lang::CanonProgram), LocalProjectError> {
-    project_linking::link_checked_logic_module(source, path, syntax, context)
-}
-
-pub(crate) fn link_checked_multilang_modules(
-    project: &crate::authored_project::ProjectArtifact,
-    public: &crate::authored_project::PublicCallableAuthoredContext,
-    logic: &crate::authored_project::registration::logic_dependency::CheckedLogicDependency,
-) -> Result<LinkedMultilangProgram, LocalProjectError> {
-    project_linking::link_checked_multilang_modules(project, public, logic)
-}
-
-pub(crate) struct LinkedMultilangProgram {
-    pub preparation: AuthoredPreparation,
-    pub program: ddonirang_lang::CanonProgram,
-    pub logic_context: Arc<ddonirang_lang::parser::RegisteredLogicCallableContext>,
-}
-
-impl AuthoredPreparation {
-    fn from_linked_project(linked: LinkedProject) -> Self {
-        let mut imported_definitions=BTreeSet::new();
-        for symbol in &linked.symbol_boundary.resolved_symbols {
-            for import in &linked.symbol_boundary.imports {
-                if import.alias==symbol.alias && import.resolved_path==symbol.module_path {
-                    imported_definitions.insert((import.importer_path.clone(),symbol.module_path.clone(),symbol.internal_name.clone()));
-                }
+fn build_execution_source(
+    entry_path: &str,
+    module_graph_order: &[String],
+    modules: &BTreeMap<String, ModuleInfo>,
+    text_by_path: &BTreeMap<String, String>,
+    entry_rewrites: &BTreeMap<String, String>,
+) -> Result<String, LocalProjectError> {
+    let mut out = String::new();
+    out.push_str("// linked by ddn.local_project.linker.v1\n");
+    for path in module_graph_order {
+        if path == entry_path {
+            continue;
+        }
+        let text = text_by_path.get(path).ok_or_else(|| {
+            LocalProjectError::with_path("E_MODULE_MISSING", path.clone(), "모듈 파일이 없습니다")
+        })?;
+        let module = modules.get(path).ok_or_else(|| {
+            LocalProjectError::with_path(
+                "E_MODULE_MISSING",
+                path.clone(),
+                "모듈 metadata가 없습니다",
+            )
+        })?;
+        let rewrites = module_alias_rewrites(module, modules)?;
+        let stripped = strip_module_metadata_blocks(text)?;
+        let rewritten = rewrite_alias_refs_from_tokens(&stripped, &rewrites)?;
+        if !rewritten.trim().is_empty() {
+            out.push_str("// module ");
+            out.push_str(path);
+            out.push('\n');
+            out.push_str(&rewritten);
+            if !out.ends_with('\n') {
+                out.push('\n');
             }
         }
-        // The linker has just checked this exact source's graph. Its metadata is
-        // data, not execution admission; do not build the same graph a second time.
-            Self { source:linked.execution_source,target_path:linked.symbol_boundary.entry_path,
-            start_definition:linked.start_definition,source_map:linked.execution_source_map,imported_definitions,
-                original_declarations:linked.original_declarations,requires_registered_nominal_owner:linked.requires_registered_nominal_owner }
+    }
+    let entry_text = text_by_path.get(entry_path).ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_MISSING",
+            entry_path,
+            "entry 파일이 없습니다",
+        )
+    })?;
+    let entry_body = strip_module_metadata_blocks(entry_text)?;
+    let entry_rewritten = rewrite_alias_refs_from_tokens(&entry_body, entry_rewrites)?;
+    out.push_str("// entry ");
+    out.push_str(entry_path);
+    out.push('\n');
+    out.push_str(&entry_rewritten);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn module_alias_rewrites(
+    module: &ModuleInfo,
+    modules: &BTreeMap<String, ModuleInfo>,
+) -> Result<BTreeMap<String, String>, LocalProjectError> {
+    let mut rewrites = BTreeMap::new();
+    for import in &module.imports {
+        let imported = modules.get(&import.resolved_path).ok_or_else(|| {
+            LocalProjectError::with_path(
+                "E_MODULE_MISSING",
+                import.resolved_path.clone(),
+                "imported module metadata가 없습니다",
+            )
+        })?;
+        for external_name in imported.exports.keys() {
+            let resolved = resolve_exported_symbol(
+                modules,
+                &import.resolved_path,
+                external_name,
+                &mut Vec::new(),
+            )?;
+            rewrites.insert(
+                format!("{}.{}", import.alias, external_name),
+                resolved.internal_name,
+            );
+        }
+    }
+    Ok(rewrites)
+}
+
+fn strip_module_metadata_blocks(text: &str) -> Result<String, LocalProjectError> {
+    let without_import = remove_named_block(text, "쓰임")?;
+    let without_exports = remove_named_block(&without_import, "드러냄")?;
+    remove_named_block(&without_exports, "공개")
+}
+
+fn remove_named_block(text: &str, name: &str) -> Result<String, LocalProjectError> {
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    while let Some(relative) = text[cursor..].find(name) {
+        let start = cursor + relative;
+        if !is_name_boundary(text, start, name.len()) {
+            out.push_str(&text[cursor..start + name.len()]);
+            cursor = start + name.len();
+            continue;
+        }
+        let mut idx = start + name.len();
+        while let Some(ch) = text[idx..].chars().next() {
+            if ch.is_whitespace() {
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if !text[idx..].starts_with('{') {
+            out.push_str(&text[cursor..idx]);
+            cursor = idx;
+            continue;
+        }
+        let end = find_block_end(text, idx).ok_or_else(|| {
+            LocalProjectError::new(
+                "E_PROJECT_METADATA_BLOCK",
+                format!("{name} metadata 블록을 닫지 못했습니다"),
+            )
+        })?;
+        out.push_str(&text[cursor..start]);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    Ok(out)
+}
+
+fn find_block_end(text: &str, open_brace: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open_brace;
+    for (offset, ch) in text[open_brace..].char_indices() {
+        let idx = open_brace + offset;
+        end = idx + ch.len_utf8();
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                let mut tail = end;
+                while let Some(next) = text[tail..].chars().next() {
+                    if next.is_whitespace() {
+                        tail += next.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if text[tail..].starts_with('.') {
+                    tail += 1;
+                }
+                if text[tail..].starts_with('\r') {
+                    tail += 1;
+                }
+                if text[tail..].starts_with('\n') {
+                    tail += 1;
+                }
+                return Some(tail);
+            }
+        }
+    }
+    Some(end).filter(|_| depth == 0)
+}
+
+fn is_name_boundary(text: &str, start: usize, len: usize) -> bool {
+    let before = text[..start].chars().next_back();
+    let after = text[start + len..].chars().next();
+    !before.map(is_identifier_char).unwrap_or(false)
+        && !after.map(is_identifier_char).unwrap_or(false)
+}
+
+fn rewrite_alias_refs_from_tokens(
+    text: &str,
+    rewrites: &BTreeMap<String, String>,
+) -> Result<String, LocalProjectError> {
+    if rewrites.is_empty() {
+        return Ok(text.to_string());
+    }
+    let tokens = Lexer::new(text).tokenize().map_err(|err| {
+        LocalProjectError::new(
+            "E_PROJECT_LINKER_LEX",
+            format!("프로젝트 alias rewrite 토큰화 실패: {}", err.message),
+        )
+    })?;
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    for window in tokens.windows(3) {
+        let [left, dot, right] = window else {
+            continue;
+        };
+        if !matches!(dot.kind, TokenKind::Dot) {
+            continue;
+        }
+        let Some(alias) = token_name(left) else {
+            continue;
+        };
+        let Some(symbol) = token_name(right) else {
+            continue;
+        };
+        if !is_whitespace_only(text, left.span.end, dot.span.start)
+            || !is_whitespace_only(text, dot.span.end, right.span.start)
+        {
+            continue;
+        }
+        let key = format!("{alias}.{symbol}");
+        if let Some(to) = rewrites.get(&key) {
+            replacements.push((left.span.start, right.span.end, to.clone()));
+        }
+    }
+    if replacements.is_empty() {
+        return Ok(text.to_string());
+    }
+    replacements.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end, to) in replacements {
+        if start < cursor {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_LINKER_REWRITE_OVERLAP",
+                "프로젝트 alias rewrite 범위가 겹칩니다",
+            ));
+        }
+        out.push_str(&text[cursor..start]);
+        out.push_str(&to);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    Ok(out)
+}
+
+fn token_name(token: &Token) -> Option<&str> {
+    match &token.kind {
+        TokenKind::Ident(name) | TokenKind::Josa(name) => Some(name.as_str()),
+        _ => None,
     }
 }
 
-mod project_linking;
-use project_linking::*;
-
-#[derive(Debug, Clone)]
-struct LinkedExecutionSource {
-    text: String,
-    source_map: Vec<LinkedSourceSegment>,
+fn is_whitespace_only(text: &str, start: usize, end: usize) -> bool {
+    start <= end && text[start..end].chars().all(char::is_whitespace)
 }
 
-mod source_resolution;
-use source_resolution::*;
-pub use source_resolution::{build_project_gaji_lock, build_project_prepare_link, build_project_run_summary, build_project_run_summary_with_supported_profile, build_project_run_summary_with_supported_profile_and_host_resources, build_project_run_summary_with_supported_profile_and_prepared_host_resources, discover_virtual_project_root, discover_disk_project_root, build_virtual_project_source_from_disk, normalize_virtual_project_source, normalize_project_path};
-pub(crate) use source_resolution::{mask_module_metadata_blocks, project_asset_registry_from_source, project_asset_registry_from_json, find_named_block_key_spans};
+fn is_identifier_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric() || ('가'..='힣').contains(&ch)
+}
+
+fn json_string_array(value: Option<&JsonValue>) -> Vec<String> {
+    value
+        .and_then(JsonValue::as_array)
+        .map(|items| items.iter().map(json_scalar_to_output_text).collect())
+        .unwrap_or_default()
+}
+
+fn json_scalar_to_output_text(value: &JsonValue) -> String {
+    match value {
+        JsonValue::String(text) => text.clone(),
+        JsonValue::Number(number) => number.to_string(),
+        JsonValue::Bool(value) => {
+            if *value {
+                "참".to_string()
+            } else {
+                "거짓".to_string()
+            }
+        }
+        JsonValue::Null => "없음".to_string(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn build_project_observation_trace(
+    output_rows: &[String],
+    resolved_symbols: &[ResolvedSymbol],
+    target_path: &str,
+    runtime_state_hash: &str,
+    runtime_execution_envelope: &JsonValue,
+) -> JsonValue {
+    let committed_madi = runtime_execution_envelope
+        .get("effective_ticks")
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(1);
+    let mut rows = Vec::new();
+    for (index, value_text) in output_rows.iter().enumerate() {
+        let symbol = resolved_symbols.get(index);
+        let source = symbol
+            .map(|item| {
+                json!({
+                    "alias": item.alias,
+                    "symbol": item.symbol,
+                    "module_path": item.module_path,
+                    "internal_name": item.internal_name,
+                })
+            })
+            .unwrap_or(JsonValue::Null);
+        let display_name = symbol
+            .map(|item| {
+                if item.alias.is_empty() {
+                    item.symbol.clone()
+                } else {
+                    format!("{}.{}", item.alias, item.symbol)
+                }
+            })
+            .unwrap_or_else(|| format!("output_{}", index + 1));
+        let internal_name = symbol
+            .map(|item| item.internal_name.clone())
+            .unwrap_or_else(|| display_name.clone());
+        rows.push(json!({
+            "index": index,
+            "observation_id": format!("project.obs.{}", index + 1),
+            "name": display_name,
+            "internal_name": internal_name,
+            "value_text": value_text,
+            "unit": null,
+            "committed_madi": committed_madi,
+            "target_path": target_path,
+            "runtime_state_hash": runtime_state_hash,
+            "source": source,
+            "state_hash_participation": false,
+        }));
+    }
+    let mut trace = json!({
+        "schema": "ddn.local_project.observation_trace.v1",
+        "row_count": rows.len(),
+        "rows": rows,
+        "determinism": {
+            "source": "teul-cli project-run",
+            "requested_ticks": 1,
+            "committed_madi": committed_madi,
+            "runtime_state_hash": runtime_state_hash,
+            "state_hash_formula_change": false,
+        },
+    });
+    let trace_hash = sha256_hex(
+        serde_json::to_string(&trace)
+            .expect("project observation trace hash input serialization")
+            .as_bytes(),
+    );
+    if let JsonValue::Object(map) = &mut trace {
+        map.insert("trace_sha256".to_string(), JsonValue::String(trace_hash));
+    }
+    trace
+}
+
+pub fn build_project_gaji_lock(
+    source: VirtualProjectSource,
+    require_existing_lock: bool,
+) -> Result<LocalGajiLock, LocalProjectError> {
+    let mut graph_source = source.clone();
+    graph_source.files.retain(|file| {
+        normalize_project_path(&file.path)
+            .map(|path| path != "ddn.lock")
+            .unwrap_or(true)
+    });
+    let graph = build_project_graph(graph_source)?;
+    let mut text_by_path = BTreeMap::new();
+    for file in source.files {
+        let path = normalize_project_path(&file.path)?;
+        text_by_path.insert(path, file.utf8_text);
+    }
+
+    let mut manifests = BTreeMap::new();
+    for (alias, raw_path) in &graph.gaji_aliases {
+        let path = normalize_project_reference(raw_path)?;
+        let manifest = load_gaji_manifest_for_path(&path, &text_by_path)?;
+        manifests.insert(manifest.id.clone(), manifest);
+        let mut stack = vec![format!("project:{alias}")];
+        collect_gaji_dependencies(&path, &text_by_path, &mut manifests, &mut stack)?;
+    }
+
+    let direct_ids = graph
+        .gaji_aliases
+        .values()
+        .map(|path| normalize_project_reference(path))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|path| gaji_id_from_vendor_path(&path).map(|id| id.to_string()))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+
+    let mut dependency_of = BTreeMap::<String, BTreeSet<String>>::new();
+    for manifest in manifests.values() {
+        for dep_id in manifest.dependencies.keys() {
+            dependency_of
+                .entry(dep_id.clone())
+                .or_default()
+                .insert(manifest.id.clone());
+        }
+    }
+
+    let mut packages = Vec::new();
+    for manifest in manifests.values() {
+        packages.push(LocalGajiPin {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            path: gaji_vendor_path_for_id(&manifest.id),
+            direct: direct_ids.contains(&manifest.id),
+            dependency_of: dependency_of
+                .remove(&manifest.id)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            dependencies: manifest.dependencies.clone(),
+            manifest_path: manifest.manifest_path.clone(),
+            manifest_sha256: manifest.manifest_sha256.clone(),
+            package_sha256: manifest.package_sha256.clone(),
+        });
+    }
+    packages.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let lock_hash_input = serde_json::to_string(&json!({
+        "schema": "ddn.local_gaji_lock.hash_input.v1",
+        "project_graph_sha256": graph.project_graph_sha256,
+        "packages": packages,
+    }))
+    .expect("local gaji lock hash input serialization");
+    let lock_sha256 = sha256_hex(lock_hash_input.as_bytes());
+    let lock = LocalGajiLock {
+        schema: LOCAL_GAJI_LOCK_SCHEMA,
+        lock_format: "ddn.lock.v0-local",
+        root_path: graph.root_path,
+        entry_path: graph.entry_path,
+        project_graph_sha256: graph.project_graph_sha256,
+        packages,
+        lock_sha256,
+        diagnostics: Vec::new(),
+    };
+
+    let canonical = to_canonical_json_line(&lock);
+    match text_by_path.get("ddn.lock") {
+        Some(existing) => {
+            if existing.trim_end() != canonical.trim_end() {
+                return Err(LocalProjectError::with_path(
+                    "E_LOCK_HASH_MISMATCH",
+                    "ddn.lock",
+                    "ddn.lock 내용이 현재 vendored 가지 해소 결과와 다릅니다",
+                ));
+            }
+        }
+        None if require_existing_lock => {
+            return Err(LocalProjectError::with_path(
+                "E_LOCK_MISSING",
+                "ddn.lock",
+                "frozen 검증에는 ddn.lock이 필요합니다",
+            ));
+        }
+        None => {}
+    }
+
+    Ok(lock)
+}
+
+pub fn build_project_prepare_link(
+    source: VirtualProjectSource,
+    target: &str,
+    inspect_graph: bool,
+    inspect_lock: bool,
+) -> Result<LocalProjectPrepareLink, LocalProjectError> {
+    let target = if target.trim().is_empty() {
+        "앱"
+    } else {
+        target.trim()
+    };
+    let normalized_project = normalize_virtual_project_source(source.clone())?;
+    let graph = build_project_graph(source.clone())?;
+    let target_path = graph.targets.get(target).cloned().ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_TARGET_MISSING",
+            graph.root_path.clone(),
+            format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
+        )
+    })?;
+    let lock_required = !graph.gaji_aliases.is_empty();
+    let verified_lock = if inspect_lock && lock_required {
+        Some(build_project_gaji_lock(source.clone(), true)?)
+    } else {
+        None
+    };
+    let linked = build_linked_project_with_options(source, Some(&target_path), false)?;
+    let linked_execution_source_sha256 = sha256_hex(linked.execution_source.as_bytes());
+    let runtime_execution_envelope = runtime_surface::execution_envelope_from_source(
+        &linked.execution_source,
+        Some(1),
+    )
+    .map_err(|err| {
+        LocalProjectError::with_path(
+            "E_PROJECT_EXECUTION_MODE_DECISION",
+            target_path.clone(),
+            format!("프로젝트 실행 모드 판정 실패: {err}"),
+        )
+    })?;
+    let mut prepared = LocalProjectPrepareLink {
+        schema: "ddn.local_project.prepare_link.v1",
+        frontdoor: "wasm_project_prepare_link_json",
+        root_path: graph.root_path.clone(),
+        entry_path: graph.entry_path.clone(),
+        target: target.to_string(),
+        target_path,
+        file_count: graph.file_count,
+        normalized_project,
+        project_graph: graph,
+        graph_inspected: inspect_graph,
+        lock_required,
+        lock_inspected: inspect_lock,
+        verified_lock,
+        linked_execution_source: linked.execution_source,
+        linked_execution_source_sha256,
+        runtime_execution_envelope,
+        symbol_boundary: linked.symbol_boundary,
+        diagnostics: Vec::new(),
+        state_hash_formula_change: false,
+        prepare_link_sha256: String::new(),
+    };
+    let hash_input = serde_json::to_string(&json!({
+        "schema": "ddn.local_project.prepare_link.hash_input.v1",
+        "root_path": &prepared.root_path,
+        "entry_path": &prepared.entry_path,
+        "target": &prepared.target,
+        "target_path": &prepared.target_path,
+        "project_graph_sha256": &prepared.project_graph.project_graph_sha256,
+        "lock_required": prepared.lock_required,
+        "lock_sha256": prepared.verified_lock.as_ref().map(|lock| lock.lock_sha256.clone()),
+        "linked_execution_source_sha256": &prepared.linked_execution_source_sha256,
+        "runtime_execution_envelope": &prepared.runtime_execution_envelope,
+        "symbol_boundary_sha256": &prepared.symbol_boundary.symbol_boundary_sha256,
+        "state_hash_formula_change": prepared.state_hash_formula_change,
+    }))
+    .expect("local project prepare/link hash input serialization");
+    prepared.prepare_link_sha256 = sha256_hex(hash_input.as_bytes());
+    Ok(prepared)
+}
+
+pub fn build_project_run_summary(
+    source: VirtualProjectSource,
+    target: &str,
+    inspect_graph: bool,
+    inspect_lock: bool,
+) -> Result<LocalProjectRunSummary, LocalProjectError> {
+    let target = if target.trim().is_empty() {
+        "앱"
+    } else {
+        target.trim()
+    };
+    let graph = build_project_graph(source.clone())?;
+    let target_path = graph.targets.get(target).cloned().ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_TARGET_MISSING",
+            graph.root_path.clone(),
+            format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
+        )
+    })?;
+    if inspect_lock && !graph.gaji_aliases.is_empty() {
+        build_project_gaji_lock(source.clone(), true)?;
+    }
+    let lock_sha256 = if graph.gaji_aliases.is_empty() {
+        None
+    } else {
+        Some(build_project_gaji_lock(source.clone(), false)?.lock_sha256)
+    };
+    let linked = build_linked_project(source, Some(&target_path))?;
+    let symbols = linked.symbol_boundary;
+    let runtime =
+        runtime_surface::run_summary_from_source(&linked.execution_source, &target_path, Some(1))
+            .map_err(|err| {
+            LocalProjectError::with_path(
+                "E_PROJECT_RUNTIME",
+                target_path.clone(),
+                format!("프로젝트 entry 실제 실행 실패: {err}"),
+            )
+        })?;
+    let runtime_output_log_texts = json_string_array(runtime.get("output_log_texts"));
+    let runtime_final_row = runtime
+        .get("final_row")
+        .cloned()
+        .unwrap_or_else(|| JsonValue::Object(Default::default()));
+    let runtime_state_hash = runtime
+        .get("state_hash")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let runtime_execution_envelope = runtime
+        .get("execution_envelope")
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let canonical_ddn = runtime
+        .get("canonical_ddn")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let linked_execution_source_sha256 = sha256_hex(linked.execution_source.as_bytes());
+    let linked_execution_canonical_sha256 = sha256_hex(canonical_ddn.as_bytes());
+    let project_observation_trace = build_project_observation_trace(
+        &runtime_output_log_texts,
+        &symbols.resolved_symbols,
+        &target_path,
+        &runtime_state_hash,
+        &runtime_execution_envelope,
+    );
+    let execution_preparation = json!({
+        "schema": "ddn.local_project.execution_preparation.v1",
+        "root_path": graph.root_path,
+        "entry_path": graph.entry_path,
+        "target": target,
+        "target_path": target_path,
+        "file_count": graph.file_count,
+        "graph": {
+            "project_graph_sha256": graph.project_graph_sha256,
+            "module_graph_order": symbols.module_graph_order,
+            "module_graph_sha256": symbols.module_graph_sha256,
+        },
+        "lock": {
+            "inspected": inspect_lock,
+            "required": !graph.gaji_aliases.is_empty(),
+            "lock_sha256": lock_sha256,
+        },
+        "linked_source": {
+            "source_sha256": linked_execution_source_sha256,
+            "canonical_sha256": linked_execution_canonical_sha256,
+        },
+        "runtime_request": {
+            "frontdoor": "teul-cli project-run",
+            "requested_ticks": 1,
+            "target": target,
+            "target_path": target_path,
+        },
+        "limits": {
+            "max_project_files": MAX_PROJECT_FILES,
+            "max_file_bytes": MAX_FILE_BYTES,
+            "max_serialized_artifact_bytes": MAX_SERIALIZED_ARTIFACT_BYTES,
+        },
+        "provenance": {
+            "imports": symbols.imports,
+            "exports": symbols.exports,
+            "resolved_symbols": symbols.resolved_symbols,
+        },
+        "diagnostics": [],
+        "state_hash_formula_change": false,
+    });
+    let summary_hash_input = serde_json::to_string(&json!({
+        "schema": "ddn.local_project_run_summary.hash_input.v1",
+        "target": target,
+        "target_path": target_path,
+        "project_graph_sha256": graph.project_graph_sha256,
+        "lock_sha256": lock_sha256,
+        "symbol_boundary_sha256": symbols.symbol_boundary_sha256,
+        "output_rows": runtime_output_log_texts,
+        "runtime_state_hash": runtime_state_hash,
+        "runtime_execution_envelope": runtime_execution_envelope,
+        "execution_preparation": execution_preparation,
+        "project_observation_trace": project_observation_trace,
+        "linked_execution_source_sha256": linked_execution_source_sha256,
+        "linked_execution_canonical_sha256": linked_execution_canonical_sha256,
+    }))
+    .expect("local project run summary hash input serialization");
+    let bounded_state_sha256 = sha256_hex(
+        serde_json::to_string(&json!({
+            "schema": "ddn.local_project_run_summary.bounded_state.v1",
+            "state_hash": runtime_state_hash,
+            "output_rows": runtime_output_log_texts,
+        }))
+        .expect("bounded state hash input serialization")
+        .as_bytes(),
+    );
+    let summary_sha256 = sha256_hex(summary_hash_input.as_bytes());
+    Ok(LocalProjectRunSummary {
+        schema: LOCAL_PROJECT_RUN_SUMMARY_SCHEMA,
+        frontdoor: "teul-cli project-run",
+        root_path: graph.root_path,
+        entry_path: graph.entry_path,
+        target: target.to_string(),
+        target_path,
+        file_count: graph.file_count,
+        project_graph_sha256: graph.project_graph_sha256,
+        lock_sha256,
+        symbol_boundary_sha256: symbols.symbol_boundary_sha256,
+        output_rows: runtime_output_log_texts.clone(),
+        runtime_output_log_texts,
+        runtime_final_row,
+        runtime_state_hash,
+        runtime_execution_envelope,
+        execution_preparation,
+        project_observation_trace,
+        linked_execution_source: linked.execution_source.clone(),
+        linked_execution_canonical_ddn: canonical_ddn.clone(),
+        linked_execution_source_sha256,
+        linked_execution_canonical_sha256,
+        bounded_state_sha256,
+        graph_inspected: inspect_graph,
+        lock_inspected: inspect_lock,
+        summary_sha256,
+        diagnostics: Vec::new(),
+    })
+}
+
+pub fn discover_virtual_project_root(
+    request: ProjectRootDiscoveryRequest,
+) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
+    if request.schema != PROJECT_ROOT_DISCOVERY_REQUEST_SCHEMA {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_DISCOVERY_SCHEMA",
+            format!("schema는 {PROJECT_ROOT_DISCOVERY_REQUEST_SCHEMA} 이어야 합니다"),
+        ));
+    }
+    let start = normalize_project_path(&request.start_path)?;
+    let explicit = request
+        .explicit_project_path
+        .as_deref()
+        .map(normalize_project_path)
+        .transpose()?;
+    let mut files = BTreeSet::new();
+    let mut file_texts = BTreeMap::new();
+    for file in request.files {
+        let path = normalize_project_path(&file.path)?;
+        if let Some(text) = file.utf8_text {
+            file_texts.insert(path.clone(), text);
+        }
+        files.insert(path);
+    }
+    discover_root_from_file_set(&files, Some(&file_texts), &start, explicit.as_deref())
+}
+
+pub fn discover_disk_project_root(
+    start: &Path,
+    explicit_project: Option<&Path>,
+) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
+    let start_abs = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| LocalProjectError::new("E_PROJECT_CWD", err.to_string()))?
+            .join(start)
+    };
+    let start_for_walk = if start_abs.is_file() {
+        start_abs
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| start_abs.clone())
+    } else {
+        start_abs.clone()
+    };
+    if let Some(explicit) = explicit_project {
+        let explicit_abs = if explicit.is_absolute() {
+            explicit.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|err| LocalProjectError::new("E_PROJECT_CWD", err.to_string()))?
+                .join(explicit)
+        };
+        let result = discover_disk_explicit_project(&explicit_abs)?;
+        ensure_no_symlink_escape(&start_abs, &explicit_root_dir(&explicit_abs)?)?;
+        return Ok(result);
+    }
+    discover_disk_upward(&start_for_walk, &start_abs)
+}
+
+pub fn build_virtual_project_source_from_disk(
+    start: &Path,
+    explicit_project: Option<&Path>,
+) -> Result<VirtualProjectSource, LocalProjectError> {
+    let root_dir = discover_disk_project_root_dir(start, explicit_project)?;
+    let root_text = fs::read_to_string(root_dir.join(PROJECT_ROOT_FILE)).map_err(|err| {
+        LocalProjectError::with_path(
+            "E_PROJECT_FILE_READ",
+            PROJECT_ROOT_FILE,
+            format!("뿌리.ddn을 읽을 수 없습니다: {err}"),
+        )
+    })?;
+    let project_block = extract_project_block(&root_text).ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_BLOCK_MISSING",
+            PROJECT_ROOT_FILE,
+            "뿌리.ddn에 프로젝트 {} 블록이 없습니다",
+        )
+    })?;
+    let first_entry = extract_ddn_string_field(project_block, "첫글").ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_MISSING",
+            PROJECT_ROOT_FILE,
+            "프로젝트 {} 안에 첫글이 필요합니다",
+        )
+    })?;
+    let entry_path = normalize_project_reference(&first_entry)?;
+    let mut files = Vec::new();
+    collect_disk_project_files(&root_dir, &root_dir, &mut files)?;
+    Ok(VirtualProjectSource {
+        schema: VIRTUAL_PROJECT_SOURCE_SCHEMA.to_string(),
+        kind: Some(LOCAL_PROJECT_TREE_KIND.to_string()),
+        root_path: PROJECT_ROOT_FILE.to_string(),
+        entry_path,
+        files,
+    })
+}
+
+pub fn normalize_virtual_project_source(
+    source: VirtualProjectSource,
+) -> Result<NormalizedProjectManifest, LocalProjectError> {
+    if source.schema != VIRTUAL_PROJECT_SOURCE_SCHEMA {
+        return Err(LocalProjectError::new(
+            "E_VIRTUAL_PROJECT_SCHEMA",
+            format!("schema는 {VIRTUAL_PROJECT_SOURCE_SCHEMA} 이어야 합니다"),
+        ));
+    }
+    if let Some(kind) = &source.kind {
+        if kind != LOCAL_PROJECT_TREE_KIND {
+            return Err(LocalProjectError::new(
+                "E_VIRTUAL_PROJECT_KIND",
+                format!("kind는 {LOCAL_PROJECT_TREE_KIND} 이어야 합니다"),
+            ));
+        }
+    }
+    if source.files.len() > MAX_PROJECT_FILES {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_FILE_COUNT_LIMIT",
+            format!("파일 수가 {MAX_PROJECT_FILES}개를 넘었습니다"),
+        ));
+    }
+
+    let root_path = normalize_project_path(&source.root_path)?;
+    let entry_path = normalize_project_path(&source.entry_path)?;
+    let mut normalized_paths = BTreeSet::new();
+    let mut case_fold_paths = BTreeMap::<String, String>::new();
+    let mut files = Vec::with_capacity(source.files.len());
+    let mut total_utf8_bytes = 0usize;
+    for file in source.files {
+        let path = normalize_project_path(&file.path)?;
+        validate_role(&file.role, &path)?;
+        if !normalized_paths.insert(path.clone()) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_PATH_DUPLICATE",
+                path,
+                "같은 정규 경로가 두 번 들어왔습니다",
+            ));
+        }
+        let folded = path.to_ascii_lowercase();
+        if let Some(existing) = case_fold_paths.insert(folded, path.clone()) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_PATH_CASE_COLLISION",
+                path,
+                format!("Windows 대소문자 접기 기준으로 {existing} 경로와 충돌합니다"),
+            ));
+        }
+        let byte_len = file.utf8_text.as_bytes().len();
+        if byte_len > MAX_FILE_BYTES {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_FILE_SIZE_LIMIT",
+                path,
+                format!("파일이 {MAX_FILE_BYTES} 바이트 제한을 넘었습니다"),
+            ));
+        }
+        total_utf8_bytes = total_utf8_bytes.checked_add(byte_len).ok_or_else(|| {
+            LocalProjectError::new("E_PROJECT_TOTAL_SIZE_LIMIT", "프로젝트 크기가 너무 큽니다")
+        })?;
+        if total_utf8_bytes > MAX_PROJECT_TOTAL_UTF8_BYTES {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_TOTAL_SIZE_LIMIT",
+                format!("프로젝트 UTF-8 본문 합계가 {MAX_PROJECT_TOTAL_UTF8_BYTES} 바이트 제한을 넘었습니다"),
+            ));
+        }
+        let sha256 = sha256_hex(file.utf8_text.as_bytes());
+        files.push(PendingFile {
+            path,
+            role: normalize_role(&file.role),
+            byte_len,
+            sha256,
+        });
+    }
+    if !normalized_paths.contains(&root_path) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ROOT_MISSING",
+            root_path,
+            "virtual project source에 root 파일이 없습니다",
+        ));
+    }
+    if !normalized_paths.contains(&entry_path) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_MISSING",
+            entry_path,
+            "virtual project source에 entry 파일이 없습니다",
+        ));
+    }
+
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let graph_input = graph_hash_input(&root_path, &entry_path, &files);
+    let project_graph_sha256 = sha256_hex(graph_input.as_bytes());
+    let lock_sha256 = files
+        .iter()
+        .find(|file| file.path == "ddn.lock")
+        .map(|file| file.sha256.clone());
+    let mut manifest = NormalizedProjectManifest {
+        schema: VIRTUAL_PROJECT_MANIFEST_SCHEMA,
+        kind: LOCAL_PROJECT_TREE_KIND,
+        root_path,
+        entry_path,
+        file_count: files.len(),
+        total_utf8_bytes,
+        files: files
+            .iter()
+            .map(|file| NormalizedProjectFile {
+                path: file.path.clone(),
+                role: file.role.clone(),
+                byte_length: file.byte_len,
+                sha256: file.sha256.clone(),
+            })
+            .collect(),
+        project_graph_sha256,
+        lock_sha256,
+        canonical_manifest_sha256: String::new(),
+        limits: ProjectLimits {
+            max_files: MAX_PROJECT_FILES,
+            max_file_bytes: MAX_FILE_BYTES,
+            max_serialized_artifact_bytes: MAX_SERIALIZED_ARTIFACT_BYTES,
+        },
+    };
+    let manifest_without_hash = to_canonical_json_line(&manifest);
+    if manifest_without_hash.as_bytes().len() > MAX_SERIALIZED_ARTIFACT_BYTES {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_SERIALIZED_SIZE_LIMIT",
+            format!("정규 manifest가 {MAX_SERIALIZED_ARTIFACT_BYTES} 바이트 제한을 넘었습니다"),
+        ));
+    }
+    manifest.canonical_manifest_sha256 = sha256_hex(manifest_without_hash.as_bytes());
+    Ok(manifest)
+}
+
+pub fn normalize_project_path(raw: &str) -> Result<String, LocalProjectError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_PATH_EMPTY",
+            "빈 경로는 사용할 수 없습니다",
+        ));
+    }
+    if trimmed.contains('\\') {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_PATH_BACKSLASH",
+            trimmed,
+            "경로 구분자는 / 만 허용합니다",
+        ));
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(|ch| ch.is_control()) {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_PATH_CONTROL",
+            trimmed,
+            "제어 문자가 들어간 경로는 사용할 수 없습니다",
+        ));
+    }
+    if trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains("://")
+        || looks_like_windows_drive(trimmed)
+    {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_PATH_ABSOLUTE",
+            trimmed,
+            "프로젝트 경로는 상대 경로여야 합니다",
+        ));
+    }
+    let nfc = trimmed.nfc().collect::<String>();
+    let parts: Vec<&str> = nfc.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_PATH_SEGMENT",
+            trimmed,
+            ". 또는 .. 또는 빈 경로 조각은 사용할 수 없습니다",
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
+fn validate_role(raw: &str, path: &str) -> Result<(), LocalProjectError> {
+    let role = normalize_role(raw);
+    match role.as_str() {
+        "root" | "ddn_source" | "project_json" | "lock" | "gaji_manifest" | "metadata" => Ok(()),
+        _ => Err(LocalProjectError::with_path(
+            "E_PROJECT_FILE_ROLE",
+            path,
+            format!("지원하지 않는 project file role입니다: {raw}"),
+        )),
+    }
+}
+
+fn normalize_role(raw: &str) -> String {
+    match raw.trim() {
+        "뿌리.ddn" => "root".to_string(),
+        "DDN source" => "ddn_source".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn looks_like_windows_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn discover_root_from_file_set(
+    files: &BTreeSet<String>,
+    file_texts: Option<&BTreeMap<String, String>>,
+    start_path: &str,
+    explicit_project_path: Option<&str>,
+) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
+    if let Some(explicit) = explicit_project_path {
+        return discover_explicit_from_file_set(files, file_texts, explicit);
+    }
+    let dirs = virtual_parent_dirs(files, start_path);
+    for dir in &dirs {
+        if has_file(files, dir, PROJECT_ROOT_FILE) {
+            if let Some(legacy) = legacy_in_dir(files, dir) {
+                return Err(LocalProjectError::with_path(
+                    "E_PROJECT_ROOT_AMBIGUOUS",
+                    join_project_path(dir, legacy),
+                    "현재 root 이름과 legacy root 이름이 같은 디렉터리에 있습니다",
+                ));
+            }
+            ensure_no_project_json_entry_conflict_virtual(files, file_texts, dir)?;
+            return Ok(root_result(join_project_path(dir, PROJECT_ROOT_FILE), None));
+        }
+    }
+    for dir in &dirs {
+        if let Some(legacy) = legacy_in_dir(files, dir) {
+            return Err(LocalProjectError::with_path(
+                "E_LEGACY_PROJECT_ROOT_NAME",
+                join_project_path(dir, legacy),
+                "legacy root 파일명은 current alias가 아닙니다. 뿌리.ddn을 사용하세요",
+            ));
+        }
+    }
+    for dir in &dirs {
+        if has_file(files, dir, PROJECT_JSON_FILE) {
+            return Ok(root_result(
+                String::new(),
+                Some(join_project_path(dir, PROJECT_JSON_FILE)),
+            ));
+        }
+    }
+    Err(LocalProjectError::new(
+        "E_PROJECT_ROOT_MISSING",
+        "뿌리.ddn 또는 ddn.project.json을 찾지 못했습니다",
+    ))
+}
+
+fn discover_explicit_from_file_set(
+    files: &BTreeSet<String>,
+    file_texts: Option<&BTreeMap<String, String>>,
+    explicit: &str,
+) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
+    if path_file_name(explicit) == Some(PROJECT_ROOT_FILE) && files.contains(explicit) {
+        ensure_no_project_json_entry_conflict_virtual(files, file_texts, &parent_dir(explicit))?;
+        return Ok(root_result(explicit.to_string(), None));
+    }
+    if path_file_name(explicit) == Some(PROJECT_JSON_FILE) && files.contains(explicit) {
+        return Ok(root_result(String::new(), Some(explicit.to_string())));
+    }
+    if LEGACY_ROOT_FILES
+        .iter()
+        .any(|legacy| path_file_name(explicit) == Some(*legacy) && files.contains(explicit))
+    {
+        return Err(LocalProjectError::with_path(
+            "E_LEGACY_PROJECT_ROOT_NAME",
+            explicit,
+            "legacy root 파일명은 current alias가 아닙니다. 뿌리.ddn을 사용하세요",
+        ));
+    }
+    let dir = if files.contains(explicit) {
+        parent_dir(explicit)
+    } else {
+        explicit.to_string()
+    };
+    if has_file(files, &dir, PROJECT_ROOT_FILE) {
+        if let Some(legacy) = legacy_in_dir(files, &dir) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_ROOT_AMBIGUOUS",
+                join_project_path(&dir, legacy),
+                "현재 root 이름과 legacy root 이름이 같은 디렉터리에 있습니다",
+            ));
+        }
+        ensure_no_project_json_entry_conflict_virtual(files, file_texts, &dir)?;
+        return Ok(root_result(
+            join_project_path(&dir, PROJECT_ROOT_FILE),
+            None,
+        ));
+    }
+    if let Some(legacy) = legacy_in_dir(files, &dir) {
+        return Err(LocalProjectError::with_path(
+            "E_LEGACY_PROJECT_ROOT_NAME",
+            join_project_path(&dir, legacy),
+            "legacy root 파일명은 current alias가 아닙니다. 뿌리.ddn을 사용하세요",
+        ));
+    }
+    if has_file(files, &dir, PROJECT_JSON_FILE) {
+        return Ok(root_result(
+            String::new(),
+            Some(join_project_path(&dir, PROJECT_JSON_FILE)),
+        ));
+    }
+    Err(LocalProjectError::with_path(
+        "E_PROJECT_ROOT_MISSING",
+        explicit,
+        "명시한 project 위치에서 뿌리.ddn 또는 ddn.project.json을 찾지 못했습니다",
+    ))
+}
+
+fn discover_disk_upward(
+    start_dir: &Path,
+    start_abs: &Path,
+) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
+    let dirs = disk_ancestor_dirs(start_dir);
+    for dir in &dirs {
+        let root = dir.join(PROJECT_ROOT_FILE);
+        if root.is_file() {
+            if let Some(legacy) = disk_legacy_in_dir(dir) {
+                return Err(LocalProjectError::with_path(
+                    "E_PROJECT_ROOT_AMBIGUOUS",
+                    legacy
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("legacy"),
+                    "현재 root 이름과 legacy root 이름이 같은 디렉터리에 있습니다",
+                ));
+            }
+            ensure_no_project_json_entry_conflict_disk(dir)?;
+            ensure_no_symlink_escape(start_abs, dir)?;
+            return Ok(root_result(PROJECT_ROOT_FILE.to_string(), None));
+        }
+    }
+    for dir in &dirs {
+        if let Some(legacy) = disk_legacy_in_dir(dir) {
+            return Err(LocalProjectError::with_path(
+                "E_LEGACY_PROJECT_ROOT_NAME",
+                legacy
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("legacy"),
+                "legacy root 파일명은 current alias가 아닙니다. 뿌리.ddn을 사용하세요",
+            ));
+        }
+    }
+    for dir in &dirs {
+        if dir.join(PROJECT_JSON_FILE).is_file() {
+            ensure_no_symlink_escape(start_abs, dir)?;
+            return Ok(root_result(
+                String::new(),
+                Some(PROJECT_JSON_FILE.to_string()),
+            ));
+        }
+    }
+    Err(LocalProjectError::new(
+        "E_PROJECT_ROOT_MISSING",
+        "뿌리.ddn 또는 ddn.project.json을 찾지 못했습니다",
+    ))
+}
+
+fn discover_disk_project_root_dir(
+    start: &Path,
+    explicit_project: Option<&Path>,
+) -> Result<PathBuf, LocalProjectError> {
+    let start_abs = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| LocalProjectError::new("E_PROJECT_CWD", err.to_string()))?
+            .join(start)
+    };
+    if let Some(explicit) = explicit_project {
+        let explicit_abs = if explicit.is_absolute() {
+            explicit.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|err| LocalProjectError::new("E_PROJECT_CWD", err.to_string()))?
+                .join(explicit)
+        };
+        let dir = explicit_root_dir(&explicit_abs)?;
+        let _ = discover_disk_explicit_project(&explicit_abs)?;
+        ensure_no_symlink_escape(&start_abs, &dir)?;
+        return Ok(dir);
+    }
+    let start_for_walk = if start_abs.is_file() {
+        start_abs
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| start_abs.clone())
+    } else {
+        start_abs.clone()
+    };
+    let dirs = disk_ancestor_dirs(&start_for_walk);
+    for dir in &dirs {
+        if dir.join(PROJECT_ROOT_FILE).is_file() {
+            let _ = discover_disk_upward(dir, &start_abs)?;
+            return Ok(dir.clone());
+        }
+    }
+    let _ = discover_disk_upward(&start_for_walk, &start_abs)?;
+    Err(LocalProjectError::new(
+        "E_PROJECT_ROOT_MISSING",
+        "project root directory를 찾지 못했습니다",
+    ))
+}
+
+fn discover_disk_explicit_project(
+    project: &Path,
+) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
+    let file_name = project
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if project.is_file() && file_name == PROJECT_ROOT_FILE {
+        let dir = project.parent().unwrap_or(project);
+        ensure_no_project_json_entry_conflict_disk(dir)?;
+        return Ok(root_result(PROJECT_ROOT_FILE.to_string(), None));
+    }
+    if project.is_file() && file_name == PROJECT_JSON_FILE {
+        return Ok(root_result(
+            String::new(),
+            Some(PROJECT_JSON_FILE.to_string()),
+        ));
+    }
+    if project.is_file() && LEGACY_ROOT_FILES.contains(&file_name) {
+        return Err(LocalProjectError::with_path(
+            "E_LEGACY_PROJECT_ROOT_NAME",
+            file_name,
+            "legacy root 파일명은 current alias가 아닙니다. 뿌리.ddn을 사용하세요",
+        ));
+    }
+    let dir = if project.is_file() {
+        project.parent().unwrap_or(project)
+    } else {
+        project
+    };
+    if dir.join(PROJECT_ROOT_FILE).is_file() {
+        if let Some(legacy) = disk_legacy_in_dir(dir) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_ROOT_AMBIGUOUS",
+                legacy
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("legacy"),
+                "현재 root 이름과 legacy root 이름이 같은 디렉터리에 있습니다",
+            ));
+        }
+        ensure_no_project_json_entry_conflict_disk(dir)?;
+        return Ok(root_result(PROJECT_ROOT_FILE.to_string(), None));
+    }
+    if let Some(legacy) = disk_legacy_in_dir(dir) {
+        return Err(LocalProjectError::with_path(
+            "E_LEGACY_PROJECT_ROOT_NAME",
+            legacy
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("legacy"),
+            "legacy root 파일명은 current alias가 아닙니다. 뿌리.ddn을 사용하세요",
+        ));
+    }
+    if dir.join(PROJECT_JSON_FILE).is_file() {
+        return Ok(root_result(
+            String::new(),
+            Some(PROJECT_JSON_FILE.to_string()),
+        ));
+    }
+    Err(LocalProjectError::new(
+        "E_PROJECT_ROOT_MISSING",
+        "명시한 project 위치에서 뿌리.ddn 또는 ddn.project.json을 찾지 못했습니다",
+    ))
+}
+
+fn explicit_root_dir(project: &Path) -> Result<PathBuf, LocalProjectError> {
+    let dir = if project.is_file() {
+        project.parent().unwrap_or(project)
+    } else {
+        project
+    };
+    Ok(dir.to_path_buf())
+}
+
+fn ensure_no_symlink_escape(start: &Path, root_dir: &Path) -> Result<(), LocalProjectError> {
+    let Ok(root_real) = fs::canonicalize(root_dir) else {
+        return Ok(());
+    };
+    let start_real = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    if !start_real.starts_with(&root_real) {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_SYMLINK_ESCAPE",
+            "project root 밖으로 해소되는 symlink/junction 경로는 사용할 수 없습니다",
+        ));
+    }
+    Ok(())
+}
+
+fn disk_ancestor_dirs(start: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        dirs.push(dir.to_path_buf());
+        current = dir.parent();
+    }
+    dirs
+}
+
+fn disk_legacy_in_dir(dir: &Path) -> Option<PathBuf> {
+    LEGACY_ROOT_FILES
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+fn collect_disk_project_files(
+    root_dir: &Path,
+    current: &Path,
+    out: &mut Vec<VirtualProjectFileSource>,
+) -> Result<(), LocalProjectError> {
+    let mut entries = fs::read_dir(current)
+        .map_err(|err| LocalProjectError::new("E_PROJECT_DIR_READ", err.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| LocalProjectError::new("E_PROJECT_DIR_READ", err.to_string()))?;
+    entries.sort_by_key(|entry| entry.path());
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|err| LocalProjectError::new("E_PROJECT_FILE_TYPE", err.to_string()))?;
+        if file_type.is_dir() {
+            if should_skip_project_dir(&path) {
+                continue;
+            }
+            collect_disk_project_files(root_dir, &path, out)?;
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let rel_path = path
+            .strip_prefix(root_dir)
+            .map_err(|_| LocalProjectError::new("E_PROJECT_PATH", "root 밖 파일입니다"))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let normalized = normalize_project_path(&rel_path)?;
+        let utf8_text = fs::read_to_string(&path).map_err(|err| {
+            LocalProjectError::with_path(
+                "E_PROJECT_FILE_READ",
+                normalized.clone(),
+                format!("프로젝트 파일을 UTF-8로 읽을 수 없습니다: {err}"),
+            )
+        })?;
+        out.push(VirtualProjectFileSource {
+            path: normalized.clone(),
+            role: infer_project_file_role(&normalized),
+            utf8_text: canonicalize_disk_text(utf8_text),
+        });
+    }
+    Ok(())
+}
+
+fn canonicalize_disk_text(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    }
+}
+
+fn should_skip_project_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        name,
+        ".git" | "target" | "build" | "out" | "dist" | "node_modules" | ".cargo"
+    )
+}
+
+fn infer_project_file_role(path: &str) -> String {
+    if path == PROJECT_ROOT_FILE {
+        "root".to_string()
+    } else if path == PROJECT_JSON_FILE {
+        "project_json".to_string()
+    } else if path == "ddn.lock" {
+        "lock".to_string()
+    } else if path.ends_with("/gaji.toml") {
+        "gaji_manifest".to_string()
+    } else if path.ends_with(".ddn") {
+        "ddn_source".to_string()
+    } else {
+        "metadata".to_string()
+    }
+}
+
+fn ensure_no_project_json_entry_conflict_virtual(
+    files: &BTreeSet<String>,
+    file_texts: Option<&BTreeMap<String, String>>,
+    dir: &str,
+) -> Result<(), LocalProjectError> {
+    if !has_file(files, dir, PROJECT_JSON_FILE) {
+        return Ok(());
+    }
+    let Some(texts) = file_texts else {
+        return Ok(());
+    };
+    let root_path = join_project_path(dir, PROJECT_ROOT_FILE);
+    let json_path = join_project_path(dir, PROJECT_JSON_FILE);
+    let Some(root_text) = texts.get(&root_path) else {
+        return Ok(());
+    };
+    let Some(json_text) = texts.get(&json_path) else {
+        return Ok(());
+    };
+    ensure_entry_fields_match(root_text, json_text, &json_path)
+}
+
+fn ensure_project_json_entry_matches_texts(
+    texts: &BTreeMap<String, String>,
+    dir: &str,
+    root_path: &str,
+) -> Result<(), LocalProjectError> {
+    let json_path = join_project_path(dir, PROJECT_JSON_FILE);
+    let Some(root_text) = texts.get(root_path) else {
+        return Ok(());
+    };
+    let Some(json_text) = texts.get(&json_path) else {
+        return Ok(());
+    };
+    ensure_entry_fields_match(root_text, json_text, &json_path)
+}
+
+fn ensure_no_project_json_entry_conflict_disk(dir: &Path) -> Result<(), LocalProjectError> {
+    let root_path = dir.join(PROJECT_ROOT_FILE);
+    let json_path = dir.join(PROJECT_JSON_FILE);
+    if !root_path.is_file() || !json_path.is_file() {
+        return Ok(());
+    }
+    let Ok(root_text) = fs::read_to_string(root_path) else {
+        return Ok(());
+    };
+    let Ok(json_text) = fs::read_to_string(json_path) else {
+        return Ok(());
+    };
+    ensure_entry_fields_match(&root_text, &json_text, PROJECT_JSON_FILE)
+}
+
+fn ensure_entry_fields_match(
+    root_text: &str,
+    json_text: &str,
+    json_path: &str,
+) -> Result<(), LocalProjectError> {
+    let Some(root_entry) = extract_ddn_first_entry(root_text) else {
+        return Ok(());
+    };
+    let Some(json_entry) = extract_project_json_entry(json_text) else {
+        return Ok(());
+    };
+    let root_norm = normalize_project_reference(&root_entry)?;
+    let json_norm = normalize_project_reference(&json_entry)?;
+    if root_norm != json_norm {
+        return Err(LocalProjectError::with_path(
+            "E_PROJECT_BLOCK_VS_PROJECTJSON_CONFLICT",
+            json_path,
+            format!("뿌리.ddn 첫글({root_norm})과 ddn.project.json entry({json_norm})가 다릅니다"),
+        ));
+    }
+    Ok(())
+}
+
+fn extract_ddn_first_entry(text: &str) -> Option<String> {
+    let key = text.find("첫글")?;
+    let after_key = &text[key..];
+    let colon = after_key.find(':')?;
+    let after_colon = &after_key[colon + 1..];
+    extract_first_quoted_string(after_colon)
+}
+
+fn extract_project_json_entry(text: &str) -> Option<String> {
+    let value: JsonValue = serde_json::from_str(text).ok()?;
+    for key in ["entry_path", "entry", "first", "첫글"] {
+        if let Some(entry) = value.get(key).and_then(|item| item.as_str()) {
+            return Some(entry.to_string());
+        }
+    }
+    value
+        .get("targets")
+        .and_then(|targets| targets.get("앱"))
+        .and_then(|item| item.as_str())
+        .map(ToString::to_string)
+}
+
+fn extract_first_quoted_string(text: &str) -> Option<String> {
+    let start = text.find('"')?;
+    let rest = &text[start + 1..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn normalize_project_reference(raw: &str) -> Result<String, LocalProjectError> {
+    let trimmed = raw.trim().trim_start_matches("./");
+    normalize_project_path(trimmed)
+}
+
+fn normalize_project_reference_allow_root(raw: &str) -> Result<String, LocalProjectError> {
+    let trimmed = raw.trim();
+    if trimmed == "." || trimmed == "./" {
+        return Ok(String::new());
+    }
+    normalize_project_reference(trimmed)
+}
+
+fn contains_project_block(text: &str) -> bool {
+    Lexer::new(text)
+        .tokenize()
+        .map(|tokens| tokens.windows(2).any(|pair| pair[0].raw == "프로젝트" && matches!(pair[1].kind, TokenKind::LBrace)))
+        .unwrap_or(false)
+}
+
+fn extract_project_block(text: &str) -> Option<&str> {
+    let project_pos = text.find("프로젝트")?;
+    let open_rel = text[project_pos..].find('{')?;
+    let open = project_pos + open_rel;
+    let close = find_matching_brace(text, open)?;
+    Some(&text[open + 1..close])
+}
+
+fn extract_named_block<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let name_pos = text.find(name)?;
+    let open_rel = text[name_pos..].find('{')?;
+    let open = name_pos + open_rel;
+    let close = find_matching_brace(text, open)?;
+    Some(&text[open + 1..close])
+}
+
+fn extract_named_block_range(text: &str, name: &str) -> Option<(usize, usize)> {
+    let name_pos = text.find(name)?;
+    let open_rel = text[name_pos..].find('{')?;
+    let open = name_pos + open_rel;
+    let close = find_matching_brace(text, open)?;
+    Some((open + 1, close))
+}
+
+fn find_named_block_key_span(text: &str, block_name: &str, key: &str) -> Option<(usize, usize)> {
+    let (start, end) = extract_named_block_range(text, block_name)?;
+    let block = &text[start..end];
+    for (line_offset, raw_line) in block.split_inclusive('\n').scan(0usize, |offset, line| {
+        let current = *offset;
+        *offset += line.len();
+        Some((current, line))
+    }) {
+        let trimmed_start = raw_line.len() - raw_line.trim_start().len();
+        let line = raw_line.trim().trim_end_matches('.');
+        let raw_key = line
+            .split_once(':')
+            .map(|(raw_key, _)| raw_key)
+            .unwrap_or(line);
+        let key_start_in_line = trimmed_start + raw_key.find(raw_key.trim()).unwrap_or(0);
+        let key_text = raw_key.trim();
+        if key_text == key {
+            let span_start = start + line_offset + key_start_in_line;
+            return Some((span_start, span_start + key_text.len()));
+        }
+    }
+    None
+}
+
+fn find_matching_brace(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in text.char_indices().skip_while(|(idx, _)| *idx < open) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+fn extract_ddn_string_field(block: &str, name: &str) -> Option<String> {
+    let name_pos = block.find(name)?;
+    let after_name = &block[name_pos + name.len()..];
+    let colon = after_name.find(':')?;
+    extract_first_quoted_string(&after_name[colon + 1..])
+}
+
+fn parse_string_pairs_from_named_block(
+    project_block: &str,
+    name: &str,
+) -> Result<BTreeMap<String, String>, LocalProjectError> {
+    let Some(block) = extract_named_block(project_block, name) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for raw_line in block.lines() {
+        let line = raw_line.trim().trim_end_matches('.');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value_part)) = line.split_once(':') else {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_BLOCK_UNSUPPORTED",
+                format!("{name} 블록의 항목은 key: \"value\" 형식이어야 합니다"),
+            ));
+        };
+        let Some(value) = extract_first_quoted_string(value_part) else {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_BLOCK_UNSUPPORTED",
+                format!("{name} 블록의 값은 문자열이어야 합니다"),
+            ));
+        };
+        let key = key.trim().to_string();
+        if out.insert(key.clone(), value).is_some() {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_BLOCK_DUPLICATE_KEY",
+                format!("{name} 블록에 중복 키가 있습니다: {key}"),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_string_pair_list_from_named_block(
+    project_block: &str,
+    name: &str,
+) -> Result<Vec<(String, String)>, LocalProjectError> {
+    let Some(block) = extract_named_block(project_block, name) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for raw_line in block.lines() {
+        let line = raw_line.trim().trim_end_matches('.');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value_part)) = line.split_once(':') else {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_BLOCK_UNSUPPORTED",
+                format!("{name} 블록의 항목은 key: \"value\" 형식이어야 합니다"),
+            ));
+        };
+        let Some(value) = extract_first_quoted_string(value_part) else {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_BLOCK_UNSUPPORTED",
+                format!("{name} 블록의 값은 문자열이어야 합니다"),
+            ));
+        };
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            return Err(LocalProjectError::new(
+                "E_PROJECT_BLOCK_UNSUPPORTED",
+                format!("{name} 블록의 key는 비어 있을 수 없습니다"),
+            ));
+        }
+        out.push((key, value));
+    }
+    Ok(out)
+}
+
+fn load_gaji_manifest_for_path(
+    path: &str,
+    text_by_path: &BTreeMap<String, String>,
+) -> Result<ParsedGajiManifest, LocalProjectError> {
+    let id_from_path = gaji_id_from_vendor_path(path)?.to_string();
+    let manifest_path = join_project_path(path, "gaji.toml");
+    let text = text_by_path.get(&manifest_path).ok_or_else(|| {
+        LocalProjectError::with_path(
+            "E_GAJI_MANIFEST_MISSING",
+            manifest_path.clone(),
+            "vendored 가지의 gaji.toml이 없습니다",
+        )
+    })?;
+    let mut manifest = parse_gaji_manifest_text(&manifest_path, text)?;
+    if manifest.id != id_from_path {
+        return Err(LocalProjectError::with_path(
+            "E_GAJI_ID_PATH_MISMATCH",
+            manifest_path,
+            format!(
+                "gaji id({})와 vendor path({id_from_path})가 다릅니다",
+                manifest.id
+            ),
+        ));
+    }
+    manifest.package_sha256 = gaji_package_sha256(path, text_by_path);
+    Ok(manifest)
+}
 
 fn collect_gaji_dependencies(
     path: &str,
@@ -1802,504 +4023,7 @@ fn gaji_package_sha256(prefix: &str, text_by_path: &BTreeMap<String, String>) ->
     sha256_hex(input.as_bytes())
 }
 
-#[derive(Debug, Clone)]
-struct CurrentModuleDirectives {
-    imports: Vec<ParsedImport>,
-    exports: Vec<ParsedExport>,
-}
-
-fn parse_unlinked_work_module(
-    source: &str, path: &str,
-) -> Result<ddonirang_lang::CanonProgram, ddonirang_lang::ParseError> {
-    parse_unlinked_work_module_selected(source,path,None)
-}
-fn parse_unlinked_work_module_selected(source:&str,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ddonirang_lang::CanonProgram,ddonirang_lang::ParseError>{
-    parse_unlinked_work_module_with_headers(source,path,j1,&[])
-}
-fn parse_unlinked_work_module_with_headers(source:&str,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>,headers:&[String])->Result<ddonirang_lang::CanonProgram,ddonirang_lang::ParseError>{
-    if let Some(profile)=j1{return ddonirang_lang::Parser::parse_unlinked_j1_module(source,path,profile);}
-
-    let (mut lexer, _) = Lexer::with_korean_source_header(source).map_err(|error| ddonirang_lang::ParseError {
-        span: Span::new(error.pos,error.pos+1),message:error.message,
-    })?;
-    let tokens = lexer.tokenize().map_err(|error| ddonirang_lang::ParseError {
-        span: Span::new(error.pos, error.pos + 1), message: error.message,
-    })?;
-    ddonirang_lang::Parser::new_v25_with_mode(tokens, ParseMode::Strict)
-        .parse_unlinked_module_with_schema_headers(source.to_string(), path.to_string(),headers)
-}
-
-#[cfg(test)]
-mod r20_unlinked_header_tests {
-    use super::*;
-    #[test]
-    fn r20_unlinked_header_uses_original_source_epoch_and_spans() {
-        let source="#!한국어\r\n// 日本語 위치\r\n(값:나눔수~을) 두배하다:나눔수:셈씨 := { 두배하다 <- 값 + 값. }.\r\n";
-        let parsed=parse_unlinked_work_module(source,"두배.ddn").unwrap();
-        assert_eq!(parsed.origin.source,source);assert_eq!(parsed.source_epoch,ddonirang_lang::SourceEpoch::V25);
-        let TopLevelItem::SeedDef(seed)=&parsed.items[0];
-        assert!(source.get(seed.span.start..seed.span.end).unwrap().contains("두배하다"));
-        assert!(parse_unlinked_work_module("#!日本語\n값 <- 1.","unknown.ddn").is_err());
-        assert!(parse_unlinked_work_module("#!한국어\n#!한국어\n값 <- 1.","duplicate.ddn").is_err());
-    }
-}
-
-pub(crate) fn resolve_work_import_source_path(
-    source: &VirtualProjectSource, module_name: &str,
-) -> Result<String, LocalProjectError> {
-    build_project_graph(source.clone())?.module_paths.get(module_name).cloned()
-        .ok_or_else(|| LocalProjectError::new("E_MODULE_MISSING",
-            format!("모듬에 선언하지 않은 모듈입니다: {module_name}")))
-}
-
-fn is_model_recipe_dependency(source: &VirtualProjectSource, graph: &LocalProjectGraph,
-    target: &str) -> Result<bool, LocalProjectError> {
-    for (module, paths) in &graph.module_sources {
-        if !paths.iter().any(|path| source.files.iter().any(|file|
-            file.path == *path && ddonirang_lang::has_model_surface(&file.utf8_text))) { continue; }
-        let head = &graph.module_paths[module];
-        // 그래프 경로는 정규화되지만 여기서는 원래 파일 레코드를 읽는다.
-        // 비정규 머리 경로로 원문을 찾지 못해도 패닉 대신 기존 오류를 반환한다.
-        let text = &source.files.iter().find(|file| file.path == *head)
-            .ok_or_else(|| LocalProjectError::with_path(
-                "E_PROJECT_MODULE_SOURCE_MISSING", head,
-                "정규 모듈 머리와 일치하는 원문 파일이 없습니다"))?.utf8_text;
-        let tokens = Lexer::new(text).tokenize().map_err(|error|
-            LocalProjectError::with_path("E_PROJECT_MODULE_PARSE", head, error.message))?;
-        // This pass only identifies an explicit named dependency. The normal
-        // directive pass below still validates the true public definitions.
-        let candidates = tokens.iter().filter_map(|token| match &token.kind {
-            TokenKind::Ident(name) | TokenKind::Josa(name) => Some(name.clone()), _ => None });
-        let context = ModuleDirectiveContext::default()
-            .with_known_imports(graph.module_paths.keys().cloned()).with_public_definitions(candidates);
-        if let Ok(prefix) = parse_module_directive_prefix(text, head, &context) {
-            if prefix.imports.iter().flat_map(|directive| &directive.entries).any(|entry| entry.target == target) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-pub(crate) fn resolve_work_project_module_directives(
-    source: &VirtualProjectSource, path: &str,
-) -> Result<ProjectModuleDirectives, LocalProjectError> {
-    resolve_work_project_module_directives_selected(source,path,None)
-}
-pub(crate) fn resolve_work_project_module_directives_with_j1_profile(source:&VirtualProjectSource,path:&str,profile:ddonirang_lang::ddl::CheckedJ1Profile)->Result<ProjectModuleDirectives,LocalProjectError>{
-    resolve_work_project_module_directives_selected(source,path,Some(profile))
-}
-fn module_schema_headers(source:&VirtualProjectSource,graph:&LocalProjectGraph,module:&str,paths:&[String],j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<Vec<String>,LocalProjectError>{
-    let mut headers=BTreeSet::new();
-    if j1.is_some()||is_model_recipe_dependency(source,graph,module)?{return Ok(Vec::new());}
-    for file in &source.files{
-        let path=normalize_project_path(&file.path)?;
-        if !paths.contains(&path){continue;}
-        let masked=mask_module_metadata_blocks(&file.utf8_text)?;
-        if masked.trim().is_empty()||ddonirang_lang::has_model_surface(&masked){continue;}
-        headers.extend(ddonirang_lang::Parser::discover_schema_header_names(&masked).map_err(|e|
-            LocalProjectError::with_path_span("E_PROJECT_MODULE_PARSE",&path,e.message,(e.span.start,e.span.end)))?);
-    }
-    Ok(headers.into_iter().collect())
-}
-fn resolve_work_project_module_directives_selected(source:&VirtualProjectSource,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ProjectModuleDirectives,LocalProjectError>{
-    let graph = build_project_graph_selected(source.clone(),j1)?;
-    let path = normalize_project_path(path)?;
-    let (module, closure) = graph.module_sources.iter().find(|(_, paths)| paths.contains(&path))
-        .ok_or_else(|| LocalProjectError::with_path("E_PROJECT_UNDECLARED_SOURCE", &path,
-            "모듈에 선언하지 않은 원문입니다"))?;
-    let texts = source.files.iter().map(|file| Ok((normalize_project_path(&file.path)?, &file.utf8_text)))
-        .collect::<Result<BTreeMap<_, _>, LocalProjectError>>()?;
-    let mut definitions = BTreeSet::new();
-    let headers=module_schema_headers(source,&graph,module,closure,j1)?;
-    for source_path in closure {
-        let masked = if j1.is_some(){texts[source_path].to_string()}else{mask_module_metadata_blocks(texts[source_path])?};
-        if masked.trim().is_empty() { continue; }
-        if ddonirang_lang::has_model_surface(&masked) {
-            let model = ddonirang_lang::parse_model_program_with_source_file(&masked, source_path)
-                .map_err(|error| LocalProjectError::with_path_span(error.candidate_code, source_path,
-                    error.message, (error.span.start, error.span.end)))?;
-            definitions.extend(model.ir.definitions.into_iter().map(|definition| definition.name));
-            continue;
-        }
-        if is_model_recipe_dependency(source, &graph, module)? {
-            let recipes = ddonirang_lang::parse_model_recipe_library_with_source_file(&masked, source_path)
-                .map_err(|error| LocalProjectError::with_path_span(error.candidate_code, source_path,
-                    error.message, (error.span.start, error.span.end)))?;
-            definitions.extend(recipes.into_iter().map(|recipe| recipe.name));
-            continue;
-        }
-        let program = parse_unlinked_work_module_with_headers(&masked, source_path,j1,&headers)
-            .map_err(|error| {
-                let span = (error.span.start, error.span.end);
-                let code = if error.code() == "E_PARSE" { "E_PROJECT_MODULE_PARSE" } else { error.code() };
-                let mut failure = LocalProjectError::with_path_span(code, source_path, error.message.clone(), span);
-                if j1.is_some() {
-                    let mut diagnostic = failure.clone().into_execution_diagnostic();
-                    diagnostic.code = error.j1_source_code();
-                    diagnostic.phase = "lang_parse";
-                    failure.cause = Some(Box::new(diagnostic));
-                }
-                failure
-            })?;
-        for item in program.items {
-            let TopLevelItem::SeedDef(seed) = item;
-            definitions.insert(seed.canonical_name);
-            // The parser stores top-level declaration blocks in the synthetic
-            // tick seed. Only those blocks (outside the authored seed span)
-            // contribute module definitions, never ordinary callable locals.
-            if let Some(body) = seed.body {
-                for statement in body.stmts {
-                    if let Stmt::DeclBlock { items, span, .. } = statement {
-                        if span.start <= seed.span.start {
-                            definitions.extend(items.into_iter().map(|item| item.name));
-                        }
-                    }
-                }
-            }
-        }
-        for statement in program.root_stmts {
-            if let Stmt::Definition { name, .. } | Stmt::DerivedBinding {name,..} = statement { definitions.insert(name); }
-            else if let Stmt::DeclBlock { items, .. } = statement {
-                definitions.extend(items.into_iter().map(|item| item.name));
-            }
-        }
-    }
-    let head = &graph.module_paths[module];
-    let lexer=match j1{Some(profile)=>Lexer::with_j1_profile(texts[head],profile),None=>Lexer::with_korean_source_header(texts[head]).map(|(lexer,_)|lexer)};
-    let mut head_lexer=lexer.map_err(|error|LocalProjectError::with_path("E_PROJECT_MODULE_PARSE",head,error.message))?;
-    let head_tokens = head_lexer.tokenize().map_err(|error|
-        LocalProjectError::with_path("E_PROJECT_MODULE_PARSE", head, error.message))?;
-    let mut aliases = BTreeSet::new();
-    let mut segment_start = 0;
-    for (index, token) in head_tokens.iter().enumerate() {
-        if matches!(&token.kind, TokenKind::Ident(name) | TokenKind::Josa(name) if name == if j1.is_some(){"使用"}else{"쓰임"}) {
-            for pair in head_tokens[segment_start..index].windows(2) {
-                if matches!(pair[1].kind, TokenKind::Equals) {
-                    if let TokenKind::Ident(name) | TokenKind::Josa(name) = &pair[0].kind {
-                        if !aliases.insert(name.clone()) {
-                            return Err(LocalProjectError::with_path_span("E_IMPORT_ALIAS_DUPLICATE", head,
-                                format!("쓰임 이름이 중복됩니다: {name}"), (pair[0].span.start, pair[0].span.end)));
-                        }
-                    }
-                }
-            }
-            segment_start = index + 1;
-        }
-    }
-    if !matches!(head_tokens.first().map(|token| &token.kind), Some(TokenKind::LParen)) {
-        return Ok(ProjectModuleDirectives { imports: Vec::new(), exports: Vec::new(), typed_current: true });
-    }
-    let context = ModuleDirectiveContext::default()
-        .with_known_imports(graph.module_paths.keys().cloned())
-        .with_public_definitions(definitions);
-    let prefix=match j1{Some(profile)=>ddonirang_lang::module_directive::parse_module_directive_prefix_with_j1_profile(texts[head],head,&context,profile),None=>parse_module_directive_prefix(texts[head],head,&context)};
-    let parsed = prefix
-        .map_err(|error| {
-            let code = if error.message.contains("E_RD457_IMPORT_TARGET_UNKNOWN") { "E_MODULE_MISSING" }
-                else if error.message.contains("DUPLICATE") { "E_IMPORT_ALIAS_DUPLICATE" }
-                else { "E_CURRENT_MODULE_DIRECTIVE" };
-            let span = if matches!(code, "E_MODULE_MISSING" | "E_IMPORT_ALIAS_DUPLICATE") {
-                head_tokens.windows(2).filter(|pair|
-                    pair[0].span.start >= error.span.start && pair[0].span.end <= error.span.end
-                    && matches!(pair[1].kind, TokenKind::Equals)
-                    && matches!(pair[0].kind, TokenKind::Ident(_) | TokenKind::Josa(_)))
-                    .last().map(|pair| (pair[0].span.start, pair[0].span.end))
-                    .unwrap_or((error.span.start, error.span.end))
-            } else { (error.span.start, error.span.end) };
-            let mut failure = LocalProjectError::with_path_span(code, head, error.message, span);
-            if j1.is_some() && code == "E_MODULE_MISSING" {
-                let mut diagnostic = failure.clone().into_execution_diagnostic();
-                diagnostic.span = Some((error.span.start, error.span.end));
-                failure.cause = Some(Box::new(diagnostic));
-            }
-            failure
-        })?;
-    Ok(ProjectModuleDirectives {
-        imports: parsed.imports.into_iter().flat_map(|directive| directive.entries)
-            .map(|entry| ParsedImport { alias: entry.local_name, source: entry.target }).collect(),
-        exports: parsed.exports.into_iter().flat_map(|directive| directive.entries)
-            .map(|entry| ParsedExport { external_name: entry.local_name, internal_name: entry.target }).collect(),
-        typed_current: true,
-    })
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ProjectModuleDirectives {
-    pub imports: Vec<ParsedImport>,
-    pub exports: Vec<ParsedExport>,
-    pub typed_current: bool,
-}
-
-/// The current supported Project frontdoor must reject retired L11 brace
-/// declarations before graph/link processing can interpret them as metadata.
-/// This token-level check shares the parser's lexical boundary: strings and
-/// comments have no `Ident + LBrace` token pair, so they remain ordinary data.
-fn validate_current_project_sources_before_link(
-    source: &VirtualProjectSource,
-) -> Result<(), LocalProjectError> {
-    for file in &source.files {
-        if file.role != "ddn_source" {
-            continue;
-        }
-        reject_source_bom(&file.utf8_text, Some(&file.path))?;
-        let tokens = Lexer::new(&file.utf8_text).tokenize().map_err(|error| {
-            LocalProjectError::with_path(
-                "E_PROJECT_ENTRY_PARSE",
-                file.path.clone(),
-                format!("current module source 토큰화 실패: {}", error.message),
-            )
-        })?;
-        for pair in tokens.windows(2) {
-            let legacy_name = match &pair[0].kind {
-                TokenKind::Ident(name) | TokenKind::Josa(name) => {
-                    matches!(name.as_str(), "쓰임" | "드러냄" | "공개")
-                }
-                _ => false,
-            };
-            if legacy_name && matches!(pair[1].kind, TokenKind::LBrace) {
-                return Err(LocalProjectError::with_path_span(
-                    "E_V25_DEFINITION_MIGRATION_REQUIRED",
-                    file.path.clone(),
-                    "V25에서는 이전 brace형 L11 선언을 사용할 수 없습니다. `(<항목>=value) 쓰임.` 또는 `(<항목>=value) 드러냄.`처럼 현재 typed directive를 사용하세요",
-                    (pair[0].span.start, pair[1].span.end),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn current_module_directives(
-    text: &str,
-    path: &str,
-    text_by_path: &BTreeMap<String, String>,
-) -> Result<Option<CurrentModuleDirectives>, LocalProjectError> {
-    reject_source_bom(text, Some(path))?;
-    // A current module directive always begins with its parenthesized typed
-    // surface.  Other project custody (including historical brace inputs)
-    // stays on its existing explicit parser path; it is never a fallback for
-    // a current typed document.
-    let tokens = Lexer::new(text).tokenize().map_err(|error| {
-        LocalProjectError::with_path(
-            "E_PROJECT_ENTRY_PARSE",
-            path,
-            format!("current module source 토큰화 실패: {}", error.message),
-        )
-    })?;
-    if !matches!(
-        tokens.first().map(|token| &token.kind),
-        Some(TokenKind::LParen)
-    ) {
-        return Ok(None);
-    }
-
-    let mut known_import_targets = BTreeSet::new();
-    for candidate_path in text_by_path.keys() {
-        let stem = candidate_path
-            .strip_suffix(".ddn")
-            .unwrap_or(candidate_path);
-        known_import_targets.insert(stem.to_string());
-        known_import_targets.insert(candidate_path.to_string());
-        known_import_targets.insert(format!("./{stem}"));
-        known_import_targets.insert(format!("./{candidate_path}"));
-    }
-
-    // The shared typed parser owns directive syntax and spans.  Its registry
-    // preflight receives lexer-derived candidates only so the parser can read
-    // the declaration tail; actual export authority is then checked against
-    // the typed declaration AST below, rather than by a local string parser.
-    let mut lexical_candidates = BTreeSet::new();
-    for token in tokens {
-        if let TokenKind::Ident(name) | TokenKind::Josa(name) = token.kind {
-            lexical_candidates.insert(name);
-        }
-    }
-    let context = ModuleDirectiveContext::default()
-        .with_known_imports(known_import_targets)
-        .with_public_definitions(lexical_candidates);
-    let parsed = parse_module_directive_prefix(text, path, &context).map_err(|error| {
-        LocalProjectError::with_path_span(
-            "E_CURRENT_MODULE_DIRECTIVE",
-            path,
-            error.message,
-            (error.span.start, error.span.end),
-        )
-    })?;
-
-    if let Some(request)=parsed.imports.as_ref().and_then(|directive|directive.translation.as_ref()){
-        return Err(LocalProjectError::with_path_span("E_DDL_ACTIVATION_SUPPLY_REQUIRED",path,
-            "옮김 요청에는 실제 원본 모듈의 공개 DDL과 등록된 정확 말씨 판본 공급이 필요합니다",(request.span.start,request.span.end)));
-    }
-    let declared_names = if parsed.exports.is_some() {
-        let program = ddonirang_lang::parse_v25_with_mode(&parsed.declaration_source, path, ParseMode::Strict)
-            .map_err(|error| {
-                LocalProjectError::with_path_span(
-                    "E_CURRENT_MODULE_DECLARATION",
-                    path,
-                    error.message,
-                    (error.span.start, error.span.end),
-                )
-            })?;
-        program.items
-            .iter()
-            .map(|item| match item {
-                TopLevelItem::SeedDef(seed) => seed.canonical_name.clone(),
-            })
-            .chain(program.root_stmts.iter().filter_map(|stmt| match stmt {
-                Stmt::Definition { name, .. } => Some(name.clone()),
-                // Binding/rebinding is not a new exported definition.
-                _ => None,
-            }))
-            .collect::<BTreeSet<_>>()
-    } else {
-        BTreeSet::new()
-    };
-    let imports = parsed
-        .imports
-        .as_ref()
-        .map(|directive| {
-            directive
-                .entries
-                .iter()
-                .map(|entry| ParsedImport {
-                    alias: entry.local_name.clone(),
-                    source: entry.target.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let exports = parsed
-        .exports
-        .as_ref()
-        .map(|directive| {
-            directive
-                .entries
-                .iter()
-                .map(|entry| {
-                    if !declared_names.contains(&entry.target) {
-                        return Err(LocalProjectError::with_path(
-                            "E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN",
-                            path,
-                            format!(
-                                "{}는 이 module의 typed DefinitionIdentity가 아닙니다",
-                                entry.target
-                            ),
-                        ));
-                    }
-                    Ok(ParsedExport {
-                        external_name: entry.local_name.clone(),
-                        internal_name: entry.target.clone(),
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
-    Ok(Some(CurrentModuleDirectives { imports, exports }))
-}
-
-/// A resolved location request, deliberately not an activated/exported DDL.
-/// The caller retains its actual original ModuleIdentity and must obtain the
-/// profile registry and module's public DDL owner before execution admission.
-#[derive(Debug,Clone)]
-pub(crate) struct FirstCallableModuleTranslationRequest {
-    pub head:String,
-    pub closure:Vec<String>,
-    pub request:ddonirang_lang::module_directive::ModuleTranslationRequest,
-    pub binding:ddonirang_lang::module_directive::ModuleDirectiveEntry,
-}
-pub(crate) fn resolve_first_callable_module_translation_request(
-    text:&str,path:&str,original:&VirtualProjectSource,expected_head:&str,
-    first:&ddonirang_lang::parser::RegisteredFirstCallableContext,
-)->Result<FirstCallableModuleTranslationRequest,LocalProjectError>{
-    let graph=build_project_graph(original.clone())?;
-    let texts=original.files.iter().map(|file|(file.path.clone(),file.utf8_text.clone())).collect::<BTreeMap<_,_>>();
-    let mut targets=graph.module_paths.keys().cloned().collect::<BTreeSet<_>>();
-    for name in texts.keys(){targets.insert(name.clone());targets.insert(format!("./{name}"));if let Some(stem)=name.strip_suffix(".ddn"){targets.insert(stem.into());targets.insert(format!("./{stem}"));}}
-    let parsed=ddonirang_lang::module_directive::parse_module_directive_prefix_with_first_callable_context(text,path,&ModuleDirectiveContext::default().with_known_imports(targets),first)
-        .map_err(|e|LocalProjectError::with_path_span("E_DDL_ACTIVATION_PARSE",path,e.message,(e.span.start,e.span.end)))?;
-    let binding=parsed.imports.ok_or_else(||LocalProjectError::with_path("E_DDL_ACTIVATION_REQUIRED",path,"옮김이 선언된 쓰임이 없습니다"))?;
-    let request=binding.translation.ok_or_else(||LocalProjectError::with_path("E_DDL_ACTIVATION_REQUIRED",path,"쓰임만으로 말씨를 활성화하지 않습니다"))?;
-    let entry=&binding.entries[0];
-    let head=if graph.module_paths.contains_key(&entry.target){resolve_work_import_source_path(original,&entry.target)?}
-        else{resolve_import_source_path(path,&entry.target)?};
-    let (module,closure)=graph.module_sources.iter().find(|(name,_)|graph.module_paths[*name]==head)
-        .ok_or_else(||LocalProjectError::with_path("E_DDL_ORIGINAL_MODULE_REQUIRED",path,"기존 모듈 그래프에 결속되지 않은 대상입니다"))?;
-    if head!=expected_head || !texts.contains_key(&head){return Err(LocalProjectError::with_path("E_DDL_ORIGINAL_MODULE_MISMATCH",path,"옮김 대상이 실제 선택 원본 모듈과 다릅니다"));}
-    // Existing graph already checks dependency/cycle/closure rules. Do not
-    // redirect locators, probe the disk or make a path-based identity.
-    let _=module;
-    Ok(FirstCallableModuleTranslationRequest{head,closure:closure.clone(),request,binding:entry.clone()})
-}
-
-pub(crate) fn resolve_public_callable_module_translation_request(
-    text:&str,path:&str,original:&VirtualProjectSource,expected_head:&str,
-    first:&ddonirang_lang::parser::RegisteredPublicCallableContext,
-)->Result<FirstCallableModuleTranslationRequest,LocalProjectError>{
-    resolve_public_callable_module_translation_request_selected(text,path,original,expected_head,first,None,Default::default())
-}
-pub(crate) fn resolve_public_callable_module_translation_request_selected(text:&str,path:&str,original:&VirtualProjectSource,expected_head:&str,first:&ddonirang_lang::parser::RegisteredPublicCallableContext,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>,public_targets:BTreeSet<String>)->Result<FirstCallableModuleTranslationRequest,LocalProjectError>{
-    let graph=build_project_graph_selected(original.clone(),j1)?;
-    let texts=original.files.iter().map(|file|(file.path.clone(),file.utf8_text.clone())).collect::<BTreeMap<_,_>>();
-    let mut targets=graph.module_paths.keys().cloned().collect::<BTreeSet<_>>();
-    for name in texts.keys(){targets.insert(name.clone());targets.insert(format!("./{name}"));if let Some(stem)=name.strip_suffix(".ddn"){targets.insert(stem.into());targets.insert(format!("./{stem}"));}}
-    let scope=ModuleDirectiveContext::default().with_known_imports(targets)
-        .with_public_definitions(public_targets);
-    let parsed=ddonirang_lang::module_directive::parse_module_directive_prefix_with_public_callable_context(text,path,&scope,first)
-        .map_err(|e|{
-            let code=if e.message.starts_with("E_MULTILANG_SUCCESSOR_HEADER_SCOPE:") {
-                "E_MULTILANG_SUCCESSOR_HEADER_SCOPE"
-            } else {
-                "E_DDL_ACTIVATION_PARSE"
-            };
-            LocalProjectError::with_path_span(code,path,e.message,(e.span.start,e.span.end))
-        })?;
-    let binding=parsed.imports.ok_or_else(||LocalProjectError::with_path("E_DDL_ACTIVATION_REQUIRED",path,"옮김이 선언된 쓰임이 없습니다"))?;
-    let request=binding.translation.ok_or_else(||LocalProjectError::with_path("E_DDL_ACTIVATION_REQUIRED",path,"쓰임만으로 말씨를 활성화하지 않습니다"))?;
-    if binding.entries.len()!=1{return Err(LocalProjectError::with_path("E_DDL_ACTIVATION_OWNER_OR_PROFILE",path,"정확한 한 모듈·말씨·판본이 필요합니다"));}
-    if request.target_language!=first.profile().canonical_name()||request.target_version!=first.profile().version(){
-        return Err(LocalProjectError::with_path_span("E_DDL_ACTIVATION_OWNER_OR_PROFILE",path,"정확한 한 모듈·말씨·판본이 필요합니다",(request.span.start,request.span.end)));
-    }
-    let entry=&binding.entries[0];
-    let head=if graph.module_paths.contains_key(&entry.target){if j1.is_some(){graph.module_paths[&entry.target].clone()}else{resolve_work_import_source_path(original,&entry.target)?}}
-        else{resolve_import_source_path(path,&entry.target)?};
-    let (module,closure)=graph.module_sources.iter().find(|(name,_)|graph.module_paths[*name]==head)
-        .ok_or_else(||LocalProjectError::with_path("E_DDL_ORIGINAL_MODULE_REQUIRED",path,"기존 모듈 그래프에 결속되지 않은 대상입니다"))?;
-    if head!=expected_head || !texts.contains_key(&head){return Err(LocalProjectError::with_path_span("E_DDL_ORIGINAL_MODULE_MISMATCH",path,"옮김 대상이 실제 선택 원본 모듈과 다릅니다",(binding.span.start,binding.span.end)));}
-    // Existing graph already checks dependency/cycle/closure rules. Do not
-    // redirect locators, probe the disk or make a path-based identity.
-    let _=module;
-    Ok(FirstCallableModuleTranslationRequest{head,closure:closure.clone(),request,binding:entry.clone()})
-}
-
-/// Resolve a module's import/export metadata through the current typed
-/// directive owner when the source begins with the current parenthesized
-/// surface. Historical block custody remains explicit and never becomes a
-/// fallback for a typed document.
-pub(crate) fn resolve_project_module_directives(
-    text: &str,
-    path: &str,
-    text_by_path: &BTreeMap<String, String>,
-) -> Result<ProjectModuleDirectives, LocalProjectError> {
-    match current_module_directives(text, path, text_by_path)? {
-        Some(current) => Ok(ProjectModuleDirectives {
-            imports: current.imports,
-            exports: current.exports,
-            typed_current: true,
-        }),
-        None => Ok(ProjectModuleDirectives {
-            imports: parse_imports(text, path)?,
-            exports: parse_exports(text, path)?,
-            typed_current: false,
-        }),
-    }
-}
-
-pub(crate) fn parse_imports(
-    text: &str,
-    path: &str,
-) -> Result<Vec<ParsedImport>, LocalProjectError> {
+fn parse_imports(text: &str, path: &str) -> Result<Vec<ParsedImport>, LocalProjectError> {
     let pairs = parse_string_pair_list_from_named_block(text, "쓰임")?;
     let mut imports = Vec::new();
     for (alias, source) in pairs {
@@ -2315,10 +4039,7 @@ pub(crate) fn parse_imports(
     Ok(imports)
 }
 
-pub(crate) fn parse_exports(
-    text: &str,
-    path: &str,
-) -> Result<Vec<ParsedExport>, LocalProjectError> {
+fn parse_exports(text: &str, path: &str) -> Result<Vec<ParsedExport>, LocalProjectError> {
     let Some(block) =
         extract_named_block(text, "드러냄").or_else(|| extract_named_block(text, "공개"))
     else {
@@ -2362,23 +4083,42 @@ fn collect_alias_show_requests_from_ast(
     text: &str,
     path: &str,
 ) -> Result<Vec<AliasShowRequest>, LocalProjectError> {
-    let masked = mask_module_metadata_blocks(text)?;
-    if masked.trim().is_empty() {
+    let stripped = strip_module_metadata_blocks(text)?;
+    if stripped.trim().is_empty() {
         return Ok(Vec::new());
     }
-    if ddonirang_lang::has_model_surface(&masked) {
-        runtime_surface::execution_envelope_from_source_with_profile(
-            &masked, path, Some(1),
-            Some(crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY),
+    let prepared = runtime_surface::prepare_source_for_execution(&stripped).map_err(|err| {
+        LocalProjectError::with_path(
+            "E_PROJECT_ENTRY_PARSE",
+            path,
+            format!("entry DDN 전처리 실패: {err}"),
         )
-            .map_err(LocalProjectError::from_execution_diagnostic)?;
-        return Ok(Vec::new());
+    })?;
+    let program =
+        ddonirang_lang::parse_with_mode(&prepared.execution_source, path, ParseMode::Strict)
+            .map_err(|err| {
+                LocalProjectError::with_path(
+                    "E_PROJECT_ENTRY_PARSE",
+                    path,
+                    format!("entry DDN 파싱 실패: {}", err.message),
+                )
+            })?;
+    let mut requests = Vec::new();
+    for item in &program.items {
+        let TopLevelItem::SeedDef(seed) = item;
+        if let Some(body) = &seed.body {
+            collect_alias_show_requests_from_body(body, &mut requests)?;
+        }
     }
-    // Import projection discovery must not execute call binding before the
-    // linker has supplied imported callable definitions. The shared lexer is
-    // sufficient for the exact `alias.symbol 보여주기` surface and preserves
-    // original byte spans for later linker diagnostics.
-    collect_alias_show_requests_from_tokens(&masked)
+    for request in collect_alias_show_requests_from_tokens(&stripped)? {
+        if !requests
+            .iter()
+            .any(|existing| existing.alias == request.alias && existing.symbol == request.symbol)
+        {
+            requests.push(request);
+        }
+    }
+    Ok(requests)
 }
 
 fn collect_alias_show_requests_from_tokens(
@@ -2414,7 +4154,6 @@ fn collect_alias_show_requests_from_tokens(
         requests.push(AliasShowRequest {
             alias: alias.to_string(),
             symbol: symbol.to_string(),
-            source_span: Some((left.span.start, right.span.end)),
         });
     }
     Ok(requests)
@@ -2426,15 +4165,6 @@ fn collect_alias_show_requests_from_body(
 ) -> Result<(), LocalProjectError> {
     for stmt in &body.stmts {
         match stmt {
-            Stmt::SumDefinition { .. } => {}
-            Stmt::SumMatch { arms, default_body, .. } => {
-                for arm in arms {
-                    collect_alias_show_requests_from_body(&arm.body, requests)?;
-                }
-                if let Some(body) = default_body {
-                    collect_alias_show_requests_from_body(body, requests)?;
-                }
-            }
             Stmt::Show { expr, .. } => {
                 if let Some(request) = alias_show_request_from_expr(expr)? {
                     requests.push(request);
@@ -2484,15 +4214,11 @@ fn collect_alias_show_requests_from_body(
                 collect_alias_show_requests_from_body(else_body, requests)?;
             }
             Stmt::DeclBlock { .. }
-            | Stmt::Definition { .. }
-            | Stmt::DerivedBinding {..}
             | Stmt::Mutate { .. }
-            | Stmt::ResultFlow { .. }
             | Stmt::Expr { .. }
             | Stmt::Send { .. }
             | Stmt::Inspect { .. }
             | Stmt::MetaBlock { .. }
-            | Stmt::PublicObservation { .. }
             | Stmt::Pragma { .. }
             | Stmt::Return { .. }
             | Stmt::Break { .. }
@@ -2502,63 +4228,16 @@ fn collect_alias_show_requests_from_body(
     Ok(())
 }
 
-fn collect_alias_symbol_requests_from_tokens(
-    text: &str,
-) -> Result<Vec<AliasShowRequest>, LocalProjectError> {
-    collect_alias_symbol_requests_selected(text,None)
-}
-fn collect_alias_symbol_requests_selected(text:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<Vec<AliasShowRequest>,LocalProjectError>{
-    let masked=match j1{Some(profile)=>source_resolution::strip_j1_module_metadata_mapped(text,profile)?.text,None=>mask_module_metadata_blocks(text)?};
-    let tokens = match j1{Some(profile)=>Lexer::with_j1_linked_source(&masked,profile),None=>Lexer::new(&masked)}.tokenize().map_err(|err| {
-        LocalProjectError::new(
-            "E_PROJECT_ENTRY_PARSE",
-            format!("entry DDN 토큰화 실패: {}", err.message),
-        )
-    })?;
-    let mut requests = Vec::new();
-    for window in tokens.windows(3) {
-        let [left, dot, right] = window else {
-            continue;
-        };
-        if !matches!(dot.kind, TokenKind::Dot) {
-            continue;
-        }
-        let Some(alias) = token_name(left) else {
-            continue;
-        };
-        let Some(symbol) = token_name(right) else {
-            continue;
-        };
-        if !is_whitespace_only(&masked, left.span.end, dot.span.start)
-            || !is_whitespace_only(&masked, dot.span.end, right.span.start)
-        {
-            continue;
-        }
-        if !requests
-            .iter()
-            .any(|item: &AliasShowRequest| item.alias == alias && item.symbol == symbol)
-        {
-            requests.push(AliasShowRequest {
-                alias: alias.to_string(),
-                symbol: symbol.to_string(),
-                source_span: Some((left.span.start, right.span.end)),
-            });
-        }
-    }
-    Ok(requests)
-}
-
 fn alias_show_request_from_expr(
     expr: &Expr,
 ) -> Result<Option<AliasShowRequest>, LocalProjectError> {
-    let ExprKind::FieldAccess { target, field, .. } = &expr.kind else {
+    let ExprKind::FieldAccess { target, field } = &expr.kind else {
         return Ok(None);
     };
     match &target.kind {
         ExprKind::Var(alias) => Ok(Some(AliasShowRequest {
             alias: alias.clone(),
             symbol: field.clone(),
-            source_span: Some((expr.span.start, expr.span.end)),
         })),
         ExprKind::FieldAccess { .. } => Err(LocalProjectError::new(
             "E_PROJECT_SYMBOL_UNSUPPORTED",
@@ -2602,16 +4281,13 @@ fn collect_module_info(
         ));
     }
     stack.push(path.to_string());
-    let directives = resolve_project_module_directives(text, path, text_by_path)?;
-    let parsed_imports = directives.imports;
+    let parsed_imports = parse_imports(text, path)?;
     let mut seen_aliases = BTreeSet::new();
     let mut imports = Vec::new();
     for import in parsed_imports {
         if !seen_aliases.insert(import.alias.clone()) {
             let message = format!("중복 쓰임 alias입니다: {}", import.alias);
-            return Err(find_named_block_key_spans(text, "쓰임", &import.alias)
-                .into_iter()
-                .last()
+            return Err(find_named_block_key_span(text, "쓰임", &import.alias)
                 .map(|span| {
                     LocalProjectError::with_path_span(
                         "E_IMPORT_ALIAS_DUPLICATE",
@@ -2626,24 +4302,11 @@ fn collect_module_info(
         }
         let resolved_path = resolve_import_source_path(path, &import.source)?;
         if !text_by_path.contains_key(&resolved_path) {
-            let message = format!(
-                "쓰임 alias {}의 모듈을 찾을 수 없습니다: {}",
-                import.alias, resolved_path
-            );
-            return Err(find_named_block_key_spans(text, "쓰임", &import.alias)
-                .into_iter()
-                .last()
-                .map(|span| {
-                    LocalProjectError::with_path_span(
-                        "E_MODULE_MISSING",
-                        path,
-                        message.clone(),
-                        span,
-                    )
-                })
-                .unwrap_or_else(|| {
-                    LocalProjectError::with_path("E_MODULE_MISSING", path, message)
-                }));
+            return Err(LocalProjectError::with_path(
+                "E_MODULE_MISSING",
+                resolved_path,
+                format!("쓰임 alias {}의 모듈을 찾을 수 없습니다", import.alias),
+            ));
         }
         imports.push(ResolvedImport {
             importer_path: path.to_string(),
@@ -2658,22 +4321,15 @@ fn collect_module_info(
             .then(a.resolved_path.cmp(&b.resolved_path))
     });
     let mut exports = BTreeMap::new();
-    let parsed_exports = directives.exports;
-    for export in parsed_exports {
+    for export in parse_exports(text, path)? {
         if exports
             .insert(export.external_name.clone(), export.internal_name.clone())
             .is_some()
         {
             let message = format!("중복 드러냄 이름입니다: {}", export.external_name);
             return Err(
-                find_named_block_key_spans(text, "드러냄", &export.external_name)
-                    .into_iter()
-                    .last()
-                    .or_else(|| {
-                        find_named_block_key_spans(text, "공개", &export.external_name)
-                            .into_iter()
-                            .last()
-                    })
+                find_named_block_key_span(text, "드러냄", &export.external_name)
+                    .or_else(|| find_named_block_key_span(text, "공개", &export.external_name))
                     .map(|span| {
                         LocalProjectError::with_path_span(
                             "E_EXPORT_DUPLICATE",
@@ -2707,30 +4363,6 @@ fn collect_module_info(
     }
     stack.pop();
     Ok(())
-}
-
-fn resolve_imported_symbol_surface(
-    modules: &BTreeMap<String, ModuleInfo>,
-    module_path: &str,
-    authored_symbol: &str,
-    source_span: Option<(usize, usize)>,
-) -> Result<(SymbolValue, String), LocalProjectError> {
-    let module = modules.get(module_path).ok_or_else(|| {
-        LocalProjectError::with_path("E_MODULE_MISSING", module_path, "모듈을 찾지 못했습니다")
-    })?;
-    let known_exports = module.exports.keys().cloned().collect::<HashSet<_>>();
-    let span = source_span
-        .map(|(start, end)| Span::new(start, end))
-        .unwrap_or_else(|| Span::new(0, authored_symbol.len()));
-    let (external_stem, canonical_call) =
-        resolve_known_call_target(authored_symbol, &known_exports, span)
-            .unwrap_or_else(|_| (authored_symbol.to_string(), authored_symbol.to_string()));
-    let resolved = resolve_exported_symbol(modules, module_path, &external_stem, &mut Vec::new())?;
-    let suffix = canonical_call
-        .strip_prefix(&external_stem)
-        .unwrap_or_default();
-    let rewritten = format!("{}{}", resolved.internal_name, suffix);
-    Ok((resolved, rewritten))
 }
 
 fn resolve_exported_symbol(
@@ -2804,7 +4436,7 @@ fn split_alias_symbol(text: &str) -> Option<(&str, &str)> {
     Some((alias, symbol))
 }
 
-pub(crate) fn resolve_import_source_path(
+fn resolve_import_source_path(
     importer_path: &str,
     source: &str,
 ) -> Result<String, LocalProjectError> {
@@ -2926,59 +4558,612 @@ fn to_canonical_json_line<T: Serialize>(value: &T) -> String {
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod multilang_first_graph_tests {
+mod tests {
     use super::*;
+
     #[test]
-    fn multilang_first_graph_preserves_metadata_roles_and_refuses_unsupplied_executable_context() {
-        let root = "(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"app.ddn\", 원문=\"app.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.\n";
-        let file = |path: &str, role: &str, text: &str| VirtualProjectFileSource {
-            path: path.into(), role: role.into(), utf8_text: text.into(),
-        };
-        let mut source = VirtualProjectSource { schema: VIRTUAL_PROJECT_SOURCE_SCHEMA.into(), kind: None, package_hash: None,
-            root_path: "root.ddn".into(), entry_path: "app.ddn".into(), files: vec![
-                file("root.ddn", "root", root), file("app.ddn", "ddn_source", "실행:움직씨 := { 값:수 := 1. }."),
-                file("note.txt", "metadata", "#!日本語\nこれは実行原文ではない説明資料です。"),
-            ] };
-        let graph = build_project_graph(source.clone()).unwrap();
-        assert_eq!(graph.module_paths.len(), 1);
-        source.files[1].utf8_text = "#!日本語\n(金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.".into();
-        let error = build_project_graph(source).unwrap_err();
-        assert_eq!(error.code, "E_MULTILANG_PROJECT_CONTEXT_REQUIRED");
+    fn canonicalizes_disk_crlf_without_changing_lf_or_lone_cr() {
+        assert_eq!(canonicalize_disk_text("a\r\nb\r\n".to_string()), "a\nb\n");
+        assert_eq!(canonicalize_disk_text("a\nb\n".to_string()), "a\nb\n");
+        assert_eq!(canonicalize_disk_text("a\rb\n".to_string()), "a\rb\n");
     }
-}
 
-#[cfg(test)]
-mod r31_j1_project_graph_tests{
-    use super::*;
-    fn snapshot()->crate::authored_project::SourceSnapshot{serde_json::from_str(SNAPSHOT).unwrap()}
-    fn source()->VirtualProjectSource{let snapshot=snapshot();VirtualProjectSource{schema:VIRTUAL_PROJECT_SOURCE_SCHEMA.into(),kind:None,package_hash:None,
-        root_path:snapshot.root_path.unwrap(),entry_path:snapshot.entry_path,files:snapshot.files.into_iter().map(|file|VirtualProjectFileSource{
-            role:if file.path=="root.ddn"{"root"}else{"ddn_source"}.into(),path:file.path,utf8_text:file.text}).collect()}}
-    const SNAPSHOT:&str="{\"root_path\":\"root.ddn\",\"entry_path\":\"main.ddn\",\"files\":[{\"path\":\"root.ddn\",\"text\":\"#!日本語\\n(版=\\\"v25\\\", モジュール群=列[\\n  (名前=アプリ, 見出し=\\\"main.ddn\\\", 原文=\\\"main.ddn\\\"),\\n  (名前=計算, 見出し=\\\"calc.ddn\\\", 原文=\\\"calc.ddn\\\")\\n], 開始=(モジュール=アプリ, 定義=実行)) 構成.\\n\"},{\"path\":\"calc.ddn\",\"text\":\"#!日本語\\n(F=合計, G=倍) 公開.\\n(金額:有理数~に, 税額:有理数~を) 合計:有理数:関数 := {\\n  合計 <- 金額 + 税額.\\n}.\\n(金額:有理数~を) 倍:有理数:関数 := {\\n  倍 <- 金額 + 金額.\\n}.\\n(金額:有理数~を) 内部:有理数:関数 := {\\n  内部 <- 金額 + 金額.\\n}.\\n\"},{\"path\":\"main.ddn\",\"text\":\"#!日本語\\n(計算=計算) 使用.\\n実行:手続き := {\\n  ((税額=(3,1) 有理数, 金額=(12,1) 有理数) 計算.F) 表示.\\n  ((金額=(4,1) 有理数) 計算.G) 表示.\\n}.\\n\"}]}";
-    #[test]fn r31_j1_actual_graph_owner_public_private_and_explicit_profile(){
-        let syntax=ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE).unwrap();let source=source();
-        assert!(build_project_graph(source.clone()).is_err());
-        let graph=build_project_graph_with_j1_profile(source.clone(),syntax).unwrap();
-        assert_eq!(graph.module_paths["計算"],"calc.ddn");assert_eq!(graph.start_definition.as_deref(),Some("実行"));
-        let directives=resolve_work_project_module_directives_with_j1_profile(&source,"calc.ddn",syntax).unwrap();
-        assert_eq!(directives.exports.iter().map(|row|row.external_name.as_str()).collect::<Vec<_>>(),["F","G"]);
-        assert!(!directives.exports.iter().any(|row|row.internal_name=="内部"));
-        let main=resolve_work_project_module_directives_with_j1_profile(&source,"main.ddn",syntax).unwrap();assert_eq!(main.imports[0].source,"計算");
-        let artifact=crate::authored_project::ProjectArtifact::create(ddonirang_lang::ddl::J1_SOURCE_PROFILE.into(),snapshot(),String::new()).unwrap();
-        let raw=artifact.save().unwrap();let reopened=crate::authored_project::open(raw.as_bytes()).unwrap();
-        assert_eq!(artifact.authored_identity,reopened.authored_identity);assert_eq!(artifact.source_snapshot,reopened.source_snapshot);
-        assert_eq!(artifact.authored_identity.modules.len(),2);
+    fn sample_source() -> VirtualProjectSource {
+        VirtualProjectSource {
+            schema: VIRTUAL_PROJECT_SOURCE_SCHEMA.to_string(),
+            kind: Some(LOCAL_PROJECT_TREE_KIND.to_string()),
+            root_path: "뿌리.ddn".to_string(),
+            entry_path: "app/main.ddn".to_string(),
+            files: vec![
+                VirtualProjectFileSource {
+                    path: "app/main.ddn".to_string(),
+                    role: "ddn_source".to_string(),
+                    utf8_text: "\"안녕\" 보여주기.".to_string(),
+                },
+                VirtualProjectFileSource {
+                    path: "뿌리.ddn".to_string(),
+                    role: "root".to_string(),
+                    utf8_text: "프로젝트 { 이름: \"샘\". }.".to_string(),
+                },
+            ],
+        }
     }
-    #[test]fn r31_j1_project_header_unknown_module_and_private_exports_fail_closed(){
-        let syntax=ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE).unwrap();
-        let mut bad=source();let file=bad.files.iter_mut().find(|file|file.path=="calc.ddn").unwrap();file.utf8_text=file.utf8_text.replace("#!日本語","#!한국어");
-        assert!(build_project_graph_with_j1_profile(bad,syntax).is_err());
-        let mut bad=source();let file=bad.files.iter_mut().find(|file|file.path=="main.ddn").unwrap();file.utf8_text=file.utf8_text.replace("計算=計算","計算=アプリ");
-        assert_eq!(resolve_work_project_module_directives_with_j1_profile(&bad,"main.ddn",syntax).unwrap().imports[0].source,"アプリ");
-        let mut bad=source();let file=bad.files.iter_mut().find(|file|file.path=="calc.ddn").unwrap();file.utf8_text=file.utf8_text.replace("G=倍","G=アプリ");
-        assert!(resolve_work_project_module_directives_with_j1_profile(&bad,"calc.ddn",syntax).is_err());
+
+    fn sample_multifile_source() -> VirtualProjectSource {
+        VirtualProjectSource {
+            schema: VIRTUAL_PROJECT_SOURCE_SCHEMA.to_string(),
+            kind: Some(LOCAL_PROJECT_TREE_KIND.to_string()),
+            root_path: "뿌리.ddn".to_string(),
+            entry_path: "app/main.ddn".to_string(),
+            files: vec![
+                VirtualProjectFileSource {
+                    path: "뿌리.ddn".to_string(),
+                    role: "root".to_string(),
+                    utf8_text: "프로젝트 { 이름: \"샘\". 첫글: \"./app/main.ddn\". 목표 { 앱: \"./app/main.ddn\". } 모듈길 { 로컬: \"./lib\". } }.".to_string(),
+                },
+                VirtualProjectFileSource {
+                    path: "app/main.ddn".to_string(),
+                    role: "ddn_source".to_string(),
+                    utf8_text: "쓰임 { 운동: \"./lib/운동\". }\n운동.속도 보여주기.".to_string(),
+                },
+                VirtualProjectFileSource {
+                    path: "lib/운동.ddn".to_string(),
+                    role: "ddn_source".to_string(),
+                    utf8_text: "드러냄 { 속도. }\n속도 <- 7.".to_string(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn normalizes_paths_and_hashes_deterministically() {
+        let first = normalize_virtual_project_source(sample_source()).expect("normalize");
+        let second = normalize_virtual_project_source(sample_source()).expect("normalize");
+        assert_eq!(
+            first.canonical_manifest_sha256,
+            second.canonical_manifest_sha256
+        );
+        assert_eq!(first.files[0].path, "app/main.ddn");
+    }
+
+    #[test]
+    fn prepare_link_returns_linked_source_without_runtime_summary() {
+        let prepared = build_project_prepare_link(sample_multifile_source(), "앱", true, true)
+            .expect("prepare/link");
+        assert_eq!(prepared.schema, "ddn.local_project.prepare_link.v1");
+        assert_eq!(prepared.frontdoor, "wasm_project_prepare_link_json");
+        assert_eq!(prepared.target_path, "app/main.ddn");
+        assert!(prepared.linked_execution_source.contains("속도 <- 7."));
+        assert!(prepared.linked_execution_source.contains("속도 보여주기."));
+        assert!(!prepared.linked_execution_source_sha256.is_empty());
+        assert!(prepared.symbol_boundary.output_rows.is_empty());
+        assert!(prepared.state_hash_formula_change == false);
+        assert!(!prepared.prepare_link_sha256.is_empty());
+        assert_eq!(
+            prepared.runtime_execution_envelope["execution_mode_decision"]["mode"],
+            "oneshot"
+        );
+        assert_eq!(
+            prepared.runtime_execution_envelope["execution_mode_decision"]["authority"],
+            "parsed_program"
+        );
+    }
+
+    #[test]
+    fn linked_multifile_tick_hook_uses_parsed_live_execution_mode() {
+        let mut source = sample_multifile_source();
+        let entry = source
+            .files
+            .iter_mut()
+            .find(|file| file.path == "app/main.ddn")
+            .expect("entry file");
+        entry.utf8_text = "쓰임 { 운동: \"./lib/운동\". }\n(매마디)마다 {\n  운동.속도 보여주기.\n}."
+            .to_string();
+        let prepared = build_project_prepare_link(source, "앱", true, true).expect("prepare/link");
+        assert_eq!(
+            prepared.runtime_execution_envelope["execution_mode_decision"]["mode"],
+            "live"
+        );
+        assert_eq!(
+            prepared.runtime_execution_envelope["execution_mode_decision"]["live_hook_count"],
+            1
+        );
+    }
+
+    #[test]
+    fn rename_edit_plan_updates_only_structural_references() {
+        let mut source = sample_multifile_source();
+        let main = source
+            .files
+            .iter_mut()
+            .find(|file| file.path == "app/main.ddn")
+            .unwrap();
+        main.utf8_text =
+            "쓰임 { 운동: \"./lib/운동\". }\n\"./lib/운동\" 보여주기.\n# ./lib/운동은 설명 문자열"
+                .to_string();
+        let before_hash = virtual_project_source_sha256(&source).expect("hash");
+        let plan = build_project_edit_plan(ProjectEditPlanRequest {
+            schema: PROJECT_EDIT_PLAN_SCHEMA.to_string(),
+            source,
+            operation: ProjectEditOperation::RenameFile {
+                from_path: "lib/운동.ddn".to_string(),
+                to_path: "lib/힘.ddn".to_string(),
+            },
+            expected_source_sha256: before_hash.clone(),
+        })
+        .expect("rename plan");
+        assert_eq!(plan.before_source_sha256, before_hash);
+        assert!(plan.atomic_apply);
+        assert!(plan.lock_stale);
+        assert!(plan
+            .project_source
+            .files
+            .iter()
+            .any(|file| file.path == "lib/힘.ddn"));
+        let main = plan
+            .project_source
+            .files
+            .iter()
+            .find(|file| file.path == "app/main.ddn")
+            .unwrap();
+        assert!(main.utf8_text.contains("쓰임 { 운동: \"./lib/힘\". }"));
+        assert!(main.utf8_text.contains("\"./lib/운동\" 보여주기."));
+        assert!(main.utf8_text.contains("# ./lib/운동은 설명 문자열"));
+        let root = plan
+            .project_source
+            .files
+            .iter()
+            .find(|file| file.path == PROJECT_ROOT_FILE)
+            .unwrap();
+        assert!(root.utf8_text.contains("모듈길 { 로컬: \"./lib\". }"));
+    }
+
+    #[test]
+    fn rename_edit_plan_rejects_stale_hash_without_change() {
+        let source = sample_multifile_source();
+        let original = serde_json::to_string(&source).unwrap();
+        let error = build_project_edit_plan(ProjectEditPlanRequest {
+            schema: PROJECT_EDIT_PLAN_SCHEMA.to_string(),
+            source: source.clone(),
+            operation: ProjectEditOperation::RenameFile {
+                from_path: "lib/운동.ddn".to_string(),
+                to_path: "lib/힘.ddn".to_string(),
+            },
+            expected_source_sha256: "stale".to_string(),
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "E_PROJECT_EDIT_SOURCE_CONFLICT");
+        assert_eq!(serde_json::to_string(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn rename_edit_plan_rejects_root_and_duplicate_target() {
+        let source = sample_multifile_source();
+        let hash = virtual_project_source_sha256(&source).unwrap();
+        let root_error = build_project_edit_plan(ProjectEditPlanRequest {
+            schema: PROJECT_EDIT_PLAN_SCHEMA.to_string(),
+            source: source.clone(),
+            operation: ProjectEditOperation::RenameFile {
+                from_path: PROJECT_ROOT_FILE.to_string(),
+                to_path: "root.ddn".to_string(),
+            },
+            expected_source_sha256: hash.clone(),
+        })
+        .unwrap_err();
+        assert_eq!(root_error.code, "E_PROJECT_ROOT_RENAME_FORBIDDEN");
+        let duplicate_error = build_project_edit_plan(ProjectEditPlanRequest {
+            schema: PROJECT_EDIT_PLAN_SCHEMA.to_string(),
+            source,
+            operation: ProjectEditOperation::RenameFile {
+                from_path: "lib/운동.ddn".to_string(),
+                to_path: "app/main.ddn".to_string(),
+            },
+            expected_source_sha256: hash,
+        })
+        .unwrap_err();
+        assert_eq!(duplicate_error.code, "E_PROJECT_PATH_DUPLICATE");
+    }
+
+    fn edit_request(
+        source: VirtualProjectSource,
+        operation: ProjectEditOperation,
+    ) -> ProjectEditPlanRequest {
+        let expected_source_sha256 = virtual_project_source_sha256(&source).unwrap();
+        ProjectEditPlanRequest {
+            schema: PROJECT_EDIT_PLAN_SCHEMA.to_string(),
+            source,
+            operation,
+            expected_source_sha256,
+        }
+    }
+
+    #[test]
+    fn structural_edit_plan_supports_add_module_duplicate_and_set_entry() {
+        let source = sample_multifile_source();
+        let added = build_project_edit_plan(edit_request(
+            source,
+            ProjectEditOperation::AddModule {
+                path: "lib/힘.ddn".to_string(),
+                module_name: "힘".to_string(),
+            },
+        ))
+        .expect("add module");
+        assert_eq!(added.operation, "add_module");
+        assert!(added.project_source.files.iter().any(|file| {
+            file.path == "lib/힘.ddn" && file.utf8_text.contains("드러냄 { 값. }")
+        }));
+
+        let duplicated = build_project_edit_plan(edit_request(
+            added.project_source,
+            ProjectEditOperation::DuplicateFile {
+                from_path: "lib/힘.ddn".to_string(),
+                to_path: "lib/힘_복사.ddn".to_string(),
+            },
+        ))
+        .expect("duplicate");
+        assert_eq!(duplicated.operation, "duplicate_file");
+        assert!(duplicated
+            .project_source
+            .files
+            .iter()
+            .any(|file| file.path == "lib/힘_복사.ddn"));
+
+        let entry = build_project_edit_plan(edit_request(
+            duplicated.project_source,
+            ProjectEditOperation::SetEntry {
+                path: "lib/힘_복사.ddn".to_string(),
+            },
+        ))
+        .expect("set entry");
+        assert_eq!(entry.project_source.entry_path, "lib/힘_복사.ddn");
+        let root = entry
+            .project_source
+            .files
+            .iter()
+            .find(|file| file.path == PROJECT_ROOT_FILE)
+            .unwrap();
+        assert!(root.utf8_text.contains("첫글: \"./lib/힘_복사.ddn\""));
+        assert!(root.utf8_text.contains("앱: \"./lib/힘_복사.ddn\""));
+    }
+
+    #[test]
+    fn delete_edit_plan_rejects_referenced_module_without_mutation() {
+        let source = sample_multifile_source();
+        let original = serde_json::to_string(&source).unwrap();
+        let error = build_project_edit_plan(edit_request(
+            source.clone(),
+            ProjectEditOperation::DeleteFile {
+                path: "lib/운동.ddn".to_string(),
+            },
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "E_PROJECT_FILE_REFERENCED");
+        assert_eq!(serde_json::to_string(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn delete_edit_plan_removes_unreferenced_file_atomically() {
+        let mut source = sample_multifile_source();
+        source.files.push(VirtualProjectFileSource {
+            path: "lib/안씀.ddn".to_string(),
+            role: "ddn_source".to_string(),
+            utf8_text: "드러냄 { 값. }\n값 <- 1.".to_string(),
+        });
+        let plan = build_project_edit_plan(edit_request(
+            source,
+            ProjectEditOperation::DeleteFile {
+                path: "lib/안씀.ddn".to_string(),
+            },
+        ))
+        .expect("delete");
+        assert!(plan.atomic_apply);
+        assert!(!plan
+            .project_source
+            .files
+            .iter()
+            .any(|file| file.path == "lib/안씀.ddn"));
+    }
+
+    #[test]
+    fn alias_show_token_fallback_does_not_cross_statement_line() {
+        let requests = collect_alias_show_requests_from_tokens(
+            "속도 <- 속도 - 9.8 * dt.\n위치 보여주기.\n힘.중력가속도 보여주기.",
+        )
+        .expect("token requests");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].alias, "힘");
+        assert_eq!(requests[0].symbol, "중력가속도");
+    }
+
+    fn extraction_request(source: VirtualProjectSource) -> GajiExtractionPlanRequest {
+        GajiExtractionPlanRequest {
+            schema: GAJI_EXTRACTION_PLAN_SCHEMA.to_string(),
+            source,
+            selected_modules: vec!["lib/운동.ddn".to_string()],
+            gaji_id: "운동".to_string(),
+            version: "1.0.0".to_string(),
+            description: "운동 helper".to_string(),
+            tags: vec!["물리".to_string()],
+            profile: "내".to_string(),
+            origin_project_ref: Some("project:test".to_string()),
+            origin_gaji: None,
+            relation: "extracted".to_string(),
+        }
+    }
+
+    #[test]
+    fn gaji_extraction_plan_uses_structural_exports_and_dependency_closure() {
+        let mut source = sample_multifile_source();
+        source.files.iter_mut().find(|file| file.path == "lib/운동.ddn").unwrap().utf8_text =
+            "쓰임 { 수치: \"./lib/수치\". }\n드러냄 { 속도. }\n# 드러냄 { 가짜. }\n설명 <- \"드러냄 { 문자열가짜. }\".\n속도 <- 수치.기본값.".to_string();
+        source.files.push(VirtualProjectFileSource {
+            path: "lib/수치.ddn".to_string(),
+            role: "ddn_source".to_string(),
+            utf8_text: "드러냄 { 기본값. }\n기본값 <- 7.".to_string(),
+        });
+        let first = build_gaji_extraction_plan(extraction_request(source.clone())).expect("plan");
+        let second = build_gaji_extraction_plan(extraction_request(source)).expect("plan repeat");
+        assert_eq!(first.included_modules, vec!["lib/수치.ddn", "lib/운동.ddn"]);
+        assert_eq!(first.public_symbols.len(), 2);
+        assert!(!first.public_symbols.iter().any(|item| item.external_name.contains("가짜")));
+        assert_eq!(first.content_sha256, second.content_sha256);
+        assert!(first.publishable);
+    }
+
+    #[test]
+    fn gaji_extraction_plan_rejects_private_only_module() {
+        let mut source = sample_multifile_source();
+        source.files.iter_mut().find(|file| file.path == "lib/운동.ddn").unwrap().utf8_text =
+            "비공개값 <- 7.".to_string();
+        let error = build_gaji_extraction_plan(extraction_request(source)).unwrap_err();
+        assert_eq!(error.code, "E_GAJI_PUBLIC_API_EMPTY");
+    }
+
+    #[test]
+    fn local_gaji_artifact_is_deterministic_and_rejects_tamper() {
+        let first = build_local_gaji_artifact(extraction_request(sample_multifile_source())).expect("artifact");
+        let second = build_local_gaji_artifact(extraction_request(sample_multifile_source())).expect("artifact repeat");
+        assert_eq!(first.package_sha256, second.package_sha256);
+        assert_eq!(first.manifest_path, "gaji.toml");
+        assert!(first.files.iter().any(|file| file.path == "ddn/lib/운동.ddn"));
+        let mut tampered = first;
+        let source = tampered.files.iter_mut().find(|file| file.path.starts_with("ddn/")).unwrap();
+        source.utf8_text.push_str("\n변조 <- 1.");
+        assert_eq!(verify_local_gaji_artifact(&tampered).unwrap_err().code, "E_GAJI_ARTIFACT_FILE_HASH");
+    }
+
+    #[test]
+    fn local_gaji_remix_preserves_origin_and_requires_explicit_lineage() {
+        let original = build_local_gaji_artifact(extraction_request(sample_multifile_source())).unwrap();
+        let mut remix_request = extraction_request(sample_multifile_source());
+        remix_request.gaji_id = "운동-내버전".to_string();
+        remix_request.origin_gaji = Some(format!("{}@{}", original.gaji_id, original.version));
+        remix_request.relation = "remix".to_string();
+        let remix = build_local_gaji_artifact(remix_request).unwrap();
+        assert_eq!(remix.provenance.origin_gaji.as_deref(), Some("운동@1.0.0"));
+        assert_eq!(remix.provenance.relation, "remix");
+        assert_eq!(original.provenance.origin_gaji, None);
+        let mut missing = extraction_request(sample_multifile_source());
+        missing.relation = "remix".to_string();
+        assert_eq!(build_local_gaji_artifact(missing).unwrap_err().code, "E_GAJI_REMIX_ORIGIN_REQUIRED");
+    }
+
+    #[test]
+    fn local_gaji_artifact_enforces_path_hash_and_size_bounds() {
+        let base = build_local_gaji_artifact(extraction_request(sample_multifile_source())).unwrap();
+        let mut manifest_mismatch = base.clone();
+        manifest_mismatch.content_sha256 = "0".repeat(64);
+        assert_eq!(verify_local_gaji_artifact(&manifest_mismatch).unwrap_err().code, "E_GAJI_MANIFEST_CONTENT_HASH");
+
+        let mut case_duplicate = base.clone();
+        let mut duplicate = case_duplicate.files.iter().find(|file| file.path.starts_with("ddn/")).unwrap().clone();
+        duplicate.path = duplicate.path.to_uppercase();
+        case_duplicate.files.push(duplicate);
+        case_duplicate.package_sha256 = local_gaji_artifact_package_hash(&case_duplicate.files);
+        assert_eq!(verify_local_gaji_artifact(&case_duplicate).unwrap_err().code, "E_GAJI_ARTIFACT_PATH_DUPLICATE");
+
+        let mut oversized = base.clone();
+        oversized.files.push(local_gaji_artifact_file("ddn/lib/큰파일.ddn", "가".repeat(GAJI_ARTIFACT_MAX_SINGLE_FILE_BYTES)));
+        oversized.package_sha256 = local_gaji_artifact_package_hash(&oversized.files);
+        assert_eq!(verify_local_gaji_artifact(&oversized).unwrap_err().code, "E_GAJI_ARTIFACT_FILE_BOUND");
+
+        let mut too_many = base;
+        while too_many.files.len() <= GAJI_ARTIFACT_MAX_FILES {
+            let index = too_many.files.len();
+            too_many.files.push(local_gaji_artifact_file(&format!("ddn/lib/파일{index}.ddn"), "값 <- 1.".to_string()));
+        }
+        too_many.package_sha256 = local_gaji_artifact_package_hash(&too_many.files);
+        assert_eq!(verify_local_gaji_artifact(&too_many).unwrap_err().code, "E_GAJI_ARTIFACT_FILE_COUNT_BOUND");
+    }
+
+    #[test]
+    fn local_gotgan_publish_is_immutable_and_searches_public_metadata() {
+        let artifact = build_local_gaji_artifact(extraction_request(sample_multifile_source())).expect("artifact");
+        let empty = LocalGotganStore { schema: LOCAL_GOTGAN_STORE_SCHEMA.to_string(), artifacts: Vec::new() };
+        let store = publish_local_gotgan(empty, artifact.clone()).expect("publish");
+        let repeated = publish_local_gotgan(store.clone(), artifact.clone()).expect("idempotent same bytes");
+        assert_eq!(repeated.artifacts.len(), 1);
+        let rows = search_local_gotgan(&store, "속도", &["내".to_string()]).expect("search");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].gaji_id, "운동");
+        let mut conflicting = artifact;
+        let file = conflicting.files.iter_mut().find(|file| file.path.starts_with("ddn/")).unwrap();
+        file.utf8_text.push_str("\n다른값 <- 1.");
+        file.byte_length = file.utf8_text.len();
+        file.sha256 = sha256_hex(file.utf8_text.as_bytes());
+        conflicting.package_sha256 = local_gaji_artifact_package_hash(&conflicting.files);
+        assert_eq!(publish_local_gotgan(store, conflicting).unwrap_err().code, "E_GOTGAN_VERSION_IMMUTABLE");
+    }
+
+    #[test]
+    fn local_gotgan_search_orders_one_hundred_artifacts_deterministically() {
+        let mut store = LocalGotganStore { schema: LOCAL_GOTGAN_STORE_SCHEMA.to_string(), artifacts: Vec::new() };
+        for index in (0..105).rev() {
+            let mut request = extraction_request(sample_multifile_source());
+            request.gaji_id = format!("도구-{index:03}");
+            request.description = "결정적 검색 도구".to_string();
+            store = publish_local_gotgan(store, build_local_gaji_artifact(request).unwrap()).unwrap();
+        }
+        let first = search_local_gotgan(&store, "검색", &["내".to_string()]).unwrap();
+        let second = search_local_gotgan(&store, "검색", &["내".to_string()]).unwrap();
+        assert_eq!(first.len(), 105);
+        assert_eq!(serde_json::to_string(&first).unwrap(), serde_json::to_string(&second).unwrap());
+        assert_eq!(first.first().unwrap().gaji_id, "도구-000");
+        assert_eq!(first.last().unwrap().gaji_id, "도구-104");
+    }
+
+    fn lifecycle_request(source: VirtualProjectSource, operation: GajiLifecycleOperation) -> GajiLifecyclePlanRequest {
+        GajiLifecyclePlanRequest {
+            schema: GAJI_LIFECYCLE_PLAN_SCHEMA.to_string(),
+            expected_source_sha256: virtual_project_source_sha256(&source).unwrap(),
+            expected_lock_sha256: None,
+            source,
+            operation,
+        }
+    }
+
+    #[test]
+    fn gaji_lifecycle_installs_with_lock_and_removes_unused_atomically() {
+        let artifact = build_local_gaji_artifact(extraction_request(sample_multifile_source())).unwrap();
+        let installed = build_gaji_lifecycle_plan(lifecycle_request(
+            sample_multifile_source(),
+            GajiLifecycleOperation::Install { alias: "힘".to_string(), artifact },
+        )).expect("install");
+        assert!(installed.atomic_apply);
+        assert!(installed.after_lock_sha256.is_some());
+        assert!(installed.project_source.files.iter().any(|file| file.path == "vendor/운동/gaji.toml"));
+        build_project_gaji_lock(installed.project_source.clone(), true).expect("installed lock verifies");
+        let removed = build_gaji_lifecycle_plan(lifecycle_request(
+            installed.project_source,
+            GajiLifecycleOperation::Remove { alias: "힘".to_string() },
+        )).expect("remove unused");
+        assert!(removed.after_lock_sha256.is_none());
+        assert!(!removed.project_source.files.iter().any(|file| file.path.starts_with("vendor/운동/")));
+    }
+
+    #[test]
+    fn gaji_lifecycle_rejects_stale_source_and_referenced_remove_without_mutation() {
+        let source = sample_multifile_source();
+        let artifact = build_local_gaji_artifact(extraction_request(source.clone())).unwrap();
+        let mut stale = lifecycle_request(source.clone(), GajiLifecycleOperation::Install { alias: "힘".to_string(), artifact: artifact.clone() });
+        stale.expected_source_sha256 = "0".repeat(64);
+        assert_eq!(build_gaji_lifecycle_plan(stale).unwrap_err().code, "E_GAJI_LIFECYCLE_SOURCE_STALE");
+        let installed = build_gaji_lifecycle_plan(lifecycle_request(
+            source,
+            GajiLifecycleOperation::Install { alias: "운동".to_string(), artifact },
+        )).unwrap();
+        let before = serde_json::to_string(&installed.project_source).unwrap();
+        let error = build_gaji_lifecycle_plan(lifecycle_request(
+            installed.project_source.clone(),
+            GajiLifecycleOperation::Remove { alias: "운동".to_string() },
+        )).unwrap_err();
+        assert_eq!(error.code, "E_GAJI_REMOVE_REFERENCED");
+        assert_eq!(serde_json::to_string(&installed.project_source).unwrap(), before);
+    }
+
+    #[test]
+    fn gaji_lifecycle_updates_with_diff_and_rolls_back_to_retained_bytes() {
+        let source = sample_multifile_source();
+        let artifact_v1 = build_local_gaji_artifact(extraction_request(source.clone())).unwrap();
+        let installed = build_gaji_lifecycle_plan(lifecycle_request(
+            source.clone(),
+            GajiLifecycleOperation::Install { alias: "힘".to_string(), artifact: artifact_v1.clone() },
+        )).unwrap();
+        let v1_lock = installed.after_lock_sha256.clone();
+
+        let mut changed_source = source;
+        changed_source.files.iter_mut().find(|file| file.path == "lib/운동.ddn").unwrap().utf8_text =
+            "드러냄 { 추가힘. }\n추가힘 <- 2.".to_string();
+        let mut request_v2 = extraction_request(changed_source);
+        request_v2.version = "2.0.0".to_string();
+        let artifact_v2 = build_local_gaji_artifact(request_v2).unwrap();
+        let updated = build_gaji_lifecycle_plan(lifecycle_request(
+            installed.project_source,
+            GajiLifecycleOperation::Update { alias: "힘".to_string(), artifact: artifact_v2 },
+        )).unwrap();
+        let diff = updated.version_diff.as_ref().expect("version diff");
+        assert_eq!(diff.from_version.as_deref(), Some("1.0.0"));
+        assert_eq!(diff.to_version.as_deref(), Some("2.0.0"));
+        assert!(diff.changed_files.iter().any(|path| path == "ddn/lib/운동.ddn"));
+        assert!(diff.added_public_symbols.iter().any(|symbol| symbol.ends_with(":추가힘")));
+        assert!(diff.removed_public_symbols.iter().any(|symbol| symbol.ends_with(":속도")));
+        assert!(diff.risky);
+
+        let rolled_back = build_gaji_lifecycle_plan(lifecycle_request(
+            updated.project_source,
+            GajiLifecycleOperation::Update { alias: "힘".to_string(), artifact: artifact_v1 },
+        )).unwrap();
+        assert_eq!(rolled_back.after_lock_sha256, v1_lock);
+        let rollback_diff = rolled_back.version_diff.as_ref().unwrap();
+        assert_eq!(rollback_diff.from_version.as_deref(), Some("2.0.0"));
+        assert_eq!(rollback_diff.to_version.as_deref(), Some("1.0.0"));
+        assert!(rollback_diff.risky);
+    }
+
+    #[test]
+    fn rejects_traversal_and_backslash() {
+        assert_eq!(
+            normalize_project_path("../x").unwrap_err().code,
+            "E_PROJECT_PATH_SEGMENT"
+        );
+        assert_eq!(
+            normalize_project_path("lib\\x.ddn").unwrap_err().code,
+            "E_PROJECT_PATH_BACKSLASH"
+        );
+    }
+
+    #[test]
+    fn project_block_detection_ignores_title_strings_and_comments() {
+        assert!(!contains_project_block("설정 { 제목: \"내 프로젝트\". }.\n# 프로젝트 { 가짜. }"));
+        assert!(contains_project_block("프로젝트 { 이름: \"정본\". }."));
+    }
+
+    #[test]
+    fn discovers_virtual_root_before_project_json_fallback() {
+        let request = ProjectRootDiscoveryRequest {
+            schema: PROJECT_ROOT_DISCOVERY_REQUEST_SCHEMA.to_string(),
+            start_path: "app/main.ddn".to_string(),
+            explicit_project_path: None,
+            files: vec![
+                ProjectRootDiscoveryFile {
+                    path: PROJECT_ROOT_FILE.to_string(),
+                    utf8_text: None,
+                },
+                ProjectRootDiscoveryFile {
+                    path: PROJECT_JSON_FILE.to_string(),
+                    utf8_text: None,
+                },
+                ProjectRootDiscoveryFile {
+                    path: "app/main.ddn".to_string(),
+                    utf8_text: None,
+                },
+            ],
+        };
+        let result = discover_virtual_project_root(request).expect("discover");
+        assert_eq!(result.root_kind, "root_ddn");
+        assert_eq!(result.root_marker_path.as_deref(), Some(PROJECT_ROOT_FILE));
+    }
+
+    #[test]
+    fn virtual_root_discovery_rejects_legacy_only() {
+        let request = ProjectRootDiscoveryRequest {
+            schema: PROJECT_ROOT_DISCOVERY_REQUEST_SCHEMA.to_string(),
+            start_path: "app/main.ddn".to_string(),
+            explicit_project_path: None,
+            files: vec![
+                ProjectRootDiscoveryFile {
+                    path: "프로젝트.ddn".to_string(),
+                    utf8_text: None,
+                },
+                ProjectRootDiscoveryFile {
+                    path: "app/main.ddn".to_string(),
+                    utf8_text: None,
+                },
+            ],
+        };
+        assert_eq!(
+            discover_virtual_project_root(request).unwrap_err().code,
+            "E_LEGACY_PROJECT_ROOT_NAME"
+        );
     }
 }

@@ -10,26 +10,11 @@ const SSOT_MANIFEST_PREFIX: &str = "SSOT_ALL_MANIFEST_";
 const SSOT_BUNDLE_PREFIX: &str = "SSOT_bundle_";
 const AI_PROMPT_TEMPLATE: &str = include_str!("../assets/ai_prompt_template_v20.0.3.txt");
 
-fn build_manifest_dir() -> PathBuf {
-    // Linked product worktrees intentionally do not carry the ignored SSOT
-    // directory.  The existing build-time root variable is also accepted at
-    // runtime so an operator can explicitly bind this developer workflow to
-    // its shared, read-only source root.  We never scan for or silently pick
-    // another worktree.
-    if let Some(root) = std::env::var_os("DDN_BUILD_REPO_ROOT").filter(|root| !root.is_empty()) {
-        return PathBuf::from(root).join("tool");
-    }
-    match option_env!("DDN_BUILD_REPO_ROOT") {
-        Some(root) => Path::new(root).join("tool"),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-    }
-}
-
 #[derive(Debug)]
 pub struct AiPromptArgs {
     pub profile: String,
-    pub out_path: Option<PathBuf>,
-    pub bundle_path: Option<PathBuf>,
+    pub out_path: Option<String>,
+    pub bundle_path: Option<String>,
 }
 
 #[derive(Debug)]
@@ -63,10 +48,10 @@ where
                 profile = Some(next_value(args, "--profile")?);
             }
             "--out" => {
-                out_path = Some(PathBuf::from(next_value(args, "--out")?));
+                out_path = Some(next_value(args, "--out")?);
             }
             "--bundle" => {
-                bundle_path = Some(PathBuf::from(next_value(args, "--bundle")?));
+                bundle_path = Some(next_value(args, "--bundle")?);
             }
             _ => return Err(format!("알 수 없는 옵션: {arg}")),
         }
@@ -90,11 +75,14 @@ where
 pub fn run_ai_prompt(args: AiPromptArgs) -> Result<(), String> {
     let output = build_ai_prompt(&args)?;
     if let Some(out_path) = &args.out_path {
-        let output = std::str::from_utf8(&output)
-            .map_err(|e| format!("ai prompt UTF-8 출력 생성 실패: {e}"))?;
-        crate::artifact_output::write_text_artifact_atomic(out_path, output)
-            .map_err(|e| format!("ai prompt 출력 실패: {e}"))?;
-        println!("ai_prompt_written: {}", out_path.display());
+        if let Some(parent) = Path::new(out_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("ai prompt 출력 경로 생성 실패: {e}"))?;
+            }
+        }
+        fs::write(out_path, &output).map_err(|e| format!("ai prompt 출력 실패: {e}"))?;
+        println!("ai_prompt_written: {out_path}");
     } else {
         let mut stdout = io::stdout();
         stdout
@@ -128,10 +116,11 @@ fn build_ai_prompt(args: &AiPromptArgs) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn resolve_bundle_source(bundle_path: Option<&Path>) -> Result<(String, BundleSource), String> {
+fn resolve_bundle_source(bundle_path: Option<&str>) -> Result<(String, BundleSource), String> {
     if let Some(path) = bundle_path {
+        let path = PathBuf::from(path);
         if path.is_dir() {
-            return Ok(("dir".to_string(), BundleSource::Dir(path.to_path_buf())));
+            return Ok(("dir".to_string(), BundleSource::Dir(path)));
         }
         if path
             .extension()
@@ -149,7 +138,7 @@ fn resolve_bundle_source(bundle_path: Option<&Path>) -> Result<(String, BundleSo
             } else {
                 "bundle"
             };
-            return Ok((kind.to_string(), BundleSource::Zip(path.to_path_buf())));
+            return Ok((kind.to_string(), BundleSource::Zip(path)));
         }
         return Err(format!("번들 경로를 찾을 수 없습니다: {}", path.display()));
     }
@@ -160,7 +149,7 @@ fn resolve_bundle_source(bundle_path: Option<&Path>) -> Result<(String, BundleSo
 }
 
 fn default_ssot_dir() -> Result<PathBuf, String> {
-    let manifest_dir = build_manifest_dir();
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir
         .parent()
         .ok_or_else(|| "워크스페이스 루트를 찾을 수 없습니다.".to_string())?;
@@ -172,8 +161,10 @@ fn default_ssot_dir() -> Result<PathBuf, String> {
 }
 
 fn default_bundle_zip_path() -> Option<PathBuf> {
-    let manifest_dir = build_manifest_dir();
-    let root = manifest_dir.parent().unwrap_or(manifest_dir.as_path());
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .parent()
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")));
     let candidates = [
         root.to_path_buf(),
         root.join("docs").join("ssot").join("ssot"),
@@ -482,8 +473,8 @@ fn load_profile_files_from_zip(
 }
 
 fn canonicalize_prompt_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let text =
-        String::from_utf8(bytes).map_err(|_| format!("SSOT 파일이 UTF-8이 아닙니다: {name}"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("SSOT 파일이 UTF-8이 아닙니다: {name}"))?;
     let canonical = text.replace("\r\n", "\n");
     if canonical.contains('\r') {
         return Err(format!("SSOT 파일에 단독 CR이 포함되어 있습니다: {name}"));
@@ -579,34 +570,6 @@ fn append_trimmed_trailing_ws_lines(out: &mut Vec<u8>, bytes: &[u8]) {
 mod tests {
     use super::*;
 
-    // Synthetic, pinned generator input; not a language-authority snapshot.
-    // 88dd727d bound the old golden to v24.15.1 but left its input as the
-    // mutable default SSOT directory. Keep live authority out of unit tests.
-    struct PromptFixture(PathBuf);
-
-    impl PromptFixture {
-        fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
-            let path = std::env::temp_dir().join(format!("ddn-prompt-fixture-{}-{nonce}-{}",
-                std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-            fs::create_dir(&path).expect("create prompt fixture");
-            for name in profile_file_names("lean", "v0.0.1").expect("fixture names") {
-                fs::write(path.join(name), "# 테스트 전용\n").expect("write fixture");
-            }
-            fs::write(path.join("SSOT_ALL_MANIFEST_v0.0.1.md"), "# 테스트 전용\n")
-                .expect("write fixture authority marker");
-            Self(path)
-        }
-    }
-
-    impl Drop for PromptFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn ai_prompt_bundle_hash_vector_matches() {
         let files = vec![
@@ -627,15 +590,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the private SSOT bundle"]
     fn ai_prompt_output_invariants_hold() {
-        let fixture = PromptFixture::new();
+        assert_ai_prompt_output(None);
+    }
+
+    fn assert_ai_prompt_output(bundle_path: Option<String>) -> Vec<u8> {
         let args = AiPromptArgs {
             profile: "lean".to_string(),
             out_path: None,
-            bundle_path: Some(fixture.0.clone()),
+            bundle_path,
         };
         let output = build_ai_prompt(&args).expect("build ai prompt");
-        let (bundle_kind, source) = resolve_bundle_source(Some(&fixture.0)).expect("bundle source");
+        let (bundle_kind, source) =
+            resolve_bundle_source(args.bundle_path.as_deref()).expect("bundle source");
         let ssot_version = resolve_ssot_version(&source).expect("ssot version");
         assert!(!output.contains(&b'\r'));
         let output_str = String::from_utf8(output.clone()).expect("utf8");
@@ -681,8 +649,6 @@ mod tests {
         let files = load_profile_files(&source, &expected_files).expect("load files");
         let expected_hash = format!("BUNDLE_HASH = {}", compute_bundle_hash(&files));
         assert_eq!(bundle_hash_line, expected_hash);
-        assert_eq!(bundle_hash_line,
-            "BUNDLE_HASH = sha256:8dccbd1d8ca8263754d92bc50011da12dbc0776d79b2f0739714ebaf913118f0");
 
         let mut cursor = output_str.as_str();
         for file in &files {
@@ -700,6 +666,48 @@ mod tests {
             assert_eq!(body.as_bytes(), expected_body);
             cursor = &cursor[end_pos + end.len()..];
         }
+        output
+    }
+
+    #[test]
+    fn ai_prompt_public_bundle_matches_golden() {
+        struct TestBundle(PathBuf);
+        impl Drop for TestBundle {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ddn-ai-prompt-public-{}-{nonce}",
+            std::process::id(),
+        ));
+        fs::create_dir(&dir).expect("create public test bundle");
+        let bundle = TestBundle(dir);
+
+        for (name, content) in [
+            ("SSOT_INDEX_v1.2.3.md", "# Test index\r\n"),
+            ("SSOT_ALL_MANIFEST_v1.2.3.md", "# Test manifest\n"),
+            ("SSOT_TERMS_v1.2.3.md", "Test term  \n"),
+            ("SSOT_DECISIONS_v1.2.3.md", "Test decision"),
+            ("SSOT_LANG_v1.2.3.md", "Test grammar\n"),
+            ("SSOT_DEMOS_v1.2.3.md", "Test example\n"),
+            ("GATE0_IMPLEMENTATION_CHECKLIST_v1.2.3.md", "Test checklist\n"),
+        ] {
+            fs::write(bundle.0.join(name), content).expect("write public test bundle member");
+        }
+
+        let output = assert_ai_prompt_output(Some(
+            bundle.0.to_str().expect("test bundle path is UTF-8").to_owned(),
+        ));
+        assert_eq!(
+            hex::encode(Sha256::digest(&output)),
+            "68e7a70a43fc62337e4054d1b24424c130636337d483ef7306028ed784d24547",
+        );
     }
 
     #[test]
@@ -741,12 +749,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the private SSOT bundle matching the historical golden"]
     fn ai_prompt_output_matches_golden() {
-        let fixture = PromptFixture::new();
         let args = AiPromptArgs {
             profile: "lean".to_string(),
             out_path: None,
-            bundle_path: Some(fixture.0.clone()),
+            bundle_path: None,
         };
         let output = build_ai_prompt(&args).expect("build ai prompt");
         let golden_path = default_golden_prompt_path();
@@ -759,7 +767,12 @@ mod tests {
     }
 
     fn default_golden_prompt_path() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ai_prompt/lean_v0.0.1.txt")
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest_dir
+            .parent()
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")));
+        root.join("tests")
+            .join("toolchain_golden")
+            .join("ai_prompt_lean.txt")
     }
 }

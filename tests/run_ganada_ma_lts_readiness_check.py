@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_ma_lts_readiness_workflow_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_ma_lts_readiness_workflow_v1"
 WORKFLOW = PACK / "workflow.detjson"
 UI_MODULE = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "education_operations_lts.js"
 RUNNER = ROOT / "tests" / "ganada_ma_lts_readiness_runner.mjs"

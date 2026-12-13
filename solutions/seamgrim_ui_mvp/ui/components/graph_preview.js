@@ -8,9 +8,6 @@ function escapeGraphHtml(value) {
 }
 
 function finiteNumber(value) {
-  // Missing coordinates are gaps, not zero. Rendering never fills samples.
-  if (typeof value !== "number" && typeof value !== "string") return null;
-  if (typeof value === "string" && !value.trim()) return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -73,8 +70,6 @@ export function buildGraphPreviewHtml(
     axisClass = "runtime-graph-axis",
     lineClass = "runtime-graph-line",
     lineVariantClasses = ["runtime-graph-line--a", "runtime-graph-line--b", "runtime-graph-line--c"],
-    axisLabels = null,
-    clipId = null,
   } = {},
 ) {
   if (!graph || typeof graph !== "object") return "";
@@ -83,10 +78,10 @@ export function buildGraphPreviewHtml(
     .map((row, index) => {
       const points = Array.isArray(row?.points)
         ? row.points
-            .map((point, sourceIndex) => {
+            .map((point) => {
               const x = finiteNumber(point?.x);
               const y = finiteNumber(point?.y);
-              return x === null || y === null ? null : { x, y, sourceIndex };
+              return x === null || y === null ? null : { x, y };
             })
             .filter(Boolean)
         : [];
@@ -99,7 +94,7 @@ export function buildGraphPreviewHtml(
     .filter(Boolean);
   if (!usable.length) return "";
 
-  const margin = axisLabels ? 40 : 14;
+  const margin = 14;
   const xValues = [];
   const yValues = [];
   usable.forEach((row) => {
@@ -124,11 +119,7 @@ export function buildGraphPreviewHtml(
     .map((row, index) => {
       if (row.points.length < 2) return "";
       const points = row.points
-        .map((point, pointIndex) => {
-          // A missing supplied sample breaks a line; do not connect its sides.
-          const connected = pointIndex > 0 && point.sourceIndex === row.points[pointIndex - 1].sourceIndex + 1;
-          return `${connected ? "L" : "M"} ${px(point.x).toFixed(1)} ${py(point.y).toFixed(1)}`;
-        })
+        .map((point, pointIndex) => `${pointIndex === 0 ? "M" : "L"} ${px(point.x).toFixed(1)} ${py(point.y).toFixed(1)}`)
         .join(" ");
       const variantClass = String(palette[index % palette.length] ?? "").trim();
       const classes = [lineClass, variantClass].filter(Boolean).join(" ");
@@ -150,24 +141,14 @@ export function buildGraphPreviewHtml(
     .join("");
   const title = String(graph?.meta?.title ?? "").trim();
   const titleHtml = title ? `<div class="${titleClass}">${escapeGraphHtml(title)}</div>` : "";
-  const labelsHtml = axisLabels ? `
-    <g class="notebook-axis-labels" font-size="11" fill="currentColor">
-      <text x="${margin}" y="${height - margin + 16}">${escapeGraphHtml(xMin)}</text>
-      <text x="${width - margin}" y="${height - margin + 16}" text-anchor="end">${escapeGraphHtml(xMax)}</text>
-      <text x="${margin - 6}" y="${height - margin}" text-anchor="end">${escapeGraphHtml(yMin)}</text>
-      <text x="${margin - 6}" y="${margin + 4}" text-anchor="end">${escapeGraphHtml(yMax)}</text>
-      <text x="${width / 2}" y="${height - 3}" text-anchor="middle">${escapeGraphHtml(axisLabels.x)}</text>
-      <text x="${margin}" y="13">${escapeGraphHtml(axisLabels.y)}</text>
-    </g>` : "";
   return `
     <div class="${containerClass}">
       ${titleHtml}
       <svg class="${canvasClass}" viewBox="0 0 ${width} ${height}" role="img" aria-label="graph preview">
-        ${clipId ? `<defs><clipPath id="${escapeGraphHtml(clipId)}"><rect x="${margin}" y="${margin}" width="${width - margin * 2}" height="${height - margin * 2}" /></clipPath></defs>` : ''}
         <line x1="${margin}" y1="${height - margin}" x2="${width - margin}" y2="${height - margin}" class="${axisClass}" />
         <line x1="${margin}" y1="${margin}" x2="${margin}" y2="${height - margin}" class="${axisClass}" />
-        ${clipId ? `<g clip-path="url(#${escapeGraphHtml(clipId)})">` : ''}${pathSvg}${pointSvg}${clipId ? '</g>' : ''}
-        ${labelsHtml}
+        ${pathSvg}
+        ${pointSvg}
       </svg>
     </div>
   `;

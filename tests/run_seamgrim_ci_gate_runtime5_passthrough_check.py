@@ -9,14 +9,6 @@ REQUIRED_TOKENS = [
     "if args.runtime_5min_skip_ui_common:",
     'runtime_5min_cmd.append("--skip-ui-common")',
     '"runtime_5min_skip_ui_common": bool(args.runtime_5min_skip_ui_common)',
-    "--runtime-5min-skip-showcase-check",
-    "if args.runtime_5min_skip_showcase_check:",
-    'runtime_5min_cmd.append("--skip-showcase-check")',
-    "--runtime-5min-showcase-smoke",
-    "if args.runtime_5min_showcase_smoke:",
-    '"--showcase-smoke",',
-    "--runtime-5min-showcase-smoke-madi-pendulum",
-    "--runtime-5min-showcase-smoke-madi-tetris",
 ]
 
 

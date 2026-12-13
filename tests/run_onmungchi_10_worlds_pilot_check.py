@@ -6,15 +6,18 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
-import time
 from pathlib import Path
 
+from _run_pack_golden_impl import build_public_cli_cmd
+
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "onmungchi_10_worlds_pilot_v1"
-TEUL_MANIFEST = ROOT / "tools" / "teul-cli" / "Cargo.toml"
-STATE_HASH_RE = re.compile(r"^state_hash=(blake3:[0-9a-f]{64})$", re.MULTILINE)
-TRACE_HASH_RE = re.compile(r"^trace_hash=(blake3:[0-9a-f]{64})$", re.MULTILINE)
+PACK = ROOT / "tests" / "pack" / "onmungchi_10_worlds_pilot_v1"
+PROFILE = "v1-core-v25"
+BLAKE3_HASH_RE = re.compile(r"blake3:[0-9a-f]{64}")
+SHA256_HASH_RE = re.compile(r"sha256:[0-9a-f]{64}")
+OBSERVATION_TRACE_FIELD = "public_observation_trace_hash"
 
 
 def fail(code: str, message: str) -> int:
@@ -37,37 +40,6 @@ def run(cmd: list[str], *, timeout: int = 300) -> subprocess.CompletedProcess[st
         stderr=subprocess.PIPE,
         timeout=timeout,
     )
-
-
-def resolve_teul_binary() -> Path | None:
-    proc = run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(TEUL_MANIFEST)],
-        timeout=120,
-    )
-    if proc.returncode != 0:
-        return None
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return None
-    target = Path(str(payload.get("target_directory", "")))
-    if not target.is_absolute():
-        target = (ROOT / target).resolve()
-    exe = target / "debug" / ("teul-cli.exe" if os.name == "nt" else "teul-cli")
-    return exe if exe.exists() else None
-
-
-def ensure_teul_binary() -> Path:
-    binary = resolve_teul_binary()
-    if binary is not None:
-        return binary
-    proc = run(["cargo", "build", "--quiet", "--manifest-path", str(TEUL_MANIFEST)], timeout=600)
-    if proc.returncode != 0:
-        raise RuntimeError(f"teul build failed: {(proc.stdout + proc.stderr).strip()}")
-    binary = resolve_teul_binary()
-    if binary is None:
-        raise RuntimeError("teul binary missing after build")
-    return binary
 
 
 def normalize_ddn(text: str) -> str:
@@ -186,7 +158,7 @@ def check_card_shape(card: dict[str, object], index_rows: dict[str, dict[str, ob
         return f"{card_id}:representative_index"
     existing_pack_id = source.get("existing_pack_id")
     if existing_pack_id is not None:
-        pack_lesson = ROOT / "pack" / str(existing_pack_id) / "lesson.ddn"
+        pack_lesson = ROOT / "tests" / "pack" / str(existing_pack_id) / "lesson.ddn"
         if not pack_lesson.exists() or read(pack_lesson) != read(source_path):
             return f"{card_id}:existing_pack_sync"
     madi = source.get("representative_madi")
@@ -229,14 +201,17 @@ def check_card_shape(card: dict[str, object], index_rows: dict[str, dict[str, ob
     evidence = card.get("execution_evidence")
     if not isinstance(evidence, dict):
         return f"{card_id}:execution_evidence"
-    if not STATE_HASH_RE.fullmatch(f"state_hash={evidence.get('state_hash', '')}"):
+    if not BLAKE3_HASH_RE.fullmatch(str(evidence.get("state_hash", ""))):
         return f"{card_id}:state_hash_format"
-    if not TRACE_HASH_RE.fullmatch(f"trace_hash={evidence.get('trace_hash', '')}"):
+    if evidence.get("source_profile_identity") == PROFILE:
+        if not SHA256_HASH_RE.fullmatch(str(evidence.get(OBSERVATION_TRACE_FIELD, ""))):
+            return f"{card_id}:{OBSERVATION_TRACE_FIELD}_format"
+    elif not BLAKE3_HASH_RE.fullmatch(str(evidence.get("trace_hash", ""))):
         return f"{card_id}:trace_hash_format"
     return None
 
 
-def run_card_runtime_check(card: dict[str, object], teul: Path) -> tuple[str, str | None]:
+def run_card_runtime_check(card: dict[str, object]) -> tuple[str, str | None]:
     card_id = str(card["card_id"])
     source = card["source"]
     evidence = card["execution_evidence"]
@@ -245,44 +220,65 @@ def run_card_runtime_check(card: dict[str, object], teul: Path) -> tuple[str, st
     source_path = str((ROOT / str(source["path"])).as_posix())
     madi = str(source["representative_madi"])
 
-    checked = run([str(teul), "check", source_path], timeout=120)
+    profile = ["--글판", PROFILE]
+    checked = run(build_public_cli_cmd(ROOT, ["검사", source_path, *profile]), timeout=600)
     if checked.returncode != 0:
         return card_id, f"check:{(checked.stdout + checked.stderr).strip()}"
+    try:
+        analysis = json.loads(checked.stdout)
+    except json.JSONDecodeError:
+        return card_id, "check_summary_missing"
+    if analysis.get("outcome") != "ACCEPTED":
+        return card_id, f"check:{checked.stdout.strip()}"
 
-    canon1 = run([str(teul), "canon", source_path, "--emit", "ddn"], timeout=120)
+    canon1 = run(build_public_cli_cmd(ROOT, ["정본", source_path, *profile]), timeout=120)
     if canon1.returncode != 0 or "W_CANON_" in canon1.stderr:
         return card_id, f"canon1:{(canon1.stdout + canon1.stderr).strip()}"
     canonical = normalize_ddn(canon1.stdout)
+    results = []
     with tempfile.TemporaryDirectory(prefix=f"ddn_onmungchi_{card_id}_") as tmp:
-        canon_path = Path(tmp) / "canonical.ddn"
+        scratch = Path(tmp)
+        canon_path = scratch / "canonical.ddn"
         canon_path.write_text(canonical, encoding="utf-8", newline="\n")
-        canon2 = run([str(teul), "canon", str(canon_path), "--emit", "ddn"], timeout=120)
-    if canon2.returncode != 0 or "W_CANON_" in canon2.stderr:
-        return card_id, f"canon2:{(canon2.stdout + canon2.stderr).strip()}"
-    if normalize_ddn(canon2.stdout) != canonical:
-        return card_id, "canonical_roundtrip_mismatch"
-
-    outputs: list[str] = []
-    for _ in range(2):
-        executed = run([str(teul), "run", source_path, "--madi", madi], timeout=180)
-        if executed.returncode != 0:
-            return card_id, f"run:{(executed.stdout + executed.stderr).strip()}"
-        outputs.append(executed.stdout)
-    state_hashes = [STATE_HASH_RE.search(output) for output in outputs]
-    trace_hashes = [TRACE_HASH_RE.search(output) for output in outputs]
-    if any(match is None for match in state_hashes) or any(match is None for match in trace_hashes):
+        canon2 = run(build_public_cli_cmd(ROOT, ["정본", str(canon_path), *profile]), timeout=120)
+        if canon2.returncode != 0 or "W_CANON_" in canon2.stderr:
+            return card_id, f"canon2:{(canon2.stdout + canon2.stderr).strip()}"
+        if normalize_ddn(canon2.stdout) != canonical:
+            return card_id, "canonical_roundtrip_mismatch"
+        for attempt in range(2):
+            summary_path = scratch / f"run-{attempt}.detjson"
+            executed = run(build_public_cli_cmd(ROOT, [
+                "실행", source_path, *profile, "--마디수", madi, "--요약파일", str(summary_path),
+            ]), timeout=180)
+            if executed.returncode != 0:
+                return card_id, f"run:{(executed.stdout + executed.stderr).strip()}"
+            try:
+                summary = json.loads(read(summary_path))
+            except (OSError, json.JSONDecodeError):
+                return card_id, "run_summary_missing"
+            if summary.get("source_profile_identity") != PROFILE or summary.get("ticks_run") != int(madi):
+                return card_id, "run_summary_input_mismatch"
+            results.append(summary)
+    actual_state = [summary.get("state_hash") for summary in results]
+    actual_trace = [summary.get(OBSERVATION_TRACE_FIELD) for summary in results]
+    if any(not BLAKE3_HASH_RE.fullmatch(str(value)) for value in actual_state) or any(
+        not SHA256_HASH_RE.fullmatch(str(value)) for value in actual_trace
+    ):
         return card_id, "execution_hash_missing"
-    actual_state = [match.group(1) for match in state_hashes if match]
-    actual_trace = [match.group(1) for match in trace_hashes if match]
-    if len(set(actual_state)) != 1 or actual_state[0] != evidence.get("state_hash"):
+    if len(set(actual_state)) != 1 or len(set(actual_trace)) != 1:
+        return card_id, f"execution_hash_nondeterministic:{actual_state}:{actual_trace}"
+    # A historical execution trace and the public observation trace have distinct hash inputs.
+    if evidence.get("source_profile_identity") != PROFILE or OBSERVATION_TRACE_FIELD not in evidence:
+        return card_id, f"execution_evidence_profile_missing:{PROFILE}"
+    if actual_state[0] != evidence.get("state_hash"):
         return card_id, f"state_hash:{actual_state}:{evidence.get('state_hash')}"
-    if len(set(actual_trace)) != 1 or actual_trace[0] != evidence.get("trace_hash"):
-        return card_id, f"trace_hash:{actual_trace}:{evidence.get('trace_hash')}"
+    if actual_trace[0] != evidence.get(OBSERVATION_TRACE_FIELD):
+        return card_id, f"{OBSERVATION_TRACE_FIELD}:{actual_trace}:{evidence.get(OBSERVATION_TRACE_FIELD)}"
     return card_id, None
 
 
 def check_pack_golden() -> str | None:
-    proc = run(["python", "tests/run_pack_golden.py", "onmungchi_10_worlds_pilot_v1"], timeout=300)
+    proc = run([sys.executable, "tests/run_pack_golden.py", "onmungchi_10_worlds_pilot_v1"], timeout=300)
     return None if proc.returncode == 0 else (proc.stdout + proc.stderr).strip()
 
 
@@ -319,13 +315,9 @@ def main() -> int:
     if len(set(card_ids)) != 10 or len(set(concept_ids)) != 10 or len(set(lesson_ids)) != 10:
         return fail("E_ONMUNGCHI_UNIQUE", f"cards={card_ids} concepts={concept_ids} lessons={lesson_ids}")
 
-    try:
-        teul = ensure_teul_binary()
-    except RuntimeError as error:
-        return fail("E_ONMUNGCHI_TEUL", str(error))
-    workers = max(1, min(10, os.cpu_count() or 4))
+    workers = min(10, os.cpu_count() or 1) if os.environ.get("DDN_PUBLIC_CLI_BIN") else 1
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda card: run_card_runtime_check(card, teul), cards))
+        results = list(pool.map(run_card_runtime_check, cards))
     failures = [f"{card_id}:{error}" for card_id, error in results if error]
     if failures:
         return fail("E_ONMUNGCHI_RUNTIME", " | ".join(failures))

@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "가-4_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_ga4_package_gaji_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ga4_package_gaji_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,8 +81,8 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "gaji_registry_report_provenance_v1" / "expected" / "registry.verify.report.json",
-        ROOT / "pack" / "gaji_registry_report_provenance_v1" / "expected" / "registry.audit.verify.report.json",
+        ROOT / "tests" / "pack" / "gaji_registry_report_provenance_v1" / "expected" / "registry.verify.report.json",
+        ROOT / "tests" / "pack" / "gaji_registry_report_provenance_v1" / "expected" / "registry.audit.verify.report.json",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 4마루 나눔마루 | package/gaji 연결 | gaji metadata / lock / package | registry shell pack | 닫힘-동작 |"])

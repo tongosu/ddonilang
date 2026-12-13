@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_editor_run_transaction_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_editor_run_transaction_v1"
 
 
 def _sort_json(value):

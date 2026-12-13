@@ -1,19 +1,17 @@
-# 또니랑 RC1 최소판 시작하기
+# 또니랑 첫 예제
 
-또니랑은 중학생이 AI의 도움을 받아 개발 중인 한국어 프로그래밍 언어와 학습 작업대입니다. 아직 정식 V1이 아닙니다.
+Windows CLI 묶음을 사용할 때는 ZIP을 빈 폴더에 풀고, PowerShell에서 그 폴더로 이동해 실행합니다.
 
-1. Windows ZIP을 새 폴더에 풀고 START_SEAMGRIM.cmd를 실행하세요.
-2. 첫 계산에서 ▶를 누르면 5가 나옵니다.
-3. 원문의 2 또는 3을 바꾸고 다시 실행해 보세요.
-4. 공식 모음에서 값 바꾸고 관찰하기를 열면 보개 문자 출력으로 8이 나옵니다.
-5. 원문은 휴대형 프로젝트 내보내기로 파일에 보관할 수 있습니다. 저장된 실행의 이어가기 지원은 알려진 제한과 실제 화면 안내를 따릅니다.
+```powershell
+.\ddonilang.exe 실행 .\examples\00_first_result.ddn --글판 v1-core-v25
+```
 
-이 구성에는 이전 교재·PDF·로고·전체 실험실·게임 모음·VS Code 확장이 없습니다. 빠진 자료 때문에 기존 프로젝트가 고장났다고 오해하지 않도록 EXCLUDED_MATERIALS.json에 범위를 적었습니다. 그 원본은 개발 보관본에 남아 있습니다.
+소스에서 실행할 때는 저장소 루트에서 다음 명령을 사용합니다.
 
-이상한 결과가 나오면 https://github.com/tongosu/ddonilang/issues 에 사용한 원문·기대한 결과·실제 결과와 판 이름을 알려 주세요. 개인 파일과 저장소 비밀은 올리지 마세요.
+```shell
+cargo run --release --locked --manifest-path tools/common-cli/Cargo.toml -p ddonirang-tool --bin ddonilang --no-default-features -- 실행 publish/examples/00_first_result.ddn --글판 v1-core-v25
+```
 
-코드는 Apache-2.0, 이 프로젝트 작성 안내는 CC BY 4.0입니다. 제삼자·기존 dual-license 조건은 LICENSE_SCOPE.md와 고지를 따릅니다. P5/P6·Human 완료, Linux 지원, 속도 목표, 전체 예제·V2 완료를 주장하지 않습니다.
+첫 예제의 수치 출력은 순서대로 `23`, `15`, `8`입니다. [언어 사양](publish/spec/CURRENT.md)과 [라이선스 범위](LICENSE_SCOPE.md)를 함께 볼 수 있습니다.
 
-## Native 저장과 다시 열기
-
-START로 연 작업대에서 공식 모음의 두 작품은 저장 가능한 새 작품으로 열립니다. 먼저 저장을 눌러 새 ID의 원문을 Native에 보관하고, ▶로 실행한 뒤 다시 저장하면 현재 세계를 보관합니다. 저장 완료 안내가 나온 뒤 브라우저와 START 창을 모두 종료하세요. START를 다시 실행하고 내 작업에서 Native 저장 항목(현재 기본 제목: 명시 작품)을 여세요. 다시 열기는 원문을 확인하는 동작입니다. ▶를 누르면 Native 저장 상태를 불러와 다음 마디를 실행합니다. 이 예제는 먼저 한 번 실행해 저장한 뒤 다시 이어 실행하면 문자 출력이 5, 5로 두 줄이 됩니다. 브라우저 임시 저장이나 휴대형 내보내기를 Native 저장 성공으로 대신하지 않습니다.
+문제를 제보할 때는 판 이름, 재현에 필요한 원문, 기대 결과, 실제 결과를 알려 주세요. [이슈 등록](https://github.com/tongosu/ddonilang/issues)

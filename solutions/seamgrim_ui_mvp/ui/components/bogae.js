@@ -1,10 +1,6 @@
 ﻿import { renderSpace2dCanvas2d } from "../wasm_page_common.js";
 
-import {
-  canonicalViewPayloadToCellGrid,
-  consoleLinesToCellGrid,
-  renderCellGridCanvas2d,
-} from "../runtime/cell_grid_renderer.js";
+import { consoleLinesToCellGrid, renderCellGridCanvas2d } from "../runtime/cell_grid_renderer.js";
 
 function finiteRangeFromCamera(space2d) {
   const camera = space2d?.camera;
@@ -345,10 +341,7 @@ export class Bogae {
       canvas: this.canvas,
       space2d: this.lastSpace2d,
       viewState,
-      // A lesson view-plan may supply presentation axes in `shapes` while
-      // the authoritative WASM frame supplies live bodies in `drawlist`.
-      // Render both collections so the plan never hides the simulated state.
-      primitiveSource: "both",
+      primitiveSource: "shapes",
       showGrid: Boolean(this.view.showGrid),
       showAxis: Boolean(this.view.showAxis),
       showXAxisTicks: Boolean(this.view.showXAxisTicks),
@@ -372,18 +365,5 @@ export class Bogae {
     this.initialRangeLocked = false;
     this.drag.active = false;
     renderCellGridCanvas2d(canvas, consoleLinesToCellGrid(lines));
-  }
-
-  renderCanonicalCellGrid(payload) {
-    const canvas = this.canvas;
-    if (!canvas) return;
-    this.renderMode = "console-grid";
-    this.lastSpace2d = null;
-    this.lastAutoRange = null;
-    this.view.autoFit = true;
-    this.view.range = null;
-    this.initialRangeLocked = false;
-    this.drag.active = false;
-    renderCellGridCanvas2d(canvas, canonicalViewPayloadToCellGrid(payload));
   }
 }

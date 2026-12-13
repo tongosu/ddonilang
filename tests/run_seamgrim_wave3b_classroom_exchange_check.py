@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave3b_classroom_exchange_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave3b_classroom_exchange_v1"
 
 
 def run(cmd: list[str]) -> str:

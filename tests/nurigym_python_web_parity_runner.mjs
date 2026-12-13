@@ -10,7 +10,7 @@ function readJson(filePath) {
 
 async function main() {
   const root = process.cwd();
-  const packDir = path.join(root, "pack", "nurigym_python_web_parity_v1");
+  const packDir = path.join(root, "tests", "pack", "nurigym_python_web_parity_v1");
   const cases = readJson(path.join(packDir, "cases.detjson"));
   const modulePath = path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "nurigym_python_web_parity.js");
   const parity = await import(pathToFileURL(modulePath).href);

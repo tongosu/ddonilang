@@ -37,7 +37,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -49,17 +49,17 @@ def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_BOUNDARY_RANGE_CHECK_V1N.md",
         ROOT / "CONNECT_ENDPOINT_UNIT_BOUNDARY_VALUE_V1M.md",
-        ROOT / "pack" / "connect_flow_v1m_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_unit_boundary_explicit_solve_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_unit_boundary_solve_remap_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1m_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_unit_boundary_explicit_solve_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_unit_boundary_solve_remap_v1" / "golden.jsonl",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -69,7 +69,7 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    pass_contract = read_json(ROOT / "pack" / PASS / "contract.detjson")
+    pass_contract = read_json(ROOT / "tests" / "pack" / PASS / "contract.detjson")
     if pass_contract.get("output_kind") != "endpoint_range_check":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_PASS_KIND", str(pass_contract))
     if pass_contract.get("expected_result") != "통과":
@@ -77,11 +77,11 @@ def check_contracts() -> int:
     if pass_contract.get("solver_constraint") is not False:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_SOLVER_CONSTRAINT", str(pass_contract))
 
-    fail_contract = read_json(ROOT / "pack" / FAIL / "contract.detjson")
+    fail_contract = read_json(ROOT / "tests" / "pack" / FAIL / "contract.detjson")
     if fail_contract.get("expected_violation_reason") != "above_max":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_FAIL_REASON", str(fail_contract))
 
-    missing_contract = read_json(ROOT / "pack" / MISSING / "contract.detjson")
+    missing_contract = read_json(ROOT / "tests" / "pack" / MISSING / "contract.detjson")
     if missing_contract.get("expected_violation_reason") != "missing_value":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_MISSING_REASON", str(missing_contract))
     if missing_contract.get("missing_value_has_value_field") is not False:
@@ -89,17 +89,17 @@ def check_contracts() -> int:
     if missing_contract.get("unknown_path_is_error") is not True:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_UNKNOWN_POLICY", str(missing_contract))
 
-    unit = read_json(ROOT / "pack" / UNIT_PASS / "contract.detjson")
+    unit = read_json(ROOT / "tests" / "pack" / UNIT_PASS / "contract.detjson")
     if unit.get("unit_policy") != "connect_flow_v1m_canonical_base_numeric":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_UNIT_POLICY", str(unit))
 
-    conflict = read_json(ROOT / "pack" / UNIT_CONFLICT / "contract.detjson")
+    conflict = read_json(ROOT / "tests" / "pack" / UNIT_CONFLICT / "contract.detjson")
     if conflict.get("expected_error_code") != "connect_boundary_range_incompatible_unit":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_INCOMPAT_MARKER", str(conflict))
     if conflict.get("also_covered_error_code") != "connect_boundary_range_dim_conflict":
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_DIM_MARKER", str(conflict))
 
-    unsupported = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     expected = [
         "connect_boundary_range_duplicate_path",
         "connect_boundary_range_unknown_path",
@@ -110,7 +110,7 @@ def check_contracts() -> int:
     if unsupported.get("expected_error_codes") != expected:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_UNSUPPORTED_MARKERS", str(unsupported))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_ENDPOINT_BOUNDARY_RANGE_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     if closure.get("post_solve_validation") is not True:

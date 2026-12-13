@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_POST_RELEASE_GATE_MAINTENANCE_QUEUE_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_RELEASE_EXECUTION_GATE_V1.md"
-PACK = ROOT / "pack" / "studio_post_release_gate_maintenance_queue_v1"
+PACK = ROOT / "tests" / "pack" / "studio_post_release_gate_maintenance_queue_v1"
 QUEUE = PACK / "maintenance_queue.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 
@@ -44,8 +44,8 @@ def require_files() -> int:
         QUEUE,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_public_release_execution_gate_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_public_release_execution_gate_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "studio_public_release_execution_gate_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_public_release_execution_gate_v1" / "golden.jsonl",
         ROOT / "tests" / "run_studio_public_release_execution_gate_check.py",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]

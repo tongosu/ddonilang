@@ -9,11 +9,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "creator_gaji_round4_fixed64_boundary_v1"
+PACK = ROOT / "tests" / "pack" / "creator_gaji_round4_fixed64_boundary_v1"
 EVIDENCE = PACK / "r4_evidence.detjson"
-MANIFEST = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool.manifest.detjson"
-WASM = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool_bg.wasm"
-JS_BINDING = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool.js"
+COMMON = ROOT / "tools" / "common-cli"
+R4_ARTIFACT_COMMIT = "662b58c90"
+WEB_WASM_DIR = "solutions/seamgrim_ui_mvp/ui/wasm"
 FLOAT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])f(?:32|64)(?![A-Za-z0-9_])")
 
 
@@ -26,15 +26,21 @@ def canonical_text_bytes(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
-def sha256(path: Path, *, text: bool = False) -> str:
-    data = path.read_bytes()
-    if text:
-        data = canonical_text_bytes(data)
-    return hashlib.sha256(data).hexdigest()
+def git_blob(path: str) -> bytes:
+    return subprocess.check_output(
+        ["git", "show", f"{R4_ARTIFACT_COMMIT}:{WEB_WASM_DIR}/{path}"],
+        cwd=ROOT,
+        stderr=subprocess.PIPE,
+        timeout=60,
+    )
+
+
+def sha256(data: bytes, *, text: bool = False) -> str:
+    return hashlib.sha256(canonical_text_bytes(data) if text else data).hexdigest()
 
 
 def source(path: str) -> str:
-    return (ROOT / path).read_text(encoding="utf-8")
+    return (COMMON / path).read_text(encoding="utf-8")
 
 
 def main() -> int:
@@ -50,22 +56,22 @@ def main() -> int:
         if required not in core_fixed:
             return fail("E_R4_CORE_DECIMAL_API", required)
 
-    for path in (ROOT / "core" / "src").rglob("*.rs"):
+    for path in (COMMON / "core" / "src").rglob("*.rs"):
         if path.name == "fixed64_lint_gate.rs":
             continue
         text = path.read_text(encoding="utf-8")
         if FLOAT_TOKEN.search(text) or "FIXED64_LINT_ALLOW" in text:
             return fail("E_R4_CORE_FLOAT_TOKEN", str(path.relative_to(ROOT)))
 
-    lang_text = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "lang" / "src").rglob("*.rs"))
+    lang_text = "\n".join(path.read_text(encoding="utf-8") for path in (COMMON / "lang" / "src").rglob("*.rs"))
     if "from_f64_lossy" in lang_text or "SCALE_F64" in lang_text or FLOAT_TOKEN.search(lang_text):
         return fail("E_R4_LANG_FLOAT_BOUNDARY", "lang still owns a binary float conversion")
     for path, required in {
-        "lang/src/parser.rs": "Fixed64::parse_decimal(raw)",
+        "lang/src/parser/expressions.rs": "Fixed64::parse_decimal_exact(&t.raw)",
         "lang/src/runtime.rs": "Fixed64::parse_decimal(trimmed)",
-        "tool/src/main.rs": "Fixed64::parse_decimal(text)",
-        "tool/src/ddn_runtime.rs": "Fixed64::parse_decimal",
-        "tool/src/wasm_api.rs": "JsonValue::String(s) => Fixed64::parse_decimal(s)",
+        "tool/src/edu_workflow.rs": "(frac_digits << 32) / scale",
+        "tool/src/ddn_runtime/numeric_values.rs": "Fixed64::parse_decimal(text)",
+        "tool/src/unit_wire.rs": "JsonValue::String(s) => Fixed64::parse_decimal(s)",
     }.items():
         if required not in source(path):
             return fail("E_R4_DECIMAL_PATH", f"{path}: {required}")
@@ -74,12 +80,13 @@ def main() -> int:
     for required in ("trait Fixed64FloatBoundary", "const SCALE_F64", "fn from_f64_lossy"):
         if required not in adapter:
             return fail("E_R4_TOOL_ADAPTER", required)
-    for path in ("tool/src/ddn_runtime.rs", "tool/src/main.rs", "tool/src/wasm_api.rs"):
-        if "Fixed64FloatBoundary" not in source(path):
-            return fail("E_R4_TOOL_ADAPTER_IMPORT", path)
-    nurigym = source("tool/src/nurigym_workflow.rs")
-    if "Fixed64::from_f64_lossy" in nurigym or "fn fixed64_from_reward_weight(value: f64)" not in nurigym:
-        return fail("E_R4_TEUL_BOUNDARY", "reward weight boundary not explicit")
+    if "Fixed64FloatBoundary" not in source("tool/src/ddn_runtime.rs"):
+        return fail("E_R4_TOOL_ADAPTER_IMPORT", "tool/src/ddn_runtime.rs")
+    if "JsonValue::Number(n) => reject_binary_json_number(n)" not in source("tool/src/unit_wire.rs"):
+        return fail("E_R4_JSON_BOUNDARY", "generic JSON numbers must not enter Fixed64")
+    reward = source("tool/src/nurigym_workflow.rs")
+    if "Fixed64::from_f64_lossy" in reward or "fn fixed64_from_reward_weight(value: f64)" not in reward:
+        return fail("E_R4_REWARD_BOUNDARY", "reward weight boundary not explicit")
 
     vectors = evidence.get("determinism_vectors", {})
     if vectors.get("determinism_vector_v1") != [
@@ -104,19 +111,25 @@ def main() -> int:
     if len(tests) != 8 or any(row.get("result") != "PASS" for row in tests):
         return fail("E_R4_TESTS", repr(tests))
 
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    try:
+        manifest_bytes = git_blob("ddonirang_tool.manifest.detjson")
+        wasm = git_blob("ddonirang_tool_bg.wasm")
+        js_binding = git_blob("ddonirang_tool.js")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return fail("E_R4_HISTORICAL_ARTIFACT", f"missing archived product at {R4_ARTIFACT_COMMIT}")
+    manifest = json.loads(manifest_bytes)
     artifact = evidence.get("wasm_artifact", {})
     comparisons = {
         "source_file_count": manifest.get("source_file_count"),
         "source_tree_sha256": manifest.get("source_tree_sha256"),
-        "wasm_sha256": sha256(WASM),
-        "wasm_size": WASM.stat().st_size,
-        "js_binding_sha256": sha256(JS_BINDING, text=True),
-        "manifest_sha256": sha256(MANIFEST, text=True),
+        "wasm_sha256": sha256(wasm),
+        "wasm_size": len(wasm),
+        "js_binding_sha256": sha256(js_binding, text=True),
+        "manifest_sha256": sha256(manifest_bytes, text=True),
     }
     for key, actual in comparisons.items():
         if artifact.get(key) != actual:
-            return fail("E_R4_WASM_ARTIFACT", f"{key}: {artifact.get(key)!r} != {actual!r}")
+            return fail("E_R4_HISTORICAL_ARTIFACT", f"{key}: {artifact.get(key)!r} != {actual!r}")
     if manifest.get("wasm_sha256") != artifact.get("wasm_sha256"):
         return fail("E_R4_WASM_MANIFEST", repr(manifest.get("wasm_sha256")))
     for key in ("source_hash_mode", "js_binding_hash_mode", "wasm_hash_mode"):
@@ -145,7 +158,7 @@ def main() -> int:
     )
     if ssot.returncode or ssot.stdout.strip():
         return fail("E_R4_SSOT_DIRTY", ssot.stdout.strip())
-    print("[creator-gaji-round4-fixed64-boundary-v1] OK")
+    print("[creator-gaji-round4-fixed64-boundary-v1] OK common-boundary archived-r4-wasm")
     return 0
 
 

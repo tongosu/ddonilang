@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parent.parent
 LESSON_ID = "roguelike_grid_pathfind_v1"
@@ -13,7 +15,7 @@ LESSON = ROOT / "solutions" / "seamgrim_ui_mvp" / "seed_lessons_v1" / LESSON_ID 
 MANIFEST = ROOT / "solutions" / "seamgrim_ui_mvp" / "seed_lessons_v1" / "seed_manifest.detjson"
 FEATURED_CATALOG = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "featured_seed_catalog.js"
 APP_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "app.js"
-SAM_FIXTURE = ROOT / "pack" / "input_key_alias_ko_v1" / "sam" / "key_alias.input.bin"
+SAM_FIXTURE = ROOT / "tests" / "pack" / "input_key_alias_ko_v1" / "sam" / "key_alias.input.bin"
 
 
 def fail(message: str) -> int:
@@ -22,20 +24,14 @@ def fail(message: str) -> int:
 
 
 def run_lesson() -> tuple[int, list[str], str, str]:
-    cmd = [
-        "cargo",
-        "run",
-        "-q",
-        "--manifest-path",
-        "tools/teul-cli/Cargo.toml",
-        "--",
+    cmd = build_common_cli_cmd(Path(__file__).resolve().parents[1], [
         "run",
         str(LESSON.relative_to(ROOT)),
         "--sam",
         str(SAM_FIXTURE.relative_to(ROOT)),
         "--madi",
         "1",
-    ]
+    ])
     proc = subprocess.run(cmd, cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True)
     lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
     return proc.returncode, lines, proc.stdout, proc.stderr

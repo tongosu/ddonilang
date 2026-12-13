@@ -11,7 +11,7 @@ PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_NOTES_DRAFT_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 SOURCE_NOTES = ROOT / "docs" / "studio" / "RELEASE_NOTES_DRAFT_V1.md"
 TEXT_EXPORT = ROOT / "docs" / "studio" / "RELEASE_NOTES_DRAFT_V1.txt"
-PACK = ROOT / "pack" / "studio_release_notes_text_export_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_notes_text_export_v1"
 MANIFEST = PACK / "text_export_manifest.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 
@@ -54,7 +54,7 @@ def require_files() -> int:
         MANIFEST,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_release_notes_draft_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_release_notes_draft_v1" / "contract.detjson",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:

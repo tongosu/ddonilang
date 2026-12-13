@@ -6,7 +6,7 @@
   - `ddn.proof_certificate_v1.verify_report.v1`가 단순 verify 결과를 넘어서 source proof parity 핵심 축을 직접 담는 consumer artifact인지 고정한다.
   - 이 문서는 emit line을 다시 검증하지 않고, verify report가 digest/signature 관점에서 어떤 최소 surface를 가져야 하는지만 묶는다.
 - 대상 surface:
-  - `tools/teul-cli/src/cli/cert.rs`
+  - `tools/common-cli/tool/src/cert_workflow.rs`
   - `tests/proof_certificate_v1_verify_report/README.md`
   - `tests/proof_certificate_v1_consumer_contract/README.md`
   - `tests/proof_certificate_v1_signed_contract/README.md`

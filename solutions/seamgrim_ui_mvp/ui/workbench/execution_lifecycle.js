@@ -46,6 +46,7 @@ export const EXECUTION_EVENTS = Object.freeze({
   RUNTIME_DONE: "runtime_done",
   RUNTIME_FAILED: "runtime_failed",
   HISTORY_OPENED: "history_opened",
+  SOURCE_EDITED: "source_edited",
   PROJECT_SWITCHED: "project_switched",
   REOPENED: "reopened",
   RESTORED: "restored",
@@ -132,13 +133,13 @@ export function transitionExecutionLifecycle(currentInput, event, payload = {}) 
       reason:'verified_runtime_restore',final_status:done?'completed':'',history_origin_status:''});
   }
 
-  if (event === EXECUTION_EVENTS.PROJECT_SWITCHED || event === EXECUTION_EVENTS.REOPENED) {
+  if (event === EXECUTION_EVENTS.PROJECT_SWITCHED || event === EXECUTION_EVENTS.REOPENED || event === EXECUTION_EVENTS.SOURCE_EDITED) {
     return accept(current, event, {
       status: EXECUTION_STATES.IDLE,
       mode: "unknown",
       run_id: "",
       generation: Number(current.generation ?? 0) + 1,
-      reason: event === EXECUTION_EVENTS.REOPENED ? "reopened" : "project_switched",
+      reason: event,
       final_status: "",
       history_origin_status: "",
     });

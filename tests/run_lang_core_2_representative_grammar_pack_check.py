@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "LANG_CORE_2_REPRESENTATIVE_GRAMMAR_PACK_V1.md"
-PACK = ROOT / "pack" / "lang_core_2_v1"
+PACK = ROOT / "tests" / "pack" / "lang_core_2_v1"
 QUEUE = ROOT / "NEXT_WORK_QUEUE_AFTER_CONNECT_V1.md"
 
 

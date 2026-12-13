@@ -10,9 +10,9 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_PRIVATE_PRODUCTIZATION_QUEUE
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_WAIT_STATE_CLOSURE_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "PRIVATE_PRODUCTIZATION_QUEUE_V1.md"
-PACK = ROOT / "pack" / "studio_private_productization_queue_v1"
+PACK = ROOT / "tests" / "pack" / "studio_private_productization_queue_v1"
 QUEUE = PACK / "queue.detjson"
-WAIT_STATE = ROOT / "pack" / "studio_release_approval_wait_state_closure_v1" / "wait_state.detjson"
+WAIT_STATE = ROOT / "tests" / "pack" / "studio_release_approval_wait_state_closure_v1" / "wait_state.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 NEXT = "STUDIO_PRIVATE_PRODUCTIZATION_REBASE_V1"
 

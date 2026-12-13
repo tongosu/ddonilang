@@ -11,9 +11,9 @@ PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_PACKET_V1.
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 SOURCE_PACKET = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_PACKET_V1.md"
 TEXT_EXPORT = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_PACKET_V1.txt"
-PACK = ROOT / "pack" / "studio_release_approval_packet_text_export_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_approval_packet_text_export_v1"
 MANIFEST = PACK / "text_export_manifest.detjson"
-APPROVAL_PACKET = ROOT / "pack" / "studio_release_approval_packet_v1" / "approval_packet.detjson"
+APPROVAL_PACKET = ROOT / "tests" / "pack" / "studio_release_approval_packet_v1" / "approval_packet.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 
 

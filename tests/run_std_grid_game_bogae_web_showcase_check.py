@@ -55,7 +55,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != EXPECTED_STDOUT[pack]:
@@ -63,7 +63,7 @@ def require_stdout(pack: str) -> None:
 
 
 def require_pack(pack: str) -> None:
-    pack_dir = ROOT / "pack" / pack
+    pack_dir = ROOT / "tests" / "pack" / pack
     require_dir(pack_dir)
     require_file(pack_dir / "README.md")
     require_file(pack_dir / "input.ddn")
@@ -72,7 +72,7 @@ def require_pack(pack: str) -> None:
 
 
 def require_contract() -> None:
-    contract_path = ROOT / "pack" / CLOSURE / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / CLOSURE / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_grid_game_bogae_web_showcase_closure.pack.contract.v1":
@@ -106,7 +106,7 @@ def require_contract() -> None:
 
 
 def require_determinism_golden() -> None:
-    golden_path = ROOT / "pack" / WEB_OUT / "golden" / "webout_001_manifest_hash.test.json"
+    golden_path = ROOT / "tests" / "pack" / WEB_OUT / "golden" / "webout_001_manifest_hash.test.json"
     require_file(golden_path)
     payload = json.loads(golden_path.read_text(encoding="utf-8"))
     if payload.get("name") != "std_grid_game_bogae_webout_001_manifest_hash":
@@ -133,10 +133,10 @@ def main() -> None:
     require_file(ROOT / "tests" / "run_std_grid_game_bogae_bridge_pack_check.py")
     require_file(ROOT / "tests" / "run_std_grid_game_bogae_bridge_wasm_cli_parity_check.py")
     require_file(ROOT / "tests" / "run_std_grid_game_bogae_web_output_determinism_check.py")
-    require_file(ROOT / "pack" / "std_grid_game_bogae_bridge_closure_v1" / "contract.detjson")
-    require_file(ROOT / "pack" / "bogae_web_viewer_v1" / "golden.jsonl")
+    require_file(ROOT / "tests" / "pack" / "std_grid_game_bogae_bridge_closure_v1" / "contract.detjson")
+    require_file(ROOT / "tests" / "pack" / "bogae_web_viewer_v1" / "golden.jsonl")
     require_file(
-        ROOT
+        ROOT / "tests"
         / "pack"
         / "bogae_web_out_determinism"
         / "golden"

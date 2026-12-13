@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_current_line_three_worlds_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_current_line_three_worlds_v1"
 WORLDS = [
     ("rep_math_function_line_v1", "edu_seamgrim_rep_math_function_line_v1", "linear-function", "graph_series"),
     ("rep_phys_projectile_xy_v1", "edu_seamgrim_rep_phys_projectile_xy_v1", "projectile", "trajectory_trail"),
@@ -71,7 +71,7 @@ def check_product_sources() -> int:
     by_id = {str(row.get("id")): row for row in index.get("lessons", []) if isinstance(row, dict)}
     for lesson_id, pack_id, first_id, view_role in WORLDS:
         lesson_dir = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / lesson_id
-        pack_dir = ROOT / "pack" / pack_id
+        pack_dir = ROOT / "tests" / "pack" / pack_id
         lesson_source = read(lesson_dir / "lesson.ddn")
         pack_source = read(pack_dir / "lesson.ddn")
         preset_source = read(lesson_dir / "inputs" / "preset_1.ddn")

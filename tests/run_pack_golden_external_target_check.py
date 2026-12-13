@@ -30,7 +30,7 @@ def main() -> int:
     }
     with patch.dict(os.environ, clean_env, clear=True):
         resolved = Path(build_pack_golden_subprocess_env()["CARGO_TARGET_DIR"]).resolve()
-        assert not is_relative_to(resolved, ROOT / "pack"), resolved
+        assert not is_relative_to(resolved, ROOT / "tests" / "pack"), resolved
         assert resolved.name == "cargo-target-pack-golden", resolved
 
     custom = ROOT.parent / "custom-pack-golden-target"

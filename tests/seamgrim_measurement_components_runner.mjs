@@ -70,17 +70,6 @@ async function closeServer(server) {
   await new Promise((resolve) => server.close(resolve));
 }
 
-async function pauseRunningOrAcceptComplete(page) {
-  const status = await page.evaluate(() => document.querySelector("#screen-run")?.dataset?.engineStatus ?? "");
-  if (status === "running") {
-    const pause = page.locator("#btn-pause");
-    assert(await pause.isEnabled(), "pause must be enabled while execution is running");
-    await pause.click();
-  } else {
-    assert(["paused", "done"].includes(status), `unexpected execution lifecycle before evidence: ${status}`);
-  }
-}
-
 function isAllowedFallback404(urlText) {
   try {
     const url = new URL(urlText);
@@ -226,7 +215,7 @@ async function main() {
         && report.measure_components.length >= 5;
     }, null, { timeout: 30_000 });
 
-    await pauseRunningOrAcceptComplete(page);
+    await page.locator("#btn-pause").click();
     await page.waitForFunction(() => ["paused", "done"].includes(document.querySelector("#screen-run")?.dataset?.engineStatus ?? ""), null, { timeout: 10_000 });
     await page.waitForTimeout(250);
 

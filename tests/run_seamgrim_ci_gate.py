@@ -273,28 +273,6 @@ def main() -> int:
         help="runtime_5min: skip ui common/aux ui runners",
     )
     parser.add_argument(
-        "--runtime-5min-skip-showcase-check",
-        action="store_true",
-        help="runtime_5min: skip pendulum+tetris showcase check",
-    )
-    parser.add_argument(
-        "--runtime-5min-showcase-smoke",
-        action="store_true",
-        help="runtime_5min: run showcase check with non-dry smoke",
-    )
-    parser.add_argument(
-        "--runtime-5min-showcase-smoke-madi-pendulum",
-        type=int,
-        default=20,
-        help="runtime_5min: showcase smoke pendulum madi",
-    )
-    parser.add_argument(
-        "--runtime-5min-showcase-smoke-madi-tetris",
-        type=int,
-        default=20,
-        help="runtime_5min: showcase smoke tetris madi",
-    )
-    parser.add_argument(
         "--with-5min-checklist",
         action="store_true",
         help="include human-readable 5-minute checklist wrapper check",
@@ -685,20 +663,6 @@ def main() -> int:
             runtime_5min_cmd.append("--skip-ui-common")
         if release_profile and not args.runtime_5min_skip_ui_common:
             runtime_5min_cmd.append("--skip-ui-common")
-        if args.runtime_5min_skip_showcase_check:
-            runtime_5min_cmd.append("--skip-showcase-check")
-        if release_profile and not args.runtime_5min_skip_showcase_check:
-            runtime_5min_cmd.append("--skip-showcase-check")
-        if args.runtime_5min_showcase_smoke:
-            runtime_5min_cmd.extend(
-                [
-                    "--showcase-smoke",
-                    "--showcase-smoke-madi-pendulum",
-                    str(max(1, int(args.runtime_5min_showcase_smoke_madi_pendulum))),
-                    "--showcase-smoke-madi-tetris",
-                    str(max(1, int(args.runtime_5min_showcase_smoke_madi_tetris))),
-                ]
-            )
         steps.append(run_step(root, "runtime_5min", runtime_5min_cmd))
     if args.with_5min_checklist:
         checklist_cmd = [
@@ -1305,8 +1269,6 @@ def main() -> int:
         "runtime_5min_skip_seed_cli_effective": bool(args.runtime_5min_skip_seed_cli or release_profile),
         "runtime_5min_skip_ui_common": bool(args.runtime_5min_skip_ui_common),
         "runtime_5min_skip_ui_common_effective": bool(args.runtime_5min_skip_ui_common or release_profile),
-        "runtime_5min_skip_showcase_check": bool(args.runtime_5min_skip_showcase_check),
-        "runtime_5min_skip_showcase_check_effective": bool(args.runtime_5min_skip_showcase_check or release_profile),
         "with_5min_checklist": bool(args.with_5min_checklist),
         "checklist_base_url": checklist_base_url,
         "checklist_from_runtime_report": checklist_from_runtime_report,

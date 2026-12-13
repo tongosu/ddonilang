@@ -5,8 +5,10 @@ import json
 import subprocess
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_pendulum_view_plan_product_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_pendulum_view_plan_product_v1"
 LESSON = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "rep_phys_pendulum_wave1_v1"
 
 
@@ -119,17 +121,12 @@ def main() -> int:
     gates = [
         (["node", "--check", "tests/seamgrim_pendulum_view_plan_product_runner.mjs"], "E_SEAMGRIM_PENDULUM_PRODUCT_NODE_CHECK", 60),
         (
-            [
-                "cargo",
-                "run",
-                "--manifest-path",
-                "tools/teul-cli/Cargo.toml",
-                "--",
+            build_common_cli_cmd(Path(__file__).resolve().parents[1], [
                 "run",
                 "solutions/seamgrim_ui_mvp/lessons/rep_phys_pendulum_wave1_v1/lesson.ddn",
                 "--madi",
                 "2",
-            ],
+            ]),
             "E_SEAMGRIM_PENDULUM_PRODUCT_CLI_FRONTDOOR",
             300,
         ),

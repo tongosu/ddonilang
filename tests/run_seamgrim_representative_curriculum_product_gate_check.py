@@ -12,7 +12,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_representative_curriculum_product_gate_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_representative_curriculum_product_gate_v1"
 LESSONS = [
     "rep_math_function_line_v1",
     "rep_phys_pendulum_wave1_v1",

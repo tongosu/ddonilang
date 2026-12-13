@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "라-0_파-0_DOCS_CLOSED_RECO
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_la0_pa0_docs_closed_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_la0_pa0_docs_closed_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,9 +81,9 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "seamgrim_malblock_0_v1" / "README.md",
-        ROOT / "pack" / "seamgrim_malblock_blocky_design_v1" / "README.md",
-        ROOT / "pack" / "jojo_case_card_schema_v1" / "README.md",
+        ROOT / "tests" / "pack" / "seamgrim_malblock_0_v1" / "README.md",
+        ROOT / "tests" / "pack" / "seamgrim_malblock_blocky_design_v1" / "README.md",
+        ROOT / "tests" / "pack" / "jojo_case_card_schema_v1" / "README.md",
     ]:
         require_file(path)
     require_tokens(MATRIX, [

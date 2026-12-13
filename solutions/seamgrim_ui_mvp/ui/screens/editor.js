@@ -1987,11 +1987,8 @@ export async function readTextFromLocalFile(file) {
   if (!file || typeof file !== "object") {
     throw new Error("선택된 파일이 없습니다.");
   }
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    throw new Error("E_SOURCE_UTF8_BOM_FORBIDDEN: 원문은 BOM 없는 UTF-8이어야 합니다");
-  }
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const text = await file.text();
+  return String(text ?? "");
 }
 
 export function pickDdnFileFromLocal(inputEl = null) {

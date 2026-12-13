@@ -28,7 +28,7 @@ async function main() {
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const fixturePath =
     process.argv[2] ??
-    path.join(rootDir, "pack", "ddn_local_project_cli_wasm_parity_v1", "fixtures", "virtual_project.json");
+    path.join(rootDir, "tests", "pack", "ddn_local_project_cli_wasm_parity_v1", "fixtures", "virtual_project.json");
   const sourceJson = await fs.readFile(path.resolve(fixturePath), "utf8");
   const wasmModule = await initWasm(rootDir);
   const normalized = wasmModule.wasm_normalize_project_source_json(sourceJson);

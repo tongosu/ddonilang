@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_approved_workbench_shell_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_approved_workbench_shell_v1"
 RUNNER = ROOT / "tests" / "seamgrim_approved_workbench_shell_runner.mjs"
 
 

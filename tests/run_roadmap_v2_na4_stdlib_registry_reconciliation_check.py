@@ -18,7 +18,7 @@ DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 AUTH_SAVE_RUNNER = ROOT / "tests" / "seamgrim_auth_save_surface_runner.mjs"
-PACK = ROOT / "pack" / "roadmap_v2_na4_stdlib_registry_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_na4_stdlib_registry_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -83,8 +83,8 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "stdlib_1_v1" / "golden.jsonl",
-        ROOT / "pack" / "seamgrim_registry_publish_install_shell_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "stdlib_1_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "seamgrim_registry_publish_install_shell_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 4마루 나눔마루 | 표준가지 registry | 표준가지 설치/버전/문서 | local registry pack | 닫힘-동작 |"])

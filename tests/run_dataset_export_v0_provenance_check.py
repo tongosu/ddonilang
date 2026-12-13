@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKS = ["gogae5_w53_dataset_export", "gogae5_w55_smart_errand_integration"]
@@ -29,14 +31,7 @@ def load_json(path: Path) -> dict:
 
 def run_teul(args: list[str]) -> None:
     run(
-        [
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            *args,
-        ]
+        build_common_cli_cmd(ROOT, [*args])
     )
 
 

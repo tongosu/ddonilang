@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "사-3_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa3_game_preview_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa3_game_preview_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,11 +81,11 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "roadmap_v2_sa2_sprite_grid2d_final_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "std_grid_game_playable_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "std_grid_game_bogae_web_showcase_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "bogae_api_catalog_v1_game_hud" / "golden.jsonl",
-        ROOT / "pack" / "showcase_tetris_mini_v1" / "input.ddn",
+        ROOT / "tests" / "pack" / "roadmap_v2_sa2_sprite_grid2d_final_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_grid_game_playable_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_web_showcase_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "bogae_api_catalog_v1_game_hud" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "showcase_tetris_mini_v1" / "input.ddn",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 3마루 작업실마루 | space3d/game preview | camera/HUD/simple game | game preview pack | 닫힘-동작 |"])
@@ -180,7 +180,6 @@ def check_gates() -> None:
     run([sys.executable, "tests/run_std_grid_game_playable_pack_check.py"], timeout=300)
     run([sys.executable, "tests/run_std_grid_game_bogae_web_showcase_check.py"], timeout=300)
     run([sys.executable, "tests/run_pack_golden.py", "bogae_api_catalog_v1_game_hud"], timeout=120)
-    run([sys.executable, "tests/run_pendulum_tetris_showcase_check.py"], timeout=300)
     proc = run(["git", "status", "--short", "--", "docs/ssot"], timeout=60)
     status_lines = [line for line in proc.stdout.splitlines() if line.strip() and not line.startswith("warning:")]
     if status_lines:

@@ -3,11 +3,11 @@
 ## Stable Contract
 
 - 목적:
-  - `teul-cli cert verify-proof-certificate --in <bundle> --out <report>`가 verify 결과를 detjson report로 남기는 현재 consumer artifact contract를 고정한다.
+  - `ddonirang-tool cert verify-proof-certificate --in <bundle> --out <report>`가 verify 결과를 detjson report로 남기는 현재 consumer artifact contract를 고정한다.
   - 이 문서는 signed bundle verify가 stdout token만이 아니라 저장 가능한 report surface도 갖는지 확인한다.
 - 대상 surface:
-  - `tools/teul-cli/src/cli/cert.rs`
-  - `tools/teul-cli/src/main.rs`
+  - `tools/common-cli/tool/src/cert_workflow.rs`
+  - `tools/common-cli/tool/src/main.rs`
   - `tests/proof_certificate_v1_verify_bundle/README.md`
   - `tests/proof_certificate_v1_verify_report_digest_contract/README.md`
   - `tests/proof_certificate_v1_signed_contract/README.md`
@@ -59,7 +59,7 @@
 
 ## Consumer Surface
 
-- `pack/age4_proof_detjson_smoke_v1/README.md`
+- `tests/pack/age4_proof_detjson_smoke_v1/README.md`
 - `tests/proof_certificate_v1_consumer_contract/README.md`
 - `tests/proof_certificate_v1_verify_report_digest_contract/README.md`
 - `tests/proof_certificate_v1_verify_bundle/README.md`

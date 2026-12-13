@@ -1,9 +1,3 @@
-import {
-  CANONICAL_VIEW_PAYLOAD_SCHEMA,
-  CURRICULUM_SEMANTIC_SCENE_PROJECTION_SCHEMA,
-  buildCanonicalCurriculumSemanticSceneViewPayload,
-} from "./workbench/semantic_view_payload.js";
-
 export const CURRICULUM_SEMANTIC_SCENE_SCHEMA = "seamgrim.curriculum_semantic_scene.v0";
 
 function asObject(value) {
@@ -103,51 +97,9 @@ function primaryViewBinding(primaryView, primaryViewMode) {
   };
 }
 
-const CANONICAL_VIEW_KEY_BY_PRIMARY = Object.freeze({
-  console: "console",
-  "console-grid": "console_grid",
-  graph: "graph",
-  space2d: "space2d",
-  table: "table",
-  text: "text",
-  structure: "structure",
-  grid2d: "grid2d",
-  line: "workbench_line",
-  pendulum: "workbench_pendulum",
-  projectile: "workbench_projectile",
-  grid: "workbench_grid",
-});
-
-function canonicalPrimaryFamily(primaryView) {
-  const value = asText(primaryView).toLowerCase();
-  if (["line", "pendulum", "projectile", "grid"].includes(value)) return `workbench-${value}`;
-  return value;
-}
-
-function canonicalPrimaryPayload(primaryView, canonicalViewPayloads) {
-  const key = CANONICAL_VIEW_KEY_BY_PRIMARY[asText(primaryView).toLowerCase()] ?? "";
-  if (!key) return null;
-  const payload = canonicalViewPayloads?.[key];
-  return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
-}
-
-function canonicalAnchorRows(anchors) {
-  return asArray(anchors).map((anchor) => ({
-    anchor_id: asText(anchor?.anchor_id),
-    kind: asText(anchor?.kind),
-    name: asText(anchor?.name),
-    binding: sortDeep(asObject(anchor?.binding)),
-  }));
-}
-
 export function buildCurriculumSemanticSceneV0(
   lesson = null,
-  {
-    controlValues = null,
-    observationRows = null,
-    primaryViewMode = "",
-    canonicalViewPayloads = null,
-  } = {},
+  { controlValues = null, observationRows = null, primaryViewMode = "" } = {},
 ) {
   const row = asObject(lesson);
   const card = asObject(row.curriculumCard);
@@ -162,98 +114,40 @@ export function buildCurriculumSemanticSceneV0(
   ];
   const resolvedCount = anchors.filter((anchor) => anchor.binding?.resolved === true).length;
   const viewBinding = primaryViewBinding(card.primary_view, primaryViewMode);
-  const primaryView = asText(card.primary_view, "");
-  const primaryFamily = canonicalPrimaryFamily(primaryView);
-  const primaryPayload = canonicalPrimaryPayload(primaryView, canonicalViewPayloads);
-  const primaryPayloadSchema = asText(primaryPayload?.schema);
-  const projectionStatus = !primaryView
-    ? "no_view"
-    : !primaryPayload
-      ? "no_view"
-      : primaryPayloadSchema !== CANONICAL_VIEW_PAYLOAD_SCHEMA
-        ? (primaryPayloadSchema ? "unsupported" : "invalid")
-        : asText(primaryPayload.status, "invalid");
-  const semanticProjection = {
-    schema: CURRICULUM_SEMANTIC_SCENE_PROJECTION_SCHEMA,
-    status: projectionStatus,
-    scene_id: `semantic_scene.${lessonId}`,
-    lesson_id: lessonId,
-    world_id: asText(card.world_id, lessonId),
-    primary_view: primaryView,
-    primary_view_family: primaryFamily,
-    primary_view_payload: projectionStatus === "available" ? primaryPayload : null,
-    concept_labels: concepts,
-    anchors: canonicalAnchorRows(anchors),
-    reason: projectionStatus === "available" ? "" : "authoritative_primary_view_payload_not_available",
-    source: "validated_curriculum_card_and_runtime_bindings",
-    provenance: "validated_curriculum_card_and_committed_bindings",
-  };
-  const canonicalViewPayload = buildCanonicalCurriculumSemanticSceneViewPayload({
-    identity: primaryPayload?.identity ?? {},
-    projection: semanticProjection,
-  });
-  const canonicalAvailable = canonicalViewPayload.status === "available";
-  const readingOrder = [
-    "prediction_prompt",
-    "control_anchors",
-    "primary_view",
-    "observation_anchors",
-    "explanation_prompt",
-  ];
-  const prompts = {
-    prediction: asText(card.prediction_prompt, ""),
-    explanation: asText(card.inquiry_prompt, ""),
-  };
   return sortDeep({
     schema: CURRICULUM_SEMANTIC_SCENE_SCHEMA,
-    canonical_view_payload: canonicalViewPayload,
     scene_id: `semantic_scene.${lessonId}`,
     lesson_id: lessonId,
     world_id: asText(card.world_id, lessonId),
-    primary_view: primaryView,
+    primary_view: asText(card.primary_view, ""),
     semantic_scene_claim: "teaching_overlay_with_runtime_bindings",
     concept_labels: concepts,
     anchors,
-    primary_view_binding: {
-      ...viewBinding,
-      canonical_status: canonicalViewPayload.status,
-      canonical_payload_hash: asText(canonicalViewPayload.candidate_payload_hash),
-    },
+    primary_view_binding: viewBinding,
     runtime_binding: {
       expected_count: anchors.length,
       resolved_count: resolvedCount,
       complete: anchors.length > 0 && resolvedCount === anchors.length && viewBinding.resolved,
-      canonical_binding_complete: canonicalAvailable,
       observation_source: "seamgrim.observation_payload.v1",
       control_source: "slider_panel",
     },
-    presentation_session: {
-      reading_order: readingOrder,
-      prompts,
-      anchor_targets: anchors.map((anchor) => ({
-        anchor_id: anchor.anchor_id,
-        a11y_label: anchor.a11y_label,
-        target_selector: anchor.target_selector,
-      })),
-      primary_view_target_selector: viewBinding.target_selector,
+    reading_order: [
+      "prediction_prompt",
+      "control_anchors",
+      "primary_view",
+      "observation_anchors",
+      "explanation_prompt",
+    ],
+    prompts: {
+      prediction: asText(card.prediction_prompt, ""),
+      explanation: asText(card.inquiry_prompt, ""),
     },
-    reading_order: readingOrder,
-    prompts,
     boundaries: {
       state_hash_participation: false,
       world_state_storage: false,
       semantic_runtime_completion_claim: false,
       control_observation_binding_claim: true,
       accessibility_name_claim: true,
-      canonical_owner: "semantic_view_payload",
-      top_level_scene_fields_are_educational_presentation_compatibility: true,
-      canonical_identity_excludes: [
-        "target_selector",
-        "a11y_label",
-        "reading_order",
-        "prompts",
-        "browser_view_mode",
-      ],
     },
   });
 }

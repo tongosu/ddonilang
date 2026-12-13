@@ -61,17 +61,17 @@ def main() -> None:
     require_file(ROOT / "tests" / "run_seamgrim_stdlib_1_wasm_check.py")
 
     for pack in [*REQUIRED_PACKS, CLOSURE_PACK]:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "golden.jsonl")
 
-    stdlib_readme = (ROOT / "pack" / "stdlib_1_v1" / "README.md").read_text(encoding="utf-8")
+    stdlib_readme = (ROOT / "tests" / "pack" / "stdlib_1_v1" / "README.md").read_text(encoding="utf-8")
     for token in ["std_core", "std_grid", "std_input_map"]:
         if token not in stdlib_readme:
             fail(f"stdlib_1_v1 README no longer records {token}")
 
-    contract_path = ROOT / "pack" / CLOSURE_PACK / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / CLOSURE_PACK / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_core_grid_unit_closure.pack.contract.v1":
@@ -81,12 +81,12 @@ def main() -> None:
     if contract.get("bundled_packs") != REQUIRED_PACKS:
         fail("closure contract bundled_packs mismatch")
 
-    source = (ROOT / "pack" / CLOSURE_PACK / "input.ddn").read_text(encoding="utf-8")
+    source = (ROOT / "tests" / "pack" / CLOSURE_PACK / "input.ddn").read_text(encoding="utf-8")
     for token in ["범위", "격자.길찾기", "물리1d.위치갱신", "@C", "@F"]:
         if token not in source:
             fail(f"closure input missing token: {token}")
 
-    rows = read_jsonl(ROOT / "pack" / CLOSURE_PACK / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / CLOSURE_PACK / "golden.jsonl")
     if len(rows) != 1:
         fail("closure pack must have exactly one representative golden row")
     expected_stdout = [

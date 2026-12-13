@@ -13,8 +13,8 @@ from _ganada_product_w4w5 import (
 
 LABEL = "ganada_ka_platform_hardening_check"
 PACK_NAME = "ganada_ka_platform_hardening_v1"
-PACK = ROOT / "pack" / PACK_NAME
-SOURCE_CONTRACT = ROOT / "pack" / "ttonimaru_registry_5_v1" / "contract.detjson"
+PACK = ROOT / "tests" / "pack" / PACK_NAME
+SOURCE_CONTRACT = ROOT / "tests" / "pack" / "ttonimaru_registry_5_v1" / "contract.detjson"
 
 
 def main() -> None:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_registry_publish_install_shell_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_registry_publish_install_shell_v1"
 CHECKS = [
     "tests/run_seamgrim_package_registry_surface_check.py",
     "tests/run_seamgrim_sharing_publishing_surface_check.py",

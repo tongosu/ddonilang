@@ -10,9 +10,9 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_PRIVATE_PRODUCTIZATION_REBAS
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_PRIVATE_PRODUCTIZATION_QUEUE_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "PRIVATE_PRODUCTIZATION_REBASE_V1.md"
-PACK = ROOT / "pack" / "studio_private_productization_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "studio_private_productization_rebase_v1"
 REBASE = PACK / "rebase.detjson"
-QUEUE = ROOT / "pack" / "studio_private_productization_queue_v1" / "queue.detjson"
+QUEUE = ROOT / "tests" / "pack" / "studio_private_productization_queue_v1" / "queue.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 NEXT = "SEAMGRIM_WORKBENCH_POLISH_V2"
 

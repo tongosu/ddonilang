@@ -29,7 +29,7 @@ def fail(message: str) -> int:
 
 def main() -> int:
     for pack_id in PACKS:
-        pack = ROOT / "pack" / pack_id
+        pack = ROOT / "tests" / "pack" / pack_id
         required = [pack / "README.md", pack / "contract.detjson", pack / "input.ddn", pack / "golden.jsonl"]
         missing = [path.relative_to(ROOT).as_posix() for path in required if not path.exists()]
         if missing:

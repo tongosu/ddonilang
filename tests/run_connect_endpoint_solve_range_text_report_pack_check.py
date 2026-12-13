@@ -36,7 +36,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -53,17 +53,17 @@ def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_TEXT_REPORT_V1Q.md",
         ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_REPORT_V1P.md",
-        ROOT / "pack" / "connect_flow_v1p_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_solve_range_report_pass_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_solve_range_report_missing_value_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1p_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_range_report_pass_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_range_report_missing_value_v1" / "golden.jsonl",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -73,29 +73,29 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    pass_contract = read_json(ROOT / "pack" / PASS / "contract.detjson")
+    pass_contract = read_json(ROOT / "tests" / "pack" / PASS / "contract.detjson")
     if pass_contract.get("text_header") != HEADER:
         return fail("E_CONNECT_TEXT_REPORT_HEADER_CONTRACT", str(pass_contract))
     if pass_contract.get("output_kind") != "endpoint_solve_range_text_report":
         return fail("E_CONNECT_TEXT_REPORT_PASS_KIND", str(pass_contract))
 
-    fail_contract = read_json(ROOT / "pack" / FAIL / "contract.detjson")
+    fail_contract = read_json(ROOT / "tests" / "pack" / FAIL / "contract.detjson")
     if fail_contract.get("expected_violation_reason") != "below_min":
         return fail("E_CONNECT_TEXT_REPORT_FAIL_REASON", str(fail_contract))
 
-    unit_contract = read_json(ROOT / "pack" / UNIT / "contract.detjson")
+    unit_contract = read_json(ROOT / "tests" / "pack" / UNIT / "contract.detjson")
     if unit_contract.get("expected_unit") != "KRW":
         return fail("E_CONNECT_TEXT_REPORT_UNIT", str(unit_contract))
 
-    missing_contract = read_json(ROOT / "pack" / MISSING / "contract.detjson")
+    missing_contract = read_json(ROOT / "tests" / "pack" / MISSING / "contract.detjson")
     if missing_contract.get("expected_violation_reason") != "missing_value":
         return fail("E_CONNECT_TEXT_REPORT_MISSING_REASON", str(missing_contract))
 
-    unsupported = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     if unsupported.get("expected_error_code") != "connect_report_text_expected_solve_range_report":
         return fail("E_CONNECT_TEXT_REPORT_UNSUPPORTED", str(unsupported))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_TEXT_REPORT_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     return 0

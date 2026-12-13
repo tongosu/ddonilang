@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PACK_DIR = ROOT / "pack" / "nurimaker_grid_render_smoke_v1"
+PACK_DIR = ROOT / "tests" / "pack" / "nurimaker_grid_render_smoke_v1"
 RUNNER = ROOT / "tests" / "nurimaker_grid_runner.mjs"
 
 

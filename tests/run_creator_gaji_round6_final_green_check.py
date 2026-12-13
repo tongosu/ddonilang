@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "creator_gaji_round6_final_green_v1"
+PACK = ROOT / "tests" / "pack" / "creator_gaji_round6_final_green_v1"
 EVIDENCE = PACK / "r6_evidence.detjson"
 MANIFEST = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool.manifest.detjson"
 WASM = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "wasm" / "ddonirang_tool_bg.wasm"

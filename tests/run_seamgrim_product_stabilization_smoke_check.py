@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMEOUT_SEC = 300
@@ -13,68 +15,38 @@ TIMEOUT_SEC = 300
 COMMANDS: tuple[tuple[str, list[str]], ...] = (
     (
         "sample_console_grid_scalar_show_check",
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "check",
             "solutions/seamgrim_ui_mvp/samples/06_console_grid_scalar_show.ddn",
-        ],
+        ]),
     ),
     (
         "sample_moyang_pendulum_check",
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "check",
             "solutions/seamgrim_ui_mvp/samples/09_moyang_pendulum_working.ddn",
-        ],
+        ]),
     ),
     (
         "sample_console_grid_mini_tetris_check",
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "check",
             "solutions/seamgrim_ui_mvp/samples/10_console_grid_mini_tetris.ddn",
-        ],
+        ]),
     ),
     (
         "sample_console_grid_maze_probe_check",
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "check",
             "solutions/seamgrim_ui_mvp/samples/15_console_grid_maze_probe.ddn",
-        ],
+        ]),
     ),
     (
         "sample_space2d_bounce_probe_check",
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "check",
             "solutions/seamgrim_ui_mvp/samples/16_space2d_bounce_probe.ddn",
-        ],
+        ]),
     ),
     ("seamgrim_ui_common_runner", ["node", "tests/seamgrim_ui_common_runner.mjs"]),
     ("seamgrim_pendulum_bogae_runner", ["node", "tests/seamgrim_pendulum_bogae_runner.mjs"]),
@@ -90,7 +62,7 @@ COMMANDS: tuple[tuple[str, list[str]], ...] = (
         [sys.executable, "tests/run_seamgrim_runtime_view_source_strict_check.py"],
     ),
     (
-        "block_editor_choose_exhaustive_check",
+        "block_editor_v1_unsupported_boundary",
         [sys.executable, "tests/run_block_editor_choose_exhaustive_check.py"],
     ),
     (

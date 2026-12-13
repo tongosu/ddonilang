@@ -41,13 +41,6 @@ pub fn decide_execution_mode(program: &CanonProgram) -> ExecutionModeDecision {
             scan_body(body, &mut counts);
         }
     }
-    // V25 single-file programs keep imperative declarations and hooks at the
-    // program root.  Those hooks drive the same runtime loop as callable-body
-    // hooks, so excluding them incorrectly turns a live simulation into a
-    // completed one-shot run.
-    for stmt in &program.root_stmts {
-        scan_stmt(stmt, &mut counts);
-    }
     ExecutionModeDecision {
         mode: if counts.live > 0 {
             ExecutionMode::Live
@@ -81,12 +74,6 @@ fn scan_optional_body(body: Option<&Body>, counts: &mut LiveHookCounts) {
 
 fn scan_stmt(stmt: &Stmt, counts: &mut LiveHookCounts) {
     match stmt {
-        Stmt::SumDefinition { .. } => {}
-        Stmt::SumMatch { subject, arms, default_body, .. } => {
-            scan_expr(subject, counts);
-            for arm in arms { scan_body(&arm.body, counts); }
-            scan_optional_body(default_body.as_ref(), counts);
-        }
         Stmt::DeclBlock { items, .. } => {
             for item in items {
                 if let Some(value) = &item.value {
@@ -94,14 +81,9 @@ fn scan_stmt(stmt: &Stmt, counts: &mut LiveHookCounts) {
                 }
             }
         }
-        Stmt::Definition { value, .. } | Stmt::DerivedBinding {value,..} => scan_expr(value, counts),
         Stmt::Mutate { target, value, .. } => {
             scan_expr(target, counts);
             scan_expr(value, counts);
-        }
-        Stmt::ResultFlow { producer, destination, .. } => {
-            scan_expr(producer, counts);
-            scan_expr(destination, counts);
         }
         Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
             scan_expr(expr, counts);
@@ -200,11 +182,6 @@ fn scan_stmt(stmt: &Stmt, counts: &mut LiveHookCounts) {
             scan_expr(condition, counts);
             scan_body(body, counts);
         }
-        Stmt::PublicObservation { fields, .. } => {
-            for field in fields {
-                scan_expr(&field.value, counts);
-            }
-        }
         Stmt::MetaBlock { .. }
         | Stmt::Pragma { .. }
         | Stmt::Break { .. }
@@ -214,33 +191,18 @@ fn scan_stmt(stmt: &Stmt, counts: &mut LiveHookCounts) {
 
 fn scan_expr(expr: &Expr, counts: &mut LiveHookCounts) {
     match &expr.kind {
-        ExprKind::SumBranchValue { payload, .. } => {
-            for payload in payload { scan_expr(&payload.value, counts); }
-        }
-        ExprKind::Tensor(value) => scan_expr(value.input(), counts),
-        ExprKind::MultiAxisSelection(value) => { for child in value.children() { scan_expr(child, counts); } }
         ExprKind::FieldAccess { target, .. } => scan_expr(target, counts),
         ExprKind::SeedLiteral { body, .. } => scan_expr(body, counts),
-        ExprKind::Call { args, .. } | ExprKind::ProductConstruction { fields: args, .. } => {
+        ExprKind::Call { args, .. } => {
             for arg in args {
                 scan_expr(&arg.expr, counts);
             }
-        }
-        ExprKind::CollectionConstructor { elements } | ExprKind::TupleConstructor { elements } => {
-            for element in elements {
-                scan_expr(element, counts);
-            }
-        }
-        ExprKind::SelectionPlace { target, index } => {
-            scan_expr(target, counts);
-            scan_expr(index, counts);
         }
         ExprKind::Infix { left, right, .. } => {
             scan_expr(left, counts);
             scan_expr(right, counts);
         }
         ExprKind::Suffix { value, .. } => scan_expr(value, counts),
-        ExprKind::FunctionBlock{statements,result}=>{scan_body(statements,counts);scan_expr(result,counts);},
         ExprKind::Thunk(body) => scan_body(body, counts),
         ExprKind::Eval { thunk, .. } => scan_expr(thunk, counts),
         ExprKind::Pipe { stages } => {
@@ -272,7 +234,7 @@ fn scan_expr(expr: &Expr, counts: &mut LiveHookCounts) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{canonicalize, parse, parse_v25};
+    use crate::{canonicalize, parse};
 
     fn decision(source: &str) -> ExecutionModeDecision {
         let mut program =
@@ -317,19 +279,5 @@ mod tests {
         let comment = decision("검사:움직씨 = { // (매마디)마다 { }\n1 보여주기. }");
         assert_eq!(string.mode, ExecutionMode::OneShot);
         assert_eq!(comment.mode, ExecutionMode::OneShot);
-    }
-
-    #[test]
-    fn v25_root_tick_hook_is_live() {
-        let source = r#"
-설정 { 마디수: 240. }.
-채비 { 중력: 수 := (9.8). }.
-(매마디)마다 { 중력 보여주기. }.
-"#;
-        let mut program = parse_v25(source, "root_live.ddn").expect("parse V25 root program");
-        canonicalize(&mut program).expect("canonicalize V25 root program");
-        let result = decide_execution_mode(&program);
-        assert_eq!(result.mode, ExecutionMode::Live);
-        assert_eq!(result.every_madi_hook_count, 1);
     }
 }

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_CANDIDATE_V1.md"
 ROADMAP = ROOT / "docs" / "context" / "queue" / "STUDIO_LONG_HORIZON_ROADMAP_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_LOCAL_SHARE_AND_PACKAGING_V1.md"
-PACK = ROOT / "pack" / "studio_release_candidate_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_candidate_v1"
 MATRIX = PACK / "rc_matrix.detjson"
 
 
@@ -59,8 +59,8 @@ def require_files() -> int:
     ]
     for _, pack_id, checker in EXPECTED_ITEMS:
         required.extend([
-            ROOT / "pack" / pack_id / "contract.detjson",
-            ROOT / "pack" / pack_id / "golden.jsonl",
+            ROOT / "tests" / "pack" / pack_id / "contract.detjson",
+            ROOT / "tests" / "pack" / pack_id / "golden.jsonl",
             ROOT / checker,
         ])
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]

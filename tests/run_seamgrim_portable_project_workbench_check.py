@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_portable_project_workbench_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_portable_project_workbench_v1"
 HTML = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "index.html"
 CSS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "workbench.css"
 JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "workbench.js"

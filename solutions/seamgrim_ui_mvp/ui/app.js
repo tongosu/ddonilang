@@ -933,12 +933,6 @@ function buildSceneSummaryForApp(runScreen = null) {
     overlayRuns: appState.overlaySession?.runs ?? [],
     runtimeDerived: runScreen?.lastRuntimeDerived ?? null,
     runtimeHash: runScreen?.lastRuntimeHash ?? "",
-    primaryView: String(
-      lesson?.primaryViewContract?.primary_view
-        ?? lesson?.curriculumCard?.primary_view
-        ?? "",
-    ).trim(),
-    canonicalViewPayloads: runScreen?.lastRuntimeDerived?.canonicalViewPayloads ?? null,
     bogaeScene: null,
   });
 }
@@ -4630,15 +4624,19 @@ async function main() {
         meta: baseMeta,
         ddnMetaHeader,
       };
-      const hydratedLesson = await lessonCanonHydrator.hydrateLessonCanon(baseLesson);
-      appState.currentLesson = hydratedLesson;
-      openRunWithLessonWithSource(hydratedLesson, {
+      appState.currentLesson = baseLesson;
+      const queuedRunRequest = openRunWithLessonWithSource(baseLesson, {
         launchKind: "editor_run",
         runRequest: { id: `editor:${Date.now()}`, sourceText: effectiveDdnText, launchKind: "editor_run", sourceType: "ddn", createdAtMs: Date.now() },
-        sourceId: `ddn:editor:${hydratedLesson.id}`,
+        sourceId: `ddn:editor:${baseLesson.id}`,
         sourceType: "ddn",
         derivedFrom: sourceLessonId,
       });
+      void lessonCanonHydrator.hydrateLessonCanon(baseLesson)
+        .then((hydratedLesson) => {
+          if (hydratedLesson && appState.currentLesson === baseLesson && String(hydratedLesson.ddnText ?? "") === queuedRunRequest?.sourceText) appState.currentLesson = hydratedLesson;
+        })
+        .catch((err) => console.warn(`[seamgrim] editor run hydration skipped: ${String(err?.message ?? err)}`));
     },
     onSave: (ddnText) => {
       const ok = saveCurrentWork("local", { ddnText });
@@ -4765,7 +4763,6 @@ async function main() {
     onSaveDdn: (ddnText) => saveCurrentWork("local", { ddnText }),
     onSaveSnapshot: () => persistRuntimeSnapshotV0(runScreen),
     onSaveSession: () => persistRuntimeSessionV0(runScreen),
-    resolveControlPlan: (sourceText) => lessonCanonHydrator.deriveMaegimControlJson(sourceText),
     onSelectLesson: async (lessonId) => {
       const targetId = String(lessonId ?? "").trim();
       if (!targetId) return;

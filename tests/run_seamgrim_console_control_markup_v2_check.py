@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_console_control_markup_v2"
+PACK = ROOT / "tests" / "pack" / "seamgrim_console_control_markup_v2"
 
 
 COMMAND_RE = re.compile(r"\\([가-힣A-Za-z_][가-힣A-Za-z0-9_]*)(?:\{([^}]*)\})?")

@@ -18,7 +18,7 @@ GUIDE = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MAT
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
-PACK = ROOT / "pack" / "roadmap_v2_ta2_matrix_status_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ta2_matrix_status_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -87,8 +87,8 @@ def check_files_and_docs() -> None:
         RECONCILIATION,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "toolchain_pack_2_v1" / "README.md",
-        ROOT / "pack" / "toolchain_pack_2_v1" / "expected" / "work_item_evidence.detjson",
+        ROOT / "tests" / "pack" / "toolchain_pack_2_v1" / "README.md",
+        ROOT / "tests" / "pack" / "toolchain_pack_2_v1" / "expected" / "work_item_evidence.detjson",
         ROOT / "tests" / "run_roadmap_v2_work_item_evidence_check.py",
         ROOT / "tests" / "run_roadmap_v2_pack_runner_basis_check.py",
         ROOT / "tests" / "run_roadmap_v2_pack_skeleton_check.py",

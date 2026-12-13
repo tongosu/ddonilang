@@ -9,10 +9,10 @@ from pathlib import Path
 
 PACK_SCHEMA = "ddn.ai_det_tier_capability_matrix.pack.contract.v1"
 REQUIRED_CASES = {
-    "c01_hooks_continue_not_open_world": ("hooks_continue", "cmd", "pack/lang_continue_skip_v1/c01_foreach_skip_ok/input.ddn"),
-    "c02_iterable_not_auto_open": ("iterable", "cmd", "tools/teul-cli/tests/golden/W97/W97_G03_foreach_bad_iterable/main.ddn"),
+    "c01_hooks_continue_not_open_world": ("hooks_continue", "cmd", "tests/pack/lang_continue_skip_v1/c01_foreach_skip_ok/input.ddn"),
+    "c02_iterable_not_auto_open": ("iterable", "cmd", "tests/pack/lang_generic_iterable_strict_v1/cases/c01_finite_snapshot_required/input.ddn"),
     "c03_overlay_view_only_not_state_hash": ("overlay", "smoke_golden", "smoke_with_view_boundary.v1.json"),
-    "c04_ai_model_kind_infer_only": ("ai_model_kind", "cmd", "pack/gogae8_w85_ondevice_infer_v1/model.detjson"),
+    "c04_ai_model_kind_infer_only": ("ai_model_kind", "cmd", "tests/pack/gogae8_w85_ondevice_infer_v1/model.detjson"),
 }
 REQUIRED_AXES = {"ai_model_kind", "hooks", "continue", "iterable", "overlay"}
 
@@ -49,7 +49,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="AI det-tier capability matrix supporting pack checker")
-    parser.add_argument("--pack", default="pack/ai_det_tier_capability_matrix_v1")
+    parser.add_argument("--pack", default="tests/pack/ai_det_tier_capability_matrix_v1")
     args = parser.parse_args()
 
     pack = Path(args.pack)
@@ -114,10 +114,17 @@ def main() -> int:
             if not isinstance(cmd, list) or not cmd:
                 return fail("E_AI_DET_TIER_MATRIX_CMD", case_id)
             if case_id == "c04_ai_model_kind_infer_only":
-                if cmd[:4] != ["infer", "mlp", "pack/gogae8_w85_ondevice_infer_v1/model.detjson", "pack/gogae8_w85_ondevice_infer_v1/input.detjson"]:
+                if cmd[:4] != ["infer", "mlp", "tests/pack/gogae8_w85_ondevice_infer_v1/model.detjson", "tests/pack/gogae8_w85_ondevice_infer_v1/input.detjson"]:
                     return fail("E_AI_DET_TIER_MATRIX_INFER_CMD", case_id)
             elif len(cmd) < 2 or cmd[0] != "run" or cmd[1] != runner_target:
                 return fail("E_AI_DET_TIER_MATRIX_CMD_TARGET", case_id)
+
+        if case_id == "c02_iterable_not_auto_open":
+            if (golden_row.get("cli_binary") != "public"
+                    or golden_row["cmd"][2:] != ["--source-profile", "v1-core-v25"]
+                    or golden_row.get("expected_error_code") != "E_RUNTIME_ITERABLE_REQUIRED"
+                    or golden_row.get("exit_code") != 1):
+                return fail("E_AI_DET_TIER_MATRIX_ITERABLE_CONTRACT", case_id)
 
     gaji_samples = [
         Path("gaji/std_charim/gaji.toml"),

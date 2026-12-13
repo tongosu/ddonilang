@@ -17,7 +17,7 @@ GUIDE = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MAT
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa2_sprite_grid2d_final_closure_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa2_sprite_grid2d_final_closure_v1"
 CONTRACT = PACK / "contract.detjson"
 FINAL = PACK / "final_closure.detjson"
 

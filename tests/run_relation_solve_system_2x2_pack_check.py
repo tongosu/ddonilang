@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "relation_solve_system_2x2_v1"
+PACK = ROOT / "tests" / "pack" / "relation_solve_system_2x2_v1"
 
 
 def fail(code: str, message: str) -> int:

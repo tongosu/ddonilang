@@ -10,7 +10,7 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_POST_APPROVAL_CHAIN_MAINTENA
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_CHAIN_CLOSURE_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "POST_APPROVAL_CHAIN_MAINTENANCE_QUEUE_V1.md"
-PACK = ROOT / "pack" / "studio_post_approval_chain_maintenance_queue_v1"
+PACK = ROOT / "tests" / "pack" / "studio_post_approval_chain_maintenance_queue_v1"
 QUEUE = PACK / "maintenance_queue.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 BLOCKED = [
@@ -62,7 +62,7 @@ def require_files() -> int:
         QUEUE,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_release_approval_chain_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_release_approval_chain_closure_v1" / "contract.detjson",
         ROOT / "tests" / "run_studio_release_approval_chain_closure_check.py",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]

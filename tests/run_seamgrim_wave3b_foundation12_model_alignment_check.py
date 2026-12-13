@@ -9,10 +9,12 @@ import sys
 import tomllib
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 LESSONS_ROOT = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons"
-PACK = ROOT / "pack" / "seamgrim_wave3b_foundation12_model_alignment_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave3b_foundation12_model_alignment_v1"
 TARGETS = [
     "elem_math_number_line",
     "elem_math_fraction_line",
@@ -141,19 +143,13 @@ def check_lesson_static(lesson_id: str) -> int:
 
 def check_cli_frontdoor(lesson_id: str) -> int:
     path = LESSONS_ROOT / lesson_id / "lesson.ddn"
-    proc = run([
-        "cargo",
-        "run",
-        "--quiet",
-        "--manifest-path",
-        "tools/teul-cli/Cargo.toml",
-        "--",
+    proc = run(build_common_cli_cmd(Path(__file__).resolve().parents[1], [
         "run",
         str(path.relative_to(ROOT)),
         "--madi",
         "2",
         "--no-open",
-    ], timeout=180)
+    ]), timeout=180)
     if proc.returncode != 0:
         return fail("E_WAVE3B_G1_CLI", f"{lesson_id}: {proc.stdout.strip()}")
     if "state_hash=blake3:" not in proc.stdout and "space2d" not in proc.stdout:

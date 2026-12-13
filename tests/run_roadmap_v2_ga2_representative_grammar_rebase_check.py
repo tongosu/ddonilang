@@ -35,8 +35,8 @@ def require_files() -> int:
         GUIDE,
         TRACKER,
         EVIDENCE,
-        ROOT / "pack" / "lang_core_0_v1" / "contract.detjson",
-        ROOT / "pack" / "lang_core_1_v1" / "fixtures" / "cases.detjson",
+        ROOT / "tests" / "pack" / "lang_core_0_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "lang_core_1_v1" / "fixtures" / "cases.detjson",
         ROOT / "tests" / "run_lang_core_0_check.py",
         ROOT / "tests" / "run_lang_core_1_check.py",
     ]
@@ -119,7 +119,7 @@ def check_source_docs() -> int:
 def check_existing_evidence() -> int:
     pack_names = {
         path.name
-        for path in (ROOT / "pack").iterdir()
+        for path in (ROOT / "tests" / "pack").iterdir()
         if path.is_dir()
     }
     expected_support = {

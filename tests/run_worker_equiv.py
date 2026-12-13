@@ -4,6 +4,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_public_cli_cmd
+
+PROFILE_ARGS = ["--source-profile", "v1-core-v25"]
+
 
 def write_frame(stream, payload: dict) -> None:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -42,17 +46,7 @@ def normalize_lines(lines: list[str]) -> list[str]:
 
 
 def run_command(root: Path, input_path: Path) -> list[str]:
-    manifest = root / "tools" / "teul-cli" / "Cargo.toml"
-    cmd = [
-        "cargo",
-        "run",
-        "-q",
-        "--manifest-path",
-        str(manifest),
-        "--",
-        "run",
-        str(input_path),
-    ]
+    cmd = build_public_cli_cmd(root, ["실행", str(input_path), *PROFILE_ARGS])
     result = subprocess.run(
         cmd,
         cwd=root,
@@ -67,16 +61,7 @@ def run_command(root: Path, input_path: Path) -> list[str]:
 
 
 def run_worker(root: Path, input_path: Path) -> list[str]:
-    manifest = root / "tools" / "teul-cli" / "Cargo.toml"
-    cmd = [
-        "cargo",
-        "run",
-        "-q",
-        "--manifest-path",
-        str(manifest),
-        "--",
-        "worker",
-    ]
+    cmd = build_public_cli_cmd(root, ["worker"])
     proc = subprocess.Popen(
         cmd,
         cwd=root,
@@ -104,7 +89,7 @@ def run_worker(root: Path, input_path: Path) -> list[str]:
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "run_file",
-                "params": {"path": str(input_path), "args": [], "mode": "inproc"},
+                "params": {"path": str(input_path), "args": PROFILE_ARGS, "mode": "inproc"},
             },
         )
         resp = read_frame(proc.stdout)
@@ -118,13 +103,18 @@ def run_worker(root: Path, input_path: Path) -> list[str]:
         stdout_lines = [line.strip() for line in result.get("stdout", [])]
         return normalize_lines(stdout_lines)
     finally:
-        if proc.poll() is None:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
             proc.terminate()
+            proc.wait(timeout=5)
 
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    input_path = root / "pack" / "age2_kernel_smoke_v1" / "input.ddn"
+    input_path = root / "tests" / "pack" / "age2_kernel_smoke_v1" / "input.ddn"
     run_lines = run_command(root, input_path)
     worker_lines = run_worker(root, input_path)
     if run_lines != worker_lines:

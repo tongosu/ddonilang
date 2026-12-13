@@ -225,7 +225,7 @@ async function driveRunToDurableBoundary(page, label) {
   await page.waitForFunction(() => {
     const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
     const run = snap?.runs?.[0];
-    const pause = document.querySelector("[data-testid='lifecycle-run'][data-action='pause']");
+    const pause = document.querySelector("[data-testid='lifecycle-pause']");
     const step = document.querySelector("[data-testid='lifecycle-step']");
     return Number(run?.server_checkpoint_count || 0) >= 1 ||
       Boolean(run?.server_final_status && run.server_final_status !== "running") ||
@@ -233,11 +233,11 @@ async function driveRunToDurableBoundary(page, label) {
       step?.disabled === false;
   }, null, { timeout: 45_000 });
   const controls = await page.evaluate(() => ({
-    canPause: document.querySelector("[data-testid='lifecycle-run'][data-action='pause']")?.disabled === false,
+    canPause: document.querySelector("[data-testid='lifecycle-pause']")?.disabled === false,
     canStep: document.querySelector("[data-testid='lifecycle-step']")?.disabled === false,
   }));
   if (controls.canPause) {
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     await page.waitForFunction(() => {
       const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
       const run = snap?.runs?.[0];

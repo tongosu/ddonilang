@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
-import tempfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from _pack_golden_paths import pack_golden_scratch_root
+from _run_pack_golden_impl import build_public_cli_cmd
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
+PROFILE = "v1-core-v25"
+EXPECTED = "E_V1_BLOCK_EDITOR_PLAN_UNSUPPORTED: 블록 편집 계획은 V1에서는 지원 안 함"
 SOURCE = """
 채비 {
   x:수 <- 1.
@@ -22,123 +27,67 @@ SOURCE = """
 """
 
 
-def resolve_teul_cli() -> list[str]:
-    return [
-        "cargo",
-        "run",
-        "--quiet",
-        "--manifest-path",
-        str(ROOT / "tools" / "teul-cli" / "Cargo.toml"),
-        "--",
-    ]
-
-
-def canon_text(source: str) -> str:
-    with tempfile.TemporaryDirectory(prefix="ddn-choose-exhaustive-") as tmp:
-        input_path = Path(tmp) / "input.ddn"
-        input_path.write_text(source, encoding="utf-8")
-        cmd = [*resolve_teul_cli(), "canon", str(input_path), "--emit", "ddn"]
-        proc = subprocess.run(
-            cmd,
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=180,
-        )
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"returncode={proc.returncode}"
-        raise RuntimeError(detail)
-    return proc.stdout
-
-
-def main() -> int:
-    script = r"""
-const fs = require("fs");
-const path = require("path");
-const { pathToFileURL } = require("url");
-
-async function main() {
-  const root = process.cwd();
-  const codecUrl = pathToFileURL(
-    path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "block_editor", "ddn_block_codec.js"),
-  ).href;
-  const canonUrl = pathToFileURL(
-    path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "runtime", "wasm_canon_runtime.js"),
-  ).href;
-  const codec = await import(codecUrl);
-  const canonMod = await import(canonUrl);
-  const wasmBytes = fs.readFileSync(path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "wasm", "ddonirang_tool_bg.wasm"));
-  const canon = await canonMod.createWasmCanon({ cacheBust: 0, initInput: wasmBytes });
-  const plan = await canon.canonBlockEditorPlan(__SOURCE_JSON__);
-  const decoded = codec.decodeBlockEditorPlanToBlocks(plan);
-  const encoded = codec.encodeBlocksToDdn(decoded.blocks);
-  const allBlocks = [];
-  function flatten(blocks) {
-    for (const block of Array.isArray(blocks) ? blocks : []) {
-      allBlocks.push(block);
-      Object.values(block?.inputs && typeof block.inputs === "object" ? block.inputs : {}).forEach(flatten);
-    }
-  }
-  flatten(decoded.blocks);
-  const rawCount = allBlocks.filter((block) => String(block?.kind ?? "") === "raw").length;
-  console.log(JSON.stringify({
-    rawCount,
-    encoded,
-    planSchema: String(plan?.schema ?? ""),
-    firstKind: String(decoded.blocks?.[0]?.kind ?? ""),
-    blockKinds: allBlocks.map((block) => String(block?.kind ?? "")),
-  }));
-}
-
-main().catch((err) => {
-  console.error(String((err && err.stack) || err));
-  process.exit(1);
-});
-""".replace("__SOURCE_JSON__", json.dumps(SOURCE))
-    proc = subprocess.run(
-        ["node", "-"],
+def native_diagnostic(input_path: Path) -> str:
+    result = subprocess.run(
+        build_public_cli_cmd(
+            ROOT,
+            ["canon", str(input_path), "--source-profile", PROFILE, "--emit", "block-editor-plan-json"],
+        ),
         cwd=ROOT,
-        input=script,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        errors="replace",
+        timeout=180,
+    )
+    if result.returncode != 2 or result.stdout.strip():
+        raise ValueError(f"official CLI published a plan or returned the wrong exit: {result.returncode}")
+    return result.stderr.strip()
+
+
+def wasm_diagnostic(input_path: Path) -> str:
+    wasm_dir = Path(os.environ.get("DDN_WASM_DIR") or ROOT / "solutions/seamgrim_ui_mvp/ui/wasm").resolve()
+    script = """
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [wasmDir, input] = process.argv.slice(1);
+const binding = await import(pathToFileURL(join(wasmDir, "ddonirang_tool.js")).href);
+const bytes = await readFile(join(wasmDir, "ddonirang_tool_bg.wasm"));
+await binding.default({ module_or_path: bytes });
+const source = await readFile(input, "utf8");
+try {
+  binding.wasm_canon_block_editor_plan(source);
+} catch (error) {
+  console.log(JSON.stringify(String(error?.message ?? error)));
+}
+"""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(wasm_dir), str(input_path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
         timeout=120,
     )
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"returncode={proc.returncode}"
-        print(f"[block-editor-choose-exhaustive] fail: {detail}")
-        return 1
-    payload = json.loads(proc.stdout)
-    encoded = str(payload.get("encoded", ""))
-    if int(payload.get("rawCount", -1)) != 0:
-        print(f"[block-editor-choose-exhaustive] fail: raw_count={payload.get('rawCount')}")
-        return 1
-    block_kinds = [str(kind) for kind in payload.get("blockKinds", [])]
-    if "choose_exhaustive" not in block_kinds:
-        print(f"[block-editor-choose-exhaustive] fail: kinds={','.join(block_kinds)}")
-        return 1
-    if str(payload.get("planSchema", "")) != "ddn.block_editor_plan.v1":
-        print(f"[block-editor-choose-exhaustive] fail: schema={payload.get('planSchema')}")
-        return 1
-    if "모든 경우 다룸." not in encoded:
-        print("[block-editor-choose-exhaustive] fail: missing exhaustive marker")
-        return 1
-    if "아니면:" in encoded:
-        print("[block-editor-choose-exhaustive] fail: unexpected else branch")
-        return 1
+    if result.returncode or not result.stdout.strip():
+        raise ValueError(f"WASM did not reject the plan: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def main() -> int:
     try:
-        before = canon_text(SOURCE)
-        after = canon_text(encoded)
-    except RuntimeError as exc:
-        print(f"[block-editor-choose-exhaustive] fail: canon:{exc}")
+        with TemporaryDirectory(prefix="block-editor-v1-", dir=pack_golden_scratch_root()) as directory:
+            source = Path(directory) / "input.ddn"
+            source.write_bytes(SOURCE.encode("utf-8"))
+            native = native_diagnostic(source)
+            wasm = wasm_diagnostic(source)
+        if native != EXPECTED or wasm != EXPECTED:
+            raise ValueError(f"diagnostic mismatch: Native={native!r} WASM={wasm!r}")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"[block-editor-v1-boundary] fail: {error}")
         return 1
-    if before != after:
-        print("[block-editor-choose-exhaustive] fail: canon mismatch")
-        return 1
-    print("[block-editor-choose-exhaustive] ok")
+    print(f"[block-editor-v1-boundary] ok Native/WASM {EXPECTED}")
     return 0
 
 

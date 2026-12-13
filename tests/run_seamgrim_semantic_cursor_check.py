@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_semantic_cursor_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_semantic_cursor_v1"
 LESSON = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "rep_phys_pendulum_wave1_v1"
 RUNTIME = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "semantic_cursor_runtime.js"
 RUN_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "screens" / "run.js"

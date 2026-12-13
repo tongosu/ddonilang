@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "사-4_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa4_asset_view_share_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa4_asset_view_share_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,12 +81,12 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "roadmap_v2_sa3_game_preview_reconciliation_v1" / "contract.detjson",
-        ROOT / "pack" / "bogae_asset_manifest_v1" / "manifest.detjson",
-        ROOT / "pack" / "bogae_asset_manifest_v1" / "golden.jsonl",
-        ROOT / "pack" / "bogae_bundle_v1" / "bogae.bundle" / "manifest.toml",
-        ROOT / "pack" / "sa2_sprite_skin_minimum_v1" / "skin" / "sa2_skin.detjson",
-        ROOT / "pack" / "std_grid_game_bogae_web_playback_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "roadmap_v2_sa3_game_preview_reconciliation_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "bogae_asset_manifest_v1" / "manifest.detjson",
+        ROOT / "tests" / "pack" / "bogae_asset_manifest_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "bogae_bundle_v1" / "bogae.bundle" / "manifest.toml",
+        ROOT / "tests" / "pack" / "sa2_sprite_skin_minimum_v1" / "skin" / "sa2_skin.detjson",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_web_playback_closure_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 4마루 나눔마루 | asset/view 공유 | 모양씨, asset registry | asset registry pack | 닫힘-동작 |"])
@@ -155,24 +155,24 @@ def check_payload() -> None:
 
 
 def check_evidence_content() -> None:
-    asset_manifest = read_json(ROOT / "pack" / "bogae_asset_manifest_v1" / "manifest.detjson")
+    asset_manifest = read_json(ROOT / "tests" / "pack" / "bogae_asset_manifest_v1" / "manifest.detjson")
     assets = asset_manifest.get("assets")
     if not isinstance(assets, list) or len(assets) != 1:
         fail("bogae asset manifest asset count mismatch")
     if not str(assets[0].get("id", "")).startswith("blake3:"):
         fail("bogae asset manifest id missing")
-    asset_golden = read(ROOT / "pack" / "bogae_asset_manifest_v1" / "golden.jsonl")
+    asset_golden = read(ROOT / "tests" / "pack" / "bogae_asset_manifest_v1" / "golden.jsonl")
     if "asset_manifest_hash=blake3:6f2b22e21e4a6936d889d569482af1d37b0c078d3e9495f4732d63cb1d774a1c" not in asset_golden:
         fail("bogae asset manifest golden hash mismatch")
-    bundle_manifest = read(ROOT / "pack" / "bogae_bundle_v1" / "bogae.bundle" / "manifest.toml")
+    bundle_manifest = read(ROOT / "tests" / "pack" / "bogae_bundle_v1" / "bogae.bundle" / "manifest.toml")
     for token in ["version = \"bogae_bundle_v1\"", "[[asset]]", "source = \"bundle.txt\""]:
         if token not in bundle_manifest:
             fail(f"bundle manifest missing {token}")
-    skin = read_json(ROOT / "pack" / "sa2_sprite_skin_minimum_v1" / "skin" / "sa2_skin.detjson")
+    skin = read_json(ROOT / "tests" / "pack" / "sa2_sprite_skin_minimum_v1" / "skin" / "sa2_skin.detjson")
     symbols = skin.get("symbols")
     if not isinstance(symbols, list) or symbols[0].get("web", {}).get("asset_uri") != "assets/sa2_hero.svg":
         fail("skin web asset uri mismatch")
-    playback = read_json(ROOT / "pack" / "std_grid_game_bogae_web_playback_closure_v1" / "contract.detjson")
+    playback = read_json(ROOT / "tests" / "pack" / "std_grid_game_bogae_web_playback_closure_v1" / "contract.detjson")
     required_assets = playback.get("required_assets")
     if not isinstance(required_assets, list) or "viewer/index.html" not in required_assets or "viewer/viewer.js" not in required_assets:
         fail("playback required assets mismatch")

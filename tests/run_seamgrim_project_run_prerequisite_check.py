@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "tests" / "seamgrim_workbench_run_archive_lineage_runner.mjs"
 ADAPTER = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "persistence" / "run_archive_adapter.js"
 WORKBENCH = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "workbench.js"
-PACK = ROOT / "pack" / "seamgrim_runner_lifecycle_reliability_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_runner_lifecycle_reliability_v1"
 
 
 def fail(code: str, message: str) -> int:
@@ -46,7 +46,7 @@ def run_node(mode: str = "normal", *, timeout: int = 240) -> tuple[int, dict, st
     return proc.returncode, parse_last_json(proc.stdout), proc.stdout
 
 
-def check_adapter_contracts() -> str | None:
+def check_static_contracts() -> str | None:
     missing = [path for path in [RUNNER, ADAPTER, WORKBENCH, PACK / "contract.detjson"] if not path.exists()]
     if missing:
         return "missing " + ",".join(str(path.relative_to(ROOT)) for path in missing)
@@ -57,8 +57,6 @@ def check_adapter_contracts() -> str | None:
         "E_RUN_ARCHIVE_CAPABILITY_EMPTY",
         "E_RUN_ARCHIVE_SERVER_RUN_ID_EMPTY",
         "RunArchivePrerequisiteError",
-        "expectedHeadRevisionId",
-        "expected_head_revision_id",
     ]:
         if token not in adapter:
             return f"adapter token missing: {token}"
@@ -74,31 +72,6 @@ def check_adapter_contracts() -> str | None:
             return f"runner token missing: {token}"
     if 'includes("server saved")' in runner:
         return "runner still waits on save-status text only"
-    workbench = WORKBENCH.read_text(encoding="utf-8")
-    if "expectedHeadRevisionId: state.serverProject.headRevisionId" not in workbench:
-        return "Workbench run request does not bind the expected saved head"
-    product_check = run(
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            (
-                "import { buildRunArchiveDraft, createRunArchive } from "
-                "'./solutions/seamgrim_ui_mvp/ui/workbench/persistence/run_archive_adapter.js';"
-                "const draft=buildRunArchiveDraft({projectId:'sgp_contract',sourceRevisionId:'sgr_saved',"
-                "expectedHeadRevisionId:'sgr_saved',recipeHash:'candidate:p3-contract'});"
-                "if(draft.expected_head_revision_id!=='sgr_saved')process.exit(11);"
-                "let captured=null;"
-                "const fetchImpl=async(_url,init)=>{captured=JSON.parse(init.body);return new Response(JSON.stringify({run:{}}),"
-                "{status:201,headers:{'content-type':'application/json'}})};"
-                "await createRunArchive({projectId:'sgp_contract',capability:'capability-contract-value-1234567890',draft,fetchImpl});"
-                "if(captured?.expected_head_revision_id!=='sgr_saved')process.exit(12);"
-            ),
-        ],
-        timeout=60,
-    )
-    if product_check.returncode:
-        return f"saved-head adapter product check failed: {product_check.stdout.strip()} exit={product_check.returncode}"
     return None
 
 
@@ -135,7 +108,7 @@ def check_normal_payload(payload: dict) -> str | None:
 
 
 def main() -> int:
-    static_problem = check_adapter_contracts()
+    static_problem = check_static_contracts()
     if static_problem:
         return fail("E_SEAMGRIM_PROJECT_RUN_PREREQ_STATIC", static_problem)
 

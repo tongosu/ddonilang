@@ -6,10 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-EDU_PACK = ROOT / "pack" / "gogae8_w83_edu_accuracy_v1"
-REWARD_PACK = ROOT / "pack" / "gogae8_w81_reward_v1"
+EDU_PACK = ROOT / "tests" / "pack" / "gogae8_w83_edu_accuracy_v1"
+REWARD_PACK = ROOT / "tests" / "pack" / "gogae8_w81_reward_v1"
 
 
 def run(cmd: list[str]) -> None:
@@ -20,14 +22,7 @@ def run(cmd: list[str]) -> None:
 
 def run_teul(args: list[str]) -> None:
     run(
-        [
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            *args,
-        ]
+        build_common_cli_cmd(ROOT, [*args])
     )
 
 

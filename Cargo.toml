@@ -4,7 +4,7 @@ members = [
     "core",
     "lang",
     "numeric",
-    "proof",
+    "tests/proof",
     "symbolic",
     "tool",
 ]
@@ -16,9 +16,7 @@ lto = true
 codegen-units = 1
 
 [profile.release.package.ddonirang-tool]
-# Interactive Alpha2 execution prioritizes runtime speed over minimum binary size.
-# World/receipt/tape equivalence is checked against the previous size build.
-opt-level = 3
+opt-level = "z"
 strip = true
 
 [profile.dev]

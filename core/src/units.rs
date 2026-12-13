@@ -1,5 +1,4 @@
 use crate::fixed64::Fixed64;
-use crate::signals::ArithmeticFaultKind;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -15,52 +14,9 @@ pub struct UnitDim {
     temperature: i8,
     krw: i8,
     usd: i8,
-    amount_of_substance: i8,
 }
 
 impl UnitDim {
-    pub const AXIS_COUNT: usize = 9;
-    pub const WIRE_SCHEMA_V2: &'static str = "ddn.unit_dimension_wire.v2";
-    pub const AXIS_ORDER_V2: [&'static str; Self::AXIS_COUNT] = [
-        "length",
-        "time",
-        "mass",
-        "angle",
-        "pixel",
-        "temperature",
-        "krw",
-        "usd",
-        "amount_of_substance",
-    ];
-
-    pub const fn from_exponents(exponents: [i8; Self::AXIS_COUNT]) -> Self {
-        Self {
-            length: exponents[0],
-            time: exponents[1],
-            mass: exponents[2],
-            angle: exponents[3],
-            pixel: exponents[4],
-            temperature: exponents[5],
-            krw: exponents[6],
-            usd: exponents[7],
-            amount_of_substance: exponents[8],
-        }
-    }
-
-    pub const fn exponents(self) -> [i8; Self::AXIS_COUNT] {
-        [
-            self.length,
-            self.time,
-            self.mass,
-            self.angle,
-            self.pixel,
-            self.temperature,
-            self.krw,
-            self.usd,
-            self.amount_of_substance,
-        ]
-    }
-
     pub const NONE: UnitDim = UnitDim {
         length: 0,
         time: 0,
@@ -70,7 +26,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const LENGTH: UnitDim = UnitDim {
         length: 1,
@@ -81,7 +36,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const AREA: UnitDim = UnitDim {
         length: 2,
@@ -92,7 +46,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const TIME: UnitDim = UnitDim {
         length: 0,
@@ -103,7 +56,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const MASS: UnitDim = UnitDim {
         length: 0,
@@ -114,7 +66,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const ANGLE: UnitDim = UnitDim {
         length: 0,
@@ -125,7 +76,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const PIXEL: UnitDim = UnitDim {
         length: 0,
@@ -136,7 +86,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const TEMPERATURE: UnitDim = UnitDim {
         length: 0,
@@ -147,7 +96,6 @@ impl UnitDim {
         temperature: 1,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const SPEED: UnitDim = UnitDim {
         length: 1,
@@ -158,7 +106,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const ACCELERATION: UnitDim = UnitDim {
         length: 1,
@@ -169,7 +116,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const FORCE: UnitDim = UnitDim {
         length: 1,
@@ -180,7 +126,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const KRW: UnitDim = UnitDim {
         length: 0,
@@ -191,7 +136,6 @@ impl UnitDim {
         temperature: 0,
         krw: 1,
         usd: 0,
-        amount_of_substance: 0,
     };
     pub const USD: UnitDim = UnitDim {
         length: 0,
@@ -202,18 +146,6 @@ impl UnitDim {
         temperature: 0,
         krw: 0,
         usd: 1,
-        amount_of_substance: 0,
-    };
-    pub const AMOUNT_OF_SUBSTANCE: UnitDim = UnitDim {
-        length: 0,
-        time: 0,
-        mass: 0,
-        angle: 0,
-        pixel: 0,
-        temperature: 0,
-        krw: 0,
-        usd: 0,
-        amount_of_substance: 1,
     };
 
     pub fn add(self, other: UnitDim) -> UnitDim {
@@ -226,7 +158,6 @@ impl UnitDim {
             temperature: self.temperature + other.temperature,
             krw: self.krw + other.krw,
             usd: self.usd + other.usd,
-            amount_of_substance: self.amount_of_substance + other.amount_of_substance,
         }
     }
 
@@ -240,7 +171,6 @@ impl UnitDim {
             temperature: self.temperature - other.temperature,
             krw: self.krw - other.krw,
             usd: self.usd - other.usd,
-            amount_of_substance: self.amount_of_substance - other.amount_of_substance,
         }
     }
 
@@ -257,7 +187,6 @@ impl UnitDim {
             || self.temperature % 2 != 0
             || self.krw % 2 != 0
             || self.usd % 2 != 0
-            || self.amount_of_substance % 2 != 0
         {
             return None;
         }
@@ -270,7 +199,6 @@ impl UnitDim {
             temperature: self.temperature / 2,
             krw: self.krw / 2,
             usd: self.usd / 2,
-            amount_of_substance: self.amount_of_substance / 2,
         })
     }
 
@@ -289,12 +217,6 @@ impl UnitDim {
         push_unit(&mut numerator, &mut denominator, "K", self.temperature);
         push_unit(&mut numerator, &mut denominator, "KRW", self.krw);
         push_unit(&mut numerator, &mut denominator, "USD", self.usd);
-        push_unit(
-            &mut numerator,
-            &mut denominator,
-            "mol",
-            self.amount_of_substance,
-        );
 
         let num = if numerator.is_empty() {
             "1".to_string()
@@ -313,9 +235,7 @@ fn push_unit(target: &mut Vec<String>, denom: &mut Vec<String>, symbol: &str, ex
     if exp == 0 {
         return;
     }
-    // A dimension exponent is a full i8: -128 is valid. Widen before abs so
-    // formatting cannot panic in debug or wrap in release.
-    let abs = i16::from(exp).abs();
+    let abs = exp.abs();
     let text = if abs == 1 {
         symbol.to_string()
     } else {
@@ -369,7 +289,6 @@ pub fn unit_spec_from_symbol(symbol: &str) -> Option<UnitSpec> {
         "N" => Some(Unit::Newton.spec()),
         "KRW" => Some(Unit::Krw.spec()),
         "USD" => Some(Unit::Usd.spec()),
-        "mol" => Some(Unit::Mole.spec()),
         _ => None,
     }
 }
@@ -431,9 +350,6 @@ pub fn base_unit_symbol_for_dim(dim: UnitDim) -> Option<&'static str> {
     if dim == UnitDim::USD {
         return Some("USD");
     }
-    if dim == UnitDim::AMOUNT_OF_SUBSTANCE {
-        return Some("mol");
-    }
     None
 }
 
@@ -464,7 +380,6 @@ pub enum Unit {
     Newton,
     Krw,
     Usd,
-    Mole,
 }
 
 impl Unit {
@@ -620,12 +535,6 @@ impl Unit {
                 scale: Fixed64::ONE,
                 offset: Fixed64::ZERO,
             },
-            Unit::Mole => UnitSpec {
-                symbol: "mol",
-                dim: UnitDim::AMOUNT_OF_SUBSTANCE,
-                scale: Fixed64::ONE,
-                offset: Fixed64::ZERO,
-            },
         }
     }
 
@@ -646,7 +555,6 @@ impl Unit {
 pub enum UnitError {
     DimensionMismatch { left: UnitDim, right: UnitDim },
     DivisionByZero,
-    Overflow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -671,22 +579,6 @@ impl UnitValue {
             value: (value + spec.offset) * spec.scale,
             dim: spec.dim,
         }
-    }
-
-    pub fn try_from_spec(value: Fixed64, spec: UnitSpec) -> Result<Self, UnitError> {
-        let value = if spec.dim == UnitDim::TEMPERATURE {
-            try_temperature_to_kelvin(value, spec.symbol)?
-        } else {
-            value
-                .checked_add(spec.offset)
-                .map_err(unit_arithmetic_error)?
-                .checked_mul(spec.scale)
-                .map_err(unit_arithmetic_error)?
-        };
-        Ok(Self {
-            value,
-            dim: spec.dim,
-        })
     }
 
     pub fn is_dimensionless(self) -> bool {
@@ -727,7 +619,10 @@ impl UnitValue {
     }
 
     pub fn div(self, other: UnitValue) -> Result<UnitValue, UnitError> {
-        let value = self.value.try_div(other.value).map_err(unit_arithmetic_error)?;
+        let value = self
+            .value
+            .try_div(other.value)
+            .map_err(|_| UnitError::DivisionByZero)?;
         Ok(UnitValue {
             value,
             dim: self.dim.sub(other.dim),
@@ -742,7 +637,10 @@ impl UnitValue {
     }
 
     pub fn div_scalar(self, scalar: Fixed64) -> Result<UnitValue, UnitError> {
-        let value = self.value.try_div(scalar).map_err(unit_arithmetic_error)?;
+        let value = self
+            .value
+            .try_div(scalar)
+            .map_err(|_| UnitError::DivisionByZero)?;
         Ok(UnitValue {
             value,
             dim: self.dim,
@@ -757,25 +655,17 @@ impl UnitValue {
             });
         }
         if spec.dim == UnitDim::TEMPERATURE {
-            return try_kelvin_to_temperature(self.value, spec.symbol);
+            return Ok(kelvin_to_temperature(self.value, spec.symbol));
         }
         let unscaled = self
             .value
             .try_div(spec.scale)
-            .map_err(unit_arithmetic_error)?;
-        unscaled.checked_sub(spec.offset).map_err(unit_arithmetic_error)
+            .map_err(|_| UnitError::DivisionByZero)?;
+        Ok(unscaled - spec.offset)
     }
 
     pub fn display_symbol(self) -> Option<&'static str> {
         base_unit_symbol_for_dim(self.dim)
-    }
-}
-
-fn unit_arithmetic_error(error: ArithmeticFaultKind) -> UnitError {
-    match error {
-        ArithmeticFaultKind::DivByZero => UnitError::DivisionByZero,
-        ArithmeticFaultKind::Overflow => UnitError::Overflow,
-        ArithmeticFaultKind::DimensionMismatch { .. } => UnitError::Overflow,
     }
 }
 
@@ -797,55 +687,23 @@ fn temperature_to_kelvin(value: Fixed64, symbol: &str) -> Fixed64 {
     }
 }
 
-fn try_temperature_to_kelvin(value: Fixed64, symbol: &str) -> Result<Fixed64, UnitError> {
+fn kelvin_to_temperature(value: Fixed64, symbol: &str) -> Fixed64 {
     match symbol {
-        "C" => value
-            .checked_add(Fixed64::from_ratio(27_315, 100))
-            .map_err(unit_arithmetic_error),
-        "F" => value
-            .checked_sub(Fixed64::from_i64(32))
-            .map_err(unit_arithmetic_error)?
-            .checked_mul(Fixed64::from_i64(5))
-            .map_err(unit_arithmetic_error)?
-            .try_div(Fixed64::from_i64(9))
-            .map_err(unit_arithmetic_error)?
-            .checked_add(Fixed64::from_ratio(27_315, 100))
-            .map_err(unit_arithmetic_error),
-        _ => Ok(value),
-    }
-}
-
-fn try_kelvin_to_temperature(value: Fixed64, symbol: &str) -> Result<Fixed64, UnitError> {
-    match symbol {
-        "C" => value
-            .checked_sub(Fixed64::from_ratio(27_315, 100))
-            .map_err(unit_arithmetic_error),
-        "F" => value
-            .checked_sub(Fixed64::from_ratio(27_315, 100))
-            .map_err(unit_arithmetic_error)?
-            .checked_mul(Fixed64::from_i64(9))
-            .map_err(unit_arithmetic_error)?
-            .try_div(Fixed64::from_i64(5))
-            .map_err(unit_arithmetic_error)?
-            .checked_add(Fixed64::from_i64(32))
-            .map_err(unit_arithmetic_error),
-        _ => Ok(value),
+        "C" => value - Fixed64::from_ratio(27_315, 100),
+        "F" => {
+            let shifted = value - Fixed64::from_ratio(27_315, 100);
+            let scaled = (shifted * Fixed64::from_i64(9))
+                .try_div(Fixed64::from_i64(5))
+                .unwrap_or(Fixed64::MAX);
+            scaled + Fixed64::from_i64(32)
+        }
+        _ => value,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dimension_format_handles_minimum_exponent_without_overflow() {
-        let symbols=["m","s","kg","rad","px","K","KRW","USD","mol"];
-        for (axis,symbol) in symbols.iter().enumerate() {
-            let mut exponents=[0;UnitDim::AXIS_COUNT];exponents[axis]=i8::MIN;
-            let dim=UnitDim::from_exponents(exponents);
-            assert_eq!(dim.format(),format!("1/{symbol}^128"));
-        }
-    }
 
     #[test]
     fn unit_add_cm_and_m_is_ok() {
@@ -873,77 +731,11 @@ mod tests {
     }
 
     #[test]
-    fn amount_of_substance_is_ninth_independent_axis() {
-        assert_eq!(UnitDim::AXIS_COUNT, 9);
-        assert_eq!(
-            UnitDim::AXIS_ORDER_V2,
-            [
-                "length",
-                "time",
-                "mass",
-                "angle",
-                "pixel",
-                "temperature",
-                "krw",
-                "usd",
-                "amount_of_substance",
-            ]
-        );
-        assert_eq!(
-            UnitDim::AMOUNT_OF_SUBSTANCE.exponents(),
-            [0, 0, 0, 0, 0, 0, 0, 0, 1]
-        );
-        assert_ne!(UnitDim::AMOUNT_OF_SUBSTANCE, UnitDim::NONE);
-        assert_ne!(UnitDim::AMOUNT_OF_SUBSTANCE, UnitDim::MASS);
-        assert_eq!(UnitDim::AMOUNT_OF_SUBSTANCE.format(), "mol");
-        assert_eq!(
-            unit_spec_from_symbol("mol").map(|spec| spec.dim),
-            Some(UnitDim::AMOUNT_OF_SUBSTANCE)
-        );
-    }
-
-    #[test]
-    fn amount_of_substance_algebra_preserves_dimension() {
-        let amount = UnitValue::new(Fixed64::from_i64(2), Unit::Mole);
-        let other = UnitValue::new(Fixed64::from_i64(3), Unit::Mole);
-        assert_eq!(
-            amount.add(other).expect("same amount dimension").dim,
-            UnitDim::AMOUNT_OF_SUBSTANCE
-        );
-        assert_eq!(
-            amount.mul(other).dim.exponents(),
-            [0, 0, 0, 0, 0, 0, 0, 0, 2]
-        );
-        assert_eq!(
-            amount.div(other).expect("amount division").dim,
-            UnitDim::NONE
-        );
-    }
-
-    #[test]
     fn unit_division_builds_speed_dim() {
         let distance = UnitValue::new(Fixed64::from_i64(10), Unit::Meter);
         let time = UnitValue::new(Fixed64::from_i64(2), Unit::Second);
         let speed = distance.div(time).expect("div");
         assert_eq!(speed.dim, UnitDim::SPEED);
-    }
-
-    #[test]
-    fn unit_division_preserves_overflow_instead_of_misclassifying_it_as_zero_division() {
-        let max = UnitValue {
-            value: Fixed64::MAX,
-            dim: UnitDim::NONE,
-        };
-        let smallest = UnitValue {
-            value: Fixed64::from_raw_i64(1),
-            dim: UnitDim::NONE,
-        };
-
-        assert_eq!(max.div(smallest), Err(UnitError::Overflow));
-        assert_eq!(
-            max.div_scalar(Fixed64::from_raw_i64(1)),
-            Err(UnitError::Overflow)
-        );
     }
 
     #[test]

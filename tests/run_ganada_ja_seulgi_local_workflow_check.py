@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_ja_seulgi_local_workflow_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_ja_seulgi_local_workflow_v1"
 RECEIPT = PACK / "receipt.detjson"
 PROPOSAL_UI = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "seulgi_proposal_ui.js"
 REPLAY_UI = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "seulgi_replay_safe_workflow.js"

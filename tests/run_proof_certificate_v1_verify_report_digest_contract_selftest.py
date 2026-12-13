@@ -29,7 +29,7 @@ DIGEST_FIELDS = (
 
 README_SNIPPETS = (
     "## Stable Contract",
-    "`tools/teul-cli/src/cli/cert.rs`",
+    "`tools/common-cli/tool/src/cert_workflow.rs`",
     "`tests/proof_certificate_v1_verify_report/README.md`",
     "`tests/proof_certificate_v1_consumer_contract/README.md`",
     "`tests/proof_certificate_v1_signed_contract/README.md`",

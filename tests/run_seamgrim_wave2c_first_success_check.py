@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave2c_first_success_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave2c_first_success_v1"
 RUNNER = ROOT / "tests" / "seamgrim_wave2c_first_success_runner.mjs"
 INDEX_HTML = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "index.html"
 EDITOR_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "screens" / "editor.js"

@@ -18,7 +18,7 @@ function sortJson(value) {
 
 async function main() {
   const root = process.cwd();
-  const packDir = path.join(root, "pack", "seamgrim_editor_run_handoff_v1");
+  const packDir = path.join(root, "tests", "pack", "seamgrim_editor_run_handoff_v1");
   const contract = JSON.parse(await fs.readFile(path.join(packDir, "contract.detjson"), "utf8"));
   const runtimeStateUrl = pathToFileURL(path.join(root, "solutions/seamgrim_ui_mvp/ui/seamgrim_runtime_state.js")).href;
   const runUrl = pathToFileURL(path.join(root, "solutions/seamgrim_ui_mvp/ui/screens/run.js")).href;

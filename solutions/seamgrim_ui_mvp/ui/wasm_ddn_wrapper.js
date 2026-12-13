@@ -187,8 +187,9 @@ export class DdnWasmVmClient {
     return result;
   }
 
-  stepOneParsed() {
-    const state = parseStateJson(this.vm.step_one());
+  stepOneParsed(observeSource) {
+    const state = parseStateJson(observeSource && typeof this.vm.step_one_with_source_observer === "function"
+      ? this.vm.step_one_with_source_observer(observeSource) : this.vm.step_one());
     return this.attachDerived(state, true);
   }
 

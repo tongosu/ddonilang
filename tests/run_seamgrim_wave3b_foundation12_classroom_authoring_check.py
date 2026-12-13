@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave3b_foundation12_classroom_authoring_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave3b_foundation12_classroom_authoring_v1"
 TARGETS = [
     "elem_math_number_line",
     "elem_math_fraction_line",

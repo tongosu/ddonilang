@@ -24,14 +24,6 @@ CHECKLIST_OPTION_TOKENS = (
     "--runtime-5min-skip-ui-common",
     "if args.runtime_5min_skip_ui_common:",
     'seamgrim_cmd.append("--runtime-5min-skip-ui-common")',
-    "--runtime-5min-skip-showcase-check",
-    "if args.runtime_5min_skip_showcase_check:",
-    'seamgrim_cmd.append("--runtime-5min-skip-showcase-check")',
-    "--runtime-5min-showcase-smoke",
-    "if args.runtime_5min_showcase_smoke:",
-    '"--runtime-5min-showcase-smoke",',
-    "--runtime-5min-showcase-smoke-madi-pendulum",
-    "--runtime-5min-showcase-smoke-madi-tetris",
     "--checklist-json-out",
 )
 
@@ -47,7 +39,6 @@ RUNTIME5_SUMMARY_TOKENS = (
     "[ci-gate-summary] seamgrim_5min_checklist=",
     "[ci-gate-summary] seamgrim_runtime_5min_rewrite_motion_projectile=",
     "[ci-gate-summary] seamgrim_runtime_5min_moyang_view_boundary=",
-    "[ci-gate-summary] seamgrim_runtime_5min_pendulum_tetris_showcase=",
 )
 
 RUNTIME5_DIAG_LIB_TOKENS = (

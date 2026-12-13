@@ -33,7 +33,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -44,18 +44,18 @@ def read_rows(pack: str) -> list[dict]:
 def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_BOUNDARY_VALUE_INJECTION_V1K.md",
-        ROOT / "pack" / "connect_flow_v1k_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_boundary_value_injection_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_relation_normalize_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1k_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_boundary_value_injection_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_relation_normalize_v1" / "golden.jsonl",
         ROOT / "CONNECT_ENDPOINT_EXPLICIT_SOLVE_HELPER_V1L.md",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -70,7 +70,7 @@ def check_contracts() -> int:
         (FLOW, "raw_endpoint_flow"),
         (FLAT, "endpoint_relation_flat_set"),
     ]:
-        contract = read_json(ROOT / "pack" / pack / "contract.detjson")
+        contract = read_json(ROOT / "tests" / "pack" / pack / "contract.detjson")
         if contract.get("schema") != "ddn.connect_endpoint_explicit_solve.pack.contract.v1":
             return fail("E_CONNECT_ENDPOINT_EXPLICIT_SOLVE_SCHEMA", pack)
         if contract.get("input_kind") != input_kind:
@@ -84,17 +84,17 @@ def check_contracts() -> int:
         if contract.get("implicit_statement_solve") is not False:
             return fail("E_CONNECT_ENDPOINT_EXPLICIT_SOLVE_AUTORUN", str(contract))
 
-    flat = read_json(ROOT / "pack" / FLAT / "contract.detjson")
+    flat = read_json(ROOT / "tests" / "pack" / FLAT / "contract.detjson")
     if flat.get("flat_set_handling") != "skip_normalize_inside_explicit_solve":
         return fail("E_CONNECT_ENDPOINT_EXPLICIT_SOLVE_FLAT_POLICY", str(flat))
 
-    unsupported = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     if unsupported.get("expected_error_code") != "connect_boundary_value_duplicate_path":
         return fail("E_CONNECT_ENDPOINT_EXPLICIT_SOLVE_UNSUPPORTED_MARKER", str(unsupported))
     if unsupported.get("implicit_statement_solve") is not False:
         return fail("E_CONNECT_ENDPOINT_EXPLICIT_SOLVE_UNSUPPORTED_AUTORUN", str(unsupported))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_ENDPOINT_EXPLICIT_SOLVE_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     if closure.get("implicit_statement_solve") is not False:

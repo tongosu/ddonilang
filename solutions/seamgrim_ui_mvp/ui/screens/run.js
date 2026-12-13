@@ -10,14 +10,9 @@ import {
   extractObservationOutputLogFromState,
   extractObservationOutputLinesFromState,
   extractObservationOutputRowsFromState,
-  extractCanonicalViewAuthorityInputsFromState,
   extractStructuredViewsFromState,
   resolveStructuredViewStackFromState,
 } from "../seamgrim_runtime_state.js";
-import {
-  buildCanonicalViewPayloadSet,
-  stableSemanticJson as stableCanonicalViewJson,
-} from "../workbench/semantic_view_payload.js";
 import { applyControlValuesToDdnText } from "../components/control_parser.js";
 import { Bogae } from "../components/bogae.js";
 import { DotbogiPanel } from "../components/dotbogi.js";
@@ -2851,11 +2846,8 @@ export function resolveRunDockPanelVisibility(requiredViews, { runtimeDerived = 
   };
 }
 
-export function deriveRunKindAndChannels({ observation = null, hasSpace2d = false } = {}) {
+function deriveRunKindAndChannels({ observation = null, hasSpace2d = false } = {}) {
   const channels = Array.isArray(observation?.channels) ? observation.channels.length : 0;
-  if (observation?.status === "unavailable") {
-    return { kind: "observation_unavailable", channels: 0 };
-  }
   if (!hasSpace2d && channels <= 0) {
     return { kind: "empty", channels };
   }
@@ -3870,12 +3862,19 @@ function resolveFirstDelightControlPresentation(lesson, launchKind) {
       .map((control) => String(control?.name ?? "").trim())
       .filter(Boolean);
     const controlLabels = {};
+    const controlBounds = {};
     controls.forEach((control) => {
       const name = String(control?.name ?? "").trim();
       if (!name) return;
       controlLabels[name] = String(control?.label ?? name).trim() || name;
+      controlBounds[name] = {
+        label: controlLabels[name],
+        min: control?.min,
+        max: control?.max,
+        step: control?.step,
+      };
     });
-    return { visibleControlNames, controlLabels };
+    return { visibleControlNames, controlLabels, controlBounds };
   }
   if (kind !== "first_delight") {
     return { visibleControlNames: [], controlLabels: {} };
@@ -3963,8 +3962,6 @@ function buildRunSummaryText(pref) {
     label = "최근 실행 · 출력 없음";
   } else if (kind === "error") {
     label = "최근 실행 · 실패";
-  } else if (kind === "observation_unavailable") {
-    label = "최근 실행 · 관찰 투영 사용 불가";
   } else {
     label = "최근 실행 기록 없음";
   }
@@ -3974,7 +3971,7 @@ function buildRunSummaryText(pref) {
   return timeLabel ? `${label} · ${timeLabel}` : label;
 }
 
-export function extractRuntimeDerived(stateJson) {
+function extractRuntimeDerived(stateJson) {
   if (!stateJson) return null;
   const outputLog = extractObservationOutputLogFromState(stateJson);
   const outputLines = extractObservationOutputLinesFromState(stateJson);
@@ -3983,60 +3980,18 @@ export function extractRuntimeDerived(stateJson) {
     preferPatch: false,
     allowObservationOutputFallback: false,
   });
-  const canonicalAuthorityInputs = extractCanonicalViewAuthorityInputsFromState(stateJson);
-  const canonicalViewPayloads = buildCanonicalViewPayloadSet(canonicalAuthorityInputs);
-  const canonicalSpace2d = canonicalViewPayloads?.space2d?.status === "available"
-    ? canonicalViewPayloads.space2d?.content?.space2d ?? null
-    : null;
-  const canonicalTable = canonicalViewPayloads?.table?.status === "available"
-    ? canonicalViewPayloads.table?.content?.table ?? null
-    : null;
-  const canonicalText = canonicalViewPayloads?.text?.status === "available"
-    ? canonicalViewPayloads.text?.content?.text ?? null
-    : null;
-  const canonicalStructure = canonicalViewPayloads?.structure?.status === "available"
-    ? canonicalViewPayloads.structure?.content?.structure ?? null
-    : null;
-  const authorityBoundViews = {
-    ...(strictViews && typeof strictViews === "object" ? strictViews : {}),
-    space2d: canonicalSpace2d,
-    space2dRaw: canonicalSpace2d ? stableCanonicalViewJson(canonicalSpace2d) : null,
-    space2dAuthorityClass: canonicalSpace2d ? "AUTHORITATIVE_STRUCTURED" : null,
-    space2dProvenance: canonicalSpace2d ? canonicalViewPayloads.space2d.provenance : null,
-    space2dCanonicalPayloadHash: canonicalSpace2d
-      ? canonicalViewPayloads.space2d.candidate_payload_hash
-      : null,
-    table: canonicalTable,
-    tableRaw: canonicalTable ? stableCanonicalViewJson(canonicalTable) : null,
-    text: canonicalText,
-    textRaw: canonicalText ? stableCanonicalViewJson(canonicalText) : null,
-    structure: canonicalStructure,
-    structureRaw: canonicalStructure ? stableCanonicalViewJson(canonicalStructure) : null,
-  };
-  authorityBoundViews.viewStack = resolveStructuredViewStackFromState(authorityBoundViews);
-  authorityBoundViews.families = Array.isArray(authorityBoundViews.viewStack?.families)
-    ? authorityBoundViews.viewStack.families
-    : [];
-  const views = mergeRuntimeViewsWithObservationOutputFallback(stateJson, authorityBoundViews, {
-    allowLegacySpace2dCompatibility: false,
-    allowLegacyTextCompatibility: false,
-  });
+  const views = mergeRuntimeViewsWithObservationOutputFallback(stateJson, strictViews);
   return {
     observation: extractObservationChannelsFromState(stateJson),
     outputLog,
     outputLines,
     outputRows,
     views,
-    canonicalViewPayloads,
     graphSource: String(views?.graphSource ?? "").trim() || null,
   };
 }
 
-export function mergeRuntimeViewsWithObservationOutputFallback(
-  stateJson,
-  views = null,
-  { allowLegacySpace2dCompatibility = true, allowLegacyTextCompatibility = true } = {},
-) {
+export function mergeRuntimeViewsWithObservationOutputFallback(stateJson, views = null) {
   const baseViews = views && typeof views === "object" ? { ...views } : {};
   const hasBaseSpace2d = hasSpace2dDrawable(baseViews?.space2d);
   const hasBaseText = Boolean(baseViews?.text && typeof baseViews.text === "object");
@@ -4050,18 +4005,12 @@ export function mergeRuntimeViewsWithObservationOutputFallback(
   });
   let changed = false;
 
-  if (allowLegacySpace2dCompatibility && !hasBaseSpace2d && hasSpace2dDrawable(fallbackViews?.space2d)) {
+  if (!hasBaseSpace2d && hasSpace2dDrawable(fallbackViews?.space2d)) {
     baseViews.space2d = fallbackViews.space2d;
     baseViews.space2dRaw = fallbackViews.space2dRaw ?? null;
-    baseViews.space2dAuthorityClass = "EXPLICIT_COMPATIBILITY_ADAPTER";
-    baseViews.space2dProvenance = {
-      classification: "EXPLICIT_COMPATIBILITY_ADAPTER",
-      input_authority: "legacy_observation_output_adapter",
-      source: "observation_output",
-    };
     changed = true;
   }
-  if (allowLegacyTextCompatibility && !hasBaseText && fallbackViews?.text && typeof fallbackViews.text === "object") {
+  if (!hasBaseText && fallbackViews?.text && typeof fallbackViews.text === "object") {
     baseViews.text = fallbackViews.text;
     baseViews.textRaw = fallbackViews.textRaw ?? null;
     changed = true;
@@ -4892,9 +4841,44 @@ function buildViewPlanObservation(
   outputRows = [],
   { prevOutputRows = [], prevObservation = null } = {},
 ) {
+  const rows = normalizeObserveOutputRows(outputRows);
+  const fallbackRows = rows.length ? rows : normalizeObserveOutputRows(prevOutputRows);
   const hasCurrentObservation = readObservationValueEntries(observation).length > 0;
-  if (!hasCurrentObservation) return null;
-  return observation && typeof observation === "object" ? observation : null;
+  const base = hasCurrentObservation
+    ? (observation && typeof observation === "object" ? observation : {})
+    : (prevObservation && typeof prevObservation === "object" ? prevObservation : (observation && typeof observation === "object" ? observation : {}));
+  if (!fallbackRows.length && !hasCurrentObservation) return prevObservation ?? observation ?? null;
+  const values = {
+    ...((base.values && typeof base.values === "object") ? base.values : {}),
+    ...((base.all_values && typeof base.all_values === "object") ? base.all_values : {}),
+  };
+  const channelByKey = new Map();
+  const channels = Array.isArray(base.channels) ? base.channels : [];
+  channels.forEach((channel) => {
+    const key = readObservationChannelKey(channel);
+    if (!key) return;
+    channelByKey.set(key, channel && typeof channel === "object" ? { ...channel, key } : { key });
+  });
+  fallbackRows.forEach((row) => {
+    const key = normalizeObservationId(row?.key);
+    if (!key) return;
+    const numeric = parseFiniteNumericValue(row?.value);
+    values[key] = numeric !== null ? numeric : String(row?.value ?? "").trim();
+    if (!channelByKey.has(key)) {
+      channelByKey.set(key, {
+        key,
+        dtype: numeric !== null ? "number" : "string",
+        role: inferObservationRole(key, row?.source === "table.row" ? "table" : "state"),
+        source_ref: `output.${key}`,
+      });
+    }
+  });
+  return {
+    ...base,
+    values,
+    all_values: values,
+    channels: Array.from(channelByKey.values()),
+  };
 }
 
 function clampRuntimeTableCellChars(value) {
@@ -5105,7 +5089,7 @@ function buildServerPlaybackPlan(graph) {
 
 function readOverlayMarkdownFromViewText(textView) {
   if (!textView || typeof textView !== "object") return "";
-  const markdown = String(textView.content ?? textView.markdown ?? textView.text ?? "").trim();
+  const markdown = String(textView.markdown ?? textView.text ?? "").trim();
   return markdown;
 }
 
@@ -5326,7 +5310,6 @@ export function resolveRunMainVisualMode({
   outputLog = [],
   outputLines = [],
   outputRows = [],
-  canonicalViewPayloads = null,
   warnings = [],
   allowShapeFallback = false,
   prevSpace2d = null,
@@ -5336,7 +5319,6 @@ export function resolveRunMainVisualMode({
   lessonGraphAxes = [],
   lessonPrimaryViewContract = null,
 } = {}) {
-  const canonicalCellGridPayload = canonicalViewPayloads?.console_grid ?? null;
   // ── 보개종류 명시 선언 ────────────────────────────────────────────────────
   const declaredKind = readDeclaredBogaeKind(observation);
   if (declaredKind === "console-grid") {
@@ -5347,7 +5329,6 @@ export function resolveRunMainVisualMode({
       graphHtml: "",
       consoleHtml,
       consoleLinesForGrid: buildConsoleLinesForGrid({ outputRows, outputLog, outputLines }),
-      canonicalCellGridPayload,
     };
   }
   if (declaredKind === "none") {
@@ -5359,11 +5340,8 @@ export function resolveRunMainVisualMode({
     : null;
   const declaredPrimaryView = String(primaryViewContract?.primary_view ?? "").trim().toLowerCase();
   if (declaredPrimaryView === "graph") {
-    const canonicalGraph = canonicalViewPayloads?.graph?.status === "available"
-      ? canonicalViewPayloads.graph?.content?.graph ?? null
-      : null;
-    const nativeGraph = cloneGraphForRunManager(canonicalGraph ?? views?.graph ?? null);
-    const graphView = nativeGraph ?? synthesizeGraphViewFromObservation(observation, lessonGraphAxes, {
+    const nativeGraph = cloneGraphForRunManager(views?.graph ?? null);
+    const graphView = synthesizeGraphViewFromObservation(observation, lessonGraphAxes, {
       prevGraph,
       lessonId: primaryViewContract?.lesson_id ?? "",
       primaryViewContract,
@@ -5371,7 +5349,7 @@ export function resolveRunMainVisualMode({
       prevGraph,
       lessonId: primaryViewContract?.lesson_id ?? "",
       primaryViewContract,
-    });
+    }) ?? nativeGraph;
     if (graphView) {
       return {
         mode: "graph",
@@ -5385,41 +5363,72 @@ export function resolveRunMainVisualMode({
     }
   }
 
-  // ── space2d (권위 structured payload + 표시 adapter) ─────────────────────
-  const canonicalSpace2d = canonicalViewPayloads?.space2d?.status === "available"
-    ? canonicalViewPayloads.space2d?.content?.space2d ?? null
-    : (views?.space2dAuthorityClass === "AUTHORITATIVE_STRUCTURED" ? views?.space2d ?? null : null);
-  const presentedSpace2d = (
-    views?.space2dAuthorityClass === "PRESENTATION_ONLY"
-    && String(views?.space2dPresentationBaseHash ?? "") === String(canonicalViewPayloads?.space2d?.candidate_payload_hash ?? "")
-    && hasSpace2dDrawable(views?.space2d)
-  ) ? views.space2d : null;
-  if (hasSpace2dDrawable(canonicalSpace2d)) {
+  // ── space2d (네이티브) ───────────────────────────────────────────────────
+  const nativeSpace2d = views?.space2d ?? null;
+  if (hasSpace2dDrawable(nativeSpace2d)) {
     return {
       mode: "space2d",
-      space2d: presentedSpace2d ?? canonicalSpace2d,
+      space2d: nativeSpace2d,
       graphHtml: "",
       consoleHtml: "",
       consoleLinesForGrid: [],
       primaryViewContract,
-      authorityClass: presentedSpace2d ? "PRESENTATION_ONLY" : "AUTHORITATIVE_STRUCTURED",
     };
   }
-  const presentationFallbackSpace2d = (
-    views?.space2dAuthorityClass === "PRESENTATION_ONLY"
-    && views?.view_plan?.base_space2d_status === "no_view"
-    && views?.space2d?.meta?.canonical_space2d_synthesis === false
-    && hasSpace2dDrawable(views?.space2d)
-  ) ? views.space2d : null;
-  if (presentationFallbackSpace2d) {
+
+  const requiredViewSet = new Set(
+    (Array.isArray(lessonRequiredViews) ? lessonRequiredViews : [])
+      .map((view) => String(view ?? "").trim().toLowerCase()),
+  );
+  const lessonRoleSet = new Set(
+    (Array.isArray(lessonViewRoles) ? lessonViewRoles : [])
+      .map((role) => String(role ?? "").trim())
+      .filter(Boolean),
+  );
+  const graphLineRole = lessonRoleSet.has("trajectory_trail") ? "trajectory_trail" : "graph_series";
+  const preferDeclaredSpace2dFallback = Boolean(
+    (allowShapeFallback || declaredPrimaryView === "space2d") && requiredViewSet.has("space2d"),
+  );
+  const graphSpace2dFallback = synthesizeSpace2dFromGraph(views?.graph, observation, { lineRole: graphLineRole, prevSpace2d });
+  const maybeProjectileGraphSpace2dFallback = graphLineRole === "trajectory_trail"
+    ? decorateProjectileMeasurementView(graphSpace2dFallback, observation)
+    : graphSpace2dFallback;
+  const declaredSpace2dFallback = preferDeclaredSpace2dFallback
+    ? (
+      synthesizeTrajectorySpace2dFromObservation(observation, { prevSpace2d }) ??
+      maybeProjectileGraphSpace2dFallback ??
+      synthesizeSpace2dFromObservation(observation)
+    )
+    : null;
+  if (declaredSpace2dFallback) {
     return {
-      mode: "space2d",
-      space2d: presentationFallbackSpace2d,
+      mode: "debug-fallback",
+      space2d: declaredSpace2dFallback,
       graphHtml: "",
       consoleHtml: "",
       consoleLinesForGrid: [],
       primaryViewContract,
-      authorityClass: "PRESENTATION_ONLY",
+    };
+  }
+
+  const declaredGraphFallback = allowShapeFallback && requiredViewSet.has("graph")
+    ? (
+      synthesizeGraphSeriesSpace2dFromObservation(
+        observation,
+        lessonGraphAxes,
+        { lineRole: graphLineRole, prevSpace2d },
+      ) ??
+      synthesizeSpace2dFromGraph(views?.graph, observation, { lineRole: graphLineRole, prevSpace2d })
+    )
+    : null;
+  if (declaredGraphFallback) {
+    return {
+      mode: "debug-fallback",
+      space2d: declaredGraphFallback,
+      graphHtml: "",
+      consoleHtml: "",
+      consoleLinesForGrid: [],
+      primaryViewContract,
     };
   }
 
@@ -5445,7 +5454,28 @@ export function resolveRunMainVisualMode({
       graphHtml: "",
       consoleHtml,
       consoleLinesForGrid: buildConsoleLinesForGrid({ outputRows, outputLog, outputLines }),
-      canonicalCellGridPayload,
+      primaryViewContract,
+    };
+  }
+
+  // ── allowShapeFallback: 의미있는 space2d 합성 시도 ────────────────────────
+  // synthesizeSpace2dFromOutputRows는 제거: x,y 이름의 일반 변수를 2D 좌표로
+  // 오인해 단순 계산 DDN에도 debug-fallback이 발화되는 오탐(false-positive) 원인.
+  // graph/observation 기반 합성만 허용.
+  const syntheticSpace2d = allowShapeFallback
+    ? (
+      maybeProjectileGraphSpace2dFallback ??
+      synthesizeTrajectorySpace2dFromObservation(observation, { prevSpace2d }) ??
+      synthesizeSpace2dFromObservation(observation)
+    )
+    : null;
+  if (syntheticSpace2d) {
+    return {
+      mode: "debug-fallback",
+      space2d: syntheticSpace2d,
+      graphHtml: "",
+      consoleHtml: "",
+      consoleLinesForGrid: [],
       primaryViewContract,
     };
   }
@@ -5459,7 +5489,6 @@ export function resolveRunMainVisualMode({
     graphHtml: "",
     consoleHtml: buildMainConsoleVisualHtml({ outputRows, outputLines, outputLog, warnings }),
     consoleLinesForGrid: buildConsoleLinesForGrid({ outputRows, outputLog, outputLines }),
-    canonicalCellGridPayload,
     primaryViewContract,
   };
 }
@@ -5497,7 +5526,6 @@ export class RunScreen {
     onSaveDdn,
     onSaveSnapshot,
     onSaveSession,
-    resolveControlPlan,
     allowShapeFallback = false,
     allowServerFallback = false,
   } = {}) {
@@ -5516,14 +5544,11 @@ export class RunScreen {
     this.onSaveDdn = typeof onSaveDdn === "function" ? onSaveDdn : null;
     this.onSaveSnapshot = typeof onSaveSnapshot === "function" ? onSaveSnapshot : null;
     this.onSaveSession = typeof onSaveSession === "function" ? onSaveSession : null;
-    this.resolveControlPlan = typeof resolveControlPlan === "function" ? resolveControlPlan : null;
     this.allowShapeFallback = Boolean(allowShapeFallback);
     this.allowServerFallback = Boolean(allowServerFallback);
 
     this.lesson = null;
     this.sliderPresentation = { visibleControlNames: [], controlLabels: {} };
-    this.controlPlanSourceText = "";
-    this.controlPlanGeneration = 0;
     this.baseDdn = "";
     this.currentDdn = "";
     this.sourceKind = "scratch";
@@ -6153,8 +6178,13 @@ export class RunScreen {
       if (this.lesson && typeof this.lesson === "object") {
         this.lesson.ddnText = next;
       }
-      this.invalidateControlPlanForSource(next);
-      this.projectAuthoritativeControlPlan({ preserveValues: false });
+      const parsed = this.sliderPanel.parseFromDdn(this.baseDdn, {
+        preserveValues: true,
+        maegimControlJson: this.lesson?.maegimControlJson ?? "",
+        ...this.sliderPresentation,
+      });
+      this.syncRunSliderAreaVisibility();
+      this.syncGraphDraftFromParsed(parsed);
       this.setStudioShellState({ sourceLabel: this.sourceLabel || "새 작업" });
       this.setRunLocalSaveStatus("저장 필요", { status: "warn" });
       this.syncLegacyAutofixAvailability();
@@ -6563,11 +6593,7 @@ export class RunScreen {
     return this.buildCurrentCurriculumSemanticScene();
   }
 
-  buildCurrentCurriculumSemanticScene({
-    observationContractRows = null,
-    primaryViewMode = "",
-    canonicalViewPayloads = null,
-  } = {}) {
+  buildCurrentCurriculumSemanticScene({ observationContractRows = null, primaryViewMode = "" } = {}) {
     const rows = Array.isArray(observationContractRows)
       ? observationContractRows
       : (Array.isArray(this.lastRuntimeDerived?.observationContractRows)
@@ -6577,9 +6603,6 @@ export class RunScreen {
       controlValues: this.sliderPanel?.getValues?.() ?? {},
       observationRows: rows,
       primaryViewMode: String(primaryViewMode || this.root?.dataset?.mainVisualMode || "").trim(),
-      canonicalViewPayloads: canonicalViewPayloads
-        ?? this.lastRuntimeDerived?.canonicalViewPayloads
-        ?? null,
     });
   }
 
@@ -6897,7 +6920,6 @@ export class RunScreen {
     graphHtml = "",
     consoleHtml = "",
     consoleLinesForGrid = [],
-    canonicalCellGridPayload = null,
     primaryViewContract = null,
   } = {}) {
     const nextMode = normalizeRunMainVisualMode(mode, "none");
@@ -6965,11 +6987,7 @@ export class RunScreen {
     }
     if (nextMode === "console-grid") {
       // 콘솔 격자 보개: 같은 캔버스에 터미널 스타일 문자 격자를 렌더한다.
-      if (canonicalCellGridPayload && typeof this.bogae.renderCanonicalCellGrid === "function") {
-        this.bogae.renderCanonicalCellGrid(canonicalCellGridPayload);
-      } else {
-        this.bogae.renderConsoleGrid(Array.isArray(consoleLinesForGrid) ? consoleLinesForGrid : []);
-      }
+      this.bogae.renderConsoleGrid(Array.isArray(consoleLinesForGrid) ? consoleLinesForGrid : []);
       return;
     }
     this.bogae.render(null);
@@ -12615,63 +12633,6 @@ runs: 0</pre>
     return true;
   }
 
-  projectAuthoritativeControlPlan({ preserveValues = false } = {}) {
-    const parsed = this.sliderPanel.parseFromDdn(this.baseDdn, {
-      preserveValues: Boolean(preserveValues),
-      maegimControlJson: this.lesson?.maegimControlJson ?? "",
-      ...this.sliderPresentation,
-    });
-    this.syncRunSliderAreaVisibility();
-    this.syncGraphDraftFromParsed(parsed);
-    return parsed;
-  }
-
-  invalidateControlPlanForSource(sourceText = "") {
-    const source = String(sourceText ?? "");
-    if (source === this.controlPlanSourceText) return false;
-    this.controlPlanGeneration += 1;
-    this.controlPlanSourceText = "";
-    if (this.lesson && typeof this.lesson === "object") {
-      this.lesson.maegimControlJson = "";
-    }
-    return true;
-  }
-
-  async refreshAuthoritativeControlPlan(sourceText = this.baseDdn, { preserveValues = false } = {}) {
-    const source = String(sourceText ?? "");
-    const currentPlan = String(this.lesson?.maegimControlJson ?? "").trim();
-    if (source && source === this.controlPlanSourceText && currentPlan) {
-      return this.projectAuthoritativeControlPlan({ preserveValues });
-    }
-    if (!source.trim() || !this.resolveControlPlan) {
-      return this.projectAuthoritativeControlPlan({ preserveValues: false });
-    }
-
-    const generation = this.controlPlanGeneration + 1;
-    this.controlPlanGeneration = generation;
-    try {
-      const resolved = await this.resolveControlPlan(source);
-      if (generation !== this.controlPlanGeneration || source !== this.baseDdn) return null;
-      const planJson = typeof resolved === "string"
-        ? resolved.trim()
-        : resolved && typeof resolved === "object"
-          ? JSON.stringify(resolved)
-          : "";
-      if (this.lesson && typeof this.lesson === "object") {
-        this.lesson.maegimControlJson = planJson;
-      }
-      this.controlPlanSourceText = planJson ? source : "";
-      return this.projectAuthoritativeControlPlan({ preserveValues });
-    } catch (_) {
-      if (generation !== this.controlPlanGeneration || source !== this.baseDdn) return null;
-      if (this.lesson && typeof this.lesson === "object") {
-        this.lesson.maegimControlJson = "";
-      }
-      this.controlPlanSourceText = "";
-      return this.projectAuthoritativeControlPlan({ preserveValues: false });
-    }
-  }
-
   applyBaseDdnText(nextDdn = "", { preserveControlValues = true, restart = true } = {}) {
     this.baseDdn = String(nextDdn ?? "");
     this.currentDdn = this.baseDdn;
@@ -12683,8 +12644,13 @@ runs: 0</pre>
     }
     this.setRunLocalSaveStatus("저장 필요", { status: "warn" });
     this.syncLegacyAutofixAvailability();
-    this.invalidateControlPlanForSource(this.baseDdn);
-    this.projectAuthoritativeControlPlan({ preserveValues: Boolean(preserveControlValues) });
+    const parsed = this.sliderPanel.parseFromDdn(this.baseDdn, {
+      preserveValues: Boolean(preserveControlValues),
+      maegimControlJson: this.lesson?.maegimControlJson ?? "",
+      ...this.sliderPresentation,
+    });
+    this.syncRunSliderAreaVisibility();
+    this.syncGraphDraftFromParsed(parsed);
     this.setEngineMode(RUN_ENGINE_MODE_ONESHOT);
     this.scheduleInlineWarningRefresh(this.baseDdn);
     this.onSourceChange?.(this.baseDdn);
@@ -13384,8 +13350,15 @@ runs: 0</pre>
     if (this.runDdnPreviewEl) {
       this.runDdnPreviewEl.value = runRequest.sourceText;
     }
-    this.invalidateControlPlanForSource(this.baseDdn);
-    await this.refreshAuthoritativeControlPlan(this.baseDdn, { preserveValues: false });
+    const parsed = this.sliderPanel?.parseFromDdn?.(this.baseDdn, {
+      preserveValues: false,
+      maegimControlJson: this.lesson?.maegimControlJson ?? "",
+      ...this.sliderPresentation,
+    });
+    this.syncRunSliderAreaVisibility();
+    if (parsed) {
+      this.syncGraphDraftFromParsed(parsed);
+    }
     const ok = await this.restart({ runRequestId: runRequest.id });
     if (this.activeRunRequestId === runRequest.id) {
       this.completedRunRequestId = runRequest.id;
@@ -13465,16 +13438,6 @@ runs: 0</pre>
     const runtimeDerived = { observation, views };
     const channels = Array.isArray(observation?.channels) ? observation.channels.length : 0;
     const normalizedOutputRows = normalizeObserveOutputRows(outputRows);
-    if (observation?.status === "unavailable") {
-      const code = String(observation?.diagnostic?.code ?? "E_WASM_OBSERVATION_MANIFEST_INVALID");
-      if (this.runObserveSummaryTextEl) {
-        this.runObserveSummaryTextEl.textContent = `관찰 투영 사용 불가 · ${code}`;
-      }
-      this.runObserveSummaryEl.dataset.level = "unavailable";
-      this.updateObserveOutputRowsPanel(normalizedOutputRows, outputLog, []);
-      this.updateNumericKernelPanel(runtimeDerived);
-      return;
-    }
     const outputRowsMetric = summarizeObserveOutputRows(normalizedOutputRows);
     const rows = readObserveFamilyRows(runtimeDerived);
     const rowMap = new Map(rows.map((row) => [String(row.family ?? "").trim(), row]));
@@ -13830,15 +13793,6 @@ runs: 0</pre>
         if (!keyText || keyText.startsWith("__")) return false;
         return value !== null && value !== undefined;
       });
-    if (observation?.status === "unavailable" && !(world && Object.keys(world).length > 0)) {
-      const code = String(observation?.diagnostic?.code ?? "E_WASM_OBSERVATION_MANIFEST_INVALID");
-      if (this.runMirrorWorldSummaryEl) {
-        this.runMirrorWorldSummaryEl.textContent = "관찰 투영 사용 불가";
-      }
-      this.runMirrorWorldEl?.classList?.remove?.("hidden");
-      this.runMirrorKvEl.innerHTML = `<div class="run-mirror-empty">관찰 의미를 표시할 수 없습니다. (${escapeHtml(code)})</div>`;
-      return;
-    }
     if (this.runMirrorWorldSummaryEl) {
       this.runMirrorWorldSummaryEl.textContent = world && Object.keys(world).length > 0
         ? `world 상태 · ${entries.length}개`
@@ -14167,8 +14121,6 @@ runs: 0</pre>
     this.clearPendingAutoExecute();
     this.cancelLiveReplRestart();
     this.baseDdn = String(lesson?.ddnText ?? "");
-    this.controlPlanGeneration += 1;
-    this.controlPlanSourceText = String(lesson?.maegimControlJson ?? "").trim() ? this.baseDdn : "";
     if (hasLegacyAutofixCandidate(this.baseDdn)) {
       const autofix = applyLegacyAutofixToDdn(this.baseDdn);
       if (autofix.changed) {
@@ -14298,7 +14250,13 @@ runs: 0</pre>
     this.renderOverlayTabContent(this.lastOverlayMarkdown, { sourceLabel: "교과 설명" });
     this.renderRuntimeText(this.lastOverlayMarkdown);
     this.overlay.hide();
-    const parsed = this.projectAuthoritativeControlPlan({ preserveValues: false });
+    const parsed = this.sliderPanel.parseFromDdn(this.baseDdn, {
+      preserveValues: false,
+      maegimControlJson: lesson?.maegimControlJson ?? "",
+      ...this.sliderPresentation,
+    });
+    this.syncRunSliderAreaVisibility();
+    this.syncGraphDraftFromParsed(parsed);
     this.renderLessonPlanRunner({ applyActivity: false, origin: "load" });
     this.loadCurriculumInquiryForLesson(lesson);
     this.restoreStudentAssignmentVersionDraft();
@@ -14635,15 +14593,15 @@ runs: 0</pre>
   resolveSteppedState(client, steppedState) {
     let nextState = steppedState;
     try {
-      const steppedPayloads = buildCanonicalViewPayloadSet(
-        extractCanonicalViewAuthorityInputsFromState(nextState),
-      );
-      if (steppedPayloads?.space2d?.status !== "available" && typeof client.getStateParsed === "function") {
+      const steppedViews = mergeRuntimeViewsWithObservationOutputFallback(nextState, extractStructuredViewsFromState(nextState, {
+        allowObservationOutputFallback: false,
+      }));
+      if (!hasSpace2dDrawable(steppedViews?.space2d) && typeof client.getStateParsed === "function") {
         const fullState = client.getStateParsed();
-        const fullPayloads = buildCanonicalViewPayloadSet(
-          extractCanonicalViewAuthorityInputsFromState(fullState),
-        );
-        if (fullPayloads?.space2d?.status === "available") {
+        const fullViews = mergeRuntimeViewsWithObservationOutputFallback(fullState, extractStructuredViewsFromState(fullState, {
+          allowObservationOutputFallback: false,
+        }));
+        if (hasSpace2dDrawable(fullViews?.space2d)) {
           nextState = fullState;
         }
       }
@@ -14723,7 +14681,6 @@ runs: 0</pre>
     this.dockCursorTick = 0;
     this.dockCursorFollowLive = true;
     this.dockCursorUserControlled = false;
-    await this.refreshAuthoritativeControlPlan(this.baseDdn, { preserveValues: true });
     const rawDdnText = this.getEffectiveDdn();
     const wasmDdnText = this.getEffectiveWasmSource(rawDdnText);
     const requestedMadi = Math.max(
@@ -14750,21 +14707,11 @@ runs: 0</pre>
     });
 
     try {
-      // A source-profile run may follow a legacy lesson in the same browser
-      // session.  The VM client is source-bound, so do not reuse that prior
-      // parser state across the V25 revision boundary.
-      if (typeof this.wasmState?.loader?.reset === "function") {
-        this.wasmState.loader.reset();
-      }
       const ensureWasm = (source) => this.wasmState.loader.ensure(source);
       const tryRunWithMode = async (mode) =>
         applyWasmLogicAndDispatchState({
-          // Workbench V25 single-file execution must enter the same explicit
-          // shared profile as the native frontdoor. The raw source is passed
-          // unchanged; profile parsing/preprocessing belongs to Rust/WASM.
-          sourceText: rawDdnText,
+          sourceText: wasmDdnText,
           ensureWasm,
-          sourceProfileIdentity: "v1-core-v25",
           mode,
         });
 
@@ -15161,9 +15108,6 @@ runs: 0</pre>
         prevRows: prevDerived?.observationContractRows ?? [],
       });
     }
-    const canonicalViewPayloads = derived.canonicalViewPayloads && typeof derived.canonicalViewPayloads === "object"
-      ? derived.canonicalViewPayloads
-      : null;
     let views = derived.views ?? null;
     const viewPlanOutputRows = outputRows.length
       ? outputRows
@@ -15172,21 +15116,31 @@ runs: 0</pre>
       prevOutputRows: viewPlanOutputRows,
       prevObservation: prevDerived?.viewPlanObservation ?? null,
     });
-    const canonicalViewPlanBase = canonicalViewPayloads?.space2d?.status === "available"
-      ? canonicalViewPayloads.space2d?.content?.space2d ?? null
-      : null;
-    const viewPlanInputViews = {
-      ...(views && typeof views === "object" ? views : {}),
-      space2d: canonicalViewPlanBase,
-      space2dAuthorityClass: canonicalViewPlanBase ? "AUTHORITATIVE_STRUCTURED" : null,
-      space2dCanonicalPayloadHash: canonicalViewPlanBase
-        ? canonicalViewPayloads.space2d.candidate_payload_hash
-        : "",
-    };
+    const firstDelightViewRoles = Array.isArray(this.lesson?.meta?.view_roles)
+      ? this.lesson.meta.view_roles.map((role) => String(role ?? "").trim()).filter(Boolean)
+      : [];
+    if (
+      this.lastLaunchKind === "first_delight"
+      && firstDelightViewRoles.includes("trajectory_trail")
+      && !hasSpace2dDrawable(views?.space2d)
+    ) {
+      const previousTrajectoryView = hasSpace2dDrawable(prevDerived?.mainVisualSpace2d)
+        ? prevDerived.mainVisualSpace2d
+        : (hasSpace2dDrawable(prevDerived?.views?.space2d) ? prevDerived.views.space2d : null);
+      const trajectoryView = synthesizeTrajectorySpace2dFromObservation(viewPlanObservation, {
+        prevSpace2d: previousTrajectoryView,
+      });
+      if (hasSpace2dDrawable(trajectoryView)) {
+        views = {
+          ...(views && typeof views === "object" ? views : {}),
+          space2d: trajectoryView,
+        };
+      }
+    }
     const viewPlanRuntime = buildSeamgrimViewPlanRuntime({
       viewPlan: this.lesson?.viewPlan ?? null,
       observation: viewPlanObservation,
-      views: viewPlanInputViews,
+      views,
       cameraPolicyId: this.viewPlanCameraPolicyId,
       angleMeasureVisible: this.viewPlanAngleMeasureVisible,
       measureVisibility: this.viewPlanMeasureVisibility,
@@ -15329,31 +15283,6 @@ runs: 0</pre>
       window.__SEAMGRIM_TRACE_REACTION_RUNTIME__ = this.lastTraceReactionRuntimeReport ?? null;
       window.__SEAMGRIM_LIVE_TRACE_REACTION_RUNTIME__ = this.lastLiveTraceReactionRuntimeReport ?? null;
       window.__SEAMGRIM_LAST_VIEWS__ = views ?? null;
-      window.__SEAMGRIM_RUN_CANONICAL_VIEW_PAYLOADS__ = canonicalViewPayloads;
-    }
-    if (this.root?.dataset) {
-      this.root.dataset.canonicalConsolePayloadStatus = canonicalViewPayloads?.console?.status ?? "";
-      this.root.dataset.canonicalConsolePayloadHash = canonicalViewPayloads?.console?.candidate_payload_hash ?? "";
-      this.root.dataset.canonicalGraphPayloadStatus = canonicalViewPayloads?.graph?.status ?? "";
-      this.root.dataset.canonicalGraphPayloadHash = canonicalViewPayloads?.graph?.candidate_payload_hash ?? "";
-      this.root.dataset.canonicalConsolePayloadJson = canonicalViewPayloads?.console
-        ? stableCanonicalViewJson(canonicalViewPayloads.console)
-        : "";
-      this.root.dataset.canonicalGraphPayloadJson = canonicalViewPayloads?.graph
-        ? stableCanonicalViewJson(canonicalViewPayloads.graph)
-        : "";
-      this.root.dataset.canonicalSpace2dPayloadStatus = canonicalViewPayloads?.space2d?.status ?? "";
-      this.root.dataset.canonicalSpace2dPayloadHash = canonicalViewPayloads?.space2d?.candidate_payload_hash ?? "";
-      this.root.dataset.canonicalSpace2dPayloadJson = canonicalViewPayloads?.space2d
-        ? stableCanonicalViewJson(canonicalViewPayloads.space2d)
-        : "";
-      this.root.dataset.canonicalConsoleGridPayloadStatus = canonicalViewPayloads?.console_grid?.status ?? "";
-      this.root.dataset.canonicalConsoleGridPayloadHash = canonicalViewPayloads?.console_grid?.candidate_payload_hash ?? "";
-      this.root.dataset.canonicalConsoleGridPayloadJson = canonicalViewPayloads?.console_grid
-        ? stableCanonicalViewJson(canonicalViewPayloads.console_grid)
-        : "";
-      this.root.dataset.canonicalGrid2dPayloadStatus = canonicalViewPayloads?.grid2d?.status ?? "";
-      this.root.dataset.canonicalGrid2dPayloadHash = canonicalViewPayloads?.grid2d?.candidate_payload_hash ?? "";
     }
     const incomingGraph = cloneGraphForRunManager(views?.graph ?? null);
     if (incomingGraph) {
@@ -15372,7 +15301,6 @@ runs: 0</pre>
       outputLog,
       outputLines,
       outputRows,
-      canonicalViewPayloads,
       warnings: this.lastParseWarnings,
       allowShapeFallback: allowShapeFallback,
       prevSpace2d,
@@ -15442,7 +15370,6 @@ runs: 0</pre>
     this.publishCurriculumSemanticScene(this.buildCurrentCurriculumSemanticScene({
       observationContractRows,
       primaryViewMode: mainVisual.mode,
-      canonicalViewPayloads,
     }));
     this.updateRuntimeStatus({ observation, views });
     return {
@@ -15450,7 +15377,6 @@ runs: 0</pre>
       outputLog,
       outputLines,
       outputRows,
-      canonicalViewPayloads,
       viewPlanOutputRows,
       viewPlanObservation,
       graphSource: String(views?.graphSource ?? derived?.graphSource ?? "").trim() || null,

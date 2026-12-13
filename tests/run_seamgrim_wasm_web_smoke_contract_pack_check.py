@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wasm_web_smoke_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wasm_web_smoke_contract_v1"
 REAL_SMOKE_CMD = [
     sys.executable,
     "-S",

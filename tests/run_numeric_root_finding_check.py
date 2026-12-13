@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "NUMERIC_ROOT_FINDING_V1.md"
 ROADMAP = ROOT / "NUMERIC_SOLVER_LONG_HORIZON_ROADMAP_V1.md"
-PACK = ROOT / "pack" / "numeric_root_finding_bisection_v1"
+PACK = ROOT / "tests" / "pack" / "numeric_root_finding_bisection_v1"
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 LANG_STATUS = ROOT / "docs" / "status" / "LANG_STATUS.md"
 
@@ -126,15 +126,15 @@ def check_contract_and_golden() -> int:
 
 
 def check_product_tokens() -> int:
-    targets = [
-        ROOT / "lang" / "src" / "stdlib.rs",
-        ROOT / "tools" / "teul-cli" / "src" / "runtime" / "eval.rs",
-        ROOT / "tool" / "src" / "ddn_runtime.rs",
-    ]
-    for path in targets:
-        text = read(path)
-        if "수치해.이분법" not in text:
-            return fail("E_NUMERIC_ROOT_FINDING_PRODUCT_TOKEN", str(path.relative_to(ROOT)))
+    common = ROOT / "tools" / "common-cli"
+    targets = {
+        common / "lang" / "src" / "stdlib" / "builtin_registry.rs": '수치해_이분법 = "수치해.이분법"',
+        common / "tool" / "src" / "ddn_runtime" / "builtin_calls.rs": "builtin::수치해_이분법 =>",
+        common / "tool" / "src" / "ddn_runtime" / "numeric_analysis.rs": "fn numeric_bisection_root(",
+    }
+    for path, token in targets.items():
+        if token not in read(path):
+            return fail("E_NUMERIC_ROOT_FINDING_PRODUCT_TOKEN", f"{path.relative_to(ROOT)}: {token}")
     return 0
 
 

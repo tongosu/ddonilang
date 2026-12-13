@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "declarative_closure_g4_connect"
@@ -37,18 +39,7 @@ def read_json(path: Path) -> dict:
 def run_solveplan(input_path: Path, out_path: Path) -> subprocess.CompletedProcess[str]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     return run(
-        [
-            "cargo",
-            "run",
-            "--quiet",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            "run",
-            str(input_path),
-            "--solveplan-out",
-            str(out_path),
-        ],
+        build_common_cli_cmd(ROOT, ["run", str(input_path), "--solveplan-out", str(out_path)]),
         timeout=300,
     )
 
@@ -70,9 +61,9 @@ def check_pack_golden() -> None:
 
 
 def check_connect_artifact() -> None:
-    expected = read_json(ROOT / "pack" / "lang_connect_lowering_v1" / "expected_solveplan_connect.detjson")
+    expected = read_json(ROOT / "tests" / "pack" / "lang_connect_lowering_v1" / "expected_solveplan_connect.detjson")
     actual_path = BUILD / "lang_connect_lowering_v1.detjson"
-    proc = run_solveplan(ROOT / "pack" / "lang_connect_lowering_v1" / "input.ddn", actual_path)
+    proc = run_solveplan(ROOT / "tests" / "pack" / "lang_connect_lowering_v1" / "input.ddn", actual_path)
     if proc.returncode != 0:
         fail(f"connect solveplan run failed:\n{proc.stdout}")
     actual = read_json(actual_path)
@@ -87,7 +78,7 @@ def check_connect_artifact() -> None:
 
 def check_econ_artifact() -> None:
     actual_path = BUILD / "sim_econ_market_v1.detjson"
-    proc = run_solveplan(ROOT / "pack" / "sim_econ_market_v1" / "input.ddn", actual_path)
+    proc = run_solveplan(ROOT / "tests" / "pack" / "sim_econ_market_v1" / "input.ddn", actual_path)
     if proc.returncode != 0:
         fail(f"econ solveplan run failed:\n{proc.stdout}")
     actual = read_json(actual_path)
@@ -107,7 +98,7 @@ def check_diag_artifacts() -> None:
     ]
     for filename, code, exit_code in cases:
         actual_path = BUILD / f"{filename}.detjson"
-        proc = run_solveplan(ROOT / "pack" / "lang_connect_diag_v1" / filename, actual_path)
+        proc = run_solveplan(ROOT / "tests" / "pack" / "lang_connect_diag_v1" / filename, actual_path)
         if proc.returncode != exit_code:
             fail(f"{filename} exit mismatch expected={exit_code} got={proc.returncode}\n{proc.stdout}")
         actual = read_json(actual_path)

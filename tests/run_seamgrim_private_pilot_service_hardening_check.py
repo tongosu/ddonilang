@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "solutions" / "seamgrim_ui_mvp" / "deploy"
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
-PACK = ROOT / "pack" / "seamgrim_private_pilot_release_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_pilot_release_contract_v1"
 sys.path.insert(0, str(TOOLS))
 
 import ddn_exec_server  # noqa: E402

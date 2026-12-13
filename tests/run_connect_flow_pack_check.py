@@ -58,7 +58,7 @@ def run(args: list[str]) -> None:
 
 
 def require_single_stdout(pack: str, expected: list[str]) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("exit_code") != 0:
@@ -71,22 +71,22 @@ def main() -> int:
     for path in [
         ROOT / "CONNECT_ENDPOINT_V1B.md",
         ROOT / "SEUM_ASSERTION_BLOCK_V1B.md",
-        ROOT / "pack" / "connect_endpoint_equality_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_subset_lowering_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_relation_bridge_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_wasm_cli_parity_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_equality_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_subset_lowering_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_relation_bridge_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_wasm_cli_parity_v1" / "golden.jsonl",
         ROOT / "CONNECT_FLOW_OI_RESOLUTION_AND_V1C.md",
     ]:
         require_file(path)
 
     for pack in PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack directory: pack/{pack}")
         for name in ["README.md", "input.ddn", "contract.detjson", "golden.jsonl"]:
             require_file(pack_dir / name)
 
-    sign_contract = read_json(ROOT / "pack" / SIGN / "contract.detjson")
+    sign_contract = read_json(ROOT / "tests" / "pack" / SIGN / "contract.detjson")
     if sign_contract.get("oi_id") != "OI-CONNECT-FLOW-SIGN-CONVENTION-01":
         fail("sign convention contract must name the open issue id")
     if sign_contract.get("convention_id") != "left_plus_right_zero":
@@ -107,7 +107,7 @@ def main() -> int:
         ],
     )
 
-    flow_contract = read_json(ROOT / "pack" / FLOW / "contract.detjson")
+    flow_contract = read_json(ROOT / "tests" / "pack" / FLOW / "contract.detjson")
     artifact = flow_contract.get("artifact") or {}
     expected_artifact = {
         "__이음관계종류": "endpoint_flow",
@@ -124,7 +124,7 @@ def main() -> int:
         fail("endpoint flow must not claim solver integration")
     require_single_stdout(FLOW, list(expected_artifact.values()))
 
-    closure_contract = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure_contract = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure_contract.get("bundled_packs") != BUNDLED:
         fail(f"closure bundled_packs mismatch: {closure_contract.get('bundled_packs')}")
     if closure_contract.get("flow_convention") != "left_plus_right_zero":

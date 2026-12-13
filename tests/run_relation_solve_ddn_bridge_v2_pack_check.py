@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "relation_solve_ddn_bridge_v2"
-FORMULA_QUADRATIC_PACK = ROOT / "pack" / "formula_relation_solve_quadratic_v1" / "golden.jsonl"
-SYSTEM_PACK = ROOT / "pack" / "relation_solve_system_2x2_v1" / "golden.jsonl"
-WASM_CLI_PARITY_CONTRACT = ROOT / "pack" / "relation_solve_wasm_cli_parity_v2" / "contract.detjson"
+PACK = ROOT / "tests" / "pack" / "relation_solve_ddn_bridge_v2"
+FORMULA_QUADRATIC_PACK = ROOT / "tests" / "pack" / "formula_relation_solve_quadratic_v1" / "golden.jsonl"
+SYSTEM_PACK = ROOT / "tests" / "pack" / "relation_solve_system_2x2_v1" / "golden.jsonl"
+WASM_CLI_PARITY_CONTRACT = ROOT / "tests" / "pack" / "relation_solve_wasm_cli_parity_v2" / "contract.detjson"
 
 
 def fail(code: str, message: str) -> int:

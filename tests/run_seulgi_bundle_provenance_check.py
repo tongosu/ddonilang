@@ -6,9 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "gogae8_w88_bundle_hash_parity"
+PACK = ROOT / "tests" / "pack" / "gogae8_w88_bundle_hash_parity"
 
 
 def run(cmd: list[str]) -> None:
@@ -33,12 +35,7 @@ def sha256_json_obj(value: dict) -> str:
 def main() -> int:
     run([sys.executable, "tests/run_pack_golden.py", "gogae8_w88_bundle_hash_parity"])
     run(
-        [
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "bundle",
             "parity",
             "pack/gogae8_w88_bundle_hash_parity/bundle_in",
@@ -47,7 +44,7 @@ def main() -> int:
             "pack/gogae8_w88_bundle_hash_parity/out",
             "--wasm-hash",
             "pack/gogae8_w88_bundle_hash_parity/expect/outputs_hash_001.txt",
-        ]
+        ])
     )
 
     manifest = read_json(PACK / "bundle_in" / "manifest.detjson")

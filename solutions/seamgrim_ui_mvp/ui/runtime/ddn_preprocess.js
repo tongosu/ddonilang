@@ -157,11 +157,7 @@ export function preprocessDdnText(ddnText) {
   const normalizedMadang = rewriteBogaeMadangBlocksForWasm(normalizedDeepMap);
   const normalizedLifecycle = rewriteLegacyLifecycleBlocksForWasm(normalizedMadang);
   const normalizedMutableDeclInit = rewriteMutableDeclInitForWasm(normalizedLifecycle);
-  // Current Rust/WASM accepts `모양 { ... }` and emits authoritative
-  // `seamgrim.space2d.v0`. Keep the historical output-row lowering helper
-  // below for explicit compatibility custody, but do not run it on the active
-  // product path: doing so erases the structured view before the VM sees it.
-  const normalizedBogae = normalizedMutableDeclInit;
+  const normalizedBogae = rewriteBogaeShapeBlocksForWasm(normalizedMutableDeclInit);
   const normalizedBoim = rewriteLegacyBoimBlocksForWasm(normalizedBogae);
   const normalizedKoreanIf = rewriteKoreanIfBranchesForWasm(normalizedBoim);
   const bodyText = rewriteShowStatementsForWasm(normalizedKoreanIf);

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_private_idc_round0_readiness_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_idc_round0_readiness_v1"
 OUT = ROOT / "out" / "seamgrim_private_idc_round0_readiness_v1"
 INPUT_SHEET = ROOT / "work" / "codex" / "20260711_idc_deployment_intake" / "IDC_INPUT_SHEET.md"
 ROUND0_DIR = ROOT / "work" / "beta" / "seamgrim_round0"

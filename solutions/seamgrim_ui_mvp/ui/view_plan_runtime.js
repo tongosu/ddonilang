@@ -666,6 +666,45 @@ function resolveCameraPolicy(viewPlan, policyId, bindings, bounds, diagnostics) 
   };
 }
 
+function buildPendulumBaseShapes(bindings) {
+  const pivot = readPoint(bindings.get("obs.pivot"));
+  const bob = readPoint(bindings.get("obs.bob"));
+  if (!pivot || !bob) return [];
+  return [
+    {
+      id: "pendulum.rod",
+      kind: "line",
+      role: "pendulum_rod",
+      x1: pivot.x,
+      y1: pivot.y,
+      x2: bob.x,
+      y2: bob.y,
+      stroke: "#475569",
+      width: 2,
+    },
+    {
+      id: "pendulum.bob",
+      kind: "circle",
+      role: "pendulum_bob",
+      cx: bob.x,
+      cy: bob.y,
+      r: 0.08,
+      fill: "#38bdf8",
+      stroke: "#0ea5e9",
+      width: 2,
+    },
+    {
+      id: "pendulum.pivot",
+      kind: "point",
+      role: "pendulum_pivot",
+      x: pivot.x,
+      y: pivot.y,
+      size: 0.05,
+      color: "#f59e0b",
+    },
+  ];
+}
+
 function enrichGraphWithCursor(graph, viewPlan, bindings, observation) {
   const cursor = viewPlan?.graph_cursor;
   if (!isObject(cursor)) return graph;
@@ -691,6 +730,24 @@ function enrichGraphWithCursor(graph, viewPlan, bindings, observation) {
   return next;
 }
 
+function baseShapeIsSupersededByPlan(shape, { semanticBaseShapes = [], visibleMeasureKeys = new Set() } = {}) {
+  const id = String(shape?.id ?? "").trim().toLowerCase();
+  const role = String(shape?.role ?? "").trim().toLowerCase();
+  const group = String(shape?.group_id ?? "").trim().toLowerCase();
+  const token = `${id} ${role} ${group}`;
+  const semanticIds = new Set(
+    semanticBaseShapes.map((row) => String(row?.id ?? "").trim().toLowerCase()).filter(Boolean),
+  );
+  if (id && semanticIds.has(id)) return true;
+  if (semanticBaseShapes.length && (token.includes("pendulum.") || role.startsWith("pendulum_"))) return true;
+  if (visibleMeasureKeys.has("axes") && (role === "axis_ticks" || role === "axis_tick" || token.includes("axis."))) return true;
+  if (visibleMeasureKeys.has("vector") && (role.startsWith("vector_arrow") || token.includes("measure.vector"))) return true;
+  if (visibleMeasureKeys.has("trail") && (role === "trajectory_trail" || token.includes("measure.trajectory"))) return true;
+  if (visibleMeasureKeys.has("length") && (role.startsWith("length_measure") || token.includes("measure.length"))) return true;
+  if (visibleMeasureKeys.has("angle") && (role.startsWith("angle_measure") || token.includes("measure.angle"))) return true;
+  return false;
+}
+
 export function buildSeamgrimViewPlanRuntime({
   viewPlan,
   observation,
@@ -707,102 +764,7 @@ export function buildSeamgrimViewPlanRuntime({
   const resolved = resolveSemanticBindings(viewPlan, observation ?? {});
   diagnostics.push(...resolved.diagnostics);
   const bindings = resolved.anchors;
-  const incomingSpace2d = isObject(views?.space2d) && String(views.space2d.schema ?? "") === "seamgrim.space2d.v0"
-    ? views.space2d
-    : null;
-  const hasAuthoritativeBase = Boolean(
-    incomingSpace2d
-    && [incomingSpace2d.points, incomingSpace2d.shapes, incomingSpace2d.drawlist].some(Array.isArray),
-  );
-  const graph = enrichGraphWithCursor(views?.graph ?? null, viewPlan, bindings, observation ?? {});
-  if (!hasAuthoritativeBase) {
-    const primaryViewTarget = String(viewPlan?.primary_view_target ?? "").trim().toLowerCase();
-    const requiresSpace2dBase = primaryViewTarget === "space2d"
-      || (primaryViewTarget !== "graph" && (
-        (Array.isArray(viewPlan?.measures) && viewPlan.measures.length > 0)
-        || isObject(viewPlan?.camera)
-      ));
-    const viewPlanHash = buildViewHashCandidate({
-      viewPlan,
-      cameraPolicyId: String(cameraPolicyId ?? ""),
-      measureVisibility: visibility,
-    }, "view_plan");
-    const tickId = Number.isFinite(Number(observation?.values?.tick_id ?? observation?.tick_id))
-      ? Number(observation?.values?.tick_id ?? observation?.tick_id)
-      : null;
-    const presentationMeasureRows = [
-      { key: "angle", runtime: buildAngleMeasureShapes({ viewPlan, bindings, diagnostics }) },
-      { key: "length", runtime: buildLengthMeasureShapes({ viewPlan, bindings, diagnostics }) },
-      { key: "vector", runtime: buildVectorMeasureShapes({ viewPlan, bindings, diagnostics }) },
-      { key: "axes", runtime: buildAxesTickShapes({ viewPlan, bindings, diagnostics }) },
-      { key: "trail", runtime: buildTrajectoryTrailShapes({ viewPlan, bindings, diagnostics }) },
-    ];
-    const presentationShapes = presentationMeasureRows
-      .filter((row) => visibility[row.key] !== false && row.runtime?.shapes?.length)
-      .flatMap((row) => row.runtime.shapes);
-    if (requiresSpace2dBase && !presentationShapes.length) {
-      diagnostics.push({
-        code: "E_VIEW_PLAN_SPACE2D_BASE_REQUIRED_CANDIDATE",
-        severity: "warning",
-        message: "권위 있는 seamgrim.space2d.v0 base가 없어 view-plan 표시 도형을 만들지 않았습니다.",
-      });
-    }
-    const presentationCamera = presentationShapes.length
-      ? resolveCameraPolicy(viewPlan, cameraPolicyId, bindings, computeBounds(presentationShapes), diagnostics)
-      : null;
-    const presentationSpace2d = presentationShapes.length ? {
-      schema: "seamgrim.space2d.v0",
-      source: "view_plan_presentation_fallback",
-      camera: presentationCamera ? {
-        x_min: presentationCamera.range.x_min,
-        x_max: presentationCamera.range.x_max,
-        y_min: presentationCamera.range.y_min,
-        y_max: presentationCamera.range.y_max,
-        policy_id: presentationCamera.policy_id,
-        mode: presentationCamera.mode,
-      } : undefined,
-      points: [],
-      shapes: presentationShapes,
-      meta: {
-        authority_class: "PRESENTATION_ONLY",
-        base_space2d_status: "no_view",
-        canonical_space2d_synthesis: false,
-        state_hash_participation: false,
-        view_plan_hash: viewPlanHash,
-      },
-    } : null;
-    const viewPlanRuntime = {
-      schema: "seamgrim.view_plan.runtime.v1",
-      lesson_id: String(viewPlan.lesson_id ?? ""),
-      required_anchor_ids: Array.isArray(viewPlan.required_anchor_ids)
-        ? viewPlan.required_anchor_ids.map((item) => String(item ?? "").trim()).filter(Boolean)
-        : [],
-      binding_mode: "explicit",
-      state_hash_participation: false,
-      presentation_only: true,
-      base_space2d_status: requiresSpace2dBase ? "no_view" : "not_required",
-      camera_policy: presentationCamera?.policy_id ?? "",
-      tick_id: tickId,
-      diagnostics,
-      anchors: Array.from(bindings.values()),
-      graph_current_point: graph?.meta?.current_point ?? null,
-      view_plan_hash: viewPlanHash,
-      world_draw_payload_hash_candidate: presentationSpace2d
-        ? buildViewHashCandidate(presentationShapes, "world_draw_payload")
-        : "",
-    };
-    return {
-      views: {
-        ...(isObject(views) ? views : {}),
-        space2d: presentationSpace2d,
-        space2dAuthorityClass: presentationSpace2d ? "PRESENTATION_ONLY" : null,
-        space2dPresentationBaseHash: "",
-        graph,
-        view_plan: viewPlanRuntime,
-      },
-      report: viewPlanRuntime,
-    };
-  }
+  const semanticBaseShapes = buildPendulumBaseShapes(bindings);
   const angle = buildAngleMeasureShapes({ viewPlan, bindings, diagnostics });
   const length = buildLengthMeasureShapes({ viewPlan, bindings, diagnostics });
   const vector = buildVectorMeasureShapes({ viewPlan, bindings, diagnostics });
@@ -817,6 +779,13 @@ export function buildSeamgrimViewPlanRuntime({
   ];
   const visibleMeasureRows = measureRows.filter((row) => visibility[row.key] !== false && row.runtime?.shapes?.length);
   const managedMeasureRows = measureRows.filter((row) => row.runtime?.meta);
+  const managedMeasureKeys = new Set(managedMeasureRows.map((row) => row.key));
+  const managedViewRoles = new Set([
+    "semantic_binding",
+    "same_tick_graph_cursor",
+    "camera_policy",
+    ...managedMeasureRows.map((row) => row.role),
+  ]);
   const measureComponents = measureRows
     .map((row) => row.runtime?.meta ? {
       ...row.runtime.meta,
@@ -824,30 +793,34 @@ export function buildSeamgrimViewPlanRuntime({
       role: row.role,
     } : null)
     .filter(Boolean);
+  const incomingSpace2d = isObject(views?.space2d) ? views.space2d : null;
   const incomingShapes = Array.isArray(incomingSpace2d?.shapes) ? incomingSpace2d.shapes : [];
-  const preservedWorldShapes = incomingShapes;
+  const preservedWorldShapes = incomingShapes.filter((shape) => !baseShapeIsSupersededByPlan(shape, {
+    semanticBaseShapes,
+    visibleMeasureKeys: managedMeasureKeys,
+  }));
   const preservedWorldRoles = (Array.isArray(incomingSpace2d?.meta?.view_roles) ? incomingSpace2d.meta.view_roles : [])
     .map((role) => String(role ?? "").trim())
-    .filter(Boolean);
+    .filter((role) => role && !managedViewRoles.has(role));
   const shapes = [
     ...preservedWorldShapes,
+    ...semanticBaseShapes,
     ...visibleMeasureRows.flatMap((row) => row.runtime.shapes),
   ];
   const shapeBounds = computeBounds(shapes);
   const camera = resolveCameraPolicy(viewPlan, cameraPolicyId, bindings, shapeBounds, diagnostics);
-  const optionalFinite = (value) => Number.isFinite(Number(value)) ? Number(value) : null;
-  const tickId = optionalFinite(observation?.values?.tick_id ?? observation?.tick_id);
-  const theta = optionalFinite(bindings.get("obs.theta")?.value);
-  const omega = optionalFinite(bindings.get("obs.angular_velocity")?.value);
-  const time = optionalFinite(bindings.get("obs.time")?.value);
+  const tickId = toFiniteNumber(observation?.values?.tick_id ?? observation?.tick_id, 0);
+  const theta = toFiniteNumber(bindings.get("obs.theta")?.value, 0);
+  const omega = toFiniteNumber(bindings.get("obs.angular_velocity")?.value, 0);
+  const time = toFiniteNumber(bindings.get("obs.time")?.value, 0);
+  const graph = enrichGraphWithCursor(views?.graph ?? null, viewPlan, bindings, observation ?? {});
   const shapePayloadForHash = shapes.map((shape) => ({
     ...shape,
     points: Array.isArray(shape.points) ? shape.points.map((point) => ({ x: point.x, y: point.y })) : undefined,
   }));
   const space2d = {
-    ...incomingSpace2d,
     schema: "seamgrim.space2d.v0",
-    source: "authoritative_structured+view_plan_presentation",
+    source: preservedWorldShapes.length ? "runtime+view_plan" : "view_plan",
     camera: {
       x_min: camera.range.x_min,
       x_max: camera.range.x_max,
@@ -858,12 +831,9 @@ export function buildSeamgrimViewPlanRuntime({
     },
     points: Array.isArray(incomingSpace2d?.points) ? incomingSpace2d.points : [],
     shapes,
-    drawlist: Array.isArray(incomingSpace2d?.drawlist) ? incomingSpace2d.drawlist : undefined,
     meta: {
       ...(isObject(incomingSpace2d?.meta) ? incomingSpace2d.meta : {}),
       source: "view_plan",
-      authority_class: "PRESENTATION_ONLY",
-      base_authority_class: "AUTHORITATIVE_STRUCTURED",
       binding_mode: "explicit",
       view_roles: Array.from(new Set([
         ...preservedWorldRoles,
@@ -884,7 +854,7 @@ export function buildSeamgrimViewPlanRuntime({
       graph_current_point: graph?.meta?.current_point ?? null,
       view_plan_hash: buildViewHashCandidate({ viewPlan, cameraPolicyId: camera.policy_id, measureVisibility: visibility }, "view_plan"),
       world_draw_payload_hash_candidate: buildViewHashCandidate(shapePayloadForHash, "world_draw_payload"),
-      composed_with_runtime_space2d: true,
+      composed_with_runtime_space2d: preservedWorldShapes.length > 0,
       preserved_world_shape_count: preservedWorldShapes.length,
       observation_snapshot: {
         theta,
@@ -897,8 +867,6 @@ export function buildSeamgrimViewPlanRuntime({
     views: {
       ...(isObject(views) ? views : {}),
       space2d,
-      space2dAuthorityClass: "PRESENTATION_ONLY",
-      space2dPresentationBaseHash: String(views?.space2dCanonicalPayloadHash ?? ""),
       graph,
       view_plan: {
         schema: "seamgrim.view_plan.runtime.v1",
@@ -907,8 +875,6 @@ export function buildSeamgrimViewPlanRuntime({
           ? viewPlan.required_anchor_ids.map((item) => String(item ?? "").trim()).filter(Boolean)
           : [],
         binding_mode: "explicit",
-        presentation_only: true,
-        base_space2d_status: "available",
         state_hash_participation: false,
         camera_policy: camera.policy_id,
         angle_measure_visible: visibility.angle,
@@ -932,8 +898,6 @@ export function buildSeamgrimViewPlanRuntime({
       schema: "seamgrim.view_plan.runtime.v1",
       lesson_id: String(viewPlan.lesson_id ?? ""),
       binding_mode: "explicit",
-      presentation_only: true,
-      base_space2d_status: "available",
       camera_policy: camera.policy_id,
       diagnostics,
       tick_id: tickId,
@@ -954,7 +918,7 @@ export function buildSeamgrimViewPlanRuntime({
       view_plan_hash: space2d.meta.view_plan_hash,
       world_draw_payload_hash_candidate: space2d.meta.world_draw_payload_hash_candidate,
       state_hash_participation: false,
-      composed_with_runtime_space2d: true,
+      composed_with_runtime_space2d: preservedWorldShapes.length > 0,
       preserved_world_shape_count: preservedWorldShapes.length,
       composed_shape_count: shapes.length,
     },

@@ -1,6 +1,25 @@
 build/
 out/
-docs/
+# Keep only the approved current documentation folders open to Git.
+/docs/*
+!/docs/guide/
+/docs/guide/*
+!/docs/guide/README.md
+!/docs/guides/
+!/docs/decisions/
+!/docs/products/
+!/docs/status/
+# Existing tracked SSOT/archive files remain tracked; context stays local.
+/docs/context/
+/docs/ssot/
+/docs/archive/
+# Generated collaboration exports are rebuilt from their source documents.
+/docs/guides/90_프로젝트운영/자동화/Chat_공유대기/*
+!/docs/guides/90_프로젝트운영/자동화/Chat_공유대기/00_사용법.md
+/docs/guides/90_프로젝트운영/Chat_협업공유/발행본/
+/docs/guides/90_프로젝트운영/Chat_협업공유/20*/
+/docs/guides/90_프로젝트운영/협업/외부AI_발행본/
+/docs/guides/90_프로젝트운영/외부AI_공유/발행본/
 _archive/duplicates/
 _archive/intake/
 *.before_age3_promote.bak.ddn
@@ -18,6 +37,7 @@ node_modules/
 *.age3.preview.ddn
 /.claude/
 geoul.diag.jsonl
+/out/geoul.diag.jsonl
 pack/**/cases/.tmp_*.detjson
 
 # local workspace temp/noise
@@ -35,3 +55,9 @@ solutions/**/inputs/ddn.schema.json
 
 # seamgrim UI release/build archives belong in build artifacts or GitHub Releases.
 solutions/seamgrim_ui_mvp/*.zip
+/output/
+/tmp/
+/work/*
+!/work/_mailbox/
+!/work/_session_deltas/
+!/work/WORKSPACE_REGISTRY.md

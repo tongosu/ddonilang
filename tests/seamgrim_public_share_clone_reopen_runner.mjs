@@ -90,7 +90,7 @@ async function main() {
     const source = await creatorPage.locator("[data-testid='source-editor']").inputValue();
     await creatorPage.fill("[data-testid='source-editor']", source.replace("초기속도x: 수 <- (8.0)", "초기속도x: 수 <- (12.0)"));
     await creatorPage.click("[data-testid='project-save']");
-    await creatorPage.waitForFunction(() => String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "").includes("서버 저장 완료"), null, { timeout: 30_000 });
+    await creatorPage.waitForFunction(() => String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "").includes("server saved"), null, { timeout: 30_000 });
     await creatorPage.click("[data-testid='lifecycle-run']");
     await creatorPage.waitForFunction(() => {
       const snapshot = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();

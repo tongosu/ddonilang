@@ -18,10 +18,10 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "아-0_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_a0_nurigym_schema_skeleton_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_a0_nurigym_schema_skeleton_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
-SPEC_PACK = ROOT / "pack" / "gogae5_w47_nurigym_observation_spec"
+SPEC_PACK = ROOT / "tests" / "pack" / "gogae5_w47_nurigym_observation_spec"
 EXPECTED_OBS_HASH = "sha256:cb4733790acfd96ca558d51324e5e3703637f71e031e9d2b945957479ce1211b"
 EXPECTED_ACTION_HASH = "sha256:f429769842eb3ea2034d40727bcea85bcca272298e5a08fbea5332efade14985"
 

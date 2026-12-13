@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -17,25 +16,14 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
-
-
-class SeamgrimHTTPServer(ThreadingHTTPServer):
-    # SO_REUSEADDR on Windows allows two live servers to share a port. A new
-    # launcher can then appear ready while the browser still uses the old one.
-    allow_reuse_address = sys.platform != "win32"
-
-    def server_bind(self):
-        if sys.platform == "win32":
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+from urllib.parse import parse_qs, urlparse
 
 # Reuse export_graph helpers
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
 from export_graph import (
-    run_ddonilang,
+    run_common_cli,
     parse_points,
     build_graph,
     hash_text,
@@ -44,6 +32,7 @@ from export_graph import (
     normalize_ddn_for_hash,
     _parse_numbers_from_line,
     normalize_series_label,
+    _resolve_common_cli_bin,
 )
 from project_store import (
     ROLE_EDIT,
@@ -61,7 +50,6 @@ from project_store import (
 ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui"
 LESSON_DIR = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons"
-ALPHA1_LESSON_DIR = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons_v25_alpha1"
 SEED_LESSON_DIR = ROOT / "solutions" / "seamgrim_ui_mvp" / "seed_lessons_v1"
 REWRITE_LESSON_DIR = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons_rewrite_v1"
 ACTIVE_ALLOWLIST_PATH = LESSON_DIR / "active_allowlist.detjson"
@@ -388,10 +376,13 @@ def resolve_build_dir() -> Path:
         target = Path(override).expanduser()
         target.mkdir(parents=True, exist_ok=True)
         return target.resolve()
-    package_root = Path(__file__).resolve().parents[3]
-    target = package_root / ".ddonirang-build"
+    build_root = os.environ.get("DDN_BUILD_ROOT", "").strip()
+    if build_root:
+        target = Path(build_root).expanduser() / "seamgrim"
+    else:
+        target = Path(tempfile.gettempdir()) / "ddonilang" / "seamgrim"
     target.mkdir(parents=True, exist_ok=True)
-    return target
+    return target.resolve()
 
 
 def _strip_utf8_bom_prefix(text: str) -> str:
@@ -445,8 +436,6 @@ def _build_maegim_control_payload_from_path(lesson_path: Path) -> tuple[dict, st
 
     payload, source = _build_maegim_control_payload_from_source_text(
         lesson_path.read_text(encoding="utf-8-sig"),
-        source_label=str(lesson_path),
-        allow_legacy_fallback=_allow_legacy_maegim_fallback(),
     )
     normalized_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     with _MAEGIM_CONTROL_CACHE_LOCK:
@@ -459,8 +448,6 @@ def _build_maegim_control_payload_from_path(lesson_path: Path) -> tuple[dict, st
 
 def _build_maegim_control_payload_from_source_text(
     source_text: str,
-    source_label: str = "input.ddn",
-    allow_legacy_fallback: bool = True,
 ) -> tuple[dict, str]:
     with tempfile.NamedTemporaryFile(
         mode="w",
@@ -473,8 +460,10 @@ def _build_maegim_control_payload_from_source_text(
         temp_file.write(source_text)
         temp_path = Path(temp_file.name)
     try:
-        teul_cli = _resolve_teul_cli_bin(ROOT)
-        cmd = [str(teul_cli), "canon", str(temp_path), "--emit", "maegim-control-json"]
+        cmd = [
+            str(_resolve_common_cli_bin(ROOT)), "canon", str(temp_path),
+            "--source-profile", "v1-core-v25", "--emit", "maegim-control-json",
+        ]
         result = subprocess.run(
             cmd,
             cwd=ROOT,
@@ -483,37 +472,16 @@ def _build_maegim_control_payload_from_source_text(
             encoding="utf-8",
             errors="replace",
         )
-        if result.returncode == 0:
-            payload = json.loads(str(result.stdout or "").strip())
-            if isinstance(payload, dict) and str(payload.get("schema") or "").strip() == MAEGIM_CONTROL_SCHEMA:
-                payload.setdefault("warnings", [])
-                controls = payload.get("controls")
-                warnings = payload.get("warnings")
-                if not isinstance(controls, list):
-                    controls = []
-                    payload["controls"] = controls
-                # canon 경로가 비어 있거나(controls 없음), legacy 주석 경고를 놓친 경우에는
-                # 실행 서버 계약을 위해 legacy 계획으로 강등한다.
-                legacy_preview = _build_legacy_maegim_control_plan(source_text, source_label)
-                legacy_warnings = legacy_preview.get("warnings")
-                if allow_legacy_fallback and not controls:
-                    return legacy_preview, "legacy"
-                if (
-                    allow_legacy_fallback
-                    and isinstance(controls, list)
-                    and controls
-                    and isinstance(legacy_warnings, list)
-                    and legacy_warnings
-                    and (not isinstance(warnings, list) or not warnings)
-                ):
-                    return legacy_preview, "legacy"
-                return payload, "canon"
-        if not allow_legacy_fallback:
-            raise RuntimeError("E_MAEGIM_LEGACY_FALLBACK_DISABLED:canon_failed")
-        payload = _build_legacy_maegim_control_plan(source_text, source_label)
-        if not isinstance(payload, dict) or str(payload.get("schema") or "").strip() != MAEGIM_CONTROL_SCHEMA:
-            raise RuntimeError("invalid maegim control payload schema")
-        return payload, "legacy"
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"맺음 제어 계획 실패: {result.returncode}")
+        payload = json.loads(result.stdout)
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema") != MAEGIM_CONTROL_SCHEMA
+            or not isinstance(payload.get("controls"), list)
+        ):
+            raise RuntimeError("E_MAEGIM_CONTROL_PLAN_SCHEMA 맺음 제어 계획 형식이 올바르지 않습니다.")
+        return payload, "canon"
     finally:
         try:
             temp_path.unlink(missing_ok=True)
@@ -661,99 +629,6 @@ def _parse_maegim_block_fields(block_text: str) -> dict | None:
     }
 
 
-def _build_legacy_maegim_control_plan(text: str, source_label: str = "input.ddn") -> dict:
-    controls: list[dict] = []
-    warnings: list[dict] = []
-    seen: set[str] = set()
-    lines = text.splitlines()
-    line_index = 0
-
-    while line_index < len(lines):
-        line = str(lines[line_index] or "")
-        maegim_match = re.match(
-            rf"^\s*([A-Za-z0-9_가-힣]+)\s*(?::\s*([A-Za-z0-9_가-힣]+))?\s*(<-|=)\s*\(\s*({NUMERIC_LITERAL_RE})\s*\)\s*(?:조건|매김)\s*\{{(.*)$",
-            line,
-            re.IGNORECASE,
-        )
-        if maegim_match:
-            name = str(maegim_match.group(1) or "").strip()
-            if name and name not in seen:
-                type_name = str(maegim_match.group(2) or "수").strip() or "수"
-                decl_kind = "gureut" if str(maegim_match.group(3) or "").strip() == "<-" else "butbak"
-                init_expr_canon = _to_canon_number_text(float(maegim_match.group(4)))
-                depth = 1
-                body_parts = [str(maegim_match.group(5) or "")]
-                scan_index = line_index
-                while scan_index < len(lines) and depth > 0:
-                    segment = body_parts[-1] if scan_index == line_index else lines[scan_index]
-                    if scan_index != line_index:
-                        body_parts.append(segment)
-                    depth += segment.count("{")
-                    depth -= segment.count("}")
-                    scan_index += 1
-                parsed_fields = _parse_maegim_block_fields("\n".join(body_parts))
-                if parsed_fields is not None:
-                    if parsed_fields.get("has_conflict"):
-                        warnings.append(_build_maegim_step_split_conflict_warning(name))
-                        line_index = scan_index
-                        continue
-                    min_expr_canon = str(parsed_fields.get("min_expr_canon") or "")
-                    max_expr_canon = str(parsed_fields.get("max_expr_canon") or "")
-                    step_expr_canon = parsed_fields.get("step_expr_canon")
-                    split_count_expr_canon = parsed_fields.get("split_count_expr_canon")
-                    controls.append(
-                        _build_control_item(
-                            name,
-                            type_name,
-                            decl_kind,
-                            init_expr_canon,
-                            min_expr_canon,
-                            max_expr_canon,
-                            step_expr_canon,
-                            split_count_expr_canon,
-                        )
-                    )
-                    seen.add(name)
-                line_index = scan_index
-                continue
-
-        comment_match = re.match(
-            rf"^\s*([A-Za-z0-9_가-힣]+)\s*(?::\s*([A-Za-z0-9_가-힣]+))?\s*(<-|=)\s*({NUMERIC_LITERAL_RE})\s*\.\s*(?://(.*))?$",
-            line,
-            re.IGNORECASE,
-        )
-        if comment_match:
-            name = str(comment_match.group(1) or "").strip()
-            if name and name not in seen:
-                parsed_range = _extract_legacy_range_comment(comment_match.group(5) or "")
-                if parsed_range is not None:
-                    type_name = str(comment_match.group(2) or "수").strip() or "수"
-                    decl_kind = "gureut" if str(comment_match.group(3) or "").strip() == "<-" else "butbak"
-                    init_expr_canon = _to_canon_number_text(float(comment_match.group(4)))
-                    min_expr_canon, max_expr_canon, step_expr_canon = parsed_range
-                    controls.append(
-                        _build_control_item(
-                            name,
-                            type_name,
-                            decl_kind,
-                            init_expr_canon,
-                            min_expr_canon,
-                            max_expr_canon,
-                            step_expr_canon,
-                        )
-                    )
-                    warnings.append(_build_legacy_range_warning(name))
-                    seen.add(name)
-        line_index += 1
-
-    return {
-        "schema": MAEGIM_CONTROL_SCHEMA,
-        "source": source_label,
-        "controls": controls,
-        "warnings": warnings,
-    }
-
-
 def _read_json_file(path: Path) -> dict | None:
     try:
         if not path.exists():
@@ -782,12 +657,6 @@ def _is_release_reps_only_mode() -> bool:
 
 def _is_retired_line_request_blocked() -> bool:
     return _is_release_reps_only_mode() and not bool(RUNTIME_ALLOW_LEGACY_LESSONS)
-
-
-def _allow_legacy_maegim_fallback() -> bool:
-    if _normalize_catalog_mode(RUNTIME_CATALOG_MODE) == CATEGORY_FULL:
-        return True
-    return bool(RUNTIME_ALLOW_LEGACY_LESSONS)
 
 
 def _normalize_subject(raw: object) -> str:
@@ -824,8 +693,6 @@ def _project_path_to_fs(path: str) -> Path | None:
         return (ROOT / normalized).resolve()
     if normalized.startswith("lessons/"):
         return (LESSON_DIR / normalized[len("lessons/"):]).resolve()
-    if normalized.startswith("lessons_v25_alpha1/"):
-        return (ALPHA1_LESSON_DIR / normalized[len("lessons_v25_alpha1/"):]).resolve()
     if normalized.startswith("seed_lessons_v1/"):
         return (SEED_LESSON_DIR / normalized[len("seed_lessons_v1/"):]).resolve()
     if normalized.startswith("lessons_rewrite_v1/"):
@@ -1034,11 +901,7 @@ def build_lesson_inventory_payload(catalog_mode: str | None = None) -> dict:
             lesson_id = str(row.get("id", "")).strip()
             if not lesson_id:
                 continue
-            # A release projection must fail closed if its explicit representative
-            # allowlist is absent or incomplete.  Falling back to every row in the
-            # source catalog would expose deferred lesson lines as public release
-            # inventory.
-            if reps_only and lesson_id not in active_allowlist:
+            if reps_only and active_allowlist and lesson_id not in active_allowlist:
                 continue
             ddn_path, text_path, meta_path = _lesson_paths("lessons", lesson_id)
             maegim_candidates = _infer_maegim_control_candidates([ddn_path], _to_string_list(row.get("maegim_control_path")))
@@ -1129,29 +992,6 @@ def build_lesson_inventory_payload(catalog_mode: str | None = None) -> dict:
                     },
                 )
 
-    dispositions = _read_json_file(ALPHA1_LESSON_DIR / "dispositions.detjson") or {}
-    for row in dispositions.get("lessons", []):
-        lesson_id = str(row.get("id", ""))
-        if row.get("disposition") != "알파1 새 구현":
-            if reps_only:
-                rows_by_id.pop(lesson_id, None)
-            continue
-        if lesson_id not in active_allowlist:
-            continue
-        source = str(row.get("source", ""))
-        source_path = _project_path_to_fs(source)
-        if not source_path or not source_path.is_file():
-            continue
-        previous = rows_by_id.get(lesson_id, {})
-        # Replace, do not merge old and current execution sources under one ID.
-        rows_by_id[lesson_id] = {
-            **previous, "id": lesson_id, "title": previous.get("title", lesson_id),
-            "source": "official", "quality": "reviewed",
-            "source_profile": "v1-core-v25", "disposition": row["disposition"],
-            "ddn_path": [source], "maegim_control_path": [],
-            "meta_path": _existing_meta_candidates([source.replace("lesson.ddn", "meta.toml")]),
-            "text_path": [],
-        }
     lessons = sorted(
         [_apply_inventory_meta_fallback(row) for row in rows_by_id.values()],
         key=lambda item: (str(item.get("title", "")).lower(), str(item.get("id", "")).lower()),
@@ -1163,28 +1003,6 @@ def build_lesson_inventory_payload(catalog_mode: str | None = None) -> dict:
         "active_allowlist_count": len(active_allowlist),
         "count": len(lessons),
         "lessons": lessons,
-        "deferred": [] if reps_only else [row for row in dispositions.get("lessons", []) if row.get("disposition") == "이월"],
-    }
-
-
-def build_public_lesson_index_payload(catalog_mode: str | None = None) -> dict:
-    """Return the catalog index through the same release projection as inventory.
-
-    ``lessons/index.json`` remains the internal source catalog.  The HTTP release
-    surface must not bypass the representative allowlist used by the inventory API.
-    """
-    mode = _normalize_catalog_mode(catalog_mode or RUNTIME_CATALOG_MODE)
-    payload = _read_json_file(LESSON_DIR / "index.json") or {}
-    rows = payload.get("lessons")
-    if not isinstance(rows, list):
-        return {**payload, "lessons": []}
-    if mode != CATEGORY_REPS_ONLY:
-        return {**payload, "lessons": rows}
-    inventory = build_lesson_inventory_payload(mode)
-    return {
-        **payload,
-        "lessons": inventory["lessons"],
-        "deferred": inventory["deferred"],
     }
 
 
@@ -1210,7 +1028,7 @@ def send_file(handler: BaseHTTPRequestHandler, path: Path):
         return
     content = path.read_bytes()
     suffix = path.suffix.lower()
-    content_type = "text/plain; charset=utf-8"
+    content_type = "text/plain"
     if suffix == ".html":
         content_type = "text/html; charset=utf-8"
     elif suffix == ".css":
@@ -1223,8 +1041,6 @@ def send_file(handler: BaseHTTPRequestHandler, path: Path):
         content_type = "application/json; charset=utf-8"
     elif suffix == ".wasm":
         content_type = "application/wasm"
-    elif suffix == ".pdf":
-        content_type = "application/pdf"
     elif suffix == ".csv":
         content_type = "text/csv; charset=utf-8"
     elif suffix == ".toml":
@@ -1735,7 +1551,6 @@ def handle_project_post(handler: BaseHTTPRequestHandler, path: str) -> bool:
             record = store.create_run(
                 project_id,
                 source_revision_id=str(payload.get("source_revision_id") or ""),
-                expected_head_revision_id=str(payload.get("expected_head_revision_id") or ""),
                 recipe_hash=str(payload.get("recipe_hash") or ""),
                 seed=str(payload.get("seed") or ""),
                 parent_server_run_id=str(payload.get("parent_server_run_id") or ""),
@@ -2350,14 +2165,7 @@ class DdnExecHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        # Browsers percent-encode Korean course names. Decode only static-file
-        # paths; API routing and all resolved-path containment checks stay intact.
-        try:
-            path = unquote(raw_path, encoding="utf-8", errors="strict")
-        except UnicodeDecodeError:
-            json_response(self, 400, {"ok": False, "code": "E_STATIC_PATH_UTF8",
-                                     "message": "파일 주소는 올바른 UTF-8이어야 합니다."})
-            return
+        path = raw_path
         if path.startswith(PROJECT_HTTP_PREFIX):
             stripped = path[len(PROJECT_HTTP_PREFIX):]
             path = stripped if stripped else "/"
@@ -2371,35 +2179,7 @@ class DdnExecHandler(BaseHTTPRequestHandler):
             else:
                 send_redirect(self, _safe_default_route_location(parsed))
             return
-        if path == "/lessons/index.json":
-            json_response(self, 200, build_public_lesson_index_payload(RUNTIME_CATALOG_MODE))
-            return
-        for course in ("first_steps", "first_steps_alpha2", "first_steps_alpha3", "first_steps_alpha4"):
-            prefix = f"/{course}/"
-            if path.startswith(prefix):
-                course_root = (UI_DIR.parent / course).resolve()
-                course_path = (course_root / path[len(prefix):]).resolve()
-                if course_root in course_path.parents:
-                    send_file(self, course_path)
-                    return
-                self.send_error(404)
-                return
-        if path.startswith("/lessons_v25_alpha1/"):
-            lesson_path = (ALPHA1_LESSON_DIR / path[len("/lessons_v25_alpha1/"):]).resolve()
-            if ALPHA1_LESSON_DIR in lesson_path.parents:
-                send_file(self, lesson_path)
-                return
         if path.startswith("/lessons/"):
-            parts = path[len("/lessons/"):].split("/")
-            dispositions = _read_json_file(ALPHA1_LESSON_DIR / "dispositions.detjson") or {}
-            declaration = next((row for row in dispositions.get("lessons", []) if row.get("id") == parts[0]), None)
-            if RUNTIME_CATALOG_MODE == CATEGORY_REPS_ONLY and declaration:
-                if declaration.get("disposition") == "이월":
-                    json_response(self, 410, {"ok": False, "code": "E_ALPHA1_LESSON_DEFERRED", "message": declaration["reason"], "stage": declaration["stage"]})
-                    return
-                if len(parts) == 2 and parts[1] == "lesson.ddn":
-                    send_file(self, _project_path_to_fs(declaration["source"]))
-                    return
             if try_send_generated_maegim_control(self, LESSON_DIR, path[len("/lessons/"):]):
                 return
             lesson_path = (LESSON_DIR / path[len("/lessons/"):]).resolve()
@@ -2452,11 +2232,6 @@ class DdnExecHandler(BaseHTTPRequestHandler):
                 send_file(self, schema_path)
                 return
         if path.startswith("/samples/"):
-            if path in ("/samples/alpha3_logical_reaction.ddn", "/samples/alpha3_basic_tensor.ddn"):
-                # These released course assets live in the repository samples,
-                # not the UI samples. Do not expose the whole repository tree.
-                send_file(self, ROOT / path.lstrip("/"))
-                return
             sample_path = (SAMPLES_DIR / path[len("/samples/"):]).resolve()
             if SAMPLES_DIR in sample_path.parents or sample_path == SAMPLES_DIR:
                 send_file(self, sample_path)
@@ -2594,14 +2369,11 @@ class DdnExecHandler(BaseHTTPRequestHandler):
                 dir=build_dir,
                 delete=False,
             ) as temp_file:
-                # Raw V25 source is the official CLI input.  This active path
-                # deliberately has no legacy lowering or private CLI fallback.
                 temp_file.write(ddn_text)
                 temp_path = Path(temp_file.name)
-            # Presentation metadata remains a read-only local analysis.  It
-            # must not select or invoke a second runtime for /api/run.
-            maegim_control_payload = _build_legacy_maegim_control_plan(ddn_text, "<api-run>")
-            maegim_control_source = "metadata"
+            maegim_control_payload, maegim_control_source = _build_maegim_control_payload_from_source_text(
+                ddn_text,
+            )
             maegim_controls = maegim_control_payload.get("controls", [])
             maegim_warnings = maegim_control_payload.get("warnings", [])
             maegim_control_names = [
@@ -2618,18 +2390,8 @@ class DdnExecHandler(BaseHTTPRequestHandler):
             meta = extract_meta(ddn_text)
             series_labels = extract_series_labels(ddn_text)
             source_hash = hash_text(normalize_ddn_for_hash(ddn_text))
-            official_summary = run_ddonilang(ROOT, temp_path, madi=madi)
-            raw_output_lines = official_summary.get("output_log_texts")
-            if not isinstance(raw_output_lines, list):
-                raise RuntimeError("E_DDONILANG_RUN_SUMMARY_INVALID:output_log_texts_required")
-            lines = [str(line).strip() for line in raw_output_lines if str(line).strip()]
-            # The official runtime output log may contain ordinary scalar/text
-            # output rather than graph pairs.  Preserve that output below and
-            # leave the graph empty instead of reinterpreting it as legacy data.
-            try:
-                points = parse_points(lines, series_labels)
-            except ValueError:
-                points = []
+            lines = run_common_cli(ROOT, temp_path, madi=madi)
+            points = parse_points(lines, series_labels)
             space2d_points = parse_space2d_points(lines)
             space2d_shapes = parse_space2d_shapes(lines)
             text_block = parse_text_blocks(lines)
@@ -2641,7 +2403,6 @@ class DdnExecHandler(BaseHTTPRequestHandler):
                 label = meta.get("name") or meta.get("desc") or "f(x)"
 
             graph = build_graph(points, label, source_hash)
-            graph["meta"]["source_mode"] = "ddonilang-run-summary"
             if series_labels:
                 graph["meta"]["series_labels"] = series_labels
                 graph["series"][0]["id"] = normalize_series_label(series_labels[0])
@@ -2660,9 +2421,6 @@ class DdnExecHandler(BaseHTTPRequestHandler):
             payload["console_log"] = console_log
             payload["runtime"] = {
                 "schema": "seamgrim.runtime_summary.v1",
-                "source_profile_identity": str(official_summary.get("source_profile_identity") or ""),
-                "state_hash": str(official_summary.get("state_hash") or ""),
-                "work_cost_receipt": official_summary.get("work_cost_receipt"),
                 "maegim_control_count": len(maegim_control_names),
                 "maegim_control_names": maegim_control_names,
                 "maegim_control_source": maegim_control_source,
@@ -2744,20 +2502,14 @@ class DdnExecHandler(BaseHTTPRequestHandler):
             payload["runtime"]["view_contract_schema"] = "seamgrim.view_contract.v1"
             json_response(self, 200, payload)
         except Exception as exc:
-            technical_message = str(exc)
-            diagnostic_code = (
-                "E_V25_DEFINITION_MIGRATION_REQUIRED"
-                if "E_V25_DEFINITION_MIGRATION_REQUIRED" in technical_message
-                else "E_API_RUN_EXEC_FAILED"
-            )
             json_response(
                 self,
                 500,
                 build_api_error_payload(
                     status=500,
-                    code=diagnostic_code,
+                    code="E_API_RUN_EXEC_FAILED",
                     user_message="실행 중 오류가 발생했습니다. 입력/설정을 확인한 뒤 다시 시도해 주세요.",
-                    technical_message=technical_message,
+                    technical_message=str(exc),
                     path=parsed.path,
                 ),
             )
@@ -2831,14 +2583,7 @@ def main(argv: list[str] | None = None):
     RUNTIME_ALLOW_LEGACY_LESSONS = bool(args.allow_legacy_lessons)
     if port < 0 or port > 65535:
         raise SystemExit("port must be in 0..65535")
-    try:
-        server = SeamgrimHTTPServer((host, port), DdnExecHandler)
-    except OSError as exc:
-        raise SystemExit(
-            f"E_SEAMGRIM_SERVER_BIND: {host}:{port} 서버를 시작하지 못했습니다. "
-            "같은 주소의 이전 서버가 실행 중인지 확인하고 그 서버 창에서 종료하세요. "
-            f"({exc})"
-        ) from None
+    server = ThreadingHTTPServer((host, port), DdnExecHandler)
     bound_host, bound_port = server.server_address[:2]
     ready_record = {
         "schema": "seamgrim.ddn_exec_server.ready.v1",
@@ -2859,11 +2604,7 @@ def main(argv: list[str] | None = None):
             f"deploy_profile={config.get('profile')}, sqlite_sync={config.get('sqlite_synchronous')})",
             flush=True,
         )
-        # Windows cannot reliably dispatch Ctrl+C while the main thread waits
-        # indefinitely in Thread.join. Return to Python regularly so the
-        # KeyboardInterrupt handler below can stop the listening server.
-        while serve_thread.is_alive():
-            serve_thread.join(timeout=0.25)
+        serve_thread.join()
     except KeyboardInterrupt:
         server.shutdown()
         serve_thread.join(timeout=5)

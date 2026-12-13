@@ -19,7 +19,7 @@ def fail(code: str, message: str) -> int:
 
 def main() -> int:
     for name, schema in PACKS.items():
-        pack = ROOT / "pack" / name
+        pack = ROOT / "tests" / "pack" / name
         required = [pack / "README.md", pack / "contract.detjson", pack / "input.ddn", pack / "golden.jsonl"]
         missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
         if missing:

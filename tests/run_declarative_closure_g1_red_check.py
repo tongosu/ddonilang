@@ -8,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKS = [
-    ROOT / "pack" / "lang_seum_algebraic_v1",
-    ROOT / "pack" / "lang_seum_linear_v1",
+    ROOT / "tests" / "pack" / "lang_seum_algebraic_v1",
+    ROOT / "tests" / "pack" / "lang_seum_linear_v1",
 ]
 REQUIRED_FIELDS = [
     "schema",

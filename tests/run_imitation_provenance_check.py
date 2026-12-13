@@ -19,9 +19,9 @@ def run(cmd: list[str]) -> None:
 def main() -> int:
     run([sys.executable, "tests/run_pack_golden.py", PACK])
 
-    dataset_path = ROOT / "pack" / PACK / "out" / "imitation.dataset.jsonl"
-    config_path = ROOT / "pack" / PACK / "imitation_config.json"
-    replay_path = ROOT / "pack" / PACK / "replay.jsonl"
+    dataset_path = ROOT / "tests" / "pack" / PACK / "out" / "imitation.dataset.jsonl"
+    config_path = ROOT / "tests" / "pack" / PACK / "imitation_config.json"
+    replay_path = ROOT / "tests" / "pack" / PACK / "replay.jsonl"
     lines = [
         json.loads(line)
         for line in dataset_path.read_text(encoding="utf-8").splitlines()

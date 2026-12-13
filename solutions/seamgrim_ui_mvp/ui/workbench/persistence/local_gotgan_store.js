@@ -17,8 +17,8 @@ export function loadLocalGotganStore(storage = globalThis.localStorage) {
   }
 }
 
-export async function publishToLocalGotgan(runtime, artifact, storage = globalThis.localStorage) {
-  if (typeof runtime?.publishLocalGotgan !== "function") {
+export function publishToLocalGotgan(wasm, artifact, storage = globalThis.localStorage) {
+  if (typeof wasm?.wasm_publish_local_gotgan_json !== "function") {
     throw new Error("E_GOTGAN_WASM_REQUIRED 공통 Rust/WASM 발행 기능이 필요합니다");
   }
   const request = {
@@ -26,28 +26,28 @@ export async function publishToLocalGotgan(runtime, artifact, storage = globalTh
     store: loadLocalGotganStore(storage),
     artifact,
   };
-  const store = await runtime.publishLocalGotgan(request);
+  const store = JSON.parse(wasm.wasm_publish_local_gotgan_json(JSON.stringify(request)));
   storage?.setItem?.(STORE_KEY, JSON.stringify(store));
   return store;
 }
 
-export async function searchLocalGotgan(runtime, { query = "", profiles = [] } = {}, storage = globalThis.localStorage) {
-  if (typeof runtime?.searchLocalGotgan !== "function") {
+export function searchLocalGotgan(wasm, { query = "", profiles = [] } = {}, storage = globalThis.localStorage) {
+  if (typeof wasm?.wasm_search_local_gotgan_json !== "function") {
     throw new Error("E_GOTGAN_WASM_REQUIRED 공통 Rust/WASM 검색 기능이 필요합니다");
   }
-  return runtime.searchLocalGotgan({
+  return JSON.parse(wasm.wasm_search_local_gotgan_json(JSON.stringify({
     schema: "ddn.local_gotgan_search_request.v1",
     store: loadLocalGotganStore(storage),
     query,
     profiles,
-  });
+  })));
 }
 
 export function exportLocalGotganArtifact(artifact) {
   return `${JSON.stringify(artifact, null, 2)}\n`;
 }
 
-export async function importLocalGotganArtifact(runtime, text, storage = globalThis.localStorage) {
+export function importLocalGotganArtifact(wasm, text, storage = globalThis.localStorage) {
   const artifact = JSON.parse(text);
-  return publishToLocalGotgan(runtime, artifact, storage);
+  return publishToLocalGotgan(wasm, artifact, storage);
 }

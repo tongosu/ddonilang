@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_RELEASE_ASSET_PLAN_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_RELEASE_PREP_REBASE_V1.md"
-PACK = ROOT / "pack" / "studio_public_release_asset_plan_v1"
+PACK = ROOT / "tests" / "pack" / "studio_public_release_asset_plan_v1"
 ASSET_PLAN = PACK / "release_assets.detjson"
 
 BLOCKED_ACTIONS = [
@@ -52,8 +52,8 @@ def require_files() -> int:
         ASSET_PLAN,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_public_release_prep_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_release_candidate_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_public_release_prep_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_release_candidate_v1" / "contract.detjson",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "index.html",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "app.js",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "styles.css",

@@ -12,7 +12,7 @@ DOC = ROOT / "docs" / "context" / "queue" / "SEAMGRIM_NUMERIC_TRACK_REPORT_EXPOR
 PREV = ROOT / "docs" / "context" / "queue" / "SEAMGRIM_NUMERIC_TRACK_LESSON_PREVIEW_V1.md"
 REPORT = ROOT / "docs" / "studio" / "NUMERIC_TRACK_REPORT_EXPORT_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "seamgrim_numeric_track_report_export_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_numeric_track_report_export_v1"
 RUNNER = ROOT / "tests" / "seamgrim_numeric_track_report_export_runner.mjs"
 NEXT = "SEAMGRIM_NUMERIC_TRACK_RUN_PRESET_V1"
 

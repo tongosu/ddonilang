@@ -4,16 +4,9 @@
 - 이 계약면은 보개 alias 계열의 상위 family 소비면이다.
 - 하위 line:
   - `tests/bogae_shape_alias_contract/README.md`
-  - `pack/seamgrim_bogae_madang_alias_v1/README.md`
-- golden consumer surface:
-  - `tools/teul-cli/tests/golden/W12/W12_G04_bogae_basic_rect_hash/main.ddn`
-  - `tools/teul-cli/tests/golden/W13/W13_G01_web_view_artifacts/main.ddn`
-  - `tools/teul-cli/tests/golden/W21/W21_G01_overlay_off/main.ddn`
-  - `tools/teul-cli/tests/golden/W21/W21_G02_overlay_on/main.ddn`
-- family 규칙:
-  - draw/runtime surface는 legacy `bogae_bg`를 계속 소비한다.
-  - shape surface는 canonical `생김새.결`를 기준으로 유지한다.
-  - seamgrim canon surface는 legacy `보개장면`을 정본 `보개마당`으로 정본화하고 alias warning을 낸다.
+  - `tests/pack/seamgrim_bogae_madang_alias_v1/README.md`
+- 공개 V25 정본화는 `보개마당`을 받아들이며 이전 `보개장면`은 이관 안내와 함께 거부한다.
+- 그리기 키의 이전 `bogae_bg`와 `생김새.결` 계약은 모양 별칭 계약의 기록에서 확인한다. 옛 CLI의 W12·W13·W21 예제는 변경 전 Git에서 조회한다.
 
 ## Checks
 - `python tests/run_bogae_alias_family_selftest.py`

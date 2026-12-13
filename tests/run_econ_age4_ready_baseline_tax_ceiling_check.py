@@ -4,14 +4,16 @@ import json
 import re
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from _run_pack_golden_impl import build_public_cli_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1"
-TEUL_MANIFEST = ROOT / "tools" / "teul-cli" / "Cargo.toml"
-HASH_RE = re.compile(r"^blake3:[0-9a-f]{64}$")
+PACK = ROOT / "tests" / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1"
+STATE_HASH_RE = re.compile(r"blake3:[0-9a-f]{64}")
+OBSERVATION_HASH_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -50,42 +52,24 @@ def run_case_card_gate() -> None:
         )
 
 
-def run_ddn(input_path: Path) -> tuple[list[str], str, str]:
+def run_ddn(input_path: Path) -> list[str]:
     proc = run_command(
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            str(TEUL_MANIFEST),
-            "--",
-            "run",
-            str(input_path),
-        ]
+        build_public_cli_cmd(ROOT, ["run", str(input_path), "--source-profile", "v1-core-v25", "--json"])
     )
     if proc.returncode != 0:
         raise RuntimeError(f"{input_path}: run failed\n{proc.stdout}{proc.stderr}")
 
-    user_lines: list[str] = []
-    state_hash = ""
-    trace_hash = ""
-    for raw_line in proc.stdout.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("state_hash="):
-            state_hash = line.removeprefix("state_hash=")
-            continue
-        if line.startswith("trace_hash="):
-            trace_hash = line.removeprefix("trace_hash=")
-            continue
-        user_lines.append(line)
-
-    if not HASH_RE.match(state_hash):
+    summary = json.loads(proc.stdout)
+    user_lines = summary.get("output_log_texts")
+    state_hash = summary.get("state_hash", "")
+    observation_hash = summary.get("public_observation_trace_hash", "")
+    if not isinstance(user_lines, list) or not all(isinstance(line, str) for line in user_lines):
+        raise AssertionError(f"{input_path}: missing or invalid output_log_texts")
+    if not STATE_HASH_RE.fullmatch(state_hash):
         raise AssertionError(f"{input_path}: missing or invalid state_hash: {state_hash!r}")
-    if not HASH_RE.match(trace_hash):
-        raise AssertionError(f"{input_path}: missing or invalid trace_hash: {trace_hash!r}")
-    return user_lines, state_hash, trace_hash
+    if not OBSERVATION_HASH_RE.fullmatch(observation_hash):
+        raise AssertionError(f"{input_path}: missing or invalid observation hash: {observation_hash!r}")
+    return user_lines
 
 
 def parse_value_lines(lines: list[str]) -> tuple[str, dict[str, int]]:
@@ -100,7 +84,10 @@ def parse_value_lines(lines: list[str]) -> tuple[str, dict[str, int]]:
         key = tail[index]
         raw_value = tail[index + 1]
         try:
-            values[key] = int(raw_value)
+            value = Fraction(raw_value)
+            if value.denominator != 1:
+                raise ValueError("non-integral quantity")
+            values[key] = value.numerator
         except ValueError as exc:
             raise AssertionError(f"{case_id}: {key} is not an integer: {raw_value}") from exc
     return case_id, values
@@ -118,7 +105,7 @@ def validate_expected_doc(path: Path) -> None:
     if not isinstance(expected_values, dict):
         raise AssertionError(f"{path}: expected_values must be an object")
 
-    actual_stdout, _state_hash, _trace_hash = run_ddn(input_path)
+    actual_stdout = run_ddn(input_path)
     if actual_stdout != expected_stdout:
         raise AssertionError(f"{path}: stdout mismatch\nexpected={expected_stdout}\nactual={actual_stdout}")
 

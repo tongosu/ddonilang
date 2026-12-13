@@ -1,5 +1,3 @@
-pub mod typed_math;
-pub mod algebra_term;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -13,182 +11,6 @@ pub const RELATION_EQUIV_CERT_SCHEMA: &str = "ddn.symbolic.relation_equivalence_
 pub const RELATION_SOLVE_SCHEMA: &str = "ddn.symbolic.relation_solve.v1";
 pub const RELATION_SOLVE_CONSISTENCY_CERT_SCHEMA: &str =
     "ddn.symbolic.relation_solve_consistency_certificate.v1";
-
-// RD-417/RD-421/RD-423 internal product identities. These are deliberately
-// not a public JSON/wire schema; the public representation remains OPEN.
-pub const DEFINEDNESS_PROVIDER_ID: &str = "ddn.symbolic.pathir-polynomial.v1";
-pub const DEFINEDNESS_PROFILE_ID: &str = "ddn.pathir.definedness.v1";
-
-macro_rules! semantic_identity {
-    ($name:ident) => {
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        pub struct $name(String);
-
-        impl $name {
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-
-            /// Internal product construction only. This is not a public wire
-            /// decoder and does not authorize a stable physical spelling.
-            pub fn internal_candidate(value: &str) -> Self {
-                Self(value.to_string())
-            }
-
-            fn from_sha256_material(material: &str) -> Self {
-                Self(format!("sha256:{}", sha256_hex(material.as_bytes())))
-            }
-
-            fn fixed(value: &str) -> Self {
-                Self(value.to_string())
-            }
-        }
-    };
-}
-
-semantic_identity!(ProofProblemIdentity);
-semantic_identity!(ProviderIdentity);
-semantic_identity!(KernelProfileIdentity);
-semantic_identity!(CertificateIdentity);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeclaredAssumptionClosure {
-    nonzero_expressions: BTreeSet<String>,
-    identity: String,
-}
-
-impl DeclaredAssumptionClosure {
-    pub fn empty() -> Self {
-        Self::from_canonical_nonzero(BTreeSet::new())
-    }
-
-    pub fn from_declared_nonzero(expressions: &[&str]) -> Result<Self, String> {
-        let mut canonical = BTreeSet::new();
-        for expression in expressions {
-            let (poly, obligations) = analyze_polynomial(expression)?;
-            if !obligations.is_empty() {
-                return Err(definedness_obligation_error(&obligations));
-            }
-            if poly.is_zero() {
-                return Err("E_SYMBOLIC_ASSUMPTION_CONTRADICTION_INTERNAL nonzero(0)".to_string());
-            }
-            let expression = poly.to_canonical();
-            if !canonical.insert(expression.clone()) {
-                return Err(format!(
-                    "E_SYMBOLIC_ASSUMPTION_DUPLICATE_INTERNAL nonzero({expression})"
-                ));
-            }
-        }
-        Ok(Self::from_canonical_nonzero(canonical))
-    }
-
-    fn from_canonical_nonzero(nonzero_expressions: BTreeSet<String>) -> Self {
-        let body = nonzero_expressions
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
-        let identity = format!(
-            "sha256:{}",
-            sha256_hex(format!("declared-assumption-closure\n{body}").as_bytes())
-        );
-        Self {
-            nonzero_expressions,
-            identity,
-        }
-    }
-
-    pub fn identity(&self) -> &str {
-        &self.identity
-    }
-
-    pub fn nonzero_expressions(&self) -> &BTreeSet<String> {
-        &self.nonzero_expressions
-    }
-
-    pub fn identity_is_valid(&self) -> bool {
-        Self::from_canonical_nonzero(self.nonzero_expressions.clone()).identity == self.identity
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TransformationObligationSet {
-    nonzero_expressions: BTreeSet<String>,
-    identity: String,
-}
-
-impl TransformationObligationSet {
-    fn new(nonzero_expressions: BTreeSet<String>) -> Self {
-        let body = nonzero_expressions
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
-        let identity = format!(
-            "sha256:{}",
-            sha256_hex(format!("transformation-obligation-set\n{body}").as_bytes())
-        );
-        Self {
-            nonzero_expressions,
-            identity,
-        }
-    }
-
-    pub fn identity(&self) -> &str {
-        &self.identity
-    }
-
-    pub fn nonzero_expressions(&self) -> &BTreeSet<String> {
-        &self.nonzero_expressions
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.nonzero_expressions.is_empty()
-    }
-
-    pub fn identity_is_valid(&self) -> bool {
-        Self::new(self.nonzero_expressions.clone()).identity == self.identity
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UnusedEvidencePolicy {
-    AllowButBindToClosureIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefinednessProofProblem {
-    pub source: String,
-    pub expected_result: String,
-    pub declared_assumption_closure: DeclaredAssumptionClosure,
-    pub transformation_obligations: TransformationObligationSet,
-    pub proof_problem_identity: ProofProblemIdentity,
-    pub provider_identity: ProviderIdentity,
-    pub kernel_profile_identity: KernelProfileIdentity,
-    pub unused_evidence_policy: UnusedEvidencePolicy,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefinednessCertificate {
-    pub proof_problem_identity: ProofProblemIdentity,
-    pub declared_assumption_closure_identity: String,
-    pub transformation_obligation_set_identity: String,
-    pub provider_identity: ProviderIdentity,
-    pub kernel_profile_identity: KernelProfileIdentity,
-    pub result: String,
-    pub certificate_identity: CertificateIdentity,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckedTransformation {
-    pub result: String,
-    pub declared_assumption_closure: DeclaredAssumptionClosure,
-    pub transformation_obligations: TransformationObligationSet,
-    pub proof_problem_identity: String,
-    pub provider_identity: String,
-    pub profile_identity: String,
-    pub certificate_identity: String,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MathIr {
@@ -295,135 +117,6 @@ pub fn canon(input: &str) -> Result<String, String> {
 
 pub fn simplify(input: &str) -> Result<String, String> {
     canon(input)
-}
-
-/// Internal product seam for an explicitly declared and checked assumption
-/// closure. This is not a stable public/wire contract.
-pub fn simplify_with_checked_assumptions(
-    input: &str,
-    declared: &DeclaredAssumptionClosure,
-) -> Result<CheckedTransformation, String> {
-    let (problem, certificate) = create_definedness_certificate(input, declared)?;
-    Ok(CheckedTransformation {
-        result: certificate.result.clone(),
-        declared_assumption_closure: problem.declared_assumption_closure,
-        transformation_obligations: problem.transformation_obligations,
-        proof_problem_identity: problem.proof_problem_identity.as_str().to_string(),
-        provider_identity: problem.provider_identity.as_str().to_string(),
-        profile_identity: problem.kernel_profile_identity.as_str().to_string(),
-        certificate_identity: certificate.certificate_identity.as_str().to_string(),
-    })
-}
-
-pub fn create_definedness_certificate(
-    input: &str,
-    declared: &DeclaredAssumptionClosure,
-) -> Result<(DefinednessProofProblem, DefinednessCertificate), String> {
-    let (poly, obligations) = analyze_polynomial(input)?;
-    let missing = obligations
-        .nonzero_expressions
-        .difference(&declared.nonzero_expressions)
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if !missing.is_empty() {
-        return Err(definedness_obligation_error(
-            &TransformationObligationSet::new(missing),
-        ));
-    }
-
-    let result = poly.to_canonical();
-    let provider_identity = ProviderIdentity::fixed(DEFINEDNESS_PROVIDER_ID);
-    let kernel_profile_identity = KernelProfileIdentity::fixed(DEFINEDNESS_PROFILE_ID);
-    let proof_problem_identity = ProofProblemIdentity::from_sha256_material(&format!(
-        "proof-problem\n{}\n{}\n{}\n{}\n{}",
-        input.trim(),
-        declared.identity,
-        obligations.identity,
-        provider_identity.as_str(),
-        kernel_profile_identity.as_str(),
-    ));
-    let certificate_identity = CertificateIdentity::from_sha256_material(&format!(
-        "definedness-certificate\n{}\n{}\n{}\n{}\n{}\n{result}",
-        proof_problem_identity.as_str(),
-        declared.identity,
-        obligations.identity,
-        provider_identity.as_str(),
-        kernel_profile_identity.as_str(),
-    ));
-    let problem = DefinednessProofProblem {
-        source: input.trim().to_string(),
-        expected_result: result.clone(),
-        declared_assumption_closure: declared.clone(),
-        transformation_obligations: obligations.clone(),
-        proof_problem_identity: proof_problem_identity.clone(),
-        provider_identity: provider_identity.clone(),
-        kernel_profile_identity: kernel_profile_identity.clone(),
-        unused_evidence_policy: UnusedEvidencePolicy::AllowButBindToClosureIdentity,
-    };
-    let certificate = DefinednessCertificate {
-        proof_problem_identity,
-        declared_assumption_closure_identity: declared.identity.clone(),
-        transformation_obligation_set_identity: obligations.identity.clone(),
-        provider_identity,
-        kernel_profile_identity,
-        result,
-        certificate_identity,
-    };
-    Ok((problem, certificate))
-}
-
-pub fn recompute_definedness_problem_identity(
-    problem: &DefinednessProofProblem,
-) -> ProofProblemIdentity {
-    ProofProblemIdentity::from_sha256_material(&format!(
-        "proof-problem\n{}\n{}\n{}\n{}\n{}",
-        problem.source.trim(),
-        problem.declared_assumption_closure.identity,
-        problem.transformation_obligations.identity,
-        problem.provider_identity.as_str(),
-        problem.kernel_profile_identity.as_str(),
-    ))
-}
-
-pub fn recompute_definedness_certificate_identity(
-    certificate: &DefinednessCertificate,
-) -> CertificateIdentity {
-    CertificateIdentity::from_sha256_material(&format!(
-        "definedness-certificate\n{}\n{}\n{}\n{}\n{}\n{}",
-        certificate.proof_problem_identity.as_str(),
-        certificate.declared_assumption_closure_identity,
-        certificate.transformation_obligation_set_identity,
-        certificate.provider_identity.as_str(),
-        certificate.kernel_profile_identity.as_str(),
-        certificate.result,
-    ))
-}
-
-pub fn independently_check_definedness_rewrite(
-    problem: &DefinednessProofProblem,
-    candidate_result: &str,
-) -> Result<(), String> {
-    let (source_poly, source_obligations) = analyze_polynomial(&problem.source)?;
-    if source_obligations != problem.transformation_obligations {
-        return Err("E_PATHIR_OBLIGATION_SET_MISMATCH_INTERNAL".to_string());
-    }
-    let missing = source_obligations
-        .nonzero_expressions
-        .difference(&problem.declared_assumption_closure.nonzero_expressions)
-        .next();
-    if let Some(expression) = missing {
-        return Err(format!(
-            "E_PATHIR_OBLIGATION_UNDISCHARGED_INTERNAL nonzero({expression})"
-        ));
-    }
-    let (result_poly, result_obligations) = analyze_polynomial(candidate_result)?;
-    if !result_obligations.is_empty() {
-        return Err("E_PATHIR_RESULT_DEFINEDNESS_UNCHECKED_INTERNAL".to_string());
-    }
-    if source_poly != result_poly {
-        return Err("E_PATHIR_REWRITE_SEMANTICS_MISMATCH_INTERNAL".to_string());
-    }
-    Ok(())
 }
 
 pub fn expand(input: &str) -> Result<String, String> {
@@ -539,73 +232,6 @@ pub fn solve_linear_equation(lhs: &str, rhs: &str) -> Result<RelationSolveOutcom
     solve_relation_equation(lhs, rhs)
 }
 
-/// Internal workbench admission; not a proof or a change to general solving.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LinearProblemAdmission {
-    Admitted,
-    OutsideFamily(&'static str),
-}
-
-pub fn admit_linear_problem(lhs: &str, rhs: &str) -> Result<LinearProblemAdmission, String> {
-    fn inspect(expr: &Expr, variables: &mut BTreeSet<String>, variable_denominator: &mut bool) -> Result<(), String> {
-        match expr {
-            Expr::Num(_) => {},
-            Expr::Var(name) => { variables.insert(name.clone()); },
-            Expr::Neg(inner) => inspect(inner, variables, variable_denominator)?,
-            Expr::Div(left, right) => {
-                inspect(left, variables, variable_denominator)?;
-                let mut denominator_variables = BTreeSet::new();
-                inspect(right, &mut denominator_variables, variable_denominator)?;
-                if denominator_variables.is_empty() {
-                    let denominator = expr_to_poly_collect_obligations(right, &mut BTreeSet::new())?;
-                    if denominator.is_zero() {
-                        return Err("E_SYMBOLIC_DIV_ZERO 0으로 나눌 수 없습니다".to_string());
-                    }
-                } else { *variable_denominator = true; }
-                variables.extend(denominator_variables);
-            },
-            Expr::Add(a,b) | Expr::Sub(a,b) | Expr::Mul(a,b) | Expr::Pow(a,b) => {
-                inspect(a, variables, variable_denominator)?;
-                inspect(b, variables, variable_denominator)?;
-            },
-        }
-        Ok(())
-    }
-    let left = Parser::new(lhs).parse()?;
-    let right = Parser::new(rhs).parse()?;
-    let mut variables = BTreeSet::new();
-    let mut variable_denominator = false;
-    inspect(&left, &mut variables, &mut variable_denominator)?;
-    inspect(&right, &mut variables, &mut variable_denominator)?;
-    if variable_denominator { return Ok(LinearProblemAdmission::OutsideFamily("variable_denominator")); }
-    if variables.len() != 1 { return Ok(LinearProblemAdmission::OutsideFamily("original_variable_count")); }
-    let left = expr_to_poly_collect_obligations(&left, &mut BTreeSet::new())?;
-    let right = expr_to_poly_collect_obligations(&right, &mut BTreeSet::new())?;
-    let difference = left.sub(&right);
-    if difference.terms.keys().any(|mono| mono.0.iter().map(|(_,exp)| u64::from(*exp)).sum::<u64>() > 1) {
-        return Ok(LinearProblemAdmission::OutsideFamily("residual_degree"));
-    }
-    Ok(LinearProblemAdmission::Admitted)
-}
-
-#[cfg(test)]
-mod linear_problem_admission_tests {
-    use super::*;
-    #[test]
-    fn difference_scope_preserves_original_domain_and_variables() {
-        for (left,right) in [("x*x+x","x*x+1"),("-(3/5)*(2*(t-1)-3)","(t+7)/5"),("x+1","x+2"),("x+1","x+1")] {
-            assert_eq!(admit_linear_problem(left,right).unwrap(), LinearProblemAdmission::Admitted);
-        }
-        for (left,right,reason) in [("x*x","4","residual_degree"),("x+y","y+1","original_variable_count"),("x+(y-y)","1","original_variable_count"),("x/x","1","variable_denominator"),("x/(x-x+1)","1","variable_denominator"),("1","1","original_variable_count")] {
-            assert_eq!(admit_linear_problem(left,right).unwrap(), LinearProblemAdmission::OutsideFamily(reason));
-        }
-        assert!(admit_linear_problem("x/(1-1)","1").unwrap_err().starts_with("E_SYMBOLIC_DIV_ZERO"));
-        assert!(solve_relation_equation("x*x","4").is_ok());
-        assert_eq!(solve_relation_equation("x+1","x+2").unwrap(), RelationSolveOutcome::NoSolution);
-        assert_eq!(solve_relation_equation("x+1","x+1").unwrap(), RelationSolveOutcome::NonUnique);
-    }
-}
-
 pub fn relation_holds(
     lhs: &str,
     rhs: &str,
@@ -669,28 +295,9 @@ pub fn to_detjson<T: Serialize>(value: &T) -> Result<String, String> {
 }
 
 fn parse_polynomial(input: &str) -> Result<Polynomial, String> {
-    let (poly, obligations) = analyze_polynomial(input)?;
-    if !obligations.is_empty() {
-        return Err(definedness_obligation_error(&obligations));
-    }
-    Ok(poly)
-}
-
-fn analyze_polynomial(input: &str) -> Result<(Polynomial, TransformationObligationSet), String> {
-    let expr = Parser::new(input).parse()?;
-    let mut nonzero_expressions = BTreeSet::new();
-    let poly = expr_to_poly_collect_obligations(&expr, &mut nonzero_expressions)?;
-    Ok((poly, TransformationObligationSet::new(nonzero_expressions)))
-}
-
-fn definedness_obligation_error(obligations: &TransformationObligationSet) -> String {
-    let expressions = obligations
-        .nonzero_expressions
-        .iter()
-        .map(|expression| format!("nonzero({expression})"))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("E_SYMBOLIC_DEFINEDNESS_OBLIGATION_REQUIRED_INTERNAL {expressions}")
+    Parser::new(input)
+        .parse()
+        .and_then(|expr| expr_to_poly(&expr))
 }
 
 fn solve_relation_polynomial(poly: &Polynomial) -> Result<RelationSolveOutcome, String> {
@@ -1167,46 +774,19 @@ impl Polynomial {
     }
 }
 
-fn expr_to_poly_collect_obligations(
-    expr: &Expr,
-    nonzero_expressions: &mut BTreeSet<String>,
-) -> Result<Polynomial, String> {
+fn expr_to_poly(expr: &Expr) -> Result<Polynomial, String> {
     match expr {
         Expr::Num(value) => Ok(Polynomial::constant(value.clone())),
         Expr::Var(name) => Ok(Polynomial::var(name)),
-        Expr::Neg(inner) => Ok(expr_to_poly_collect_obligations(inner, nonzero_expressions)?.neg()),
-        Expr::Add(left, right) => Ok(expr_to_poly_collect_obligations(left, nonzero_expressions)?
-            .add(&expr_to_poly_collect_obligations(
-                right,
-                nonzero_expressions,
-            )?)),
-        Expr::Sub(left, right) => Ok(expr_to_poly_collect_obligations(left, nonzero_expressions)?
-            .sub(&expr_to_poly_collect_obligations(
-                right,
-                nonzero_expressions,
-            )?)),
-        Expr::Mul(left, right) => Ok(expr_to_poly_collect_obligations(left, nonzero_expressions)?
-            .mul(&expr_to_poly_collect_obligations(
-                right,
-                nonzero_expressions,
-            )?)),
-        Expr::Div(left, right) => {
-            let numerator = expr_to_poly_collect_obligations(left, nonzero_expressions)?;
-            let denominator = expr_to_poly_collect_obligations(right, nonzero_expressions)?;
-            if denominator.is_zero() {
-                return Err("E_SYMBOLIC_DIV_ZERO 0으로 나눌 수 없습니다".to_string());
-            }
-            if denominator.constant_value().is_none() {
-                nonzero_expressions.insert(denominator.to_canonical());
-            }
-            numerator.div_poly(&denominator)
-        }
+        Expr::Neg(inner) => Ok(expr_to_poly(inner)?.neg()),
+        Expr::Add(left, right) => Ok(expr_to_poly(left)?.add(&expr_to_poly(right)?)),
+        Expr::Sub(left, right) => Ok(expr_to_poly(left)?.sub(&expr_to_poly(right)?)),
+        Expr::Mul(left, right) => Ok(expr_to_poly(left)?.mul(&expr_to_poly(right)?)),
+        Expr::Div(left, right) => expr_to_poly(left)?.div_poly(&expr_to_poly(right)?),
         Expr::Pow(base, exp) => {
-            let exponent = expr_to_poly_collect_obligations(exp, nonzero_expressions)?
-                .constant_value()
-                .ok_or_else(|| {
-                    "E_SYMBOLIC_BAD_POWER 지수는 0 이상의 정수여야 합니다".to_string()
-                })?;
+            let exponent = expr_to_poly(exp)?.constant_value().ok_or_else(|| {
+                "E_SYMBOLIC_BAD_POWER 지수는 0 이상의 정수여야 합니다".to_string()
+            })?;
             if !exponent.is_integer() || exponent.is_negative() {
                 return Err("E_SYMBOLIC_BAD_POWER 지수는 0 이상의 정수여야 합니다".to_string());
             }
@@ -1214,7 +794,7 @@ fn expr_to_poly_collect_obligations(
                 .to_integer()
                 .to_u32()
                 .ok_or_else(|| "E_SYMBOLIC_BAD_POWER 지수가 너무 큽니다".to_string())?;
-            Ok(expr_to_poly_collect_obligations(base, nonzero_expressions)?.pow_u32(value))
+            Ok(expr_to_poly(base)?.pow_u32(value))
         }
     }
 }
@@ -1611,134 +1191,5 @@ mod tests {
         )
         .unwrap();
         assert!(consistency.consistent);
-    }
-
-    #[test]
-    fn symbolic_definedness_obligation_blocks_unconditional_cancellation() {
-        for source in ["x^2/x", "(x^2 - 1)/(x - 1)"] {
-            let error = simplify(source).expect_err("비상수 분모 약분은 전제 없이 성공하면 안 됨");
-            assert!(
-                error.starts_with("E_SYMBOLIC_DEFINEDNESS_OBLIGATION_REQUIRED"),
-                "unexpected error for {source}: {error}"
-            );
-        }
-
-        let equiv_error = equivalent("x^2/x", "x")
-            .expect_err("definedness가 다른 식을 무전제 동치로 판정하면 안 됨");
-        assert!(equiv_error.starts_with("E_SYMBOLIC_DEFINEDNESS_OBLIGATION_REQUIRED"));
-
-        let proof_error = prove_equivalent("x^2/x", "x")
-            .expect_err("definedness obligation 없는 certificate를 발급하면 안 됨");
-        assert!(proof_error.starts_with("E_SYMBOLIC_DEFINEDNESS_OBLIGATION_REQUIRED"));
-    }
-
-    #[test]
-    fn checked_assumption_discharges_only_the_matching_obligation() {
-        let closure = DeclaredAssumptionClosure::from_declared_nonzero(&["x"]).unwrap();
-        let checked = simplify_with_checked_assumptions("x^2/x", &closure).unwrap();
-        assert_eq!(checked.result, "x");
-        assert_eq!(
-            checked.transformation_obligations.nonzero_expressions(),
-            &BTreeSet::from(["x".to_string()])
-        );
-        assert_eq!(
-            checked.declared_assumption_closure.nonzero_expressions(),
-            &BTreeSet::from(["x".to_string()])
-        );
-
-        let wrong_closure = DeclaredAssumptionClosure::from_declared_nonzero(&["x + 1"]).unwrap();
-        let error = simplify_with_checked_assumptions("x^2/x", &wrong_closure)
-            .expect_err("다른 전제를 hidden assumption으로 병합하면 안 됨");
-        assert!(error.contains("nonzero(x)"));
-    }
-
-    #[test]
-    fn closure_change_changes_problem_and_certificate_identity() {
-        let x_only = DeclaredAssumptionClosure::from_declared_nonzero(&["x"]).unwrap();
-        let x_and_y = DeclaredAssumptionClosure::from_declared_nonzero(&["x", "y"]).unwrap();
-        let first = simplify_with_checked_assumptions("x^2/x", &x_only).unwrap();
-        let second = simplify_with_checked_assumptions("x^2/x", &x_and_y).unwrap();
-
-        assert_ne!(x_only.identity(), x_and_y.identity());
-        assert_ne!(first.proof_problem_identity, second.proof_problem_identity);
-        assert_ne!(first.certificate_identity, second.certificate_identity);
-        assert_eq!(
-            first.transformation_obligations.identity(),
-            second.transformation_obligations.identity()
-        );
-        assert_ne!(
-            first.declared_assumption_closure.identity(),
-            first.transformation_obligations.identity()
-        );
-        assert_eq!(first.provider_identity, DEFINEDNESS_PROVIDER_ID);
-        assert_eq!(first.profile_identity, DEFINEDNESS_PROFILE_ID);
-    }
-
-    #[test]
-    fn p1_internal_identity_and_obligation_tamper_axes_fail_closed() {
-        let closure = DeclaredAssumptionClosure::from_declared_nonzero(&["x"]).unwrap();
-        let (problem, certificate) = create_definedness_certificate("x^2/x", &closure).unwrap();
-
-        // P1-M01: bypassing obligation collection cannot pass the independent seam.
-        let mut omitted_obligation = problem.clone();
-        omitted_obligation.transformation_obligations =
-            TransformationObligationSet::new(BTreeSet::new());
-        assert_eq!(
-            independently_check_definedness_rewrite(&omitted_obligation, &certificate.result)
-                .unwrap_err(),
-            "E_PATHIR_OBLIGATION_SET_MISMATCH_INTERNAL"
-        );
-
-        // P1-M02/P1-M03: no hidden default and no unrelated discharge.
-        assert!(
-            create_definedness_certificate("x^2/x", &DeclaredAssumptionClosure::empty())
-                .unwrap_err()
-                .contains("nonzero(x)")
-        );
-        let wrong = DeclaredAssumptionClosure::from_declared_nonzero(&["y"]).unwrap();
-        assert!(create_definedness_certificate("x^2/x", &wrong)
-            .unwrap_err()
-            .contains("nonzero(x)"));
-
-        // P1-M04/P1-M05: canonical contents participate in both identities.
-        let mut forged_closure = closure.clone();
-        forged_closure.nonzero_expressions.insert("y".to_string());
-        assert!(!forged_closure.identity_is_valid());
-        let mut forged_obligations = problem.transformation_obligations.clone();
-        forged_obligations.nonzero_expressions.clear();
-        assert!(!forged_obligations.identity_is_valid());
-
-        // P1-M06/P1-M07: closure and problem changes propagate forward.
-        let closure_xy = DeclaredAssumptionClosure::from_declared_nonzero(&["x", "y"]).unwrap();
-        let (problem_xy, certificate_xy) =
-            create_definedness_certificate("x^2/x", &closure_xy).unwrap();
-        assert_ne!(
-            problem.proof_problem_identity,
-            problem_xy.proof_problem_identity
-        );
-        assert_ne!(
-            certificate.certificate_identity,
-            certificate_xy.certificate_identity
-        );
-
-        // Canonical identity ignores display order, but duplicate evidence is invalid.
-        let closure_yx = DeclaredAssumptionClosure::from_declared_nonzero(&["y", "x"]).unwrap();
-        assert_eq!(closure_xy.identity(), closure_yx.identity());
-        assert!(
-            DeclaredAssumptionClosure::from_declared_nonzero(&["x", "x"])
-                .unwrap_err()
-                .starts_with("E_SYMBOLIC_ASSUMPTION_DUPLICATE_INTERNAL")
-        );
-
-        // Exact original objects remain GREEN after every in-memory tamper.
-        independently_check_definedness_rewrite(&problem, &certificate.result).unwrap();
-    }
-
-    #[test]
-    fn nonzero_constant_division_needs_no_symbolic_obligation() {
-        assert_eq!(simplify("x/2").unwrap(), "1/2*x");
-        assert!(simplify("0/0")
-            .unwrap_err()
-            .starts_with("E_SYMBOLIC_DIV_ZERO"));
     }
 }

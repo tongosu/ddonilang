@@ -13,7 +13,7 @@ from _ganada_product_w4w5 import (
 
 LABEL = "ganada_la_branch_execution_reaudit_check"
 PACK_NAME = "ganada_la_branch_execution_reaudit_v1"
-PACK = ROOT / "pack" / PACK_NAME
+PACK = ROOT / "tests" / "pack" / PACK_NAME
 STRONG_KINDS = {"pack_golden_pass", "product_cli_or_runtime_pass", "browser_or_ui_runner_pass", "tooling_runner_or_ci_pass"}
 
 

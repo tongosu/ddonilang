@@ -1,23 +1,19 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod ai_prompt;
+mod ddn_runtime;
 mod detmath_assets;
-pub mod completion;
 mod fixed64_boundary;
 mod gate0_registry;
-use ddonirang_tool::lsp;
+pub mod lsp;
 mod paths;
+mod preprocess;
 mod project_meta;
 pub mod proof;
 mod schema;
-mod sealed_domain_dataset;
-#[cfg(test)]
-mod self_contained_test_sources;
-mod work_cost;
 
 use crossterm::{cursor, event, execute, terminal};
-use ddonirang_tool::ai_prompt;
-use ddonirang_tool::ddn_runtime::{self, DdnProgram, DdnRunner};
-use ddonirang_tool::preprocess;
+use ddn_runtime::{DdnProgram, DdnRunner};
 use ddonirang_core::{
     alrim::{AlrimHandler, AlrimLoop, VecAlrimLogger},
     platform::{Bogae, DetNuri, DetSam, InMemoryGeoul, Iyagi, Origin, Patch, PatchOp, Sam},
@@ -57,109 +53,13 @@ const DEFAULT_MAZE_MAP_PATH: &str = "docs/EXAMPLES/tracks/11단계/artifacts/map
 const DEFAULT_COIN_MAZE_MAP_PATH: &str = "docs/EXAMPLES/tracks/11단계/artifacts/maps/coin_maze.txt";
 const DEFAULT_MAZE_SCRIPT_PATH: &str = "docs/EXAMPLES/tracks/11단계/artifacts/scripts/maze_v0.ddn";
 const DEFAULT_RUN_ONCE_INPUT_PATH: &str = "docs/steps/001/artifacts/input.ddn";
-const DEFAULT_DIAG_PATH: &str = "geoul.diag.jsonl";
+use ddonirang_core::signals::DEFAULT_DIAG_PATH;
 const DEFAULT_STATE_TRANSITION_REPORT_PATH: &str = "geoul.state_transitions.detjson";
 const DEFAULT_STATE_TRANSITION_FAILURE_REPORT_PATH: &str =
     "geoul.state_transition_failures.detjson";
 const DEFAULT_TEST_DIR: &str = "golden";
 const LINT_VERSION: &str = "v18.12.12";
 const TERM_MAP_VERSION: &str = "v18.12.12";
-const RUN_SUMMARY_USAGE: &str =
-    "사용법: cargo run -p ddonirang-tool -- run-summary <파일경로> [--madi N] [--summary-json PATH]";
-
-fn valid_run_summary_madi(value: &str) -> bool {
-    value == "configured"
-        || value
-            .parse::<u32>()
-            .is_ok_and(|requested_ticks| requested_ticks > 0)
-}
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Default)]
-struct WindowsFileTime {
-    low: u32,
-    high: u32,
-}
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Default)]
-struct WindowsByHandleFileInformation {
-    file_attributes: u32,
-    creation_time: WindowsFileTime,
-    last_access_time: WindowsFileTime,
-    last_write_time: WindowsFileTime,
-    volume_serial_number: u32,
-    file_size_high: u32,
-    file_size_low: u32,
-    number_of_links: u32,
-    file_index_high: u32,
-    file_index_low: u32,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    #[link_name = "GetFileInformationByHandle"]
-    fn get_file_information_by_handle(
-        file: *mut std::ffi::c_void,
-        information: *mut WindowsByHandleFileInformation,
-    ) -> i32;
-}
-
-#[cfg(windows)]
-fn windows_file_identity(path: &str) -> Option<(u32, u64)> {
-    use std::os::windows::io::AsRawHandle;
-
-    let file = std::fs::File::open(path).ok()?;
-    let mut information = WindowsByHandleFileInformation::default();
-    // SAFETY: `file` stays open for the call and `information` is a valid,
-    // writable BY_HANDLE_FILE_INFORMATION-compatible buffer.
-    let succeeded =
-        unsafe { get_file_information_by_handle(file.as_raw_handle(), &mut information) };
-    if succeeded == 0 {
-        return None;
-    }
-    let file_index =
-        (u64::from(information.file_index_high) << 32) | u64::from(information.file_index_low);
-    Some((information.volume_serial_number, file_index))
-}
-
-#[cfg(windows)]
-fn existing_paths_alias(input_path: &str, output_path: &str) -> bool {
-    match (
-        windows_file_identity(input_path),
-        windows_file_identity(output_path),
-    ) {
-        (Some(input), Some(output)) => input == output,
-        _ => false,
-    }
-}
-
-#[cfg(unix)]
-fn existing_paths_alias(input_path: &str, output_path: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    let (Ok(input), Ok(output)) = (
-        std::fs::metadata(input_path),
-        std::fs::metadata(output_path),
-    ) else {
-        return false;
-    };
-    input.dev() == output.dev() && input.ino() == output.ino()
-}
-
-#[cfg(not(any(windows, unix)))]
-fn existing_paths_alias(input_path: &str, output_path: &str) -> bool {
-    match (
-        std::fs::canonicalize(input_path),
-        std::fs::canonicalize(output_path),
-    ) {
-        (Ok(input), Ok(output)) => input == output,
-        _ => false,
-    }
-}
 
 fn default_repro_path() -> PathBuf {
     paths::build_dir().join("repro").join("ddn.repro.last.json")
@@ -264,6 +164,9 @@ fn diag_kind() -> String {
 fn write_diag_jsonl(events: &[DiagEvent], path: &str) -> Result<(), String> {
     if events.is_empty() {
         return Ok(());
+    }
+    if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("diag 폴더 생성 실패: {}", e))?;
     }
     let mut file =
         std::fs::File::create(path).map_err(|e| format!("diag 파일 생성 실패: {}", e))?;
@@ -992,7 +895,6 @@ fn simple_json_from_expr(expr: &Expr) -> Option<serde_json::Value> {
                 return Some(serde_json::Value::Array(values));
             }
             if canonical == "짝맞춤" {
-                // F5-GA[INTERNAL_PAIR]: Even arity plus the step-two loop bounds idx and idx+1; recursive conversion only borrows args.
                 if args.len() % 2 != 0 {
                     return None;
                 }
@@ -1255,7 +1157,6 @@ impl ReplaySam {
 }
 
 impl Sam for ReplaySam {
-    // F5-GA[INTERNAL_CALLER_REPLAY]: Private callers clone one snapshot per expected entry and tick exactly once per entry; EngineLoop calls begin_tick once per tick.
     fn begin_tick(&mut self, _tick_id: TickId) -> InputSnapshot {
         let snapshot = self
             .snapshots
@@ -1399,7 +1300,6 @@ impl Iyagi for GridIyagi {
 
 #[derive(Clone)]
 struct MazeData {
-    // F5-GA[INTERNAL_CALLER_MAZE]: parse_maze is the sole data constructor; rectangular tiles and dimensions are captured together and never resized by consumers.
     width: i64,
     height: i64,
     tiles: Vec<Vec<char>>,
@@ -1839,7 +1739,7 @@ fn run_once_from(file_path: Option<&str>) -> Result<(), String> {
             .read_to_end(&mut buf)
             .map_err(|e| format!("입력 읽기 실패: {e}"))?;
     }
-    let input = decode_stdin(&buf)?;
+    let input = decode_stdin(&buf);
     let line = input.trim().to_string();
 
     let sam = DetSam::new(Fixed64::from_i64(1));
@@ -1904,18 +1804,16 @@ fn run_ddn_summary_command(mut args: Vec<String>) -> Result<(), String> {
     let summary_json = take_arg_value(&mut args, "--summary-json");
     let requested_ticks = match take_arg_value(&mut args, "--madi").as_deref() {
         Some("configured") | None => None,
-        Some(raw) => {
-            let ticks = raw
-                .parse::<u32>()
-                .map_err(|_| format!("--madi 값 파싱 실패: {raw}"))?;
-            if ticks == 0 {
-                return Err(format!("E_CLI_OPTION_VALUE_INVALID --madi={raw}"));
-            }
-            Some(ticks)
-        }
+        Some(raw) => Some(
+            raw.parse::<u32>()
+                .map_err(|_| format!("--madi 값 파싱 실패: {raw}"))?,
+        ),
     };
     if args.len() != 1 {
-        return Err(RUN_SUMMARY_USAGE.to_string());
+        return Err(
+            "사용법: cargo run -p ddonirang-tool -- run-summary <파일경로> [--madi N] [--summary-json PATH]"
+                .to_string(),
+        );
     }
     let path = args
         .first()
@@ -1933,88 +1831,6 @@ fn run_ddn_summary_command(mut args: Vec<String>) -> Result<(), String> {
         stdout
             .write_all(format!("{text}\n").as_bytes())
             .map_err(|err| format!("run-summary 출력 실패: {err}"))?;
-    }
-    Ok(())
-}
-
-fn validate_run_summary_cli_args(args: &[String]) -> Result<(), String> {
-    // F5-GA[INTERNAL_CALLER_ARGS]: Each indexed option read is the first operation of index<len; advanced value positions use get rather than indexing.
-    let mut positional_count = 0usize;
-    let mut madi_count = 0usize;
-    let mut summary_json_count = 0usize;
-    let mut input_path = None;
-    let mut summary_json_path = None;
-    let mut index = 0usize;
-
-    while index < args.len() {
-        let arg = &args[index];
-        match arg.as_str() {
-            "--madi" => {
-                madi_count += 1;
-                index += 1;
-                let value = args.get(index).filter(|value| !value.starts_with("--"));
-                let Some(value) = value else {
-                    return Err(format!(
-                        "E_CLI_OPTION_VALUE_REQUIRED --madi\n{RUN_SUMMARY_USAGE}"
-                    ));
-                };
-                if !valid_run_summary_madi(value) {
-                    return Err(format!(
-                        "E_CLI_OPTION_VALUE_INVALID --madi={value}\n{RUN_SUMMARY_USAGE}"
-                    ));
-                }
-            }
-            "--summary-json" => {
-                summary_json_count += 1;
-                index += 1;
-                let value = args
-                    .get(index)
-                    .filter(|value| !value.is_empty() && !value.starts_with("--"));
-                if value.is_none() {
-                    return Err(format!(
-                        "E_CLI_OPTION_VALUE_REQUIRED --summary-json\n{RUN_SUMMARY_USAGE}"
-                    ));
-                }
-                summary_json_path = value.map(String::as_str);
-            }
-            _ if arg.starts_with("--madi=") => {
-                madi_count += 1;
-                let value = arg.trim_start_matches("--madi=");
-                if !valid_run_summary_madi(value) {
-                    return Err(format!(
-                        "E_CLI_OPTION_VALUE_INVALID {arg}\n{RUN_SUMMARY_USAGE}"
-                    ));
-                }
-            }
-            _ if arg.starts_with("--summary-json=") => {
-                summary_json_count += 1;
-                if arg.trim_start_matches("--summary-json=").is_empty() {
-                    return Err(format!(
-                        "E_CLI_OPTION_VALUE_REQUIRED --summary-json\n{RUN_SUMMARY_USAGE}"
-                    ));
-                }
-                summary_json_path = Some(arg.trim_start_matches("--summary-json="));
-            }
-            _ if arg.starts_with("--") => {
-                return Err(format!("E_CLI_OPTION_UNKNOWN {arg}\n{RUN_SUMMARY_USAGE}"));
-            }
-            _ => {
-                positional_count += 1;
-                input_path = Some(arg.as_str());
-            }
-        }
-        index += 1;
-    }
-
-    if positional_count != 1 || madi_count > 1 || summary_json_count > 1 {
-        return Err(RUN_SUMMARY_USAGE.to_string());
-    }
-    if let (Some(input_path), Some(summary_json_path)) = (input_path, summary_json_path) {
-        if existing_paths_alias(input_path, summary_json_path) {
-            return Err(format!(
-                "E_CLI_OUTPUT_ALIASES_INPUT --summary-json={summary_json_path}\n{RUN_SUMMARY_USAGE}"
-            ));
-        }
     }
     Ok(())
 }
@@ -2275,7 +2091,7 @@ fn read_text_from_path(path: &str) -> Result<String, String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("파일 열기 실패: {e}"))?;
     f.read_to_end(&mut buf)
         .map_err(|e| format!("파일 읽기 실패: {e}"))?;
-    decode_stdin(&buf)
+    Ok(decode_stdin(&buf))
 }
 
 fn emit_program_parse_warnings(program: &DdnProgram) {
@@ -2324,7 +2140,7 @@ fn read_text_from_stdin() -> Result<String, String> {
     io::stdin()
         .read_to_end(&mut buf)
         .map_err(|e| format!("입력 읽기 실패: {e}"))?;
-    decode_stdin(&buf)
+    Ok(decode_stdin(&buf))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2506,7 +2322,6 @@ fn find_single_equals(text: &str) -> Option<usize> {
 }
 
 fn remove_type_prefixes(code: &str, line_no: usize) -> Result<String, String> {
-    // F5-GA[INTERNAL_CHARS]: Immutable chars; i<len, short-circuit predecessor/successor guards, and j<len or explicit rejection precede every indexed read.
     let mut out = String::new();
     let chars: Vec<char> = code.chars().collect();
     let mut i = 0usize;
@@ -2705,7 +2520,6 @@ fn frames_to_log(frames: &[ddonirang_core::TickFrame]) -> Result<ReplayLog, Stri
 }
 
 fn log_to_snapshots(log: &ReplayLog) -> Vec<(InputSnapshot, String)> {
-    // F5-GA[INTERNAL_CALLER_JSON]: Replay input payload is serde_json::Value, not a custom serializer or non-string-key map; its JSON serialization is infallible apart from external resource exhaustion.
     log.frames
         .iter()
         .map(|frame| {
@@ -3456,12 +3270,46 @@ fn keycode_to_name(code: event::KeyCode) -> Option<String> {
     }
 }
 
-fn decode_stdin(buf: &[u8]) -> Result<String, String> {
-    if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Err("E_SOURCE_UTF8_BOM_FORBIDDEN: 원문은 BOM 없는 UTF-8이어야 합니다".to_string());
+fn decode_stdin(buf: &[u8]) -> String {
+    if buf.starts_with(&[0xFF, 0xFE]) {
+        return decode_utf16_le(&buf[2..]);
     }
-    std::str::from_utf8(buf).map(str::to_owned)
-        .map_err(|error| format!("E_SOURCE_UTF8_INVALID: 올바른 UTF-8이 아닙니다 (바이트 {})", error.valid_up_to()))
+    if buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&buf[3..]).to_string();
+    }
+    let utf8 = String::from_utf8_lossy(buf);
+    if utf8.contains('\u{FFFD}') && buf.len() % 2 == 0 {
+        return decode_utf16_le(buf);
+    }
+    if looks_like_utf16le(buf) {
+        return decode_utf16_le(buf);
+    }
+    utf8.to_string()
+}
+
+fn decode_utf16_le(buf: &[u8]) -> String {
+    let mut units = Vec::with_capacity(buf.len() / 2);
+    for chunk in buf.chunks_exact(2) {
+        units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    String::from_utf16_lossy(&units)
+}
+
+fn looks_like_utf16le(buf: &[u8]) -> bool {
+    if buf.len() < 4 {
+        return false;
+    }
+    let mut zero_odd = 0usize;
+    let mut total = 0usize;
+    for (i, b) in buf.iter().enumerate() {
+        if i % 2 == 1 {
+            total += 1;
+            if *b == 0 {
+                zero_odd += 1;
+            }
+        }
+    }
+    total > 0 && zero_odd * 2 >= total
 }
 
 fn take_arg_value(args: &mut Vec<String>, flag: &str) -> Option<String> {
@@ -3784,7 +3632,6 @@ fn run_eco_model_series(
     is_macro: bool,
     resource_keys: &BTreeSet<String>,
 ) -> Result<Vec<BTreeMap<String, Fixed64>>, String> {
-    // F5-GA[INTERNAL_CALLER_SERIES]: Success returns one pushed entry per requested tick, or returns Err early; caller indexes the same tick range. Allocation safety is separate and unproven.
     let program = load_ddn_program(source, "<eco_runner>")
         .map_err(|e| format!("E_ECO_RUNNER_MODEL_PARSE {}", e))?;
     let mut runner = DdnRunner::new(program, "매마디");
@@ -4426,7 +4273,6 @@ fn eco_max(values: &[Fixed64]) -> Fixed64 {
 }
 
 fn eco_gini(values: &[Fixed64]) -> Fixed64 {
-    // F5-GA[INTERNAL_GINI]: Both read indices come from bounded ranges over this immutable slice; this proves indexing only, not numeric/model semantics.
     if values.is_empty() {
         return Fixed64::ZERO;
     }
@@ -4453,7 +4299,6 @@ fn eco_gini(values: &[Fixed64]) -> Fixed64 {
 }
 
 fn eco_quantile_linear(values: &[Fixed64], p: Fixed64) -> Fixed64 {
-    // F5-GA[INTERNAL_QUANTILE]: Singleton read requires len==1; sorted keeps that slice length, and both computed indices are rejected before indexed reads.
     if values.is_empty() {
         return Fixed64::ZERO;
     }
@@ -4513,7 +4358,7 @@ fn main() {
         Ok(mode) => mode,
         Err(err) => {
             eprintln!("{err}");
-            std::process::exit(2);
+            return;
         }
     };
     ddn_runtime::set_default_parse_mode(parse_mode);
@@ -4546,7 +4391,7 @@ fn main() {
             Ok(policy) => Some(policy),
             Err(err) => {
                 eprintln!("{err}");
-                std::process::exit(1);
+                return;
             }
         }
     } else {
@@ -4556,7 +4401,6 @@ fn main() {
         ddn_runtime::set_default_age_target(policy.age_target);
     }
 
-    // F5-GA[CLI_ARGS]: Required Option arguments below return/exit on None before unwrap; remaining[idx] is bounded by its loop or by the post-increment missing-value return/exit, with no Vec resize. This does not prove the called workflows safe.
     match cmd.as_deref() {
         Some("run") => {
             if let Err(err) = ensure_feature(policy.as_ref(), FeatureGate::ClosedCore) {
@@ -4575,10 +4419,6 @@ fn main() {
         }
         Some("run-summary") => {
             let rest: Vec<String> = args.collect();
-            if let Err(err) = validate_run_summary_cli_args(&rest) {
-                eprintln!("{err}");
-                std::process::exit(2);
-            }
             if let Err(err) = run_ddn_summary_command(rest) {
                 eprintln!("{err}");
                 std::process::exit(1);
@@ -5038,7 +4878,7 @@ fn main() {
         Some("canon") => {
             if let Err(err) = ensure_feature(policy.as_ref(), FeatureGate::ClosedCore) {
                 eprintln!("{err}");
-                std::process::exit(1);
+                return;
             }
             let mut input: Option<String> = None;
             let mut emit = "ddn".to_string();
@@ -5053,7 +4893,7 @@ fn main() {
                         idx += 1;
                         if idx >= remaining.len() {
                             eprintln!("사용법: cargo run -p ddonirang-tool -- canon <file.ddn> [--emit ddn] [--out <path>] [--bridge age0_step01] [--check]");
-                            std::process::exit(2);
+                            return;
                         }
                         emit = remaining[idx].clone();
                     }
@@ -5061,7 +4901,7 @@ fn main() {
                         idx += 1;
                         if idx >= remaining.len() {
                             eprintln!("사용법: cargo run -p ddonirang-tool -- canon <file.ddn> [--emit ddn] [--out <path>] [--bridge age0_step01] [--check]");
-                            std::process::exit(2);
+                            return;
                         }
                         out = Some(remaining[idx].clone());
                     }
@@ -5069,13 +4909,13 @@ fn main() {
                         idx += 1;
                         if idx >= remaining.len() {
                             eprintln!("사용법: cargo run -p ddonirang-tool -- canon <file.ddn> [--emit ddn] [--out <path>] [--bridge age0_step01] [--check]");
-                            std::process::exit(2);
+                            return;
                         }
                         match CanonBridge::parse(&remaining[idx]) {
                             Ok(value) => bridge = Some(value),
                             Err(err) => {
                                 eprintln!("{err}");
-                                std::process::exit(2);
+                                return;
                             }
                         }
                     }
@@ -5089,7 +4929,7 @@ fn main() {
                             input = Some(value.to_string());
                         } else {
                             eprintln!("알 수 없는 인자: {value}");
-                            std::process::exit(2);
+                            return;
                         }
                     }
                 }
@@ -5100,7 +4940,7 @@ fn main() {
                 Some(v) => v,
                 None => {
                     eprintln!("사용법: cargo run -p ddonirang-tool -- canon <file.ddn> [--emit ddn] [--out <path>] [--bridge age0_step01] [--check]");
-                    std::process::exit(2);
+                    return;
                 }
             };
             if let Err(err) = run_canon(&input, &emit, out.as_deref(), check, bridge) {
@@ -5154,7 +4994,6 @@ fn main() {
                         Ok(parsed) => {
                             if let Err(err) = ai_prompt::run_ai_prompt(parsed) {
                                 eprintln!("{err}");
-                                std::process::exit(1);
                             }
                         }
                         Err(err) => {
@@ -5162,7 +5001,6 @@ fn main() {
                             eprintln!(
                                 "사용법: cargo run -p ddonirang-tool -- ai prompt --profile <name> [--out <path>] [--bundle <zip|dir>]"
                             );
-                            std::process::exit(2);
                         }
                     }
                 }
@@ -5170,7 +5008,6 @@ fn main() {
                     eprintln!(
                         "사용법: cargo run -p ddonirang-tool -- ai prompt --profile <name> [--out <path>] [--bundle <zip|dir>]"
                     );
-                    std::process::exit(2);
                 }
             }
         }
@@ -5279,14 +5116,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn wo03_source_bytes_are_strict_utf8_without_bom() {
-        assert_eq!(decode_stdin("값 <- 1.\r\n".as_bytes()).unwrap(), "값 <- 1.\r\n");
-        assert!(decode_stdin(b"\xef\xbb\xbfabc").unwrap_err().contains("BOM_FORBIDDEN"));
-        assert!(decode_stdin(&[0xff, 0xfe, 0x61, 0]).unwrap_err().contains("UTF8_INVALID"));
-        assert!(decode_stdin(&[0xff]).unwrap_err().contains("UTF8_INVALID"));
-        assert_eq!(decode_stdin("\"안\u{feff}쪽\"".as_bytes()).unwrap(), "\"안\u{feff}쪽\"");
-    }
     use ddonirang_core::gogae3::{
         compute_w24_state_hash, compute_w25_state_hash, compute_w26_state_hash,
         compute_w27_state_hash, compute_w28_state_hash, compute_w29_state_hash,
@@ -5295,6 +5124,7 @@ mod tests {
         W30Params, W31Params, W32Params, W33Params,
     };
     use ddonirang_core::platform::NetEvent;
+    use ddonirang_core::ArithmeticFaultKind;
     use ddonirang_core::{ExprTrace, ResourceMapEntry, ResourceValue};
     use std::collections::BTreeMap;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -5307,19 +5137,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ddn_tool_eco_{}_{}", name, stamp));
         std::fs::create_dir_all(&dir).expect("mkdir");
         dir
-    }
-
-    fn write_self_contained_fixture(
-        root: &Path,
-        relative_path: &str,
-        contents: &str,
-    ) -> std::path::PathBuf {
-        let path = root.join(relative_path);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("fixture parent");
-        }
-        std::fs::write(&path, contents).expect("write fixture");
-        path
     }
 
     #[test]
@@ -5740,12 +5557,12 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn net_events_detjson_parse_sample() {
-        let root = eco_temp_dir("net_events_sorted");
-        let path = write_self_contained_fixture(
-            &root,
-            "sample_input_snapshot.detjson",
-            self_contained_test_sources::W23_NET_EVENTS_SORTED,
-        );
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w23_network_sam")
+            .join("inputs")
+            .join("sample_input_snapshot.detjson");
         let events =
             read_net_events_detjson(path.to_str().expect("sample path")).expect("read detjson");
         assert_eq!(events.len(), 3);
@@ -5759,12 +5576,12 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn net_events_detjson_parse_unsorted() {
-        let root = eco_temp_dir("net_events_unsorted");
-        let path = write_self_contained_fixture(
-            &root,
-            "sample_input_snapshot_unsorted.detjson",
-            self_contained_test_sources::W23_NET_EVENTS_UNSORTED,
-        );
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w23_network_sam")
+            .join("inputs")
+            .join("sample_input_snapshot_unsorted.detjson");
         let events =
             read_net_events_detjson(path.to_str().expect("sample path")).expect("read detjson");
         assert_eq!(events.len(), 3);
@@ -5795,9 +5612,9 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
                 .collect::<Vec<_>>();
             let json = serde_json::to_string(&order).expect("net_events_order");
             Patch {
-                ops: vec![PatchOp::SetResourceValue {
+                ops: vec![PatchOp::SetResourceJson {
                     tag: "net_events_order".to_string(),
-                    value: ddonirang_core::ResourceValue::String(json),
+                    json,
                 }],
                 origin: Origin::system("tool"),
             }
@@ -5831,32 +5648,24 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w23_network_sam_state_hash_is_stable() {
-        let root = eco_temp_dir("w23_state_hash");
-        let sorted_path = write_self_contained_fixture(
-            &root,
-            "sample_input_snapshot.detjson",
-            self_contained_test_sources::W23_NET_EVENTS_SORTED,
-        );
-        let unsorted_path = write_self_contained_fixture(
-            &root,
-            "sample_input_snapshot_unsorted.detjson",
-            self_contained_test_sources::W23_NET_EVENTS_UNSORTED,
-        );
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w23_network_sam");
+        let sorted_path = base.join("inputs").join("sample_input_snapshot.detjson");
+        let unsorted_path = base
+            .join("inputs")
+            .join("sample_input_snapshot_unsorted.detjson");
+        let expect_path = base.join("expect").join("state_hash.txt");
 
         let sorted_events = read_net_events_detjson(sorted_path.to_str().expect("sorted path"))
             .expect("read sorted detjson");
         let unsorted_events =
             read_net_events_detjson(unsorted_path.to_str().expect("unsorted path"))
                 .expect("read unsorted detjson");
-        // R1.1: independently specified sorted input, not copied runtime output.
-        // Keep the old fixture's hash checked as historical custody evidence.
-        let ordered=r#"["peer-a:1","peer-a:2","peer-b:1"]"#;
-        let mut historical=ddonirang_core::platform::NuriWorld::new();
-        historical.set_resource_json("net_events_order".into(),ordered.into());
-        assert_eq!(format!("blake3:{}",historical.state_hash().to_hex()),self_contained_test_sources::W23_STATE_HASH);
-        let mut typed=ddonirang_core::platform::NuriWorld::new();
-        typed.set_resource_value("net_events_order".into(),ddonirang_core::ResourceValue::String(ordered.into()));
-        let expected=format!("blake3:{}",typed.state_hash().to_hex());
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash_sorted = compute_w23_state_hash(sorted_events);
         let hash_unsorted = compute_w23_state_hash(unsorted_events);
@@ -5878,7 +5687,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         Some((key.to_string(), value))
     }
 
-    fn parse_w24_params(text: &str) -> Result<W24Params, String> {
+    fn read_w24_params(path: &Path) -> Result<W24Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut entity_count = None;
         let mut component_count = None;
         let mut archetype_moves = None;
@@ -5915,7 +5725,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w25_params(text: &str) -> Result<W25Params, String> {
+    fn read_w25_params(path: &Path) -> Result<W25Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut query_target_count = None;
         let mut query_batch = None;
         let mut snapshot_fixed = None;
@@ -5946,7 +5757,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w26_params(text: &str) -> Result<W26Params, String> {
+    fn read_w26_params(path: &Path) -> Result<W26Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut agent_count = None;
         let mut item_count = None;
         let mut trade_count = None;
@@ -5995,7 +5807,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w27_params(text: &str) -> Result<W27Params, String> {
+    fn read_w27_params(path: &Path) -> Result<W27Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut agent_count = None;
         let mut trade_count = None;
         let mut starting_balance = None;
@@ -6038,7 +5851,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w28_params(text: &str) -> Result<W28Params, String> {
+    fn read_w28_params(path: &Path) -> Result<W28Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut agent_count = None;
         let mut item_count = None;
         let mut trade_count = None;
@@ -6081,7 +5895,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w29_params(text: &str) -> Result<W29Params, String> {
+    fn read_w29_params(path: &Path) -> Result<W29Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut reactive_max_pass = None;
         let mut alert_chain = None;
         let mut step_value = None;
@@ -6118,7 +5933,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w30_params(text: &str) -> Result<W30Params, String> {
+    fn read_w30_params(path: &Path) -> Result<W30Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut proposal_count = None;
         let mut approval_tokens = None;
         let mut apply_requests = None;
@@ -6155,7 +5971,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w31_params(text: &str) -> Result<W31Params, String> {
+    fn read_w31_params(path: &Path) -> Result<W31Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut participant_count = None;
         let mut host_inputs = None;
         let mut guest_inputs = None;
@@ -6198,7 +6015,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w32_params(text: &str) -> Result<W32Params, String> {
+    fn read_w32_params(path: &Path) -> Result<W32Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut diff_count = None;
         let mut code_before_len = None;
         let mut code_after_len = None;
@@ -6241,7 +6059,8 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         })
     }
 
-    fn parse_w33_params(text: &str) -> Result<W33Params, String> {
+    fn read_w33_params(path: &Path) -> Result<W33Params, String> {
+        let text = read_text_from_path(path.to_str().ok_or("invalid path")?)?;
         let mut agent_count = None;
         let mut item_count = None;
         let mut trade_count = None;
@@ -6290,9 +6109,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w24_ecs_archetype_state_hash_is_stable() {
-        let params = parse_w24_params(self_contained_test_sources::W24_PARAMS)
-            .expect("parse w24 params");
-        let expected = self_contained_test_sources::W24_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w24_ecs_archetype");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w24_params(&input_path).expect("read w24 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash_sorted = format_state_hash(compute_w24_state_hash(&params));
         let hash_unsorted = format_state_hash(compute_w24_state_hash(&params));
@@ -6304,9 +6131,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w25_query_batch_state_hash_is_stable() {
-        let params = parse_w25_params(self_contained_test_sources::W25_PARAMS)
-            .expect("parse w25 params");
-        let expected = self_contained_test_sources::W25_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w25_query_batch");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w25_params(&input_path).expect("read w25 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w25_state_hash(&params));
 
@@ -6316,9 +6151,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w26_econ_seeds_state_hash_is_stable() {
-        let params = parse_w26_params(self_contained_test_sources::W26_PARAMS)
-            .expect("parse w26 params");
-        let expected = self_contained_test_sources::W26_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w26_econ_seeds");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w26_params(&input_path).expect("read w26 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w26_state_hash(&params));
 
@@ -6328,9 +6171,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w27_invariant_hook_state_hash_is_stable() {
-        let params = parse_w27_params(self_contained_test_sources::W27_PARAMS)
-            .expect("parse w27 params");
-        let expected = self_contained_test_sources::W27_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w27_invariant_hook");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w27_params(&input_path).expect("read w27 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w27_state_hash(&params));
 
@@ -6340,9 +6191,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w28_indicators_state_hash_is_stable() {
-        let params = parse_w28_params(self_contained_test_sources::W28_PARAMS)
-            .expect("parse w28 params");
-        let expected = self_contained_test_sources::W28_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w28_indicators");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w28_params(&input_path).expect("read w28 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w28_state_hash(&params));
 
@@ -6352,9 +6211,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w29_reactive_limit_state_hash_is_stable() {
-        let params = parse_w29_params(self_contained_test_sources::W29_PARAMS)
-            .expect("parse w29 params");
-        let expected = self_contained_test_sources::W29_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w29_reactive_limit");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w29_params(&input_path).expect("read w29 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w29_state_hash(&params));
 
@@ -6364,9 +6231,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w30_qchain_approval_state_hash_is_stable() {
-        let params = parse_w30_params(self_contained_test_sources::W30_PARAMS)
-            .expect("parse w30 params");
-        let expected = self_contained_test_sources::W30_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w30_qchain_approval");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w30_params(&input_path).expect("read w30 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w30_state_hash(&params));
 
@@ -6376,9 +6251,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w31_shared_stage_state_hash_is_stable() {
-        let params = parse_w31_params(self_contained_test_sources::W31_PARAMS)
-            .expect("parse w31 params");
-        let expected = self_contained_test_sources::W31_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w31_shared_stage");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w31_params(&input_path).expect("read w31 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w31_state_hash(&params));
 
@@ -6388,9 +6271,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w32_diff_viewer_state_hash_is_stable() {
-        let params = parse_w32_params(self_contained_test_sources::W32_PARAMS)
-            .expect("parse w32 params");
-        let expected = self_contained_test_sources::W32_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w32_diff_viewer");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w32_params(&input_path).expect("read w32 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w32_state_hash(&params));
 
@@ -6400,9 +6291,17 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn w33_market_integration_state_hash_is_stable() {
-        let params = parse_w33_params(self_contained_test_sources::W33_PARAMS)
-            .expect("parse w33 params");
-        let expected = self_contained_test_sources::W33_STATE_HASH;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("gogae3_w33_market_integration");
+        let input_path = base.join("input.ddn");
+        let expect_path = base.join("expect").join("state_hash.txt");
+
+        let params = read_w33_params(&input_path).expect("read w33 params");
+        let expected =
+            read_text_from_path(expect_path.to_str().expect("expect path")).expect("read expect");
+        let expected = expected.trim();
 
         let hash = format_state_hash(compute_w33_state_hash(&params));
 
@@ -6502,11 +6401,14 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn container_resource_state_hash_is_stable() {
-        let program = DdnProgram::from_source(
-            self_contained_test_sources::CONTAINER_RESOURCE,
-            "self-contained-container-resource.ddn",
-        )
-        .expect("parse ddn");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("age1_container_resource");
+        let script_path = base.join("input.ddn");
+        let script = std::fs::read_to_string(&script_path).expect("read input");
+        let program = DdnProgram::from_source(&script, script_path.to_str().expect("script path"))
+            .expect("parse ddn");
         let mut runner = DdnRunner::new(program, "매틱");
         let mut nuri = DetNuri::new();
         nuri.world_mut()
@@ -6573,17 +6475,15 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         assert_eq!(result, Fixed64::from_i64(3));
 
         let state_hash = format!("blake3:{}", nuri.world().state_hash().to_hex());
-        assert_eq!(
-            state_hash,
-            self_contained_test_sources::CONTAINER_RESOURCE_STATE_HASH
-        );
+        let expect_path = base.join("expect").join("state_hash.txt");
+        let expected_hash = std::fs::read_to_string(&expect_path).expect("read expect");
+        assert_eq!(state_hash, expected_hash.trim());
     }
 
     #[test]
-    fn ddn_unit_mismatch_fails_without_publishing_a_tick() {
+    fn ddn_unit_mismatch_emits_signal_and_preserves_value() {
         let script = r#"
 매틱:움직씨 = {
-    중간 <- 99.
     결과 <- 입력값 + 1@m.
 }
 "#;
@@ -6592,9 +6492,6 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
         let mut nuri = DetNuri::new();
         nuri.world_mut()
             .set_resource_fixed64("결과".to_string(), Fixed64::from_i64(7));
-        nuri.world_mut()
-            .set_resource_fixed64("중간".to_string(), Fixed64::from_i64(3));
-        let before = nuri.world().state_hash();
         let input = InputSnapshot {
             tick_id: 0,
             dt: Fixed64::from_i64(1),
@@ -6616,19 +6513,27 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
             )),
         );
         defaults.insert("결과".to_string(), Value::Fixed64(Fixed64::from_i64(7)));
-        // WO-03: numeric failures propagate from DdnRunner; an EngineLoop
-        // signal's separate contract does not authorize silent source success.
-        let error = runner
+        let out = runner
             .run_update(nuri.world(), &input, &defaults)
-            .err().expect("unit mismatch must fail instead of emitting a successful patch");
-        assert!(error.contains("단위 차원이 다릅니다"), "{error}");
-        assert_eq!(nuri.world().state_hash(), before);
-        assert_eq!(nuri.world().get_resource_fixed64("중간"), Some(Fixed64::from_i64(3)));
+            .expect("run update");
+        assert!(!out.patch.ops.iter().any(|op| matches!(
+            op,
+            PatchOp::SetResourceFixed64 { tag, .. } if tag == "결과"
+        )));
+        let mut sink = VecSignalSink::default();
+        nuri.apply_patch(&out.patch, input.tick_id, &mut sink);
         let result = nuri
             .world()
             .get_resource_fixed64("결과")
             .unwrap_or(Fixed64::ZERO);
         assert_eq!(result, Fixed64::from_i64(7));
+        assert!(sink.signals.iter().any(|signal| matches!(
+            signal,
+            Signal::ArithmeticFault {
+                kind: ArithmeticFaultKind::DimensionMismatch { .. },
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -7352,12 +7257,34 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn runtime_typecheck_pack_inputs() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("type_runtime_typecheck");
+        let mut inputs: Vec<std::path::PathBuf> = std::fs::read_dir(&base)
+            .expect("read pack dir")
+            .filter_map(|entry| entry.ok().map(|item| item.path()))
+            .filter(|path| {
+                path.extension().and_then(|ext| ext.to_str()) == Some("ddn")
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.starts_with("input_"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        inputs.sort();
         assert!(
-            !self_contained_test_sources::RUNTIME_TYPECHECK_CASES.is_empty(),
-            "self-contained runtime typecheck 입력이 비었습니다"
+            !inputs.is_empty(),
+            "tests/pack/type_runtime_typecheck 입력이 비었습니다"
         );
-        for &(name, script) in self_contained_test_sources::RUNTIME_TYPECHECK_CASES {
-            let result = run_script_once(script);
+        for path in inputs {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("<unknown>");
+            let script = std::fs::read_to_string(&path).expect("read input");
+            let result = run_script_once(&script);
             if name.contains("_ok") {
                 assert!(
                     result.is_ok(),
@@ -7610,23 +7537,16 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
 
     #[test]
     fn eco_macro_micro_runner_matches_pack_case_c02() {
-        let base = eco_temp_dir("self_contained_c02");
-        write_self_contained_fixture(
-            &base,
-            "macro.ddn",
-            self_contained_test_sources::ECO_MACRO,
-        );
-        write_self_contained_fixture(
-            &base,
-            "micro.ddn",
-            self_contained_test_sources::ECO_C02_MICRO,
-        );
-        let runner = write_self_contained_fixture(
-            &base,
-            "runner.json",
-            self_contained_test_sources::ECO_C02_RUNNER,
-        );
-        let out = base.join("runner.report.detjson");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("eco_macro_micro_runner_smoke");
+        let runner = base
+            .join("cases")
+            .join("c02_diverge_shock")
+            .join("runner.json");
+        let expected_path = base.join("golden").join("c02.expected.detjson");
+        let out = eco_temp_dir("pack_c02").join("runner.report.detjson");
 
         run_eco_macro_micro(
             runner.to_str().expect("runner path"),
@@ -7638,30 +7558,23 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
             serde_json::from_str(&std::fs::read_to_string(&out).expect("read actual"))
                 .expect("actual json");
         let expected: serde_json::Value =
-            serde_json::from_str(self_contained_test_sources::ECO_C02_EXPECTED)
+            serde_json::from_str(&std::fs::read_to_string(expected_path).expect("read expected"))
                 .expect("expected json");
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn eco_macro_micro_runner_matches_pack_case_c03() {
-        let base = eco_temp_dir("self_contained_c03");
-        write_self_contained_fixture(
-            &base,
-            "macro.ddn",
-            self_contained_test_sources::ECO_MACRO,
-        );
-        write_self_contained_fixture(
-            &base,
-            "micro.ddn",
-            self_contained_test_sources::ECO_C03_MICRO,
-        );
-        let runner = write_self_contained_fixture(
-            &base,
-            "runner.json",
-            self_contained_test_sources::ECO_C03_RUNNER,
-        );
-        let out = base.join("runner.report.detjson");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests").join("pack")
+            .join("eco_macro_micro_runner_smoke");
+        let runner = base
+            .join("cases")
+            .join("c03_memory_sweep")
+            .join("runner.json");
+        let expected_path = base.join("golden").join("c03.expected.detjson");
+        let out = eco_temp_dir("pack_c03").join("runner.report.detjson");
 
         run_eco_macro_micro(
             runner.to_str().expect("runner path"),
@@ -7673,7 +7586,7 @@ E_STATE_TRANSITION_ACTION_ARG_UNRESOLVED: 기록:다음상태",
             serde_json::from_str(&std::fs::read_to_string(&out).expect("read actual"))
                 .expect("actual json");
         let expected: serde_json::Value =
-            serde_json::from_str(self_contained_test_sources::ECO_C03_EXPECTED)
+            serde_json::from_str(&std::fs::read_to_string(expected_path).expect("read expected"))
                 .expect("expected json");
         assert_eq!(actual, expected);
     }

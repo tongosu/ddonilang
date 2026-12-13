@@ -18,7 +18,7 @@ def fail(code: str, message: str) -> int:
 
 def main() -> int:
     for name, schema in PACKS.items():
-        pack = ROOT / "pack" / name
+        pack = ROOT / "tests" / "pack" / name
         required = [pack / "README.md", pack / "contract.detjson", pack / "golden.jsonl"]
         missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
         if missing:
@@ -26,7 +26,7 @@ def main() -> int:
         contract = json.loads((pack / "contract.detjson").read_text(encoding="utf-8"))
         if contract.get("schema") != schema:
             return fail("E_NUMERIC_CERT_SCHEMA", name)
-    fixture = ROOT / "pack" / "proof_numeric_factor_certificate_strength_v1" / "factor_result.detjson"
+    fixture = ROOT / "tests" / "pack" / "proof_numeric_factor_certificate_strength_v1" / "factor_result.detjson"
     value = json.loads(fixture.read_text(encoding="utf-8"))
     cert = value.get("certificate", {})
     if not value.get("job_hash", "").startswith("sha256:") or not cert.get("prime_checks"):

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_DOC_INDEX_REFRESH_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_BROWSER_SMOKE_FLAKE_AUDIT_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "studio_doc_index_refresh_v1"
+PACK = ROOT / "tests" / "pack" / "studio_doc_index_refresh_v1"
 MANIFEST = PACK / "studio_doc_index.detjson"
 
 
@@ -49,14 +49,14 @@ def require_files() -> int:
         MANIFEST,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_browser_smoke_flake_audit_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_browser_smoke_flake_audit_v1" / "contract.detjson",
     ]
     if MANIFEST.exists():
         manifest = load_manifest()
         for item in manifest.get("work_items", []):
             required.append(ROOT / item["doc"])
-            required.append(ROOT / "pack" / item["pack"] / "contract.detjson")
-            required.append(ROOT / "pack" / item["pack"] / "golden.jsonl")
+            required.append(ROOT / "tests" / "pack" / item["pack"] / "contract.detjson")
+            required.append(ROOT / "tests" / "pack" / item["pack"] / "golden.jsonl")
             required.append(ROOT / item["checker"])
         for path in manifest.get("local_docs", []):
             required.append(ROOT / path)

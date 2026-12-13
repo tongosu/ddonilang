@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "settings_keyset_policy_v1"
+PACK = ROOT / "tests" / "pack" / "settings_keyset_policy_v1"
 sys.path.insert(0, str(ROOT / "tests" / "tools"))
 import config_digest_proto  # noqa: E402
 
@@ -194,7 +194,7 @@ def check_tool_boundaries() -> None:
         fail(f"git status docs/ssot failed:\n{proc.stdout}")
     if proc.stdout.strip():
         fail(f"docs/ssot changed:\n{proc.stdout}")
-    product = run(["git", "status", "--short", "--", "lang", "core", "tool", "tools/teul-cli/src"], timeout=60)
+    product = run(["git", "--no-optional-locks", "status", "--short", "--", "lang", "core", "tool", "tools/common-cli"], timeout=60)
     if product.returncode != 0:
         fail(f"git status product paths failed:\n{product.stdout}")
     if product.stdout.strip():

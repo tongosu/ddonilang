@@ -3,17 +3,16 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
+
+from run_seamgrim_frontdoor_strict_all_check import check_source, public_cli
 
 
 ROOT = Path(__file__).resolve().parents[1]
 LESSONS_ROOT = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons"
 INDEX_PATH = LESSONS_ROOT / "index.json"
-STATUS_PATH = LESSONS_ROOT / "schema_status.json"
 ALLOWLIST_PATH = LESSONS_ROOT / "active_allowlist.detjson"
-TEUL_MANIFEST = ROOT / "tools" / "teul-cli" / "Cargo.toml"
 
 TARGETS = [
     {
@@ -39,32 +38,9 @@ def fail(detail: str) -> int:
     return 1
 
 
-def run_teul_check(path: Path) -> tuple[int, str]:
-    proc = subprocess.run(
-        [
-            "cargo",
-            "run",
-            "--quiet",
-            "--manifest-path",
-            str(TEUL_MANIFEST),
-            "--",
-            "check",
-            str(path),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-
-
 def main() -> int:
     if not INDEX_PATH.exists():
         return fail("missing:index.json")
-    if not STATUS_PATH.exists():
-        return fail("missing:schema_status.json")
     if not ALLOWLIST_PATH.exists():
         return fail("missing:active_allowlist.detjson")
 
@@ -74,35 +50,29 @@ def main() -> int:
         for row in index.get("lessons", [])
         if str(row.get("id", "")).strip()
     }
-    status = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
-    status_by_id = {
-        str(row.get("lesson_id", "")).strip(): row
-        for row in status.get("lessons", [])
-        if str(row.get("lesson_id", "")).strip()
-    }
     allowlist = json.loads(ALLOWLIST_PATH.read_text(encoding="utf-8"))
     allow_ids = set(allowlist.get("lesson_ids", []))
+    try:
+        cli = public_cli()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return fail(f"public_cli:{error}")
+    failures = []
 
     for target in TARGETS:
         lesson_id = target["lesson_id"]
         lesson_dir = LESSONS_ROOT / lesson_id
         lesson_path = lesson_dir / "lesson.ddn"
-        preview_path = lesson_dir / "lesson.age3.preview.ddn"
         preset_path = lesson_dir / "inputs" / "preset_1.ddn"
         meta_path = lesson_dir / "meta.toml"
-        schema_path = lesson_dir / "ddn.schema.json"
         text_path = lesson_dir / "text.md"
 
-        required_files = [lesson_path, preview_path, preset_path, meta_path, schema_path, text_path]
+        required_files = [lesson_path, preset_path, meta_path, text_path]
         missing = [str(path.relative_to(ROOT)).replace("\\", "/") for path in required_files if not path.exists()]
         if missing:
             return fail("missing:" + ",".join(missing))
 
         lesson_text = lesson_path.read_text(encoding="utf-8")
-        preview_text = preview_path.read_text(encoding="utf-8")
         preset_text = preset_path.read_text(encoding="utf-8")
-        if lesson_text != preview_text:
-            return fail(f"preview_not_synced:{lesson_id}")
         if lesson_text != preset_text:
             return fail(f"preset_not_synced:{lesson_id}")
 
@@ -126,19 +96,14 @@ def main() -> int:
         if lesson_id not in allow_ids:
             return fail(f"allowlist_missing:{lesson_id}")
 
-        status_row = status_by_id.get(lesson_id)
-        if not isinstance(status_row, dict):
-            return fail(f"schema_status_missing:{lesson_id}")
-        if not status_row.get("has_preview"):
-            return fail(f"schema_status_preview:{lesson_id}")
-        effective_profile = str(status_row.get("effective_profile") or "").strip()
-        if effective_profile in {"legacy", "mixed"}:
-            return fail(f"schema_status_profile:{lesson_id}:{effective_profile}")
+        try:
+            for path in (lesson_path, preset_path):
+                check_source(cli, path)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            failures.append(f"public_cli:{lesson_id}:{error}")
 
-        for path in (lesson_path, preset_path):
-            rc, out = run_teul_check(path)
-            if rc != 0:
-                return fail(f"teul_check_failed:{lesson_id}:{path.name}:{out.strip() or rc}")
+    if failures:
+        return fail("\n".join(failures))
 
     print(f"seamgrim vol2 late series lesson check ok lessons={len(TARGETS)}")
     return 0

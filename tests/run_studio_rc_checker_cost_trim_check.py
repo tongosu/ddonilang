@@ -8,10 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RC_CHECKER_COST_TRIM_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_POST_RELEASE_GATE_MAINTENANCE_QUEUE_V1.md"
-PACK = ROOT / "pack" / "studio_rc_checker_cost_trim_v1"
+PACK = ROOT / "tests" / "pack" / "studio_rc_checker_cost_trim_v1"
 COST_TRIM = PACK / "cost_trim.detjson"
 EXECUTION_GATE_CHECKER = ROOT / "tests" / "run_studio_public_release_execution_gate_check.py"
-EXECUTION_GATE = ROOT / "pack" / "studio_public_release_execution_gate_v1" / "execution_gate.detjson"
+EXECUTION_GATE = ROOT / "tests" / "pack" / "studio_public_release_execution_gate_v1" / "execution_gate.detjson"
 
 
 def fail(code: str, message: str) -> int:

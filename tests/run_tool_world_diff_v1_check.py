@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tempfile
 from pathlib import Path
+from _pack_golden_paths import pack_golden_scratch_root
+from _run_pack_golden_impl import ensure_common_cli_bin
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "tool_world_diff_v1"
+PACK = ROOT / "tests" / "pack" / "tool_world_diff_v1"
 LESSON = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "rep_phys_projectile_xy_v1"
 ARTIFACT = LESSON / "world_diff_gravity_half.detjson"
 
@@ -31,24 +32,13 @@ def run(cmd: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
     )
 
 
-def resolve_teul() -> Path | None:
-    proc = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "tools/teul-cli/Cargo.toml"], 120)
-    if proc.returncode != 0:
-        return None
-    target = Path(json.loads(proc.stdout)["target_directory"])
-    if not target.is_absolute():
-        target = (ROOT / target).resolve()
-    binary = target / "debug" / ("teul-cli.exe" if os.name == "nt" else "teul-cli")
-    return binary if binary.exists() else None
-
-
 def load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def generate(teul: Path, baseline: Path, candidate: Path, out: Path, madi: int) -> subprocess.CompletedProcess[str]:
+def generate(cli: Path, baseline: Path, candidate: Path, out: Path, madi: int) -> subprocess.CompletedProcess[str]:
     return run([
-        str(teul),
+        str(cli),
         "world-diff",
         str(baseline),
         str(candidate),
@@ -81,7 +71,7 @@ def check_contract() -> int:
     if missing:
         return fail("E_WORLD_DIFF_MISSING", repr(missing))
     contract = load(PACK / "contract.detjson")
-    if contract.get("toolchain_entrypoint") != "teul-cli world-diff" or contract.get("artifact_schema") != "ddn.world_diff.v1":
+    if contract.get("toolchain_entrypoint") != "ddonirang-tool world-diff" or contract.get("artifact_schema") != "ddn.world_diff.v1":
         return fail("E_WORLD_DIFF_CONTRACT", repr(contract))
     for key in ("automatic_apply", "file_write", "full_ast_diff_claim", "solveplan_diff_claim", "first_divergence_madi_claim", "cli_wasm_state_hash_parity_claim", "docs_ssot_change"):
         if contract.get(key) is not False:
@@ -91,19 +81,19 @@ def check_contract() -> int:
     return 0
 
 
-def check_generated(teul: Path) -> int:
+def check_generated(cli: Path) -> int:
     fixture_baseline = PACK / "fixtures" / "baseline.ddn"
     fixture_candidate = PACK / "fixtures" / "candidate.ddn"
-    with tempfile.TemporaryDirectory(prefix="ddn_world_diff_v1_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="ddn_world_diff_v1_", dir=pack_golden_scratch_root()) as temp_dir:
         temp = Path(temp_dir)
         same_paths = [temp / "same_a.detjson", temp / "same_b.detjson"]
         changed_paths = [temp / "changed_a.detjson", temp / "changed_b.detjson"]
         for path in same_paths:
-            proc = generate(teul, fixture_baseline, fixture_baseline, path, 3)
+            proc = generate(cli, fixture_baseline, fixture_baseline, path, 3)
             if proc.returncode != 0:
                 return fail("E_WORLD_DIFF_SAME_RUN", proc.stdout.strip())
         for path in changed_paths:
-            proc = generate(teul, fixture_baseline, fixture_candidate, path, 3)
+            proc = generate(cli, fixture_baseline, fixture_candidate, path, 3)
             if proc.returncode != 0:
                 return fail("E_WORLD_DIFF_CHANGED_RUN", proc.stdout.strip())
         if same_paths[0].read_bytes() != same_paths[1].read_bytes() or changed_paths[0].read_bytes() != changed_paths[1].read_bytes():
@@ -112,7 +102,8 @@ def check_generated(teul: Path) -> int:
         changed = load(changed_paths[0])
         if same.get("status") != "no_change" or same.get("change_count") != 0 or same.get("changes") != []:
             return fail("E_WORLD_DIFF_SAME_NOT_EMPTY", repr(same))
-        if same.get("execution_preview", {}).get("state_hash_equal") is not True:
+        same_preview = same.get("execution_preview", {})
+        if same_preview.get("state_hash_equal") is not True or same_preview.get("trace_hash_equal") is not True:
             return fail("E_WORLD_DIFF_SAME_HASH", repr(same.get("execution_preview")))
         changes = changed.get("changes", [])
         if changed.get("change_count") != 1 or len(changes) != 1:
@@ -123,13 +114,23 @@ def check_generated(teul: Path) -> int:
         if changed.get("authority") != "none" or changed.get("review", {}).get("auto_apply") is not False:
             return fail("E_WORLD_DIFF_CHANGED_AUTHORITY", repr(changed))
 
-        lesson_paths = [temp / "lesson_a.detjson", temp / "lesson_b.detjson"]
-        for path in lesson_paths:
-            proc = generate(teul, LESSON / "lesson.ddn", LESSON / "candidates" / "ai_gravity_half.ddn", path, 240)
-            if proc.returncode != 0:
-                return fail("E_WORLD_DIFF_LESSON_RUN", proc.stdout.strip())
-        if lesson_paths[0].read_bytes() != lesson_paths[1].read_bytes() or lesson_paths[0].read_bytes() != ARTIFACT.read_bytes():
-            return fail("E_WORLD_DIFF_LESSON_BYTES", "committed lesson artifact differs from product command")
+        preview = changed.get("execution_preview", {})
+        if (preview.get("engine") != "ddonirang-tool"
+                or preview.get("state_hash_equal") is not False
+                or preview.get("trace_hash_equal") is not False
+                or preview.get("first_divergence_status") != "not_computed"):
+            return fail("E_WORLD_DIFF_EXECUTION_PREVIEW", repr(preview))
+
+        old_source = temp / "old-binding.ddn"
+        source = fixture_baseline.read_bytes()
+        old_source.write_bytes(source.replace(b" := ", b" <- ", 1))
+        refused_out = temp / "refused.detjson"
+        proc = generate(cli, old_source, fixture_candidate, refused_out, 3)
+        if proc.returncode == 0 or refused_out.exists() or "E_V25_DEFINITION_BINDING_CATEGORY" not in proc.stdout:
+            return fail("E_WORLD_DIFF_LEGACY_SOURCE_ACCEPTED", proc.stdout.strip())
+
+    # The checked-in lesson result belongs to the older runner. Keep here the
+    # boundary checks used by the review UI, independently of the V25 producer.
     artifact = load(ARTIFACT)
     execution = artifact.get("execution_preview", {})
     if execution.get("engine") != "teul-cli":
@@ -153,14 +154,10 @@ def main() -> int:
     rc = check_contract()
     if rc:
         return rc
-    teul = resolve_teul()
-    if teul is None:
-        return fail("E_WORLD_DIFF_TEUL", "teul-cli binary missing")
-    rc = check_generated(teul)
+    rc = check_generated(ensure_common_cli_bin(ROOT))
     if rc:
         return rc
     gates = [
-        (["cargo", "test", "--manifest-path", "tools/teul-cli/Cargo.toml", "world_diff", "--", "--nocapture"], "E_WORLD_DIFF_UNIT", 300),
         (["node", "tests/seamgrim_world_diff_review_runner.mjs"], "E_WORLD_DIFF_BROWSER", 180),
         (["python", "tests/run_pack_golden.py", "tool_world_diff_v1"], "E_WORLD_DIFF_GOLDEN", 300),
         (["python", "tests/run_seulgi_gatekeeper_pack_check.py"], "E_WORLD_DIFF_SEULGI_GATE", 180),

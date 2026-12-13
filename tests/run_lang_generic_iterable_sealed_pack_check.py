@@ -9,8 +9,8 @@ from pathlib import Path
 
 PACK_SCHEMA = "ddn.lang_generic_iterable_sealed.pack.contract.v1"
 REQUIRED_CASES = {
-    "c01_sealed_snapshot_allowed": ("sealed", "pack/stdlib_charim_basics/input.ddn", ["차림[2, 3, 4]", "참", "-1", "차림[5, 4, 3, 2, 1]", "차림[2, 3, 4, 9]", "차림[1, 2, 3, 4]"]),
-    "c02_open_not_auto_allowed": ("open", "tools/teul-cli/tests/golden/W97/W97_G03_foreach_bad_iterable/main.ddn", "E_RUNTIME_TYPE_MISMATCH"),
+    "c01_sealed_snapshot_allowed": ("sealed", "tests/pack/lang_generic_iterable_strict_v1/cases/c02_canonical_order_required/input.ddn", ["차림[a, 1]", "차림[b, 2]"]),
+    "c02_open_not_auto_allowed": ("open", "tests/pack/lang_generic_iterable_strict_v1/cases/c01_finite_snapshot_required/input.ddn", "E_RUNTIME_ITERABLE_REQUIRED"),
 }
 
 
@@ -46,7 +46,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Lang generic iterable sealed supporting pack checker")
-    parser.add_argument("--pack", default="pack/lang_generic_iterable_sealed_v1")
+    parser.add_argument("--pack", default="tests/pack/lang_generic_iterable_sealed_v1")
     args = parser.parse_args()
 
     pack = Path(args.pack)

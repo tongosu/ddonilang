@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import json
-import hashlib
 import subprocess
 import tempfile
 from pathlib import Path
 
+from _run_pack_golden_impl import build_public_cli_cmd
+
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ddn_local_project_graph_v1"
+PACK = ROOT / "tests" / "pack" / "ddn_local_project_graph_v1"
 BASELINE = PACK / "baseline.detjson"
 GOLDEN = PACK / "golden.jsonl"
-PROJECT_MANIFEST = ROOT / "tool" / "Cargo.toml"
 
 
 def fail(code: str, message: str) -> int:
@@ -19,20 +19,7 @@ def fail(code: str, message: str) -> int:
     return 1
 
 
-def run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=ROOT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=timeout,
-    )
-
-
-def run_with_cwd(cmd: list[str], cwd: Path, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def run(cmd: list[str], timeout: int = 60, *, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
         cwd=cwd,
@@ -153,8 +140,9 @@ def check_baseline() -> int:
     if not isinstance(refs, list) or len(refs) < 8:
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_REFS", "product refs too small")
     for ref in refs:
-        if not str(ref.get("file", "")).strip():
-            return fail("E_DDN_LOCAL_PROJECT_GRAPH_REF_PATH", repr(ref))
+        path = ROOT / ref["file"]
+        if not path.exists():
+            return fail("E_DDN_LOCAL_PROJECT_GRAPH_REF_PATH", ref["file"])
         line = int(ref["line"])
         if line <= 0:
             return fail("E_DDN_LOCAL_PROJECT_GRAPH_REF_LINE", repr(ref))
@@ -284,11 +272,8 @@ def check_golden() -> int:
     return 0
 
 
-def project_cli(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    return run(
-        ["cargo", "run", "-q", "--manifest-path", str(PROJECT_MANIFEST), "--bin", "ddonirang", "--", *args],
-        timeout=timeout,
-    )
+def public_cli(args: list[str], timeout: int = 120, *, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
+    return run(build_public_cli_cmd(ROOT, args), timeout=timeout, cwd=cwd)
 
 
 def payload_replace_file_text(payload: dict, path: str, old: str, new: str) -> None:
@@ -302,17 +287,17 @@ def payload_replace_file_text(payload: dict, path: str, old: str, new: str) -> N
     raise AssertionError(f"{path}: file not found")
 
 
-def run_virtual_project_payload(payload: dict, target: str = "앱") -> tuple[dict, str, str]:
+def run_virtual_project_payload(payload: dict) -> tuple[dict, str, str]:
     with tempfile.TemporaryDirectory(prefix="ddn-runtime-parity-") as tmp:
         fixture = Path(tmp) / "project.json"
         fixture.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        cli = project_cli(
-            ["project-run", "--virtual", str(fixture), "--target", target, "--inspect-graph", "--inspect-lock"],
+        cli = public_cli(
+            ["작품실행", "--virtual", str(fixture), "--inspect-graph", "--inspect-lock"],
             timeout=180,
         )
         if cli.returncode != 0:
             raise RuntimeError(cli.stderr.strip() or cli.stdout.strip())
-        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), target], timeout=120)
+        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), ""], timeout=120)
         if wasm.returncode != 0:
             raise RuntimeError(wasm.stderr.strip() or wasm.stdout.strip())
         if cli.stdout != wasm.stdout:
@@ -324,8 +309,8 @@ def run_virtual_project_error(payload: dict, target: str) -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="ddn-runtime-parity-error-") as tmp:
         fixture = Path(tmp) / "project.json"
         fixture.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        cli = project_cli(
-            ["project-run", "--virtual", str(fixture), "--target", target, "--inspect-graph", "--inspect-lock"],
+        cli = public_cli(
+            ["작품실행", "--virtual", str(fixture), "--target", target, "--inspect-graph", "--inspect-lock"],
             timeout=180,
         )
         wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), target], timeout=120)
@@ -334,44 +319,39 @@ def run_virtual_project_error(payload: dict, target: str) -> tuple[str, str]:
 
 def check_official_run_matches_project_summary(doc: dict, label: str) -> int:
     linked_source = doc.get("linked_execution_source")
-    if not isinstance(linked_source, str) or not linked_source.strip():
+    if not isinstance(linked_source, str) or not linked_source.endswith("\n"):
         return fail("E_DDN_LOCAL_PROJECT_RUN_LINKED_SOURCE", label)
+    root_path, entry, target = (doc.get(key) for key in ("root_path", "target_path", "target"))
+    if not all(isinstance(value, str) and value for value in (root_path, entry, target)):
+        return fail("E_DDN_LOCAL_PROJECT_RUN_ENTRY", label)
+    entry_pin = json.dumps(entry, ensure_ascii=False)
+    root = (f'(글판="v25", 모듬=차림[(이름=앱, 머리={entry_pin}, 원문={entry_pin})], '
+            f'시작=(모듈=앱, 정의={target})) 얽음.\n')
+    virtual_source = {
+        "schema": "ddn.virtual_project_source.v1",
+        "root_path": root_path,
+        "entry_path": entry,
+        "files": [
+            {"path": root_path, "role": "root", "utf8_text": root},
+            # The linker appends one separator LF per module. Require the
+            # re-linked output to recover the original execution bytes below.
+            {"path": entry, "role": "ddn_source", "utf8_text": linked_source.removesuffix("\n")},
+        ],
+    }
     with tempfile.TemporaryDirectory(prefix="ddn-linked-run-") as tmp:
-        tmp_dir = Path(tmp)
-        source_path = tmp_dir / "linked.ddn"
-        source_path.write_bytes(linked_source.encode("utf-8"))
-        proc = project_cli(
-            ["run", str(source_path), "--source-profile", "v1-core-v25", "--madi", "1"],
-            timeout=180,
-        )
+        source_path = Path(tmp) / "linked-project.json"
+        source_path.write_text(json.dumps(virtual_source, ensure_ascii=False), encoding="utf-8")
+        proc = public_cli(["작품실행", "--가상입력", str(source_path)], timeout=180)
         if proc.returncode != 0:
             return fail("E_DDN_LOCAL_PROJECT_RUN_OFFICIAL_CLI", f"{label}: {proc.stderr.strip() or proc.stdout.strip()}")
         official = json.loads(proc.stdout)
-    if official.get("output_log_texts") != doc.get("runtime_output_log_texts"):
-        return fail(
-            "E_DDN_LOCAL_PROJECT_RUN_OFFICIAL_OUTPUT",
-            f"{label}: {official.get('output_log_texts')!r} != {doc.get('runtime_output_log_texts')!r}",
-        )
-    if not str(official.get("state_hash", "")).strip():
-        return fail("E_DDN_LOCAL_PROJECT_RUN_OFFICIAL_STATE", label)
-    if not str(doc.get("runtime_state_hash", "")).strip():
-        return fail("E_DDN_LOCAL_PROJECT_RUN_RUNTIME_STATE", label)
-    if official.get("state_hash") != doc.get("runtime_state_hash"):
-        return fail("E_DDN_LOCAL_PROJECT_RUN_SHARED_STATE_HASH", label)
-    project_envelope = dict(doc.get("runtime_execution_envelope") or {})
-    project_envelope.pop("domain_evidence_manifests", None)
-    if official.get("execution_envelope") != project_envelope:
-        return fail("E_DDN_LOCAL_PROJECT_RUN_SHARED_ENVELOPE", label)
-    if official.get("canonical_ddn") != doc.get("linked_execution_canonical_ddn"):
-        return fail("E_DDN_LOCAL_PROJECT_RUN_SHARED_CANONICAL", label)
-    official_canonical = official.get("canonical_ddn")
-    if not isinstance(official_canonical, str):
-        return fail("E_DDN_LOCAL_PROJECT_RUN_OFFICIAL_CANON", label)
-    official_canonical_sha = hashlib.sha256(official_canonical.encode("utf-8")).hexdigest()
-    if not official_canonical_sha.strip():
-        return fail("E_DDN_LOCAL_PROJECT_RUN_OFFICIAL_CANON", label)
-    if official.get("effective_ticks") != doc.get("runtime_execution_envelope", {}).get("effective_ticks"):
-        return fail("E_DDN_LOCAL_PROJECT_RUN_OFFICIAL_ENVELOPE", label)
+    for key in (
+        "output_rows", "runtime_output_log_texts", "runtime_state_hash", "runtime_execution_envelope",
+        "linked_execution_source", "linked_execution_source_sha256", "linked_execution_canonical_ddn",
+        "linked_execution_canonical_sha256",
+    ):
+        if key not in official or official[key] != doc.get(key):
+            return fail("E_DDN_LOCAL_PROJECT_RUN_LINKED_MISMATCH", f"{label}: {key}")
     return 0
 
 
@@ -440,33 +420,42 @@ def check_project_observation_trace(doc: dict, label: str) -> int:
     trace = doc.get("project_observation_trace")
     if not isinstance(trace, dict):
         return fail("E_DDN_LOCAL_PROJECT_TRACE_MISSING", label)
-    if trace.get("schema") != "ddn.public_observation_trace.v1":
+    if trace.get("schema") != "ddn.local_project.observation_trace.v1":
         return fail("E_DDN_LOCAL_PROJECT_TRACE_SCHEMA", f"{label}: {trace.get('schema')!r}")
-    samples = trace.get("samples")
+    rows = trace.get("rows")
     output_rows = doc.get("output_rows")
-    if not isinstance(samples, list) or not isinstance(output_rows, list):
+    if not isinstance(rows, list) or not isinstance(output_rows, list):
         return fail("E_DDN_LOCAL_PROJECT_TRACE_ROWS", label)
-    if samples != output_rows:
-        return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_COUNT", f"{label}: trace/output mismatch")
-    trace_hash = doc.get("project_observation_trace_hash")
-    if not str(trace_hash or "").startswith("sha256:"):
+    if trace.get("row_count") != len(output_rows) or len(rows) != len(output_rows):
+        return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_COUNT", f"{label}: {trace.get('row_count')} / {len(rows)} / {len(output_rows)}")
+    if not str(trace.get("trace_sha256", "")).strip():
         return fail("E_DDN_LOCAL_PROJECT_TRACE_HASH", label)
-    if not isinstance(trace.get("columns"), list):
-        return fail("E_DDN_LOCAL_PROJECT_TRACE_COLUMNS", label)
-    for index, row in enumerate(samples):
+    determinism = trace.get("determinism")
+    if not isinstance(determinism, dict):
+        return fail("E_DDN_LOCAL_PROJECT_TRACE_DETERMINISM", label)
+    if determinism.get("runtime_state_hash") != doc.get("runtime_state_hash"):
+        return fail("E_DDN_LOCAL_PROJECT_TRACE_RUNTIME_STATE", label)
+    if determinism.get("state_hash_formula_change") is not False:
+        return fail("E_DDN_LOCAL_PROJECT_TRACE_STATE_HASH_CLAIM", label)
+    if determinism.get("requested_ticks") != 1:
+        return fail("E_DDN_LOCAL_PROJECT_TRACE_TICKS", repr(determinism))
+    for index, row in enumerate(rows):
         if not isinstance(row, dict):
             return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_OBJECT", f"{label}: {index}")
-        if row.get("state_hash") != doc.get("runtime_state_hash"):
+        if row.get("index") != index:
+            return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_INDEX", f"{label}: {row!r}")
+        if row.get("value_text") != output_rows[index]:
+            return fail("E_DDN_LOCAL_PROJECT_TRACE_VALUE", f"{label}: {row.get('value_text')!r} != {output_rows[index]!r}")
+        if row.get("runtime_state_hash") != doc.get("runtime_state_hash"):
             return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_STATE", f"{label}: {index}")
-        if not isinstance(row.get("cells"), list):
-            return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_CELLS", f"{label}: {index}")
-    projection = doc.get("project_observation_table_projection")
-    if not isinstance(projection, dict):
-        return fail("E_DDN_LOCAL_PROJECT_TRACE_PROJECTION", label)
-    if projection.get("source_schema") != trace.get("schema"):
-        return fail("E_DDN_LOCAL_PROJECT_TRACE_PROJECTION_SCHEMA", label)
-    if projection.get("source_trace_hash") != trace_hash:
-        return fail("E_DDN_LOCAL_PROJECT_TRACE_PROJECTION_HASH", label)
+        if row.get("state_hash_participation") is not False:
+            return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_STATE_CLAIM", f"{label}: {index}")
+        if row.get("target_path") != doc.get("target_path"):
+            return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_TARGET", f"{label}: {index}")
+        if not str(row.get("observation_id", "")).startswith("project.obs."):
+            return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_ID", f"{label}: {row!r}")
+        if not str(row.get("name", "")).strip():
+            return fail("E_DDN_LOCAL_PROJECT_TRACE_ROW_NAME", f"{label}: {row!r}")
     return 0
 
 
@@ -486,12 +475,12 @@ def run_virtual_discover(payload: dict) -> subprocess.CompletedProcess[str]:
     tmp_dir.mkdir(parents=True, exist_ok=True)
     path = tmp_dir / "virtual_request.json"
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return project_cli(["project-discover", "--virtual", str(path)])
+    return public_cli(["작품찾기", "--virtual", str(path)])
 
 
 def check_root_discovery_product() -> int:
     root_case = PACK / "root_discovery" / "project_root_discovery_v1"
-    disk = project_cli(["project-discover", str(root_case / "app" / "main.ddn")])
+    disk = public_cli(["작품찾기", str(root_case / "app" / "main.ddn")])
     if disk.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_ROOT_DISK", disk.stderr.strip() or disk.stdout.strip())
     virtual = run_virtual_discover(
@@ -512,7 +501,7 @@ def check_root_discovery_product() -> int:
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_ROOT_EXPECTED", disk.stdout)
 
     fallback_case = PACK / "root_discovery" / "project_projectjson_fallback_v1"
-    disk_fallback = project_cli(["project-discover", str(fallback_case / "app" / "main.ddn")])
+    disk_fallback = public_cli(["작품찾기", str(fallback_case / "app" / "main.ddn")])
     if disk_fallback.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_FALLBACK_DISK", disk_fallback.stderr.strip())
     virtual_fallback = run_virtual_discover(
@@ -567,7 +556,7 @@ def check_root_discovery_product() -> int:
     ]
     for case_id, files, code in negative_cases:
         case_dir = PACK / "root_discovery" / case_id
-        disk_proc = project_cli(["project-discover", str(case_dir / "app" / "main.ddn")])
+        disk_proc = public_cli(["작품찾기", str(case_dir / "app" / "main.ddn")])
         virtual_proc = run_virtual_discover(virtual_request(files))
         for label, proc in (("disk", disk_proc), ("virtual", virtual_proc)):
             combined = f"{proc.stdout}\n{proc.stderr}"
@@ -581,7 +570,7 @@ def check_root_discovery_product() -> int:
 def check_project_graph_product() -> int:
     fixture = PACK / "fixtures" / "project_graph_v1.json"
     expected_path = PACK / "expected" / "project_graph_v1.detjson"
-    cli = project_cli(["project-graph", str(fixture)], timeout=180)
+    cli = public_cli(["작품관계", str(fixture)], timeout=180)
     if cli.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_CLI_GRAPH", cli.stderr.strip() or cli.stdout.strip())
     node = run(["node", "tests/ddn_local_project_graph_runner.mjs", "graph", str(fixture)], timeout=120)
@@ -615,7 +604,7 @@ def check_project_graph_product() -> int:
     if not str(graph.get("project_graph_sha256", "")).strip():
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_HASH", "missing hash")
 
-    negative = project_cli(["project-graph", str(PACK / "fixtures" / "project_block_outside_root_v1.json")], timeout=180)
+    negative = public_cli(["작품관계", str(PACK / "fixtures" / "project_block_outside_root_v1.json")], timeout=180)
     combined = f"{negative.stdout}\n{negative.stderr}"
     if negative.returncode == 0:
         return fail("E_DDN_LOCAL_PROJECT_GRAPH_OUTSIDE_EXIT", "outside-root project block passed")
@@ -627,7 +616,7 @@ def check_project_graph_product() -> int:
 def check_symbol_boundary_product() -> int:
     fixture = PACK / "fixtures" / "project_graph_v1.json"
     expected_path = PACK / "expected" / "project_symbols_v1.detjson"
-    cli = project_cli(["project-symbols", str(fixture)], timeout=180)
+    cli = public_cli(["작품이름", str(fixture)], timeout=180)
     if cli.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_SYMBOL_CLI", cli.stderr.strip() or cli.stdout.strip())
     node = run(["node", "tests/ddn_local_project_graph_runner.mjs", "symbols", str(fixture)], timeout=120)
@@ -652,7 +641,7 @@ def check_symbol_boundary_product() -> int:
     if not str(doc.get("symbol_boundary_sha256", "")).strip():
         return fail("E_DDN_LOCAL_PROJECT_SYMBOL_HASH", "missing symbol hash")
 
-    private = project_cli(["project-symbols", str(PACK / "fixtures" / "project_symbol_private_v1.json")], timeout=180)
+    private = public_cli(["작품이름", str(PACK / "fixtures" / "project_symbol_private_v1.json")], timeout=180)
     combined = f"{private.stdout}\n{private.stderr}"
     if private.returncode == 0:
         return fail("E_DDN_LOCAL_PROJECT_SYMBOL_PRIVATE_EXIT", "private symbol access passed")
@@ -664,7 +653,7 @@ def check_symbol_boundary_product() -> int:
 def check_module_graph_product() -> int:
     fixture = PACK / "fixtures" / "project_module_reexport_v1.json"
     expected = (PACK / "expected" / "project_module_reexport_v1.detjson").read_text(encoding="utf-8")
-    cli = project_cli(["project-symbols", str(fixture)], timeout=180)
+    cli = public_cli(["작품이름", str(fixture)], timeout=180)
     if cli.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_REEXPORT_CLI", cli.stderr.strip() or cli.stdout.strip())
     if cli.stdout != expected:
@@ -682,7 +671,7 @@ def check_module_graph_product() -> int:
     if not str(doc.get("module_graph_sha256", "")).strip():
         return fail("E_DDN_LOCAL_PROJECT_REEXPORT_GRAPH_HASH", "missing module graph hash")
 
-    shuffled = project_cli(["project-symbols", str(PACK / "fixtures" / "project_module_reexport_shuffle_v1.json")], timeout=180)
+    shuffled = public_cli(["작품이름", str(PACK / "fixtures" / "project_module_reexport_shuffle_v1.json")], timeout=180)
     if shuffled.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_REEXPORT_SHUFFLE", shuffled.stderr.strip() or shuffled.stdout.strip())
     if shuffled.stdout != expected:
@@ -693,7 +682,7 @@ def check_module_graph_product() -> int:
         ("project_module_top_level_effect_v1.json", "E_IMPORTED_TOP_LEVEL_EFFECT_UNSUPPORTED"),
     ]
     for filename, code in negatives:
-        proc = project_cli(["project-symbols", str(PACK / "fixtures" / filename)], timeout=180)
+        proc = public_cli(["작품이름", str(PACK / "fixtures" / filename)], timeout=180)
         combined = f"{proc.stdout}\n{proc.stderr}"
         if proc.returncode == 0:
             return fail("E_DDN_LOCAL_PROJECT_MODULE_NEGATIVE_EXIT", filename)
@@ -708,7 +697,7 @@ def check_module_duplicate_diagnostics_have_spans() -> int:
         ("project_module_duplicate_export_v1.json", "E_EXPORT_DUPLICATE", "lib/운동.ddn"),
     ]
     for filename, code, path in cases:
-        proc = project_cli(["project-symbols", str(PACK / "fixtures" / filename)], timeout=180)
+        proc = public_cli(["작품이름", str(PACK / "fixtures" / filename)], timeout=180)
         if proc.returncode == 0:
             return fail("E_DDN_LOCAL_PROJECT_MODULE_DUP_EXIT", filename)
         combined = (proc.stdout or proc.stderr).strip()
@@ -732,12 +721,12 @@ def check_gaji_lock_product() -> int:
     fixture = PACK / "fixtures" / "project_gaji_lock_generate_v1.json"
     frozen_fixture = PACK / "fixtures" / "project_gaji_lock_frozen_v1.json"
     expected = (PACK / "expected" / "project_gaji_lock_v1.detjson").read_text(encoding="utf-8")
-    cli = project_cli(["project-lock", str(fixture)], timeout=180)
+    cli = public_cli(["작품잠금", str(fixture)], timeout=180)
     if cli.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_GAJI_LOCK_CLI", cli.stderr.strip() or cli.stdout.strip())
     if cli.stdout != expected:
         return fail("E_DDN_LOCAL_PROJECT_GAJI_LOCK_EXPECTED", cli.stdout)
-    frozen = project_cli(["project-lock", "--frozen", str(frozen_fixture)], timeout=180)
+    frozen = public_cli(["작품잠금", "--frozen", str(frozen_fixture)], timeout=180)
     if frozen.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_GAJI_LOCK_FROZEN", frozen.stderr.strip() or frozen.stdout.strip())
     if frozen.stdout != expected:
@@ -770,7 +759,7 @@ def check_gaji_lock_product() -> int:
         ("project_gaji_lock_id_path_mismatch_v1.json", [], "E_GAJI_ID_PATH_MISMATCH"),
     ]
     for filename, extra, code in negatives:
-        proc = project_cli(["project-lock", *extra, str(PACK / "fixtures" / filename)], timeout=180)
+        proc = public_cli(["작품잠금", *extra, str(PACK / "fixtures" / filename)], timeout=180)
         combined = f"{proc.stdout}\n{proc.stderr}"
         if proc.returncode == 0:
             return fail("E_DDN_LOCAL_PROJECT_GAJI_LOCK_NEGATIVE_EXIT", filename)
@@ -782,8 +771,8 @@ def check_gaji_lock_product() -> int:
 def check_project_run_frontdoor() -> int:
     start = PACK / "project_frontdoor" / "project_run_v1" / "app" / "main.ddn"
     expected = (PACK / "expected" / "project_run_summary_v1.detjson").read_text(encoding="utf-8")
-    proc = project_cli(
-        ["project-run", str(start), "--target", "앱", "--inspect-graph", "--inspect-lock"],
+    proc = public_cli(
+        ["작품실행", str(start), "--inspect-graph", "--inspect-lock"],
         timeout=180,
     )
     if proc.returncode != 0:
@@ -797,8 +786,8 @@ def check_project_run_frontdoor() -> int:
         return fail("E_DDN_LOCAL_PROJECT_RUN_FRONTDOOR_FIELD", repr(doc.get("frontdoor")))
     if doc.get("target") != "앱" or doc.get("target_path") != "app/main.ddn":
         return fail("E_DDN_LOCAL_PROJECT_RUN_TARGET", repr(doc))
-    if doc.get("runtime_output_log_texts") != ["7", "10"]:
-        return fail("E_DDN_LOCAL_PROJECT_RUN_OUTPUT", repr(doc.get("runtime_output_log_texts")))
+    if doc.get("output_rows") != ["7", "10"]:
+        return fail("E_DDN_LOCAL_PROJECT_RUN_OUTPUT", repr(doc.get("output_rows")))
     if doc.get("graph_inspected") is not True or doc.get("lock_inspected") is not True:
         return fail("E_DDN_LOCAL_PROJECT_RUN_INSPECT", repr(doc))
     for key in (
@@ -813,8 +802,8 @@ def check_project_run_frontdoor() -> int:
     ):
         if not str(doc.get(key, "")).strip():
             return fail("E_DDN_LOCAL_PROJECT_RUN_HASH", key)
-    if not isinstance(doc.get("output_rows"), list) or not doc.get("output_rows"):
-        return fail("E_DDN_LOCAL_PROJECT_RUN_OBSERVATION_ROWS", repr(doc.get("output_rows")))
+    if doc.get("runtime_output_log_texts") != doc.get("output_rows"):
+        return fail("E_DDN_LOCAL_PROJECT_RUN_RUNTIME_OUTPUT", repr(doc.get("runtime_output_log_texts")))
     if not isinstance(doc.get("runtime_execution_envelope"), dict):
         return fail("E_DDN_LOCAL_PROJECT_RUN_ENVELOPE", repr(doc.get("runtime_execution_envelope")))
     prep_rc = check_execution_preparation(doc, "frontdoor")
@@ -828,19 +817,9 @@ def check_project_run_frontdoor() -> int:
         return official_rc
 
     fixture_root = PACK / "project_frontdoor" / "project_run_v1"
-    cwd_proc = run_with_cwd(
+    cwd_proc = public_cli(
         [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            str(PROJECT_MANIFEST),
-            "--bin",
-            "ddonirang",
-            "--",
-            "project-run",
-            "--target",
-            "앱",
+            "작품실행",
             "--inspect-graph",
             "--inspect-lock",
         ],
@@ -851,73 +830,6 @@ def check_project_run_frontdoor() -> int:
         return fail("E_DDN_LOCAL_PROJECT_RUN_CWD", cwd_proc.stderr.strip() or cwd_proc.stdout.strip())
     if cwd_proc.stdout != expected:
         return fail("E_DDN_LOCAL_PROJECT_RUN_CWD_EXPECTED", cwd_proc.stdout)
-
-    virtual_fixture = PACK / "fixtures" / "project_run_physics_v1.json"
-    for conflict_args in (
-        ["project-run", str(start), "--virtual", str(virtual_fixture)],
-        ["project-run", "--project", "project.ddnproj", "--virtual", str(virtual_fixture)],
-    ):
-        conflict = project_cli(conflict_args, timeout=180)
-        combined = f"{conflict.stdout}\n{conflict.stderr}"
-        if conflict.returncode == 0:
-            return fail("E_DDN_LOCAL_PROJECT_RUN_CONFLICT_EXIT", repr(conflict_args))
-        if "E_CLI_OPTION_CONFLICT" not in combined:
-            return fail("E_DDN_LOCAL_PROJECT_RUN_CONFLICT_CODE", combined.strip())
-
-    with tempfile.TemporaryDirectory(prefix="ddn-project-run-out-") as tmp:
-        output = Path(tmp) / "nested" / "artifact.detjson"
-        out_proc = project_cli(
-            [
-                "project-run",
-                "--virtual",
-                str(virtual_fixture),
-                "--target",
-                "앱",
-                "--inspect-graph",
-                "--inspect-lock",
-                "--out",
-                str(output),
-            ],
-            timeout=180,
-        )
-        if out_proc.returncode != 0 or out_proc.stdout:
-            return fail(
-                "E_DDN_LOCAL_PROJECT_RUN_ATOMIC_WRITE",
-                out_proc.stderr.strip() or out_proc.stdout,
-            )
-        if output.read_text(encoding="utf-8") != expected:
-            return fail("E_DDN_LOCAL_PROJECT_RUN_ATOMIC_CONTENT", str(output))
-        output.write_text("sentinel", encoding="utf-8")
-        replace_proc = project_cli(
-            [
-                "project-run",
-                "--virtual",
-                str(virtual_fixture),
-                "--target",
-                "앱",
-                "--inspect-graph",
-                "--inspect-lock",
-                "--out",
-                str(output),
-            ],
-            timeout=180,
-        )
-        if replace_proc.returncode != 0 or output.read_text(encoding="utf-8") != expected:
-            return fail(
-                "E_DDN_LOCAL_PROJECT_RUN_ATOMIC_REPLACE",
-                replace_proc.stderr.strip() or str(output),
-            )
-        blocked_target = Path(tmp) / "blocked"
-        blocked_target.mkdir()
-        blocked_proc = project_cli(
-            ["project-run", "--virtual", str(virtual_fixture), "--out", str(blocked_target)],
-            timeout=180,
-        )
-        blocked_combined = f"{blocked_proc.stdout}\n{blocked_proc.stderr}"
-        if blocked_proc.returncode == 0 or "E_PROJECT_RUN_WRITE" not in blocked_combined:
-            return fail("E_DDN_LOCAL_PROJECT_RUN_ATOMIC_FAIL_CLOSED", blocked_combined.strip())
-        if not blocked_target.is_dir():
-            return fail("E_DDN_LOCAL_PROJECT_RUN_PARTIAL_PUBLISH", str(blocked_target))
     return 0
 
 
@@ -940,13 +852,13 @@ def check_wasm_virtual_project_run_parity() -> int:
     state_hashes: dict[str, str] = {}
     for label, fixture, expected_path, output_rows in cases:
         expected = expected_path.read_text(encoding="utf-8")
-        cli = project_cli(
-            ["project-run", "--virtual", str(fixture), "--target", "앱", "--inspect-graph", "--inspect-lock"],
+        cli = public_cli(
+            ["작품실행", "--virtual", str(fixture), "--inspect-graph", "--inspect-lock"],
             timeout=180,
         )
         if cli.returncode != 0:
             return fail("E_DDN_LOCAL_PROJECT_WASM_PARITY_CLI", f"{label}: {cli.stderr.strip() or cli.stdout.strip()}")
-        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), "앱"], timeout=120)
+        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), ""], timeout=120)
         if wasm.returncode != 0:
             return fail("E_DDN_LOCAL_PROJECT_WASM_PARITY_RUNNER", f"{label}: {wasm.stderr.strip() or wasm.stdout.strip()}")
         if cli.stdout != wasm.stdout:
@@ -954,6 +866,8 @@ def check_wasm_virtual_project_run_parity() -> int:
         if cli.stdout != expected:
             return fail("E_DDN_LOCAL_PROJECT_WASM_PARITY_EXPECTED", f"{label}: {cli.stdout}")
         doc = json.loads(expected)
+        if doc.get("output_rows") != output_rows:
+            return fail("E_DDN_LOCAL_PROJECT_WASM_PARITY_OUTPUT", f"{label}: {doc.get('output_rows')!r}")
         if doc.get("runtime_output_log_texts") != output_rows:
             return fail("E_DDN_LOCAL_PROJECT_WASM_PARITY_RUNTIME_OUTPUT", f"{label}: {doc.get('runtime_output_log_texts')!r}")
         if not str(doc.get("runtime_state_hash", "")).strip():
@@ -989,14 +903,14 @@ def check_alias_spacing_runtime_product() -> int:
         ("normal", normal_fixture, normal_expected),
         ("spacing", spacing_fixture, spacing_expected),
     ]:
-        proc = project_cli(["project-run", "--virtual", str(fixture), "--target", "앱", "--inspect-graph"], timeout=180)
+        proc = public_cli(["작품실행", "--virtual", str(fixture), "--inspect-graph"], timeout=180)
         if proc.returncode != 0:
             return fail("E_DDN_LOCAL_PROJECT_ALIAS_SPACING_CLI", f"{label}: {proc.stderr.strip() or proc.stdout.strip()}")
         actual = json.loads(proc.stdout)
         if actual != expected:
             return fail("E_DDN_LOCAL_PROJECT_ALIAS_SPACING_EXPECTED", label)
-        if actual.get("runtime_output_log_texts") != ["7", "10"]:
-            return fail("E_DDN_LOCAL_PROJECT_ALIAS_SPACING_OUTPUT", f"{label}: {actual.get('runtime_output_log_texts')!r}")
+        if actual.get("output_rows") != ["7", "10"]:
+            return fail("E_DDN_LOCAL_PROJECT_ALIAS_SPACING_OUTPUT", f"{label}: {actual.get('output_rows')!r}")
         prep_rc = check_execution_preparation(actual, f"alias-{label}")
         if prep_rc:
             return prep_rc
@@ -1029,7 +943,7 @@ def check_alias_spacing_runtime_product() -> int:
 
     wasm_docs = []
     for label, fixture in [("normal", normal_fixture), ("spacing", spacing_fixture)]:
-        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), "앱"], timeout=120)
+        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), ""], timeout=120)
         if wasm.returncode != 0:
             return fail("E_DDN_LOCAL_PROJECT_ALIAS_SPACING_WASM", f"{label}: {wasm.stderr.strip() or wasm.stdout.strip()}")
         wasm_docs.append(json.loads(wasm.stdout))
@@ -1087,12 +1001,12 @@ def check_alias_string_comment_negative_control() -> int:
     with tempfile.TemporaryDirectory(prefix="ddn-alias-comment-") as tmp:
         fixture = Path(tmp) / "project.json"
         fixture.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        proc = project_cli(["project-run", "--virtual", str(fixture), "--target", "앱", "--inspect-graph"], timeout=180)
+        proc = public_cli(["작품실행", "--virtual", str(fixture), "--inspect-graph"], timeout=180)
     if proc.returncode != 0:
         return fail("E_DDN_LOCAL_PROJECT_ALIAS_COMMENT_CLI", proc.stderr.strip() or proc.stdout.strip())
     doc = json.loads(proc.stdout)
-    if doc.get("runtime_output_log_texts") != ["운동.속도구하기", "7"]:
-        return fail("E_DDN_LOCAL_PROJECT_ALIAS_COMMENT_OUTPUT", repr(doc.get("runtime_output_log_texts")))
+    if doc.get("output_rows") != ["운동.속도구하기", "7"]:
+        return fail("E_DDN_LOCAL_PROJECT_ALIAS_COMMENT_OUTPUT", repr(doc.get("output_rows")))
     linked = str(doc.get("linked_execution_source", ""))
     if '"운동.속도구하기"' not in linked:
         return fail("E_DDN_LOCAL_PROJECT_ALIAS_STRING_PRESERVED", linked)
@@ -1116,6 +1030,8 @@ def check_project_runtime_parity_negative_controls() -> int:
     trace_rc = check_project_observation_trace(value_doc, "mutated-value")
     if trace_rc:
         return trace_rc
+    if value_doc.get("output_rows") != ["8", "10"]:
+        return fail("E_DDN_LOCAL_PROJECT_RUNTIME_NEG_VALUE_OUTPUT", repr(value_doc.get("output_rows")))
     if value_doc.get("runtime_output_log_texts") != ["8", "10"]:
         return fail("E_DDN_LOCAL_PROJECT_RUNTIME_NEG_VALUE_RUNTIME_OUTPUT", repr(value_doc.get("runtime_output_log_texts")))
     if value_doc.get("runtime_final_row", {}).get("속도구하기") != 8.0:
@@ -1143,6 +1059,8 @@ def check_project_runtime_parity_negative_controls() -> int:
     trace_rc = check_project_observation_trace(output_doc, "output-row-removal")
     if trace_rc:
         return trace_rc
+    if output_doc.get("output_rows") != ["7"]:
+        return fail("E_DDN_LOCAL_PROJECT_RUNTIME_NEG_OUTPUT_ROWS", repr(output_doc.get("output_rows")))
     if output_doc.get("runtime_output_log_texts") != ["7"]:
         return fail("E_DDN_LOCAL_PROJECT_RUNTIME_NEG_RUNTIME_ROWS", repr(output_doc.get("runtime_output_log_texts")))
     for key in [
@@ -1158,14 +1076,14 @@ def check_project_runtime_parity_negative_controls() -> int:
         return official_rc
 
     cli_error, wasm_error = run_virtual_project_error(base_payload, "없는목표")
-    if "E_PROJECT_TARGET_MISSING" not in cli_error:
+    if "E_PROJECT_START_OVERRIDE" not in cli_error:
         return fail("E_DDN_LOCAL_PROJECT_RUNTIME_NEG_TARGET_CLI", cli_error.strip())
-    if "E_PROJECT_TARGET_MISSING" not in wasm_error:
+    if "E_PROJECT_START_OVERRIDE" not in wasm_error:
         return fail("E_DDN_LOCAL_PROJECT_RUNTIME_NEG_TARGET_WASM", wasm_error.strip())
     return 0
 
 
-def check_real_linked_summary_control() -> int:
+def check_fake_summary_negative_control() -> int:
     payload = {
         "schema": "ddn.virtual_project_source.v1",
         "kind": "seamgrim.local_project_tree.v0",
@@ -1200,19 +1118,18 @@ def check_real_linked_summary_control() -> int:
     with tempfile.TemporaryDirectory(prefix="ddn-fake-summary-") as tmp:
         fixture = Path(tmp) / "project.json"
         fixture.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        cli = project_cli(["project-run", "--virtual", str(fixture), "--target", "앱", "--inspect-graph", "--inspect-lock"], timeout=180)
-        if cli.returncode != 0:
-            return fail("E_DDN_LOCAL_PROJECT_REAL_SUMMARY_CLI", cli.stderr.strip() or cli.stdout)
-        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), "앱"], timeout=120)
-        if wasm.returncode != 0:
-            return fail("E_DDN_LOCAL_PROJECT_REAL_SUMMARY_WASM", wasm.stderr.strip() or wasm.stdout)
-        if cli.stdout != wasm.stdout:
-            return fail("E_DDN_LOCAL_PROJECT_REAL_SUMMARY_PARITY", "CLI/WASM bytes differ")
-        doc = json.loads(cli.stdout)
-        if doc.get("frontdoor") != "ddn.project-run.v1":
-            return fail("E_DDN_LOCAL_PROJECT_REAL_SUMMARY_FRONTDOOR", repr(doc.get("frontdoor")))
-        if doc.get("runtime_output_log_texts") != ["99"]:
-            return fail("E_DDN_LOCAL_PROJECT_REAL_SUMMARY_OUTPUT", repr(doc.get("runtime_output_log_texts")))
+        cli = public_cli(["작품실행", "--virtual", str(fixture), "--inspect-graph", "--inspect-lock"], timeout=180)
+        combined = f"{cli.stdout}\n{cli.stderr}"
+        if cli.returncode == 0:
+            return fail("E_DDN_LOCAL_PROJECT_FAKE_SUMMARY_CLI_EXIT", cli.stdout)
+        if "E_PROJECT_RUNTIME" not in combined or ("E_PARSE" not in combined and "파싱 실패" not in combined):
+            return fail("E_DDN_LOCAL_PROJECT_FAKE_SUMMARY_CLI_CODE", combined.strip())
+        wasm = run(["node", "tests/ddn_local_project_graph_runner.mjs", "run", str(fixture), ""], timeout=120)
+        combined_wasm = f"{wasm.stdout}\n{wasm.stderr}"
+        if wasm.returncode == 0:
+            return fail("E_DDN_LOCAL_PROJECT_FAKE_SUMMARY_WASM_EXIT", wasm.stdout)
+        if "E_PROJECT_RUNTIME" not in combined_wasm or ("E_PARSE" not in combined_wasm and "파싱 실패" not in combined_wasm):
+            return fail("E_DDN_LOCAL_PROJECT_FAKE_SUMMARY_WASM_CODE", combined_wasm.strip())
     return 0
 
 
@@ -1241,7 +1158,7 @@ def main() -> int:
         check_alias_spacing_runtime_product,
         check_alias_string_comment_negative_control,
         check_project_runtime_parity_negative_controls,
-        check_real_linked_summary_control,
+        check_fake_summary_negative_control,
         check_docs_ssot_clean,
     ):
         rc = check()

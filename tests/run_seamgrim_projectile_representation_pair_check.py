@@ -2,20 +2,20 @@
 from __future__ import annotations
 
 import json
-import os
-import re
 import subprocess
+from shutil import copyfile
 import tempfile
 from pathlib import Path
 
+from _run_pack_golden_impl import ensure_common_cli_bin, prepare_recording_project
+
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_projectile_representation_pair_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_projectile_representation_pair_v1"
 LESSON = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "rep_phys_projectile_xy_v1"
 PAIR = LESSON / "representation_pair.detjson"
 DECLARATIVE = LESSON / "projectile_seum_s2.ddn"
 SOLVEPLAN = LESSON / "projectile_seum_s2.solveplan.detjson"
 EXPLICIT = LESSON / "lesson.ddn"
-STATE_HASH_RE = re.compile(r"^state_hash=(blake3:[0-9a-f]{64})$", re.MULTILINE)
 
 
 def fail(code: str, message: str) -> int:
@@ -27,10 +27,10 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def run(cmd: list[str], *, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+def run(cmd: list[str], *, cwd: Path = ROOT, timeout: int = 300) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
-        cwd=ROOT,
+        cwd=cwd,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -38,18 +38,6 @@ def run(cmd: list[str], *, timeout: int = 300) -> subprocess.CompletedProcess[st
         stderr=subprocess.STDOUT,
         timeout=timeout,
     )
-
-
-def resolve_teul() -> Path | None:
-    proc = run(["cargo", "metadata", "--no-deps", "--format-version", "1", "--manifest-path", "tools/teul-cli/Cargo.toml"], timeout=120)
-    if proc.returncode != 0:
-        return None
-    payload = json.loads(proc.stdout)
-    target = Path(str(payload.get("target_directory", "")))
-    if not target.is_absolute():
-        target = (ROOT / target).resolve()
-    binary = target / "debug" / ("teul-cli.exe" if os.name == "nt" else "teul-cli")
-    return binary if binary.exists() else None
 
 
 def check_contract_and_pair() -> int:
@@ -84,8 +72,8 @@ def check_contract_and_pair() -> int:
         return fail("E_REP_PAIR_OVERCLAIM", repr({key: pair.get(key) for key in expected_false}))
     if pair.get("equivalence_status") != "not_asserted" or pair.get("right", {}).get("runtime_execution") != "not_landed":
         return fail("E_REP_PAIR_RUNTIME_BOUNDARY", repr(pair.get("right")))
-    if pair.get("right", {}).get("product_entrypoint") != "teul-cli run --solveplan-out":
-        return fail("E_REP_PAIR_ENTRYPOINT", repr(pair.get("right")))
+    if pair.get("right", {}).get("solveplan_path") != SOLVEPLAN.relative_to(ROOT).as_posix():
+        return fail("E_REP_PAIR_SOLVEPLAN_INPUT", repr(pair.get("right")))
     review = pair.get("review_boundary", {})
     if review != {
         "human_can_compare_meaning": True,
@@ -97,18 +85,25 @@ def check_contract_and_pair() -> int:
     return 0
 
 
-def check_solveplan(teul: Path) -> int:
-    expected_bytes = SOLVEPLAN.read_bytes()
+def run_teaching_source(cli: Path, source: Path, project: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    copyfile(source, project / source.name)
+    return run(
+        [str(cli), "run-closed-project-default", source.name, "--trace-tier", "T-PATCH", *args],
+        cwd=project, timeout=180,
+    )
+
+
+def check_solveplan(cli: Path, project: Path) -> int:
+    expected_bytes = SOLVEPLAN.read_bytes().replace(b"\r\n", b"\n")
     generated: list[bytes] = []
-    with tempfile.TemporaryDirectory(prefix="ddn_projectile_pair_") as tmp:
-        for index in range(2):
-            out = Path(tmp) / f"solveplan_{index}.detjson"
-            proc = run([str(teul), "run", str(DECLARATIVE), "--solveplan-out", str(out)], timeout=180)
-            if proc.returncode != 0 or not out.exists():
-                return fail("E_REP_PAIR_SOLVEPLAN_RUN", proc.stdout.strip())
-            generated.append(out.read_bytes())
+    for index in range(2):
+        out = project / f"solveplan_{index}.detjson"
+        proc = run_teaching_source(cli, DECLARATIVE, project, "--solveplan-out", out.name)
+        if proc.returncode != 0 or not out.exists():
+            return fail("E_REP_PAIR_SOLVEPLAN_RUN", proc.stdout.strip())
+        generated.append(out.read_bytes())
     if generated[0] != generated[1] or generated[0] != expected_bytes:
-        return fail("E_REP_PAIR_SOLVEPLAN_BYTES", "generated SolvePlan is not byte deterministic")
+        return fail("E_REP_PAIR_SOLVEPLAN_BYTES", "generated SolvePlan differs from the tracked LF golden")
 
     artifact = json.loads(expected_bytes.decode("utf-8"))
     pair = json.loads(read(PAIR))
@@ -122,18 +117,22 @@ def check_solveplan(teul: Path) -> int:
     return 0
 
 
-def check_explicit_runtime(teul: Path) -> int:
-    expected_card = json.loads(read(ROOT / "pack" / "onmungchi_10_worlds_pilot_v1" / "cards" / "physics_projectile_v1.detjson"))
+def check_explicit_runtime(cli: Path, project: Path) -> int:
+    expected_card = json.loads(read(ROOT / "tests" / "pack" / "onmungchi_10_worlds_pilot_v1" / "cards" / "physics_projectile_v1.detjson"))
     expected_hash = expected_card.get("execution_evidence", {}).get("state_hash")
     hashes: list[str] = []
     for _ in range(2):
-        proc = run([str(teul), "run", str(EXPLICIT), "--madi", "240"], timeout=180)
+        proc = run_teaching_source(cli, EXPLICIT, project, "--madi", "240")
         if proc.returncode != 0:
             return fail("E_REP_PAIR_EXPLICIT_RUN", proc.stdout.strip())
-        match = STATE_HASH_RE.search(proc.stdout)
-        if not match:
-            return fail("E_REP_PAIR_EXPLICIT_HASH", proc.stdout.strip())
-        hashes.append(match.group(1))
+        try:
+            summary = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return fail("E_REP_PAIR_EXPLICIT_SUMMARY", proc.stdout.strip())
+        state_hash = summary.get("state_hash")
+        if summary.get("ticks_run") != 240 or not isinstance(state_hash, str) or not state_hash.startswith("blake3:"):
+            return fail("E_REP_PAIR_EXPLICIT_SUMMARY", repr((summary.get("ticks_run"), state_hash)))
+        hashes.append(state_hash)
     if len(set(hashes)) != 1 or hashes[0] != expected_hash:
         return fail("E_REP_PAIR_EXPLICIT_DETERMINISM", f"{hashes} != {expected_hash}")
     return 0
@@ -148,13 +147,14 @@ def main() -> int:
     rc = check_contract_and_pair()
     if rc:
         return rc
-    teul = resolve_teul()
-    if teul is None:
-        return fail("E_REP_PAIR_TEUL", "teul-cli binary missing")
-    for check in (check_solveplan, check_explicit_runtime):
-        rc = check(teul)
-        if rc:
-            return rc
+    cli = ensure_common_cli_bin(ROOT)
+    with tempfile.TemporaryDirectory(prefix="ddn_projectile_pair_") as tmp:
+        project = Path(tmp)
+        prepare_recording_project(ROOT, project, "projectile-teaching", trace_tier="T-PATCH")
+        for check in (check_solveplan, check_explicit_runtime):
+            rc = check(cli, project)
+            if rc:
+                return rc
     gates = [
         (["node", "tests/seamgrim_projectile_representation_pair_runner.mjs"], "E_REP_PAIR_BROWSER", 150),
         (["python", "tests/run_pack_golden.py", "seamgrim_projectile_representation_pair_v1", "sim_ode_vector_v1"], "E_REP_PAIR_GOLDEN", 300),

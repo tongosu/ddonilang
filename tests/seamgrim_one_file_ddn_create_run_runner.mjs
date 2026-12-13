@@ -141,7 +141,7 @@ async function main() {
       status: document.querySelector("[data-testid='project-save-status']")?.textContent ?? "",
     }));
     assert(edited.source.includes("직접 쓴 한 파일"), "edited native one-file source not reflected");
-    assert(!edited.status.includes("서버 저장 완료"), `local-only native draft mislabeled as server saved: ${edited.status}`);
+    assert(!edited.status.includes("server saved"), `local-only native draft mislabeled as server saved: ${edited.status}`);
 
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForFunction(() => Boolean(window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()));

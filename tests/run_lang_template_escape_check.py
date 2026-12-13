@@ -6,9 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "lang_template_escape_v1"
+PACK = ROOT / "tests" / "pack" / "lang_template_escape_v1"
 
 
 def _sort_json(value):
@@ -48,33 +50,18 @@ def main() -> int:
     contract = json.loads((PACK / "contract.detjson").read_text(encoding="utf-8"))
     for case in contract["valid_cases"]:
         input_path = PACK / case["input"]
-        run = _run([
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            "run",
-            str(input_path),
-        ])
+        run = _run(build_common_cli_cmd(Path(__file__).resolve().parents[1], ["run", str(input_path)]))
         if run.returncode != 0:
             return fail(f"{case['id']} run failed: {(run.stderr or run.stdout).strip()}")
         actual_stdout = _stdout_lines(run.stdout)
         if actual_stdout != case["expected_stdout"]:
             return fail(f"{case['id']} stdout mismatch: {actual_stdout}")
-        canon = _run([
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        canon = _run(build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "canon",
             str(input_path),
             "--emit",
             "ddn",
-        ])
+        ]))
         if canon.returncode != 0:
             return fail(f"{case['id']} canon failed: {(canon.stderr or canon.stdout).strip()}")
         for token in case["expected_canon_tokens"]:
@@ -82,16 +69,10 @@ def main() -> int:
                 return fail(f"{case['id']} canon token missing: {token}\n{canon.stdout}")
 
     for case in contract["invalid_cases"]:
-        bad = _run([
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        bad = _run(build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "run",
             str(PACK / case["input"]),
-        ])
+        ]))
         if bad.returncode == 0:
             return fail(f"{case['id']} unexpectedly passed")
         if case["expected_error"] not in f"{bad.stderr}\n{bad.stdout}":

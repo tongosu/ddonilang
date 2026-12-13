@@ -10,10 +10,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "nurigym_training_workflow_v1"
+PACK = ROOT / "tests" / "pack" / "nurigym_training_workflow_v1"
 CONTRACT = PACK / "contract.detjson"
 WORKFLOW = PACK / "workflow.detjson"
-V25 = ROOT / "pack" / "v25_first_ai_production_path_v1"
+V25 = ROOT / "tests" / "pack" / "v25_first_ai_production_path_v1"
 
 
 def fail(message: str) -> None:
@@ -73,8 +73,8 @@ def check_required_files() -> None:
         ROOT / "tests" / "run_train_eval_provenance_check.py",
         ROOT / "tests" / "run_v25_first_ai_production_path_pack_check.py",
         ROOT / "tests" / "run_roadmap_v2_a3_nurigym_python_web_parity_check.py",
-        ROOT / "pack" / "nuri_gym_dataset_registry_v1" / "golden.jsonl",
-        ROOT / "pack" / "nurigym_python_web_parity_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_dataset_registry_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nurigym_python_web_parity_v1" / "golden.jsonl",
     ]:
         require_file(path)
 

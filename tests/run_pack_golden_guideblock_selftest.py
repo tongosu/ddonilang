@@ -11,6 +11,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from _pack_golden_paths import pack_golden_scratch_root
+
 from _run_pack_golden_impl import run_guideblock_case, validate_guideblock_case_contract
 
 PROGRESS_ENV_KEY = "DDN_CI_PACK_GOLDEN_GUIDEBLOCK_SELFTEST_PROGRESS_JSON"
@@ -133,8 +135,7 @@ def write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def build_negative_case_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_negative_case_pack(pack_dir: Path) -> Path:
     case_rel = "c01_forced_meta_mismatch/case.detjson"
     case_path = pack_dir / case_rel
     input_path = pack_dir / "c01_forced_meta_mismatch" / "input.ddn"
@@ -161,8 +162,7 @@ def build_negative_case_pack(root: Path, pack_name: str) -> Path:
     return pack_dir
 
 
-def build_invalid_contract_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_invalid_contract_pack(pack_dir: Path) -> Path:
     case_rel = "c01_invalid_expect_meta_type/case.detjson"
     case_path = pack_dir / case_rel
     input_path = pack_dir / "c01_invalid_expect_meta_type" / "input.ddn"
@@ -241,7 +241,7 @@ def main() -> int:
     }
     complete_probe("load_case")
     start_probe("run_guideblock_case")
-    ok, expected, got, detail, actual = run_guideblock_case(root, root / "pack" / "guideblock_keys_basics", 3, case_doc)
+    ok, expected, got, detail, actual = run_guideblock_case(root, root / "tests" / "pack" / "guideblock_keys_basics", 3, case_doc)
     complete_probe("run_guideblock_case")
     start_probe("validate_success")
     if not ok:
@@ -255,11 +255,11 @@ def main() -> int:
 
     # case 2: intentionally wrong expectation must fail
     temp_name = f"_tmp_guideblock_selftest_{uuid.uuid4().hex[:8]}"
-    temp_dir = root / "pack" / temp_name
+    temp_dir = pack_golden_scratch_root() / temp_name
     try:
         start_case("fail.negative_case")
         start_probe("build_negative_case_pack")
-        build_negative_case_pack(root, temp_name)
+        build_negative_case_pack(temp_dir)
         complete_probe("build_negative_case_pack")
         start_probe("load_case")
         case_doc = json.loads((temp_dir / "golden.jsonl").read_text(encoding="utf-8").strip())
@@ -299,11 +299,11 @@ def main() -> int:
 
     # case 3: invalid expect.meta contract must fail before execution
     temp_name_contract = f"_tmp_guideblock_selftest_contract_{uuid.uuid4().hex[:8]}"
-    temp_dir_contract = root / "pack" / temp_name_contract
+    temp_dir_contract = pack_golden_scratch_root() / temp_name_contract
     try:
         start_case("fail.invalid_contract")
         start_probe("build_invalid_contract_pack")
-        build_invalid_contract_pack(root, temp_name_contract)
+        build_invalid_contract_pack(temp_dir_contract)
         complete_probe("build_invalid_contract_pack")
         start_probe("load_case")
         case_doc = json.loads((temp_dir_contract / "golden.jsonl").read_text(encoding="utf-8").strip())

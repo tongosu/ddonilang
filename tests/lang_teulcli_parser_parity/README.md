@@ -1,38 +1,17 @@
-# Lang Teul-CLI Parser Parity
+# 공용 CLI 정본화 표면 검사
 
 ## Stable Contract
 
-- 목적:
-  - `tool canon` frontdoor와 `teul-cli canon` frontdoor가 현재 고정한 parser/canon surface 4건에서 같은 accept/canonicalization/warning을 보인다는 점을 고정한다.
-  - 이 문서는 parser/canon surface의 shared parity 4건을 기록한다.
-- compared frontdoors:
-  - `tool/src/main.rs`
-  - `tools/teul-cli/src/cli/canon.rs`
-  - `tools/teul-cli/src/canon.rs`
-- shared parity:
-  - `채비:` 블록 헤더는 두 frontdoor 모두 입력으로 수용하고 `채비 {`로 정본화한다.
-  - `보개장면`은 두 frontdoor 모두 `보개마당`으로 정본화하고 `W_BOGAE_MADANG_ALIAS_DEPRECATED` 경고를 남긴다.
-  - `구성`은 두 frontdoor 모두 `짜임`으로 정본화하고 `W_JJAIM_ALIAS_DEPRECATED` 경고를 남긴다.
-  - `채비` 선언값의 `조건 { ... }` alias는 두 frontdoor 모두 `매김`으로 수용해 정본화한다.
-- selftest:
-  - `python tests/run_lang_teulcli_parser_parity_selftest.py`
-  - `python tests/run_lang_surface_family_selftest.py`
-  - `python tests/run_lang_surface_family_contract_selftest.py`
-  - `python tests/run_lang_surface_family_contract_summary_selftest.py`
-  - `python tests/run_ci_sanity_gate.py --profile core_lang`
+공용 관리 CLI의 `canon --emit ddn`을 실행해 정본 원문과 경고를 고정한다. 실행 등록과 정본화는 `tools/common-cli/tool/src/canon_cli.rs`와 `tools/common-cli/tool/src/canon/`가 맡는다.
 
-## Cases
+- `채비:`는 `채비 {`로 정본화하고 `W_BLOCK_HEADER_COLON_DEPRECATED`를 낸다.
+- `보개장면`은 `보개마당`으로 정본화하고 `W_BOGAE_MADANG_ALIAS_DEPRECATED`를 낸다.
+- `구성`은 `짜임`으로 정본화하고 `W_JJAIM_ALIAS_DEPRECATED`를 낸다.
+- `채비` 선언값의 `조건 { ... }`은 `매김`으로 정본화한다.
+- 훅 별칭은 `(시작)할때`·`(매마디)마다`로 정본화한다.
+- `(3마디)마다`는 유지한다. 콜론을 넣은 입력은 원문 통과 경고 `W_CANON_PASSTHROUGH`를 확인한다.
 
-- parity:
-  - `block_header_colon_deprecated`
-  - `bogae_madang_alias_parity`
-  - `jjaim_alias_warning_parity`
-  - `decl_maegim_alias_parity`
+검사 명령은 `python tests/run_lang_teulcli_parser_parity_selftest.py`다. 상위 표면 계약은 `tests/lang_surface_family/README.md`에 연결돼 있다.
 
-## Consumer Surface
-
-- upstream family:
-  - `tests/lang_surface_family/README.md`
-  - `python tests/run_lang_surface_family_selftest.py`
-- direct selftest:
-  - `python tests/run_lang_teulcli_parser_parity_selftest.py`
+- 상위 목록 검사 `python tests/run_lang_surface_family_selftest.py`
+- 상위 실행 검사 `python tests/run_lang_surface_family_contract_selftest.py`

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_MA3_NEXT_DEVELOPMENT_QUEUE_REBASE_V1.md"
 REPORT = ROOT / "docs" / "studio" / "MA3_NEXT_DEVELOPMENT_QUEUE_REBASE_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "studio_ma3_next_development_queue_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "studio_ma3_next_development_queue_rebase_v1"
 QUEUE = PACK / "ma3_next_development_queue_rebase.detjson"
 CHECKER = ROOT / "tests" / "run_studio_ma3_next_development_queue_rebase_check.py"
 UI = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "studio_ma3_next_development_queue_rebase.js"
@@ -20,7 +20,7 @@ HTML = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "index.html"
 STYLES = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "styles.css"
 DEV_SURFACES_CSS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "dev_surfaces.css"
 RUNNER = ROOT / "tests" / "studio_ma3_next_development_queue_rebase_runner.mjs"
-SOURCE_LOCK = ROOT / "pack" / "studio_next_roadmap_v2_coordinate_lock_v1" / "next_roadmap_v2_coordinate_lock.detjson"
+SOURCE_LOCK = ROOT / "tests" / "pack" / "studio_next_roadmap_v2_coordinate_lock_v1" / "next_roadmap_v2_coordinate_lock.detjson"
 NEXT = "STUDIO_TEACHER_FEEDBACK_SURFACE_PREVIEW_V1"
 
 

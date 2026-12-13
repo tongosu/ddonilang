@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
 PROJECT_STORE_PATH = TOOLS / "project_store.py"
 SERVER = TOOLS / "ddn_exec_server.py"
-PACK = ROOT / "pack" / "seamgrim_actual_container_rehearsal_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_actual_container_rehearsal_v1"
 
 
 def fail(code: str, message: str) -> int:

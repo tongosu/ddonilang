@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "나-0_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_na0_stdlib_candidate_list_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_na0_stdlib_candidate_list_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -114,12 +114,12 @@ def check_docs() -> None:
         RECONCILIATION,
         ROOT / "docs" / "status" / "STDLIB_IMPL_MATRIX.md",
         ROOT / "docs" / "status" / "STDLIB_PACK_COVERAGE.md",
-        ROOT / "pack" / "stdlib_text_basics" / "golden.jsonl",
-        ROOT / "pack" / "stdlib_charim_basics" / "golden.jsonl",
-        ROOT / "pack" / "stdlib_range_basics" / "golden.jsonl",
-        ROOT / "pack" / "stdlib_math_basics" / "golden.jsonl",
-        ROOT / "pack" / "stdlib_map_basics" / "golden.jsonl",
-        ROOT / "pack" / "stdlib_1_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_text_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_charim_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_range_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_math_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_map_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "stdlib_1_v1" / "golden.jsonl",
         ROOT / "tests" / "run_stdlib_catalog_check.py",
         ROOT / "tests" / "run_stdlib_1_check.py",
     ]:

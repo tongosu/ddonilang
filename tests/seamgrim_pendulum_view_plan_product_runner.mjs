@@ -176,17 +176,6 @@ async function waitForPausedWorldDraw(page) {
   throw new Error("world draw payload did not stabilize after pause");
 }
 
-async function pauseRunningOrAcceptComplete(page) {
-  const status = await page.evaluate(() => document.querySelector("#screen-run")?.dataset?.engineStatus ?? "");
-  if (status === "running") {
-    const pause = page.locator("#btn-pause");
-    assert(await pause.isEnabled(), "pause must be enabled while execution is running");
-    await pause.click();
-  } else {
-    assert(["paused", "done"].includes(status), `unexpected execution lifecycle before evidence: ${status}`);
-  }
-}
-
 async function readState(page) {
   return page.evaluate(() => {
     const root = document.querySelector("#screen-run");
@@ -218,28 +207,19 @@ async function main() {
     installFailureCapture(page, failures);
     await page.goto(`${baseUrl}${PROJECT_URL}?tab=studio&lesson=${LESSON_ID}`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#screen-run:not(.hidden)", { state: "visible", timeout: 20_000 });
-    try {
-      await page.waitForFunction(() => {
-        const root = document.querySelector("#screen-run");
-        const report = window.__SEAMGRIM_VIEW_PLAN_RUNTIME__;
-        return root?.dataset?.viewPlanRuntime === "1"
-          && root?.dataset?.mainVisualMode === "space2d"
-          && root?.dataset?.viewPlanBindingMode === "explicit"
-          && root?.dataset?.mainViewSource === "view_plan"
-          && Number(root?.dataset?.mainShapeCount ?? 0) >= 7
-          && report?.binding_mode === "explicit"
-          && report?.graph_current_point;
-      }, null, { timeout: 30_000 });
-    } catch (error) {
-      const diagnostic = await page.evaluate(() => ({
-        root: { ...(document.querySelector("#screen-run")?.dataset ?? {}) },
-        report: window.__SEAMGRIM_VIEW_PLAN_RUNTIME__ ?? null,
-      }));
-      diagnostic.failures = failures;
-      throw new Error(`pendulum view-plan readiness timeout: ${JSON.stringify(diagnostic)}`, { cause: error });
-    }
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#screen-run");
+      const report = window.__SEAMGRIM_VIEW_PLAN_RUNTIME__;
+      return root?.dataset?.viewPlanRuntime === "1"
+        && root?.dataset?.mainVisualMode === "space2d"
+        && root?.dataset?.viewPlanBindingMode === "explicit"
+        && root?.dataset?.mainViewSource === "view_plan"
+        && Number(root?.dataset?.mainShapeCount ?? 0) >= 7
+        && report?.binding_mode === "explicit"
+        && report?.graph_current_point;
+    }, null, { timeout: 30_000 });
 
-    await pauseRunningOrAcceptComplete(page);
+    await page.locator("#btn-pause").click();
     await waitForPausedWorldDraw(page);
 
     const initial = await readState(page);
@@ -299,17 +279,12 @@ async function main() {
     const roundtrip = await readState(page);
     assert(roundtrip.root.viewPlanHash === baseFitViewPlanHash, "fit camera frame series/hash not replay-stable");
 
-    const stepButton = page.locator("#btn-step");
-    if (await stepButton.isEnabled()) {
-      await stepButton.click();
-      await page.waitForTimeout(600);
-      const stepped = await readState(page);
-      assert(stepped.report?.time !== initial.report?.time || stepped.report?.theta !== initial.report?.theta, "step did not advance view plan same-tick report");
-      assert(near(stepped.report?.graph_current_point?.x, stepped.report?.time), "stepped graph cursor x mismatch");
-      assert(near(stepped.report?.graph_current_point?.y, stepped.report?.theta), "stepped graph cursor y mismatch");
-    } else {
-      assert(initial.root.engineStatus === "done", `disabled step requires completed execution: ${initial.root.engineStatus}`);
-    }
+    await page.locator("#btn-step").click();
+    await page.waitForTimeout(600);
+    const stepped = await readState(page);
+    assert(stepped.report?.time !== initial.report?.time || stepped.report?.theta !== initial.report?.theta, "step did not advance view plan same-tick report");
+    assert(near(stepped.report?.graph_current_point?.x, stepped.report?.time), "stepped graph cursor x mismatch");
+    assert(near(stepped.report?.graph_current_point?.y, stepped.report?.theta), "stepped graph cursor y mismatch");
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(250);

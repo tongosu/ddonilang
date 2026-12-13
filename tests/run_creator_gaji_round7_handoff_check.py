@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "creator_gaji_round7_handoff_v1"
+PACK = ROOT / "tests" / "pack" / "creator_gaji_round7_handoff_v1"
 AGGREGATE = PACK / "r0_r7_aggregate.detjson"
 IMPL_REPORT = ROOT / "docs" / "reports" / "impl" / "REPORT_CREATOR_GAJI_ROUND0_GREEN_BASELINE_V1_20260717.md"
 AUDIT_REQUEST = ROOT / "docs" / "reports" / "audit" / "REQUEST_CREATOR_GAJI_ROUND0_GREEN_BASELINE_INDEPENDENT_REVIEW_V1_20260717.md"

@@ -4,15 +4,10 @@
 - 이 계약면은 보개 alias family의 viewer/export downstream 소비면이다.
 - 상위 family:
   - `tests/bogae_alias_family/README.md`
-- runtime/viewer surface:
-  - `pack/bogae_web_viewer_v1/README.md`
-  - `tools/teul-cli/tests/golden/W13/W13_G02_view_detbin_pipeline/main.ddn`
-- export surface:
-  - `pack/bogae_web_out_determinism/README.md`
-  - `pack/bogae_web_out_determinism/golden/webout_001_manifest_hash.test.json`
-- 규칙:
-  - viewer surface는 canonical `보개_그림판_가로/세로`, `보개_바탕색`, `보개_그림판_목록`, `결` line을 소비한다.
-  - export surface는 canonical `생김새.결`와 `살림.보개_*` line을 소비하고 manifest hash fixture를 고정한다.
+- 현행 실행 검사: `tests/pack/bogae_web_viewer_v1/README.md`
+  - 공개 V25의 명시 보기 선택에서 다각형과 글을 담은 장면 투영을 확인한다.
+  - 이전 웹 보기·내보내기 옵션은 공개 V25에서 거부한다.
+- 이전 파일 내보내기 기록: `tests/pack/bogae_web_out_determinism/README.md`
 
 ## Checks
 - `python tests/run_bogae_alias_viewer_family_selftest.py`

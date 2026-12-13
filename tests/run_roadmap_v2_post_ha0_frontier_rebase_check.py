@@ -17,7 +17,7 @@ CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
-PACK = ROOT / "pack" / "roadmap_v2_post_ha0_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_post_ha0_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 NEXT_FRONTIER = PACK / "next_frontier.detjson"
 
@@ -85,9 +85,9 @@ def check_files() -> None:
         CONTRACT,
         NEXT_FRONTIER,
         ROOT / "docs" / "status" / "roadmap_v2" / "하-0_RECONCILIATION_REPORT_20260609.md",
-        ROOT / "pack" / "edu_s1_function_graph" / "meta.toml",
-        ROOT / "pack" / "edu_p1_constant_accel" / "meta.toml",
-        ROOT / "pack" / "edu_e1_supply_demand_tax" / "meta.toml",
+        ROOT / "tests" / "pack" / "edu_s1_function_graph" / "meta.toml",
+        ROOT / "tests" / "pack" / "edu_p1_constant_accel" / "meta.toml",
+        ROOT / "tests" / "pack" / "edu_e1_supply_demand_tax" / "meta.toml",
         ROOT / "tests" / "run_roadmap_v2_ha0_education_curriculum_template_matrix_reconciliation_check.py",
     ]:
         require_file(path)

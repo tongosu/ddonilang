@@ -69,7 +69,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != EXPECTED_STDOUT[pack]:
@@ -85,17 +85,17 @@ def run(args: list[str]) -> None:
 def main() -> None:
     require_file(ROOT / "STD_GRID_GAME_BOGAE_FINITE_LIVE_LOOP_V1.md")
     require_file(ROOT / "tests" / "run_std_grid_game_bogae_finite_live_loop_check.py")
-    require_file(ROOT / "pack" / "std_grid_game_bogae_finite_live_loop_closure_v1" / "contract.detjson")
+    require_file(ROOT / "tests" / "pack" / "std_grid_game_bogae_finite_live_loop_closure_v1" / "contract.detjson")
 
     for pack in ALL_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         for filename in ["README.md", "input.ddn", "golden.jsonl", "contract.detjson"]:
             require_file(pack_dir / filename)
         require_stdout(pack)
 
-    hold_contract = read_json(ROOT / "pack" / HOLD / "contract.detjson")
+    hold_contract = read_json(ROOT / "tests" / "pack" / HOLD / "contract.detjson")
     if hold_contract.get("schema") != "ddn.std_grid_game_hold_queue.pack.contract.v1":
         fail("hold contract schema mismatch")
     if hold_contract.get("representation", {}).get("__종류") != "std_grid_game_hold_queue":
@@ -103,7 +103,7 @@ def main() -> None:
     if hold_contract.get("session_integration") is not False:
         fail("hold must remain external to session in V1")
 
-    ghost_contract = read_json(ROOT / "pack" / GHOST / "contract.detjson")
+    ghost_contract = read_json(ROOT / "tests" / "pack" / GHOST / "contract.detjson")
     if ghost_contract.get("schema") != "ddn.std_grid_game_ghost_piece.pack.contract.v1":
         fail("ghost contract schema mismatch")
     colors = ghost_contract.get("bogae_rect", {}).get("colors", {})
@@ -114,7 +114,7 @@ def main() -> None:
     if ghost_contract.get("bogae_rect", {}).get("id") != "격자게임셀_{y}_{x}":
         fail("ghost drawlist id format mismatch")
 
-    wall_contract = read_json(ROOT / "pack" / WALL_KICK / "contract.detjson")
+    wall_contract = read_json(ROOT / "tests" / "pack" / WALL_KICK / "contract.detjson")
     if wall_contract.get("schema") != "ddn.std_grid_game_simple_wall_kick.pack.contract.v1":
         fail("wall-kick contract schema mismatch")
     if wall_contract.get("fallback_offsets") != [[0, 0], [-1, 0], [1, 0], [-2, 0], [2, 0], [0, -1]]:
@@ -122,7 +122,7 @@ def main() -> None:
     if wall_contract.get("srs_full_table") is not False:
         fail("wall-kick must not claim full SRS")
 
-    minimum_contract = read_json(ROOT / "pack" / MINIMUM / "contract.detjson")
+    minimum_contract = read_json(ROOT / "tests" / "pack" / MINIMUM / "contract.detjson")
     if minimum_contract.get("schema") != "ddn.std_grid_game_rules_minimum.pack.contract.v1":
         fail("minimum contract schema mismatch")
     if minimum_contract.get("bundled_packs") != COMPONENT_PACKS:
@@ -139,7 +139,7 @@ def main() -> None:
         MINIMUM: ["hold_external_v1", "deterministic_fallback_offsets_only"],
     }
     for pack, tokens in token_checks.items():
-        source = (ROOT / "pack" / pack / "input.ddn").read_text(encoding="utf-8")
+        source = (ROOT / "tests" / "pack" / pack / "input.ddn").read_text(encoding="utf-8")
         for token in tokens:
             if token not in source:
                 fail(f"pack/{pack}/input.ddn missing token: {token}")

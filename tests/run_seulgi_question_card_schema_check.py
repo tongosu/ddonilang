@@ -11,7 +11,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seulgi_question_card_schema_v1"
+PACK = ROOT / "tests" / "pack" / "seulgi_question_card_schema_v1"
 SCHEMA = "ddn.seulgi.question_card.v1"
 CARD_KINDS = {
     "code_help",

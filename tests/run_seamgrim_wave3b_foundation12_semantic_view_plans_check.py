@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 LESSONS_ROOT = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons"
-PACK = ROOT / "pack" / "seamgrim_wave3b_foundation12_semantic_view_plans_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave3b_foundation12_semantic_view_plans_v1"
 TARGETS = [
     "elem_math_number_line",
     "elem_math_fraction_line",

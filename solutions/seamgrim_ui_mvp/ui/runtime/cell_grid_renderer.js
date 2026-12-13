@@ -157,63 +157,6 @@ export function grid2dFixtureToCellGrid(fixtureOrGridState, options = {}) {
   });
 }
 
-export function canonicalViewPayloadToCellGrid(payload, options = {}) {
-  const family = String(payload?.family ?? "").trim();
-  if (payload?.status !== "available") {
-    return consoleLinesToCellGrid([], {
-      emptyText: String(options.emptyText ?? "권위 있는 격자 출력 없음"),
-    });
-  }
-  const grid = payload?.content?.grid;
-  if (!grid || typeof grid !== "object" || Array.isArray(grid)) {
-    throw new Error("canonical cell-grid payload content missing");
-  }
-  if (family === "console-grid") {
-    return normalizeCellGridRender({
-      family: "console",
-      role: "output",
-      rows: Math.max(1, toFiniteInt(grid.rows, 1, 1)),
-      cols: Math.max(1, toFiniteInt(grid.cols, 1, 1)),
-      cells: (Array.isArray(grid.cells) ? grid.cells : []).map((cell) => ({
-        row: cell?.row,
-        col: cell?.col,
-        text: cell?.text,
-        source: "canonical_console_grid",
-      })),
-      meta: {
-        lines: (Array.isArray(grid.ordered_rows) ? grid.ordered_rows : []).map((row) => String(row?.text ?? "")),
-        empty_text: String(options.emptyText ?? "콘솔 출력 없음"),
-      },
-    });
-  }
-  if (family === "grid2d") {
-    const presentationGrid = options.gridState && typeof options.gridState === "object" ? options.gridState : {};
-    const presentationActors = new Map(
-      (Array.isArray(options.actorList) ? options.actorList : [])
-        .map((actor) => [String(actor?.id ?? ""), actor]),
-    );
-    return grid2dFixtureToCellGrid({
-      grid: {
-        ...presentationGrid,
-        gridW: grid.cols,
-        gridH: grid.rows,
-        tiles: grid.tiles,
-      },
-      actors: (Array.isArray(grid.actors) ? grid.actors : []).map((actor) => {
-        const presentation = presentationActors.get(String(actor?.actor_id ?? "")) ?? {};
-        return {
-          ...presentation,
-          id: String(actor?.actor_id ?? ""),
-          row: actor?.row,
-          col: actor?.col,
-          label: String(actor?.symbol ?? ""),
-        };
-      }),
-    }, options);
-  }
-  throw new Error(`unsupported canonical cell-grid family: ${family || "missing"}`);
-}
-
 export function summarizeCellGridRender(cellGrid, { sampleLimit = 12 } = {}) {
   const normalized = normalizeCellGridRender(cellGrid);
   const limit = Math.max(0, toFiniteInt(sampleLimit, 12, 0));

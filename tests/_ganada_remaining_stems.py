@@ -184,7 +184,7 @@ def check_representative_evidence(label: str, payload: dict) -> None:
 
 def run_manifest_check(pack_name: str) -> None:
     label = f"{pack_name.removesuffix('_v1')}_check"
-    pack = ROOT / "pack" / pack_name
+    pack = ROOT / "tests" / "pack" / pack_name
     check_pack_golden(label, pack_name)
     payload = read_json(label, pack / "manifest.detjson")
     check_common_flags(label, payload, pack_name)

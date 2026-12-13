@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import importlib.util
-import json
+import os
 import re
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 def fail(message: str) -> int:
@@ -88,7 +90,7 @@ def test_flatten_storage_blocks_without_colon_and_type(module) -> None:
 
 
 def test_preprocess_problem_pack(module, root: Path) -> None:
-    lesson_path = root / "pack" / "edu_pilot_phys_econ" / "lesson_phys_01" / "lesson.ddn"
+    lesson_path = root / "tests" / "pack" / "edu_pilot_phys_econ" / "lesson_phys_01" / "lesson.ddn"
     text = lesson_path.read_text(encoding="utf-8")
     out = module.preprocess_ddn_for_teul(text, strip_draw=True)
 
@@ -424,20 +426,27 @@ def test_exporter_scripts_use_utf8_sig_and_preprocess(root: Path) -> None:
             raise AssertionError(f"{rel}: missing preprocess_ddn_for_teul call contract")
 
 
-def test_export_graph_project_meta_bom_read(module) -> None:
-    with tempfile.TemporaryDirectory(prefix="seamgrim_export_graph_meta_bom_") as tmp:
+def test_export_graph_resolves_common_cli(module) -> None:
+    with tempfile.TemporaryDirectory(prefix="seamgrim_export_graph_cli_") as tmp:
         root = Path(tmp)
-        project_meta = {
-            "toolchain": {
-                "teul_cli_bin": "target/debug/teul-cli.exe",
-            }
-        }
-        project_path = root / "ddn.project.json"
-        project_path.write_text(json.dumps(project_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8-sig")
-        parsed = module._read_teul_cli_bin_from_project(root)
-        expected = (root / "target" / "debug" / "teul-cli.exe").resolve()
-        if parsed != expected:
-            raise AssertionError(f"ddn.project.json BOM read mismatch: parsed={parsed!r} expected={expected!r}")
+        name = "ddonilang.exe" if os.name == "nt" else "ddonilang"
+        installed = root / "bin" / name
+        configured = root / "runtime" / name
+        for binary in (installed, configured):
+            binary.parent.mkdir()
+            binary.touch()
+        env = {"DDN_COMMON_CLI_BIN": str(configured.relative_to(root))}
+        with patch.object(module, "os", SimpleNamespace(environ=env, name=os.name)):
+            assert module._resolve_common_cli_bin(root) == configured.resolve()
+            env["DDN_COMMON_CLI_BIN"] = "missing"
+            try:
+                module._resolve_common_cli_bin(root)
+            except RuntimeError as error:
+                assert "E_COMMON_CLI_BIN_NOT_FOUND" in str(error)
+            else:
+                raise AssertionError("the configured executable must exist")
+            del env["DDN_COMMON_CLI_BIN"]
+            assert module._resolve_common_cli_bin(root) == installed.resolve()
 
 
 def test_bridge_and_server_scripts_use_utf8_sig_read_policy(root: Path) -> None:
@@ -473,20 +482,8 @@ def test_ddn_exec_server_post_run_bom_strip_contract(root: Path) -> None:
         raise AssertionError("ddn_exec_server.py: per-request temporary file policy missing")
     if "seamgrim_ui_mvp_input_{os.getpid()}.ddn" in source:
         raise AssertionError("ddn_exec_server.py: fixed pid temp path policy remained")
-    if "run_ddonilang" not in source:
-        raise AssertionError("ddn_exec_server.py: official ddonilang run path missing")
-    export_graph_source = (root / "solutions/seamgrim_ui_mvp/tools/export_graph.py").read_text(encoding="utf-8")
-    if '"--source-profile"' not in export_graph_source or '"v1-core-v25"' not in export_graph_source:
-        raise AssertionError("export_graph.py: explicit v1-core-v25 profile binding missing")
-    resolver_source = export_graph_source.split("def resolve_ddonilang_bin", 1)[1].split("def run_ddonilang", 1)[0]
-    if "teul-cli" in resolver_source.lower() or "TEUL_CLI" in resolver_source:
-        raise AssertionError("export_graph.py: official resolver contains teul fallback")
-    if "preprocess_ddn_for_teul(ddn_text" in source:
-        raise AssertionError("ddn_exec_server.py: active teul preprocessing remained")
-    if "run_teul_cli(ROOT" in source:
-        raise AssertionError("ddn_exec_server.py: active teul cli fallback remained")
-    if not re.search(r"json_response\(\s*self,\s*500,", source) or "E_V25_DEFINITION_MIGRATION_REQUIRED" not in source:
-        raise AssertionError("ddn_exec_server.py: legacy definition failure must remain fail-closed")
+    if "preprocess_ddn_for_teul(ddn_text, strip_draw=True)" not in source:
+        raise AssertionError("ddn_exec_server.py: preprocess path missing")
 
 
 def test_ddn_exec_server_threading_server_contract(root: Path) -> None:
@@ -545,7 +542,7 @@ def main() -> int:
         test_ddn_exec_server_strip_utf8_bom_prefix(ddn_exec_server_module)
         test_ddn_exec_server_maegim_cache_source_consistent(ddn_exec_server_module)
         test_ddn_exec_server_maegim_cache_lru_bound(ddn_exec_server_module)
-        test_export_graph_project_meta_bom_read(module)
+        test_export_graph_resolves_common_cli(module)
         test_exporter_scripts_use_utf8_sig_and_preprocess(root)
         test_bridge_and_server_scripts_use_utf8_sig_read_policy(root)
         test_ddn_exec_server_post_run_bom_strip_contract(root)

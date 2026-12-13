@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EVIDENCE = ROOT / "pack" / "creator_gaji_round2_durable_readiness_v1" / "r2_evidence.detjson"
+EVIDENCE = ROOT / "tests" / "pack" / "creator_gaji_round2_durable_readiness_v1" / "r2_evidence.detjson"
 WORKBENCH = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "workbench.js"
 STORE = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools" / "project_store.py"
 

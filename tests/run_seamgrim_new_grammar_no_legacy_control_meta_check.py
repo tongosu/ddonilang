@@ -83,9 +83,9 @@ def main() -> int:
         root / "solutions" / "seamgrim_ui_mvp" / "seed_lessons_v1",
         root / "solutions" / "seamgrim_ui_mvp" / "lessons",
         root / "solutions" / "seamgrim_ui_mvp" / "lessons_rewrite_v1",
-        root / "pack" / "edu",
-        root / "pack" / "edu_pilot_phys_econ",
-        root / "pack",
+        root / "tests" / "pack" / "edu",
+        root / "tests" / "pack" / "edu_pilot_phys_econ",
+        root / "tests" / "pack",
         root / "docs" / "ssot" / "pack",
     ]
 

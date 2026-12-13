@@ -44,7 +44,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str, expected: list[str]) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("exit_code") != 0:
@@ -62,21 +62,21 @@ def run(args: list[str]) -> None:
 def main() -> int:
     for path in [
         ROOT / "CONNECT_FLOW_OI_RESOLUTION_AND_V1C.md",
-        ROOT / "pack" / "connect_flow_v1c_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_flow_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_flow_sign_convention_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1c_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_flow_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_sign_convention_v1" / "golden.jsonl",
         ROOT / "CONNECT_REVERSE_FLOW_V1D.md",
     ]:
         require_file(path)
 
     for pack in PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack directory: pack/{pack}")
         for name in ["README.md", "input.ddn", "contract.detjson", "golden.jsonl"]:
             require_file(pack_dir / name)
 
-    reverse_contract = read_json(ROOT / "pack" / REVERSE / "contract.detjson")
+    reverse_contract = read_json(ROOT / "tests" / "pack" / REVERSE / "contract.detjson")
     expected_artifact = {
         "__이음관계종류": "endpoint_flow",
         "왼쪽": "가계1.구매끝.돈",
@@ -94,7 +94,7 @@ def main() -> int:
         fail("reverse flow must not claim solver integration")
     require_stdout(REVERSE, list(expected_artifact.values()))
 
-    closure_contract = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure_contract = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure_contract.get("bundled_packs") != BUNDLED:
         fail(f"closure bundled_packs mismatch: {closure_contract.get('bundled_packs')}")
     if closure_contract.get("flow_convention") != "left_plus_right_zero":

@@ -7,9 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "gogae9_w91_malmoi_docset"
+PACK = ROOT / "tests" / "pack" / "gogae9_w91_malmoi_docset"
 OUT = ROOT / "build" / "docset_provenance_check"
 
 
@@ -37,19 +39,14 @@ def main() -> int:
     if OUT.exists():
         shutil.rmtree(OUT)
     run(
-        [
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(ROOT, [
             "doc",
             "verify",
             "--pack",
             "pack/gogae9_w91_malmoi_docset",
             "--out",
             str(OUT),
-        ]
+        ])
     )
 
     docset = json.loads((OUT / "docset.json").read_text(encoding="utf-8"))

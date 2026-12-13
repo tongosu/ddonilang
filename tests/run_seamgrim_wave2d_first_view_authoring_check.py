@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave2d_first_view_authoring_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave2d_first_view_authoring_v1"
 RUNNER = ROOT / "tests" / "seamgrim_wave2d_first_view_authoring_runner.mjs"
 SERVER_CHECK = ROOT / "tests" / "run_seamgrim_wave2d_local_review_server_check.py"
 INDEX_HTML = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "index.html"

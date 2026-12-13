@@ -49,7 +49,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str, expected: list[str]) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != expected:
@@ -72,19 +72,19 @@ def main() -> None:
     require_file(ROOT / "docs" / "context" / "proposals" / "STANDARD_GRID_GAME_SET_SPEC_V1_20260406.md")
 
     for pack in REQUIRED_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "README.md")
         require_file(pack_dir / "input.ddn")
         require_file(pack_dir / "golden.jsonl")
 
-    geometry_source = (ROOT / "pack" / GEOMETRY_PACK / "input.ddn").read_text(encoding="utf-8")
+    geometry_source = (ROOT / "tests" / "pack" / GEOMETRY_PACK / "input.ddn").read_text(encoding="utf-8")
     for token in ["블록조각.만들기", "블록조각.칸목록", "블록조각.이동", "블록조각.회전"]:
         if token not in geometry_source:
             fail(f"geometry input missing token: {token}")
 
-    bridge_source = (ROOT / "pack" / GRID_BRIDGE_PACK / "input.ddn").read_text(encoding="utf-8")
+    bridge_source = (ROOT / "tests" / "pack" / GRID_BRIDGE_PACK / "input.ddn").read_text(encoding="utf-8")
     for token in ["격자.만들기", "격자.바꾼값", "블록조각.충돌?", "블록조각.고정"]:
         if token not in bridge_source:
             fail(f"grid bridge input missing token: {token}")
@@ -93,7 +93,7 @@ def main() -> None:
     require_stdout(GRID_BRIDGE_PACK, GRID_BRIDGE_STDOUT)
     require_stdout(MINIMUM_PACK, MINIMUM_STDOUT)
 
-    contract_path = ROOT / "pack" / MINIMUM_PACK / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / MINIMUM_PACK / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_block_piece_minimum.pack.contract.v1":

@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "lsp_followon_minimum_v1"
+PACK = ROOT / "tests" / "pack" / "lsp_followon_minimum_v1"
 VSCODE_ROOT = ROOT / "tools" / "vscode-ddn"
 QUICKFIX_PROTO = VSCODE_ROOT / "quickfix" / "ddn.quickfix-prototype.json"
 

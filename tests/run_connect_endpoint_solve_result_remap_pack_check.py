@@ -33,7 +33,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -44,18 +44,18 @@ def read_rows(pack: str) -> list[dict]:
 def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_FORMULA_RELATION_BRIDGE_V1I.md",
-        ROOT / "pack" / "connect_flow_v1i_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_formula_relation_solve_v1" / "golden.jsonl",
-        ROOT / "pack" / "relation_solve_ddn_bridge_v2" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1i_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_formula_relation_solve_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "relation_solve_ddn_bridge_v2" / "golden.jsonl",
         ROOT / "CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_V1J.md",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -70,7 +70,7 @@ def check_contracts() -> int:
         (PARTIAL, "부분성공"),
         (FAILURE, "실패"),
     ]:
-        contract = read_json(ROOT / "pack" / pack / "contract.detjson")
+        contract = read_json(ROOT / "tests" / "pack" / pack / "contract.detjson")
         if contract.get("schema") != "ddn.connect_endpoint_solve_result_remap.pack.contract.v1":
             return fail("E_CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_SCHEMA", pack)
         if contract.get("output_kind") != "endpoint_solve_result":
@@ -80,13 +80,13 @@ def check_contracts() -> int:
         if contract.get("solver_auto_run") is not False:
             return fail("E_CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_AUTORUN", pack)
 
-    unsupported = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     if unsupported.get("unsupported_case") != "solver_binding_not_in_variable_mapping":
         return fail("E_CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_UNSUPPORTED_CASE", str(unsupported))
     if unsupported.get("expected_error_code") != "endpoint_variable_mapping":
         return fail("E_CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_UNSUPPORTED_MARKER", str(unsupported))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_ENDPOINT_SOLVE_RESULT_REMAP_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     if closure.get("output_kind") != "endpoint_solve_result":

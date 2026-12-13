@@ -40,7 +40,7 @@ function createFakeEl() {
 
 async function main() {
   const root = process.cwd();
-  const packDir = path.join(root, "pack", "seamgrim_editor_run_transaction_v1");
+  const packDir = path.join(root, "tests", "pack", "seamgrim_editor_run_transaction_v1");
   const contract = JSON.parse(await fs.readFile(path.join(packDir, "contract.detjson"), "utf8"));
   const stateMod = await import(pathToFileURL(path.join(root, "solutions/seamgrim_ui_mvp/ui/seamgrim_runtime_state.js")).href);
   const runMod = await import(pathToFileURL(path.join(root, "solutions/seamgrim_ui_mvp/ui/screens/run.js")).href);
@@ -53,15 +53,7 @@ async function main() {
     channels: [{ key: "인사", dtype: "str", role: "state" }],
     row: ["hello"],
     resources: { json: {}, fixed64: {}, handle: {}, value: {}, value_json: {}, component: {} },
-    observation_manifest: {
-      schema: "ddn.observation_manifest.v0",
-      version: "20.6.33",
-      nodes: [{ name: "인사", dtype: "str", role: "state" }],
-      params: [],
-      traces: [],
-      diagnostics: [],
-      default_pivot: { x_channel: "인사", y_channels: [] },
-    },
+    observation_manifest: { nodes: [{ name: "인사", dtype: "str", role: "state" }] },
   };
   const rows = stateMod.extractObservationOutputRowsFromState(minimalState);
   const expected = contract.expected_output_row ?? {};

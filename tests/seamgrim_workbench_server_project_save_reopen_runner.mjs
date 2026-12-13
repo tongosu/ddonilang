@@ -69,7 +69,7 @@ async function waitSaved(page, minRevisionRows = 1) {
   await page.waitForFunction((minRows) => {
     const status = document.querySelector("[data-testid='project-save-status']");
     const revisions = document.querySelectorAll("[data-testid='project-revision-item']");
-    return String(status?.textContent ?? "").includes("서버 저장 완료") && revisions.length >= minRows;
+    return String(status?.textContent ?? "").includes("server saved") && revisions.length >= minRows;
   }, minRevisionRows, { timeout: 30_000 });
 }
 
@@ -136,7 +136,7 @@ async function main() {
     await reopened.waitForFunction(() => {
       const text = String(document.querySelector("[data-testid='source-editor']")?.value ?? "");
       const status = String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "");
-      return text.includes("2 보여주기.") && status.includes("서버 저장 완료");
+      return text.includes("2 보여주기.") && status.includes("server saved");
     }, null, { timeout: 30_000 });
     const reopenedState = await reopened.evaluate(() => ({
       href: location.href,
@@ -151,7 +151,7 @@ async function main() {
 
     console.log(JSON.stringify({
       schema: "seamgrim.workbench_server_project_save_reopen.runner_result.v1",
-      server_project_saved: firstSave.status.includes("서버 저장 완료"),
+      server_project_saved: firstSave.status.includes("server saved"),
       append_revision_count: secondSave.revisions.length,
       capability_fragment_scrubbed: !reopenedState.href.includes("sg_cap="),
       revision_audit_visible: secondSave.revisions.every((row) => row.text.includes("content")),

@@ -9,110 +9,40 @@
 
 pub mod age_gate;
 pub mod ast;
-mod algebra_syntax;
-pub mod algebra_authoring;
-pub mod conditional_algebra;
-pub mod proof_authoring;
-pub mod bytes;
 pub mod canonicalizer;
-pub mod currentline;
-pub mod ddl;
-pub mod delivery;
 pub mod dialect;
 pub mod execution_mode;
 pub mod frontdoor;
 pub mod lexer;
-pub mod migration;
-pub mod model;
-pub mod name_resolution;
-pub mod module_directive;
-pub mod work_root;
 pub mod normalizer;
-pub mod ordinary_callable;
 pub mod parser;
 pub mod runtime;
-pub mod source_coordinate;
 pub mod stdlib;
-pub mod sum_owner;
-pub mod structure_grid;
 pub mod surface;
 pub mod term_map;
-mod vc04_semantics;
 
 pub use age_gate::{age_not_available_error, AgeTarget};
 pub use ast::*;
-pub use canonicalizer::{canonicalize, canonicalize_ddl_wave1, CanonicalizeReport, LintWarning};
-pub use currentline::{apply_currentline_cell, apply_currentline_cell_v25, CurrentLineResult};
-pub use ddl::{parse_ddl_wave1, DdlError};
-pub use delivery::{
-    canonical_provider_occurrences, plan_delivery_occurrence, plan_internal_delivery_occurrence,
-    select_exactly_one_endpoint, AsyncSend, DeliveryOccurrence, DeliveryOccurrenceFailure,
-    DeliveryOccurrenceIdentity, EndpointRoute, EndpointRouteFailure, EndpointRouteSemantic,
-    EnqueueOutcome, ExecutionInstanceIdentity, HistoricalAsyncSend,
-    InternalDeliveryEnvelopeSemantic, InternalDeliveryOccurrence,
-    InternalDeliveryOccurrenceFailure, InternalProviderIdentityFailure, LogicalAsyncQueue,
-    LogicalDeliveryPhase, LogicalWaitEdge, LogicalWaitGraph, LogicalWaitReceipt, MessageTransfer,
-    PersistentDependencyId, ProviderDeclarationIdentity, ProviderIdentity, ProviderIdentityFailure,
-    ProviderOwnerIdentity, ProviderRegistrationIdentity, QueueAdmission, ReactionProvider,
-    ReactionProviderDescriptor, ReactionProviderPredicate, ReactionProviderRegistry,
-    RendezvousSend, RouteIdentity, SenderIdentityPredicate, StagedDeliveryOutbox, WaitDomain,
-    WaitNodeIdentity, WaitProgress, DEFAULT_ASYNC_QUEUE_CAPACITY,
-};
+pub use canonicalizer::{canonicalize, CanonicalizeReport, LintWarning};
 pub use dialect::DialectConfig;
 pub use execution_mode::{decide_execution_mode, ExecutionMode, ExecutionModeDecision};
 pub use frontdoor::{
     connect_endpoint_relation_seum_rows, find_legacy_header, find_legacy_range_comment,
     find_legacy_root_hide_directive, find_legacy_root_surface, has_legacy_boim_surface,
-    has_natural_foreach_surface, has_right_assignment_arrow, has_simple_assignment_arrow,
     normalize_for_lang_parity, owner_inner_seum_canon_rows, owner_state_symbol_table_rows,
-    parse_module_directive_frontdoor_with_mode, preprocess_frontdoor_source,
-    validate_no_legacy_boim_surface, validate_no_legacy_header, validate_no_legacy_range_comment,
-    validate_no_legacy_root_hide_directive, validate_no_legacy_root_surface,
-    wrap_lang_parity_source, ModuleDirectiveFrontdoorResult,
+    preprocess_frontdoor_source, validate_no_legacy_boim_surface, validate_no_legacy_header,
+    validate_no_legacy_range_comment, validate_no_legacy_root_hide_directive,
+    validate_no_legacy_root_surface,
+    wrap_lang_parity_source,
 };
 pub use lexer::{LexError, Lexer, Token, TokenKind};
-pub use migration::{
-    historical_async_migration_evidence, HistoricalAsyncMigrationEvidence,
-    HISTORICAL_ASYNC_MIGRATION_DIAGNOSTIC_CODE,
-};
-pub use model::{
-    fixed_default_precise_recipe, has_model_surface, model_ir_candidate_json, parse_model_program,
-    parse_model_program_with_source_file, parse_model_recipe_library_with_source_file,
-    validate_model_capabilities, validate_model_ir_bindings,
-    AuthoredIdentity, ConnectionClause, ConnectionMode, DerivativeIdentity, ExactPreludeBinding,
-    ExecutionContractProfile, ExecutionContractProvenance, ExecutionEvidencePolicy,
-    ExecutionExternalIngressPolicy, ExecutionPerformancePolicy, ExecutionReplayPolicy,
-    ExecutionReproScope, ExecutionResourcePolicy, ExecutionResultContract, Initialization,
-    LoweredRelationNode, LoweredRelationTarget, ModelBodyItem, ModelConnection, ModelDeclaration,
-    ModelDefinition, ModelDiagnostic, ModelEvent, ModelEventKind, ModelExpr, ModelExprKind,
-    ModelExprNode, ModelInstance, ModelIr, ModelParseError, ModelProgram, ModelReset, ModelSpan,
-    ModelType, ModelValue, ModelView, PrimaryRole, RecordField, RunPin, RunRequest,
-    SolveMethodProvenance, SolveMethodValue, SolveRecipe, TypedExecutionContractField,
-    EXACT_ACYCLIC_RELATION_BACKEND_ID, EXECUTION_CONTRACT_FIELD_EVIDENCE,
-    EXECUTION_CONTRACT_FIELD_EXTERNAL_INGRESS, EXECUTION_CONTRACT_FIELD_PERFORMANCE,
-    EXECUTION_CONTRACT_FIELD_REPLAY, EXECUTION_CONTRACT_FIELD_REPRO_SCOPE,
-    EXECUTION_CONTRACT_FIELD_RESOURCE, EXECUTION_CONTRACT_FIELD_RESULT,
-    EXECUTION_CONTRACT_SCHEMA_CANDIDATE, FIXED_DEFAULT_PRECISE_RECIPE_NAME,
-    MODEL_IR_SCHEMA_CANDIDATE, STANDARD_REPRO_PROFILE_IDENTITY,
-};
-pub use module_directive::{
-    canonicalize_module_directive_document, parse_module_directive_document,
-    parse_module_directive_prefix, ModuleDirective, ModuleDirectiveContext, ModuleDirectiveDocument,
-    ModuleDirectiveEntry, ModuleDirectiveKind,
-};
-pub use normalizer::{normalize, normalize_expression_identity, NormalizationLevel, Normalizer};
-pub use ordinary_callable::{
-    is_v1_ordinary_callable, ordinary_callable_input_signature, proven_same_input_domain,
-    validate_ordinary_callable_admission, OrdinaryCallableAdmissionEvidence,
-    OrdinaryCallableAdmissionFailure, OrdinaryCallablePairDisposition,
-};
-pub use parser::{resolve_known_call_target, ParseError, ParseMode, Parser};
+pub use normalizer::{normalize, NormalizationLevel, Normalizer};
+pub use parser::{ParseError, ParseMode, Parser};
 pub use runtime::{
     input_just_pressed, input_pressed, list_add, list_len, list_new, list_nth, list_remove,
     list_set, string_concat, string_join, string_len, string_split, InputState, RuntimeError,
     Value,
 };
-pub use source_coordinate::{utf16_position, Utf16Position};
 pub use stdlib::{
     canonicalize_type_alias, input_function_sigs, list_function_sigs, minimal_stdlib_sigs,
     string_function_sigs, FunctionSig,
@@ -121,7 +51,7 @@ pub use surface::{surface_form, SurfaceError};
 
 /// 편리 함수: 소스 → AST
 pub fn parse(source: &str, file_path: &str) -> Result<CanonProgram, ParseError> {
-    parse_with_mode(source, file_path, ParseMode::SuccessorDefault)
+    parse_with_mode(source, file_path, ParseMode::Strict)
 }
 
 /// 편리 함수: frontdoor 입력 표면 전처리 후 AST
@@ -134,85 +64,22 @@ pub fn parse_frontdoor_with_mode(
     parse_with_mode(&prepared, file_path, mode)
 }
 
-fn lex_error_to_parse_error(source: &str, error: LexError) -> ParseError {
-    // Lexer 위치는 원문 UTF-8 byte offset이다. 다중 byte 문자를 자르지
-    // 않고, EOF는 원문 끝의 빈 구간으로 보존한다.
-    let width = source[error.pos..].chars().next().map_or(0, char::len_utf8);
-    ParseError {
-        span: crate::ast::Span {
-            start: error.pos,
-            end: error.pos + width,
-        },
-        message: error.message,
-    }
-}
-
 /// 편리 함수: 소스 → AST (모드 지정)
 pub fn parse_with_mode(
     source: &str,
     file_path: &str,
     mode: ParseMode,
 ) -> Result<CanonProgram, ParseError> {
-    let tokens = Lexer::new(source)
-        .tokenize()
-        .map_err(|error| lex_error_to_parse_error(source, error))?;
-
-    validate_rd203_forbidden_field_surfaces(&tokens)?;
+    let tokens = Lexer::new(source).tokenize().map_err(|e| ParseError {
+        span: crate::ast::Span {
+            start: e.pos,
+            end: e.pos + 1,
+        },
+        message: e.message,
+    })?;
 
     let mut parser = Parser::new_with_mode(tokens, mode);
     parser.parse_program(source.to_string(), file_path.to_string())
-}
-
-pub use parser::STRUCTURE_PROFILE_REGISTRY_UNAVAILABLE;
-
-/// v25 source epoch: Definition `:=` and Binding/Rebinding `<-` are distinct.
-pub fn parse_v25(source: &str, file_path: &str) -> Result<CanonProgram, ParseError> {
-    parse_v25_with_mode(source, file_path, ParseMode::Strict)
-}
-
-pub fn parse_v25_with_mode(
-    source: &str,
-    file_path: &str,
-    mode: ParseMode,
-) -> Result<CanonProgram, ParseError> {
-    let tokens = Lexer::with_korean_source_header(source)
-        .and_then(|(mut lexer, _)| lexer.tokenize())
-        .map_err(|error| lex_error_to_parse_error(source, error))?;
-    let mut parser = Parser::new_v25_with_mode(tokens, mode);
-    parser.parse_program(source.to_string(), file_path.to_string())
-}
-
-fn validate_rd203_forbidden_field_surfaces(tokens: &[Token]) -> Result<(), ParseError> {
-    for (index, token) in tokens.iter().enumerate() {
-        if matches!(&token.kind, TokenKind::Josa(josa) if josa == "의") {
-            if possessive_is_existing_message_sender(tokens, index) {
-                continue;
-            }
-            return Err(ParseError {
-                span: Span::new(token.span.start, token.span.end),
-                message: "E_FIELD_POSSESSIVE_SURFACE_FORBIDDEN: field 접근은 붙여 쓴 `A.B`만 허용합니다; `A의 B`와 `~의` pin 별칭은 지원하지 않습니다".to_string(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn possessive_is_existing_message_sender(tokens: &[Token], possessive_index: usize) -> bool {
-    tokens
-        .iter()
-        .skip(possessive_index + 1)
-        .take_while(|token| {
-            !matches!(
-                token.kind,
-                TokenKind::Dot | TokenKind::Question | TokenKind::Bang | TokenKind::Eof
-            )
-        })
-        .any(|token| {
-            matches!(
-                token.kind,
-                TokenKind::AsyncRightArrow | TokenKind::DoubleArrow
-            )
-        })
 }
 
 /// 편리 함수: 소스 → 정본화
@@ -222,16 +89,6 @@ pub fn parse_and_normalize(
     level: NormalizationLevel,
 ) -> Result<String, ParseError> {
     let mut program = parse(source, file_path)?;
-    let _report = canonicalize(&mut program)?;
-    Ok(normalize(&program, level))
-}
-
-pub fn parse_v25_and_normalize(
-    source: &str,
-    file_path: &str,
-    level: NormalizationLevel,
-) -> Result<String, ParseError> {
-    let mut program = parse_v25(source, file_path)?;
     let _report = canonicalize(&mut program)?;
     Ok(normalize(&program, level))
 }
@@ -309,91 +166,6 @@ mod integration_tests {
             panic!("fixed literal expected");
         };
         assert_eq!(value.raw_i64(), 13_486_197_309);
-    }
-
-    #[test]
-    fn b01_numeric_literal_source_preserves_token_not_rounded_value() {
-        for (raw, decimal) in [("1", false), ("1.0", true), ("0.10000000001", true)] {
-            let source = format!("검사:셈씨 = {{ {raw} 돌려줘. }}");
-            let program = parse(&source, "literal-source.ddn").expect("numeric source");
-            let TopLevelItem::SeedDef(seed) = &program.items[0];
-            let Stmt::Return { value, .. } = &seed.body.as_ref().unwrap().stmts[0] else {
-                panic!("return expected");
-            };
-            let evidence = value.numeric_literal_source.as_ref().expect("token evidence");
-            assert_eq!(evidence.raw(), raw);
-            assert_eq!(evidence.is_decimal(), decimal);
-            assert_eq!(evidence.default_type(), TypeRef::Named(
-                if decimal { "셈수" } else { "바른수" }.into()));
-            assert_eq!(value.clone().numeric_literal_source, value.numeric_literal_source);
-        }
-        let synthetic = Expr::new(
-            0, Span::new(0, 0),
-            ExprKind::Literal(Literal::Fixed64(ddonirang_core::Fixed64::from_i64(1))),
-        );
-        assert!(synthetic.numeric_literal_source.is_none(), "a value cannot issue source evidence");
-    }
-
-    #[test]
-    fn rd203_field_access_keeps_exact_segment_span() {
-        let source = "매틱:움직씨 = { 사람 <- (이름: \"또니\"). 값 <- 사람.이름. }";
-        let program = parse(source, "field.ddn").expect("A.B parse");
-        let TopLevelItem::SeedDef(seed) = &program.items[0];
-        let body = seed.body.as_ref().expect("body");
-        let Stmt::Mutate { value, .. } = &body.stmts[1] else {
-            panic!("field assignment");
-        };
-        let ExprKind::FieldAccess {
-            field, field_span, ..
-        } = &value.kind
-        else {
-            panic!("field access");
-        };
-        assert_eq!(field, "이름");
-        assert_eq!(&source[field_span.start..field_span.end], "이름");
-    }
-
-    #[test]
-    fn rd203_missing_field_fails_at_field_segment() {
-        let source = "매틱:움직씨 = { 사람 <- (이름: \"또니\"). 값 <- 사람.나이. }";
-        let error = parse(source, "field.ddn").expect_err("missing field");
-        assert_eq!(error.code(), "E_FIELD_MISSING");
-        assert_eq!(&source[error.span.start..error.span.end], "나이");
-    }
-
-    #[test]
-    fn rd203_non_record_field_target_fails_at_field_segment() {
-        let source = "매틱:움직씨 = { 수 <- 10. 값 <- 수.이름. }";
-        let error = parse(source, "field.ddn").expect_err("non-record field target");
-        assert_eq!(error.code(), "E_FIELD_TARGET_TYPE");
-        assert_eq!(&source[error.span.start..error.span.end], "이름");
-    }
-
-    #[test]
-    fn rd203_possessive_and_tilde_ui_surfaces_are_rejected_by_shared_frontdoor() {
-        for source in [
-            "매틱:움직씨 = { 사람 <- (이름: \"또니\"). 사람의 이름. }",
-            "(대상:묶음 ~의) 이름:움직씨 = { 대상.이름 돌아보기. }",
-        ] {
-            let error = parse(source, "field.ddn").expect_err("forbidden field surface");
-            assert_eq!(error.code(), "E_FIELD_POSSESSIVE_SURFACE_FORBIDDEN");
-            assert_eq!(&source[error.span.start..error.span.end], "의");
-        }
-    }
-
-    #[test]
-    fn existing_message_sender_possessive_reaches_typed_send_parser_only() {
-        let source = "매틱:움직씨 = { (철수)의 7 ~> 관제탑. }";
-        let program = parse(source, "sender.ddn").expect("typed sender message");
-        let TopLevelItem::SeedDef(seed) = &program.items[0];
-        let Stmt::Send {
-            sender, transfer, ..
-        } = &seed.body.as_ref().expect("body").stmts[0]
-        else {
-            panic!("typed send statement expected")
-        };
-        assert!(sender.is_some());
-        assert_eq!(*transfer, MessageTransfer::ASYNC);
     }
 
     #[test]
@@ -1180,41 +952,7 @@ mod integration_tests {
         ));
         let TopLevelItem::SeedDef(test_seed) = &program.items[2];
         let body = test_seed.body.as_ref().expect("test body");
-        assert!(matches!(
-            body.stmts.first(),
-            Some(Stmt::Send {
-                transfer: MessageTransfer::Rendezvous(_),
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn successor_async_direction_pair_shares_typed_identity_and_canon() {
-        let source = r#"
-(값:수) 첫알림:알림씨 = { 값 돌려줘. }
-관제탑:임자 = { 첫알림을 받으면 { "받음" 보여주기. }. }
-테스트:움직씨 = {
-    관제탑 <~ ((값=1) 첫알림).
-    ((값=2) 첫알림) ~> 관제탑.
-}
-"#;
-        let program = parse(source, "successor_async_pair.ddoni").expect("parse");
-        let TopLevelItem::SeedDef(test_seed) = &program.items[2];
-        let body = test_seed.body.as_ref().expect("test body");
-        assert_eq!(body.stmts.len(), 2);
-        for stmt in &body.stmts {
-            assert!(matches!(
-                stmt,
-                Stmt::Send {
-                    transfer: MessageTransfer::Async(_),
-                    ..
-                }
-            ));
-        }
-        let canonical = normalize(&program, NormalizationLevel::N1);
-        assert_eq!(canonical.matches(" ~> ").count(), 2);
-        assert!(!canonical.contains(" <~ "));
+        assert!(matches!(body.stmts.first(), Some(Stmt::Send { .. })));
     }
 
     #[test]
@@ -1318,49 +1056,6 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_amount_of_substance_unit_suffix_is_canonical_and_not_mass() {
-        let source = r#"
-테스트:셈씨 = {
-    물질량 <- 2@mol.
-    물질량 돌려줘.
-}
-"#;
-        let normalized = parse_and_normalize(source, "test.ddoni", NormalizationLevel::N1).unwrap();
-        assert!(normalized.contains("물질량 <- 2@mol."));
-
-        let mismatch = r#"
-테스트:셈씨 = {
-    값 <- 2@mol + 2@kg.
-}
-"#;
-        let err = parse(mismatch, "test.ddoni").expect_err("mol must not alias mass");
-        assert!(err.message.contains("단위 차원이 다릅니다"));
-    }
-
-    #[test]
-    fn test_fixed64_literal_overflow_fails_closed_before_unit_suffix() {
-        let source = r#"
-테스트:셈씨 = {
-    (입자수: 602214076000000000000000@mol) 내보임.
-}
-"#;
-        let err = parse(source, "test.ddoni").expect_err("Fixed64 overflow must fail");
-        assert!(
-            err.message.contains("E_INTEGER_LITERAL_RANGE")
-                || err.message.contains("E_FIXED64_LITERAL_RANGE")
-        );
-
-        let fixed64_overflow = r#"
-테스트:셈씨 = {
-    (물질량: 3000000000@mol) 내보임.
-}
-"#;
-        let err =
-            parse(fixed64_overflow, "test.ddoni").expect_err("Fixed64 range overflow must fail");
-        assert!(err.message.contains("E_FIXED64_LITERAL_RANGE"));
-    }
-
-    #[test]
     fn test_unit_dimension_mismatch_is_error() {
         let source = r#"
 테스트:셈씨 = {
@@ -1418,16 +1113,14 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_postfix_selection_retains_target_owned_category() {
+    fn test_index_sugar_normalizes_to_charim_value() {
         let source = r#"
 테스트:셈씨 = {
     값 <- 보드[2].
 }
 "#;
         let normalized = parse_and_normalize(source, "test.ddoni", NormalizationLevel::N1).unwrap();
-        // RD-351/357: bracket selection is not an explicit list call.
-        assert!(normalized.contains("값 <- 보드[2]."));
-        assert!(!normalized.contains("차림.값"));
+        assert!(normalized.contains("값 <- 보드:대상 2:i 차림.값."));
     }
 
     #[test]
@@ -1438,15 +1131,7 @@ mod integration_tests {
 }
 "#;
         let normalized = parse_and_normalize(source, "test.ddoni", NormalizationLevel::N1).unwrap();
-        assert!(normalized.contains("보드[2] <- 3."));
-    }
-
-    #[test]
-    fn alpha2_nested_index_assignment_roundtrips_v25() {
-        let source = "판 <- 차림[차림[0, 0], 차림[0, 0]]. 판[1][0] <- 7.";
-        let first = parse_v25_and_normalize(source, "nested.ddn", NormalizationLevel::N1).unwrap();
-        let second = parse_v25_and_normalize(&first, "nested.ddn", NormalizationLevel::N1).unwrap();
-        assert_eq!(first, second);
+        assert!(normalized.contains("보드 <- 보드:대상 2:i 3:값 차림.바꾼값."));
     }
 
     #[test]
@@ -1462,51 +1147,6 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_right_assign_simple_surface_normalizes_to_left_assign() {
-        let source = r#"
-매마디:움직씨 = {
-    값 <- 0.
-    3 -> 값.
-}
-"#;
-        let normalized =
-            parse_and_normalize(source, "right_assign_simple.ddn", NormalizationLevel::N1)
-                .expect("right assignment normalizes");
-        assert!(normalized.contains("값 <- 3."));
-        assert!(!normalized.contains("3 -> 값."));
-    }
-
-    #[test]
-    fn test_bidirectional_assignment_rejects_literal_target_with_same_code_and_target_span() {
-        for source in [
-            "테스트:셈씨 = {\n  값 <- 0.\n  3 <- 값.\n}\n",
-            "테스트:셈씨 = {\n  값 <- 0.\n  값 -> 3.\n}\n",
-        ] {
-            let err = parse(source, "literal_assignment_target.ddn")
-                .expect_err("literal target must fail closed");
-            assert_eq!(err.code(), "E_PARSE_EXPECTED_TARGET");
-            assert_eq!(&source[err.span.start..err.span.end], "3");
-        }
-    }
-
-    #[test]
-    fn test_assignment_chains_are_not_implicitly_enabled() {
-        for source in [
-            "a:수 <- 1.\nb:수 <- 2.\nc:수 <- 3.\na -> b -> c.\n",
-            "a:수 <- 1.\nb:수 <- 2.\nc:수 <- 3.\na -> b <- c.\n",
-        ] {
-            assert!(parse(source, "assignment_chain.ddn").is_err());
-        }
-    }
-
-    #[test]
-    fn test_spaced_assignment_arrows_are_not_recovered() {
-        for source in ["값:수 <- 0.\n값 < - 3.\n", "값:수 <- 0.\n3 - > 값.\n"] {
-            assert!(parse(source, "spaced_assignment_arrow.ddn").is_err());
-        }
-    }
-
-    #[test]
     fn test_right_assign_index_normalizes_to_charim_set() {
         let source = r#"
 테스트:셈씨 = {
@@ -1514,7 +1154,7 @@ mod integration_tests {
 }
 "#;
         let normalized = parse_and_normalize(source, "test.ddoni", NormalizationLevel::N1).unwrap();
-        assert!(normalized.contains("보드[2] <- 3."));
+        assert!(normalized.contains("보드 <- 보드:대상 2:i 3:값 차림.바꾼값."));
     }
 
     #[test]
@@ -2624,14 +2264,14 @@ Test:셈씨 = {
     }
 
     #[test]
-    fn test_public_observation_preserves_order_and_source_spans() {
+    fn test_boim_block_without_colon_parses() {
         let source = r#"
 테스트:셈씨 = {
-    (시간: 1, 각도: 1 + (2 * 3), 각속도: 4) 내보임.
+    보임 { y축: 값. }.
     1 돌려줘.
 }
 "#;
-        let program = parse(source, "test.ddoni").expect("public observation parse");
+        let program = parse(source, "test.ddoni").expect("boim block parse");
         let seed = program
             .items
             .iter()
@@ -2642,155 +2282,12 @@ Test:셈씨 = {
             .expect("테스트 seed");
         let body = seed.body.as_ref().expect("테스트 body");
         match &body.stmts[0] {
-            Stmt::PublicObservation { fields, .. } => {
-                assert_eq!(
-                    fields
-                        .iter()
-                        .map(|field| field.name.as_str())
-                        .collect::<Vec<_>>(),
-                    vec!["시간", "각도", "각속도"]
-                );
-                for field in fields {
-                    assert_eq!(
-                        &source[field.name_span.start..field.name_span.end],
-                        field.name
-                    );
-                    assert!(field.span.start <= field.name_span.start);
-                    assert!(field.span.end >= field.value.span.end);
-                }
+            Stmt::MetaBlock { kind, entries, .. } => {
+                assert!(matches!(kind, MetaBlockKind::Boim));
+                assert_eq!(entries, &vec!["y축:값".to_string()]);
             }
-            other => panic!("public observation expected, got {other:?}"),
+            other => panic!("meta block expected, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn test_public_observation_preserves_authored_field_label_keyword_alias() {
-        let source = r#"
-테스트:셈씨 = {
-    (날짜: "2099-01-01", 사건: "중립 fixture") 내보임.
-    1 돌려줘.
-}
-"#;
-        let program = parse(source, "test.ddoni").expect("public observation parse");
-        let TopLevelItem::SeedDef(seed) = &program.items[0];
-        let body = seed.body.as_ref().expect("body");
-        let Stmt::PublicObservation { fields, .. } = &body.stmts[0] else {
-            panic!("public observation expected");
-        };
-        assert_eq!(
-            fields
-                .iter()
-                .map(|field| field.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["날짜", "사건"]
-        );
-        assert_eq!(
-            &source[fields[1].name_span.start..fields[1].name_span.end],
-            "사건"
-        );
-
-        let normalized = parse_and_normalize(source, "test.ddoni", NormalizationLevel::N1)
-            .expect("canonicalization");
-        assert!(normalized.contains("(날짜: \"2099-01-01\", 사건: \"중립 fixture\") 내보임."));
-        assert_eq!(
-            parse_and_normalize(&normalized, "test.ddoni", NormalizationLevel::N1)
-                .expect("second canonicalization"),
-            normalized
-        );
-    }
-
-    #[test]
-    fn test_public_observation_unary_shorthand_builds_named_field() {
-        let source = r#"
-테스트:셈씨 = {
-    (각도) 내보임.
-    1 돌려줘.
-}
-"#;
-        let program = parse(source, "test.ddoni").expect("unary public observation parse");
-        let TopLevelItem::SeedDef(seed) = &program.items[0];
-        let body = seed.body.as_ref().expect("테스트 body");
-        let Stmt::PublicObservation { fields, .. } = &body.stmts[0] else {
-            panic!("public observation expected");
-        };
-        assert_eq!(fields.len(), 1);
-        assert_eq!(fields[0].name, "각도");
-        assert!(matches!(&fields[0].value.kind, ExprKind::Var(name) if name == "각도"));
-    }
-
-    #[test]
-    fn test_public_observation_canon_roundtrip_is_ordered_and_idempotent() {
-        let source = r#"
-테스트:셈씨 = {
-    (시간: 1, 각도: 1 + (2 * 3), 각속도: 4) 내보임.
-    (각도) 내보임.
-    1 돌려줘.
-}
-"#;
-        let once = parse_and_normalize(source, "test.ddoni", NormalizationLevel::N1)
-            .expect("first canonicalization");
-        assert!(once.contains("(시간: 1, 각도: 1 + 2 * 3, 각속도: 4) 내보임."));
-        assert!(once.contains("(각도: 각도) 내보임."));
-        assert!(!once.contains("보임 {"));
-        assert!(!once.contains("project.obs."));
-        assert!(!once.contains("output_"));
-
-        let twice = parse_and_normalize(&once, "test.ddoni", NormalizationLevel::N1)
-            .expect("second canonicalization");
-        assert_eq!(once, twice);
-
-        let reparsed = parse(&twice, "test.ddoni").expect("canonical output reparses");
-        let TopLevelItem::SeedDef(seed) = &reparsed.items[0];
-        let body = seed.body.as_ref().expect("body");
-        let Stmt::PublicObservation { fields, .. } = &body.stmts[0] else {
-            panic!("public observation expected");
-        };
-        assert_eq!(
-            fields
-                .iter()
-                .map(|field| field.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["시간", "각도", "각속도"]
-        );
-    }
-
-    #[test]
-    fn test_legacy_boim_block_has_dedicated_removal_error() {
-        for legacy in ["보임 { y축: 값. }.", "보임: { y축: 값. }."] {
-            let source = format!("테스트:셈씨 = {{\n    {legacy}\n    1 돌려줘.\n}}\n");
-            let err = parse(&source, "test.ddoni").expect_err("legacy boim rejected");
-            assert_eq!(err.code(), "E_BOIM_LEGACY_REMOVED");
-        }
-    }
-
-    #[test]
-    fn test_public_observation_rejects_invalid_field_forms() {
-        let cases = [
-            ("() 내보임.", "E_BOIM_EMPTY_PACK"),
-            ("(각도 = 1) 내보임.", "E_BOIM_FIXED_BINDING_FORBIDDEN"),
-            ("(각도: 1, 각도: 2) 내보임.", "E_BOIM_DUPLICATE_FIELD"),
-            ("(1 + 2) 내보임.", "E_BOIM_FIELD_NAME_REQUIRED"),
-            ("(각도, 시간: 1) 내보임.", "E_BOIM_FIELD_NAME_REQUIRED"),
-        ];
-        for (surface, code) in cases {
-            let source = format!("테스트:셈씨 = {{\n    {surface}\n    1 돌려줘.\n}}\n");
-            let err = parse(&source, "test.ddoni").expect_err(surface);
-            assert_eq!(err.code(), code, "{surface}: {}", err.message);
-        }
-    }
-
-    #[test]
-    fn test_public_observation_duplicate_diagnostic_names_exact_korean_span() {
-        let source = "테스트:셈씨 = {\n    (각도: 1, 각도: 2) 내보임.\n    1 돌려줘.\n}\n";
-        let second = source.rfind("각도").expect("second field");
-        let err = parse(source, "test.ddoni").expect_err("duplicate field");
-        assert_eq!(err.code(), "E_BOIM_DUPLICATE_FIELD");
-        assert!(err.message.contains("`각도`"));
-        assert_eq!(
-            (err.span.start, err.span.end),
-            (second, second + "각도".len())
-        );
-        assert_eq!(&source[err.span.start..err.span.end], "각도");
     }
 
     #[test]
@@ -2813,196 +2310,6 @@ Test:셈씨 = {
             .expect("테스트 seed");
         let body = seed.body.as_ref().expect("테스트 body");
         assert!(matches!(body.stmts[0], Stmt::ForEach { .. }));
-    }
-
-    #[test]
-    fn natural_iteration_lowers_to_explicit_foreach_and_injects_stable_pin() {
-        let source = r#"
-(값:수) 기록:움직씨 = {
-    값 보여주기.
-}
-테스트:움직씨 = {
-    채비 {
-        목록:(수)차림 <- (1, 2, 3) 차림.
-    }.
-    목록마다 {
-        () 기록하기.
-    }.
-}
-"#;
-        let program = parse(source, "natural_iteration.ddn").expect("natural iteration parse");
-        let seed = program
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                TopLevelItem::SeedDef(seed) => Some(seed),
-            })
-            .find(|seed| seed.canonical_name == "테스트")
-            .expect("테스트 seed");
-        let body = seed.body.as_ref().expect("테스트 body");
-        let Stmt::ForEach {
-            item,
-            item_type,
-            iterable,
-            body: loop_body,
-            ..
-        } = &body.stmts[1]
-        else {
-            panic!("short mada must lower to ForEach");
-        };
-        assert_eq!(item, "목록");
-        assert!(matches!(item_type, Some(TypeRef::Named(name)) if name == "수"));
-        assert!(matches!(&iterable.kind, ExprKind::Var(name) if name == "목록"));
-        let Stmt::Expr { expr, .. } = &loop_body.stmts[0] else {
-            panic!("loop call");
-        };
-        let ExprKind::Call { args, func } = &expr.kind else {
-            panic!("loop call expression");
-        };
-        assert_eq!(func, "기록기");
-        assert_eq!(args.len(), 1);
-        assert_eq!(args[0].resolved_pin.as_deref(), Some("값"));
-        assert_eq!(
-            format!("{:?}", args[0].binding_reason),
-            "ContextItemInjected"
-        );
-        assert!(matches!(&args[0].expr.kind, ExprKind::Var(name) if name == "목록"));
-
-        let normalized = normalize(&program, NormalizationLevel::N1);
-        assert!(normalized.contains("(목록:수) 목록에 대해"));
-        assert!(normalized.contains("목록:값 기록기"));
-        assert!(!normalized.contains("목록마다"));
-    }
-
-    #[test]
-    fn natural_iteration_applies_defaults_before_current_item() {
-        let source = r#"
-(값:수, 배수:수=2) 기록:움직씨 = {
-    값 보여주기.
-}
-테스트:움직씨 = {
-    채비 { 목록:(수)차림 <- (1) 차림. }.
-    목록마다 { () 기록하기. }.
-}
-"#;
-        let normalized = parse_and_normalize(
-            source,
-            "natural_iteration_default.ddn",
-            NormalizationLevel::N1,
-        )
-        .expect("default then current item");
-        assert!(normalized.contains("목록:값"));
-        assert!(normalized.contains("2:배수"));
-    }
-
-    #[test]
-    fn natural_iteration_rejects_ambiguous_current_item_pins() {
-        let source = r#"
-(왼쪽:수, 오른쪽:수) 기록:움직씨 = { 없음. }
-테스트:움직씨 = {
-    채비 { 목록:(수)차림 <- (1) 차림. }.
-    목록마다 { () 기록하기. }.
-}
-"#;
-        let err = parse(source, "natural_iteration_ambiguous.ddn")
-            .expect_err("two missing pins must fail closed");
-        assert_eq!(err.code(), "E_CURRENT_ITEM_AMBIGUOUS");
-        assert!(err.message.contains("왼쪽"));
-        assert!(err.message.contains("오른쪽"));
-    }
-
-    #[test]
-    fn natural_iteration_rejects_unsafe_current_item_type() {
-        let source = r#"
-(문장:글) 기록:움직씨 = { 없음. }
-테스트:움직씨 = {
-    채비 { 목록:(수)차림 <- (1) 차림. }.
-    목록마다 { () 기록하기. }.
-}
-"#;
-        let err = parse(source, "natural_iteration_type.ddn")
-            .expect_err("mismatched current item type must fail closed");
-        assert_eq!(err.code(), "E_CURRENT_ITEM_TYPE_MISMATCH");
-        assert!(err.message.contains("문장"));
-    }
-
-    #[test]
-    fn natural_iteration_rejects_function_pin_as_ownership_unsafe() {
-        let source = r#"
-(변환:수 --> 수) 기록:움직씨 = { 없음. }
-테스트:움직씨 = {
-    채비 { 목록:(수)차림 <- (1) 차림. }.
-    목록마다 { () 기록하기. }.
-}
-"#;
-        let err = parse(source, "natural_iteration_ownership.ddn")
-            .expect_err("function-valued ownership must never be inferred");
-        assert_eq!(err.code(), "E_CURRENT_ITEM_OWNERSHIP_UNSAFE");
-        assert!(err.message.contains("변환"));
-    }
-
-    #[test]
-    fn natural_iteration_preserves_explicit_pin_binding_before_context_item() {
-        let source = r#"
-(값:수) 기록:움직씨 = { 값 보여주기. }
-테스트:움직씨 = {
-    채비 { 목록:(수)차림 <- (1) 차림. }.
-    목록마다 { (7:값) 기록하기. }.
-}
-"#;
-        let normalized = parse_and_normalize(
-            source,
-            "natural_iteration_explicit_pin.ddn",
-            NormalizationLevel::N1,
-        )
-        .expect("explicit pin binding has priority and needs no contextual injection");
-        assert!(normalized.contains("7:값"));
-        assert!(!normalized.contains("목록:값 기록기"));
-    }
-
-    #[test]
-    fn natural_iteration_rejects_zero_missing_required_pin() {
-        let source = r#"
-(배수:수=2) 기록:움직씨 = { 없음. }
-테스트:움직씨 = {
-    채비 { 목록:(수)차림 <- (1) 차림. }.
-    목록마다 { () 기록하기. }.
-}
-"#;
-        let err = parse(source, "natural_iteration_zero_pin.ddn")
-            .expect_err("zero missing required pins must fail closed");
-        assert_eq!(err.code(), "E_CURRENT_ITEM_NO_REQUIRED_PIN");
-    }
-
-    #[test]
-    fn nested_natural_iteration_does_not_fall_back_to_outer_item() {
-        let source = r#"
-(값:수) 기록:움직씨 = { 값 보여주기. }
-테스트:움직씨 = {
-    채비 {
-        바깥들:(수)차림 <- (1) 차림.
-        안쪽들:(글)차림 <- ("가") 차림.
-    }.
-    바깥들마다 {
-        안쪽들마다 { () 기록하기. }.
-    }.
-}
-"#;
-        let err = parse(source, "nested_natural_iteration.ddn")
-            .expect_err("inner mismatch must not select outer item");
-        assert_eq!(err.code(), "E_CURRENT_ITEM_TYPE_MISMATCH");
-    }
-
-    #[test]
-    fn missing_argument_outside_iteration_is_not_context_injected() {
-        let source = r#"
-(값:수) 기록:움직씨 = { 값 보여주기. }
-테스트:움직씨 = { () 기록하기. }
-"#;
-        let err =
-            parse(source, "outside_iteration.ddn").expect_err("no current item outside iteration");
-        assert_eq!(err.code(), "E_CALL_REQUIRED_PIN_MISSING");
-        assert!(err.message.contains("값"));
     }
 
     #[test]
@@ -3580,16 +2887,6 @@ Test:셈씨 = {
     }
 
     #[test]
-    fn top_level_drawing_is_preserved_in_source_order() {
-        let source = "값 <- 2. 모양 { 원(값, 0, r=1). }. 값 보여주기.";
-        let program = parse_v25(source, "root-shape.ddn").expect("parse root drawing");
-        assert_eq!(program.root_stmts.len(), 3);
-        assert!(matches!(&program.root_stmts[1], Stmt::MetaBlock {
-            kind: MetaBlockKind::Bogae, entries, ..
-        } if entries.len() == 1));
-    }
-
-    #[test]
     fn test_continue_loop_parses() {
         let source = r#"
 테스트:움직씨 = {
@@ -3610,27 +2907,5 @@ Test:셈씨 = {
             body.stmts.first(),
             Some(Stmt::ContinueLoop { .. })
         ));
-    }
-}
-
-#[cfg(test)]
-mod r20_v25_registered_header_caller_tests {
-    use super::*;
-
-    #[test]
-    fn r20_v25_registered_korean_header_preserves_original_epoch_and_spans() {
-        // Exact source of the actual E_PROJECT_START_PARSE reproduction.
-        let source = "#!한국어\n실행:움직씨 := { 0 보여주기. }.\n";
-        // Raw-source SHA-256 is bound in PARSE_V25_CALLER_CANDIDATE.json.
-        let program = parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).unwrap();
-        assert_eq!(program.source_epoch, SourceEpoch::V25);
-        assert_eq!(program.origin.source, source);
-        assert!(program.root_stmts.is_empty());
-        assert_eq!(program.items.len(), 1);
-        let TopLevelItem::SeedDef(seed) = &program.items[0];
-        assert_eq!(seed.canonical_name, "실행");
-        assert!(seed.params.is_empty());
-        assert!(seed.span.start >= "#!한국어\n".len());
-        assert!(source.get(seed.span.start..seed.span.end).unwrap().contains("실행"));
     }
 }

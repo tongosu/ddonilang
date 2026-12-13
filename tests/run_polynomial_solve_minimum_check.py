@@ -38,7 +38,7 @@ def require_contains(path: str, tokens: list[str]) -> None:
 
 def require_docs_ssot_clean() -> None:
     result = subprocess.run(
-        ["git", "status", "--short", "--", "docs/ssot"],
+        ["git", "--no-optional-locks", "status", "--short", "--", "docs/ssot"],
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -67,51 +67,38 @@ def run_pack() -> None:
 
 
 def main() -> None:
-    require("POLYNOMIAL_SOLVE_MINIMUM_V1.md")
-    require("NUMERIC_SOLVER_LONG_HORIZON_ROADMAP_V1.md")
-    require("pack/polynomial_solve_minimum_v1/contract.detjson")
-    require("pack/polynomial_solve_minimum_v1/golden.jsonl")
-    require("pack/formula_relation_solve_quadratic_v1/golden.jsonl")
-    require("pack/numeric_root_finding_bisection_v1/golden.jsonl")
+    pack = require("tests/pack/polynomial_solve_minimum_v1")
+    require("tests/pack/formula_relation_solve_quadratic_v1/golden.jsonl")
+    require("tests/pack/numeric_root_finding_bisection_v1/golden.jsonl")
 
-    require_contains(
-        "POLYNOMIAL_SOLVE_MINIMUM_V1.md",
-        [
-            "POLYNOMIAL_SOLVE_MINIMUM_V1",
-            "다항식.풀기",
-            "방정식풀기",
-            "not a generalized polynomial solver",
-            "No multi-root list",
-            "docs/ssot/**",
-        ],
-    )
-    require_contains(
-        "NUMERIC_SOLVER_LONG_HORIZON_ROADMAP_V1.md",
-        [
-            "POLYNOMIAL_SOLVE_MINIMUM_V1",
-            "pack/polynomial_solve_minimum_v1",
-            "CONSTRAINT_SOLVE_REBASE_V1",
-        ],
-    )
-    require_contains("lang/src/stdlib.rs", ["다항식.풀기", "polynomial_solve_minimum_v1"])
-    require_contains("tools/teul-cli/src/runtime/eval.rs", ["다항식.풀기", "eval_polynomial_solve_result"])
-    require_contains("tool/src/ddn_runtime.rs", ["다항식.풀기", "eval_polynomial_solve_result"])
-    require_contains("docs/context/all/DEV_SUMMARY.md", ["POLYNOMIAL_SOLVE_MINIMUM_V1", "다항식.풀기"])
-    require_contains("docs/status/LANG_STATUS.md", ["POLYNOMIAL_SOLVE_MINIMUM_V1", "다항식.풀기"])
+    require_contains("tools/common-cli/lang/src/stdlib.rs", ["다항식.풀기", "polynomial_solve_minimum_v1"])
+    require_contains("tools/common-cli/tool/src/ddn_runtime/builtin_calls.rs", ["builtin::다항식_풀기", "eval_polynomial_solve_result"])
 
-    contract = json.loads(read_text(ROOT / "pack/polynomial_solve_minimum_v1/contract.detjson"))
+    contract = json.loads(read_text(pack / "contract.detjson"))
     if contract.get("surface") != "다항식.풀기":
         fail("contract surface must be 다항식.풀기")
     if contract.get("solver_path") != "existing_relation_solver":
         fail("contract solver_path must be existing_relation_solver")
+    if contract.get("target") != "ddonilang run --source-profile v1-core-v25":
+        fail("contract target must be the public V25 CLI")
+    if set(contract.get("non_goals", [])) != {
+        "general_polynomial_solver", "multi_root_list", "numerical_fallback", "cubic_quartic_complex_roots",
+    }:
+        fail("contract non-goals changed")
 
     golden_lines = [
         json.loads(line)
-        for line in read_text(ROOT / "pack/polynomial_solve_minimum_v1/golden.jsonl").splitlines()
+        for line in read_text(pack / "golden.jsonl").splitlines()
         if line.strip()
     ]
     if len(golden_lines) != 3:
         fail("golden must contain three cases")
+    for case in golden_lines:
+        cmd = case.get("cmd", [])
+        if (case.get("cli_binary") != "public" or len(cmd) != 4 or cmd[0] != "run"
+                or Path(cmd[1]).parent != pack.relative_to(ROOT)
+                or cmd[2:] != ["--source-profile", "v1-core-v25"]):
+            fail(f"golden must use the public V25 CLI: {case.get('id')}")
     stdout = [case.get("stdout") for case in golden_lines]
     expected = [
         ['#성공(미지수="x", 값=2)'],

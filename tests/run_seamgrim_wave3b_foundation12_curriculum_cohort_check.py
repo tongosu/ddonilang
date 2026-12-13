@@ -15,7 +15,7 @@ CARDS_PATH = LESSONS_ROOT / "lesson_cards.v0.detjson"
 CROSSWALK_PATH = LESSONS_ROOT / "curriculum_crosswalk.v0.detjson"
 ALLOWLIST_PATH = LESSONS_ROOT / "active_allowlist.detjson"
 INDEX_PATH = LESSONS_ROOT / "index.json"
-PACK_ROOT = ROOT / "pack" / "seamgrim_wave3b_foundation12_curriculum_cohort_v1"
+PACK_ROOT = ROOT / "tests" / "pack" / "seamgrim_wave3b_foundation12_curriculum_cohort_v1"
 
 TARGET_LESSONS = [
     "elem_math_number_line",

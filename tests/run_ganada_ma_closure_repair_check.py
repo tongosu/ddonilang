@@ -8,9 +8,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_ma_closure_repair_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_ma_closure_repair_v1"
 REPAIR = PACK / "repair.detjson"
-REGISTRY = ROOT / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
+REGISTRY = ROOT / "tests" / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
 REQUIRED_CELLS = ["마-0", "마-1", "마-4"]
 
 

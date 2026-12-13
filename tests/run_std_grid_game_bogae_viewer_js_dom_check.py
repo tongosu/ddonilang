@@ -77,7 +77,7 @@ def run(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def require_pack(pack: str, expected_stdout: list[str]) -> None:
-    pack_dir = ROOT / "pack" / pack
+    pack_dir = ROOT / "tests" / "pack" / pack
     require_dir(pack_dir)
     require_file(pack_dir / "README.md")
     require_file(pack_dir / "input.ddn")
@@ -90,7 +90,7 @@ def require_pack(pack: str, expected_stdout: list[str]) -> None:
 
 
 def require_contract() -> None:
-    contract = load_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    contract = load_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if contract.get("schema") != "ddn.std_grid_game_bogae_viewer_js_dom_closure.pack.contract.v1":
         fail("closure contract schema mismatch")
     if contract.get("public_surface_delta") != "none":
@@ -154,7 +154,7 @@ def main() -> None:
     require_file(ROOT / "STD_GRID_GAME_BOGAE_VIEWER_JS_DOM_HARNESS_6DAY_V1.md")
     require_file(ROOT / "tests" / "run_std_grid_game_bogae_live_bridge_check.py")
     require_file(ROOT / "tests" / "std_grid_game_bogae_viewer_js_dom_runner.mjs")
-    require_file(ROOT / "pack" / LIVE_BRIDGE / "contract.detjson")
+    require_file(ROOT / "tests" / "pack" / LIVE_BRIDGE / "contract.detjson")
     require_file(ROOT / "gaji" / "std_grid_game_bogae_viewer_js_dom" / "README.md")
     require_file(ROOT / "gaji" / "std_grid_game_bogae_viewer_js_dom" / "example.ddn")
 

@@ -361,6 +361,19 @@ export function buildSemanticRenderModel(payload) {
   if (!executionReceiptBindingValid(payload)) return invalidCommittedFrameModel(payload);
   if (!viewBindingIdentityValid(payload)) return invalidViewBindingModel(payload);
   const family = String(payload?.view_config?.primary_view ?? payload?.view_binding?.view_family ?? "");
+  if (family === "console") {
+    const consoleView = payload.canonical_views?.console;
+    const frame = payload.committed_frame;
+    if (consoleView?.schema === "seamgrim.semantic_view_payload.v1_candidate"
+        && consoleView.family === "console" && consoleView.status === "no_view"
+        && consoleView.content === null && consoleView.diagnostic === null
+        && consoleView.identity?.state_hash === frame.state_hash
+        && consoleView.identity?.source_hash === frame.source_hash
+        && consoleView.identity?.tick_id != null
+        && Number(consoleView.identity.tick_id) === Number(frame.madi)) {
+      return canonicalMissingModel(baseModel(payload), consoleView);
+    }
+  }
   if (family === "pendulum") return pendulumModel(payload);
   if (family === "projectile") return projectileModel(payload);
   if (family === "grid") return gridModel(payload);
@@ -435,7 +448,23 @@ function drawAwaiting(ctx, width, height, model) {
   const message = model.status === "awaiting_committed_frame"
     ? "실행하면 결과가 나타납니다."
     : "이번 실행에는 이 보기에 표시할 결과가 없습니다.";
-  ctx.fillText(message, Math.max(22, width * 0.08), height * 0.5);
+  const x = Math.max(22, width * 0.08);
+  const availableWidth = Math.max(1, width - x * 2);
+  const lines = [];
+  let line = "";
+  for (const word of message.split(" ")) {
+    const next = line ? line + " " + word : word;
+    if (line && ctx.measureText(next).width > availableWidth) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = next;
+    }
+  }
+  lines.push(line);
+  const lineHeight = 22;
+  lines.forEach((text, index) =>
+    ctx.fillText(text, x, height * 0.5 + (index - (lines.length - 1) / 2) * lineHeight));
 }
 
 function drawPendulum(ctx, width, height, model) {

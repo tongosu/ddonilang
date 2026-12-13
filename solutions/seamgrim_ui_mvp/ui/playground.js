@@ -56,14 +56,8 @@ import {
   normalizeWasmStatePayload,
   extractObservationChannelsFromState,
   extractObservationOutputRowsFromState,
-  extractCanonicalViewAuthorityInputsFromState,
   extractStructuredViewsFromState,
-  resolveStructuredViewStackFromState,
 } from "./seamgrim_runtime_state.js";
-import {
-  buildCanonicalViewPayloadSet,
-  stableSemanticJson as stableCanonicalViewJson,
-} from "./workbench/semantic_view_payload.js";
 import { formatDisplayLabel, formatDisplayPairKey } from "./display_label_contract.js";
 
 // ─── 상수 ─────────────────────────────────────────────────────────────────────
@@ -683,19 +677,6 @@ function renderObservation(state) {
   const values   = obs?.values ?? obs?.all_values ?? {};
   const outputRows = extractObservationOutputRowsFromState(state);
 
-  if (obs?.status === "unavailable") {
-    const code = String(obs?.diagnostic?.code ?? "E_WASM_OBSERVATION_MANIFEST_INVALID");
-    elObsEmpty.textContent = `관찰 투영을 사용할 수 없습니다. (${code})`;
-    elObsEmpty.style.display = "";
-    elObsBody.innerHTML = "";
-    return {
-      rowCount: 0,
-      projectionStatus: "unavailable",
-      diagnostic: obs.diagnostic,
-    };
-  }
-  elObsEmpty.textContent = "관찰값 없음";
-
   if (outputRows.length === 0 && channels.length === 0) {
     elObsEmpty.style.display = "";
     elObsBody.innerHTML = "";
@@ -831,7 +812,7 @@ function resetMirrorBogae() {
 
 function summarizeOverlayTextView(textView) {
   if (!textView || typeof textView !== "object") return null;
-  const markdown = String(textView.content ?? textView.markdown ?? textView.text ?? "").trim();
+  const markdown = String(textView.markdown ?? textView.text ?? "").trim();
   if (!markdown) return null;
   const id = String(textView.id ?? "").trim();
   const x = Number(textView.x);
@@ -985,45 +966,10 @@ function extractRequestedViewFamilies(sourceText) {
 function renderMirror(state, { warnings = [], requestedViewFamilies = [] } = {}) {
   if (!elMirror) return { hasContent: false };
   const norm = normalizeWasmStatePayload(state);
-  const strictViews = extractStructuredViewsFromState(state, {
+  const structuredViews = extractStructuredViewsFromState(state, {
     preferPatch: false,
     allowObservationOutputFallback: false,
   });
-  const canonicalViewPayloads = buildCanonicalViewPayloadSet(
-    extractCanonicalViewAuthorityInputsFromState(state),
-  );
-  const canonicalSpace2d = canonicalViewPayloads?.space2d?.status === "available"
-    ? canonicalViewPayloads.space2d?.content?.space2d ?? null
-    : null;
-  const canonicalTable = canonicalViewPayloads?.table?.status === "available"
-    ? canonicalViewPayloads.table?.content?.table ?? null
-    : null;
-  const canonicalText = canonicalViewPayloads?.text?.status === "available"
-    ? canonicalViewPayloads.text?.content?.text ?? null
-    : null;
-  const canonicalStructure = canonicalViewPayloads?.structure?.status === "available"
-    ? canonicalViewPayloads.structure?.content?.structure ?? null
-    : null;
-  const structuredViews = {
-    ...(strictViews && typeof strictViews === "object" ? strictViews : {}),
-    space2d: canonicalSpace2d,
-    space2dRaw: canonicalSpace2d ? stableCanonicalViewJson(canonicalSpace2d) : null,
-    space2dAuthorityClass: canonicalSpace2d ? "AUTHORITATIVE_STRUCTURED" : null,
-    space2dProvenance: canonicalSpace2d ? canonicalViewPayloads.space2d.provenance : null,
-    table: canonicalTable,
-    tableRaw: canonicalTable ? stableCanonicalViewJson(canonicalTable) : null,
-    text: canonicalText,
-    textRaw: canonicalText ? stableCanonicalViewJson(canonicalText) : null,
-    structure: canonicalStructure,
-    structureRaw: canonicalStructure ? stableCanonicalViewJson(canonicalStructure) : null,
-  };
-  structuredViews.viewStack = resolveStructuredViewStackFromState(structuredViews);
-  structuredViews.families = Array.isArray(structuredViews.viewStack?.families)
-    ? structuredViews.viewStack.families
-    : [];
-  if (typeof window !== "undefined") {
-    window.__SEAMGRIM_PLAYGROUND_CANONICAL_VIEW_PAYLOADS__ = canonicalViewPayloads;
-  }
   renderMirrorBogae(structuredViews?.space2d);
   const maxEntries = viewConfig.block_editor.mirror_full ? 200 : MIRROR_DEFAULT_MAX;
   const resolvedViewFamilies = normalizeViewFamilyList(structuredViews?.families ?? []);
@@ -1253,9 +1199,8 @@ async function applySource(src) {
       }
     }
     const warnings = [...preprocessWarnings, ...(result.parseWarnings ?? [])];
+    const diag = renderDiagnostics(warnings) ?? { count: 0, hasError: false };
     const obs = renderObservation(state) ?? { rowCount: 0 };
-    const observationDiags = obs.diagnostic ? [obs.diagnostic] : [];
-    const diag = renderDiagnostics([...warnings, ...observationDiags]) ?? { count: 0, hasError: false };
     const mirror = renderMirror(state, { warnings, requestedViewFamilies: currentRequestedViewFamilies }) ?? { hasContent: false };
     syncPlayOutputTabs({
       hasError: diag.hasError,
@@ -1295,9 +1240,8 @@ function stepFrame() {
     const result   = stepWasmClientParsed({ client });
     const warnings = readWasmClientParseWarnings(client);
     setTickCount(tickCount + 1);
+    const diag = renderDiagnostics(warnings) ?? { count: 0, hasError: false };
     const obs = renderObservation(result.state) ?? { rowCount: 0 };
-    const observationDiags = obs.diagnostic ? [obs.diagnostic] : [];
-    const diag = renderDiagnostics([...warnings, ...observationDiags]) ?? { count: 0, hasError: false };
     const mirror = renderMirror(result.state, { warnings, requestedViewFamilies: currentRequestedViewFamilies }) ?? { hasContent: false };
     syncPlayOutputTabs({
       hasError: diag.hasError,

@@ -27,14 +27,14 @@ def require_files() -> int:
         QUEUE,
         ROOT / "ROADMAP_V2_A1_NURIGYM_FINAL_CLOSURE_V1.md",
         ROOT / "tests" / "run_roadmap_v2_a1_final_closure_check.py",
-        ROOT / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
         ROOT / "tests" / "run_nuri_gym_contract_check.py",
         ROOT / "NURIGYM_CONTRACT_GRIDWORLD_EXPECTED_REFRESH_V1.md",
         ROOT / "NURIGYM_CARTPOLE_PENDULUM_EXPECTED_REFRESH_V1.md",
@@ -110,9 +110,9 @@ def check_report() -> int:
 
 def check_bandit_pack() -> int:
     required = [
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden.txt",
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden_alt.txt",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden.txt",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden_alt.txt",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:

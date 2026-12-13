@@ -8,11 +8,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ast_project_visual_workbench_gate_v1"
+PACK = ROOT / "tests" / "pack" / "ast_project_visual_workbench_gate_v1"
 WORKBENCH_RUNNER = ROOT / "tests" / "seamgrim_multifile_project_workbench_runner.mjs"
 GRAPH_RUNNER = ROOT / "tests" / "ddn_local_project_graph_runner.mjs"
-NORMAL_FIXTURE = ROOT / "pack" / "ddn_local_project_graph_v1" / "fixtures" / "project_run_alias_normal_v1.json"
-SPACING_FIXTURE = ROOT / "pack" / "ddn_local_project_graph_v1" / "fixtures" / "project_run_alias_spacing_v1.json"
+NORMAL_FIXTURE = ROOT / "tests" / "pack" / "ddn_local_project_graph_v1" / "fixtures" / "project_run_alias_normal_v1.json"
+SPACING_FIXTURE = ROOT / "tests" / "pack" / "ddn_local_project_graph_v1" / "fixtures" / "project_run_alias_spacing_v1.json"
 REQUIRED_VIEWPORTS = {"1440x900", "1024x768", "778x912", "390x844"}
 
 

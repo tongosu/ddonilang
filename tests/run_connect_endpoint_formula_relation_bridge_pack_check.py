@@ -33,7 +33,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -44,18 +44,18 @@ def read_rows(pack: str) -> list[dict]:
 def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_RELATION_NORMALIZE_V1H.md",
-        ROOT / "pack" / "connect_flow_v1h_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "relation_solve_ddn_bridge_v2" / "golden.jsonl",
-        ROOT / "pack" / "relation_solve_wasm_cli_parity_v2" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1h_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "relation_solve_ddn_bridge_v2" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "relation_solve_wasm_cli_parity_v2" / "golden.jsonl",
         ROOT / "CONNECT_ENDPOINT_FORMULA_RELATION_BRIDGE_V1I.md",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -65,7 +65,7 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    bridge = read_json(ROOT / "pack" / BRIDGE / "contract.detjson")
+    bridge = read_json(ROOT / "tests" / "pack" / BRIDGE / "contract.detjson")
     if bridge.get("schema") != "ddn.connect_endpoint_formula_relation_bridge.pack.contract.v1":
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_BRIDGE_SCHEMA", str(bridge.get("schema")))
     if bridge.get("output_kind") != "endpoint_formula_relation_set":
@@ -77,19 +77,19 @@ def check_contracts() -> int:
     if bridge.get("solver_auto_run") is not False:
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_AUTOSOLVE", str(bridge.get("solver_auto_run")))
 
-    solve = read_json(ROOT / "pack" / SOLVE / "contract.detjson")
+    solve = read_json(ROOT / "tests" / "pack" / SOLVE / "contract.detjson")
     if solve.get("explicit_solver_call") != "방정식풀기":
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_SOLVE_CALL", str(solve.get("explicit_solver_call")))
     if solve.get("solver_auto_run") is not False:
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_SOLVE_AUTORUN", str(solve.get("solver_auto_run")))
 
-    unsupported = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     if unsupported.get("unsupported_kind") != "endpoint_carried_property":
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_UNSUPPORTED_KIND", str(unsupported.get("unsupported_kind")))
     if unsupported.get("expected_error_code") != "endpoint_carried_property":
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_UNSUPPORTED_MARKER", str(unsupported.get("expected_error_code")))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_ENDPOINT_FORMULA_RELATION_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     if closure.get("solver_auto_run") is not False:

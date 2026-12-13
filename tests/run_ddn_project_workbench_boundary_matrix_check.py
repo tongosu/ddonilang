@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ddn_project_workbench_boundary_matrix_v1"
+PACK = ROOT / "tests" / "pack" / "ddn_project_workbench_boundary_matrix_v1"
 RUNNER = ROOT / "tests" / "ddn_project_workbench_boundary_matrix_runner.mjs"
 
 

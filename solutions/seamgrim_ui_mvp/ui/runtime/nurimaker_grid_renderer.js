@@ -1,10 +1,8 @@
 import {
-  canonicalViewPayloadToCellGrid,
   grid2dFixtureToCellGrid,
   renderCellGridCanvas2d,
   summarizeCellGridRender,
 } from "./cell_grid_renderer.js";
-import { buildCanonicalGrid2dViewPayload } from "../workbench/semantic_view_payload.js";
 
 const DEFAULT_TILE_PALETTE = Object.freeze({
   0: "#f6f1e8",
@@ -128,10 +126,6 @@ export class NurimakerGridRenderer {
     this.clickHandlers = new Set();
     this.lastRenderSummary = null;
     this.lastCellGrid = null;
-    this.lastCanonicalPayload = null;
-    this.canonicalIdentity = options.canonicalIdentity && typeof options.canonicalIdentity === "object"
-      ? { ...options.canonicalIdentity }
-      : { result_identity: String(options.resultIdentity ?? options.sceneId ?? "").trim() };
     this.handleCanvasClick = this.handleCanvasClick.bind(this);
     if (this.canvas && typeof this.canvas.addEventListener === "function") {
       this.canvas.addEventListener("click", this.handleCanvasClick);
@@ -185,15 +179,6 @@ export class NurimakerGridRenderer {
     return cloneJson(this.lastCellGrid);
   }
 
-  getLastCanonicalPayload() {
-    return cloneJson(this.lastCanonicalPayload);
-  }
-
-  setCanonicalIdentity(identity = {}) {
-    this.canonicalIdentity = identity && typeof identity === "object" ? { ...identity } : {};
-    return this.canonicalIdentity;
-  }
-
   pickCellFromClientPoint(clientX, clientY) {
     const gridState = this.gridState;
     if (!this.canvas || !gridState) return null;
@@ -226,26 +211,10 @@ export class NurimakerGridRenderer {
   render() {
     const gridState = this.gridState;
     const canvas = this.canvas;
-    const canonicalPayload = buildCanonicalGrid2dViewPayload({
-      identity: this.canonicalIdentity,
-      projection: {
-        status: "available",
-        source: "nurimaker_grid_state",
-        provenance: "native_authoritative_structured_input",
-        grid2d: gridState,
-        actors: this.actorList,
-      },
-    });
-    this.lastCanonicalPayload = canonicalPayload;
-    const cellGrid = canonicalPayload.status === "available"
-      ? canonicalViewPayloadToCellGrid(canonicalPayload, {
-          gridState,
-          actorList: this.actorList,
-        })
-      : grid2dFixtureToCellGrid(
-          { grid: gridState, actors: this.actorList },
-          { actorList: this.actorList },
-        );
+    const cellGrid = grid2dFixtureToCellGrid(
+      { grid: gridState, actors: this.actorList },
+      { actorList: this.actorList },
+    );
     this.lastCellGrid = cellGrid;
     if (!canvas || typeof canvas.getContext !== "function") {
       this.lastRenderSummary = {

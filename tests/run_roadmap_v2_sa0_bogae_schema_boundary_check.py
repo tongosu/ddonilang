@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "사-0_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa0_bogae_schema_boundary_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa0_bogae_schema_boundary_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -112,8 +112,8 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "bogae_api_catalog_v1_basic" / "golden.jsonl",
-        ROOT / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson",
+        ROOT / "tests" / "pack" / "bogae_api_catalog_v1_basic" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson",
         ROOT / "tests" / "bogae_alias_family" / "README.md",
         ROOT / "tests" / "bogae_alias_viewer_family" / "README.md",
         ROOT / "tests" / "run_bogae_backend_profile_smoke_check.py",

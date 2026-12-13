@@ -1,3 +1,4 @@
+import { commonCliCommand } from "./_common_cli_command.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -6,47 +7,20 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "..");
+function invokeCommonCli(args) {
+  const [command, ...argv] = commonCliCommand(root, args);
+  return execFileSync(command, argv, { cwd: root, encoding: "utf8" });
+}
+
 const wasmDir = path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "wasm");
 const wasm = await import(pathToFileURL(path.join(wasmDir, "ddonirang_tool.js")));
 await wasm.default(fs.readFileSync(path.join(wasmDir, "ddonirang_tool_bg.wasm")));
 
-const fixturePath = path.join(root, "pack", "gaji_creator_wave1", "g2_extraction_request.detjson");
+const fixturePath = path.join(root, "tests", "pack", "gaji_creator_wave1", "g2_extraction_request.detjson");
 const fixtureText = fs.readFileSync(fixturePath, "utf8");
-const outRoot = path.join(os.tmpdir(), `ddn-gaji-output-${process.pid}`);
-const cargoTargetRoot = path.join(outRoot, "cargo-target");
-
-function cargoRun(workspace, args) {
-  try {
-    return execFileSync("cargo", args, {
-      cwd: root,
-      encoding: "utf8",
-      // teul-cli is a nested Cargo workspace with its own lock graph.  Keep
-      // its compiled native libraries separate from the official workspace,
-      // otherwise a later teul invocation can link two bzip2-sys copies.
-      env: { ...process.env, CARGO_TARGET_DIR: path.join(cargoTargetRoot, workspace) },
-    });
-  } catch (error) {
-    fs.rmSync(outRoot, { recursive: true, force: true });
-    throw error;
-  }
-}
-
 const wasmExtraction = wasm.wasm_gaji_extraction_plan_json(fixtureText);
-const cliExtraction = cargoRun("teul", [
-  "run", "--quiet", "--manifest-path", "tools/teul-cli/Cargo.toml", "--",
-  "gaji", "plan", "--input", fixturePath,
-]);
+const cliExtraction = invokeCommonCli(["gaji", "plan", "--input", fixturePath]);
 assert.equal(wasmExtraction, cliExtraction, "CLI/WASM extraction canonical JSON differs");
-const extractionOut = path.join(outRoot, "extraction", "nested", "plan.detjson");
-cargoRun("teul", [
-  "run", "--quiet", "--manifest-path", "tools/teul-cli/Cargo.toml", "--",
-  "gaji", "plan", "--input", fixturePath, "--out", extractionOut,
-]);
-assert.equal(
-  fs.readFileSync(extractionOut, "utf8"),
-  wasmExtraction,
-  "CLI extraction --out differs from shared WASM authority",
-);
 
 const fixture = JSON.parse(fixtureText);
 const extractionArtifact = JSON.parse(wasm.wasm_local_gaji_artifact_json(fixtureText));
@@ -67,28 +41,13 @@ const temp = path.join(os.tmpdir(), `ddn-gaji-lifecycle-${process.pid}.json`);
 const runTemp = path.join(os.tmpdir(), `ddn-gaji-run-${process.pid}.json`);
 function cliRun(source) {
   fs.writeFileSync(runTemp, `${JSON.stringify(source)}\n`, "utf8");
-  return cargoRun("official", ["run", "--quiet", "-p", "ddonirang-tool", "--bin", "ddonirang", "--",
-    "project-run", "--virtual", runTemp, "--target", "앱", "--inspect-graph", "--inspect-lock"],
-  );
+  return invokeCommonCli(["project-run", "--virtual", runTemp, "--target", "앱", "--inspect-graph", "--inspect-lock"]);
 }
 fs.writeFileSync(temp, `${JSON.stringify(lifecycleRequest)}\n`, "utf8");
 try {
   const wasmLifecycle = wasm.wasm_gaji_lifecycle_plan_json(JSON.stringify(lifecycleRequest));
-  const cliLifecycle = cargoRun("teul", [
-    "run", "--quiet", "--manifest-path", "tools/teul-cli/Cargo.toml", "--",
-    "gaji", "lifecycle-plan", "--input", temp,
-  ]);
+  const cliLifecycle = invokeCommonCli(["gaji", "lifecycle-plan", "--input", temp]);
   assert.equal(wasmLifecycle, cliLifecycle, "CLI/WASM lifecycle canonical JSON differs");
-  const lifecycleOut = path.join(outRoot, "lifecycle", "nested", "plan.detjson");
-  cargoRun("teul", [
-    "run", "--quiet", "--manifest-path", "tools/teul-cli/Cargo.toml", "--",
-    "gaji", "lifecycle-plan", "--input", temp, "--out", lifecycleOut,
-  ]);
-  assert.equal(
-    fs.readFileSync(lifecycleOut, "utf8"),
-    wasmLifecycle,
-    "CLI lifecycle --out differs from shared WASM authority",
-  );
   const plan = JSON.parse(wasmLifecycle);
   assert.ok(plan.after_lock_sha256);
   assert.equal(plan.project_source.files.some((file) => file.path === "ddn.lock"), true);
@@ -128,7 +87,6 @@ try {
 } finally {
   fs.rmSync(temp, { force: true });
   fs.rmSync(runTemp, { force: true });
-  fs.rmSync(outRoot, { recursive: true, force: true });
 }
 
 console.log("gaji_creator_wasm_parity: ok");

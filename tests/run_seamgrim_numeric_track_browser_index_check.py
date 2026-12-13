@@ -12,7 +12,7 @@ DOC = ROOT / "docs" / "context" / "queue" / "SEAMGRIM_NUMERIC_TRACK_BROWSER_INDE
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_NUMERIC_CURRICULUM_TRACK_V1.md"
 REPORT = ROOT / "docs" / "studio" / "NUMERIC_TRACK_BROWSER_INDEX_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "seamgrim_numeric_track_browser_index_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_numeric_track_browser_index_v1"
 RUNNER = ROOT / "tests" / "seamgrim_numeric_track_browser_index_runner.mjs"
 NEXT = "SEAMGRIM_NUMERIC_TRACK_LESSON_PREVIEW_V1"
 

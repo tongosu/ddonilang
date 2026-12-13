@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,12 +89,7 @@ def main() -> int:
         )
 
         run(
-            [
-                "cargo",
-                "run",
-                "--manifest-path",
-                "tools/teul-cli/Cargo.toml",
-                "--",
+            build_common_cli_cmd(Path(__file__).resolve().parents[1], [
                 "gaji",
                 "registry",
                 "verify",
@@ -102,7 +99,7 @@ def main() -> int:
                 str(lock),
                 "--out",
                 str(verify_out),
-            ]
+            ])
         )
         verify_report = json.loads(verify_out.read_text(encoding="utf-8"))
         verify_provenance = verify_report["source_provenance"]
@@ -116,12 +113,7 @@ def main() -> int:
         assert verify_provenance["lock_hash"] == sha256_bytes(lock)
 
         run(
-            [
-                "cargo",
-                "run",
-                "--manifest-path",
-                "tools/teul-cli/Cargo.toml",
-                "--",
+            build_common_cli_cmd(Path(__file__).resolve().parents[1], [
                 "gaji",
                 "registry",
                 "publish",
@@ -141,15 +133,10 @@ def main() -> int:
                 "publisher-token",
                 "--role",
                 "publisher",
-            ]
+            ])
         )
         run(
-            [
-                "cargo",
-                "run",
-                "--manifest-path",
-                "tools/teul-cli/Cargo.toml",
-                "--",
+            build_common_cli_cmd(Path(__file__).resolve().parents[1], [
                 "gaji",
                 "registry",
                 "audit-verify",
@@ -157,7 +144,7 @@ def main() -> int:
                 str(audit_log),
                 "--out",
                 str(audit_out),
-            ]
+            ])
         )
         audit_report = json.loads(audit_out.read_text(encoding="utf-8"))
         audit_provenance = audit_report["source_provenance"]

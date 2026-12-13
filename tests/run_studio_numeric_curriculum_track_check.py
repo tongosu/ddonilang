@@ -13,7 +13,7 @@ REPORT = ROOT / "docs" / "studio" / "NUMERIC_CURRICULUM_TRACK_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 ROADMAP = ROOT / "NUMERIC_SOLVER_LONG_HORIZON_ROADMAP_V1.md"
 STUDIO_ROADMAP = ROOT / "docs" / "context" / "queue" / "STUDIO_LONG_HORIZON_ROADMAP_V1.md"
-PACK = ROOT / "pack" / "studio_numeric_curriculum_track_v1"
+PACK = ROOT / "tests" / "pack" / "studio_numeric_curriculum_track_v1"
 NEXT = "SEAMGRIM_NUMERIC_TRACK_BROWSER_INDEX_V1"
 
 
@@ -75,13 +75,13 @@ def check_required_files() -> None:
         PACK / "input.ddn",
         PACK / "golden.jsonl",
         ROOT / "LINEAR_INEQUALITY_SOLVE_MINIMUM_V1.md",
-        ROOT / "pack" / "linear_inequality_solve_minimum_v1" / "golden.jsonl",
-        ROOT / "pack" / "ode_tick_loop_lesson_baseline_v1" / "golden.jsonl",
-        ROOT / "pack" / "ode_method_comparison_v1" / "golden.jsonl",
-        ROOT / "pack" / "numeric_root_finding_bisection_v1" / "golden.jsonl",
-        ROOT / "pack" / "polynomial_solve_minimum_v1" / "golden.jsonl",
-        ROOT / "pack" / "constraint_solve_rebase_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_flow_v1v_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "linear_inequality_solve_minimum_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "ode_tick_loop_lesson_baseline_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "ode_method_comparison_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "numeric_root_finding_bisection_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "polynomial_solve_minimum_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "constraint_solve_rebase_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1v_closure_v1" / "contract.detjson",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "index.json",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "active_allowlist.detjson",
     ]

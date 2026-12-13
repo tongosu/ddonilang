@@ -88,7 +88,7 @@ async function main() {
     await waitForWorkbenchReady(page, { requireSave: true });
     await page.fill("[data-testid='source-editor']", `설정 { 제목: "내 작업 재열기". 마디수: 4. }.\n\n1 보여주기.\n`);
     await page.click("[data-testid='project-save']");
-    await page.waitForFunction(() => String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "").includes("서버 저장 완료"), null, { timeout: 30_000 });
+    await page.waitForFunction(() => String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "").includes("server saved"), null, { timeout: 30_000 });
     const saved = await page.evaluate(() => ({
       editLink: String(document.querySelector("[data-testid='project-edit-link']")?.href ?? ""),
       snapshot: window.__SEAMGRIM_APPROVED_WORKBENCH__.getSnapshot(),
@@ -120,7 +120,7 @@ async function main() {
     await reopened.waitForFunction(() => {
       const source = String(document.querySelector("[data-testid='source-editor']")?.value ?? "");
       const status = String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "");
-      return source.includes("내 작업 재열기") && status.includes("서버 저장 완료");
+      return source.includes("내 작업 재열기") && status.includes("server saved");
     }, null, { timeout: 30_000 });
     const reopenedState = await reopened.evaluate(() => ({
       href: location.href,

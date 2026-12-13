@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 README_PATH = Path("tests/proof_certificate_v1_consumer_contract/README.md")
-PACK_README = Path("pack/age4_proof_detjson_smoke_v1/README.md")
+PACK_README = Path("tests/pack/age4_proof_detjson_smoke_v1/README.md")
 SIGNED_PROFILES_README = Path("tests/proof_certificate_v1_signed_emit_profiles/README.md")
 VERIFY_BUNDLE_README = Path("tests/proof_certificate_v1_verify_bundle/README.md")
 VERIFY_REPORT_README = Path("tests/proof_certificate_v1_verify_report/README.md")
@@ -16,7 +16,7 @@ SANITY_GATE = Path("tests/run_ci_sanity_gate.py")
 
 README_SNIPPETS = (
     "## Stable Contract",
-    "`pack/age4_proof_detjson_smoke_v1/README.md`",
+    "`tests/pack/age4_proof_detjson_smoke_v1/README.md`",
     "`tests/proof_certificate_v1_signed_emit_profiles/README.md`",
     "`tests/proof_certificate_v1_verify_bundle/README.md`",
     "`tests/proof_certificate_v1_verify_report/README.md`",

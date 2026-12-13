@@ -9,7 +9,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHARTER = ROOT / "pack" / "ttonimaru_registry_0_v1" / "valid" / "valid_platform_charter.detjson"
+CHARTER = ROOT / "tests" / "pack" / "ttonimaru_registry_0_v1" / "valid" / "valid_platform_charter.detjson"
 PLATFORM_CONTRACT = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "platform_contract.js"
 
 

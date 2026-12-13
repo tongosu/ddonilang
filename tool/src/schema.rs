@@ -5,7 +5,6 @@ use std::path::Path;
 
 use ddonirang_lang::{parse_with_mode, ParseMode, SeedKind, TypeRef};
 
-use crate::gate0_registry::load_unit_registry_symbols;
 use crate::preprocess::preprocess_source_for_parse;
 
 #[derive(Debug, Serialize)]
@@ -41,6 +40,12 @@ pub struct SeedParamSchema {
     pub type_ref: String,
     pub optional: bool,
     pub has_default: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct UnitsRegistry {
+    version: Option<String>,
+    units: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -117,25 +122,12 @@ fn seed_kind_name(kind: &SeedKind) -> String {
         SeedKind::Ieumssi => "Ieumssi",
         SeedKind::Semssi => "Semssi",
         SeedKind::Named(name) => name,
-        SeedKind::Product => "묶음씨",
-        SeedKind::Schema(ddonirang_lang::ast::SchemaCategory::Subject) => "임자",
-        SeedKind::Schema(ddonirang_lang::ast::SchemaCategory::NominalValue) => "이름씨",
     }
     .to_string()
 }
 
 fn type_ref_name(type_ref: &TypeRef) -> String {
     match type_ref {
-        // Syntax descriptions only: these do not issue proof or runtime types.
-        TypeRef::AlgebraEquality {left,right} => format!("{} =:= {}",left.source_text(),right.source_text()),
-        TypeRef::StructureLaw {structure,member} => format!("{structure}.{member}"),
-        TypeRef::PropositionConjunction(items) => format!("({})",items.iter().map(type_ref_name).collect::<Vec<_>>().join(" 이고 ")),
-        TypeRef::Tuple(items)=>format!("({})",items.iter().map(type_ref_name).collect::<Vec<_>>().join(", ")),
-        TypeRef::Tensor {element,shape} => {
-            let mut axes = shape.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
-            if shape.len() == 1 { axes.push(','); }
-            format!("(원소씨={}, 모양=({axes})) 텐서씨",type_ref_name(element))
-        }
         TypeRef::Named(name) => name.clone(),
         TypeRef::Applied { name, args } => {
             let mut out = String::new();
@@ -164,14 +156,6 @@ fn type_ref_name(type_ref: &TypeRef) -> String {
 
 fn collect_type_names(type_ref: &TypeRef, types: &mut BTreeSet<String>) {
     match type_ref {
-        // A static proposition's value/structure names are not nominal type names.
-        TypeRef::AlgebraEquality {..} | TypeRef::StructureLaw {..} => {},
-        TypeRef::PropositionConjunction(items) => for item in items {collect_type_names(item,types);},
-        TypeRef::Tuple(items)=>for item in items {collect_type_names(item,types);},
-        TypeRef::Tensor {element,..} => {
-            types.insert("텐서씨".into());
-            collect_type_names(element,types);
-        }
         TypeRef::Named(name) => {
             if name != "_" {
                 types.insert(name.clone());
@@ -194,15 +178,23 @@ fn collect_type_names(type_ref: &TypeRef, types: &mut BTreeSet<String>) {
 }
 
 fn load_units_registry() -> Result<Vec<String>, String> {
-    load_unit_registry_symbols(Path::new("ddn.units.json")).map_err(|error| {
-        if let Some(detail) = error.strip_prefix("UNIT_REGISTRY_MISSING:") {
-            format!("SCHEMA_UNIT_REGISTRY_MISSING:{detail}")
-        } else if let Some(detail) = error.strip_prefix("UNIT_REGISTRY_INVALID:") {
-            format!("SCHEMA_UNIT_REGISTRY_INVALID:{detail}")
-        } else {
-            format!("SCHEMA_UNIT_REGISTRY_INVALID: {error}")
+    let path = Path::new("ddn.units.json");
+    if !path.exists() {
+        return Err("SCHEMA_UNIT_REGISTRY_MISSING: ddn.units.json".to_string());
+    }
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("SCHEMA_UNIT_REGISTRY_INVALID: {}", e))?;
+    let registry: UnitsRegistry =
+        serde_json::from_str(&raw).map_err(|e| format!("SCHEMA_UNIT_REGISTRY_INVALID: {}", e))?;
+    if let Some(version) = &registry.version {
+        if version != "v0" {
+            return Err(format!("SCHEMA_UNIT_REGISTRY_INVALID: version {}", version));
         }
-    })
+    }
+    let mut units = registry.units;
+    units.sort();
+    units.dedup();
+    Ok(units)
 }
 
 fn load_asset_manifest_summary() -> Result<AssetManifestSummary, String> {
@@ -220,29 +212,4 @@ fn load_asset_manifest_summary() -> Result<AssetManifestSummary, String> {
         hash_algo: manifest.hash_algo,
         entry_count: manifest.entries.len(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ddonirang_lang::ast::{AlgebraTermSyntax,AlgebraTermKind,Span};
-
-    #[test]
-    fn static_propositions_have_descriptions_without_issuing_runtime_types() {
-        let term=|name:&str|AlgebraTermSyntax {span:Span{start:0,end:name.len()},kind:AlgebraTermKind::Name(name.into())};
-        let equality=TypeRef::AlgebraEquality {left:term("x"),right:term("y")};
-        let law=TypeRef::StructureLaw {structure:"항등구조".into(),member:"항등법칙".into()};
-        assert_eq!(type_ref_name(&equality),"x =:= y");
-        assert_eq!(type_ref_name(&law),"항등구조.항등법칙");
-        assert_eq!(type_ref_name(&TypeRef::PropositionConjunction(vec![equality,law])),"(x =:= y 이고 항등구조.항등법칙)");
-    }
-
-    #[test]
-    fn schema_type_inventory_does_not_promote_structure_or_term_spelling() {
-        let law=TypeRef::StructureLaw {structure:"항등구조".into(),member:"항등법칙".into()};
-        let proof=TypeRef::Applied{name:"보임".into(),args:vec![TypeRef::PropositionConjunction(vec![law])]};
-        let callable=TypeRef::Function {params:vec![TypeRef::Named("나눔수".into())],result:Box::new(proof)};
-        let mut names=BTreeSet::new();collect_type_names(&callable,&mut names);
-        assert_eq!(names,BTreeSet::from(["나눔수".into(),"보임".into()]));
-    }
 }

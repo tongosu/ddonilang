@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_RELEASE_SMOKE_MATRIX_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_RELEASE_ASSET_PLAN_V1.md"
-PACK = ROOT / "pack" / "studio_public_release_smoke_matrix_v1"
+PACK = ROOT / "tests" / "pack" / "studio_public_release_smoke_matrix_v1"
 MATRIX = PACK / "smoke_matrix.detjson"
 
 BLOCKED_ACTIONS = [
@@ -61,14 +61,14 @@ def require_files() -> int:
         MATRIX,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_public_release_asset_plan_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_public_release_asset_plan_v1" / "contract.detjson",
         ROOT / "tests" / "run_studio_public_release_asset_plan_check.py",
     ]
     matrix = json.loads(MATRIX.read_text(encoding="utf-8")) if MATRIX.exists() else {}
     for group in ("browser_smokes", "non_browser_gates"):
         for item in matrix.get(group, []):
             required.append(ROOT / str(item.get("checker", "")))
-            required.append(ROOT / "pack" / str(item.get("pack", "")) / "golden.jsonl")
+            required.append(ROOT / "tests" / "pack" / str(item.get("pack", "")) / "golden.jsonl")
             runner = item.get("runner")
             if runner:
                 required.append(ROOT / str(runner))

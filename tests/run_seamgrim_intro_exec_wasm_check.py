@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_intro_exec_wasm_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_intro_exec_wasm_v1"
 
 
 EXPECTED_CASES = {

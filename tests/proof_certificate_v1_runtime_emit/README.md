@@ -3,12 +3,12 @@
 ## Stable Contract
 
 - 목적:
-  - `teul-cli run --proof-out`가 기존 `ddn.proof.detjson.v0` 옆에 실제 `proof_certificate_v1` runtime sidecar를 함께 쓰는 최소 emit 경로를 고정한다.
+  - `ddonirang-tool run-legacy-latency --project-recording`의 `--proof-out`이 기존 `ddn.proof.detjson.v0` 옆에 실제 `proof_certificate_v1` runtime sidecar를 함께 쓰는 최소 emit 경로를 고정한다.
   - 이 문서는 test-only 후보 fixture를 그대로 재사용하지 않고, 실제 실행 출력에서 바로 얻을 수 있는 runtime candidate/artifact shape만 검증한다.
 - 대상 surface:
-  - `pack/age4_proof_detjson_smoke_v1/input.ddn`
-  - `pack/age4_proof_detjson_smoke_v1/input_abort.ddn`
-  - `pack/proof_certificate_v1_runtime_emit_v1/README.md`
+  - `tests/pack/age4_proof_detjson_smoke_v1/input.ddn`
+  - `tests/pack/age4_proof_detjson_smoke_v1/input_abort.ddn`
+  - `tests/pack/proof_certificate_v1_runtime_emit_v1/README.md`
   - `tests/proof_certificate_v1_draft_contract/README.md`
   - `tests/proof_certificate_v1_promotion/README.md`
   - `tests/proof_certificate_v1_family/README.md`
@@ -56,8 +56,8 @@
 
 ## Consumer Surface
 
-- `pack/age4_proof_detjson_smoke_v1/README.md`
-- `pack/proof_certificate_v1_runtime_emit_v1/README.md`
+- `tests/pack/age4_proof_detjson_smoke_v1/README.md`
+- `tests/pack/proof_certificate_v1_runtime_emit_v1/README.md`
 - `tests/proof_certificate_v1_signed_emit/README.md`
 - `tests/proof_certificate_v1_signed_contract/README.md`
 - `tests/proof_certificate_v1_draft_contract/README.md`

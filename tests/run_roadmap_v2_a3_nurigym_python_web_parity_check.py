@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "nurigym_python_web_parity_v1"
+PACK = ROOT / "tests" / "pack" / "nurigym_python_web_parity_v1"
 CONTRACT = PACK / "contract.detjson"
 PARITY = PACK / "parity.detjson"
 CASES = PACK / "cases.detjson"
@@ -79,8 +79,8 @@ def check_required_files() -> None:
         CASES,
         WEB_MODULE,
         WEB_RUNNER,
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
     ]:
         require_file(path)
     require_tokens(WEB_MODULE, ["simulateGridmaze", "simulateBandit", "compareNuriGymDatasetParity"])

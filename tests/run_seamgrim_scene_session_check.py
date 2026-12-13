@@ -193,7 +193,7 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    pack_dirs = [Path(p) for p in args.packs] if args.packs else [root / "pack" / "edu_pilot_phys_econ" / "lesson_phys_01"]
+    pack_dirs = [Path(p) for p in args.packs] if args.packs else [root / "tests" / "pack" / "edu_pilot_phys_econ" / "lesson_phys_01"]
 
     summaries = []
     for pack in pack_dirs:

@@ -12,9 +12,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_ma_branch_execution_reaudit_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_ma_branch_execution_reaudit_v1"
 MANIFEST = PACK / "reaudit.detjson"
-GVC_CONTRACT = ROOT / "pack" / "ganada_maru_verification_contract_v1" / "contract.detjson"
+GVC_CONTRACT = ROOT / "tests" / "pack" / "ganada_maru_verification_contract_v1" / "contract.detjson"
 ALLOWED_GRADES = {"후보", "닫힘-문서", "닫힘-동작", "실패", "결정필요"}
 EXPECTED_CELLS = [f"마-{idx}" for idx in range(6)]
 STRONG_EVIDENCE = {"pack_golden_pass", "product_cli_or_runtime_pass", "browser_or_ui_runner_pass", "tooling_runner_or_ci_pass"}

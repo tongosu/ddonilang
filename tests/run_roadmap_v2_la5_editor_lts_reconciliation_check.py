@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "라-5_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_la5_editor_lts_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_la5_editor_lts_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,10 +81,10 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "lsp_followon_minimum_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_diagnostic_fixit_preview_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_diagnostic_fixit_integration_v1" / "contract.detjson",
-        ROOT / "pack" / "toolchain_pack_3_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "lsp_followon_minimum_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_diagnostic_fixit_preview_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_diagnostic_fixit_integration_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "toolchain_pack_3_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 5마루 단단마루 | 편집환경 안정화 | LSP/fix-it/diagnostic 연동 | editor LTS suite | 닫힘-동작 |"])

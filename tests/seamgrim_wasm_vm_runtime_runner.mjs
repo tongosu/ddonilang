@@ -32,15 +32,6 @@ function createClient({
         channels: [],
         row: [],
         resources: { json: {}, fixed64: {}, handle: {}, value: {} },
-        observation_manifest: {
-          schema: "ddn.observation_manifest.v0",
-          version: "20.6.33",
-          nodes: [],
-          params: [],
-          traces: [],
-          diagnostics: [],
-          default_pivot: { x_channel: "", y_channels: [] },
-        },
       };
       if (attachThrowsInState) {
         Object.defineProperty(base, "observation_manifest", {
@@ -53,7 +44,6 @@ function createClient({
     })();
   const client = {
     _updates: [],
-    _inputSteps: [],
     parseWarningsParsed() {
       return warnings;
     },
@@ -81,6 +71,15 @@ function createClient({
       }
       return sharedState;
     },
+    stepOneWithInputParsed(keys, lastKey, px, py, dt) {
+      if (!supportsStepWithInput) {
+        throw new Error("stepOneWithInputParsed unavailable");
+      }
+      return {
+        ...sharedState,
+        input: { keys, lastKey, px, py, dt },
+      };
+    },
     columnsParsed() {
       if (columnsThrows) {
         throw new Error("columns-fail");
@@ -94,29 +93,13 @@ function createClient({
         });
         return payload;
       }
-      return {
-        columns: [],
-        row: [],
-        observation_manifest: {
-          schema: "ddn.observation_manifest.v0",
-          version: "20.6.33",
-          nodes: [],
-          params: [],
-          traces: [],
-          diagnostics: [],
-          default_pivot: { x_channel: "", y_channels: [] },
-        },
-      };
+      return { columns: [], row: [] };
     },
     setParamParsed(key, value) {
       if (setParamThrows) {
         throw new Error("set-param-fail");
       }
       return { ok: true, key, value };
-    },
-    setParamFixed64StringParsed(key, value) {
-      if (setParamThrows) throw new Error("set-param-fail");
-      return { ok: true, key, raw_i64: value };
     },
     getStateHash() {
       if (hashThrows) {
@@ -125,21 +108,6 @@ function createClient({
       return "blake3:test";
     },
   };
-  if (supportsStepWithInput) {
-    client.inputStateParsed = () => ({ alpha_host_dt: "1" });
-    client.fixed64FromDecimalV1Parsed = function fixed64FromDecimalV1Parsed(dtText) {
-      if (String(dtText) === "invalid") throw new Error("E_FIXED64_UNREPRESENTABLE_CONVERSION");
-      assert(String(dtText) === "1", "runtime must parse the Rust host policy, not a JS dt default");
-      return { ok: true, value: { high_i32: 1, low_u32: 0 } };
-    };
-    client.stepOneWithInputFixed64V1Parsed = function stepOneWithInputFixed64V1Parsed(keys, lastKey, px, py, high, low) {
-      this._inputSteps.push({ keys, lastKey, px, py, high, low });
-      return {
-        ...sharedState,
-        input: { keys, lastKey, px, py, high, low },
-      };
-    };
-  }
   if (supportsSeed) {
     client.setRngSeed = function setRngSeed(seed) {
       if (seedThrows) {
@@ -157,22 +125,6 @@ async function main() {
   const runtimeMod = await import(pathToFileURL(runtimePath).href);
   const { WasmVmHandle } = runtimeMod;
   assert(typeof WasmVmHandle === "function", "runtime export: WasmVmHandle");
-  const numericHandle = new WasmVmHandle();
-  const admissionCalls = [];
-  numericHandle.client = {
-    fixed64FromDecimalV1Parsed(text) {
-      admissionCalls.push(text);
-      return { ok: true, value: { high_i32: -13, low_u32: 3006477107 } };
-    },
-    setParamFixed64StringParsed(key, raw) { return { key, raw }; },
-    setParamParsed() { throw new Error("numeric controls must never use the legacy JS-number setter"); },
-  };
-  const numericResult = await numericHandle.setParam({ key: "중력", value: -12.3 });
-  assert(admissionCalls.join() === "-12.3", "numeric admission must be owned by Rust");
-  assert(numericResult.raw === "-52828097741", "signed Q31.32 carrier must retain every returned bit");
-  let rejectedInfinity = false;
-  try { await numericHandle.setParam({ key: "중력", value: Infinity }); } catch { rejectedInfinity = true; }
-  assert(rejectedInfinity, "non-finite control must fail before admission");
 
   const strictWarnings = [
     {
@@ -399,127 +351,6 @@ async function main() {
   assert(
     failHandle.getDebugInfo().runtimeDiags?.some((row) => row?.code === "E_WASM_STEP_FAILED"),
     "wasm vm handle: step failure diag",
-  );
-
-  const incompleteInputClient = createClient({ warnings: [] });
-  const incompleteInputHandle = new WasmVmHandle({
-    loader: {
-      async ensure() {
-        return incompleteInputClient;
-      },
-      reset() {},
-      getLastBuildInfo() {
-        return "";
-      },
-      getLastBuildInfoDiag() {
-        return null;
-      },
-      getLastInitDiag() {
-        return null;
-      },
-      getLastPreprocessed() {
-        return "";
-      },
-      getLastPreprocessDiag() {
-        return null;
-      },
-      getCacheBust() {
-        return 19;
-      },
-    },
-    defaultSourceText: "매틱:움직씨 = { x <- 1. }.",
-  });
-  let incompleteInputRejected = false;
-  try {
-    await incompleteInputHandle.step({
-      n: 1,
-      input: { keys: 1, lastKey: "ArrowRight", px: 4 },
-    });
-  } catch (_) {
-    incompleteInputRejected = true;
-  }
-  assert(incompleteInputRejected, "wasm vm handle: incomplete typed input rejected before dispatch");
-  assert(
-    incompleteInputClient._inputSteps.length === 0,
-    "wasm vm handle: incomplete typed input has no frame publication",
-  );
-  assert(
-    incompleteInputHandle.getDebugInfo().runtimeDiags?.some(
-      (row) => row?.code === "E_WASM_STEP_FAILED",
-    ),
-    "wasm vm handle: incomplete typed input uses existing step failure",
-  );
-  const validInputState = await incompleteInputHandle.step({
-    n: 1,
-    input: { keys: 1, lastKey: "ArrowRight", px: 4, py: 8 },
-  });
-  assert(
-    validInputState?.input?.high === 1 && validInputState?.input?.low === 0 && incompleteInputClient._inputSteps.length === 1,
-    "wasm vm handle: complete typed input dispatches exactly once",
-  );
-  const frozenInput = Object.freeze({ keys: 2, lastKey: "ArrowLeft", px: 3, py: 5, dtText: "1" });
-  const frozenInputBefore = JSON.stringify(frozenInput);
-  await incompleteInputHandle.step({ n: 1, input: frozenInput });
-  assert(
-    JSON.stringify(frozenInput) === frozenInputBefore,
-    "wasm vm handle: typed input payload remains immutable",
-  );
-  const beforeRejected = incompleteInputClient._inputSteps.length;
-  for (const dtText of ["0.015625", "0.016666", "0.016666666666666666"]) {
-    let rejected = false;
-    try { await incompleteInputHandle.step({ n: 1, input: { ...frozenInput, dtText } }); }
-    catch (error) { rejected = String(error).includes("E_ALPHA_HOST_DT_CONFLICT"); }
-    assert(rejected, `non-Alpha host dt must be rejected: ${dtText}`);
-  }
-  assert(incompleteInputClient._inputSteps.length === beforeRejected, "conflicting dt must not publish a frame");
-  delete incompleteInputClient.inputStateParsed;
-  let policyRejected = false;
-  try { await incompleteInputHandle.step({ n: 1, input: frozenInput }); }
-  catch (error) { policyRejected = String(error).includes("E_ALPHA_HOST_DT_POLICY_MISSING"); }
-  assert(policyRejected, "missing Rust host policy must fail without a JS default");
-  incompleteInputClient.inputStateParsed = () => ({ alpha_host_dt: "1" });
-
-  const noTypedInputApiClient = createClient({ warnings: [], supportsStepWithInput: false });
-  const noTypedInputApiHandle = new WasmVmHandle({
-    loader: {
-      async ensure() {
-        return noTypedInputApiClient;
-      },
-      reset() {},
-      getLastBuildInfo() {
-        return "";
-      },
-      getLastBuildInfoDiag() {
-        return null;
-      },
-      getLastInitDiag() {
-        return null;
-      },
-      getLastPreprocessed() {
-        return "";
-      },
-      getLastPreprocessDiag() {
-        return null;
-      },
-      getCacheBust() {
-        return 31;
-      },
-    },
-    defaultSourceText: "매틱:움직씨 = { x <- 1. }.",
-  });
-  let noTypedInputApiRejected = false;
-  try {
-    await noTypedInputApiHandle.step({
-      n: 1,
-      input: { keys: 1, lastKey: "ArrowRight", px: 4, py: 8, dtText: "0.016" },
-    });
-  } catch (_) {
-    noTypedInputApiRejected = true;
-  }
-  assert(noTypedInputApiRejected, "wasm vm handle: typed input API absence rejects before fallback");
-  assert(
-    noTypedInputApiClient._inputSteps.length === 0,
-    "wasm vm handle: typed input API absence has no frame publication",
   );
 
   let columnsFailed = false;

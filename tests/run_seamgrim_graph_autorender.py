@@ -49,7 +49,7 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    pack_dir = root / "pack" / args.pack
+    pack_dir = root / "tests" / "pack" / args.pack
     if not pack_dir.exists():
         print(f"missing pack: {pack_dir}")
         return 1

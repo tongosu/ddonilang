@@ -1,49 +1,3 @@
-use crate::lexer::{Lexer, TokenKind};
-use crate::{
-    canonicalize_module_directive_document, parse_module_directive_document, CanonProgram,
-    ModuleDirectiveContext, ModuleDirectiveDocument, ParseError, ParseMode,
-};
-
-/// Typed result of the shared source frontdoor for a module-directive document.
-///
-/// The module metadata remains distinct from the ordinary V25 declaration AST.
-/// The latter is parsed only after the directive prefix has been consumed.
-#[derive(Debug, Clone)]
-pub struct ModuleDirectiveFrontdoorResult {
-    pub directives: ModuleDirectiveDocument,
-    pub declaration_program: Option<CanonProgram>,
-    pub canonical_source: String,
-}
-
-/// Parses the module-directive prefix through the existing lexer-backed RD-457
-/// parser, then routes its remaining declaration tail through the ordinary
-/// shared V25 frontdoor parser. This function does not lower directives into
-/// runtime calls and does not discard their typed metadata.
-pub fn parse_module_directive_frontdoor_with_mode(
-    source: &str,
-    file_path: &str,
-    mode: ParseMode,
-    context: &ModuleDirectiveContext,
-) -> Result<ModuleDirectiveFrontdoorResult, ParseError> {
-    let prepared = preprocess_frontdoor_source(source);
-    let directives = parse_module_directive_document(&prepared, file_path, context)?;
-    let declaration_program = if directives.declaration_source.is_empty() {
-        None
-    } else {
-        Some(crate::parse_v25_with_mode(
-            &directives.declaration_source,
-            file_path,
-            mode,
-        )?)
-    };
-    let canonical_source = canonicalize_module_directive_document(&directives);
-    Ok(ModuleDirectiveFrontdoorResult {
-        directives,
-        declaration_program,
-        canonical_source,
-    })
-}
-
 const LEGACY_HEADER_KEYS: &[&str] = &[
     "이름",
     "설명",
@@ -62,49 +16,12 @@ fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ('가'..='힣').contains(&ch)
 }
 
-fn token_text_is(kind: &TokenKind, expected: &str) -> bool {
-    matches!(kind, TokenKind::Ident(text) | TokenKind::Josa(text) if text == expected)
-}
-
 pub fn preprocess_frontdoor_source(input: &str) -> String {
     let stripped = strip_file_leading_setting_block(input);
     let range_spaced = normalize_attached_range_josa(&stripped);
     let pipeline_lowered = lower_collection_pipeline_sugar(&range_spaced);
     let connect_endpoint_lowered = lower_connect_endpoint_relation(&pipeline_lowered);
     rewrite_inline_maegim_fields(&connect_endpoint_lowered)
-}
-
-/// Returns whether the source contains a simple assignment arrow (`<-` or `->`).
-///
-/// This deliberately uses the shared language lexer so strings, comments, `-->`,
-/// `~~>`, `+<-`, and `-<-` cannot accidentally select the assignment frontdoor.
-pub fn has_simple_assignment_arrow(source: &str) -> Result<bool, crate::LexError> {
-    let tokens = Lexer::new(source).tokenize()?;
-    Ok(tokens
-        .iter()
-        .any(|token| matches!(token.kind, TokenKind::Arrow | TokenKind::RightArrow)))
-}
-
-/// Returns whether the shared lexer sees the right-pointing assignment spelling.
-pub fn has_right_assignment_arrow(source: &str) -> Result<bool, crate::LexError> {
-    let tokens = Lexer::new(source).tokenize()?;
-    Ok(tokens
-        .iter()
-        .any(|token| matches!(token.kind, TokenKind::RightArrow)))
-}
-
-/// Returns whether a raw source contains the exact short natural iteration head.
-///
-/// Only a completed direct-path name followed by `마다` and `{` qualifies. The
-/// shared lexer keeps strings/comments out and the preceding `RParen` exclusion
-/// keeps `(매마디)마다`/`(N마디)마다` hook semantics unchanged.
-pub fn has_natural_foreach_surface(source: &str) -> Result<bool, crate::LexError> {
-    let tokens = Lexer::new(source).tokenize()?;
-    Ok(tokens.windows(3).any(|window| {
-        matches!(window[0].kind, TokenKind::Ident(_) | TokenKind::Josa(_))
-            && token_text_is(&window[1].kind, "마다")
-            && matches!(window[2].kind, TokenKind::LBrace)
-    }))
 }
 
 pub fn connect_endpoint_relation_seum_rows(source: &str) -> Option<Vec<String>> {
@@ -143,12 +60,9 @@ pub fn owner_inner_seum_canon_rows(source: &str) -> Option<Vec<String>> {
 
 pub fn owner_state_symbol_table_rows(source: &str) -> Option<Vec<String>> {
     let prepared = preprocess_frontdoor_source(source);
-    let program = crate::parse_with_mode(
-        &prepared,
-        "<owner-state-symbol-table>",
-        crate::ParseMode::Strict,
-    )
-    .ok()?;
+    let program =
+        crate::parse_with_mode(&prepared, "<owner-state-symbol-table>", crate::ParseMode::Strict)
+            .ok()?;
     let mut rows = Vec::new();
     for item in &program.items {
         let crate::TopLevelItem::SeedDef(seed) = item;
@@ -225,17 +139,6 @@ fn source_span_text(source: &str, span: crate::Span) -> Option<&str> {
 
 fn type_ref_label(type_ref: &crate::TypeRef) -> String {
     match type_ref {
-        crate::TypeRef::CardCallEquality {left,right} => format!("{} =:= {}",left.source_text(),right.source_text()),
-        crate::TypeRef::AlgebraNonzero {term} => format!("{} != 0",term.source_text()),
-        crate::TypeRef::AlgebraEquality {left,right} => format!("{} =:= {}",left.source_text(),right.source_text()),
-        crate::TypeRef::StructureLaw { structure, member } => format!("{structure}.{member}"),
-        crate::TypeRef::PropositionConjunction(items) => format!("({})", items.iter().map(type_ref_label).collect::<Vec<_>>().join(" 이고 ")),
-        crate::TypeRef::Tuple(items) => format!("({})", items.iter().map(type_ref_label).collect::<Vec<_>>().join(",")),
-        crate::TypeRef::Tensor { element, shape } => {
-            let mut axes = shape.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            if shape.len() == 1 { axes.push(','); }
-            format!("(원소씨={},모양=({axes}))텐서씨", type_ref_label(element))
-        }
         crate::TypeRef::Named(name) => name.clone(),
         crate::TypeRef::Applied { name, args } => {
             let args = args
@@ -243,7 +146,7 @@ fn type_ref_label(type_ref: &crate::TypeRef) -> String {
                 .map(type_ref_label)
                 .collect::<Vec<_>>()
                 .join(",");
-            format!("({args}){name}")
+            format!("{name}<{args}>")
         }
         crate::TypeRef::Function { params, result } => {
             let params = params
@@ -283,25 +186,12 @@ pub fn validate_no_legacy_header(source: &str) -> Result<(), String> {
 }
 
 pub fn has_legacy_boim_surface(source: &str) -> bool {
-    let Ok(tokens) = Lexer::new(source).tokenize() else {
-        return false;
-    };
-    tokens.windows(2).any(|window| {
-        token_text_is(&window[0].kind, "보임") && matches!(window[1].kind, TokenKind::LBrace)
-    }) || tokens.windows(3).any(|window| {
-        token_text_is(&window[0].kind, "보임")
-            && matches!(window[1].kind, TokenKind::Colon)
-            && matches!(window[2].kind, TokenKind::LBrace)
-    })
+    let _ = source;
+    false
 }
 
 pub fn validate_no_legacy_boim_surface(source: &str) -> Result<(), String> {
-    if has_legacy_boim_surface(source) {
-        return Err(
-            "E_BOIM_LEGACY_REMOVED: `보임 {}` 블록은 제거되었습니다. `(<이름>: <식>, ...) 내보임.`을 사용하세요"
-                .to_string(),
-        );
-    }
+    let _ = source;
     Ok(())
 }
 
@@ -378,7 +268,7 @@ pub fn find_legacy_root_surface(source: &str) -> Option<(usize, &'static str)> {
                 .nth(char_index)
                 .map(|(idx, _)| idx)
                 .unwrap_or(raw.len())..];
-            if rest.strip_prefix("살림.").and_then(|tail|tail.chars().next()).is_some_and(is_ident_char) {
+            if rest.starts_with("살림.") {
                 let prev_ok = if char_index == 0 {
                     true
                 } else {
@@ -388,7 +278,7 @@ pub fn find_legacy_root_surface(source: &str) -> Option<(usize, &'static str)> {
                     return Some((line_no + 1, "살림."));
                 }
             }
-            if rest.strip_prefix("바탕.").and_then(|tail|tail.chars().next()).is_some_and(is_ident_char) {
+            if rest.starts_with("바탕.") {
                 let prev_ok = if char_index == 0 {
                     true
                 } else {
@@ -434,6 +324,9 @@ fn strip_file_leading_setting_block(input: &str) -> String {
     while idx < bytes.len() {
         match bytes[idx] {
             b' ' | b'\t' | b'\r' | b'\n' => idx += 1,
+            0xEF if idx + 2 < bytes.len() && bytes[idx + 1] == 0xBB && bytes[idx + 2] == 0xBF => {
+                idx += 3;
+            }
             _ => break,
         }
     }
@@ -876,7 +769,6 @@ fn flush_connect_endpoint_assignment_block(
         return;
     }
     if pending.len() == 1 {
-        // F5-GA[CONNECT-SINGLE-POP]: 같은 소유 Vec의 len==1 검사 뒤 변경·외부 호출 없이 pop한다.
         let assignment = pending.pop().expect("pending assignment");
         out.push_str(assignment.indent);
         out.push_str(assignment.target);
@@ -887,7 +779,6 @@ fn flush_connect_endpoint_assignment_block(
         return;
     }
 
-    // F5-GA[CONNECT-MULTI-FIRST]: empty와 len==1은 위에서 반환했으므로 같은 Vec의 길이는 2 이상이다.
     let first = &pending[0];
     let relations = pending
         .iter()
@@ -1049,7 +940,6 @@ fn parse_connect_carried_property_inner(input: &str) -> Option<(&str, &str)> {
 }
 
 fn resolve_connect_carried_properties(relations: &mut [ConnectEndpointRelation<'_>]) -> Option<()> {
-    // F5-GA[CONNECT-RESOLVE]: 고정 slice의 0..len만 읽고 필드만 갱신하므로 길이와 idx 범위는 변하지 않는다.
     for idx in 0..relations.len() {
         if relations[idx].rule != ConnectEndpointRule::CarriedProperty {
             continue;
@@ -1087,7 +977,6 @@ fn split_connect_endpoints(input: &str) -> Option<(&str, &str)> {
 }
 
 fn format_connect_endpoint_pack(relation_set: &ConnectEndpointRelationSet<'_>) -> String {
-    // F5-GA[CONNECT-ONE-RELATION]: 같은 불변 Vec의 len==1인 분기 안에서만 [0]을 읽는다.
     if relation_set.relations.len() == 1 {
         return format_connect_endpoint_relation_pack(&relation_set.relations[0]);
     }
@@ -1116,7 +1005,6 @@ fn format_connect_endpoint_relation_pack(relation: &ConnectEndpointRelation<'_>)
             escape_frontdoor_string(relation.channel)
         ),
         ConnectEndpointRule::Flow | ConnectEndpointRule::ReverseFlow => {
-            // F5-GA[CONNECT-FLOW-ENUM]: 바깥 match가 허용한 같은 Copy enum을 변경 없이 다시 분기한다.
             let (rule, direction) = match relation.rule {
                 ConnectEndpointRule::Flow => ("흐르게", "왼쪽에서오른쪽"),
                 ConnectEndpointRule::ReverseFlow => ("거슬러 흐르게", "오른쪽에서왼쪽"),
@@ -1134,8 +1022,6 @@ fn format_connect_endpoint_relation_pack(relation: &ConnectEndpointRelation<'_>)
             )
         }
         ConnectEndpointRule::CarriedProperty => {
-            // F5-GA[CONNECT-CARRIED]: private 생성자와 resolver가 property Some과 Flow/ReverseFlow carrier를 확정한다.
-            // F5-GA[CONNECT-CARRIED]: 확정 실패는 집합 생성 전에 None으로 반환하며 여기서는 불변 값만 소비한다.
             let (carrier_rule, carrier_direction) = match relation
                 .carrier_rule
                 .expect("carried property carrier rule resolved")
@@ -1460,62 +1346,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_assignment_router_uses_exact_lexer_tokens() {
-        for source in ["값 <- 1.", "1 -> 값."] {
-            assert!(has_simple_assignment_arrow(source).expect("shared lex"));
-        }
-        for source in [
-            "(수) --> 수",
-            "신호 ~~> 받는이.",
-            "값 +<- 1.",
-            "값 -<- 1.",
-            "\"1 -> 값\"",
-            "// 1 -> 값",
-        ] {
-            assert!(
-                !has_simple_assignment_arrow(source).expect("shared lex"),
-                "unexpected assignment route: {source}"
-            );
-        }
-        assert!(has_right_assignment_arrow("1 -> 값.").expect("shared lex"));
-        assert!(!has_right_assignment_arrow("값 <- 1.").expect("shared lex"));
-    }
-
-    #[test]
-    fn natural_foreach_router_excludes_hooks_strings_and_comments() {
-        assert!(has_natural_foreach_surface("목록마다 { 없음. }.").expect("shared lex"));
-        assert!(has_natural_foreach_surface("살림.목록마다 { 없음. }.").expect("shared lex"));
-        for source in [
-            "(매마디)마다 { 없음. }.",
-            "(3마디)마다 { 없음. }.",
-            "\"목록마다 { 없음. }\" 보여주기.",
-            "// 목록마다 { 없음. }",
-            "목록마다값 <- 1.",
-        ] {
-            assert!(
-                !has_natural_foreach_surface(source).expect("shared lex"),
-                "unexpected natural foreach route: {source}"
-            );
-        }
-    }
-
-    #[test]
-    fn applied_type_label_uses_canonical_source_shape() {
-        let label = type_ref_label(&crate::TypeRef::Applied {
-            name: "짝맞춤".to_string(),
-            args: vec![
-                crate::TypeRef::Named("글".to_string()),
-                crate::TypeRef::Applied {
-                    name: "차림".to_string(),
-                    args: vec![crate::TypeRef::Named("수".to_string())],
-                },
-            ],
-        });
-        assert_eq!(label, "(글,(수)차림)짝맞춤");
-        assert!(!label.contains('<'));
-    }
-
-    #[test]
     fn find_legacy_header_detects_hash_header() {
         let source = "#이름: 예제\n(매마디)마다 { n <- 1. }.";
         let detected = find_legacy_header(source).expect("legacy header");
@@ -1530,15 +1360,10 @@ mod tests {
     }
 
     #[test]
-    fn validate_no_legacy_boim_surface_rejects_boim_block_only() {
-        for source in ["보임 { x: 1. }.", "보임: { x: 1. }."] {
-            let err = validate_no_legacy_boim_surface(source).expect_err("must reject");
-            assert!(err.starts_with("E_BOIM_LEGACY_REMOVED:"));
-            assert!(has_legacy_boim_surface(source));
-        }
-        let canonical = "(x: 1) 내보임.";
-        validate_no_legacy_boim_surface(canonical).expect("new surface passes");
-        assert!(!has_legacy_boim_surface(canonical));
+    fn validate_no_legacy_boim_surface_accepts_boim_block() {
+        let source = "보임 { x: 1. }.";
+        validate_no_legacy_boim_surface(source).expect("must pass");
+        assert!(!has_legacy_boim_surface(source));
     }
 
     #[test]
@@ -1553,20 +1378,6 @@ mod tests {
         let source = "바탕.x <- 1.";
         let err = validate_no_legacy_root_surface(source).expect_err("must fail");
         assert!(err.contains("E_BATANG_PREFIX_REMOVED"));
-    }
-
-    #[test]
-    fn legacy_root_guard_distinguishes_bare_names_from_removed_access() {
-        for source in [
-            "그림들 <- 바탕.",
-            "그림들 <- 살림. 다음값 <- 1.",
-            "(바탕:차림) 복사:차림:셈씨 := { 복사 <- 바탕. }.",
-            "바탕 := 1.\n바탕 보여주기.",
-            "\"바탕.x\" 보여주기. // 살림.x\n그림들 <- 바탕.",
-        ] { validate_no_legacy_root_surface(source).expect("bare name plus terminator is not a removed prefix"); }
-        for source in ["바탕.x <- 1.","살림.x 보여주기.","값 <- 바탕.가로.","값 <- 살림.가로."] {
-            assert!(validate_no_legacy_root_surface(source).is_err(),"real removed prefix must still be rejected: {source}");
-        }
     }
 
     #[test]
@@ -1888,30 +1699,5 @@ mod tests {
         )
         .expect_err("unsupported endpoint connect is not V1C surface");
         assert!(!err.message.is_empty());
-    }
-}
-
-
-/// Explicit J1 syntax on the same lexer/parser/directive and canonical path.
-/// Original bytes/spans remain authoritative; no preprocess or source rewrite.
-pub fn parse_module_directive_frontdoor_with_j1_profile(source:&str,file_path:&str,mode:ParseMode,context:&ModuleDirectiveContext,profile:crate::ddl::CheckedJ1Profile)->Result<ModuleDirectiveFrontdoorResult,ParseError>{
-    let (directives,tokens)=crate::module_directive::j1_module_tokens(source,file_path,context,profile)?;
-    let start=source.len()-directives.declaration_source.len();
-    let declaration_program=if directives.declaration_source.is_empty(){None}else{
-        Some(crate::parser::Parser::parse_j1_tokens(source,file_path,tokens.into_iter().filter(|t|t.span.start>=start).collect(),mode,profile)?)
-    };
-    let canonical_source=canonicalize_module_directive_document(&directives);
-    Ok(ModuleDirectiveFrontdoorResult{directives,declaration_program,canonical_source})
-}
-#[cfg(test)]
-mod r31_j1_frontdoor_tests{
-    use super::*;
-    #[test]fn r31_j1_public_owner_prefix_and_utf8_tail(){
-        let raw="#!日本語\r\n(F=合計, G=倍) 公開.\r\n(金額:有理数~に, 税額:有理数~を) 合計:有理数:関数 := { 合計 <- 金額 + 税額. }.\r\n(金額:有理数~を) 倍:有理数:関数 := { 倍 <- 金額 + 金額. }.";
-        let context=ModuleDirectiveContext::default().with_public_definitions(["合計","倍"]);
-        let p=parse_module_directive_frontdoor_with_j1_profile(raw,"calc.ddn",ParseMode::Strict,&context,crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE).unwrap()).unwrap();
-        assert_eq!(p.directives.exports.unwrap().entries[0].target,"合計");let program=p.declaration_program.unwrap();
-        assert_eq!(program.items.len(),2);assert_eq!(program.origin.source,raw);
-        assert!(program.items.iter().all(|crate::TopLevelItem::SeedDef(seed)|raw.is_char_boundary(seed.span.start)&&raw.is_char_boundary(seed.span.end)));
     }
 }

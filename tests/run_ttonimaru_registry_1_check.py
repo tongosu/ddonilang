@@ -11,7 +11,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ttonimaru_registry_1_v1"
+PACK = ROOT / "tests" / "pack" / "ttonimaru_registry_1_v1"
 SCHEMA = "ddn.ttonimaru.server_mvp.v1"
 CHARTER_ID = "ttonimaru_platform_charter_v1"
 ID_RE = re.compile(r"^[a-z0-9]+(?:[_-][a-z0-9]+)*$")

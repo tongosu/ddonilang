@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_run_history_comparison_rail_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_run_history_comparison_rail_v1"
 RUNNER = ROOT / "tests" / "seamgrim_run_history_comparison_rail_runner.mjs"
 NEXT = "SEAMGRIM_RUN_HISTORY_EXPORT_SUMMARY_V1"
 

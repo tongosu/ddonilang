@@ -7,7 +7,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const wasmDir = path.join(root, "solutions", "seamgrim_ui_mvp", "ui", "wasm");
 const wasm = await import(pathToFileURL(path.join(wasmDir, "ddonirang_tool.js")));
 await wasm.default(fs.readFileSync(path.join(wasmDir, "ddonirang_tool_bg.wasm")));
-const source = JSON.parse(fs.readFileSync(path.join(root, "pack", "ddn_local_project_graph_v1", "fixtures", "project_run_grid_v1.json"), "utf8"));
+const source = JSON.parse(fs.readFileSync(path.join(root, "tests", "pack", "ddn_local_project_graph_v1", "fixtures", "project_run_grid_v1.json"), "utf8"));
 
 function artifactRequest(projectSource, { id, version, originGaji = null, relation = "extracted" }) {
   return {

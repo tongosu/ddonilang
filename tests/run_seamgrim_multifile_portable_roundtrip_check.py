@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_multifile_portable_roundtrip_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_multifile_portable_roundtrip_v1"
 RUNNER = ROOT / "tests" / "seamgrim_multifile_portable_roundtrip_runner.mjs"
 APP_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "app.js"
 EDITOR_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "screens" / "editor.js"

@@ -1,16 +1,9 @@
 pub mod alrim;
-pub mod atomic_commit;
-pub mod bytes;
-pub mod capability;
-pub mod commit_canon;
 pub mod engine;
-pub mod external_boundary;
 pub mod fixed64;
-pub mod solver_rk4;
 pub mod gogae3;
 pub mod input;
 pub mod nurigym;
-pub mod nominal;
 pub mod platform;
 pub mod realms;
 pub mod resource;
@@ -20,43 +13,10 @@ pub mod signals;
 pub mod units;
 pub mod warp;
 
-pub use ddonirang_numeric::saved_rational;
-
 pub use alrim::{
     AlrimHandler, AlrimLogEntry, AlrimLogger, AlrimLoop, VecAlrimLogger, ALRIM_MAX_PASSES,
 };
-pub use atomic_commit::{
-    analyze_patch_effects, commit_patch_candidates_atomically,
-    commit_patch_candidates_atomically_with_capability_preflight, AtomicCapabilityPreflight,
-    AtomicCommitError, AtomicCommitExecution, AtomicCommitInputKind, AtomicCommitInputRecord,
-    AtomicCommitReceipt, AtomicCommitStatus, AuthorizedCapabilityDispatch, CandidateBatch,
-    CandidateDecision, CandidateDisposition, CandidateIdentityScope, CandidateOrigin,
-    LegacySinglePatchEnvelope, LogicalPatchKey, PatchCandidate, PatchCandidateStatus, PatchEffects,
-    ResourceStorageKind,
-};
-pub use capability::{
-    CapabilityAuthorization, CapabilityAuthorizationRequest, CapabilityBinding,
-    CapabilityOperation, CapabilityRef, CapabilityScope, CapabilityValue,
-    ProcessLocalCapabilityStore,
-};
-pub use commit_canon::{
-    candidate_disposition_name, canonical_commit_receipt_hash, canonical_commit_receipt_text,
-    canonical_execution_binding_hash, canonical_execution_binding_text,
-    canonical_input_snapshot_hash, canonical_input_snapshot_text, canonical_patch_ops_hash,
-    canonical_patch_ops_text, canonical_signal_list_hash, canonical_signal_list_text,
-    canonical_signal_text, canonicalize_candidate, canonicalize_candidate_set, domain_hash_text,
-    CanonicalCandidate, CanonicalCandidateSet, CanonicalCommitReceiptRecord,
-    CanonicalExecutionBindingRecord, COMMIT_RECEIPT_DOMAIN, EMISSION_BUFFER_DOMAIN,
-    EXECUTION_BINDING_DOMAIN, INPUT_SNAPSHOT_DOMAIN, PATCH_CANDIDATE_DOMAIN,
-    PATCH_CANDIDATE_SET_DOMAIN, PATCH_OPS_DOMAIN,
-};
 pub use engine::EngineLoop;
-pub use external_boundary::{
-    replay_sealed_external_execution, CanonicalExternalInput, DependencyNodeKind,
-    DeterministicSealedProvider, ExternalBoundaryFailure, ExternalBoundaryReceipt,
-    ExternalBoundaryRequest, ExternalBoundaryResult, ExternalDependencyNode,
-    SealedBoundaryProvider, SealedExecutionLedger,
-};
 pub use fixed64::Fixed64;
 pub use input::{is_key_just_pressed, is_key_pressed, key_bit_from_name};
 pub use nurigym::spec::{ActionSpec, ObservationSpec};

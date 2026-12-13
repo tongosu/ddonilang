@@ -38,7 +38,7 @@ def run_pack(pack_name: str, *, update: bool) -> None:
 
 
 def validate_expected(pack_name: str) -> None:
-    expected_path = ROOT / "pack" / pack_name / "expected" / "block_editor_roundtrip.detjson"
+    expected_path = ROOT / "tests" / "pack" / pack_name / "expected" / "block_editor_roundtrip.detjson"
     payload = json.loads(expected_path.read_text(encoding="utf-8"))
     if not payload.get("canon_equal"):
         raise ValueError(f"{pack_name}: canon_equal must be true")

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_first_delight_projectile_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_first_delight_projectile_v1"
 RUNNER = ROOT / "tests" / "seamgrim_first_delight_projectile_runner.mjs"
 LESSON_ID = "rep_phys_projectile_xy_v1"
 
@@ -155,7 +155,7 @@ def check_contract() -> int:
 
 def check_lesson_sync() -> int:
     mirror = read(ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / LESSON_ID / "lesson.ddn")
-    pack = read(ROOT / "pack" / "edu_seamgrim_rep_phys_projectile_xy_v1" / "lesson.ddn")
+    pack = read(ROOT / "tests" / "pack" / "edu_seamgrim_rep_phys_projectile_xy_v1" / "lesson.ddn")
     if mirror != pack:
         return fail("E_SEAMGRIM_FIRST_DELIGHT_LESSON_SYNC", "active lesson differs from representative pack")
     return 0

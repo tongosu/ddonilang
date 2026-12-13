@@ -6,10 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-TRAIN_PACK = ROOT / "pack" / "gogae8_w82_seulgi_train_v2"
-EVAL_PACK = ROOT / "pack" / "gogae8_w87_eval_suite_v1"
+TRAIN_PACK = ROOT / "tests" / "pack" / "gogae8_w82_seulgi_train_v2"
+EVAL_PACK = ROOT / "tests" / "pack" / "gogae8_w87_eval_suite_v1"
 
 
 def run(cmd: list[str]) -> None:
@@ -39,14 +41,7 @@ def sha256_canonical_json(path: Path) -> str:
 
 def run_teul(args: list[str]) -> None:
     run(
-        [
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            *args,
-        ]
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [*args])
     )
 
 

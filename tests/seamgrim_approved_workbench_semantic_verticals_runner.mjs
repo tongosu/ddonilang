@@ -101,7 +101,7 @@ async function ensurePausedRuntime(page) {
     );
   }
   if (snap?.executionLifecycle?.status === "running") {
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     snap = await waitFor(
       page,
       () => {

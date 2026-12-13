@@ -26,7 +26,7 @@ def run(cmd: list[str], root: Path) -> None:
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    missing = [name for name in REQUIRED_PACKS if not (root / "pack" / name / "golden.jsonl").exists()]
+    missing = [name for name in REQUIRED_PACKS if not (root / "tests" / "pack" / name / "golden.jsonl").exists()]
     if missing:
         print(f"[stdlib-1-check] fail missing_packs={','.join(missing)}", file=sys.stderr)
         return 1

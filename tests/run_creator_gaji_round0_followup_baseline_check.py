@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = ROOT / "pack" / "creator_gaji_round0_green_baseline_v1" / "r0_baseline.detjson"
+BASELINE = ROOT / "tests" / "pack" / "creator_gaji_round0_green_baseline_v1" / "r0_baseline.detjson"
 
 
 def require(condition: bool, message: str) -> None:

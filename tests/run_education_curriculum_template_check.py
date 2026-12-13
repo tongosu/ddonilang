@@ -11,7 +11,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "education_curriculum_template_v1"
+PACK = ROOT / "tests" / "pack" / "education_curriculum_template_v1"
 SCHEMA = "CurriculumMetaV1"
 VIEW_KINDS = {"text", "table", "graph", "space2d", "console_grid", "grid2d"}
 ID_RE = re.compile(r"^[a-z0-9]+(?:[_-][a-z0-9]+)*$")

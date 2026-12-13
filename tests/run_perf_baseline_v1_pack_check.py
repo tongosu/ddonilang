@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "perf_baseline_v1"
+PACK = ROOT / "tests" / "pack" / "perf_baseline_v1"
 RUNNER = ROOT / "tools" / "scripts" / "run_perf_baseline_v1.py"
 
 
@@ -30,7 +30,7 @@ def main() -> int:
         PACK / "input.ddn",
         PACK / "golden.jsonl",
         RUNNER,
-        ROOT / "pack" / "benchmark_baseline_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "benchmark_baseline_v1" / "contract.detjson",
     ]
     missing = [path.relative_to(ROOT).as_posix() for path in required if not path.exists()]
     if missing:

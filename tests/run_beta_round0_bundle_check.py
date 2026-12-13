@@ -6,10 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / "work" / "beta" / "round0" / "BETA_USER_BUNDLE"
-TEUL = ["cargo", "run", "--quiet", "--manifest-path", "tools/teul-cli/Cargo.toml", "--"]
+TEUL = build_common_cli_cmd(ROOT, [])
 
 
 REQUIRED = [

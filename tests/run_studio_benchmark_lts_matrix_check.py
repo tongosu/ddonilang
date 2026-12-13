@@ -10,10 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_BENCHMARK_LTS_MATRIX_V1.md"
 REPORT = ROOT / "docs" / "studio" / "BENCHMARK_LTS_MATRIX_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "studio_benchmark_lts_matrix_v1"
+PACK = ROOT / "tests" / "pack" / "studio_benchmark_lts_matrix_v1"
 MATRIX = PACK / "benchmark_lts_matrix.detjson"
 CHECKER = ROOT / "tests" / "run_studio_benchmark_lts_matrix_check.py"
-SOURCE_CONTINUITY = ROOT / "pack" / "studio_release_approval_packet_continuity_v1" / "continuity.detjson"
+SOURCE_CONTINUITY = ROOT / "tests" / "pack" / "studio_release_approval_packet_continuity_v1" / "continuity.detjson"
 NEXT = "STUDIO_EDUCATION_OPERATIONS_LTS_V1"
 
 
@@ -127,7 +127,7 @@ def check_required_files() -> None:
         require(path)
     for entry in expected_entries():
         require(ROOT / str(entry["checker"]))
-        pack_dir = ROOT / "pack" / str(entry["pack"])
+        pack_dir = ROOT / "tests" / "pack" / str(entry["pack"])
         require(pack_dir)
         require(pack_dir / "contract.detjson")
         require(pack_dir / "golden.jsonl")

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_workbench_revision_conflict_restore_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_workbench_revision_conflict_restore_v1"
 RUNNER = ROOT / "tests" / "seamgrim_workbench_revision_conflict_restore_runner.mjs"
 
 

@@ -43,7 +43,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str, expected: list[str]) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != expected:
@@ -60,19 +60,19 @@ def main() -> None:
     require_file(ROOT / "docs" / "context" / "proposals" / "STANDARD_GRID_GAME_SET_SPEC_V1_20260406.md")
 
     for pack in REQUIRED_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "README.md")
         require_file(pack_dir / "input.ddn")
         require_file(pack_dir / "golden.jsonl")
 
-    order_source = (ROOT / "pack" / ORDER_PACK / "input.ddn").read_text(encoding="utf-8")
+    order_source = (ROOT / "tests" / "pack" / ORDER_PACK / "input.ddn").read_text(encoding="utf-8")
     for token in ["무작위가방.만들기", "무작위가방.꺼내기", "무작위가방.비었나", "무작위가방.남은것"]:
         if token not in order_source:
             fail(f"order input missing token: {token}")
 
-    preview_source = (ROOT / "pack" / REFILL_PREVIEW_PACK / "input.ddn").read_text(encoding="utf-8")
+    preview_source = (ROOT / "tests" / "pack" / REFILL_PREVIEW_PACK / "input.ddn").read_text(encoding="utf-8")
     if "무작위가방.미리보기" not in preview_source:
         fail("preview input missing 미리보기")
 
@@ -80,7 +80,7 @@ def main() -> None:
     require_stdout(REFILL_PREVIEW_PACK, REFILL_PREVIEW_STDOUT)
     require_stdout(MINIMUM_PACK, MINIMUM_STDOUT)
 
-    contract_path = ROOT / "pack" / MINIMUM_PACK / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / MINIMUM_PACK / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_random_bag_minimum.pack.contract.v1":

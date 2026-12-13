@@ -1,116 +1,43 @@
 #!/usr/bin/env python
 from __future__ import annotations
 
-import re
+import subprocess
 from pathlib import Path
 
-
-def read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+from _run_pack_golden_impl import build_common_cli_lib_test_cmd
 
 
-def extract_fn_body(text: str, signature: str) -> str:
-    start = text.find(signature)
-    if start < 0:
-        return ""
-    brace = text.find("{", start)
-    if brace < 0:
-        return ""
-    depth = 0
-    end = len(text)
-    for idx, ch in enumerate(text[brace:], brace):
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                end = idx + 1
-                break
-    return text[start:end]
-
-
-def extract_match_literals(fn_body: str) -> set[str]:
-    return set(re.findall(r"\"([^\"\\]*(?:\\.[^\"\\]*)*)\"\s*(?:=>|\|)", fn_body))
-
-
-def extract_all_string_literals(fn_body: str) -> set[str]:
-    return set(re.findall(r"\"([^\"\\]*(?:\\.[^\"\\]*)*)\"", fn_body))
-
-
-def extract_alias_map(stdlib_text: str) -> dict[str, str]:
-    body = extract_fn_body(stdlib_text, "pub fn canonicalize_stdlib_alias")
-    pairs = re.findall(r"\"([^\"]+)\"\s*=>\s*\"([^\"]+)\"", body)
-    return {src: dst for src, dst in pairs}
-
-
-def is_candidate_name(token: str) -> bool:
-    if not token:
-        return False
-    if " " in token:
-        return False
-    if token.startswith("FATAL:"):
-        return False
-    return True
+ROOT = Path(__file__).resolve().parents[1]
+TEST_PREFIX = "work_cost::tests::every_"
+CHECKS = (
+    "work_cost::tests::every_static_runtime_dispatch_arm_has_a_work_cost_rule",
+    "work_cost::tests::every_stdlib_overload_row_has_an_exact_cost_ledger_entry",
+)
 
 
 def main() -> int:
-    root = Path(__file__).resolve().parent.parent
-
-    tool_eval = root / "tool" / "src" / "ddn_runtime.rs"
-    teul_eval = root / "tools" / "teul-cli" / "src" / "runtime" / "eval.rs"
-    stdlib = root / "lang" / "src" / "stdlib.rs"
-
-    if not tool_eval.exists() or not teul_eval.exists() or not stdlib.exists():
-        print("builtin sync check failed: required source file missing")
-        return 1
-
-    tool_text = read_text(tool_eval)
-    teul_text = read_text(teul_eval)
-    stdlib_text = read_text(stdlib)
-
-    tool_eval_body = extract_fn_body(tool_text, "fn eval_call(")
-    teul_builtin_body = extract_fn_body(teul_text, "fn is_builtin_name(")
-
-    if not tool_eval_body:
-        print("builtin sync check failed: tool eval_call body not found")
-        return 1
-    if not teul_builtin_body:
-        print("builtin sync check failed: teul is_builtin_name body not found")
-        return 1
-
-    alias_map = extract_alias_map(stdlib_text)
-
-    def canonicalize(name: str) -> str:
-        return alias_map.get(name, name)
-
-    tool_names = {
-        token for token in extract_match_literals(tool_eval_body) if is_candidate_name(token)
-    }
-    teul_names = {
-        token for token in extract_all_string_literals(teul_builtin_body) if is_candidate_name(token)
-    }
-
-    if not tool_names:
-        print("builtin sync check failed: tool eval_call builtins not detected")
-        return 1
-    if not teul_names:
-        print("builtin sync check failed: teul is_builtin_name builtins not detected")
-        return 1
-
-    tool_canonical = {canonicalize(name) for name in tool_names}
-    teul_canonical = {canonicalize(name) for name in teul_names}
-    missing = sorted(tool_canonical - teul_canonical)
-    if missing:
-        print("builtin sync check failed: tool builtin missing in teul is_builtin_name")
-        for name in missing[:24]:
-            print(f" - missing canonical builtin: {name}")
-        return 1
-
-    print(
-        "builtin sync check ok: "
-        f"tool={len(tool_names)} teul={len(teul_names)} "
-        f"canonical_tool={len(tool_canonical)} canonical_teul={len(teul_canonical)}"
+    result = subprocess.run(
+        build_common_cli_lib_test_cmd(ROOT, TEST_PREFIX),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
+    if result.returncode:
+        print(result.stdout)
+        print(result.stderr)
+        return result.returncode
+
+    passed = set(result.stdout.splitlines())
+    missing = [name for name in CHECKS if f"test {name} ... ok" not in passed]
+    if missing:
+        print("builtin sync check failed: missing test results")
+        for name in missing:
+            print(f" - {name}")
+        return 1
+
+    print(f"builtin sync check ok: shared registry checks={len(CHECKS)}")
     return 0
 
 

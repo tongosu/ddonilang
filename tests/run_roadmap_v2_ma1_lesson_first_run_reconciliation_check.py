@@ -17,8 +17,8 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "마-1_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-EVIDENCE_REGISTRY = ROOT / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
-PACK = ROOT / "pack" / "roadmap_v2_ma1_lesson_first_run_reconciliation_v1"
+EVIDENCE_REGISTRY = ROOT / "tests" / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ma1_lesson_first_run_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -106,9 +106,9 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "education_curriculum_1_v1" / "contract.detjson",
-        ROOT / "pack" / "seamgrim_lesson_run_preset_rail_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_lesson_authoring_run_integration_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "education_curriculum_1_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_lesson_run_preset_rail_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_lesson_authoring_run_integration_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 1마루 첫실행마루 | 대표 차시 첫실행 | 포물선/진자/수요공급 | lesson smoke | 닫힘-동작 |"])

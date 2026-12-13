@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "free_lab_1_v1"
+PACK = ROOT / "tests" / "pack" / "free_lab_1_v1"
 CONTRACT = PACK / "contract.detjson"
 FIRST_RUN = PACK / "first_run.detjson"
 UI_MODULE = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "free_lab_first_run.js"

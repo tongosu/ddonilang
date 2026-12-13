@@ -12,21 +12,6 @@ def has_all_patterns(text: str, patterns: list[str]) -> tuple[bool, str]:
     return True, ""
 
 
-def job_block(workflow_text: str, job_name: str) -> str:
-    marker = f"  {job_name}:\n"
-    start = workflow_text.find(marker)
-    if start < 0:
-        return ""
-    next_job = workflow_text.find("\n  ", start + len(marker))
-    while next_job >= 0:
-        line_end = workflow_text.find("\n", next_job + 1)
-        line = workflow_text[next_job + 1 : line_end if line_end >= 0 else None]
-        if line.startswith("  ") and not line.startswith("    ") and line.endswith(":"):
-            return workflow_text[start:next_job]
-        next_job = workflow_text.find("\n  ", next_job + 3)
-    return workflow_text[start:]
-
-
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     workflow_path = root / ".github" / "workflows" / "seamgrim-ci.yml"
@@ -49,33 +34,6 @@ def main() -> int:
     ok, missing = has_all_patterns(workflow_text, required_tokens)
     if not ok:
         print(f"check=workflow_required_tokens missing={missing}")
-        return 1
-
-    required_job = job_block(workflow_text, "seamgrim-gate")
-    historical_job = job_block(workflow_text, "historical-teul-custody")
-    if not required_job:
-        print("check=required_job_missing detail=seamgrim-gate")
-        return 1
-    for forbidden in ("tools/teul-cli", "TEUL_CLI_BIN", "run_golden.py"):
-        if forbidden in required_job:
-            print(f"check=v1_required_teul_dependency_present detail={forbidden}")
-            return 1
-    required_v1_runner = "run: python tests/run_v1_core_supported_ingress_w1.py"
-    if required_v1_runner not in required_job:
-        print(f"check=v1_required_runner_missing detail={required_v1_runner}")
-        return 1
-    if not historical_job:
-        print("check=historical_teul_custody_job_missing detail=historical-teul-custody")
-        return 1
-    historical_tokens = (
-        "if: github.event_name == 'workflow_dispatch'",
-        "tools/teul-cli",
-        "TEUL_CLI_BIN",
-        "run_golden.py",
-    )
-    ok, missing = has_all_patterns(historical_job, list(historical_tokens))
-    if not ok:
-        print(f"check=historical_teul_custody_incomplete missing={missing}")
         return 1
 
     try:

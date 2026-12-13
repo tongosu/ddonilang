@@ -8,16 +8,10 @@
 - forbidden surface:
   - `+=`
   - `-=`
-- source of truth in repo:
-  - `docs/status/AGE1_PENDING.md`
-  - `pack/compound_update_basics/README.md`
-  - `pack/compound_update_basics/golden.jsonl`
-  - `tools/teul-cli/src/canon.rs`
-  - `tools/teul-cli/src/lang/parser.rs`
-- reject rule:
-  - `+=`/`-=`는 canon에서 `E_CANON_UNSUPPORTED_COMPOUND_UPDATE`로 거부된다.
-  - `+=`/`-=`는 run(parse)에서 `E_PARSE_UNEXPECTED_TOKEN`으로 거부된다.
-  - 안내 문구는 `+=/-=는 미지원입니다. +<-/ -<-를 사용하세요.`와 `'+<-' 또는 '-<-' (+=/-=는 미지원)`를 유지한다.
+- 현재 공개 명령은 `v1-core-v25` 글판을 명시한다.
+- `+=`/`-=`에서 canon은 실패 위치와 허용 표기 `+<-`/`-<-`를 안내한다.
+- 같은 원문을 run에 주면 성공 출력 없이 `E_PARSE`를 반환한다.
+- 실행과 정본화가 같은 복합 갱신 표기를 거부하는지 함께 확인한다.
 
 ## Checks
 - upstream family: `tests/lang_surface_family/README.md`

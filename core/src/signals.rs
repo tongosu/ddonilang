@@ -1,3 +1,6 @@
+/// Default file for the Native diagnostic event log.
+pub const DEFAULT_DIAG_PATH: &str = "out/geoul.diag.jsonl";
+
 use crate::units::UnitDim;
 
 pub type TickId = u64;
@@ -29,7 +32,6 @@ pub struct ExprTrace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArithmeticFaultKind {
     DivByZero,
-    Overflow,
     DimensionMismatch { left: UnitDim, right: UnitDim },
 }
 
@@ -42,7 +44,7 @@ pub enum Signal {
     },
     /// SSOT: 알림(이름 기반 최소 이벤트)
     Alrim { name: &'static str },
-    /// SSOT: 진단말 이벤트(geoul.diag.jsonl)
+    /// SSOT: 진단말 이벤트(out/geoul.diag.jsonl)
     Diag { event: DiagEvent },
 }
 

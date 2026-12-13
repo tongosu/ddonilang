@@ -92,7 +92,7 @@ def main() -> int:
     if args.packs:
         pack_dirs = [Path(p) for p in args.packs]
     else:
-        pack_dirs = [root / "pack" / "edu_pilot_phys_econ" / "lesson_phys_01"]
+        pack_dirs = [root / "tests" / "pack" / "edu_pilot_phys_econ" / "lesson_phys_01"]
 
     for pack in pack_dirs:
         scene_path = pack / "expected.scene.v0.json"

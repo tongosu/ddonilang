@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "아-4_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "nuri_gym_dataset_registry_v1"
+PACK = ROOT / "tests" / "pack" / "nuri_gym_dataset_registry_v1"
 CONTRACT = PACK / "contract.detjson"
 REGISTRY = PACK / "registry.detjson"
 
@@ -129,8 +129,8 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         REGISTRY,
-        ROOT / "pack" / "gogae5_w53_dataset_export" / "golden.jsonl",
-        ROOT / "pack" / "gogae5_w55_smart_errand_integration" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae5_w53_dataset_export" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae5_w55_smart_errand_integration" / "golden.jsonl",
         ROOT / "tests" / "run_dataset_export_v0_provenance_check.py",
     ]:
         require_file(path)

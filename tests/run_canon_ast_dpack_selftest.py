@@ -8,6 +8,8 @@ import shutil
 import tempfile
 import uuid
 from pathlib import Path
+
+from _pack_golden_paths import pack_golden_scratch_root
 from types import SimpleNamespace
 
 
@@ -52,8 +54,7 @@ def success_payload(normalized_n1: str, marker: str) -> tuple[str, str, str]:
     return ast_text, canon_text, ast_hash_text
 
 
-def build_temp_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_temp_pack(pack_dir: Path) -> Path:
     cases = {
         "c01_ab": "입력 c01\n",
         "c02_ba": "입력 c02\n",
@@ -120,10 +121,10 @@ def main() -> int:
     module = load_runner_module(root)
 
     temp_name = f"_tmp_canon_ast_dpack_selftest_{uuid.uuid4().hex[:8]}"
-    pack_dir = root / "pack" / temp_name
+    pack_dir = pack_golden_scratch_root() / temp_name
     original_run_case = module.run_case
     try:
-        build_temp_pack(root, temp_name)
+        build_temp_pack(pack_dir)
         module.run_case = build_fake_run_case()
         run_log_lines = [
             f"python tests/run_canon_ast_dpack.py --update {temp_name}",

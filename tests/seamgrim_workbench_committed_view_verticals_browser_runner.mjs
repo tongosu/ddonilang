@@ -74,13 +74,6 @@ async function canvasSnapshot(page) {
   });
 }
 
-async function canonicalWorkbenchSnapshot(page, family) {
-  return page.evaluate((familyName) => {
-    const payload = window.__SEAMGRIM_WORKBENCH_CANONICAL_VIEW_PAYLOADS__?.[`workbench_${familyName}`] ?? null;
-    return payload ? JSON.parse(JSON.stringify(payload)) : null;
-  }, family);
-}
-
 function channelValue(frame, name) {
   const channels = Array.isArray(frame?.wasm_state?.channels) ? frame.wasm_state.channels : [];
   const row = Array.isArray(frame?.wasm_state?.row) ? frame.wasm_state.row : [];
@@ -115,7 +108,7 @@ async function runToPaused(page, projectId, minimumSteps = 3) {
     minimumSteps,
     { timeout: 60000 },
   );
-  await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+  await page.click("[data-testid='lifecycle-pause']");
   await page.waitForFunction(
     () => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.executionLifecycle?.status === "paused",
     null,
@@ -178,13 +171,12 @@ async function main() {
     let renderer = snap.semanticRenderer;
     let canvas = await canvasSnapshot(page);
     assert(renderer.family === "projectile" && renderer.status === "ready", "projectile committed renderer not ready");
-    assert(renderer.data_source === "canonical_workbench_result", "projectile renderer did not use canonical runtime result");
+    assert(renderer.data_source === "committed_runtime_frame", "projectile renderer used a non-runtime source");
     assert(renderer.current.x === channelValue(snap.activeFrame, "x"), "projectile current x differs from committed channel");
     assert(renderer.current.y === channelValue(snap.activeFrame, "y"), "projectile current y differs from committed channel");
     assert(renderer.trajectory_length >= 3, "projectile did not connect committed history");
     assert(renderer.trajectory_length <= snap.activeFrame.frame_id + 1, "projectile trajectory crossed the active cursor");
-    assert(canvas.family === "projectile" && canvas.source === "canonical_workbench_result", "projectile canvas source metadata mismatch");
-    assert((await canonicalWorkbenchSnapshot(page, "projectile"))?.status === "available", "projectile canonical result unavailable");
+    assert(canvas.family === "projectile" && canvas.source === "committed_runtime_frame", "projectile canvas source metadata mismatch");
     assert(Number(canvas.x) === renderer.current.x && Number(canvas.y) === renderer.current.y, "projectile canvas did not expose committed position");
     const projectileSignature = canvas.signature;
     const projectileX = renderer.current.x;
@@ -204,8 +196,6 @@ async function main() {
     renderer = snap.semanticRenderer;
     canvas = await canvasSnapshot(page);
     assert(renderer.family === "pendulum" && renderer.status === "ready", "pendulum committed renderer not ready");
-    assert(renderer.data_source === "canonical_workbench_result", "pendulum renderer did not use canonical runtime result");
-    assert((await canonicalWorkbenchSnapshot(page, "pendulum"))?.status === "available", "pendulum canonical result unavailable");
     assert(renderer.current.theta === channelValue(snap.activeFrame, "theta"), "pendulum theta differs from committed channel");
     assert(renderer.current.omega === channelValue(snap.activeFrame, "omega"), "pendulum omega differs from committed channel");
     assert(renderer.current.energy === channelValue(snap.activeFrame, "energy"), "pendulum energy differs from committed channel");
@@ -228,9 +218,7 @@ async function main() {
     renderer = snap.semanticRenderer;
     canvas = await canvasSnapshot(page);
     assert(renderer.family === "grid" && renderer.status === "ready", "grid committed renderer not ready");
-    assert(renderer.geometry_source === "canonical_workbench_grid_result", "grid used non-canonical geometry");
-    assert(renderer.data_source === "canonical_workbench_result", "grid renderer did not use canonical runtime result");
-    assert((await canonicalWorkbenchSnapshot(page, "grid"))?.status === "available", "grid canonical result unavailable");
+    assert(renderer.geometry_source === "committed_view_meta_or_drawlist", "grid used non-committed geometry");
     assert(renderer.draw_item_count >= 64, `grid committed drawlist missing: ${renderer.draw_item_count}`);
     assert(renderer.position?.x === 3 && renderer.position?.y === 0, `grid committed piece position mismatch: ${JSON.stringify(renderer.position)}`);
     assert(renderer.tick === snap.activeFrame.madi, "grid tick did not use committed frame fallback");
@@ -264,8 +252,6 @@ y 보여주기.`;
     canvas = await canvasSnapshot(page);
     assert(snap.executionLifecycle.mode === "oneshot", "static graph source was not one-shot");
     assert(renderer.family === "line" && renderer.status === "ready", "one-shot static graph not ready");
-    assert(renderer.data_source === "canonical_workbench_result", "line renderer did not use canonical runtime result");
-    assert((await canonicalWorkbenchSnapshot(page, "line"))?.status === "available", "line canonical result unavailable");
     assert(renderer.current.x === 2 && renderer.current.y === 5, `one-shot static graph point mismatch: ${JSON.stringify(renderer.current)}`);
     assert(renderer.labels.map((row) => row.key).join(",") === "x,y,a,b", "one-shot static graph lacks semantic labels");
     assert(canvas.family === "line" && canvas.status === "ready", "one-shot static graph was not drawn");

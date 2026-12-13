@@ -10,10 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_REGISTRY_SHARE_SEED_V1.md"
 REPORT = ROOT / "docs" / "studio" / "REGISTRY_SHARE_SEED_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "studio_registry_share_seed_v1"
+PACK = ROOT / "tests" / "pack" / "studio_registry_share_seed_v1"
 MANIFEST = PACK / "registry_share_seed.detjson"
 CHECKER = ROOT / "tests" / "run_studio_registry_share_seed_check.py"
-PUBLICATION_PREP = ROOT / "pack" / "studio_public_lesson_publication_prep_v1" / "publication_prep.detjson"
+PUBLICATION_PREP = ROOT / "tests" / "pack" / "studio_public_lesson_publication_prep_v1" / "publication_prep.detjson"
 NEXT = "STUDIO_RELEASE_APPROVAL_PACKET_CONTINUITY_V1"
 
 
@@ -80,7 +80,7 @@ def check_required_files() -> None:
         CHECKER,
         PUBLICATION_PREP,
         ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_LESSON_PUBLICATION_PREP_V1.md",
-        ROOT / "pack" / "seamgrim_registry_publish_install_shell_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_registry_publish_install_shell_v1" / "contract.detjson",
         ROOT / "tests" / "run_seamgrim_package_registry_surface_check.py",
         ROOT / "tests" / "run_seamgrim_sharing_publishing_surface_check.py",
         ROOT / "tests" / "run_seamgrim_publication_snapshot_surface_check.py",

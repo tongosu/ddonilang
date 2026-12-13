@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out" / "seamgrim_actual_container_rehearsal_v1"
-PACK = ROOT / "pack" / "seamgrim_actual_container_rehearsal_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_actual_container_rehearsal_v1"
 
 
 def fail(code: str, message: str) -> int:

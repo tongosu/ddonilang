@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "benchmark_baseline_v1"
+PACK = ROOT / "tests" / "pack" / "benchmark_baseline_v1"
 SCRIPT = ROOT / "tools" / "scripts" / "benchmark_seamgrim_ci_gate_workers.py"
 HELPER = ROOT / "tools" / "scripts" / "measure_v24_6_0_baselines.py"
 

@@ -1,9 +1,0 @@
-{
-  "schema": "ddn.public_source_origin.v1",
-  "compiled_runtime_source": "4c7760b7a9c6f6e78ef5882f7129a1f386e00276",
-  "runtime_payload_baseline": "public-r142-r4-remap",
-  "predecessor_native_tested_source": "09d54e8807edc63058fa2d44baa837eaddbf9f3f",
-  "runtime_and_native_example_bytes_unchanged": true,
-  "scope": "Native authored source and world save; browser+host close and cold reopen; explicit next-madi continuation",
-  "review": "PENDING_R8_NATIVE_SAVE_DELTA"
-}

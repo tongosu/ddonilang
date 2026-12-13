@@ -7,10 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "declarative_closure_g8"
-PACK = ROOT / "pack" / "sim_experiment_manifest_v1"
+PACK = ROOT / "tests" / "pack" / "sim_experiment_manifest_v1"
 
 
 def fail(message: str) -> None:
@@ -111,15 +113,7 @@ def check_referenced_solveplan() -> None:
     actual_path = ROOT / output["path"]
     actual_path.parent.mkdir(parents=True, exist_ok=True)
     proc = run(
-        [
-            "cargo",
-            "run",
-            "--quiet",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            *manifest["run_config"]["args"],
-        ],
+        build_common_cli_cmd(ROOT, [*manifest["run_config"]["args"]]),
         timeout=300,
     )
     if proc.returncode != 0:

@@ -18,7 +18,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).parent.parent
-PACK_DIR = ROOT / "pack" / "seamgrim_playground_smoke_v1"
+PACK_DIR = ROOT / "tests" / "pack" / "seamgrim_playground_smoke_v1"
 RUNNER = ROOT / "tests" / "seamgrim_playground_smoke_runner.mjs"
 DIAG_RUNNER = ROOT / "tests" / "seamgrim_playground_diagnostic_contract_runner.mjs"
 LAYOUT_CONTRACT_RUNNER = ROOT / "tests" / "seamgrim_studio_layout_contract_runner.mjs"

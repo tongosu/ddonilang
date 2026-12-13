@@ -17,7 +17,7 @@ MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFE
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_pa1_baseline_market_first_run_matrix_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_pa1_baseline_market_first_run_matrix_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -87,7 +87,7 @@ def check_files_and_docs() -> None:
         CONTRACT,
         RECONCILIATION,
         ROOT / "docs" / "status" / "roadmap_v2" / "파-1_REPORT_20260508.md",
-        ROOT / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1" / "golden.jsonl",
         ROOT / "tests" / "run_jojo_case_card_schema_check.py",
         ROOT / "tests" / "run_econ_age4_ready_baseline_tax_ceiling_check.py",
         ROOT / "tests" / "run_roadmap_v2_post_sa1_frontier_rebase_check.py",

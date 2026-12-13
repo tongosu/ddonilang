@@ -11,6 +11,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from _pack_golden_paths import pack_golden_scratch_root
+
 FLATTEN_SCHEMA = "ddn.guseong_flatten_plan.v1"
 PROGRESS_ENV_KEY = "DDN_CI_PACK_GOLDEN_JJAIM_FLATTEN_SELFTEST_PROGRESS_JSON"
 PACK_RUNNER_PROGRESS_ENV_KEY = "DDN_RUN_PACK_GOLDEN_PROGRESS_JSON"
@@ -136,7 +138,7 @@ def run_pack(root: Path, pack_name: str) -> subprocess.CompletedProcess[str]:
 
 
 def ensure_golden_tokens(root: Path, pack_rel: str, tokens: tuple[str, ...]) -> int:
-    golden = root / "pack" / pack_rel / "golden.jsonl"
+    golden = root / "tests" / "pack" / pack_rel / "golden.jsonl"
     if not golden.exists():
         return fail(f"missing golden: {golden}")
     text = golden.read_text(encoding="utf-8")
@@ -195,7 +197,7 @@ def _ensure_flat_plan(payload: dict, case_id: str) -> int:
 
 
 def ensure_flatten_ir_contract(root: Path) -> int:
-    golden_path = root / "pack" / "seamgrim_guseong_flatten_ir_v1" / "golden.jsonl"
+    golden_path = root / "tests" / "pack" / "seamgrim_guseong_flatten_ir_v1" / "golden.jsonl"
     if not golden_path.exists():
         return fail(f"missing golden: {golden_path}")
     rows = [line for line in golden_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -214,7 +216,7 @@ def ensure_flatten_ir_contract(root: Path) -> int:
         return fail("flatten ir c01 cmd shape invalid")
     if first_cmd[:4] != [
         "canon",
-        "pack/seamgrim_guseong_flatten_ir_v1/c01_basic/input.ddn",
+        "tests/pack/seamgrim_guseong_flatten_ir_v1/c01_basic/input.ddn",
         "--emit",
         "guseong-flat-json",
     ]:
@@ -228,7 +230,7 @@ def ensure_flatten_ir_contract(root: Path) -> int:
         return fail("flatten ir c02 cmd shape invalid")
     if second_cmd[:4] != [
         "canon",
-        "pack/seamgrim_guseong_flatten_ir_v1/c02_guseong_alias_warn/input.ddn",
+        "tests/pack/seamgrim_guseong_flatten_ir_v1/c02_guseong_alias_warn/input.ddn",
         "--emit",
         "guseong-flat-json",
     ]:
@@ -238,8 +240,8 @@ def ensure_flatten_ir_contract(root: Path) -> int:
     if second.get("expected_warning_code") != "W_JJAIM_ALIAS_DEPRECATED":
         return fail("flatten ir c02 expected_warning_code mismatch")
 
-    c01_path = root / "pack" / "seamgrim_guseong_flatten_ir_v1" / "c01_basic" / "expected_flat.json"
-    c02_path = root / "pack" / "seamgrim_guseong_flatten_ir_v1" / "c02_guseong_alias_warn" / "expected_flat.json"
+    c01_path = root / "tests" / "pack" / "seamgrim_guseong_flatten_ir_v1" / "c01_basic" / "expected_flat.json"
+    c02_path = root / "tests" / "pack" / "seamgrim_guseong_flatten_ir_v1" / "c02_guseong_alias_warn" / "expected_flat.json"
     try:
         c01_payload = json.loads(c01_path.read_text(encoding="utf-8"))
         c02_payload = json.loads(c02_path.read_text(encoding="utf-8"))
@@ -257,7 +259,7 @@ def ensure_flatten_ir_contract(root: Path) -> int:
 
 
 def ensure_flatten_diag_contract(root: Path) -> int:
-    golden_path = root / "pack" / "seamgrim_guseong_flatten_diag_v1" / "golden.jsonl"
+    golden_path = root / "tests" / "pack" / "seamgrim_guseong_flatten_diag_v1" / "golden.jsonl"
     if not golden_path.exists():
         return fail(f"missing golden: {golden_path}")
     rows = [line for line in golden_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -310,8 +312,7 @@ def ensure_flatten_diag_contract(root: Path) -> int:
     return 0
 
 
-def build_negative_warning_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_negative_warning_pack(pack_dir: Path) -> Path:
     pack_dir.mkdir(parents=True, exist_ok=True)
     golden_path = pack_dir / "golden.jsonl"
     golden_path.write_text(
@@ -319,7 +320,7 @@ def build_negative_warning_pack(root: Path, pack_name: str) -> Path:
             {
                 "cmd": [
                     "canon",
-                    "pack/seamgrim_guseong_flatten_ir_v1/c01_basic/input.ddn",
+                    "tests/pack/seamgrim_guseong_flatten_ir_v1/c01_basic/input.ddn",
                 ],
                 "expected_warning_code": "W_JJAIM_FLATTEN_SELFTEST_NON_EXISTENT",
             },
@@ -331,8 +332,7 @@ def build_negative_warning_pack(root: Path, pack_name: str) -> Path:
     return pack_dir
 
 
-def build_invalid_contract_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_invalid_contract_pack(pack_dir: Path) -> Path:
     pack_dir.mkdir(parents=True, exist_ok=True)
     golden_path = pack_dir / "golden.jsonl"
     golden_path.write_text(
@@ -340,7 +340,7 @@ def build_invalid_contract_pack(root: Path, pack_name: str) -> Path:
             {
                 "cmd": [
                     "run",
-                    "pack/seamgrim_guseong_flatten_diag_v1/c02_cycle_EXPECT_FAIL/input.ddn",
+                    "tests/pack/seamgrim_guseong_flatten_diag_v1/c02_cycle_EXPECT_FAIL/input.ddn",
                 ],
                 "expected_warning_code": "W_JJAIM_FLATTEN_SELFTEST_DUMMY",
                 "exit_code": 1,
@@ -411,7 +411,7 @@ def main() -> int:
     for name in ("seamgrim_guseong_flatten_ir_v1",):
         start_case(f"pass.{name}")
         runner_progress_path = (
-            root / "build" / "tmp" / f"run_pack_golden_jjaim_flatten_{uuid.uuid4().hex[:8]}.progress.detjson"
+            pack_golden_scratch_root() / f"run_pack_golden_jjaim_flatten_{uuid.uuid4().hex[:8]}.progress.detjson"
         )
         runner_progress_path.unlink(missing_ok=True)
         write_pack_runner_seed_progress(runner_progress_path)
@@ -514,13 +514,13 @@ def main() -> int:
     # case 1: warning mismatch should fail
     start_case("fail.warning_mismatch")
     temp_name = f"_tmp_jjaim_flatten_selftest_{uuid.uuid4().hex[:8]}"
-    temp_dir = root / "pack" / temp_name
+    temp_dir = pack_golden_scratch_root() / temp_name
     try:
         start_probe("build_negative_pack")
-        build_negative_warning_pack(root, temp_name)
+        build_negative_warning_pack(temp_dir)
         complete_probe("build_negative_pack")
         start_probe("run_pack")
-        proc_fail = run_pack(root, temp_name)
+        proc_fail = run_pack(root, str(temp_dir.resolve()))
         complete_probe("run_pack")
         start_probe("validate_failure")
         if proc_fail.returncode == 0:
@@ -538,13 +538,13 @@ def main() -> int:
     # case 2: invalid non-zero exit contract should fail before execution
     start_case("fail.invalid_contract")
     temp_name_contract = f"_tmp_jjaim_flatten_selftest_contract_{uuid.uuid4().hex[:8]}"
-    temp_dir_contract = root / "pack" / temp_name_contract
+    temp_dir_contract = pack_golden_scratch_root() / temp_name_contract
     try:
         start_probe("build_invalid_contract_pack")
-        build_invalid_contract_pack(root, temp_name_contract)
+        build_invalid_contract_pack(temp_dir_contract)
         complete_probe("build_invalid_contract_pack")
         start_probe("run_pack")
-        proc_contract_fail = run_pack(root, temp_name_contract)
+        proc_contract_fail = run_pack(root, str(temp_dir_contract.resolve()))
         complete_probe("run_pack")
         start_probe("validate_failure")
         if proc_contract_fail.returncode == 0:

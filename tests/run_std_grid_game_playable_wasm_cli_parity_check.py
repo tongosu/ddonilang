@@ -34,7 +34,7 @@ def run_and_require_tests(args: list[str]) -> None:
 
 def main() -> None:
     for rel in [
-        "pack/std_grid_game_playable_closure_v1/golden.jsonl",
+        "tests/pack/std_grid_game_playable_closure_v1/golden.jsonl",
         "tests/run_std_grid_game_playable_pack_check.py",
     ]:
         if not (ROOT / rel).is_file():
@@ -43,8 +43,14 @@ def main() -> None:
     run_and_require_tests([
         "cargo",
         "test",
+        "--offline",
+        "--locked",
         "--manifest-path",
-        "tools/teul-cli/Cargo.toml",
+        "tools/common-cli/Cargo.toml",
+        "-p",
+        "ddonirang-tool",
+        "--lib",
+        "--no-default-features",
         "std_grid_game",
         "--",
         "--nocapture",
@@ -52,8 +58,14 @@ def main() -> None:
     run_and_require_tests([
         "cargo",
         "test",
+        "--offline",
+        "--locked",
         "--manifest-path",
-        "tool/Cargo.toml",
+        "tools/common-cli/Cargo.toml",
+        "-p",
+        "ddonirang-tool",
+        "--lib",
+        "--no-default-features",
         "--features",
         "wasm",
         "std_grid_game",

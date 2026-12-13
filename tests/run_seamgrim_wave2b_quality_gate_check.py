@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave2b_quality_gate_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave2b_quality_gate_v1"
 
 
 def fail(code: str, message: str) -> int:
@@ -107,7 +107,16 @@ def main() -> int:
             300,
         ),
         (["cargo", "check"], "E_SEAMGRIM_W2B_QUALITY_CARGO_CHECK", 600),
-        (["cargo", "check", "--manifest-path", "tools/teul-cli/Cargo.toml"], "E_SEAMGRIM_W2B_QUALITY_TEUL_CARGO_CHECK", 600),
+        (
+            [
+                "cargo", "check", "--locked", "--offline",
+                "--manifest-path", "tools/common-cli/Cargo.toml", "-p", "ddonirang-tool",
+                "--bin", "ddonirang-tool", "--no-default-features",
+                "--features", "internal-tools,v2-shared-modules",
+            ],
+            "E_SEAMGRIM_W2B_QUALITY_COMMON_CLI_CARGO_CHECK",
+            600,
+        ),
         (["python", "tests/run_ci_sanity_gate.py", "--profile", "core_lang"], "E_SEAMGRIM_W2B_QUALITY_CORE_LANG", 600),
         (["git", "diff", "--check"], "E_SEAMGRIM_W2B_QUALITY_DIFF_CHECK", 120),
     ]

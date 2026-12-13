@@ -103,8 +103,8 @@ async function main() {
     },
     allowShapeFallback: true,
   });
-  assert(mainVisualGraph.mode === "console-grid", "main visual mode: graph-only view must not synthesize space2d");
-  assert(mainVisualGraph.space2d === null, "main visual mode: graph-only fallback space2d absent");
+  assert(mainVisualGraph.mode === "debug-fallback", "main visual mode: graph-only view maps to space2d fallback");
+  assert(mainVisualGraph.space2d?.meta?.title === "graph-point-fallback", "main visual mode: graph-only fallback title");
 
   const mainVisualObservationFallbackConsole = resolveRunMainVisualMode({
     views: {
@@ -196,24 +196,16 @@ async function main() {
     "main visual mode: synthetic rows preserve numeric payload",
   );
 
-  const authoritativeSpace2d = {
-    schema: "seamgrim.space2d.v0",
-    camera: { x_min: -1, x_max: 1, y_min: -1, y_max: 1 },
-    points: [{ x: 0, y: 0 }],
-  };
   const mainVisualSpace2d = resolveRunMainVisualMode({
     views: {
-      space2d: authoritativeSpace2d,
+      space2d: {
+        schema: "seamgrim.space2d.v0",
+        camera: { x_min: -1, x_max: 1, y_min: -1, y_max: 1 },
+        points: [{ x: 0, y: 0 }],
+      },
       graph: {
         axis: { x_min: 0, x_max: 1, y_min: 0, y_max: 1 },
         series: [{ id: "y", points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }],
-      },
-    },
-    canonicalViewPayloads: {
-      space2d: {
-        status: "available",
-        candidate_payload_hash: "candidate:test:space2d",
-        content: { space2d: authoritativeSpace2d },
       },
     },
     allowShapeFallback: true,
@@ -224,15 +216,6 @@ async function main() {
     schema: "seamgrim.state.v0",
     channels: [{ key: "보개_출력_줄들", dtype: "text", role: "state" }],
     row: ['차림["space2d","space2d.shape","line","x1","0","y1","0","x2","1","y2","1","space2d.shape","circle","x","1","y","1","r","0.08","fill","#38bdf8"]'],
-    observation_manifest: {
-      schema: "ddn.observation_manifest.v0",
-      version: "20.6.33",
-      nodes: [{ name: "보개_출력_줄들", dtype: "text", role: "view" }],
-      params: [],
-      traces: [],
-      diagnostics: [],
-      default_pivot: { x_channel: "", y_channels: [] },
-    },
     resources: { json: {}, fixed64: {}, handle: {}, value: {} },
   };
   const mergedFallbackViews = mergeRuntimeViewsWithObservationOutputFallback(outputLinesSpace2dState, {
@@ -250,15 +233,11 @@ async function main() {
   });
   assert(mergedFallbackViews?.space2d && Array.isArray(mergedFallbackViews.space2d.shapes), "runtime merge: output-lines space2d restored");
   assert(mergedFallbackViews.space2d.shapes.length === 2, "runtime merge: output-lines shape count");
-  assert(
-    mergedFallbackViews.space2dAuthorityClass === "EXPLICIT_COMPATIBILITY_ADAPTER",
-    "runtime merge: output-lines compatibility provenance",
-  );
   const mainVisualMergedSpace2d = resolveRunMainVisualMode({
     views: mergedFallbackViews,
     allowShapeFallback: true,
   });
-  assert(mainVisualMergedSpace2d.mode === "console-grid", "main visual mode: compatibility space2d must not masquerade as canonical native");
+  assert(mainVisualMergedSpace2d.mode === "space2d", "main visual mode: merged output-lines space2d wins over console");
   assert(resolveRunPostExecuteTab({ outputRows: [{ key: "x", value: "1" }] }) === "output", "post execute tab: output rows => output");
   assert(resolveRunPostExecuteTab({ views: { graph: { series: [{ id: "v", points: [{ x: 0, y: 1 }] }] } } }) === "graph", "post execute tab: graph view => graph");
   assert(resolveRunPostExecuteTab({ views: { text: { markdown: "## 안내" } } }) === "graph", "post execute tab: text view => graph");
@@ -694,15 +673,12 @@ async function main() {
     autoExecuteRestartCount += 1;
     return true;
   };
-  runScreenAutoExecute.refreshAuthoritativeControlPlan = async () => null;
   runScreenAutoExecute.requestAutoExecute();
   await Promise.resolve();
   assert(autoExecuteRestartCount === 0, "auto execute waits until screen visible");
   runScreenAutoExecute.screenVisible = true;
   runScreenAutoExecute.consumePendingAutoExecute();
-  for (let attempt = 0; attempt < 20 && autoExecuteRestartCount === 0; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
+  await Promise.resolve();
   assert(autoExecuteRestartCount === 1, "auto execute triggers restart after screen visible");
   const runScreenObserveHint = new RunScreen({
     root: null,

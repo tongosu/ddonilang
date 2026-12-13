@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_RELEASE_PREP_REBASE_V1.md"
 RC_DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_CANDIDATE_V1.md"
-PACK = ROOT / "pack" / "studio_public_release_prep_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "studio_public_release_prep_rebase_v1"
 MATRIX = PACK / "prep_matrix.detjson"
 
 
@@ -53,8 +53,8 @@ def require_files() -> int:
         MATRIX,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_release_candidate_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_release_candidate_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "studio_release_candidate_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_release_candidate_v1" / "golden.jsonl",
         ROOT / "tests" / "run_studio_release_candidate_check.py",
         ROOT / "tests" / "run_studio_local_share_and_packaging_check.py",
     ]

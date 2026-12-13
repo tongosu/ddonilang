@@ -1,447 +1,33 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use blake3::hash as blake3_hash;
 use ddonirang_core::platform::{
-    DetNuri, InputSnapshot, InputSource, Patch, PatchOp, ResourceValue,
+    DetNuri, InputSnapshot, InputSource, Patch, PatchOp, ResourceMapEntry, ResourceValue,
 };
-use ddonirang_core::{
-    ExternalBoundaryFailure, ExternalBoundaryRequest, ExternalBoundaryResult, Fixed64, Nuri,
-    ProcessLocalCapabilityStore, ResourceHandle, SealedBoundaryProvider, SealedExecutionLedger,
-    SeulgiIntent, SeulgiPacket,
-};
+use ddonirang_core::{Fixed64, Nuri, ResourceHandle, SeulgiIntent, SeulgiPacket};
 use ddonirang_lang::runtime::Value;
 use ddonirang_lang::{ExecutionModeDecision, ParseMode};
 use serde_json::{json, Map, Value as JsonValue};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
 
 use crate::canon;
-
-/// Whole authored source adapter for the existing M6 explicit recheck callback.
-#[wasm_bindgen]
-pub fn wasm_math_notebook_observe_project(artifact: &str) -> Result<String, JsValue> {
-    crate::math_notebook::observe_uniform_motion_project(artifact)
-        .map_err(|message| JsValue::from_str(&message))
-}
-
-/// Explicit project model observer; no fallback or proof admission.
-#[wasm_bindgen]
-pub fn wasm_math_notebook_observe_project_model(artifact: &str, model_kind: &str) -> Result<String, JsValue> {
-    crate::math_notebook::observe_project_model(artifact,model_kind)
-        .map_err(|message| JsValue::from_str(&message))
-}
-
-/// Same original-source observation producer used by Native. Not Proof.
-#[wasm_bindgen]
-pub fn wasm_math_notebook_observe(source: &str, path: &str) -> Result<String, JsValue> {
-    crate::math_notebook::observe_uniform_motion(source, path)
-        .map_err(|message| JsValue::from_str(&message))
-}
-use crate::completion;
-use crate::corpus_csv;
 use crate::ddn_runtime::{
-    resolve_supported_source_profile,
-    DdnParseWarning, DdnProgram, DdnRunner,
+    formula_from_resource_value, formula_summary_parts, DdnParseWarning, DdnProgram, DdnRunner,
 };
-use crate::deterministic_debug::{
-    append_public_observation_surface, build_public_observation_table_projection,
-    build_public_observation_trace, deterministic_debug_operation, public_observation_events_json,
-    DebugEvaluator,
-};
-use crate::host_resource;
+use crate::fixed64_boundary::Fixed64FloatBoundary;
 use crate::local_project;
-use crate::module_directive_analysis;
-use crate::project_authoring;
 use crate::runtime_surface;
-use crate::source_analysis;
-pub(crate) use crate::unit_wire::json_to_fixed64;
-use crate::unit_wire::{RESOURCE_SNAPSHOT_SCHEMA_V2, UNIT_VALUE_WIRE_SCHEMA_V2};
 
 const DEFAULT_UPDATE_NAME: &str = "매마디";
-
-#[wasm_bindgen]
-pub fn authored_project_operation(operation: &str, artifact_json: &str) -> Result<String, JsValue> {
-    if matches!(operation, "create" | "update" | "source_probe" | "source_prepare"
-        | "public_callable_source_prepare" | "public_callable_source_run" | "linked_callable_source_run") {
-        return crate::authored_project::operate_for_cli(operation, artifact_json)
-            .map_err(|(message, diagnostic)| JsValue::from_str(&diagnostic
-                .map(|value| value.to_json_value().to_string()).unwrap_or(message)));
-    }
-    crate::authored_project::operate(operation, artifact_json).map_err(|error| JsValue::from_str(&error))
-}
-
-/// Recorded source readback only. No fresh registration/capture, VM, world,
-/// runtime restoration, host first-use authority or publication capability.
-#[wasm_bindgen]
-pub fn wasm_restore_recorded_source_revision(
-    payload_utf8:&str,envelope:&[u8],project:&[u8],parent:&[u8],revision:&[u8],
-    integrity:&[u8],profile:&[u8],pesi:&[u8],
-)->Result<String,JsValue> {
-    let integrity:&[u8;32]=integrity.try_into().map_err(|_|JsValue::from_str("E_SOURCE_REVISION_INTEGRITY_LENGTH"))?;
-    let pesi:&[u8;32]=pesi.try_into().map_err(|_|JsValue::from_str("E_SOURCE_REVISION_PESI_LENGTH"))?;
-    crate::unit_wire::project_runtime_attachment::source_only::PreparedSourceOnlyRevision::restore(
-        project,parent,revision,integrity,profile,pesi,payload_utf8.as_bytes(),envelope,
-    ).and_then(|source|source.owned().project().save()).map_err(|e|JsValue::from_str(&e))
-}
 const ENGINE_RESPONSE_SCHEMA: &str = "seamgrim.engine_response.v0";
-const WASM_STATE_SNAPSHOT_SCHEMA_V2: &str = "ddn.wasm_state_snapshot.v2";
-
-/// Live logical input uses the same transactional session as file replay.
-/// Device mapping remains outside this VM; no raw-key/default-input fallback.
-#[wasm_bindgen]
-pub struct DdnLogicalInputVm {
-    execution: LogicalVmExecution,
-    recording:crate::input_tape_v3::LiveRecording,
-}
-
-enum LogicalVmExecution {
-    SingleFile(crate::logical_input_tape::LogicalInputSession),
-    Authored(crate::unit_wire::resumable_complete_state::CheckpointedLogicalRunV1),
-}
-
-impl DdnLogicalInputVm {
-    fn session(&self)->&crate::logical_input_tape::LogicalInputSession {
-        match &self.execution {
-            LogicalVmExecution::SingleFile(session)=>session,
-            LogicalVmExecution::Authored(run)=>run.session(),
-        }
-    }
-
-    fn reject_input(&mut self,reason:String) {
-        match &mut self.execution {
-            LogicalVmExecution::SingleFile(session)=>session.reject_input(reason),
-            LogicalVmExecution::Authored(run)=>run.reject_input(reason),
-        }
-    }
-}
-
-#[wasm_bindgen]
-impl DdnLogicalInputVm {
-    pub fn bind_source_json(source: &str, binding_json: &str) -> Result<String, JsValue> {
-        let binding = serde_json::from_str(binding_json)
-            .map_err(|error| JsValue::from_str(&format!("E_LOGICAL_INPUT_BINDING_JSON: {error}")))?;
-        let bound = crate::logical_input_tape::LogicalInputSession::bind_source_for_fresh_run(source, binding)
-            .map_err(|error| JsValue::from_str(&error))?;
-        serde_json::to_string(&bound).map_err(|error| JsValue::from_str(&error.to_string()))
-    }
-
-    #[wasm_bindgen(constructor)]
-    pub fn new(source: &str, binding_json: &str) -> Result<DdnLogicalInputVm, JsValue> {
-        let binding = serde_json::from_str(binding_json)
-            .map_err(|_| JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
-        let mut session = crate::logical_input_tape::LogicalInputSession::new(source, binding)
-            .map_err(|reason| JsValue::from_str(&reason))?;
-        let recording=crate::input_tape_v3::LiveRecording::for_logical(&mut session).map_err(|reason|JsValue::from_str(&reason))?;
-        Ok(Self { execution:LogicalVmExecution::SingleFile(session),recording })
-    }
-
-    /// Explicit project admission preserves modules and the named Start.
-    /// No linked-text fallback or durable browser receipt is manufactured.
-    pub fn from_authored_project(authored: &str,binding_json: &str)->Result<DdnLogicalInputVm,JsValue> {
-        let binding=serde_json::from_str(binding_json)
-            .map_err(|_|JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
-        let mut run=runtime_surface::fresh_authored_logical_run(authored,binding)
-            .map_err(|reason|JsValue::from_str(&reason))?;
-        let recording=crate::input_tape_v3::LiveRecording::for_logical(run.session_mut_for_recording())
-            .map_err(|reason|JsValue::from_str(&reason))?;
-        Ok(Self {execution:LogicalVmExecution::Authored(run),recording})
-    }
-
-    pub fn bind_authored_project_json(authored: &str,binding_json: &str)->Result<String,JsValue> {
-        let mut binding:crate::logical_input_tape::LogicalInputBinding=serde_json::from_str(binding_json)
-            .map_err(|_|JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
-        let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes())
-            .map_err(|reason|JsValue::from_str(&reason))?;
-        binding.source_revision=runtime_surface::sha256_identity(owned.sources().preparation().source.as_bytes());
-        runtime_surface::fresh_authored_logical_run(authored,binding.clone())
-            .map_err(|reason|JsValue::from_str(&reason))?;
-        serde_json::to_string(&binding).map_err(|reason|JsValue::from_str(&reason.to_string()))
-    }
-
-    /// Existing source-bound carrier only; not a committed durable receipt.
-    pub fn from_saved_project_checkpoint(
-        artifact:&str,checkpoint:&[u8],parent:&[u8],revision:&[u8],binding_json:&str,
-    )->Result<DdnLogicalInputVm,JsValue> {
-        use crate::unit_wire::project_runtime_attachment as attachment;
-        let binding=serde_json::from_str(binding_json)
-            .map_err(|_|JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
-        let checked=attachment::check_bytes(artifact.as_bytes()).map_err(|reason|JsValue::from_str(&reason))?;
-        let owned=attachment::restore_saved_runtime_payload(&checked).map_err(|reason|JsValue::from_str(&reason))?;
-        let context=attachment::check_saved_revision_context(&checked,&owned,parent,revision)
-            .map_err(|reason|JsValue::from_str(&reason))?;
-        let run=crate::unit_wire::resumable_complete_state::CheckpointedLogicalRunV1::restore_local_checkpoint(
-            checkpoint,&context,&binding).map_err(|reason|JsValue::from_str(
-                &format!("E_PROJECT_RUNTIME_LOGICAL: 저장된 입력·원문·실행 상태가 일치하지 않습니다 ({reason:?})")))?;
-        Ok(Self {execution:LogicalVmExecution::Authored(run),recording:Default::default()})
-    }
-
-    /// Existing complete-state request bytes, paired with the RD-686 carrier.
-    /// IndexedDB confirmation and Native durable receipts remain separate.
-    pub fn export_project_checkpoint(&self,parent:&[u8],revision:&[u8])->Result<Vec<u8>,JsValue> {
-        use crate::unit_wire::project_runtime_attachment as attachment;
-        let LogicalVmExecution::Authored(run)=&self.execution else {
-            return Err(JsValue::from_str("E_PROJECT_RUNTIME_LOGICAL: 명시적 프로젝트와 시작 정의가 필요합니다"));
-        };
-        run.check_checkpoint_channels().map_err(|reason|JsValue::from_str(&reason))?;
-        let artifact=run.export_saved_artifact(parent,revision).map_err(|reason|JsValue::from_str(&format!("E_PROJECT_RUNTIME_LOGICAL: {reason:?}")))?;
-        let checked=attachment::check_bytes(artifact.as_bytes()).map_err(|reason|JsValue::from_str(&reason))?;
-        let owned=attachment::restore_saved_runtime_payload(&checked).map_err(|reason|JsValue::from_str(&reason))?;
-        let context=attachment::check_saved_revision_context(&checked,&owned,parent,revision).map_err(|reason|JsValue::from_str(&reason))?;
-        let world=run.encode_world_frame().map_err(|reason|JsValue::from_str(&format!("E_PROJECT_RUNTIME_LOGICAL: {reason:?}")))?;
-        run.encode_checkpoint_request(&world,&context,parent,revision)
-            .map_err(|reason|JsValue::from_str(&format!("E_PROJECT_RUNTIME_LOGICAL: {reason:?}")))
-    }
-
-    /// Existing source-bound carrier only; not a committed durable receipt.
-    pub fn export_saved_project(&self,parent: &[u8],revision: &[u8])->Result<String,JsValue> {
-        match &self.execution {
-            LogicalVmExecution::Authored(run)=>{
-                run.check_checkpoint_channels().map_err(|reason|JsValue::from_str(&reason))?;
-                run.export_saved_artifact(parent,revision)
-                    .map_err(|reason|JsValue::from_str(&format!("E_PROJECT_RUNTIME_LOGICAL: 저장 결속 실패 ({reason:?})")))
-            },
-            LogicalVmExecution::SingleFile(_)=>Err(JsValue::from_str(
-                "E_PROJECT_RUNTIME_LOGICAL: 명시적 프로젝트와 시작 정의가 필요합니다")),
-        }
-    }
-
-    pub fn step_json(&mut self, snapshot_json: &str) -> Result<String, JsValue> {
-        self.recording.ensure_running().map_err(|e|JsValue::from_str(&e))?;
-        let snapshot = serde_json::from_str(snapshot_json).map_err(|_| {
-            let reason = "E_LOGICAL_INPUT_SNAPSHOT: 논리 입력 필드가 올바르지 않습니다";
-            self.reject_input(reason.to_string());
-            JsValue::from_str(reason)
-        })?;
-        let result = match &mut self.execution {
-            LogicalVmExecution::SingleFile(session)=>session.step(&snapshot),
-            LogicalVmExecution::Authored(run)=>run.step(&snapshot),
-        }
-            .map_err(|reason| JsValue::from_str(&reason))?;
-        serde_json::to_string(&result).map_err(|reason| JsValue::from_str(&reason.to_string()))
-    }
-
-    pub fn summary_json(&self) -> String {
-        self.session().summary().to_string()
-    }
-
-    /// Display projection only. The shared accepted world is never mutated.
-    pub fn view_json(&self) -> String {
-        build_view_meta(self.session().committed_world()).to_string()
-    }
-
-    /// Host input loss is explicit failure, not a manufactured Release event.
-    pub fn abort_input(&mut self, message: &str) {
-        if self.recording.ensure_running().is_err(){return;}
-        self.reject_input(format!("E_LOGICAL_INPUT_LOST: {message}"));
-    }
-    pub fn stop_recording_v3_json(&mut self)->Result<String,JsValue> {
-        let session=match &self.execution {
-            LogicalVmExecution::SingleFile(session)=>session,
-            LogicalVmExecution::Authored(run)=>run.session(),
-        };
-        let (bytes,summary)=self.recording.stop_logical(session).map_err(|e|JsValue::from_str(&e))?;
-        let outcome=if summary.get("outcome").and_then(serde_json::Value::as_str)==Some("ABORTED"){"ABORTED"}else{"INCOMPLETE"};
-        Ok(json!({"outcome":outcome,"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-
-    pub fn failed_prefix_v3_json(&self) -> Result<String,JsValue> {
-        let (bytes,summary)=crate::input_tape_v3::failed_prefix_logical(self.session()).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"outcome":"ABORTED","tape_bytes":bytes,"summary":summary}).to_string())
-    }
-
-    pub fn register_input_producer_json(&mut self)->Result<String,JsValue> {
-        let session=match &mut self.execution {
-            LogicalVmExecution::SingleFile(session)=>session,
-            LogicalVmExecution::Authored(run)=>run.session_mut_for_recording(),
-        };
-        self.recording.register_frontend_logical(session).map(|value|value.to_string()).map_err(|e|JsValue::from_str(&e))
-    }
-    pub fn preview_finish_pending_json(&mut self,packet:&str)->Result<String,JsValue> {
-        let session=match &mut self.execution {
-            LogicalVmExecution::SingleFile(session)=>session,
-            LogicalVmExecution::Authored(run)=>run.session_mut_for_recording(),
-        };
-        let (bytes,summary)=self.recording.preview_logical_finish(session,packet).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-    pub fn result_identity_json(&self)->Result<String,JsValue>{
-        let result=self.session().borrow_result_boundary()
-            .and_then(crate::replay_evidence::ResultPreimageV1::capture).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"result_identity":result.digest_label()}).to_string())
-    }
-    pub fn finish_pending_json(&mut self,packet:&str)->Result<String,JsValue> {
-        let session=match &mut self.execution {
-            LogicalVmExecution::SingleFile(session)=>session,
-            LogicalVmExecution::Authored(run)=>run.session_mut_for_recording(),
-        };
-        let (bytes,summary)=self.recording.finish_logical(session,Some(packet)).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-    pub fn finish_notice_json(&self)->Result<String,JsValue> {
-        self.recording.finish_notice().map(|value|value.to_string()).map_err(|e|JsValue::from_str(&e))
-    }
-    pub fn seal_json(&mut self) -> Result<String, JsValue> {
-        let session=match &mut self.execution {
-            LogicalVmExecution::SingleFile(session)=>session,
-            LogicalVmExecution::Authored(run)=>run.session_mut_for_recording(),
-        };
-        let (bytes,summary)=self.recording.finish_logical(session,None).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-}
-
-/// Host snapshot recording and replay use the same Rust executor as Native.
-/// These entrypoints do not accept old tape versions or raw device inputs.
-#[wasm_bindgen]
-pub fn logical_input_record_v3(source:&str,request_json:&str)->Result<String,JsValue> {
-    let request=serde_json::from_str(request_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 입력 요청 필드 오류"))?;
-    let (bytes,summary)=crate::input_tape_v3::record_logical(source,&request).map_err(|e|JsValue::from_str(&e))?;
-    Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-}
-#[wasm_bindgen]
-pub fn authored_logical_input_record_v3(authored:&str,request_json:&str)->Result<String,JsValue> {
-    let request=serde_json::from_str(request_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 작품 입력 요청 필드 오류"))?;
-    let (bytes,summary)=crate::input_tape_v3::record_authored_logical(authored,&request).map_err(|e|JsValue::from_str(&e))?;
-    Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-}
-fn input_replay_mode(allow_partial: Option<bool>) -> crate::input_tape_v3::ReplayMode {
-    if allow_partial == Some(true) { crate::input_tape_v3::ReplayMode::RecordedPrefix }
-    else { crate::input_tape_v3::ReplayMode::CompleteOnly }
-}
-#[wasm_bindgen]
-pub fn authored_logical_input_replay_v3(authored:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>)->Result<String,JsValue> {
-    let binding=serde_json::from_str(binding_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 작품 기대 입력 계약 오류"))?;
-    crate::input_tape_v3::replay_authored_logical_with_mode(authored,tape,&binding,input_replay_mode(allow_partial))
-        .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|e|JsValue::from_str(&e))
-}
-#[wasm_bindgen]
-pub fn logical_input_replay_v3(source:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>)->Result<String,JsValue> {
-    let binding=serde_json::from_str(binding_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 기대 입력 계약 오류"))?;
-    crate::input_tape_v3::replay_with_mode(source,tape,crate::input_tape_v3::ExpectedBinding::Logical(&binding),input_replay_mode(allow_partial))
-        .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|e|JsValue::from_str(&e))
-}
-#[wasm_bindgen]
-pub fn manipulation_input_record_v3(source:&str,request_json:&str)->Result<String,JsValue> {
-    let request=serde_json::from_str(request_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 조작 입력 요청 필드 오류"))?;
-    let (bytes,summary)=crate::input_tape_v3::record_manipulation(source,&request).map_err(|e|JsValue::from_str(&e))?;
-    Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-}
-#[wasm_bindgen]
-pub fn manipulation_input_replay_v3(source:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>)->Result<String,JsValue> {
-    let binding=serde_json::from_str(binding_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 기대 조작 입력 계약 오류"))?;
-    crate::input_tape_v3::replay_with_mode(source,tape,crate::input_tape_v3::ExpectedBinding::Manipulation(&binding),input_replay_mode(allow_partial))
-        .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|e|JsValue::from_str(&e))
-}
-#[wasm_bindgen]
-pub fn logical_input_record(source: &str, request_json: &str) -> Result<String, JsValue> {
-    let request = serde_json::from_str(request_json)
-        .map_err(|_| JsValue::from_str("E_LOGICAL_INPUT_REQUEST: 입력 요청 필드가 올바르지 않습니다"))?;
-    let (bytes, summary) = crate::input_tape_v3::record_logical(source, &request)
-        .map_err(|error| JsValue::from_str(&error))?;
-    Ok(json!({"tape_bytes": bytes, "summary": summary}).to_string())
-}
-
-#[wasm_bindgen]
-pub fn logical_input_replay(source: &str, tape: &[u8], binding_json: &str) -> Result<String, JsValue> {
-    let binding = serde_json::from_str(binding_json)
-        .map_err(|_| JsValue::from_str("E_LOGICAL_INPUT_BINDING: 입력 계약 필드가 올바르지 않습니다"))?;
-    crate::input_tape_v3::replay(source, tape, crate::input_tape_v3::ExpectedBinding::Logical(&binding))
-        .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|error| JsValue::from_str(&error))
-}
+const OBSERVATION_MANIFEST_SCHEMA: &str = "ddn.observation_manifest.v0";
+const OBSERVATION_MANIFEST_VERSION: &str = "20.6.33";
 const SPACE2D_SCHEMA: &str = "seamgrim.space2d.v0";
-/// WO15 provisional typed value intake; the V1 logical VM is unchanged.
-#[wasm_bindgen]
-pub struct DdnManipulationVm { session: crate::manipulation_input::ManipulationSession,recording:crate::input_tape_v3::LiveRecording }
-#[wasm_bindgen]
-impl DdnManipulationVm {
-    pub fn bind_source_json(source: &str, binding_json: &str) -> Result<String, JsValue> {
-        let binding = serde_json::from_str(binding_json).map_err(|error| JsValue::from_str(&format!("E_MANIPULATION_BINDING_JSON: {error}")))?;
-        let bound = crate::manipulation_input::ManipulationSession::bind_source_for_fresh_run(source,binding).map_err(|error| JsValue::from_str(&error))?;
-        serde_json::to_string(&bound).map_err(|error| JsValue::from_str(&error.to_string()))
-    }
-    #[wasm_bindgen(constructor)]
-    pub fn new(source: &str, binding_json: &str) -> Result<DdnManipulationVm, JsValue> {
-        let binding = serde_json::from_str(binding_json).map_err(|error| JsValue::from_str(&format!("E_MANIPULATION_BINDING_JSON: {error}")))?;
-        let mut session = crate::manipulation_input::ManipulationSession::new(source,binding).map_err(|error| JsValue::from_str(&error))?;
-        let recording=crate::input_tape_v3::LiveRecording::for_manipulation(&mut session).map_err(|error|JsValue::from_str(&error))?;
-        Ok(Self {session,recording})
-    }
-    pub fn step_json(&mut self, snapshot_json: &str) -> Result<String, JsValue> {
-        self.recording.ensure_running().map_err(|e|JsValue::from_str(&e))?;
-        let snapshot = serde_json::from_str(snapshot_json).map_err(|error| {
-            let reason=format!("E_MANIPULATION_SNAPSHOT_JSON: {error}");self.session.reject_input(reason.clone());JsValue::from_str(&reason)
-        })?;
-        let result=self.session.step(&snapshot).map_err(|error| JsValue::from_str(&error))?;
-        serde_json::to_string(&result).map_err(|error| JsValue::from_str(&error.to_string()))
-    }
-    pub fn summary_json(&self) -> String {self.session.summary().to_string()}
-    pub fn view_json(&self) -> String {build_view_meta(self.session.committed_world()).to_string()}
-    pub fn abort_input(&mut self,message: &str) {if self.recording.ensure_running().is_ok(){self.session.reject_input(format!("E_MANIPULATION_INPUT_LOST: {message}"));}}
-    pub fn stop_recording_v3_json(&mut self)->Result<String,JsValue> {
-        let (bytes,summary)=self.recording.stop_manipulation(&self.session).map_err(|e|JsValue::from_str(&e))?;
-        let outcome=if summary.get("outcome").and_then(serde_json::Value::as_str)==Some("ABORTED"){"ABORTED"}else{"INCOMPLETE"};
-        Ok(json!({"outcome":outcome,"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-    pub fn failed_prefix_v3_json(&self)->Result<String,JsValue> {
-        let (bytes,summary)=crate::input_tape_v3::failed_prefix_manipulation(&self.session).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"outcome":"ABORTED","tape_bytes":bytes,"summary":summary}).to_string())
-    }
-    pub fn register_input_producer_json(&mut self)->Result<String,JsValue> {
-        self.recording.register_frontend_manipulation(&mut self.session)
-            .map(|value|value.to_string()).map_err(|e|JsValue::from_str(&e))
-    }
-    pub fn finish_pending_json(&mut self,packet:&str)->Result<String,JsValue> {
-        let (bytes,summary)=self.recording.finish_manipulation(&mut self.session,Some(packet)).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-    pub fn finish_notice_json(&self)->Result<String,JsValue> {
-        self.recording.finish_notice().map(|value|value.to_string()).map_err(|e|JsValue::from_str(&e))
-    }
-    pub fn seal_json(&mut self) -> Result<String, JsValue> {
-        let (bytes,summary)=self.recording.finish_manipulation(&mut self.session,None).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-    }
-}
-#[wasm_bindgen]
-pub fn manipulation_input_record(source: &str, request_json: &str) -> Result<String, JsValue> {
-    let request=serde_json::from_str(request_json).map_err(|error| JsValue::from_str(&format!("E_MANIPULATION_REQUEST_JSON: {error}")))?;
-    let (bytes,summary)=crate::input_tape_v3::record_manipulation(source,&request).map_err(|error| JsValue::from_str(&error))?;
-    Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
-}
-#[wasm_bindgen]
-pub fn manipulation_input_replay(source: &str,tape: &[u8],binding_json: &str) -> Result<String, JsValue> {
-    let binding=serde_json::from_str(binding_json).map_err(|error| JsValue::from_str(&format!("E_MANIPULATION_BINDING_JSON: {error}")))?;
-    crate::input_tape_v3::replay(source,tape,crate::input_tape_v3::ExpectedBinding::Manipulation(&binding)).map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|error| JsValue::from_str(&error))
-}
-#[wasm_bindgen]
-pub fn manipulation_value_raw(text: &str) -> Result<String, JsValue> {
-    Fixed64::parse_decimal(text).map(|value|value.raw_i64().to_string())
-        .ok_or_else(||JsValue::from_str("E_MANIPULATION_VALUE: 정확한 소수 표기가 필요합니다"))
-}
 const BOGAE_DRAWLIST_TAG: &str = "보개_그림판_목록";
 const BOGAE_WIDTH_TAG: &str = "보개_그림판_가로";
 const BOGAE_HEIGHT_TAG: &str = "보개_그림판_세로";
-
-/// WASM adapter only: no bindgen export and no separate external-boundary
-/// semantics. The public product surface remains unchanged.
-pub(crate) fn wasm_execute_sealed_external_boundary(
-    ledger: &mut SealedExecutionLedger,
-    capability_store: &ProcessLocalCapabilityStore,
-    provider: &dyn SealedBoundaryProvider,
-    request: &ExternalBoundaryRequest,
-) -> Result<ExternalBoundaryResult, ExternalBoundaryFailure> {
-    runtime_surface::execute_sealed_external_boundary(ledger, capability_store, provider, request)
-}
 const BOGAE_SHOW_LINES_TAG: &str = "보개_출력_줄들";
 const GRAPH_SCHEMA: &str = "seamgrim.graph.v0";
-const WORKBENCH_RESULT_SET_SCHEMA: &str =
-    "seamgrim.workbench.authoritative_result_set.v1_candidate";
-const WORKBENCH_LINE_RESULT_SCHEMA: &str = "seamgrim.workbench.line_result.v1_candidate";
-const WORKBENCH_PENDULUM_RESULT_SCHEMA: &str = "seamgrim.workbench.pendulum_result.v1_candidate";
-const WORKBENCH_PROJECTILE_RESULT_SCHEMA: &str =
-    "seamgrim.workbench.projectile_result.v1_candidate";
-const WORKBENCH_GRID_RESULT_SCHEMA: &str = "seamgrim.workbench.grid_result.v1_candidate";
 const DEFAULT_VIEW_PREFIXES: &[&str] = &["보개_", "__view_"];
 const GRAPH_POINTS_TAGS: &[(&str, &str, &str)] = &[
     ("보개_그래프_점목록_f", "f", "f(x)"),
@@ -452,67 +38,21 @@ const GRAPH_POINTS_TAGS: &[(&str, &str, &str)] = &[
     ("graph_points_df", "df", "f'(x)"),
     ("graph_points_fi", "fi", "int(f)"),
 ];
+
 fn parse_mode_from_str(mode: &str) -> Result<ParseMode, JsValue> {
     let normalized = mode.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "" => Ok(ParseMode::SuccessorDefault),
-        "strict" | "successor-default" => Ok(ParseMode::SuccessorDefault),
+        "" => Ok(ParseMode::Strict),
+        "strict" => Ok(ParseMode::Strict),
         _ => Err(JsValue::from_str(&format!(
-            "지원하지 않는 lang-mode: {mode} (strict|successor-default)"
+            "지원하지 않는 lang-mode: {mode} (strict)"
         ))),
     }
-}
-
-fn require_wasm_source_path(source_path: &str) -> Result<&str, JsValue> {
-    let trimmed = source_path.trim();
-    if trimmed.is_empty() {
-        return Err(JsValue::from_str(
-            "E_WASM_SOURCE_PATH_EMPTY: 공개 관찰 source_ref에 사용할 DDN 경로가 필요합니다",
-        ));
-    }
-    Ok(trimmed)
 }
 
 fn canonicalize_for_wasm(source: &str) -> Result<canon::CanonOutput, JsValue> {
     runtime_surface::canonicalize_shared_source(source)
         .map_err(|err| JsValue::from_str(&format!("WASM canon 실패: {err}")))
-}
-
-/// Observation-only summary; this JSON cannot be imported as proof authority.
-#[wasm_bindgen]
-pub fn wasm_verify_assumption_source_json(source: &str, source_path: &str) -> Result<String, JsValue> {
-    let path = require_wasm_source_path(source_path)?;
-    if let Some(report) = crate::proof_workflow::observe_card_goal(source, path).map_err(|e| JsValue::from_str(&e))? { return Ok(report); }
-    let checked = crate::proof_workflow::verify_conditional_source(source, path)
-        .map_err(|error| JsValue::from_str(&crate::proof_workflow::format_source_error(source, path, &error)))?;
-    Ok(serde_json::json!({
-        "source_path": path,
-        "conditional_definition_count": checked.len(),
-        "assumption_dependent": true,
-        "unconditional_proof_issued": false,
-        "message": "가정 의존 정의 검사 수용; 무가정 증명 발급 아님"
-    }).to_string())
-}
-
-/// Read-only observations from the same conditional source checker.
-/// This response never issues an unconditional theorem or a saved receipt.
-#[wasm_bindgen]
-pub fn wasm_observe_assumption_source_json(source: &str, source_path: &str) -> Result<String, JsValue> {
-    let path = require_wasm_source_path(source_path)?;
-    let mut report = crate::proof_workflow::assumption_observation::observe_assumption_source(source, path);
-    report.as_object_mut().expect("observation object").remove("contract_status");
-    Ok(report.to_string())
-}
-
-fn canonicalize_for_wasm_with_supported_profile(
-    source: &str,
-    source_profile_identity: &str,
-) -> Result<canon::CanonOutput, JsValue> {
-    runtime_surface::canonicalize_shared_source_with_supported_profile(
-        source,
-        Some(source_profile_identity),
-    )
-    .map_err(|err| JsValue::from_str(&format!("WASM canon 실패: {err}")))
 }
 
 fn canonicalize_flat_for_wasm(source: &str) -> Result<canon::CanonOutput, JsValue> {
@@ -528,69 +68,29 @@ fn preprocess_program_source_for_wasm(source: &str) -> Result<String, JsValue> {
 
 fn parse_program_for_wasm(
     source: &str,
-    source_path: &str,
     mode: ParseMode,
 ) -> Result<(DdnProgram, ExecutionModeDecision), JsValue> {
     let prepared = runtime_surface::prepare_source_for_execution(source)
         .map_err(|err| JsValue::from_str(&format!("WASM preprocess 실패: {err}")))?;
-    let mut program = DdnProgram::from_source_with_mode(source, source_path, mode)
+    let program = DdnProgram::from_source_with_mode(&prepared.execution_source, "<wasm>", mode)
         .map_err(|err| JsValue::from_str(&err))?;
-    source_analysis::validate_program_for_execution(program.canonical_program())
-        .map_err(|err| JsValue::from_str(&err))?;
-    program.prepare_temporary_source_execution().map_err(|error|JsValue::from_str(&error))?;
     Ok((program, prepared.execution_mode_decision))
 }
 
 #[wasm_bindgen]
 pub fn wasm_build_info() -> String {
     format!(
-        "pkg={} version={} state_schema={} state_snapshot={} resource_schema={} unit_wire={} update={}",
+        "pkg={} version={} state_schema={} update={}",
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION"),
         ENGINE_RESPONSE_SCHEMA,
-        WASM_STATE_SNAPSHOT_SCHEMA_V2,
-        RESOURCE_SNAPSHOT_SCHEMA_V2,
-        UNIT_VALUE_WIRE_SCHEMA_V2,
         DEFAULT_UPDATE_NAME
     )
 }
 
 #[wasm_bindgen]
-pub fn wasm_deterministic_debug_json(operation: &str, input_json: &str) -> Result<String, JsValue> {
-    let input: JsonValue = serde_json::from_str(input_json)
-        .map_err(|err| JsValue::from_str(&format!("E_DEBUG_JSON_INVALID: {err}")))?;
-    deterministic_debug_operation(operation, &input)
-        .map(|value| value.to_string())
-        .map_err(|err| JsValue::from_str(&err))
-}
-
-#[wasm_bindgen]
 pub fn wasm_preprocess_source(source: &str) -> Result<String, JsValue> {
     preprocess_program_source_for_wasm(source)
-}
-
-#[wasm_bindgen]
-pub fn wasm_source_analysis_snapshot_json(request_json: &str) -> Result<String, JsValue> {
-    source_analysis::source_analysis_snapshot_json(request_json)
-        .map_err(|err| JsValue::from_str(&err))
-}
-
-/// Additive internal candidate carrier for lexer-backed RD-457 metadata.
-/// It deliberately does not alter the established source-analysis v1 export.
-#[wasm_bindgen]
-pub fn wasm_module_directive_analysis_snapshot_json(request_json: &str) -> Result<String, JsValue> {
-    module_directive_analysis::module_directive_analysis_snapshot_json(request_json)
-        .map_err(|err| JsValue::from_str(&err))
-}
-
-#[wasm_bindgen]
-pub fn wasm_historical_async_migration_evidence_json(
-    source: &str,
-    source_path: &str,
-) -> Result<String, JsValue> {
-    let source_path = require_wasm_source_path(source_path)?;
-    runtime_surface::historical_async_migration_evidence_json(source, source_path)
-        .map_err(|err| JsValue::from_str(&err))
 }
 
 #[wasm_bindgen]
@@ -603,194 +103,6 @@ pub fn wasm_execution_envelope_json(source: &str, requested_ticks: i32) -> Resul
     runtime_surface::execution_envelope_from_source(source, requested)
         .map(|envelope| envelope.to_string())
         .map_err(|err| JsValue::from_str(&format!("WASM execution envelope 실패: {err}")))
-}
-
-#[wasm_bindgen]
-pub fn wasm_run_summary_json(
-    source: &str,
-    source_path: &str,
-    requested_ticks: i32,
-) -> Result<String, JsValue> {
-    let requested = if requested_ticks < 0 {
-        None
-    } else {
-        Some(requested_ticks as u32)
-    };
-    let source_path = require_wasm_source_path(source_path)?;
-    runtime_surface::run_summary_from_source(source, source_path, requested)
-        .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
-        .map_err(|err| JsValue::from_str(&format!("WASM run summary 실패: {err}")))
-}
-
-#[wasm_bindgen]
-pub fn wasm_run_summary_with_source_profile_json(
-    source: &str,
-    source_path: &str,
-    requested_ticks: i32,
-    source_profile_identity: &str,
-) -> Result<String, JsValue> {
-    let requested = if requested_ticks < 0 {
-        None
-    } else {
-        Some(requested_ticks as u32)
-    };
-    let source_path = require_wasm_source_path(source_path)?;
-    if source_profile_identity==ddonirang_lang::ddl::J1_SOURCE_PROFILE{
-        return runtime_surface::run_summary_from_supported_source_profile_diagnostic(source,source_path,requested,Some(source_profile_identity))
-            .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
-            .map_err(|error|JsValue::from_str(&error.to_json_value().to_string()));
-    }
-    runtime_surface::run_summary_from_supported_source_profile(
-        source,
-        source_path,
-        requested,
-        Some(source_profile_identity),
-    )
-    .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
-    .map_err(|err| JsValue::from_str(&err))
-}
-
-/// Typed host-resource request entrypoint for RuntimeBridge/Workbench.
-#[wasm_bindgen]
-pub fn wasm_run_summary_with_bogae_entry_json(
-    source:&str, source_path:&str, requested_ticks:i32, source_profile:&str, entry:&str,
-) -> Result<String,JsValue> {
-    let requested=if requested_ticks<0 {None} else {Some(requested_ticks as u32)};
-    runtime_surface::run_summary_with_bogae_entry(source,require_wasm_source_path(source_path)?,requested,source_profile,entry)
-        .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|err|JsValue::from_str(&err))
-}
-
-#[wasm_bindgen]
-pub fn wasm_run_summary_with_authored_bogae_json(
-    source: &str, source_path: &str, requested_ticks: i32, source_profile: &str,
-    artifact_json: &str, receipts_json: Option<String>, param_overrides_json: Option<String>,
-) -> Result<String, JsValue> {
-    let receipts = receipts_json.as_deref().map(serde_json::from_str::<JsonValue>)
-        .transpose().map_err(|error| JsValue::from_str(&format!("E_INPUT_RECEIPT_INVALID: {error}")))?;
-    let params = param_overrides_json.as_deref().map(|text| {
-        let json: JsonValue = serde_json::from_str(text)
-            .map_err(|error| format!("E_WASM_STATE_PARAMS_INVALID: {error}"))?;
-        parse_param_overrides(&json)
-    }).transpose().map_err(|error| JsValue::from_str(&error))?;
-    runtime_surface::run_summary_with_authored_bogae(
-        source, require_wasm_source_path(source_path)?,
-        if requested_ticks < 0 { None } else { Some(requested_ticks as u32) },
-        source_profile, artifact_json, receipts.as_ref(), params.as_ref(),
-    ).map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|error| JsValue::from_str(&error))
-}
-
-/// Typed host-resource request entrypoint for RuntimeBridge/Workbench.
-#[wasm_bindgen]
-pub fn wasm_run_summary_with_source_profile_input_receipts_json(
-    source: &str, source_path: &str, requested_ticks: i32,
-    source_profile_identity: &str, receipts_json: &str,
-    param_overrides_json: Option<String>,
-    bogae_entry: Option<String>,
-) -> Result<String, JsValue> {
-    let receipts: JsonValue = serde_json::from_str(receipts_json)
-        .map_err(|error| JsValue::from_str(&format!("E_INPUT_RECEIPT_INVALID: {error}")))?;
-    let rows = receipts.as_array()
-        .ok_or_else(|| JsValue::from_str("E_INPUT_RECEIPT_INVALID: 입력 영수증 목록이 필요합니다"))?;
-    for row in rows {
-        let input = crate::input_receipt::parse_receipt_snapshot(row)
-            .map_err(|error| JsValue::from_str(&error))?;
-        crate::input_receipt::validate_alpha_host_dt(input.dt)
-            .map_err(|error| JsValue::from_str(&error))?;
-    }
-    let path = require_wasm_source_path(source_path)?;
-    let ticks = if requested_ticks < 0 { None } else { Some(requested_ticks as u32) };
-    let params = param_overrides_json.as_deref().map(|text| {
-        let json: JsonValue = serde_json::from_str(text)
-            .map_err(|error| format!("E_WASM_STATE_PARAMS_INVALID: {error}"))?;
-        parse_param_overrides(&json)
-    }).transpose().map_err(|error| JsValue::from_str(&error))?;
-    runtime_surface::run_summary_with_receipts_and_bogae_entry(
-        source, path, ticks, Some(source_profile_identity), &receipts, params.as_ref(), bogae_entry.as_deref(),
-    ).map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|error| JsValue::from_str(&error))
-}
-
-/// Existing Tape V1 bytes only; no full-input receipt file replay format.
-#[wasm_bindgen]
-pub fn wasm_export_input_tape_v1(receipts_json: &str, madi_hz: u32) -> Result<Vec<u8>, JsValue> {
-    let receipts: JsonValue = serde_json::from_str(receipts_json)
-        .map_err(|error| JsValue::from_str(&format!("E_INPUT_RECEIPT_INVALID: {error}")))?;
-    crate::input_receipt::encode_tape_v1_from_receipts(&receipts, madi_hz)
-        .map_err(|error| JsValue::from_str(&error))
-}
-
-#[wasm_bindgen]
-pub fn wasm_run_summary_with_source_profile_tape_v1_json(
-    source: &str, source_path: &str, source_profile_identity: &str, tape_bytes: &[u8],
-) -> Result<String, JsValue> {
-    let tape = crate::input_tape::decode_input_tape(tape_bytes)
-        .map_err(|error| JsValue::from_str(&error))?;
-    if tape.version != 1 {
-        return Err(JsValue::from_str("E_SAM_TAPE_VERSION_UNSUPPORTED: 이 입구는 Tape V1만 받습니다"));
-    }
-    let path = require_wasm_source_path(source_path)?;
-    runtime_surface::run_summary_from_supported_source_profile_with_input_tape(
-        source, path, None, Some(source_profile_identity), &tape,
-    ).map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|error| JsValue::from_str(&error))
-}
-
-/// Typed host-resource request entrypoint for RuntimeBridge/Workbench.
-/// The bridge supplies sealed text payloads for record or a sealed transcript
-/// for replay; it never interprets their semantic identity itself.
-#[wasm_bindgen]
-pub fn wasm_run_summary_with_source_profile_host_resources_json(
-    source: &str,
-    source_path: &str,
-    requested_ticks: i32,
-    source_profile_identity: &str,
-    host_resource_request_json: &str,
-) -> Result<String, JsValue> {
-    let requested = if requested_ticks < 0 {
-        None
-    } else {
-        Some(requested_ticks as u32)
-    };
-    let source_path = require_wasm_source_path(source_path)?;
-    let request = host_resource::parse_request_json(host_resource_request_json)
-        .map_err(|error| JsValue::from_str(&error))?;
-    let prepared = host_resource::prepare_request(&request)
-        .map_err(|error| JsValue::from_str(&error))?;
-    runtime_surface::run_summary_from_supported_source_profile_with_host_resources(
-        source,
-        source_path,
-        requested,
-        Some(source_profile_identity),
-        &prepared,
-    )
-    .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
-    .map_err(|error| JsValue::from_str(&error))
-}
-
-#[wasm_bindgen]
-pub fn wasm_model_prepared_state_json(source: &str, source_path: &str) -> Result<String, JsValue> {
-    let source_path = require_wasm_source_path(source_path)?;
-    runtime_surface::model_prepared_state_from_source(source, source_path)
-        .map(|state| state.to_string())
-        .map_err(|err| JsValue::from_str(&format!("WASM model prepared state 실패: {err}")))
-}
-
-/// Returns the bounded runtime-artifact primary-view decision for one run.
-/// This is a candidate product ABI for the primary-only wave; callers must
-/// render only a selected artifact and surface diagnostics for absent/ambiguous.
-#[wasm_bindgen]
-pub fn wasm_primary_view_decision_json(
-    source: &str,
-    requested_ticks: i32,
-) -> Result<String, JsValue> {
-    let requested = if requested_ticks < 0 {
-        None
-    } else {
-        Some(requested_ticks as u32)
-    };
-    let summary =
-        crate::unit_wire::SnapshotJsonOwner::from_value(runtime_surface::run_summary_from_source(source, "<wasm-primary-view>", requested)
-            .map_err(|err| JsValue::from_str(&format!("WASM primary view 실패: {err}")))?);
-    Ok(crate::unit_wire::SnapshotJsonOwner::clone_from_value(
-        summary.get("primary_view_decision").unwrap_or(&JsonValue::Null)).compact_text())
 }
 
 #[wasm_bindgen]
@@ -829,12 +141,6 @@ pub fn wasm_project_graph_json(source_json: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn wasm_project_edit_plan_json(request_json: &str) -> Result<String, JsValue> {
     local_project::build_project_edit_plan_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_project_execution_recipe_json(request_json: &str) -> Result<String, JsValue> {
-    local_project::build_project_execution_recipe_json(request_json)
         .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
 }
 
@@ -892,91 +198,6 @@ pub fn wasm_project_symbols_json(source_json: &str) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn wasm_project_authoring_snapshot_json(request_json: &str) -> Result<String, JsValue> {
-    project_authoring::build_project_authoring_snapshot_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_project_authoring_definition_json(request_json: &str) -> Result<String, JsValue> {
-    project_authoring::build_project_authoring_definition_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_project_authoring_references_json(request_json: &str) -> Result<String, JsValue> {
-    project_authoring::build_project_authoring_references_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_project_authoring_hover_json(request_json: &str) -> Result<String, JsValue> {
-    project_authoring::build_project_authoring_hover_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_project_authoring_completion_json(request_json: &str) -> Result<String, JsValue> {
-    let request_schema = serde_json::from_str::<Map<String, JsonValue>>(request_json)
-        .ok()
-        .and_then(|request| request.get("schema").and_then(JsonValue::as_str).map(str::to_owned));
-    if request_schema.as_deref() == Some(completion::SHARED_COMPLETION_SCHEMA) {
-        return completion::build_structured_completion_json(request_json)
-            .map_err(|err| JsValue::from_str(&err));
-    }
-    project_authoring::build_project_authoring_completion_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_project_authoring_rename_preview_json(request_json: &str) -> Result<String, JsValue> {
-    project_authoring::build_project_authoring_rename_preview_json(request_json)
-        .map_err(|err| JsValue::from_str(&err.to_json_value().to_string()))
-}
-
-#[wasm_bindgen]
-pub fn wasm_corpus_csv_intake_json(request_json: &str) -> Result<String, JsValue> {
-    corpus_csv::build_corpus_csv_intake_json(request_json).map_err(|err| {
-        JsValue::from_str(&serde_json::to_string(&err).unwrap_or_else(|_| err.to_string()))
-    })
-}
-
-#[wasm_bindgen]
-pub fn wasm_corpus_columns_json(request_json: &str) -> Result<String, JsValue> {
-    crate::corpus_authoring::build_corpus_columns_json(request_json).map_err(|err| {
-        JsValue::from_str(&serde_json::to_string(&err).unwrap_or_else(|_| err.to_string()))
-    })
-}
-
-#[wasm_bindgen]
-pub fn wasm_corpus_sources_json(request_json: &str) -> Result<String, JsValue> {
-    crate::corpus_authoring::build_corpus_sources_json(request_json).map_err(|err| {
-        JsValue::from_str(&serde_json::to_string(&err).unwrap_or_else(|_| err.to_string()))
-    })
-}
-
-#[wasm_bindgen]
-pub fn wasm_corpus_evidence_json(request_json: &str) -> Result<String, JsValue> {
-    crate::corpus_authoring::build_corpus_evidence_json(request_json).map_err(|err| {
-        JsValue::from_str(&serde_json::to_string(&err).unwrap_or_else(|_| err.to_string()))
-    })
-}
-
-#[wasm_bindgen]
-pub fn wasm_corpus_review_json(request_json: &str) -> Result<String, JsValue> {
-    crate::corpus_authoring::build_corpus_review_json(request_json).map_err(|err| {
-        JsValue::from_str(&serde_json::to_string(&err).unwrap_or_else(|_| err.to_string()))
-    })
-}
-
-#[wasm_bindgen]
-pub fn wasm_corpus_seal_json(request_json: &str) -> Result<String, JsValue> {
-    crate::corpus_authoring::build_corpus_seal_json(request_json).map_err(|err| {
-        JsValue::from_str(&serde_json::to_string(&err).unwrap_or_else(|_| err.to_string()))
-    })
-}
-
-#[wasm_bindgen]
 pub fn wasm_project_gaji_lock_json(source_json: &str) -> Result<String, JsValue> {
     local_project::build_project_gaji_lock_json(source_json).map_err(|err| {
         JsValue::from_str(&format!(
@@ -996,10 +217,11 @@ pub fn wasm_project_prepare_link_json(
 ) -> Result<String, JsValue> {
     local_project::build_project_prepare_link_json(source_json, target, inspect_graph, inspect_lock)
         .map_err(|err| {
-            JsValue::from_str(
-                &serde_json::to_string(&err.to_json_value())
-                    .unwrap_or_else(|_| err.message.clone()),
-            )
+            JsValue::from_str(&format!(
+                "{} {}",
+                err.code,
+                serde_json::to_string(&err.to_json_value()).unwrap_or_else(|_| err.message.clone())
+            ))
         })
 }
 
@@ -1010,51 +232,14 @@ pub fn wasm_project_run_summary_json(
     inspect_graph: bool,
     inspect_lock: bool,
 ) -> Result<String, JsValue> {
-    local_project::build_project_run_summary_with_supported_profile_json(
-        source_json,
-        target,
-        inspect_graph,
-        inspect_lock,
-    )
-    .map_err(|err| {
-            JsValue::from_str(
-                &serde_json::to_string(&err.to_json_value())
-                    .unwrap_or_else(|_| err.message.clone()),
-            )
+    local_project::build_project_run_summary_json(source_json, target, inspect_graph, inspect_lock)
+        .map_err(|err| {
+            JsValue::from_str(&format!(
+                "{} {}",
+                err.code,
+                serde_json::to_string(&err.to_json_value()).unwrap_or_else(|_| err.message.clone())
+            ))
         })
-}
-
-/// Product-private original ordinary recording comparison. Native custody
-/// must be checked separately; no VM, End, restore, or ReplayVerified leaks.
-#[wasm_bindgen]
-pub fn wasm_compare_general_original_recording_json(bundle_bytes:&[u8])->Result<String,JsValue>{
-    crate::unit_wire::resumable_complete_state::ReadOnlyGeneralReplayV1::check_running(bundle_bytes)
-        .map(|checked|checked.report_json()).map_err(|cause|JsValue::from_str(&cause))
-}
-
-/// RuntimeBridge/Workbench local-project variant of the same shared
-/// host-resource invocation algorithm used by the native product frontdoor.
-#[wasm_bindgen]
-pub fn wasm_project_run_summary_with_host_resources_json(
-    source_json: &str,
-    target: &str,
-    inspect_graph: bool,
-    inspect_lock: bool,
-    host_resource_request_json: &str,
-) -> Result<String, JsValue> {
-    local_project::build_project_run_summary_with_supported_profile_host_resources_json(
-        source_json,
-        target,
-        inspect_graph,
-        inspect_lock,
-        host_resource_request_json,
-    )
-    .map_err(|err| {
-        JsValue::from_str(
-            &serde_json::to_string(&err.to_json_value())
-                .unwrap_or_else(|_| err.message.clone()),
-        )
-    })
 }
 
 #[wasm_bindgen]
@@ -1069,75 +254,10 @@ pub fn wasm_canon_ddn(source: &str) -> Result<String, JsValue> {
     Ok(output.ddn)
 }
 
-/// 명시적 supported source profile용 내부 candidate canon entry다.
-/// stable public WASM API 또는 V1 membership을 선언하지 않는다.
-#[wasm_bindgen]
-pub fn wasm_canon_ddn_with_source_profile(
-    source: &str,
-    source_profile_identity: &str,
-) -> Result<String, JsValue> {
-    let output =
-        canonicalize_for_wasm_with_supported_profile(source, source_profile_identity)?;
-    Ok(output.ddn)
-}
-
-/// 검사 전용 candidate projection이다. persistent public wire/ABI가 아니다.
-#[wasm_bindgen]
-pub fn wasm_model_ir_candidate_json(source: &str) -> Result<String, JsValue> {
-    runtime_surface::model_ir_candidate_json_from_source(source)
-        .map_err(|err| JsValue::from_str(&format!("WASM model IR 실패: {err}")))
-}
-
-/// Owner-approved bounded backend execution. The JSON wire remains a
-/// versioned candidate and is not a public stable ABI.
-#[wasm_bindgen]
-pub fn wasm_model_run_candidate_json(source: &str) -> Result<String, JsValue> {
-    crate::model_runtime::execute_source_pretty_json(source).map_err(|err| {
-        JsValue::from_str(&format!("WASM model 실행 실패: {} {}", err, err.to_json()))
-    })
-}
-
-/// Source labels are provenance only; they never participate in backend
-/// selection. This candidate API lets project/CLI parity bind the same label.
-#[wasm_bindgen]
-pub fn wasm_model_run_candidate_json_with_source_file(
-    source: &str,
-    source_file: &str,
-) -> Result<String, JsValue> {
-    crate::model_runtime::execute_source_pretty_json_with_source_file(source, source_file).map_err(
-        |err| JsValue::from_str(&format!("WASM model 실행 실패: {} {}", err, err.to_json())),
-    )
-}
-
-/// Stored candidate execution evidence verifier. It never executes a fallback
-/// backend and returns a structured fail-closed verdict for content tampering.
-#[wasm_bindgen]
-pub fn wasm_model_execution_verify_json(report_json: &str) -> Result<String, JsValue> {
-    runtime_surface::model_execution_verify_json(report_json)
-        .map_err(|err| JsValue::from_str(&format!("WASM model receipt 검증 실패: {err}")))
-}
-
 #[wasm_bindgen]
 pub fn wasm_canon_maegim_plan(source: &str) -> Result<String, JsValue> {
     let output = canonicalize_flat_for_wasm(source)?;
     Ok(output.maegim_control_json)
-}
-
-#[wasm_bindgen]
-pub fn wasm_canon_maegim_source_plan(source: &str, source_path: &str) -> Result<String, JsValue> {
-    canon::maegim_control_plan_with_source(source, source_path)
-        .map_err(|err| JsValue::from_str(&format!("WASM 채비 source plan 실패: {err}")))
-}
-
-#[wasm_bindgen]
-pub fn wasm_apply_maegim_source_edit(
-    source: &str,
-    source_path: &str,
-    control_name: &str,
-    value_text: &str,
-) -> Result<String, JsValue> {
-    canon::apply_maegim_source_edit(source, source_path, control_name, value_text)
-        .map_err(|err| JsValue::from_str(&format!("WASM 채비 원문 수정 실패: {err}")))
 }
 
 #[wasm_bindgen]
@@ -1161,143 +281,9 @@ pub fn wasm_canon_block_editor_plan(source: &str) -> Result<String, JsValue> {
     Ok(output.block_editor_plan_json)
 }
 
-type PublicObservationSurface = crate::unit_wire::runtime_checkpoint::PublicObservationSurface;
-
-fn build_wasm_state_snapshot_v2(
-    resources: JsonValue,
-    param_overrides: JsonValue,
-    public_observation_frames: Vec<JsonValue>,
-    next_tick_id: u64,
-    scene_history: JsonValue,
-) -> JsonValue {
-    JsonValue::Object([
-        ("schema".into(), WASM_STATE_SNAPSHOT_SCHEMA_V2.into()),
-        ("resource_snapshot_schema".into(), RESOURCE_SNAPSHOT_SCHEMA_V2.into()),
-        ("unit_wire_schema".into(), UNIT_VALUE_WIRE_SCHEMA_V2.into()),
-        ("resources".into(), resources),
-        ("param_overrides".into(), param_overrides),
-        ("public_observation_frames".into(), JsonValue::Array(public_observation_frames)),
-        ("next_tick_id".into(), next_tick_id.into()),
-        ("scene_history".into(), scene_history),
-    ].into_iter().collect())
-}
-
-fn last_committed_madi(frames: &[JsonValue]) -> JsonValue {
-    frames
-        .last()
-        .and_then(|frame| frame.get("committed_madi"))
-        .cloned()
-        .unwrap_or(JsonValue::Null)
-}
-
-fn copy_wasm_json_rows(rows: &[JsonValue]) -> Vec<JsonValue> {
-    rows.iter().map(|row| crate::unit_wire::SnapshotJsonOwner::clone_from_value(row)
-        .into_parent_value()).collect()
-}
-
-/// Preserve the existing response keys; copy retained metadata only through
-/// the common iterative owner, including optional top/state current values.
-fn attach_wasm_observation_response(
-    payload: &mut crate::unit_wire::SnapshotJsonOwner, vm: &DdnWasmVm,
-) {
-    for (key, value) in [
-        ("public_observation_trace", &vm.public_observation_trace),
-        ("public_observation_table_projection", &vm.public_observation_table_projection),
-    ] {
-        payload.value_mut()[key] = crate::unit_wire::SnapshotJsonOwner::clone_from_value(value).into_parent_value();
-    }
-    for (key, trace_key) in [("observation_columns", "columns"), ("output_rows", "samples")] {
-        payload.value_mut()[key] = vm.public_observation_trace.get(trace_key)
-            .map(|value| crate::unit_wire::SnapshotJsonOwner::clone_from_value(value).into_parent_value())
-            .unwrap_or_else(|| JsonValue::Array(Vec::new()));
-    }
-    for in_state in [false, true] {
-        if in_state && payload.get("state").is_none() { continue; }
-        let target = if in_state { &mut payload.value_mut()["state"] } else { payload.value_mut() };
-        if target.get("public_observations").is_some() {
-            crate::unit_wire::replace_retained_json(&mut target["public_observations"],
-                JsonValue::Array(copy_wasm_json_rows(&vm.last_public_observations)));
-        }
-        if target.get("debug_pause").is_some() {
-            crate::unit_wire::replace_retained_json(&mut target["debug_pause"],
-                crate::unit_wire::SnapshotJsonOwner::clone_from_value(&vm.last_debug_evidence).into_parent_value());
-        }
-    }
-}
-
-fn build_wasm_public_observation_surface(
-    source_path: &str,
-    source_bytes_sha256: &str,
-    canonical_ddn_sha256: &str,
-    frames: &[JsonValue],
-) -> Result<PublicObservationSurface, String> {
-    crate::unit_wire::runtime_checkpoint::build_public_observation_surface(
-        source_path,source_bytes_sha256,canonical_ddn_sha256,frames)
-}
-
-fn append_wasm_public_observation_surface(
-    vm: &DdnWasmVm,
-) -> Result<PublicObservationSurface, String> {
-    let frame = vm.public_observation_frames.last().ok_or_else(|| {
-        "E_WASM_OBSERVATION_APPEND_FRAME_MISSING: 최신 frame이 없습니다".to_string()
-    })?;
-    let source_identity = format!("sha256:{}", vm.source_bytes_sha256);
-    let revision_identity = format!("sha256:{}", vm.canonical_ddn_sha256);
-    let run_id = format!(
-        "run:{}",
-        runtime_surface::sha256_hex(
-            format!(
-                "{}\0{}\0{}\0{}",
-                vm.source_path,
-                source_identity,
-                revision_identity,
-                vm.public_observation_frames.len()
-            )
-            .as_bytes()
-        )
-    );
-    let delta_input = json!({
-        "project_id": "",
-        "run_id": run_id,
-        "source_identity": source_identity,
-        "revision_identity": revision_identity,
-        "run_status": "completed",
-        "frames": [frame],
-    });
-    let (trace, trace_hash, table_projection) = append_public_observation_surface(
-        &vm.public_observation_trace,
-        &vm.public_observation_table_projection,
-        &delta_input,
-    )?;
-    Ok(PublicObservationSurface {
-        trace:crate::unit_wire::SnapshotJsonOwner::from_value(trace),
-        trace_hash,
-        table_projection:crate::unit_wire::SnapshotJsonOwner::from_value(table_projection),
-    })
-}
-
-struct NativeSourceBinding {authored:String,checkpoint_tick:u64,first_frame_pending:bool,first_input_receipt:Option<crate::unit_wire::SnapshotJsonOwner>,initial_reset_pending:bool,authoring_selection:String}
-
-// Fixed same-origin Native transport only. There is deliberately no public
-// constructor accepting a caller-supplied frame, permit flag or HTTP URL.
-fn native_source_exchange(request:&JsonValue,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>)->Result<crate::unit_wire::SnapshotJsonOwner,JsValue>{
-    let xhr=web_sys::XmlHttpRequest::new().map_err(|_|JsValue::from_str("E_NATIVE_SOURCE_TRANSPORT_UNAVAILABLE"))?;
-    xhr.open_with_async("POST","/__ddn/vc04/source",false)?;
-    xhr.set_request_header("Content-Type","application/json")?;
-    xhr.send_with_opt_str(Some(&request.to_string()))?;
-    let text=xhr.response_text()?.ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_RESPONSE_EMPTY"))?;
-    if text.len()>8*1024*1024{return Err(JsValue::from_str("E_NATIVE_SOURCE_RESPONSE_LIMIT"));}
-    let parsed=crate::unit_wire::parse_native_source_reply_json(&text,catalog).map_err(|e|JsValue::from_str(&e))?;
-    if xhr.status()?!=200{return Err(JsValue::from_str(parsed["error"].as_str().unwrap_or("E_NATIVE_SOURCE_REQUEST_REJECTED")));}
-    Ok(parsed)
-}
-
 #[wasm_bindgen]
 pub struct DdnWasmVm {
-    model_source: Option<crate::model_runtime::source_session::ModelSourceSession>,
-    native_source_binding:Option<NativeSourceBinding>,
     runner: DdnRunner,
-    saved_project_owner: Option<Arc<crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1>>,
     world: DetNuri,
     defaults: HashMap<String, Value>,
     param_overrides: BTreeMap<String, Value>,
@@ -1310,376 +296,24 @@ pub struct DdnWasmVm {
     input_pointer_y_i32: i32,
     input_dt: Fixed64,
     last_patch: Option<Patch>,
-    last_bogae_projection: Option<JsonValue>,
-    display_outputs: Vec<crate::output_display::OutputDisplay>,
     pending_ai_injections: Vec<(String, String)>,
     lang_mode: ParseMode,
     parse_warnings: Vec<DdnParseWarning>,
     configured_madi: u64,
     execution_mode_decision: ExecutionModeDecision,
-    source_path: String,
-    source_bytes_sha256: String,
-    canonical_ddn_sha256: String,
-    debug_evaluator: Option<DebugEvaluator>,
-    last_debug_evidence: JsonValue,
-    last_public_observations: Vec<JsonValue>,
-    public_observation_frames: Vec<JsonValue>,
-    public_observation_trace: JsonValue,
-    public_observation_trace_hash: String,
-    public_observation_table_projection: JsonValue,
-    project_asset_registry: Option<Arc<crate::gate0_registry::ProjectAssetRegistry>>,
-    binary_project_assets: Option<Arc<crate::authored_bogae::xy::binary_assets::PreparedBinaryAssets>>,
 }
 
+#[wasm_bindgen]
 impl DdnWasmVm {
-    /// Same raw project, actual protected Native owner and the exact binary
-    /// checkpoint. Standalone/Node source readback cannot take this route.
-    fn from_native_project_connected(authored:&str,restore_only:bool)->Result<DdnWasmVm,JsValue>{
-        let mut request=json!({"operation":"connect","authored_project_json_utf8":authored});
-        if restore_only {request["restore_only"]=json!(true);}
-        let reply=native_source_exchange(&request,None)?;
-        if restore_only&&reply["first_frame_pending"].as_bool()!=Some(false) {
-            return Err(JsValue::from_str("E_NATIVE_SOURCE_RESTORE_REPLY"));
-        }
-        Self::from_native_project_reply(authored,reply)
-    }
-    fn from_native_project_reply(authored:&str,reply:crate::unit_wire::SnapshotJsonOwner)->Result<DdnWasmVm,JsValue>{
-        let text=|key:&str|reply[key].as_str().ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_RESPONSE_FIELDS"));
-        let artifact=text("saved_artifact_json_utf8")?;
-        let parent=decode_storage_lineage(text("parent_hex")?,false)?;
-        let revision=decode_storage_lineage(text("revision_hex")?,false)?;
-        let snapshot=hex::decode(text("snapshot_hex")?).map_err(|_|JsValue::from_str("E_NATIVE_SOURCE_FRAME"))?;
-        let bytes=crate::unit_wire::project_runtime_attachment::check_bytes(artifact.as_bytes()).map_err(|e|JsValue::from_str(&e))?;
-        let owned=crate::unit_wire::project_runtime_attachment::restore_saved_runtime_payload(&bytes).map_err(|e|JsValue::from_str(&e))?;
-        if owned.project().save().map_err(|e|JsValue::from_str(&e))?!=authored{return Err(JsValue::from_str("E_NATIVE_SOURCE_SOURCE_CHANGED"));}
-        let pesi=crate::project_snapshot_identity::current::issue_saved_project(&owned).map_err(|e|JsValue::from_str(&e))?;
-        let layout=crate::unit_wire::check_resumable_complete_state_layout_v2(&snapshot,pesi.pesi().as_raw())
-            .map_err(|e|JsValue::from_str(&format!("E_NATIVE_SOURCE_FRAME: {e:?}")))?;
-        let context=crate::unit_wire::project_runtime_attachment::check_saved_revision_context_with_frame(&bytes,&owned,&parent,&revision,layout.world)
-            .map_err(|e|JsValue::from_str(&e))?;
-        let descriptor=crate::unit_wire::resumable_complete_state::rebuild_general_complete_state_source_candidate(&layout,&context)
-            .map_err(|e|JsValue::from_str(&format!("E_NATIVE_SOURCE_SUPPLY: {e:?}")))?;
-        let bootstrap=crate::unit_wire::subject_execution::SubjectExecutionStage::from_recorded_initial(&owned,&descriptor.initial_world)
-            .map_err(|e|JsValue::from_str(&e))?;
-        let mut candidate=build_saved_authored_project_vm(Arc::new(owned.clone()))?;
-        if let Some(stage)=bootstrap{candidate.runner.bind_subject_bootstrap(stage);}
-        candidate.restore_state_with_complete_frame(context.runtime_state(),Some(layout.world))?;
-        if runtime_surface::projection_may_need_table_history(candidate.last_bogae_projection.as_ref()) {
-            // A serialized scene is presentation data, never a typed selection
-            // capability. Rebuild it from the already checked original source,
-            // initial subject material and actual consumed Native input prefix.
-            let rows=crate::unit_wire::resumable_complete_state::decode_general_processed_inputs(
-                layout.supplies[4],descriptor.initial_tick,descriptor.base_rng_seed)
-                .map_err(|e|JsValue::from_str(&format!("E_NATIVE_SOURCE_TABLE_HISTORY_INPUT: {e:?}")))?;
-            let bootstrap=crate::unit_wire::subject_execution::SubjectExecutionStage::from_recorded_initial(&owned,&descriptor.initial_world)
-                .map_err(|e|JsValue::from_str(&e))?;
-            let history=runtime_surface::rebuild_native_table_history(&owned,&rows,descriptor.initial_tick,
-                descriptor.base_rng_seed,descriptor.age,bootstrap.as_ref(),candidate.world.world(),
-                candidate.runner.bogae_history_for_resume()).map_err(|e|JsValue::from_str(&e))?;
-            if let (Some(history),Some(projection))=(&history,&candidate.last_bogae_projection) {
-                let cursor=last_committed_madi(&candidate.public_observation_frames).as_u64()
-                    .ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_TABLE_HISTORY_INPUT: 복원 마디가 없습니다"))?;
-                let selections=history.resolve_committed(cursor,projection)
-                    .map_err(|e|JsValue::from_str(&e))?;
-                if !selections.is_empty() {
-                    let resolved=crate::bogae_time::resolve_typed_result_tables(projection,
-                        &candidate.public_observation_frames,
-                        &format!("sha256:{}",candidate.source_bytes_sha256),
-                        &format!("sha256:{}",candidate.canonical_ddn_sha256),&selections)
-                        .map_err(|e|JsValue::from_str(&e))?;
-                    if let Some(previous)=candidate.last_bogae_projection.replace(resolved) {
-                        drop(crate::unit_wire::SnapshotJsonOwner::from_value(previous));
-                    }
-                }
-            }
-            candidate.runner.restore_table_selection_history_after_rollback(history);
-        }
-        let first_frame_pending=reply["first_frame_pending"].as_bool().ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_RESPONSE_FIELDS"))?;
-        let first_input_receipt=if first_frame_pending {
-            let receipt=&reply["first_input_receipt"];
-            let delivered=crate::input_receipt::parse_receipt_snapshot(receipt).map_err(|e|JsValue::from_str(&e))?;
-            let inputs=crate::unit_wire::resumable_complete_state::decode_general_processed_inputs(layout.supplies[4],descriptor.initial_tick,descriptor.base_rng_seed)
-                .map_err(|e|JsValue::from_str(&format!("E_NATIVE_SOURCE_INPUT_RECEIPT: {e:?}")))?;
-            let actual=inputs.last().ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_INPUT_RECEIPT"))?;
-            if delivered.tick_id.checked_add(1)!=Some(candidate.tick_id)||crate::input_receipt::snapshot_sha256(&delivered)!=crate::input_receipt::snapshot_sha256(&actual.input) {
-                return Err(JsValue::from_str("E_NATIVE_SOURCE_INPUT_RECEIPT"));
-            }
-            Some(crate::unit_wire::SnapshotJsonOwner::clone_from_value(receipt))
-        }else{None};
-        candidate.native_source_binding=Some(NativeSourceBinding{authored:authored.into(),checkpoint_tick:candidate.tick_id,
-            first_frame_pending,first_input_receipt,initial_reset_pending:true,authoring_selection:reply["authoring_selection"].to_string()});
-        Ok(candidate)
-    }
-    fn install_model_source(&mut self, source: &str, path: &str, profile: crate::ddn_runtime::SupportedSourceProfile) -> Result<(), JsValue> {
-        if self.native_source_binding.is_some() || self.saved_project_owner.is_some() {
-            return Err(JsValue::from_str("E_MODEL_SOURCE_BOUND_WORLD: 세계 실행과 모형 원문 실험을 바꿔 연결할 수 없습니다"));
-        }
-        let candidate = crate::model_runtime::source_session::ModelSourceSession::prepare(source, path, profile)
-            .map_err(|error| JsValue::from_str(&error))?;
-        self.source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
-        self.canonical_ddn_sha256 = runtime_surface::sha256_hex(candidate.canonical().as_bytes());
-        self.source_path = path.into();
-        self.configured_madi = 1;
-        self.parse_warnings.clear();
-        self.debug_evaluator = None;
-        self.binary_project_assets = None;
-        self.project_asset_registry = None;
-        self.clear_retained_observation_json();
-        self.param_overrides.clear();
-        self.pending_ai_injections.clear();
-        self.tick_id = 0;
-        self.rng_seed = 0;
-        self.input_keys_pressed = 0;
-        self.input_last_key_name.clear();
-        self.input_pointer_x_i32 = 0;
-        self.input_pointer_y_i32 = 0;
-        self.input_dt = crate::input_receipt::alpha_host_dt();
-        self.last_patch = None;
-        self.display_outputs.clear();
-        self.model_source = Some(candidate);
-        Ok(())
-    }
-    fn require_ordinary_vm(&self) -> Result<(), JsValue> {
-        if self.model_source.is_some() {
-            return Err(JsValue::from_str("E_MODEL_SOURCE_OPERATION_UNSUPPORTED: 모형 원문의 조건을 직접 고친 뒤 새 실험을 실행하세요. 세계 상태 저장은 지원하지 않습니다"));
-        }
-        Ok(())
-    }
-    fn clear_retained_observation_json(&mut self) {
-        crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_projection);
-        crate::unit_wire::clear_retained_json_rows(&mut self.last_public_observations);
-        crate::unit_wire::clear_retained_json_rows(&mut self.public_observation_frames);
-        crate::unit_wire::replace_retained_json(&mut self.public_observation_trace, JsonValue::Null);
-        crate::unit_wire::replace_retained_json(&mut self.public_observation_table_projection, JsonValue::Null);
-    }
-}
-
-impl Drop for DdnWasmVm {
-    fn drop(&mut self) {
-        self.clear_retained_observation_json();
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, JsonValue::Null);
-    }
-}
-
-fn update_wasm_logic_with_supported_source_profile(
-    vm: &mut DdnWasmVm,
-    source: &str,
-    source_profile_identity: &str,
-    source_path: Option<&str>,
-) -> Result<(), JsValue> {
-    let profile = resolve_supported_source_profile(Some(source_profile_identity))
-        .map_err(|error| JsValue::from_str(&format!("{}: {}", error.code, error.message)))?;
-    let path=match source_path {Some(path)=>require_wasm_source_path(path)?.to_owned(),None=>vm.source_path.clone()};
-    if ddonirang_lang::has_model_surface(source) {
-        return vm.install_model_source(source, &path, profile);
-    }
-    let mut program = DdnProgram::from_supported_source_profile_diagnostic(
-        source, &path, vm.lang_mode, profile, crate::ddn_runtime::default_age_target(),
-    ).map_err(|error|JsValue::from_str(&error.to_json_value().to_string()))?;
-    if let Some(mut diagnostic) = source_analysis::existing_static_rejection_diagnostic(
-        program.canonical_program(), &path,
-    ) {
-        diagnostic.phase = "source_type_check";
-        return Err(JsValue::from_str(&diagnostic.to_json_value().to_string()));
-    }
-    program.prepare_temporary_source_execution().map_err(|error|JsValue::from_str(&error))?;
-    vm.model_source = None;
-    vm.source_path=path;
-    let canonical_ddn = program.canonical_ddn();
-    vm.configured_madi = program.configured_madi().unwrap_or(0);
-    vm.execution_mode_decision = program.execution_mode_decision();
-    vm.parse_warnings = program.parse_warnings().to_vec();
-    if vm.binary_project_assets.take().is_some() { vm.project_asset_registry = None; }
-    vm.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation();
-    vm.saved_project_owner = None;
-    vm.runner
-        .set_project_asset_registry(vm.project_asset_registry.clone());
-    vm.source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
-    vm.canonical_ddn_sha256 = runtime_surface::sha256_hex(canonical_ddn.as_bytes());
-    vm.debug_evaluator = None;
-    crate::unit_wire::replace_retained_json(&mut vm.last_debug_evidence, json!({"triggered": false, "reasons": []}));
-    reset_wasm_public_observation_surface(vm).map_err(|error| JsValue::from_str(&error))?;
-    Ok(())
-}
-
-fn apply_currentline_result_to_vm(
-    vm: &mut DdnWasmVm,
-    result: ddonirang_lang::CurrentLineResult,
-    source_profile_identity: Option<&str>,
-) -> Result<JsValue, JsValue> {
-    if let Some(source_profile_identity) = source_profile_identity {
-        update_wasm_logic_with_supported_source_profile(
-            vm,
-            &result.project_source,
-            source_profile_identity,
-            None,
-        )?;
-    } else {
-        vm.update_logic(&result.project_source)?;
-    }
-    // A rejected edit must not erase the state of the previous valid program.
-    let _ = vm.reset(Some(false))?;
-    let state = vm.run_ticks(1)?;
-    let state_text = state
-        .as_string()
-        .ok_or_else(|| JsValue::from_str("apply_currentline_cell: state JSON 누락"))?;
-    let mut payload: JsonValue = serde_json::from_str(&state_text).map_err(|error| {
-        JsValue::from_str(&format!(
-            "apply_currentline_cell: state JSON 파싱 실패: {error}"
-        ))
-    })?;
-    let context: JsonValue = serde_json::from_str(&result.context_json).map_err(|error| {
-        JsValue::from_str(&format!(
-            "apply_currentline_cell: context JSON 생성 실패: {error}"
-        ))
-    })?;
-    if let Some(map) = payload.as_object_mut() {
-        map.insert("currentline_context".to_string(), context.clone());
-        if let Some(state) = map.get_mut("state").and_then(JsonValue::as_object_mut) {
-            state.insert("currentline_context".to_string(), context);
-        }
-    }
-    Ok(JsValue::from_str(&payload.to_string()))
-}
-
-fn refresh_wasm_public_observation_surface(vm: &mut DdnWasmVm) -> Result<(), String> {
-    let surface = if vm.public_observation_frames.is_empty() {
-        build_wasm_public_observation_surface(
-            &vm.source_path,
-            &vm.source_bytes_sha256,
-            &vm.canonical_ddn_sha256,
-            &vm.public_observation_frames,
-        )?
-    } else {
-        append_wasm_public_observation_surface(vm)?
-    };
-    crate::unit_wire::replace_retained_json(&mut vm.public_observation_trace, surface.trace.into_parent_value());
-    vm.public_observation_trace_hash = surface.trace_hash;
-    crate::unit_wire::replace_retained_json(&mut vm.public_observation_table_projection, surface.table_projection.into_parent_value());
-    Ok(())
-}
-
-fn reset_wasm_public_observation_surface(vm: &mut DdnWasmVm) -> Result<(), String> {
-    vm.clear_retained_observation_json();
-    vm.display_outputs.clear();
-    refresh_wasm_public_observation_surface(vm)
-}
-
-struct RestoredInputState {
-    keys_pressed: u64,
-    last_key_name: String,
-    pointer_x_i32: i32,
-    pointer_y_i32: i32,
-    rng_seed: u64,
-    dt: Fixed64,
-}
-
-type StagedWasmStateRestore = crate::unit_wire::runtime_checkpoint::StagedRuntimeState;
-
-fn require_schema(
-    object: &Map<String, JsonValue>,
-    key: &str,
-    expected: &str,
-    code: &str,
-) -> Result<(), String> {
-    let actual = object.get(key).and_then(JsonValue::as_str);
-    if actual != Some(expected) {
-        return Err(format!(
-            "{code}: expected {expected}, got {}",
-            actual.unwrap_or("<missing>")
-        ));
-    }
-    Ok(())
-}
-
-fn parse_restored_input(payload: Option<&JsonValue>) -> Result<RestoredInputState, String> {
-    let Some(payload) = payload else {
-        return Err("E_INPUT_RECORD_LEGACY_UNSUPPORTED: 입력 기록이 없어 정확한 dt를 확인할 수 없습니다".into());
-    };
-    let JsonValue::Object(obj) = payload else {
-        return Err("E_WASM_STATE_INPUT_INVALID: state.input은 object여야 합니다".to_string());
-    };
-    let parse_u64 = |key: &str| -> Result<Option<u64>, String> {
-        obj.get(key)
-            .map(|value| {
-                json_to_u64(value)
-                    .ok_or_else(|| format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}"))
-            })
-            .transpose()
-    };
-    let parse_i32 = |key: &str| -> Result<Option<i32>, String> {
-        obj.get(key)
-            .map(|value| {
-                json_to_i32(value)
-                    .ok_or_else(|| format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}"))
-            })
-            .transpose()
-    };
-    let last_key_name = match obj.get("last_key_name") {
-        Some(JsonValue::String(value)) => value.clone(),
-        Some(_) => {
-            return Err(
-                "E_WASM_STATE_INPUT_INVALID: state.input.last_key_name은 string이어야 합니다"
-                    .to_string(),
-            )
-        }
-        None => String::new(),
-    };
-    let dt = crate::input_receipt::parse_recorded_dt(payload)?;
-    Ok(RestoredInputState {
-        keys_pressed: parse_u64("keys_pressed")?.unwrap_or(0),
-        last_key_name,
-        pointer_x_i32: parse_i32("pointer_x_i32")?.unwrap_or(0),
-        pointer_y_i32: parse_i32("pointer_y_i32")?.unwrap_or(0),
-        rng_seed: parse_u64("rng_base_seed")?
-            .or(parse_u64("rng_seed")?)
-            .unwrap_or(0),
-        dt,
-    })
-}
-
-fn stage_wasm_state_restore(
-    payload: &JsonValue,
-    source_path: &str,
-    source_bytes_sha256: &str,
-    canonical_ddn_sha256: &str,
-) -> Result<StagedWasmStateRestore, String> {
-    crate::unit_wire::runtime_checkpoint::stage_runtime_state(
-        payload,source_path,source_bytes_sha256,canonical_ddn_sha256)
-}
-
-fn build_wasm_vm_from_program(
-    mut program: DdnProgram,
-    source: &str,
-    source_path: &str,
-    execution_mode_decision: ExecutionModeDecision,
-) -> Result<DdnWasmVm, JsValue> {
-        program.prepare_temporary_source_execution().map_err(|error|JsValue::from_str(&error))?;
+    #[wasm_bindgen(constructor)]
+    pub fn new(source: &str) -> Result<DdnWasmVm, JsValue> {
+        let (program, execution_mode_decision) = parse_program_for_wasm(source, ParseMode::Strict)?;
         let configured_madi = program.configured_madi().unwrap_or(0);
         let parse_warnings = program.parse_warnings().to_vec();
-        let prepared = if program.sealed_project_sources().is_some() || program.nominal_source_registration().is_some() {
-            runtime_surface::prepare_supported_source_for_execution_with_program(source,source_path,&program)
-                .map_err(|error|JsValue::from_str(&format!("{}: {}",error.code,error.message)))?
-        } else {
-            runtime_surface::prepare_source_for_execution(source)
-                .map_err(|err|JsValue::from_str(&format!("WASM preprocess 실패: {err}")))?
-        };
-        let source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
-        let canonical_ddn_sha256 = runtime_surface::sha256_hex(prepared.canonical_ddn.as_bytes());
-        let observation_surface = build_wasm_public_observation_surface(
-            source_path,
-            &source_bytes_sha256,
-            &canonical_ddn_sha256,
-            &[],
-        )
-        .map_err(|err| JsValue::from_str(&err))?;
         let mut defaults = HashMap::new();
         seed_bogae_defaults(&mut defaults);
         Ok(DdnWasmVm {
-            runner: DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation(),
-            saved_project_owner: None,
-            native_source_binding:None,
-            model_source:None,
+            runner: DdnRunner::new(program, DEFAULT_UPDATE_NAME),
             world: DetNuri::new(),
             defaults,
             param_overrides: BTreeMap::new(),
@@ -1693,289 +327,25 @@ fn build_wasm_vm_from_program(
             input_last_key_name: String::new(),
             input_pointer_x_i32: 0,
             input_pointer_y_i32: 0,
-            input_dt: crate::input_receipt::alpha_host_dt(),
+            input_dt: Fixed64::from_i64(1),
             last_patch: None,
-            last_bogae_projection: None,
-            display_outputs: Vec::new(),
             pending_ai_injections: Vec::new(),
             lang_mode: ParseMode::Strict,
             parse_warnings,
             configured_madi,
             execution_mode_decision,
-            source_path: source_path.to_string(),
-            source_bytes_sha256,
-            canonical_ddn_sha256,
-            debug_evaluator: None,
-            last_debug_evidence: json!({"triggered": false, "reasons": []}),
-            last_public_observations: Vec::new(),
-            public_observation_frames: Vec::new(),
-            public_observation_trace: observation_surface.trace.into_parent_value(),
-            public_observation_trace_hash: observation_surface.trace_hash,
-            public_observation_table_projection: observation_surface.table_projection.into_parent_value(),
-            project_asset_registry: None,
-            binary_project_assets: None,
         })
-}
-
-/// Internal candidate restore: no public JSON admission or live-VM mutation.
-/// The saved-source owner supplies the typed capture after revision admission.
-pub(crate) fn restore_saved_v25_candidate(
-    capture: crate::source_snapshot_admission::SourceCapture,
-    source_path: &str,
-    state_json: &str,
-    resource_snapshot_json: &str,
-) -> Result<DdnWasmVm, JsValue> {
-    crate::unit_wire::project_runtime_attachment::check_runtime_resource_binding(
-        state_json, resource_snapshot_json,
-    ).map_err(|err| JsValue::from_str(&err))?;
-    let source_path = require_wasm_source_path(source_path)?;
-    let program = DdnProgram::from_sealed_supported_source_profile_with_mode(
-        capture.clone(), source_path, ParseMode::Strict,
-        crate::ddn_runtime::SupportedSourceProfile::V1CoreV25,
-        crate::ddn_runtime::default_age_target(),
-    ).map_err(|err| JsValue::from_str(&err))?;
-    source_analysis::validate_program_for_execution(program.canonical_program())
-        .map_err(|err| JsValue::from_str(&err))?;
-    let prepared = runtime_surface::prepare_source_for_execution(capture.text())
-        .map_err(|err| JsValue::from_str(&err))?;
-    let mut candidate = build_wasm_vm_from_program(
-        program, capture.text(), source_path, prepared.execution_mode_decision,
-    )?;
-    candidate.restore_state(state_json)?;
-    crate::source_snapshot_admission::retain_verified_replay(&[&capture])
-        .map_err(|error|JsValue::from_str(&format!("E_SOURCE_ADMISSION_CUSTODY: {error:?}")))?;
-    Ok(candidate)
-}
-
-/// Project restore uses the linked execution unit and the root-resolved start.
-/// The public artifact entrypoint calls this only after source, payload and
-/// revision/PESI checks. No existing VM is mutated while building a candidate.
-pub(crate) fn restore_saved_v25_project_candidate(
-    context: &crate::unit_wire::project_runtime_attachment::SourceBoundSavedRuntimeAttachment<'_>,
-) -> Result<DdnWasmVm, JsValue> {
-    let owned=context.owned();
-    let state_json=context.runtime_state();
-    let resource_snapshot_json=context.resource_snapshot();
-    let catalog=owned.registration().map(|registration|registration.saved_nominal_catalog(owned))
-        .transpose().map_err(|err|JsValue::from_str(&err))?;
-    crate::unit_wire::project_runtime_attachment::check_runtime_resource_binding_with_catalog(
-        state_json,resource_snapshot_json,catalog.as_ref(),
-    ).map_err(|err|JsValue::from_str(&err))?;
-    let mut candidate=build_saved_authored_project_vm(Arc::new(owned.clone()))?;
-    candidate.restore_state(state_json)?;
-    // Saved presentation is only a hint that a graph existed. It cannot
-    // authorize publishing a typed selection without checked input replay.
-    if candidate.last_bogae_projection.as_ref().is_some_and(|restored| {
-        crate::runtime_surface::projection_may_need_table_history(Some(restored))
-    }) {
-        let saved = context.parse_runtime().map_err(|error| JsValue::from_str(&error))?;
-        if saved_xy_projection_lost(&saved.into_parent_value()["bogae_projection"], candidate.last_bogae_projection.as_ref()) {
-            return Err(JsValue::from_str(
-                "E_PROJECT_RUNTIME_XY_HISTORY_REQUIRED: 저장한 좌표 보기의 선택 이력을 복원할 수 없습니다. 원문을 열어 다시 실행하세요.",
-            ));
-        }
-    }
-    let captures=owned.sources().captures().iter().map(|(_,capture)|capture).collect::<Vec<_>>();
-    crate::source_snapshot_admission::retain_verified_replay(&captures)
-        .map_err(|error|JsValue::from_str(&format!("E_SOURCE_ADMISSION_CUSTODY: {error:?}")))?;
-    Ok(candidate)
-}
-
-fn saved_xy_projection_lost(saved: &JsonValue, restored: Option<&JsonValue>) -> bool {
-    if saved["status"] != "ready" {
-        return false;
-    }
-    fn graph(owner: &JsonValue) -> bool {
-        owner["view"]["spatial_profile"] == "plane2"
-            && owner["view"]["table_projection"]["schema"] == "ddn.public_observation_table_projection.v2"
-    }
-    fn owners(projection: &JsonValue) -> impl Iterator<Item = &JsonValue> {
-        projection["candidates"].as_array().into_iter().flatten().flat_map(|candidate| {
-            let artifact = &candidate["artifact"];
-            std::iter::once(artifact).chain(artifact["relations"].as_array().into_iter().flatten())
-        })
-    }
-    owners(saved).filter(|owner| graph(owner)).any(|saved_owner| {
-        !restored.into_iter().flat_map(owners).any(|restored_owner| {
-            graph(restored_owner)
-                && restored_owner["identity"] == saved_owner["identity"]
-                && restored_owner["resolved_madi"] == saved_owner["resolved_madi"]
-                && restored_owner["view"] == saved_owner["view"]
-        })
-    })
-}
-
-fn build_saved_authored_project_vm(
-    owned:Arc<crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1>,
-) -> Result<DdnWasmVm,JsValue> {
-    // Prove the supported local-only closure before publishing any candidate.
-    crate::project_snapshot_identity::current::issue_saved_project(&owned)
-        .map_err(|error|JsValue::from_str(&error))?;
-    let saved=owned.sources();
-    let mut program=DdnProgram::from_saved_v25_project_with_mode(
-        saved.clone(),ParseMode::Strict,crate::ddn_runtime::default_age_target(),
-    ).map_err(|err|JsValue::from_str(&err))?;
-    program.bind_registered_project_context(&owned)
-        .map_err(|err|JsValue::from_str(&err))?;
-    source_analysis::validate_program_for_execution(program.canonical_program())
-        .map_err(|err|JsValue::from_str(&err))?;
-    let source=&saved.preparation().source;
-    let source_path=require_wasm_source_path(&saved.preparation().target_path)?;
-    let prepared=runtime_surface::prepare_supported_source_for_execution_with_program(source,source_path,&program)
-        .map_err(|error|JsValue::from_str(&format!("{}: {}",error.code,error.message)))?;
-    let mut candidate=build_wasm_vm_from_program(
-        program,source,source_path,prepared.execution_mode_decision,
-    )?;
-    candidate.configure_project_entry(saved.entry_declaration().name())?;
-    let project=owned.project();
-    if project.schema==crate::authored_project::SCHEMA_V2
-        || project.authored_identity.modules.iter().any(|module|!module.compositions.is_empty()) {
-        let artifact=project.save().map_err(|err|JsValue::from_str(&err))?;
-        candidate.configure_authored_bogae(&artifact)?;
-    }
-    candidate.saved_project_owner=Some(owned);
-    Ok(candidate)
-}
-
-fn decode_storage_lineage(text:&str,allow_empty:bool) -> Result<Vec<u8>,JsValue> {
-    if (text.is_empty()&&!allow_empty) || text.len()>8192 || text.len()%2!=0
-        || !text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {
-        return Err(JsValue::from_str("E_PROJECT_RUNTIME_STORAGE_LINEAGE: 저장 이력 정체가 정본이 아닙니다"));
-    }
-    hex::decode(text).map_err(|_|JsValue::from_str("E_PROJECT_RUNTIME_STORAGE_LINEAGE"))
-}
-
-#[wasm_bindgen]
-impl DdnWasmVm {
-    pub fn from_native_project_json(authored:&str,restore_only:Option<bool>)->Result<DdnWasmVm,JsValue>{
-        Self::from_native_project_connected(authored,restore_only.unwrap_or(false))
-    }
-    /// Only an explicit Run action requests consumption. Selection JSON is
-    /// untrusted locator data; the Native protected owner issues the permit.
-    pub fn from_native_project_json_for_new_run(authored:&str,selection_json:&str)->Result<DdnWasmVm,JsValue>{
-        let selection:crate::runtime_surface::NativeAuthoringSelection=serde_json::from_str(selection_json)
-            .map_err(|_|JsValue::from_str("E_NATIVE_SOURCE_SELECTION_FIELDS"))?;
-        let reply=native_source_exchange(&json!({"operation":"new_run","authored_project_json_utf8":authored,
-            "authoring_selection":selection,"seed":"0"}),None)?;
-        Self::from_native_project_reply(authored,reply)
-    }
-    pub fn native_source_selection_json(&self)->String{
-        self.native_source_binding.as_ref().map(|binding|binding.authoring_selection.clone()).unwrap_or_else(||"null".into())
-    }
-    /// Explicit project execution retains exactly the captures that this VM
-    /// executes. Saving does not reread source or allocate replacement ordinals.
-    pub fn from_authored_project_json(artifact_json:&str) -> Result<DdnWasmVm,JsValue> {
-        let mut diagnostic=None;
-        let owner=crate::project_revision_envelope_supply::admit_fresh_authored_project_with_diagnostic(artifact_json.as_bytes(),Some(&mut diagnostic))
-            .map_err(|message|JsValue::from_str(&diagnostic.map(|d|d.to_json_value().to_string()).unwrap_or(message)))?;
-        build_saved_authored_project_vm(Arc::new(owner))
-    }
-
-    pub fn is_native_source_bound(&self)->bool{self.native_source_binding.is_some()}
-
-    pub fn save_native_source_checkpoint(&self,authored:&str)->Result<String,JsValue>{
-        self.require_ordinary_vm()?;
-        let Some(binding)=self.native_source_binding.as_ref()else{return Ok("null".into())};
-        if binding.authored!=authored||binding.first_frame_pending||!self.pending_ai_injections.is_empty(){
-            return Err(JsValue::from_str("E_NATIVE_SOURCE_SAVE_CONTEXT: 현재 실행 원문과 처리 입력을 확인하세요"));
-        }
-        let catalog=self.saved_project_owner.as_ref().and_then(|owner|owner.registration().map(|registration|registration.saved_nominal_catalog(owner)))
-            .transpose().map_err(|e|JsValue::from_str(&e))?;
-        let result=native_source_exchange(&json!({"operation":"save_world","authored_project_json_utf8":binding.authored,
-            "next_tick":self.tick_id.to_string(),"state_hash":format!("blake3:{}",self.world.state_hash().to_hex())}),catalog.as_ref())?;
-        Ok(result.compact_text())
-    }
-
-    pub fn export_saved_project_artifact_json(
-        &self,expected_parent_hex:&str,revision_hex:&str,
-    ) -> Result<String,JsValue> {
-        self.require_ordinary_vm()?;
-        if self.runner.has_temporary_registration(){return Err(JsValue::from_str("E_VC04_TEMPORARY_SAVED_ESCAPE: 임시 실행을 저장 작품 상태로 승격할 수 없습니다"))}
-        if self.native_source_binding.is_some(){return Err(JsValue::from_str("E_NATIVE_SOURCE_FOLLOWUP_SAVE_UNSUPPORTED: 현재 Native 실행의 후속 저장 연결은 아직 지원하지 않습니다"));}
-        if !self.pending_ai_injections.is_empty() {
-            return Err(JsValue::from_str("E_PROJECT_RUNTIME_PENDING_INPUT: 아직 처리하지 않은 입력이 있어 실행 상태를 저장할 수 없습니다."));
-        }
-        let owner=self.saved_project_owner.as_ref()
-            .ok_or_else(||JsValue::from_str("E_PROJECT_RUNTIME_OWNER_REQUIRED: 명시 작품으로 실행한 상태만 저장할 수 있습니다"))?;
-        let parent=decode_storage_lineage(expected_parent_hex,true)?;
-        let revision=decode_storage_lineage(revision_hex,false)?;
-        let runtime=self.get_state_json().as_string()
-            .ok_or_else(||JsValue::from_str("E_PROJECT_RUNTIME_STATE_ENCODING"))?;
-        let catalog=owner.registration().map(|registration|registration.saved_nominal_catalog(owner)).transpose()
-            .map_err(|error|JsValue::from_str(&error))?;
-        let parsed=crate::unit_wire::parse_snapshot_json_with_catalog(&runtime,catalog.as_ref())
-            .map_err(|error|JsValue::from_str(&error))?;
-        let resources=parsed.pointer("/state/snapshot_v2/resources")
-            .ok_or_else(||JsValue::from_str("E_PROJECT_RUNTIME_RESOURCE_SCHEMA"))?;
-        let resources=crate::unit_wire::serialize_resource_snapshot_json(resources);
-        crate::unit_wire::project_runtime_attachment::encode_saved_runtime_artifact(
-            owner,&runtime,&resources,&parent,&revision,
-        ).map_err(|error|JsValue::from_str(&error))
-    }
-
-    /// Restores into a separate candidate. The host supplies the revision pair
-    /// selected from its storage lineage; neither value is taken from the file.
-    /// A failure leaves every existing VM untouched.
-    pub fn from_saved_project_artifact_json(
-        artifact_json: &str, expected_parent_hex: &str, revision_hex: &str,
-    ) -> Result<DdnWasmVm,JsValue> {
-        let parent=decode_storage_lineage(expected_parent_hex,true)?;
-        let revision=decode_storage_lineage(revision_hex,false)?;
-        let attachment=crate::unit_wire::project_runtime_attachment::check_bytes(artifact_json.as_bytes())
-            .map_err(|error|JsValue::from_str(&error))?;
-        let owned=crate::unit_wire::project_runtime_attachment::restore_saved_runtime_payload(&attachment)
-            .map_err(|error|JsValue::from_str(&error))?;
-        let context=crate::unit_wire::project_runtime_attachment::check_saved_revision_context(
-            &attachment,&owned,&parent,&revision,
-        ).map_err(|error|JsValue::from_str(&error))?;
-        restore_saved_v25_project_candidate(&context)
-    }
-
-    /// Read-only source+registration restoration. No world, issuer or Start.
-    pub fn from_nominal_source_artifact_json(artifact_json:&str,source:&str,source_path:&str,profile:&str)->Result<DdnWasmVm,JsValue>{
-        let artifact=crate::unit_wire::project_runtime_attachment::nominal_source::NominalSource::decode(artifact_json)
-            .map_err(|e|JsValue::from_str(&e))?;
-        let context=artifact.fresh_context().map_err(|e|JsValue::from_str(&e))?;
-        if artifact.profile!=profile||context.source()!=source||context.path()!=source_path{
-            return Err(JsValue::from_str("E_NOMINAL_SOURCE_EXECUTION_CONTEXT: 보관한 등록자료와 실행 원문·경로·프로필이 다릅니다"));
-        }
-        let program=DdnProgram::from_nominal_source_context(std::sync::Arc::new(context)).map_err(|e|JsValue::from_str(&e))?;
-        let decision=program.execution_mode_decision();
-        build_wasm_vm_from_program(program,source,source_path,decision)
-    }
-
-    #[wasm_bindgen(constructor)]
-    pub fn new(source: &str) -> Result<DdnWasmVm, JsValue> {
-        let source_path = "<wasm>";
-        let (program, execution_mode_decision) =
-            parse_program_for_wasm(source, source_path, ParseMode::Strict)?;
-        build_wasm_vm_from_program(program, source, source_path, execution_mode_decision)
     }
 
     pub fn new_with_mode(source: &str, mode: &str) -> Result<DdnWasmVm, JsValue> {
-        let source_path = "<wasm>";
         let mode = parse_mode_from_str(mode)?;
-        let (program, execution_mode_decision) = parse_program_for_wasm(source, source_path, mode)?;
+        let (program, execution_mode_decision) = parse_program_for_wasm(source, mode)?;
         let configured_madi = program.configured_madi().unwrap_or(0);
         let parse_warnings = program.parse_warnings().to_vec();
-        let prepared = runtime_surface::prepare_source_for_execution(source)
-            .map_err(|err| JsValue::from_str(&format!("WASM preprocess 실패: {err}")))?;
-        let source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
-        let canonical_ddn_sha256 = runtime_surface::sha256_hex(prepared.canonical_ddn.as_bytes());
-        let observation_surface = build_wasm_public_observation_surface(
-            source_path,
-            &source_bytes_sha256,
-            &canonical_ddn_sha256,
-            &[],
-        )
-        .map_err(|err| JsValue::from_str(&err))?;
         let mut defaults = HashMap::new();
         seed_bogae_defaults(&mut defaults);
         Ok(DdnWasmVm {
-            runner: DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation(),
-            saved_project_owner: None,
-            native_source_binding:None,
-            model_source:None,
+            runner: DdnRunner::new(program, DEFAULT_UPDATE_NAME),
             world: DetNuri::new(),
             defaults,
             param_overrides: BTreeMap::new(),
@@ -1989,76 +359,22 @@ impl DdnWasmVm {
             input_last_key_name: String::new(),
             input_pointer_x_i32: 0,
             input_pointer_y_i32: 0,
-            input_dt: crate::input_receipt::alpha_host_dt(),
+            input_dt: Fixed64::from_i64(1),
             last_patch: None,
-            last_bogae_projection: None,
-            display_outputs: Vec::new(),
             pending_ai_injections: Vec::new(),
             lang_mode: mode,
             parse_warnings,
             configured_madi,
             execution_mode_decision,
-            source_path: source_path.to_string(),
-            source_bytes_sha256,
-            canonical_ddn_sha256,
-            debug_evaluator: None,
-            last_debug_evidence: json!({"triggered": false, "reasons": []}),
-            last_public_observations: Vec::new(),
-            public_observation_frames: Vec::new(),
-            public_observation_trace: observation_surface.trace.into_parent_value(),
-            public_observation_trace_hash: observation_surface.trace_hash,
-            public_observation_table_projection: observation_surface.table_projection.into_parent_value(),
-            project_asset_registry: None,
-            binary_project_assets: None,
         })
     }
 
-    pub fn new_with_source_path(source: &str, source_path: &str) -> Result<DdnWasmVm, JsValue> {
-        let source_path = require_wasm_source_path(source_path)?;
-        let mut vm = DdnWasmVm::new(source)?;
-        vm.update_logic_with_source_path(source, source_path)?;
-        Ok(vm)
-    }
-
     pub fn update_logic(&mut self, source: &str) -> Result<(), JsValue> {
-        let source_path = self.source_path.clone();
-        self.update_logic_with_source_path(source, &source_path)
-    }
-
-    pub fn update_logic_with_source_profile(
-        &mut self,
-        source: &str,
-        source_profile_identity: &str,
-        source_path: Option<String>,
-    ) -> Result<(), JsValue> {
-        update_wasm_logic_with_supported_source_profile(self, source, source_profile_identity,source_path.as_deref())
-    }
-
-    pub fn update_logic_with_source_path(
-        &mut self,
-        source: &str,
-        source_path: &str,
-    ) -> Result<(), JsValue> {
-        let source_path = require_wasm_source_path(source_path)?;
-        let (program, execution_mode_decision) =
-            parse_program_for_wasm(source, source_path, self.lang_mode)?;
-        let prepared = runtime_surface::prepare_source_for_execution(source)
-            .map_err(|err| JsValue::from_str(&format!("WASM preprocess 실패: {err}")))?;
-        self.model_source = None;
+        let (program, execution_mode_decision) = parse_program_for_wasm(source, self.lang_mode)?;
         self.configured_madi = program.configured_madi().unwrap_or(0);
         self.execution_mode_decision = execution_mode_decision;
         self.parse_warnings = program.parse_warnings().to_vec();
-        if self.binary_project_assets.take().is_some() { self.project_asset_registry = None; }
-        self.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation();
-        self.saved_project_owner = None;
-        self.runner
-            .set_project_asset_registry(self.project_asset_registry.clone());
-        self.source_path = source_path.to_string();
-        self.source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
-        self.canonical_ddn_sha256 = runtime_surface::sha256_hex(prepared.canonical_ddn.as_bytes());
-        self.debug_evaluator = None;
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, json!({"triggered": false, "reasons": []}));
-        reset_wasm_public_observation_surface(self).map_err(|err| JsValue::from_str(&err))?;
+        self.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME);
         Ok(())
     }
 
@@ -2066,199 +382,27 @@ impl DdnWasmVm {
         self.configured_madi
     }
 
-    /// Bind the entry selected by the explicit work-root linker. Call again
-    /// after installing a replacement program; no filename or name inference.
-    pub fn configure_project_entry(&mut self, name: &str) -> Result<(), JsValue> {
-        self.require_ordinary_vm()?;
-        if let Some(owner) = &self.saved_project_owner {
-            if name != owner.sources().entry_declaration().name() {
-                return Err(JsValue::from_str("E_PROJECT_RUNTIME_ENTRY_CHANGED: 저장 원문의 시작 정의를 바꿀 수 없습니다."));
-            }
-        }
-        self.runner.configure_project_entry(name).map_err(|err| JsValue::from_str(&err))
-    }
-
-    pub fn configure_bogae_entry(&mut self, name: &str) -> Result<(), JsValue> {
-        self.require_ordinary_vm()?;
-        self.runner.configure_bogae_entry(name).map_err(|err|JsValue::from_str(&err))
-    }
-
-    pub fn configure_authored_bogae(&mut self, artifact_json: &str) -> Result<(), JsValue> {
-        self.require_ordinary_vm()?;
-        if let Some(owner) = &self.saved_project_owner {
-            let expected = owner.project().save().map_err(|err|JsValue::from_str(&err))?;
-            if artifact_json != expected {
-                return Err(JsValue::from_str("E_PROJECT_RUNTIME_OWNER_CHANGED: 실행 중인 저장 작품의 보개 정체를 다른 작품으로 바꿀 수 없습니다."));
-            }
-        }
-        if self.tick_id != 0 {
-            return Err(JsValue::from_str("E_AUTHORED_BOGAE_LIFECYCLE: 실행을 시작한 뒤 정체를 교체할 수 없습니다"));
-        }
-        self.runner.configure_authored_bogae(artifact_json).map_err(|err| JsValue::from_str(&err))
-    }
-
     pub fn get_execution_mode_decision_json(&self) -> String {
-        if let Some(model) = self.model_source.as_ref() {
-            return model.state()["model_execution_envelope"]["execution_mode_decision"].to_string();
-        }
         runtime_surface::execution_mode_decision_json(self.execution_mode_decision).to_string()
     }
 
     pub fn update_logic_with_mode(&mut self, source: &str, mode: &str) -> Result<(), JsValue> {
         let mode = parse_mode_from_str(mode)?;
-        let (program, execution_mode_decision) =
-            parse_program_for_wasm(source, &self.source_path, mode)?;
-        let prepared = runtime_surface::prepare_source_for_execution(source)
-            .map_err(|err| JsValue::from_str(&format!("WASM preprocess 실패: {err}")))?;
-        self.model_source = None;
+        let (program, execution_mode_decision) = parse_program_for_wasm(source, mode)?;
         self.configured_madi = program.configured_madi().unwrap_or(0);
         self.execution_mode_decision = execution_mode_decision;
         self.parse_warnings = program.parse_warnings().to_vec();
-        if self.binary_project_assets.take().is_some() { self.project_asset_registry = None; }
-        self.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation();
-        self.saved_project_owner = None;
-        self.runner
-            .set_project_asset_registry(self.project_asset_registry.clone());
+        self.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME);
         self.lang_mode = mode;
-        self.source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
-        self.canonical_ddn_sha256 = runtime_surface::sha256_hex(prepared.canonical_ddn.as_bytes());
-        self.debug_evaluator = None;
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, json!({"triggered": false, "reasons": []}));
-        reset_wasm_public_observation_surface(self).map_err(|err| JsValue::from_str(&err))?;
         Ok(())
-    }
-
-    pub fn configure_project_assets(
-        &mut self,
-        project_source_json: &str,
-    ) -> Result<String, JsValue> {
-        self.require_ordinary_vm()?;
-        let registry = local_project::project_asset_registry_from_json(project_source_json)
-            .map_err(|err| JsValue::from_str(&err.to_string()))?;
-        let identities = registry
-            .as_deref()
-            .map(crate::gate0_registry::ProjectAssetRegistry::sealed_dataset_identities)
-            .transpose()
-            .map_err(|err| JsValue::from_str(&err))?
-            .unwrap_or_default();
-        self.binary_project_assets = None;
-        self.project_asset_registry = registry;
-        self.runner
-            .set_project_asset_registry(self.project_asset_registry.clone());
-        Ok(json!({
-            "schema": "ddn.wasm.project_asset_registry.v1",
-            "sealed_dataset_assets": identities,
-        })
-        .to_string())
-    }
-
-    /// Transient binary companion input. Successful preparation does not grant
-    /// an AssetRef, a physical identity, rights, public image admission or storage.
-    pub fn configure_project_assets_binary(
-        &mut self,
-        project_source_json: &str,
-        binary_files: &js_sys::Map,
-    ) -> Result<js_sys::Map, JsValue> {
-        self.require_ordinary_vm()?;
-        if self.tick_id != 0 || self.saved_project_owner.is_some() {
-            return Err(JsValue::from_str("E_PROJECT_BINARY_ASSETS_LIFECYCLE: 실행 시작 전 독립 원문 문맥에서만 그림 바이트를 연결할 수 있습니다"));
-        }
-        // A failed replacement cannot fall back to the preceding attachment.
-        self.binary_project_assets = None;
-        self.project_asset_registry = None;
-        self.runner.set_project_asset_registry(None);
-        let (prepared,verified_bytes) = (|| -> Result<_, String> {
-            if !binary_files.is_instance_of::<js_sys::Map>() {
-                return Err("E_PROJECT_BINARY_ASSETS: 실제 Map 입력이 필요합니다".into());
-            }
-            if binary_files.size() == 0 || binary_files.size() as usize > local_project::MAX_PROJECT_FILES {
-                return Err("E_PROJECT_BINARY_ASSETS: 바이너리 입력 개수 한도".into());
-            }
-            let mut files = HashMap::new();let mut total = 0usize;
-            let entries = js_sys::try_iter(binary_files.as_ref())
-                .map_err(|_| "E_PROJECT_BINARY_ASSETS: 파일 Map을 읽지 못했습니다".to_owned())?
-                .ok_or_else(|| "E_PROJECT_BINARY_ASSETS: 파일 Map이 필요합니다".to_owned())?;
-            for entry in entries {
-                // Enforce the budget while iterating too: a custom iterable on
-                // a Map must not bypass its advertised size with empty files.
-                if files.len() >= local_project::MAX_PROJECT_FILES {
-                    return Err("E_PROJECT_BINARY_ASSETS: 파일 Map 순회 개수 한도".into());
-                }
-                let entry = entry.map_err(|_| "E_PROJECT_BINARY_ASSETS: 파일 Map 읽기 실패".to_owned())?;
-                let pair = js_sys::Array::from(&entry);
-                if pair.length() != 2 { return Err("E_PROJECT_BINARY_ASSETS: 파일 Map 항목".into()); }
-                let path = pair.get(0).as_string().ok_or_else(|| "E_PROJECT_BINARY_ASSETS: 문자열 경로가 필요합니다".to_owned())?;
-                let bytes = pair.get(1).dyn_into::<js_sys::Uint8Array>()
-                    .map_err(|_| "E_PROJECT_BINARY_ASSETS: 원시 Uint8Array가 필요합니다".to_owned())?;
-                if bytes.length() as usize > local_project::MAX_FILE_BYTES {
-                    return Err("E_PROJECT_BINARY_ASSETS: 바이너리 파일 크기 한도".into());
-                }
-                total = total.checked_add(bytes.length() as usize).ok_or_else(|| "E_PROJECT_BINARY_ASSETS: 입력 크기 초과".to_owned())?;
-                if total > local_project::MAX_PROJECT_TOTAL_UTF8_BYTES {
-                    return Err("E_PROJECT_BINARY_ASSETS: 바이너리 합계 크기 한도".into());
-                }
-                if files.insert(path, bytes.to_vec()).is_some() {
-                    return Err("E_PROJECT_BINARY_ASSETS: 중복 경로".into());
-                }
-            }
-            let source_capture = self.runner.sealed_execution_source_capture()
-                .ok_or_else(|| "E_PROJECT_BINARY_ASSETS_SOURCE_SNAPSHOT_REQUIRED: 실제 컴파일 원문 고정본이 필요합니다".to_owned())?;
-            let prepared=crate::authored_bogae::xy::binary_assets::prepare_binary_assets(
-                project_source_json, &files, &self.source_path, source_capture)?;
-            let mut verified=Vec::new();
-            for path in files.keys() {
-                let handle=prepared.registry().resolve_handle(path)?;
-                let read=prepared.registry().read_verified_asset_bytes(handle,prepared.registry().manifest_sha256())?;
-                verified.push((handle.to_hex(),read.bytes.to_vec()));
-            }
-            Ok((prepared,verified))
-        })().map_err(|err| JsValue::from_str(&err))?;
-        let prepared = Arc::new(prepared);
-        self.runner.set_source_bound_binary_assets(prepared.clone()).map_err(|error| JsValue::from_str(&error))?;
-        self.project_asset_registry = Some(prepared.registry().clone());
-        self.binary_project_assets = Some(prepared);
-        let result=js_sys::Map::new();
-        for (handle,bytes) in verified_bytes { result.set(&JsValue::from_str(&handle),&js_sys::Uint8Array::from(bytes.as_slice())); }
-        Ok(result)
-    }
-
-    pub fn get_debug_source_identity_json(&self) -> String {
-        json!({
-            "source_bytes_sha256": self.source_bytes_sha256,
-            "canonical_ddn_sha256": self.canonical_ddn_sha256,
-        })
-        .to_string()
-    }
-
-    pub fn configure_debug_plan(&mut self, plan_json: &str) -> Result<JsValue, JsValue> {
-        self.require_ordinary_vm()?;
-        let plan: JsonValue = serde_json::from_str(plan_json)
-            .map_err(|err| JsValue::from_str(&format!("E_DEBUG_PLAN_JSON_INVALID: {err}")))?;
-        let evaluator = DebugEvaluator::from_plan(&plan, Some(&self.source_bytes_sha256))
-            .map_err(|err| JsValue::from_str(&err))?;
-        let plan_hash = evaluator.plan_hash().to_string();
-        self.debug_evaluator = Some(evaluator);
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence,
-            json!({"triggered": false, "reasons": [], "debug_plan_hash": plan_hash}));
-        Ok(JsValue::from_str(
-            &json!({"ok": true, "debug_plan_hash": plan_hash}).to_string(),
-        ))
-    }
-
-    pub fn clear_debug_plan(&mut self) -> JsValue {
-        self.debug_evaluator = None;
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, json!({"triggered": false, "reasons": []}));
-        JsValue::from_str(&json!({"ok": true}).to_string())
     }
 
     pub fn get_build_info(&self) -> String {
         format!(
-            "pkg={} version={} state_schema={} resource_schema={} unit_wire={} update={}",
+            "pkg={} version={} state_schema={} update={}",
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION"),
             ENGINE_RESPONSE_SCHEMA,
-            RESOURCE_SNAPSHOT_SCHEMA_V2,
-            UNIT_VALUE_WIRE_SCHEMA_V2,
             DEFAULT_UPDATE_NAME
         )
     }
@@ -2300,46 +444,21 @@ impl DdnWasmVm {
         self.view_prefixes.clear();
     }
 
-    pub fn set_input_fixed64_v1(
+    pub fn set_input(
         &mut self,
         keys_pressed: u32,
         last_key_name: &str,
         pointer_x_i32: i32,
         pointer_y_i32: i32,
-        dt_high_i32: i32,
-        dt_low_u32: u32,
-    ) -> Result<JsValue, JsValue> {
-        crate::input_receipt::validate_alpha_host_dt(fixed64_from_q31_32_parts(dt_high_i32, dt_low_u32))
-            .map_err(|message| JsValue::from_str(&message))?;
-        let dt = self.set_input_fixed64_parts(
-            keys_pressed,
-            last_key_name,
-            pointer_x_i32,
-            pointer_y_i32,
-            dt_high_i32,
-            dt_low_u32,
-        );
-        Ok(JsValue::from_str(&json!({
-            "ok": true,
-            "diag": [],
-            "input_dt": fixed64_q31_32_parts(dt),
-        }).to_string()))
-    }
-
-    /// Canonical textual admission for a Workbench frame duration.  JavaScript
-    /// carries only this decimal text and the returned Q31.32 pair; the
-    /// numeric conversion itself remains owned by Fixed64.
-    pub fn fixed64_from_decimal_v1(&self, decimal: &str) -> Result<JsValue, JsValue> {
-        let value = Fixed64::parse_decimal_exact(decimal).ok_or_else(|| {
-            wasm_error(
-                "E_FIXED64_UNREPRESENTABLE_CONVERSION",
-                "Fixed64 decimal input is not exactly representable",
-                "provide an exact Q31.32-compatible decimal value",
-            )
-        })?;
-        Ok(JsValue::from_str(
-            &json!({"ok": true, "diag": [], "value": fixed64_q31_32_parts(value)}).to_string(),
-        ))
+        dt: f64,
+    ) {
+        self.input_keys_pressed = u64::from(keys_pressed);
+        self.input_last_key_name = last_key_name.to_string();
+        self.input_pointer_x_i32 = pointer_x_i32;
+        self.input_pointer_y_i32 = pointer_y_i32;
+        if dt.is_finite() {
+            self.input_dt = fixed64_from_f64_checked(dt);
+        }
     }
 
     pub fn set_keys_pressed(&mut self, keys_pressed: u32) {
@@ -2355,65 +474,26 @@ impl DdnWasmVm {
         self.input_pointer_y_i32 = pointer_y_i32;
     }
 
-    pub fn set_dt_fixed64_v1(
-        &mut self,
-        dt_high_i32: i32,
-        dt_low_u32: u32,
-    ) -> Result<JsValue, JsValue> {
-        crate::input_receipt::validate_alpha_host_dt(fixed64_from_q31_32_parts(dt_high_i32, dt_low_u32))
-            .map_err(|message| JsValue::from_str(&message))?;
-        let dt = self.set_dt_fixed64_parts(dt_high_i32, dt_low_u32);
-        Ok(JsValue::from_str(&json!({
-            "ok": true,
-            "diag": [],
-            "input_dt": fixed64_q31_32_parts(dt),
-        }).to_string()))
-    }
-
-    fn set_input_fixed64_parts(
-        &mut self,
-        keys_pressed: u32,
-        last_key_name: &str,
-        pointer_x_i32: i32,
-        pointer_y_i32: i32,
-        dt_high_i32: i32,
-        dt_low_u32: u32,
-    ) -> Fixed64 {
-        let dt = fixed64_from_q31_32_parts(dt_high_i32, dt_low_u32);
-        self.input_keys_pressed = u64::from(keys_pressed);
-        self.input_last_key_name = last_key_name.to_string();
-        self.input_pointer_x_i32 = pointer_x_i32;
-        self.input_pointer_y_i32 = pointer_y_i32;
-        self.input_dt = dt;
-        dt
-    }
-
-    fn set_dt_fixed64_parts(&mut self, dt_high_i32: i32, dt_low_u32: u32) -> Fixed64 {
-        let dt = fixed64_from_q31_32_parts(dt_high_i32, dt_low_u32);
-        self.input_dt = dt;
-        dt
+    pub fn set_dt_f64(&mut self, dt: f64) {
+        if dt.is_finite() {
+            self.input_dt = fixed64_from_f64_checked(dt);
+        }
     }
 
     pub fn columns(&self) -> JsValue {
-        JsValue::from_str(&self.columns_json_text())
-    }
-
-    fn columns_json_text(&self) -> String {
-        let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(json!({
-            "observation_columns": null,
-            "output_rows": null,
-            "public_observation_trace": null,
-            "public_observation_trace_hash": self.public_observation_trace_hash,
-            "public_observation_table_projection": null,
+        let (columns, row) = collect_columns_and_row(self.world.world());
+        let observation_manifest = build_observation_manifest(&columns);
+        let payload = json!({
+            "columns": columns,
+            "row": row,
+            "observation_manifest": observation_manifest,
             "deprecated": true,
-            "use_instead": "step_one() 또는 get_state_json()의 public_observation_trace",
-        }));
-        attach_wasm_observation_response(&mut payload, self);
-        payload.compact_text()
+            "use_instead": "step_one() 또는 get_state_json()의 channels/row",
+        });
+        JsValue::from_str(&payload.to_string())
     }
 
     pub fn set_param(&mut self, key: &str, value: JsValue) -> Result<JsValue, JsValue> {
-        self.require_ordinary_vm()?;
         let key = key.trim();
         if key.is_empty() {
             return Err(wasm_error(
@@ -2425,8 +505,8 @@ impl DdnWasmVm {
         let parsed = js_scalar_to_runtime_value(&value).ok_or_else(|| {
             wasm_error(
                 "PARAM_VALUE_INVALID",
-                "set_param: Fixed64 수는 raw setter만 허용하며 참거짓/글만 직접 허용됩니다",
-                "Fixed64는 set_param_fixed64_str 또는 versioned raw carrier를 사용해 주세요.",
+                "set_param: value는 수/참거짓/글 스칼라만 허용됩니다",
+                "수/참거짓/글 스칼라만 전달해 주세요.",
             )
         })?;
         apply_param_value(self.world.world_mut(), key, &parsed).map_err(|err| {
@@ -2447,7 +527,6 @@ impl DdnWasmVm {
     }
 
     pub fn set_param_fixed64(&mut self, key: &str, raw_i64: i64) -> Result<JsValue, JsValue> {
-        self.require_ordinary_vm()?;
         let key = key.trim();
         if key.is_empty() {
             return Err(wasm_error(
@@ -2475,7 +554,6 @@ impl DdnWasmVm {
     }
 
     pub fn set_param_fixed64_str(&mut self, key: &str, raw_i64: &str) -> Result<JsValue, JsValue> {
-        self.require_ordinary_vm()?;
         let key = key.trim();
         if key.is_empty() {
             return Err(wasm_error(
@@ -2518,23 +596,6 @@ impl DdnWasmVm {
     }
 
     pub fn reset(&mut self, keep_params: Option<bool>) -> Result<JsValue, JsValue> {
-        if let Some(model) = self.model_source.as_mut() {
-            model.reset();
-            self.tick_id = 0;
-            self.rng_seed = 0;
-            self.input_keys_pressed = 0;
-            self.input_last_key_name.clear();
-            self.input_pointer_x_i32 = 0;
-            self.input_pointer_y_i32 = 0;
-            self.input_dt = crate::input_receipt::alpha_host_dt();
-            self.pending_ai_injections.clear();
-            return Ok(self.get_state_json());
-        }
-
-        if let Some(binding)=self.native_source_binding.as_mut(){
-            if binding.initial_reset_pending{binding.initial_reset_pending=false;return Ok(self.get_state_json());}
-            return Err(JsValue::from_str("E_NATIVE_SOURCE_RESTART_REQUIRES_REOPEN: 저장된 Native 작품을 다시 열어 실행하세요"));
-        }
         let keep_params = keep_params.unwrap_or(false);
         self.world = DetNuri::new();
         self.tick_id = 0;
@@ -2543,15 +604,10 @@ impl DdnWasmVm {
         self.input_last_key_name.clear();
         self.input_pointer_x_i32 = 0;
         self.input_pointer_y_i32 = 0;
-        self.input_dt = crate::input_receipt::alpha_host_dt();
+        self.input_dt = Fixed64::from_i64(1);
         self.last_patch = None;
         self.pending_ai_injections.clear();
         self.runner.reset_transient_state();
-        if let Some(evaluator) = self.debug_evaluator.as_mut() {
-            evaluator.reset_history();
-        }
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, json!({"triggered": false, "reasons": []}));
-        reset_wasm_public_observation_surface(self).map_err(|err| JsValue::from_str(&err))?;
 
         if !keep_params {
             self.param_overrides.clear();
@@ -2563,78 +619,39 @@ impl DdnWasmVm {
         }
 
         let (columns, row) = collect_columns_and_row(self.world.world());
-        let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(json!({
+        let observation_manifest = build_observation_manifest(&columns);
+        let payload = json!({
             "ok": true,
             "tick": self.tick_id,
             "columns": columns,
             "row": row,
             "input": serialize_input_state(self),
-            "observation_columns": null,
-            "output_rows": null,
-            "public_observation_trace": null,
-            "public_observation_trace_hash": self.public_observation_trace_hash,
-            "public_observation_table_projection": null,
+            "observation_manifest": observation_manifest,
             "state_hash": current_state_hash(&self.world, &self.view_prefixes),
             "diag": [],
-        }));
-        attach_wasm_observation_response(&mut payload, self);
-        Ok(JsValue::from_str(&payload.compact_text()))
+        });
+        Ok(JsValue::from_str(&payload.to_string()))
     }
 
-    pub fn step_one_with_input_fixed64_v1(
+    pub fn step_one_with_input(
         &mut self,
         keys_pressed: u32,
         last_key_name: &str,
         pointer_x_i32: i32,
         pointer_y_i32: i32,
-        dt_high_i32: i32,
-        dt_low_u32: u32,
+        dt: f64,
     ) -> Result<JsValue, JsValue> {
-        self.set_input_fixed64_v1(
+        self.set_input(
             keys_pressed,
             last_key_name,
             pointer_x_i32,
             pointer_y_i32,
-            dt_high_i32,
-            dt_low_u32,
-        )?;
+            dt,
+        );
         self.step_one()
     }
 
     pub fn step_one(&mut self) -> Result<JsValue, JsValue> {
-        if let Some(model) = self.model_source.as_mut() {
-            if self.input_keys_pressed != 0 || !self.input_last_key_name.is_empty()
-                || self.input_pointer_x_i32 != 0 || self.input_pointer_y_i32 != 0
-                || self.input_dt != crate::input_receipt::alpha_host_dt() || self.rng_seed != 0
-                || !self.pending_ai_injections.is_empty() || !self.param_overrides.is_empty() {
-                return Err(JsValue::from_str("E_MODEL_SOURCE_INPUT_UNSUPPORTED: 이 모형 실험은 원문에 선언된 조건만 사용합니다"));
-            }
-            model.step().map_err(|error| JsValue::from_str(&error))?;
-            self.tick_id = 1;
-            return Ok(self.get_state_json());
-        }
-
-        let native_catalog=if self.native_source_binding.is_some(){self.saved_project_owner.as_ref()
-            .map(|owner|owner.registration().map(|registration|registration.saved_nominal_catalog(owner)).transpose())
-            .transpose().map_err(|e|JsValue::from_str(&e))?.flatten()}else{None};
-        let native_expected=if let Some(binding)=self.native_source_binding.as_mut(){
-            if self.input_keys_pressed!=0||!self.input_last_key_name.is_empty()||self.input_pointer_x_i32!=0||self.input_pointer_y_i32!=0
-                ||!self.param_overrides.is_empty()||!self.pending_ai_injections.is_empty()||self.input_dt!=crate::input_receipt::alpha_host_dt(){
-                return Err(JsValue::from_str("E_NATIVE_SOURCE_INPUT_UNSUPPORTED: 이 Native 원문 실행은 기본 입력만 지원합니다"));
-            }
-            if binding.first_frame_pending{
-                let receipt=binding.first_input_receipt.take().ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_INPUT_RECEIPT"))?;
-                binding.first_frame_pending=false;
-                let mut frame=self.current_state_json_owner();
-                frame.value_mut()["tick_id"]=receipt["input_snapshot"]["madi"].clone();
-                frame.value_mut()["input_receipt"]=receipt.into_parent_value();
-                return Ok(JsValue::from_str(&frame.compact_text()));
-            }
-            let next=self.tick_id.checked_add(1)
-                .ok_or_else(||JsValue::from_str("E_NATIVE_SOURCE_MADI_LIMIT"))?;
-            Some(native_source_exchange(&json!({"operation":"run_to","authored_project_json_utf8":binding.authored,"next_tick":next.to_string()}),native_catalog.as_ref())?)
-        }else{None};
-        let native_runner_checkpoint=native_expected.as_ref().map(|_|(self.runner.bogae_history_for_resume().clone(),self.runner.consumed_keys_pressed(),self.runner.table_selection_history_for_rollback()));
         let tick_seed = self.rng_seed ^ self.tick_id;
         let ai_injections = self
             .pending_ai_injections
@@ -2666,211 +683,72 @@ impl DdnWasmVm {
 
         let output = self
             .runner
-            .run_update_diagnostic_with_control_edges(
-                self.world.world(),
-                &input,
-                &self.defaults,
-                None,
-                Some(&self.param_overrides),
-            )
-            .map_err(|error| {
-                let diagnostic = runtime_surface::execution_error_diagnostic(error, &self.source_path);
-                JsValue::from_str(&diagnostic.to_json_value().to_string())
-            })?;
-        let public_observations = crate::unit_wire::SnapshotJsonOwner::from_value(JsonValue::Array(
-            public_observation_events_json(&output.public_observations)
-                .map_err(|err| JsValue::from_str(&err))?));
+            .run_update(self.world.world(), &input, &self.defaults)
+            .map_err(|err| JsValue::from_str(&err))?;
 
         let mut sink = ddonirang_core::signals::VecSignalSink::default();
-        if let Some(expected)=native_expected.as_ref(){
-            let mut candidate=DetNuri::new();*candidate.world_mut()=self.world.world().clone();candidate.apply_patch(&output.patch,input.tick_id,&mut sink);
-            if expected["summary"]["state_hash"]!=current_state_hash(&candidate,&self.view_prefixes)
-                ||expected["summary"]["next_tick_id"]!=self.tick_id+1 {
-                if let Some((history,keys,selection_history))=native_runner_checkpoint{self.runner.restore_scene_history(history);self.runner.restore_consumed_keys_pressed(keys);self.runner.restore_table_selection_history_after_rollback(selection_history);}
-                return Err(JsValue::from_str("E_NATIVE_SOURCE_PARITY: Native·WASM 결과가 달라 게시하지 않았습니다"));
-            }
-            self.world=candidate;
-        }else{self.world.apply_patch(&output.patch, input.tick_id, &mut sink);}
+        self.world
+            .apply_patch(&output.patch, input.tick_id, &mut sink);
 
         self.last_patch = Some(output.patch);
-        crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_projection);
-        self.last_bogae_projection = output.bogae_projection;
-        self.display_outputs.extend(output.display_outputs);
         let state_hash = current_state_hash(&self.world, &self.view_prefixes);
-        let resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources(self.world.world()));
-        crate::output_display::retain_current(&mut self.display_outputs, &resources);
+        let resources = serialize_world_resources(self.world.world());
         let (columns, row) = collect_columns_and_row(self.world.world());
         let streams = collect_streams(self.world.world());
         let view_meta = build_view_meta(self.world.world());
         let view_hash = hash_json_string(&view_meta);
-        let primary_view_decision = crate::primary_view::decide(
-            &view_meta,
-            &self.source_bytes_sha256,
-            &self.canonical_ddn_sha256,
-            &state_hash,
-            &view_hash,
-        );
-        let snapshot_resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources_snapshot(self.world.world()));
+        let snapshot_resources = serialize_world_resources_snapshot(self.world.world());
         let snapshot_params = serialize_param_overrides(&self.param_overrides);
-        // 한 프레임의 두 공개 경로는 같은 Patch를 담는다. 정본 변환은 한 번만
-        // 수행하고 JSON 값만 복제하여 전체 연산 순서와 payload 모양을 보존한다.
-        let patch_json = crate::unit_wire::SnapshotJsonOwner::from_value(self
+        let observation_manifest = build_observation_manifest(&columns);
+        let patch_json = self
             .last_patch
             .as_ref()
             .map(serialize_patch)
-            .unwrap_or_else(|| JsonValue::Array(Vec::new())));
+            .unwrap_or_else(|| JsonValue::Array(Vec::new()));
+
+        self.tick_id = self.tick_id.saturating_add(1);
 
         let input_json = serialize_input_snapshot(&input, Some(self.rng_seed));
-        let mut frame = crate::unit_wire::SnapshotJsonOwner::from_value(json!({
-            "committed_madi": input.tick_id,
-            "state_hash": state_hash,
-            "input_snapshot": input_json,
-            "public_observations": null,
-            "input_snapshot_sha256": crate::input_receipt::snapshot_sha256(&input),
-            "input_reads": output.input_reads,
-            "tape_v1_recording_error": crate::input_receipt::validate_tape_v1_reads(&output.input_reads).err(),
-        }));
-        frame.value_mut()["public_observations"] = public_observations.clone().into_parent_value();
-        self.public_observation_frames.push(frame.into_parent_value());
-        if let Err(err) = refresh_wasm_public_observation_surface(self) {
-            if let Some(frame) = self.public_observation_frames.pop() {
-                drop(crate::unit_wire::SnapshotJsonOwner::from_value(frame));
-            }
-            return Err(JsValue::from_str(&err));
-        }
-        if let Some(projection)=self.last_bogae_projection.as_mut() {
-            if output.table_selections.is_empty() {
-                crate::bogae_time::resolve_result_tables(projection,&self.public_observation_frames,
-                    &format!("sha256:{}",self.source_bytes_sha256),&format!("sha256:{}",self.canonical_ddn_sha256))
-                    .map_err(|err|JsValue::from_str(&err))?;
-            } else {
-                let selected=crate::bogae_time::resolve_typed_result_tables(projection,&self.public_observation_frames,
-                    &format!("sha256:{}",self.source_bytes_sha256),&format!("sha256:{}",self.canonical_ddn_sha256),&output.table_selections)
-                    .map_err(|err|JsValue::from_str(&err))?;
-                drop(crate::unit_wire::SnapshotJsonOwner::from_value(std::mem::replace(projection,selected)));
-            }
-        }
-        self.tick_id = self.tick_id.saturating_add(1);
-        crate::unit_wire::clear_retained_json_rows(&mut self.last_public_observations);
-        self.last_public_observations = copy_wasm_json_rows(public_observations.as_array().expect("observation rows"));
-
-        let debug_evidence = if let Some(evaluator) = self.debug_evaluator.as_mut() {
-            let mut frame = crate::unit_wire::SnapshotJsonOwner::from_value(json!({
-                "committed_madi": input.tick_id,
-                "state_hash": state_hash,
-                "input_snapshot": input_json,
-                "public_observations": null,
-            }));
-            frame.value_mut()["public_observations"] = public_observations.clone().into_parent_value();
-            evaluator
-                .evaluate_frame(&frame)
-                .map_err(|err| JsValue::from_str(&err))?
-        } else {
-            json!({
-                "schema": crate::deterministic_debug::DEBUG_EVIDENCE_SCHEMA,
-                "triggered": false,
-                "committed_madi": input.tick_id,
-                "state_hash": state_hash,
-                "debug_plan_hash": "",
-                "reasons": [],
-            })
-        };
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, debug_evidence);
-        let snapshot = crate::unit_wire::SnapshotJsonOwner::from_value(build_wasm_state_snapshot_v2(
-            snapshot_resources.into_parent_value(), snapshot_params, copy_wasm_json_rows(&self.public_observation_frames),
-            self.tick_id, self.runner.scene_history_snapshot()));
         let payload = json!({
             "schema": ENGINE_RESPONSE_SCHEMA,
             "tick_id": input.tick_id,
-            "committed_madi": input.tick_id,
-            "input_receipt": crate::input_receipt::receipt(&input, &output.input_reads),
             "state_hash": state_hash,
             "input": input_json.clone(),
-            "resources": null,
+            "resources": resources,
             "channels": columns.clone(),
             "row": row.clone(),
-            "observation_columns": null,
-            "output_rows": null,
-            "public_observation_trace": null,
-            "public_observation_trace_hash": self.public_observation_trace_hash.clone(),
-            "public_observation_table_projection": null,
-            "public_observations": null,
-            "debug_pause": null,
+            "observation_manifest": observation_manifest.clone(),
             "streams": streams.clone(),
-            "patch": null,
+            "patch": patch_json,
             "state": {
                 "tick_id": input.tick_id,
-                "committed_madi": input.tick_id,
                 "input": input_json,
-                "resources": null,
+                "resources": serialize_world_resources(self.world.world()),
                 "channels": columns,
                 "row": row,
-                "public_observations": null,
-                "debug_pause": null,
-                "patch": null,
+                "observation_manifest": observation_manifest,
+                "patch": self
+                    .last_patch
+                    .as_ref()
+                    .map(serialize_patch)
+                    .unwrap_or_else(|| JsonValue::Array(Vec::new())),
                 "streams": streams,
-                "snapshot_v2": null
+                "snapshot_v1": {
+                    "resources": snapshot_resources,
+                    "param_overrides": snapshot_params,
+                }
             },
             "view_meta": view_meta,
             "view_hash": view_hash,
-            "primary_view_decision": primary_view_decision,
         });
-        let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(payload);
-        payload.value_mut()["resources"] = resources.clone().into_parent_value();
-        payload.value_mut()["state"]["resources"] = resources.into_parent_value();
-        payload.value_mut()["state"]["snapshot_v2"] = snapshot.into_parent_value();
-        payload.value_mut()["patch"] = patch_json.clone().into_parent_value();
-        payload.value_mut()["state"]["patch"] = patch_json.into_parent_value();
-        attach_wasm_observation_response(&mut payload, self);
-        crate::bogae_projection::attach(payload.value_mut(), self.last_bogae_projection.as_ref());
-        crate::output_display::attach(payload.value_mut(), &self.display_outputs);
-        // A temporary registration is a fresh invocation identity. A second
-        // independent run-summary cannot certify this VM's committed world.
-        // Bind the actual first frame, input and work meter inside Rust; never
-        // replace its hash with a replay's hash or promote it to saved custody.
-        if self.runner.has_temporary_registration() && self.tick_id == 1 {
-            payload.value_mut()["temporary_committed_summary"] = json!({
-                "schema": "ddn.ddonirang_tool.shared_run_summary.v1",
-                "binding_scope": "temporary_same_vm_first_committed_frame",
-                "source_profile_identity": crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
-                "execution_envelope": {"source_bytes_sha256": self.source_bytes_sha256},
-                "state_hash": state_hash,
-                "input_receipts": [crate::input_receipt::receipt(&input, &output.input_reads)],
-                "input_record_sha256": crate::input_receipt::record_sha256(std::slice::from_ref(&input)),
-                "work_cost_receipt": self.runner.work_cost_receipt(),
-                "output_log_texts": self.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),
-            });
-        }
-        Ok(JsValue::from_str(&payload.compact_text()))
+        Ok(JsValue::from_str(&payload.to_string()))
     }
 
     pub fn run_ticks(&mut self, count: u32) -> Result<JsValue, JsValue> {
-        if self.model_source.is_some() {
-            if count != 1 { return Err(JsValue::from_str("E_MODEL_ONESHOT_TICKS: 모형 실험은 한 번의 명시 실행만 받습니다")); }
-            return self.step_one();
-        }
-
         let count = count.max(1);
         let mut state = JsValue::NULL;
         for _ in 0..count {
             state = self.step_one()?;
-            if self
-                .last_debug_evidence
-                .get("triggered")
-                .and_then(JsonValue::as_bool)
-                == Some(true)
-            {
-                break;
-            }
-        }
-
-        if self
-            .last_debug_evidence
-            .get("triggered")
-            .and_then(JsonValue::as_bool)
-            == Some(true)
-        {
-            return Ok(state);
         }
 
         let input = InputSnapshot {
@@ -2887,135 +765,69 @@ impl DdnWasmVm {
         };
         let output = self
             .runner
-            .run_finish_with_param_overrides(
-                self.world.world(),
-                &input,
-                &self.defaults,
-                &self.param_overrides,
-            )
+            .run_finish(self.world.world(), &input, &self.defaults)
             .map_err(|err| JsValue::from_str(&err))?;
         if !output.patch.ops.is_empty() {
             let mut sink = ddonirang_core::signals::VecSignalSink::default();
             self.world
                 .apply_patch(&output.patch, input.tick_id, &mut sink);
             self.last_patch = Some(output.patch);
-            self.display_outputs.extend(output.display_outputs);
-            crate::output_display::retain_current(&mut self.display_outputs,
-                &serialize_world_resources(self.world.world()));
             state = self.get_state_json();
         }
         Ok(state)
     }
 
     pub fn apply_currentline_cell(
-        &mut self,
-        source: &str,
-        context_json: Option<String>,
+        &self,
+        _source: &str,
+        _context_json: Option<String>,
     ) -> Result<JsValue, JsValue> {
-        let result = ddonirang_lang::apply_currentline_cell(source, context_json.as_deref())
-            .map_err(|err| JsValue::from_str(&err))?;
-        apply_currentline_result_to_vm(self, result, None)
-    }
-
-    /// 명시적 supported source profile을 소비하는 currentline 내부 candidate entry다.
-    /// 기존 apply_currentline_cell의 legacy 기본 동작은 바꾸지 않는다.
-    pub fn apply_currentline_cell_with_source_profile(
-        &mut self,
-        source: &str,
-        source_profile_identity: &str,
-        context_json: Option<String>,
-    ) -> Result<JsValue, JsValue> {
-        resolve_supported_source_profile(Some(source_profile_identity))
-            .map_err(|error| JsValue::from_str(&format!("{}: {}", error.code, error.message)))?;
-        let result = ddonirang_lang::apply_currentline_cell_v25(source, context_json.as_deref())
-            .map_err(|err| JsValue::from_str(&err))?;
-        apply_currentline_result_to_vm(self, result, Some(source_profile_identity))
+        Err(JsValue::from_str(
+            "E_CURRENTLINE_SHARED_RUNTIME_REQUIRED: 공식 ddonilang 또는 셈그림 실행기를 사용하세요.",
+        ))
     }
 
     pub fn get_state_hash(&self) -> String {
-        if let Some(model) = self.model_source.as_ref() { return model.state()["state_hash"].as_str().unwrap_or("").into(); }
         current_state_hash(&self.world, &self.view_prefixes)
     }
 
     pub fn get_state_json(&self) -> JsValue {
-        JsValue::from_str(&self.current_state_json_text())
-    }
-
-    // Keep the ordinary response bytes testable on Native without constructing
-    // a wasm-bindgen JS value. This is the same product snapshot path.
-    fn current_state_json_text(&self) -> String {
-        crate::unit_wire::serialize_resource_snapshot_json(&self.current_state_json_owner())
-    }
-    fn current_state_json_owner(&self)->crate::unit_wire::SnapshotJsonOwner{
-        if let Some(model) = self.model_source.as_ref() { return crate::unit_wire::SnapshotJsonOwner::clone_from_value(model.state()); }
-        let resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources(self.world.world()));
+        let resources = serialize_world_resources(self.world.world());
         let (columns, row) = collect_columns_and_row(self.world.world());
         let streams = collect_streams(self.world.world());
         let view_meta = build_view_meta(self.world.world());
         let view_hash = hash_json_string(&view_meta);
-        let state_hash = current_state_hash(&self.world, &self.view_prefixes);
-        let primary_view_decision = crate::primary_view::decide(
-            &view_meta,
-            &self.source_bytes_sha256,
-            &self.canonical_ddn_sha256,
-            &state_hash,
-            &view_hash,
-        );
-        let snapshot_resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources_snapshot(self.world.world()));
+        let snapshot_resources = serialize_world_resources_snapshot(self.world.world());
         let snapshot_params = serialize_param_overrides(&self.param_overrides);
-        let committed_madi = last_committed_madi(&self.public_observation_frames);
-        let snapshot = crate::unit_wire::SnapshotJsonOwner::from_value(build_wasm_state_snapshot_v2(
-            snapshot_resources.into_parent_value(), snapshot_params,
-            self.public_observation_frames.iter().map(|frame|
-                crate::unit_wire::SnapshotJsonOwner::clone_from_value(frame).into_parent_value()).collect(),
-            self.tick_id, self.runner.scene_history_snapshot()));
+        let observation_manifest = build_observation_manifest(&columns);
         let payload = json!({
             "schema": ENGINE_RESPONSE_SCHEMA,
             "tick_id": self.tick_id,
-            "committed_madi": committed_madi.clone(),
-            "state_hash": state_hash,
+            "state_hash": current_state_hash(&self.world, &self.view_prefixes),
             "input": serialize_input_state(self),
-            "resources": null,
+            "resources": resources,
             "channels": columns.clone(),
             "row": row.clone(),
-            "observation_columns": null,
-            "output_rows": null,
-            "public_observation_trace": null,
-            "public_observation_trace_hash": self.public_observation_trace_hash.clone(),
-            "public_observation_table_projection": null,
-            "public_observations": null,
-            "debug_pause": null,
+            "observation_manifest": observation_manifest.clone(),
             "streams": streams.clone(),
             "state": {
                 "tick_id": self.tick_id,
-                "committed_madi": committed_madi,
                 "input": serialize_input_state(self),
-                "resources": null,
+                "resources": serialize_world_resources(self.world.world()),
                 "channels": columns,
                 "row": row,
-                "public_observations": null,
-                "debug_pause": null,
+                "observation_manifest": observation_manifest,
                 "patch": JsonValue::Array(Vec::new()),
                 "streams": streams,
-                "snapshot_v2": null
+                "snapshot_v1": {
+                    "resources": snapshot_resources,
+                    "param_overrides": snapshot_params,
+                }
             },
             "view_meta": view_meta,
             "view_hash": view_hash,
-            "primary_view_decision": primary_view_decision,
         });
-        let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(payload);
-        payload.value_mut()["resources"] = resources.clone().into_parent_value();
-        payload.value_mut()["state"]["resources"] = resources.into_parent_value();
-        payload.value_mut()["state"]["snapshot_v2"] = snapshot.into_parent_value();
-        attach_wasm_observation_response(&mut payload, self);
-        crate::bogae_projection::attach(payload.value_mut(), self.last_bogae_projection.as_ref());
-        crate::output_display::attach(payload.value_mut(), &self.display_outputs);
-        // A3-P11: outside the closed resource/snapshot wire; full u64 text.
-        payload.value_mut()["runner_input_history"] = json!({
-            "schema": "ddn.runner_input_history.v1",
-            "consumed_keys_decimal": self.runner.consumed_keys_pressed().to_string(),
-        });
-        payload
+        JsValue::from_str(&payload.to_string())
     }
 
     pub fn get_input_state_json(&self) -> JsValue {
@@ -3023,34 +835,8 @@ impl DdnWasmVm {
     }
 
     pub fn restore_state(&mut self, state_json: &str) -> Result<JsValue, JsValue> {
-        self.require_ordinary_vm()?;
-        if self.native_source_binding.is_some(){return Err(JsValue::from_str("E_NATIVE_SOURCE_RESTORE_REQUIRES_REOPEN"));}
-        self.restore_state_with_complete_frame(state_json,None)
-    }
-    fn restore_state_with_complete_frame(&mut self,state_json:&str,frame:Option<crate::unit_wire::CompleteStateFrameV1<'_>>)->Result<JsValue,JsValue>{
-        let catalog=self.saved_project_owner.as_ref()
-            .map(|owned|owned.registration().map(|registration|registration.saved_nominal_catalog(owned)).transpose())
-            .transpose().map_err(|err|JsValue::from_str(&err))?.flatten();
-        let payload = crate::unit_wire::parse_snapshot_json_with_catalog(state_json,catalog.as_ref())
+        let payload: JsonValue = serde_json::from_str(state_json)
             .map_err(|err| JsValue::from_str(&format!("restore_state: JSON 파싱 실패: {err}")))?;
-        // Validate before publishing any staged world. Source-bound projects
-        // cannot resume an older private artifact that omitted this history.
-        let consumed_keys = match payload.get("runner_input_history") {
-            Some(value) => {
-                let invalid = || JsValue::from_str("E_PROJECT_RUNTIME_INPUT_HISTORY: 처리한 입력 이력이 올바르지 않습니다.");
-                let object = value.as_object().ok_or_else(invalid)?;
-                if object.len() != 2 || value["schema"] != "ddn.runner_input_history.v1" {
-                    return Err(invalid());
-                }
-                let text = value["consumed_keys_decimal"].as_str().ok_or_else(invalid)?;
-                let keys = text.parse::<u64>().map_err(|_| invalid())?;
-                if keys.to_string() != text { return Err(invalid()); }
-                keys
-            }
-            None if self.saved_project_owner.is_some() => return Err(JsValue::from_str(
-                "E_PROJECT_RUNTIME_INPUT_HISTORY: 저장 작품에 처리한 입력 이력이 없습니다.")),
-            None => 0,
-        };
         let schema = payload
             .get("schema")
             .and_then(|v| v.as_str())
@@ -3061,83 +847,69 @@ impl DdnWasmVm {
             )));
         }
 
-        let tuple_plan = self.runner.saved_tuple_restore_plan();
-        let staged = crate::unit_wire::runtime_checkpoint::stage_runtime_state_with_complete_frame(
-            &payload,
-            &self.source_path,
-            &self.source_bytes_sha256,
-            &self.canonical_ddn_sha256,
-            tuple_plan.as_ref(),
-            catalog.as_ref(),
-            frame,
-        )
-        .map_err(|err| JsValue::from_str(&format!("restore_state: {err}")))?;
-        self.runner.validate_persisted_records(staged.world.world())
+        let state_channel = payload
+            .get("state")
+            .cloned()
+            .unwrap_or_else(|| JsonValue::Object(Map::new()));
+        let snapshot_v1 = state_channel
+            .get("snapshot_v1")
+            .cloned()
+            .unwrap_or_else(|| JsonValue::Object(Map::new()));
+        let snapshot_resources = snapshot_v1
+            .get("resources")
+            .cloned()
+            .or_else(|| state_channel.get("resources").cloned())
+            .or_else(|| payload.get("resources").cloned())
+            .unwrap_or_else(|| JsonValue::Object(Map::new()));
+
+        self.world = DetNuri::new();
+        restore_world_resources(self.world.world_mut(), &snapshot_resources)
             .map_err(|err| JsValue::from_str(&format!("restore_state: {err}")))?;
-        if staged.tick_id>0 {
-            self.runner.validate_restored_derived_world(staged.world.world())
-                .map_err(|err|JsValue::from_str(&format!("restore_state: {err}")))?;
-        }
-        crate::input_receipt::validate_alpha_host_dt(staged.input.dt)
-            .map_err(|message| JsValue::from_str(&message))?;
-        let state_hash = current_state_hash(&staged.world, &self.view_prefixes);
-        let view_hash = hash_json_string(&build_view_meta(staged.world.world()));
-        let diag = restore_hash_diags(&payload, &state_hash, &view_hash);
-        let display_outputs = crate::output_display::restore(&payload)
-            .map_err(|err| JsValue::from_str(&err))?;
-        if payload.get("output_display").is_some()
-            && payload["output_display"]["world_state_hash"] != state_hash {
-            return Err(JsValue::from_str("E_OUTPUT_DISPLAY_SNAPSHOT: 표시 정보가 복원한 세계와 다릅니다."));
+
+        self.param_overrides.clear();
+        if let Some(params) = snapshot_v1.get("param_overrides") {
+            let restored = parse_param_overrides(params)
+                .map_err(|err| JsValue::from_str(&format!("restore_state: {err}")))?;
+            self.param_overrides = restored;
         }
 
-        self.world = staged.world;
-        self.param_overrides = staged.param_overrides;
-        self.tick_id = staged.tick_id;
-        self.rng_seed = staged.input.rng_seed;
-        self.input_keys_pressed = staged.input.keys_pressed;
-        self.input_last_key_name = staged.input.last_key_name;
-        self.input_pointer_x_i32 = staged.input.pointer_x_i32;
-        self.input_pointer_y_i32 = staged.input.pointer_y_i32;
-        self.input_dt = staged.input.dt;
+        let tick_id = state_channel
+            .get("tick_id")
+            .or_else(|| payload.get("tick_id"))
+            .and_then(json_to_u64)
+            .unwrap_or(0);
+        self.tick_id = tick_id;
         self.last_patch = None;
+
+        if let Some(input) = state_channel.get("input").or_else(|| payload.get("input")) {
+            restore_input_state(self, input);
+        } else {
+            self.rng_seed = 0;
+            self.input_keys_pressed = 0;
+            self.input_last_key_name.clear();
+            self.input_pointer_x_i32 = 0;
+            self.input_pointer_y_i32 = 0;
+            self.input_dt = Fixed64::from_i64(1);
+        }
         self.pending_ai_injections.clear();
         self.runner.reset_transient_state();
-        self.debug_evaluator = None;
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, json!({"triggered": false, "reasons": []}));
-        self.clear_retained_observation_json();
-        self.last_public_observations = match staged.last_public_observations.into_parent_value() {
-            JsonValue::Array(values)=>values,_=>unreachable!("staged observations are an array"),
-        };
-        self.runner.restore_consumed_keys_pressed(consumed_keys);
-        self.runner.restore_scene_history(staged.scene_history);
-        self.last_bogae_projection=staged.bogae_projection.map(crate::unit_wire::SnapshotJsonOwner::into_parent_value);
-        // Restore the explicitly stored non-world projection, never guess from text.
-        self.display_outputs = display_outputs;
-        self.public_observation_frames = match staged.public_observation_frames.into_parent_value() {
-            JsonValue::Array(values)=>values,_=>unreachable!("staged frames are an array"),
-        };
-        self.public_observation_trace = staged.observation_surface.trace.into_parent_value();
-        self.public_observation_trace_hash = staged.observation_surface.trace_hash;
-        self.public_observation_table_projection = staged.observation_surface.table_projection.into_parent_value();
 
         let (columns, row) = collect_columns_and_row(self.world.world());
-        let mut out = crate::unit_wire::SnapshotJsonOwner::from_value(json!({
+        let observation_manifest = build_observation_manifest(&columns);
+        let state_hash = current_state_hash(&self.world, &self.view_prefixes);
+        let view_hash = hash_json_string(&build_view_meta(self.world.world()));
+        let diag = restore_hash_diags(&payload, &state_hash, &view_hash);
+        let out = json!({
             "ok": true,
             "tick": self.tick_id,
-            "committed_madi": last_committed_madi(&self.public_observation_frames),
             "columns": columns,
             "row": row,
-            "observation_columns": null,
-            "output_rows": null,
-            "public_observation_trace": null,
-            "public_observation_trace_hash": self.public_observation_trace_hash,
-            "public_observation_table_projection": null,
+            "observation_manifest": observation_manifest,
             "state_hash": state_hash,
             "view_hash": view_hash,
             "diag": diag,
-        }));
-        attach_wasm_observation_response(&mut out, self);
-        Ok(JsValue::from_str(&out.compact_text()))
+        });
+        Ok(JsValue::from_str(&out.to_string()))
     }
 
     pub fn inject_ai_action(&mut self, key: &str, value_json: &str) {
@@ -3154,8 +926,184 @@ impl DdnWasmVm {
     }
 }
 
-mod observation_results;
-use observation_results::*;
+fn current_state_hash(world: &DetNuri, view_prefixes: &[String]) -> String {
+    let refs: Vec<&str> = view_prefixes.iter().map(String::as_str).collect();
+    format!(
+        "blake3:{}",
+        world
+            .world()
+            .state_hash_excluding_resource_prefixes(&refs)
+            .to_hex()
+    )
+}
+
+fn hash_json_string(value: &JsonValue) -> String {
+    let canonical = value.to_string();
+    let digest = blake3_hash(canonical.as_bytes());
+    format!("blake3:{}", hex::encode(digest.as_bytes()))
+}
+
+fn restore_hash_diags(
+    payload: &JsonValue,
+    actual_state_hash: &str,
+    actual_view_hash: &str,
+) -> Vec<JsonValue> {
+    let mut diags = Vec::new();
+
+    if let Some(expected_state_hash) = payload.get("state_hash").and_then(JsonValue::as_str) {
+        if expected_state_hash != actual_state_hash {
+            diags.push(json!({
+                "code": "STATE_HASH_MISMATCH",
+                "expected": expected_state_hash,
+                "actual": actual_state_hash,
+                "detail": "복원 후 state_hash 불일치",
+            }));
+        }
+    }
+
+    if let Some(expected_view_hash) = payload.get("view_hash").and_then(JsonValue::as_str) {
+        if expected_view_hash != actual_view_hash {
+            diags.push(json!({
+                "code": "VIEW_HASH_MISMATCH",
+                "expected": expected_view_hash,
+                "actual": actual_view_hash,
+                "detail": "복원 후 view_hash 불일치 (view_meta 변경 가능)",
+            }));
+        }
+    }
+
+    diags
+}
+
+fn wasm_error(code: &str, detail: &str, hint: &str) -> JsValue {
+    let payload = json!({
+        "error": true,
+        "code": code,
+        "detail": detail,
+        "hint": hint,
+    });
+    JsValue::from_str(&payload.to_string())
+}
+
+fn fixed64_from_f64_checked(value: f64) -> Fixed64 {
+    let result = Fixed64::from_f64_lossy(value);
+    #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+    {
+        let roundtrip = result.raw_i64() as f64 / Fixed64::ONE_RAW as f64;
+        if (value - roundtrip).abs() > 1e-10 {
+            web_sys::console::warn_1(
+                &format!("Fixed64 정밀도 손실: {value} -> {roundtrip}").into(),
+            );
+        }
+    }
+    result
+}
+
+fn build_view_meta(world: &ddonirang_core::platform::NuriWorld) -> JsonValue {
+    let mut out = Map::new();
+
+    if let Some(width) = world.get_resource_fixed64(BOGAE_WIDTH_TAG) {
+        out.insert("canvas_width".to_string(), json!(fixed64_to_f64(width)));
+    }
+    if let Some(height) = world.get_resource_fixed64(BOGAE_HEIGHT_TAG) {
+        out.insert("canvas_height".to_string(), json!(fixed64_to_f64(height)));
+    }
+
+    if let Some(draw_list_value) = world.get_resource_value(BOGAE_DRAWLIST_TAG) {
+        if let ResourceValue::List(items) = draw_list_value {
+            let draw_items: Vec<JsonValue> = items
+                .iter()
+                .filter_map(resource_value_to_draw_item)
+                .collect();
+            out.insert("draw_list".to_string(), JsonValue::Array(draw_items));
+            out.insert(
+                "draw_list_meta".to_string(),
+                json!({
+                    "deprecated": true,
+                    "use_instead": "view_meta.space2d",
+                }),
+            );
+        }
+    }
+
+    let mut available_families = Vec::new();
+
+    if let Some(space2d_json) = derive_space2d_from_bogae(world) {
+        if let Ok(space2d) = serde_json::from_str::<JsonValue>(&space2d_json) {
+            out.insert("space2d".to_string(), space2d);
+            available_families.push("space2d");
+        }
+    }
+    if let Some(graph_json) = derive_graph_from_points(world) {
+        if let Ok(graph) = serde_json::from_str::<JsonValue>(&graph_json) {
+            out.insert("graph".to_string(), graph);
+            available_families.push("graph");
+        }
+    }
+
+    let mut graph_hints = Vec::new();
+    for (tag, id, label) in GRAPH_POINTS_TAGS.iter() {
+        let Some(value) = world.get_resource_value(tag) else {
+            continue;
+        };
+        let Some(points) = points_from_resource_value(&value) else {
+            continue;
+        };
+        if points.is_empty() {
+            continue;
+        }
+        graph_hints.push(json!({
+            "series_id": *id,
+            "source": *tag,
+            "y_label": *label,
+            "overlay": true,
+        }));
+    }
+    out.insert("graph_hints".to_string(), JsonValue::Array(graph_hints));
+    append_view_stack_meta(&mut out, &available_families);
+
+    JsonValue::Object(out)
+}
+
+fn append_view_stack_meta(out: &mut Map<String, JsonValue>, available_families: &[&str]) {
+    let Some((primary_family, secondary_families)) = available_families.split_first() else {
+        return;
+    };
+    out.insert(
+        "primary".to_string(),
+        json!({
+            "family": *primary_family,
+            "role": "main",
+        }),
+    );
+    let secondary = secondary_families
+        .iter()
+        .map(|family| {
+            json!({
+                "family": *family,
+                "role": "secondary",
+            })
+        })
+        .collect::<Vec<_>>();
+    out.insert("secondary".to_string(), JsonValue::Array(secondary));
+    out.insert("overlays".to_string(), JsonValue::Array(Vec::new()));
+}
+
+fn collect_streams(world: &ddonirang_core::platform::NuriWorld) -> JsonValue {
+    let mut out = Map::new();
+    let sidecars = collect_stream_sidecars(world);
+    for (tag, value) in world.resource_value_entries() {
+        let meta = sidecars.get(&tag).copied();
+        if !is_stream_resource(&tag, &value, meta.as_ref()) {
+            continue;
+        }
+        let Some(stream) = extract_ring_buffer(&value, meta.as_ref()) else {
+            continue;
+        };
+        out.insert(tag, stream);
+    }
+    JsonValue::Object(out)
+}
 
 #[derive(Clone, Copy, Default)]
 struct StreamMeta {
@@ -3182,26 +1130,1997 @@ impl StreamMeta {
     }
 }
 
-mod stream_projection;
-use stream_projection::*;
-
-#[cfg(test)]
-mod tests;
-
-mod resource_projection;
-use resource_projection::*;
-
-
-
-/// Explicit observation opt-in. Default verification API remains unchanged.
-#[wasm_bindgen]
-pub fn wasm_observe_algebra_source_json(source:&str,source_path:&str)->Result<String,JsValue> {
-    let path=require_wasm_source_path(source_path)?;
-    Ok(crate::proof_workflow::observe_algebra_source(source,path).to_string())
+fn collect_stream_sidecars(
+    world: &ddonirang_core::platform::NuriWorld,
+) -> HashMap<String, StreamMeta> {
+    let mut out: HashMap<String, StreamMeta> = HashMap::new();
+    for (tag, value) in world.resource_fixed64_entries() {
+        let Some((base, kind)) = parse_stream_sidecar_tag(&tag) else {
+            continue;
+        };
+        let numeric = u64::try_from(value.raw_i64()).ok();
+        out.entry(base).or_default().set_from_kind(kind, numeric);
+    }
+    for (tag, value) in world.resource_value_entries() {
+        let Some((base, kind)) = parse_stream_sidecar_tag(&tag) else {
+            continue;
+        };
+        let numeric = resource_value_to_u64(&value);
+        out.entry(base).or_default().set_from_kind(kind, numeric);
+    }
+    out
 }
 
-/// Whole authored artifact observation; saved success is never accepted.
-#[wasm_bindgen]
-pub fn wasm_observe_algebra_project_json(artifact:&str)->Result<String,JsValue> {
-    Ok(crate::proof_workflow::observe_algebra_project(artifact).to_string())
+fn parse_stream_sidecar_tag(tag: &str) -> Option<(String, &'static str)> {
+    const PATTERNS: [(&str, &str); 16] = [
+        ("_stream_capacity", "capacity"),
+        (".stream_capacity", "capacity"),
+        ("_capacity", "capacity"),
+        (".capacity", "capacity"),
+        ("_head", "head"),
+        (".head", "head"),
+        ("_length", "len"),
+        (".length", "len"),
+        ("_len", "len"),
+        (".len", "len"),
+        ("_용량", "capacity"),
+        (".용량", "capacity"),
+        ("_머리", "head"),
+        (".머리", "head"),
+        ("_길이", "len"),
+        (".길이", "len"),
+    ];
+    let lower = tag.to_ascii_lowercase();
+    for (suffix, kind) in PATTERNS {
+        let is_match = if suffix.is_ascii() {
+            lower.ends_with(suffix)
+        } else {
+            tag.ends_with(suffix)
+        };
+        if !is_match {
+            continue;
+        }
+        // "foo_stream_capacity"는 base를 "foo_stream"으로 해석한다.
+        let raw_base = if suffix == "_stream_capacity" {
+            tag.strip_suffix("_capacity").unwrap_or_default()
+        } else if suffix == ".stream_capacity" {
+            tag.strip_suffix(".capacity").unwrap_or_default()
+        } else {
+            tag.strip_suffix(suffix).unwrap_or_default()
+        };
+        let base = raw_base
+            .trim_matches(|c| c == '.' || c == '_' || c == '/')
+            .to_string();
+        if base.is_empty() {
+            continue;
+        }
+        return Some((base, kind));
+    }
+    None
+}
+
+fn is_stream_resource(tag: &str, value: &ResourceValue, sidecar: Option<&StreamMeta>) -> bool {
+    if sidecar.copied().unwrap_or_default().has_any() {
+        return matches!(value, ResourceValue::List(_) | ResourceValue::Map(_));
+    }
+    let lower = tag.to_ascii_lowercase();
+    if lower.contains("stream") || tag.contains("흐름") {
+        return matches!(value, ResourceValue::List(_) | ResourceValue::Map(_));
+    }
+    let ResourceValue::Map(entries) = value else {
+        return false;
+    };
+    let mut has_buffer = false;
+    let mut has_meta = false;
+    for entry in entries.values() {
+        let key = resource_key_to_string(&entry.key);
+        match key.as_str() {
+            "buffer" | "버퍼" => has_buffer = true,
+            "capacity" | "stream_capacity" | "용량" | "head" | "머리" | "len" | "length"
+            | "길이" => has_meta = true,
+            _ => {}
+        }
+    }
+    has_buffer || has_meta
+}
+
+fn extract_ring_buffer(value: &ResourceValue, sidecar: Option<&StreamMeta>) -> Option<JsonValue> {
+    match value {
+        ResourceValue::List(items) => {
+            let side = sidecar.copied().unwrap_or_default();
+            let mut buffer = items.iter().map(resource_value_to_json).collect::<Vec<_>>();
+            let capacity = side
+                .capacity
+                .unwrap_or(items.len() as u64)
+                .max(items.len() as u64);
+            if buffer.len() < capacity as usize {
+                buffer.resize(capacity as usize, JsonValue::Null);
+            }
+            let len = side
+                .len
+                .unwrap_or(items.len() as u64)
+                .min(buffer.len() as u64);
+            let head = if buffer.is_empty() {
+                0
+            } else {
+                side.head
+                    .unwrap_or_else(|| len.saturating_sub(1))
+                    .min(buffer.len().saturating_sub(1) as u64)
+            };
+            Some(json!({
+                "capacity": capacity,
+                "head": head,
+                "len": len,
+                "buffer": JsonValue::Array(buffer),
+            }))
+        }
+        ResourceValue::Map(entries) => {
+            let side = sidecar.copied().unwrap_or_default();
+            let mut buffer_json: Option<Vec<JsonValue>> = None;
+            let mut capacity: Option<u64> = None;
+            let mut head: Option<u64> = None;
+            let mut len: Option<u64> = None;
+
+            for entry in entries.values() {
+                let key = resource_key_to_string(&entry.key);
+                match key.as_str() {
+                    "buffer" | "버퍼" => {
+                        buffer_json = match &entry.value {
+                            ResourceValue::List(items) => {
+                                Some(items.iter().map(resource_value_to_json).collect::<Vec<_>>())
+                            }
+                            other => Some(vec![resource_value_to_json(other)]),
+                        };
+                    }
+                    "capacity" | "stream_capacity" | "용량" => {
+                        capacity = resource_value_to_u64(&entry.value);
+                    }
+                    "head" | "머리" => {
+                        head = resource_value_to_u64(&entry.value);
+                    }
+                    "len" | "length" | "길이" => {
+                        len = resource_value_to_u64(&entry.value);
+                    }
+                    _ => {}
+                }
+            }
+            if capacity.is_none() {
+                capacity = side.capacity;
+            }
+            if head.is_none() {
+                head = side.head;
+            }
+            if len.is_none() {
+                len = side.len;
+            }
+
+            let mut buffer = buffer_json.unwrap_or_default();
+            let cap = capacity.unwrap_or(buffer.len() as u64);
+            let cap_clamped = cap.max(buffer.len() as u64);
+            if buffer.len() < cap_clamped as usize {
+                buffer.resize(cap_clamped as usize, JsonValue::Null);
+            }
+            let raw_len = len.unwrap_or(buffer.len() as u64);
+            let safe_len = raw_len.min(buffer.len() as u64);
+            let safe_head = head
+                .unwrap_or_else(|| safe_len.saturating_sub(1))
+                .min(buffer.len().saturating_sub(1) as u64);
+
+            Some(json!({
+                "capacity": cap_clamped,
+                "head": if buffer.is_empty() { 0 } else { safe_head },
+                "len": safe_len,
+                "buffer": buffer,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn resource_value_to_u64(value: &ResourceValue) -> Option<u64> {
+    match value {
+        ResourceValue::Fixed64(v) => u64::try_from(v.raw_i64()).ok(),
+        ResourceValue::Unit(v) => u64::try_from(v.value.raw_i64()).ok(),
+        ResourceValue::Bool(v) => Some(if *v { 1 } else { 0 }),
+        ResourceValue::String(s) => s.parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const SAMPLE_MAEGIM_SOURCE: &str = r#"
+채비 {
+  g:수 = (9.8) 매김 {
+    범위: 1..20.
+    간격: 0.1.
+  }.
+  theta0:수 <- (0.5) 매김 {
+    범위: -1.2..1.2.
+    분할수: 24.
+  }.
+}.
+"#;
+
+    const SAMPLE_GUSEONG_SOURCE: &str = r#"
+짜임 {
+  형식: 진자_틀.
+  입력 {
+    기준점: (수,수) <- (0.0, 0.0).
+  }.
+  출력 {
+    끝점: (수,수) <- (0.0, 0.0).
+  }.
+}.
+
+짜임 {
+  형식: 물체_틀.
+  입력 {
+    붙는점: (수,수) <- (0.0, 0.0).
+  }.
+  출력 {
+    꼭짓점: (수,수) <- (0.0, 0.0).
+  }.
+}.
+
+a <- (L=1.0)인 진자_틀.
+b <- (L=0.8)인 물체_틀.
+a.기준점 <- b.꼭짓점.
+"#;
+
+    const SAMPLE_ALRIM_SOURCE: &str = r#"
+"jump"라는 알림이 오면 {
+  y <- 1.
+}.
+
+매틱:움직씨 = {
+  "tick"라는 알림이 오면 {
+    t <- t + 1.
+  }.
+}.
+
+"reset"라는 알림이 오면 {
+  y <- 0.
+}.
+"#;
+
+    const SAMPLE_BLOCK_EDITOR_SOURCE: &str = r#"
+채비 {
+  g:수 = (9.8) 매김 {
+    범위: 1..20.
+    간격: 0.1.
+  }.
+  t:변수 <- 0.
+  안내:글 = "초기".
+}.
+
+(시작)할때 {
+  안내 보여주기.
+}.
+
+(매마디)마다 {
+  t <- t + 1.
+  t < 3 일때 {
+    t 보여주기.
+  } 아니면 {
+    g 보여주기.
+  }.
+}.
+
+(x) x목록에 대해 {
+  고르기:
+    { x < 1 }인것: {
+      "low" 보여주기.
+    }
+    아니면: {
+      "high" 보여주기.
+    }.
+}.
+
+고르기:
+  t < 10 인 경우 {
+    "small" 보여주기.
+  }
+  모든 경우 다룸.
+
+되풀이 {
+  "tick" 보여주기.
+}.
+
+너머 {
+  "side" 보여주기.
+}.
+
+{ t < 2 }인것 동안 {
+  t <- t + 1.
+}.
+
+{ t == 2 }인것 바탕으로 아니면 {
+  "bad" 보여주기.
+} 맞으면 {
+  "ok" 보여주기.
+}.
+
+{ t >= 0 }인것 다짐하고(알림) 아니면 {
+  "warn" 보여주기.
+}.
+
+?? {
+  "prompt" 보여주기.
+}
+
+"answer" ??: {
+  "after" 보여주기.
+}
+
+{ t >= 0 }인것 ??
+?? {
+  "cond" 보여주기.
+}
+
+??:
+  { t < 1 }인것: {
+    "choose-low" 보여주기.
+  }
+??: {
+    "choose-else" 보여주기.
+  }
+
+(기준:수 = 1) 판정:움직씨 = {
+  기준 되돌림.
+}.
+
+기상청:임자 = {
+  기상특보를 받으면 {
+    알림.이름 보여주기.
+  }.
+
+  (정보 정보.온도 > 40)인 기상특보를 받으면 {
+    (기상청)의 (온도:정보.온도) 경보 ~~> 제.
+  }.
+
+  (알림 알림.이름 == "경보")인 알림을 받으면 {
+    알림.정보.온도 보여주기.
+  }.
+}.
+
+"tick"라는 알림이 오면 {
+  "evt" 보여주기.
+}
+
+보개로 그려.
+
+(매마디)마다 {
+  t 톺아보기.
+  되풀이 {
+    t <- t + 1.
+    { t > 0 }인것 일때 {
+      멈추기.
+    }.
+  }.
+}
+
+실행정책 {
+  실행모드: 일반.
+  효과정책: 허용.
+}.
+
+짜임 {
+  형식: 점_틀.
+  입력 {
+    시작점: (수,수) <- (0.0, 0.0).
+  }.
+  출력 {
+    끝점: (수,수) <- (0.0, 0.0).
+  }.
+}.
+
+테스트:움직씨 = {
+  보개마당 {
+    #자막("정본 테스트").
+  }.
+}.
+
+() 증명.
+"#;
+
+    const WAVE1_LESSON_PATHS: &[&str] = &[
+        "docs/ssot/pack/edu_phys_p001_05_projectile_xy/lesson.ddn",
+        "docs/ssot/pack/edu_econ_e030_01_cobweb_price_time_series/lesson.ddn",
+        "docs/ssot/pack/edu_phys_p004_04_rc_charging_Vc_t/lesson.ddn",
+        "docs/ssot/pack/edu_econ_e009_04_tax_incidence_tau_pc/lesson.ddn",
+        "docs/ssot/pack/edu_math_m001_04_riemann_sum_integral_x2/lesson.ddn",
+    ];
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .to_path_buf()
+    }
+
+    fn wave1_lessons() -> Vec<(&'static str, String)> {
+        let root = repo_root();
+        WAVE1_LESSON_PATHS
+            .iter()
+            .map(|rel| {
+                let abs = root.join(rel);
+                let text = fs::read_to_string(&abs).unwrap_or_else(|err| {
+                    panic!("wave1 lesson read 실패: {} ({err})", abs.display())
+                });
+                (*rel, text)
+            })
+            .collect()
+    }
+
+    fn cli_canon_output(source: &str) -> crate::canon::CanonOutput {
+        crate::canon::canonicalize(source, false).expect("cli canon")
+    }
+
+    fn cli_like_exec_policy_emit(source: &str) -> String {
+        if !crate::canon::has_exec_policy_surface(source) {
+            "{}\n".to_string()
+        } else {
+            cli_canon_output(source).exec_policy_map_json
+        }
+    }
+
+    #[test]
+    fn wasm_canon_flat_json_matches_cli_canon_surface() {
+        let flat_json = wasm_canon_flat_json(SAMPLE_GUSEONG_SOURCE).expect("wasm flat json");
+        assert!(flat_json.contains("\"schema\": \"ddn.guseong_flatten_plan.v1\""));
+        assert!(flat_json.contains("\"name\": \"a\""));
+        assert!(flat_json.contains("\"name\": \"b\""));
+        assert!(flat_json.contains("\"dst_port\": \"기준점\""));
+    }
+
+    #[test]
+    fn wasm_canon_flat_json_exact_parity_with_cli_output() {
+        let wasm = wasm_canon_flat_json(SAMPLE_GUSEONG_SOURCE).expect("wasm flat json");
+        let cli = cli_canon_output(SAMPLE_GUSEONG_SOURCE).guseong_flat_json;
+        assert_eq!(wasm, cli);
+    }
+
+    #[test]
+    fn wasm_canon_boim_surface_is_not_legacy() {
+        let source = r#"
+(매마디)마다 {
+  n <- 1.
+  보임 {
+    n: n.
+  }.
+}.
+"#;
+        assert!(!crate::canon::has_legacy_boim_surface(source));
+        assert!(!crate::canon::has_legacy_boim_surface(
+            SAMPLE_GUSEONG_SOURCE
+        ));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn wasm_vm_constructor_build_info_contains_pkg() {
+        let vm = DdnWasmVm::new(SAMPLE_GUSEONG_SOURCE).expect("vm constructor");
+        assert!(vm.get_build_info().contains("pkg="));
+    }
+
+    #[test]
+    fn wasm_canon_maegim_plan_matches_cli_canon_surface() {
+        let maegim_json = wasm_canon_maegim_plan(SAMPLE_MAEGIM_SOURCE).expect("wasm maegim plan");
+        assert!(maegim_json.contains("\"schema\": \"ddn.maegim_control_plan.v1\""));
+        assert!(maegim_json.contains("\"name\": \"g\""));
+        assert!(maegim_json.contains("\"name\": \"theta0\""));
+        assert!(maegim_json.contains("\"split_count_expr_canon\": \"24\""));
+    }
+
+    #[test]
+    fn wasm_canon_maegim_plan_exact_parity_with_cli_output() {
+        let wasm = wasm_canon_maegim_plan(SAMPLE_MAEGIM_SOURCE).expect("wasm maegim plan");
+        let cli = cli_canon_output(SAMPLE_MAEGIM_SOURCE).maegim_control_json;
+        assert_eq!(wasm, cli);
+    }
+
+    #[test]
+    fn wasm_canon_alrim_plan_matches_cli_canon_surface() {
+        let alrim_json = wasm_canon_alrim_plan(SAMPLE_ALRIM_SOURCE).expect("wasm alrim plan");
+        assert!(alrim_json.contains("\"schema\": \"ddn.alrim_event_plan.v1\""));
+        assert!(alrim_json.contains("\"kind\": \"jump\""));
+        assert!(alrim_json.contains("\"kind\": \"tick\""));
+        assert!(alrim_json.contains("\"scope\": \"root/seed:매틱\""));
+    }
+
+    #[test]
+    fn wasm_canon_alrim_plan_exact_parity_with_cli_output() {
+        let wasm = wasm_canon_alrim_plan(SAMPLE_ALRIM_SOURCE).expect("wasm alrim plan");
+        let cli = cli_canon_output(SAMPLE_ALRIM_SOURCE).alrim_plan_json;
+        assert_eq!(wasm, cli);
+    }
+
+    #[test]
+    fn wasm_canon_exec_policy_map_uses_empty_fast_path_without_surface() {
+        let source = r#"
+채비 {
+  x:수 <- 1.
+}.
+"#;
+        let exec_json = wasm_canon_exec_policy_map(source).expect("wasm exec policy map");
+        assert_eq!(exec_json.trim(), "{}");
+    }
+
+    #[test]
+    fn wasm_canon_exec_policy_map_exact_parity_with_cli_emit_semantics_without_surface() {
+        let source = r#"
+채비 {
+  x:수 <- 1.
+}.
+"#;
+        let wasm = wasm_canon_exec_policy_map(source).expect("wasm exec policy map");
+        let cli_like = cli_like_exec_policy_emit(source);
+        assert_eq!(wasm, cli_like);
+    }
+
+    #[test]
+    fn wasm_canon_exec_policy_map_emits_schema_with_surface() {
+        let source = r#"
+너머 {
+  실행모드: 일반.
+  효과정책: 허용.
+}.
+"#;
+        let exec_json = wasm_canon_exec_policy_map(source).expect("wasm exec policy map");
+        assert!(exec_json.contains("\"schema\": \"ddn.exec_policy_effect_map.v1\""));
+        assert_ne!(exec_json.trim(), "{}");
+    }
+
+    #[test]
+    fn wasm_canon_exec_policy_map_exact_parity_with_cli_emit_semantics_with_surface() {
+        let source = r#"
+너머 {
+  실행모드: 일반.
+  효과정책: 허용.
+}.
+"#;
+        let wasm = wasm_canon_exec_policy_map(source).expect("wasm exec policy map");
+        let cli_like = cli_like_exec_policy_emit(source);
+        assert_eq!(wasm, cli_like);
+    }
+
+    #[test]
+    fn wasm_canon_wave1_flat_json_exact_parity_with_cli_output() {
+        for (lesson_path, source) in wave1_lessons() {
+            let wasm = wasm_canon_flat_json(&source).expect("wasm flat json");
+            let cli = cli_canon_output(&source).guseong_flat_json;
+            assert_eq!(wasm, cli, "wave1 flat parity mismatch: {lesson_path}");
+        }
+    }
+
+    #[test]
+    fn wasm_canon_wave1_maegim_plan_exact_parity_with_cli_output() {
+        for (lesson_path, source) in wave1_lessons() {
+            let wasm = wasm_canon_maegim_plan(&source).expect("wasm maegim plan");
+            let cli = cli_canon_output(&source).maegim_control_json;
+            assert_eq!(wasm, cli, "wave1 maegim parity mismatch: {lesson_path}");
+        }
+    }
+
+    #[test]
+    fn wasm_canon_wave1_alrim_plan_exact_parity_with_cli_output() {
+        for (lesson_path, source) in wave1_lessons() {
+            let wasm = wasm_canon_alrim_plan(&source).expect("wasm alrim plan");
+            let cli = cli_canon_output(&source).alrim_plan_json;
+            assert_eq!(wasm, cli, "wave1 alrim parity mismatch: {lesson_path}");
+        }
+    }
+
+    #[test]
+    fn wasm_canon_wave1_exec_policy_map_exact_parity_with_cli_emit_semantics() {
+        for (lesson_path, source) in wave1_lessons() {
+            let wasm = wasm_canon_exec_policy_map(&source).expect("wasm exec policy map");
+            let cli_like = cli_like_exec_policy_emit(&source);
+            assert_eq!(wasm, cli_like, "wave1 exec parity mismatch: {lesson_path}");
+        }
+    }
+
+    #[test]
+    fn wasm_canon_block_editor_plan_matches_cli_canon_surface() {
+        let block_json =
+            wasm_canon_block_editor_plan(SAMPLE_BLOCK_EDITOR_SOURCE).expect("wasm block plan");
+        assert!(block_json.contains("\"schema\": \"ddn.block_editor_plan.v1\""));
+        assert!(block_json.contains("\"kind\": \"charim_block\""));
+        assert!(block_json.contains("\"kind\": \"hook_start\""));
+        assert!(block_json.contains("\"kind\": \"hook_tick\""));
+        assert!(block_json.contains("\"kind\": \"if_else\""));
+        assert!(block_json.contains("\"kind\": \"for_each\""));
+        assert!(block_json.contains("\"kind\": \"choose_else\""));
+        assert!(block_json.contains("\"kind\": \"choose_exhaustive\""));
+        assert!(block_json.contains("\"exhaustive\": \"true\""));
+        assert!(block_json.contains("\"kind\": \"repeat\""));
+        assert!(block_json.contains("\"kind\": \"open_block\""));
+        assert!(block_json.contains("\"kind\": \"while_block\""));
+        assert!(block_json.contains("\"kind\": \"contract_guard\""));
+        assert!(block_json.contains("\"kind\": \"prompt_block\""));
+        assert!(block_json.contains("\"kind\": \"prompt_after\""));
+        assert!(block_json.contains("\"kind\": \"prompt_condition\""));
+        assert!(block_json.contains("\"kind\": \"prompt_choose\""));
+        assert!(block_json.contains("\"kind\": \"seed_def\""));
+        assert!(block_json.contains("\"kind\": \"receive_block\""));
+        assert!(block_json.contains("\"kind\": \"event_react\""));
+        assert!(block_json.contains("\"kind\": \"send_signal\""));
+        assert!(block_json.contains("\"kind\": \"return_value\""));
+        assert!(block_json.contains("\"kind\": \"inspect_value\""));
+        assert!(block_json.contains("\"kind\": \"bogae_draw\""));
+        assert!(block_json.contains("\"kind\": \"break_loop\""));
+        assert!(block_json.contains("\"kind\": \"bogae_madang_block\""));
+        assert!(block_json.contains("\"kind\": \"exec_policy_block\""));
+        assert!(block_json.contains("\"kind\": \"jjaim_block\""));
+        assert!(block_json.contains("\"kind\": \"expr_stmt\""));
+        assert!(block_json.contains("\"exprs\": {"));
+        assert!(block_json.contains("\"kind\": \"call\""));
+        assert!(block_json.contains("\"kind\": \"binding\""));
+    }
+
+    #[test]
+    fn wasm_canon_block_editor_plan_preserves_authoring_hooks() {
+        let source = r#"
+채비 {
+  t:변수 <- 0.
+}.
+
+(시작)할때 {
+  t 보여주기.
+}.
+
+(매마디)마다 {
+  t <- t + 1.
+}.
+"#;
+        let block_json = wasm_canon_block_editor_plan(source).expect("wasm block plan");
+        assert!(block_json.contains("\"kind\": \"charim_block\""));
+        assert!(block_json.contains("\"kind\": \"hook_start\""));
+        assert!(block_json.contains("\"kind\": \"hook_tick\""));
+        assert!(!block_json.contains("\"kind\": \"seed_def\""));
+    }
+
+    #[test]
+    fn parse_stream_sidecar_tag_supports_ascii_and_ko_suffix() {
+        assert_eq!(
+            parse_stream_sidecar_tag("energy_stream_head"),
+            Some(("energy_stream".to_string(), "head"))
+        );
+        assert_eq!(
+            parse_stream_sidecar_tag("energy_stream_capacity"),
+            Some(("energy_stream".to_string(), "capacity"))
+        );
+        assert_eq!(
+            parse_stream_sidecar_tag("가격흐름_길이"),
+            Some(("가격흐름".to_string(), "len"))
+        );
+        assert_eq!(parse_stream_sidecar_tag("plain_value"), None);
+    }
+
+    #[test]
+    fn extract_ring_buffer_list_merges_sidecar_meta() {
+        let value = ResourceValue::List(vec![
+            ResourceValue::Fixed64(Fixed64::from_i64(10)),
+            ResourceValue::Fixed64(Fixed64::from_i64(20)),
+        ]);
+        let meta = StreamMeta {
+            capacity: Some(4),
+            head: Some(1),
+            len: Some(2),
+        };
+        let stream = extract_ring_buffer(&value, Some(&meta)).expect("stream json");
+        let obj = stream.as_object().expect("object");
+        assert_eq!(obj.get("capacity").and_then(JsonValue::as_u64), Some(4));
+        assert_eq!(obj.get("head").and_then(JsonValue::as_u64), Some(1));
+        assert_eq!(obj.get("len").and_then(JsonValue::as_u64), Some(2));
+        let buffer = obj
+            .get("buffer")
+            .and_then(JsonValue::as_array)
+            .expect("buffer array");
+        assert_eq!(buffer.len(), 4);
+        assert!(buffer[2].is_null());
+        assert!(buffer[3].is_null());
+    }
+
+    #[test]
+    fn state_hash_is_stable_when_only_view_resource_changes() {
+        let mut world = DetNuri::new();
+        world
+            .world_mut()
+            .set_resource_fixed64("경제.자본".to_string(), Fixed64::from_i64(1));
+        world
+            .world_mut()
+            .set_resource_fixed64(BOGAE_WIDTH_TAG.to_string(), Fixed64::from_i64(640));
+
+        let view_prefixes = DEFAULT_VIEW_PREFIXES
+            .iter()
+            .map(|prefix| (*prefix).to_string())
+            .collect::<Vec<_>>();
+        let state_hash_a = current_state_hash(&world, &view_prefixes);
+        let view_hash_a = hash_json_string(&build_view_meta(world.world()));
+
+        world
+            .world_mut()
+            .set_resource_fixed64(BOGAE_WIDTH_TAG.to_string(), Fixed64::from_i64(800));
+        let state_hash_b = current_state_hash(&world, &view_prefixes);
+        let view_hash_b = hash_json_string(&build_view_meta(world.world()));
+
+        assert_eq!(state_hash_a, state_hash_b);
+        assert_ne!(view_hash_a, view_hash_b);
+    }
+
+    fn point_resource(x: i64, y: i64) -> ResourceValue {
+        ResourceValue::List(vec![
+            ResourceValue::Fixed64(Fixed64::from_i64(x)),
+            ResourceValue::Fixed64(Fixed64::from_i64(y)),
+        ])
+    }
+
+    fn draw_item_resource(kind: &str) -> ResourceValue {
+        ResourceValue::Map(BTreeMap::from([
+            (
+                "kind".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("kind".to_string()),
+                    value: ResourceValue::String(kind.to_string()),
+                },
+            ),
+            (
+                "x".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("x".to_string()),
+                    value: ResourceValue::Fixed64(Fixed64::from_i64(0)),
+                },
+            ),
+            (
+                "y".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("y".to_string()),
+                    value: ResourceValue::Fixed64(Fixed64::from_i64(0)),
+                },
+            ),
+            (
+                "r".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("r".to_string()),
+                    value: ResourceValue::Fixed64(Fixed64::from_i64(1)),
+                },
+            ),
+        ]))
+    }
+
+    #[test]
+    fn build_view_meta_emits_primary_and_secondary_stack() {
+        let mut world = DetNuri::new();
+        world.world_mut().set_resource_value(
+            BOGAE_DRAWLIST_TAG.to_string(),
+            ResourceValue::List(vec![draw_item_resource("circle")]),
+        );
+        world.world_mut().set_resource_value(
+            "그래프_점목록_f".to_string(),
+            ResourceValue::List(vec![point_resource(0, 1), point_resource(1, 2)]),
+        );
+
+        let view_meta = build_view_meta(world.world());
+        let obj = view_meta.as_object().expect("view_meta object");
+
+        assert_eq!(
+            obj.get("primary")
+                .and_then(JsonValue::as_object)
+                .and_then(|row| row.get("family"))
+                .and_then(JsonValue::as_str),
+            Some("space2d")
+        );
+        let secondary = obj
+            .get("secondary")
+            .and_then(JsonValue::as_array)
+            .expect("secondary array");
+        assert_eq!(secondary.len(), 1);
+        assert_eq!(
+            secondary[0]
+                .as_object()
+                .and_then(|row| row.get("family"))
+                .and_then(JsonValue::as_str),
+            Some("graph")
+        );
+        assert_eq!(
+            obj.get("overlays")
+                .and_then(JsonValue::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn build_view_meta_graph_only_sets_graph_primary() {
+        let mut world = DetNuri::new();
+        world.world_mut().set_resource_value(
+            "그래프_점목록_f".to_string(),
+            ResourceValue::List(vec![point_resource(0, 1), point_resource(1, 2)]),
+        );
+
+        let view_meta = build_view_meta(world.world());
+        let obj = view_meta.as_object().expect("view_meta object");
+
+        assert_eq!(
+            obj.get("primary")
+                .and_then(JsonValue::as_object)
+                .and_then(|row| row.get("family"))
+                .and_then(JsonValue::as_str),
+            Some("graph")
+        );
+        assert_eq!(
+            obj.get("secondary")
+                .and_then(JsonValue::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn serialize_world_resources_emits_value_json_alongside_value_keys() {
+        let mut world = DetNuri::new();
+        world.world_mut().set_resource_value(
+            "묶음값".to_string(),
+            ResourceValue::Map(BTreeMap::from([
+                (
+                    "x".to_string(),
+                    ResourceMapEntry {
+                        key: ResourceValue::String("x".to_string()),
+                        value: ResourceValue::Fixed64(Fixed64::from_i64(1)),
+                    },
+                ),
+                (
+                    "ok".to_string(),
+                    ResourceMapEntry {
+                        key: ResourceValue::String("ok".to_string()),
+                        value: ResourceValue::Bool(true),
+                    },
+                ),
+            ])),
+        );
+
+        let resources = serialize_world_resources(world.world());
+        let root = resources.as_object().expect("resources object");
+        let value = root
+            .get("value")
+            .and_then(JsonValue::as_object)
+            .expect("value map");
+        let value_json = root
+            .get("value_json")
+            .and_then(JsonValue::as_object)
+            .expect("value_json map");
+
+        assert!(value.get("묶음값").and_then(JsonValue::as_str).is_some());
+        let row = value_json
+            .get("묶음값")
+            .and_then(JsonValue::as_object)
+            .expect("value_json row");
+        assert_eq!(row.get("x").and_then(JsonValue::as_f64), Some(1.0));
+        assert_eq!(row.get("ok").and_then(JsonValue::as_bool), Some(true));
+    }
+
+    #[test]
+    fn serialize_patch_set_resource_value_emits_value_json_payload() {
+        let mut patch = Patch::default();
+        patch.ops.push(PatchOp::SetResourceValue {
+            tag: "리스트".to_string(),
+            value: ResourceValue::List(vec![
+                ResourceValue::Fixed64(Fixed64::from_i64(1)),
+                ResourceValue::String("둘".to_string()),
+            ]),
+        });
+
+        let json = serialize_patch(&patch);
+        let rows = json.as_array().expect("patch array");
+        assert_eq!(rows.len(), 1);
+        let row = rows[0].as_object().expect("patch row");
+        assert_eq!(
+            row.get("op").and_then(JsonValue::as_str),
+            Some("set_resource_value")
+        );
+        assert_eq!(row.get("tag").and_then(JsonValue::as_str), Some("리스트"));
+        let value_json = row
+            .get("value_json")
+            .and_then(JsonValue::as_array)
+            .expect("value_json array");
+        assert_eq!(value_json.len(), 2);
+        assert_eq!(value_json[0].as_f64(), Some(1.0));
+        assert_eq!(value_json[1].as_str(), Some("둘"));
+    }
+
+    #[test]
+    fn restore_hash_diags_detect_mismatch_codes() {
+        let payload = json!({
+            "state_hash": "blake3:expected-state",
+            "view_hash": "blake3:expected-view",
+        });
+        let diags = restore_hash_diags(&payload, "blake3:actual-state", "blake3:actual-view");
+        assert_eq!(diags.len(), 2);
+        let codes = diags
+            .iter()
+            .filter_map(|diag| diag.get("code").and_then(JsonValue::as_str))
+            .collect::<Vec<_>>();
+        assert!(codes.contains(&"STATE_HASH_MISMATCH"));
+        assert!(codes.contains(&"VIEW_HASH_MISMATCH"));
+    }
+
+    #[test]
+    fn resource_value_to_draw_item_maps_layer_index_aliases() {
+        let draw_item = ResourceValue::Map(BTreeMap::from([
+            (
+                "kind".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("kind".to_string()),
+                    value: ResourceValue::String("polygon".to_string()),
+                },
+            ),
+            (
+                "레이어".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("레이어".to_string()),
+                    value: ResourceValue::Fixed64(Fixed64::from_i64(3)),
+                },
+            ),
+            (
+                "fill".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("fill".to_string()),
+                    value: ResourceValue::String("#f59e0b".to_string()),
+                },
+            ),
+        ]));
+        let json = resource_value_to_draw_item(&draw_item).expect("draw item json");
+        let obj = json.as_object().expect("draw item object");
+        assert_eq!(obj.get("kind").and_then(JsonValue::as_str), Some("polygon"));
+        assert_eq!(
+            obj.get("layer_index").and_then(JsonValue::as_f64),
+            Some(3.0)
+        );
+        assert_eq!(obj.get("fill").and_then(JsonValue::as_str), Some("#f59e0b"));
+    }
+
+    #[test]
+    fn resource_value_to_draw_item_maps_group_id_aliases() {
+        let draw_item = ResourceValue::Map(BTreeMap::from([
+            (
+                "kind".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("kind".to_string()),
+                    value: ResourceValue::String("polyline".to_string()),
+                },
+            ),
+            (
+                "그룹".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("그룹".to_string()),
+                    value: ResourceValue::String("pendulum.path".to_string()),
+                },
+            ),
+            (
+                "stroke".to_string(),
+                ResourceMapEntry {
+                    key: ResourceValue::String("stroke".to_string()),
+                    value: ResourceValue::String("#22c55e".to_string()),
+                },
+            ),
+        ]));
+        let json = resource_value_to_draw_item(&draw_item).expect("draw item json");
+        let obj = json.as_object().expect("draw item object");
+        assert_eq!(
+            obj.get("kind").and_then(JsonValue::as_str),
+            Some("polyline")
+        );
+        assert_eq!(
+            obj.get("group_id").and_then(JsonValue::as_str),
+            Some("pendulum.path")
+        );
+        assert_eq!(
+            obj.get("stroke").and_then(JsonValue::as_str),
+            Some("#22c55e")
+        );
+    }
+}
+
+fn serialize_param_overrides(params: &BTreeMap<String, Value>) -> JsonValue {
+    let mut out = Map::new();
+    for (key, value) in params {
+        let raw = match value {
+            Value::Fixed64(v) => json!(fixed64_to_f64(*v)),
+            Value::Bool(v) => JsonValue::Bool(*v),
+            Value::String(v) => JsonValue::String(v.clone()),
+            _ => continue,
+        };
+        out.insert(key.clone(), raw);
+    }
+    JsonValue::Object(out)
+}
+
+fn parse_param_overrides(payload: &JsonValue) -> Result<BTreeMap<String, Value>, String> {
+    let mut out = BTreeMap::new();
+    let JsonValue::Object(obj) = payload else {
+        return Ok(out);
+    };
+    for (key, value) in obj {
+        let parsed = match value {
+            JsonValue::Bool(v) => Value::Bool(*v),
+            JsonValue::String(v) => Value::String(v.clone()),
+            JsonValue::Number(_) => {
+                let n = value
+                    .as_f64()
+                    .ok_or_else(|| format!("param_overrides[{key}] 숫자 파싱 실패"))?;
+                if !n.is_finite() {
+                    return Err(format!("param_overrides[{key}] 유한 숫자가 아닙니다"));
+                }
+                Value::Fixed64(fixed64_from_f64_checked(n))
+            }
+            _ => continue,
+        };
+        out.insert(key.clone(), parsed);
+    }
+    Ok(out)
+}
+
+fn serialize_world_resources_snapshot(world: &ddonirang_core::platform::NuriWorld) -> JsonValue {
+    let mut out = Map::new();
+
+    let mut json_map = Map::new();
+    for (tag, value) in world.resource_json_entries() {
+        json_map.insert(tag, JsonValue::String(value));
+    }
+    out.insert("json".to_string(), JsonValue::Object(json_map));
+
+    let mut fixed_map = Map::new();
+    for (tag, value) in world.resource_fixed64_entries() {
+        fixed_map.insert(tag, JsonValue::String(value.to_string()));
+    }
+    out.insert("fixed64".to_string(), JsonValue::Object(fixed_map));
+
+    let mut handle_map = Map::new();
+    for (tag, handle) in world.resource_handle_entries() {
+        handle_map.insert(tag, JsonValue::String(handle_to_string(handle)));
+    }
+    out.insert("handle".to_string(), JsonValue::Object(handle_map));
+
+    let mut value_det = Map::new();
+    for (tag, value) in world.resource_value_entries() {
+        value_det.insert(tag, resource_value_to_detjson(&value));
+    }
+    out.insert("value_det".to_string(), JsonValue::Object(value_det));
+
+    JsonValue::Object(out)
+}
+
+fn restore_world_resources(
+    world: &mut ddonirang_core::platform::NuriWorld,
+    resources: &JsonValue,
+) -> Result<(), String> {
+    let JsonValue::Object(root) = resources else {
+        return Ok(());
+    };
+
+    if let Some(JsonValue::Object(json_map)) = root.get("json") {
+        for (tag, value) in json_map {
+            if let Some(raw) = value.as_str() {
+                world.set_resource_json(tag.clone(), raw.to_string());
+            }
+        }
+    }
+
+    if let Some(JsonValue::Object(fixed_map)) = root.get("fixed64") {
+        for (tag, value) in fixed_map {
+            let parsed =
+                json_to_fixed64(value).ok_or_else(|| format!("fixed64[{tag}] 파싱 실패"))?;
+            world.set_resource_fixed64(tag.clone(), parsed);
+        }
+    }
+
+    if let Some(JsonValue::Object(handle_map)) = root.get("handle") {
+        for (tag, value) in handle_map {
+            let raw = match value {
+                JsonValue::String(s) => parse_handle_string(s)?,
+                JsonValue::Number(n) => n
+                    .as_u64()
+                    .ok_or_else(|| format!("handle[{tag}] 파싱 실패"))?,
+                _ => return Err(format!("handle[{tag}] 형식 오류")),
+            };
+            world.set_resource_handle(tag.clone(), ResourceHandle::from_raw(raw));
+        }
+    }
+
+    if let Some(JsonValue::Object(value_map)) = root.get("value_det") {
+        for (tag, value) in value_map {
+            let parsed = resource_value_from_detjson(value)?;
+            world.set_resource_value(tag.clone(), parsed);
+        }
+    }
+
+    Ok(())
+}
+
+fn json_to_fixed64(value: &JsonValue) -> Option<Fixed64> {
+    match value {
+        JsonValue::Number(n) => n.as_f64().map(fixed64_from_f64_checked),
+        JsonValue::String(s) => Fixed64::parse_decimal(s),
+        _ => None,
+    }
+}
+
+fn parse_handle_string(text: &str) -> Result<u64, String> {
+    let trimmed = text.trim();
+    let without_handle = trimmed.strip_prefix("handle:").unwrap_or(trimmed);
+    let hex = without_handle
+        .strip_prefix("자원#")
+        .unwrap_or(without_handle);
+    u64::from_str_radix(hex, 16).map_err(|_| format!("handle 파싱 실패: {text}"))
+}
+
+fn resource_value_to_detjson(value: &ResourceValue) -> JsonValue {
+    match value {
+        ResourceValue::None => json!({ "type": "none" }),
+        ResourceValue::Bool(v) => json!({ "type": "bool", "value": v }),
+        ResourceValue::Fixed64(v) => json!({ "type": "fixed64", "value": fixed64_to_f64(*v) }),
+        ResourceValue::Unit(v) => json!({ "type": "fixed64", "value": fixed64_to_f64(v.value) }),
+        ResourceValue::String(v) => json!({ "type": "string", "value": v }),
+        ResourceValue::ResourceHandle(v) => {
+            json!({ "type": "handle", "value": handle_to_string(*v) })
+        }
+        ResourceValue::List(items) => json!({
+            "type": "list",
+            "items": items.iter().map(resource_value_to_detjson).collect::<Vec<_>>(),
+        }),
+        ResourceValue::Set(items) => json!({
+            "type": "set",
+            "items": items.values().map(resource_value_to_detjson).collect::<Vec<_>>(),
+        }),
+        ResourceValue::Map(entries) => {
+            let rows: Vec<JsonValue> = entries
+                .values()
+                .map(|entry| {
+                    json!({
+                        "key": resource_value_to_detjson(&entry.key),
+                        "value": resource_value_to_detjson(&entry.value),
+                    })
+                })
+                .collect();
+            json!({ "type": "map", "entries": rows })
+        }
+    }
+}
+
+fn resource_value_from_detjson(payload: &JsonValue) -> Result<ResourceValue, String> {
+    let JsonValue::Object(obj) = payload else {
+        return Err("value_det 형식 오류(object 아님)".to_string());
+    };
+    let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+    match kind {
+        "none" => Ok(ResourceValue::None),
+        "bool" => Ok(ResourceValue::Bool(
+            obj.get("value").and_then(|v| v.as_bool()).unwrap_or(false),
+        )),
+        "fixed64" => {
+            let value = obj
+                .get("value")
+                .and_then(json_to_fixed64)
+                .ok_or_else(|| "fixed64 value 파싱 실패".to_string())?;
+            Ok(ResourceValue::Fixed64(value))
+        }
+        "string" => Ok(ResourceValue::String(
+            obj.get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        )),
+        "handle" => {
+            let raw = obj
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "handle value 누락".to_string())
+                .and_then(parse_handle_string)?;
+            Ok(ResourceValue::ResourceHandle(ResourceHandle::from_raw(raw)))
+        }
+        "list" => {
+            let items = obj
+                .get("items")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(resource_value_from_detjson(&item)?);
+            }
+            Ok(ResourceValue::List(out))
+        }
+        "set" => {
+            let items = obj
+                .get("items")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(resource_value_from_detjson(&item)?);
+            }
+            Ok(ResourceValue::set_from_values(out))
+        }
+        "map" => {
+            let rows = obj
+                .get("entries")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in rows {
+                let JsonValue::Object(row_obj) = row else {
+                    return Err("map entry 형식 오류".to_string());
+                };
+                let key = row_obj
+                    .get("key")
+                    .ok_or_else(|| "map entry key 누락".to_string())
+                    .and_then(resource_value_from_detjson)?;
+                let value = row_obj
+                    .get("value")
+                    .ok_or_else(|| "map entry value 누락".to_string())
+                    .and_then(resource_value_from_detjson)?;
+                entries.push(ResourceMapEntry { key, value });
+            }
+            Ok(ResourceValue::map_from_entries(entries))
+        }
+        _ => Err(format!("지원하지 않는 value_det type: {kind}")),
+    }
+}
+
+fn json_to_u64(value: &JsonValue) -> Option<u64> {
+    match value {
+        JsonValue::Number(n) => n.as_u64(),
+        JsonValue::String(s) => s.parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+fn json_to_i32(value: &JsonValue) -> Option<i32> {
+    match value {
+        JsonValue::Number(n) => n.as_i64().and_then(|v| i32::try_from(v).ok()),
+        JsonValue::String(s) => s.parse::<i32>().ok(),
+        _ => None,
+    }
+}
+
+fn restore_input_state(vm: &mut DdnWasmVm, payload: &JsonValue) {
+    let JsonValue::Object(obj) = payload else {
+        return;
+    };
+    vm.input_keys_pressed = obj.get("keys_pressed").and_then(json_to_u64).unwrap_or(0);
+    vm.input_last_key_name = obj
+        .get("last_key_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    vm.input_pointer_x_i32 = obj.get("pointer_x_i32").and_then(json_to_i32).unwrap_or(0);
+    vm.input_pointer_y_i32 = obj.get("pointer_y_i32").and_then(json_to_i32).unwrap_or(0);
+    vm.rng_seed = obj
+        .get("rng_base_seed")
+        .and_then(json_to_u64)
+        .or_else(|| obj.get("rng_seed").and_then(json_to_u64))
+        .unwrap_or(0);
+
+    vm.input_dt = obj
+        .get("dt")
+        .and_then(json_to_fixed64)
+        .unwrap_or_else(|| Fixed64::from_i64(1));
+}
+
+fn serialize_world_resources(world: &ddonirang_core::platform::NuriWorld) -> JsonValue {
+    let mut out = Map::new();
+    let mut value_json_map = Map::new();
+
+    let mut json_map = Map::new();
+    for (tag, json) in world.resource_json_entries() {
+        value_json_map.insert(tag.clone(), resource_json_text_to_json(&json));
+        json_map.insert(tag, JsonValue::String(json));
+    }
+    out.insert("json".to_string(), JsonValue::Object(json_map));
+
+    let mut fixed_map = Map::new();
+    for (tag, value) in world.resource_fixed64_entries() {
+        value_json_map.insert(tag.clone(), json!(fixed64_to_f64(value)));
+        fixed_map.insert(tag, JsonValue::String(value.to_string()));
+    }
+    out.insert("fixed64".to_string(), JsonValue::Object(fixed_map));
+
+    let mut handle_map = Map::new();
+    for (tag, handle) in world.resource_handle_entries() {
+        handle_map.insert(tag, JsonValue::String(handle_to_string(handle)));
+    }
+    out.insert("handle".to_string(), JsonValue::Object(handle_map));
+
+    let mut value_map = Map::new();
+    for (tag, value) in world.resource_value_entries() {
+        value_map.insert(tag.clone(), JsonValue::String(value.canon_key()));
+        value_json_map.insert(tag, resource_value_to_json(&value));
+    }
+    out.insert("value".to_string(), JsonValue::Object(value_map));
+    out.insert("value_json".to_string(), JsonValue::Object(value_json_map));
+
+    JsonValue::Object(out)
+}
+
+fn resource_json_text_to_json(text: &str) -> JsonValue {
+    serde_json::from_str::<JsonValue>(text).unwrap_or_else(|_| JsonValue::String(text.to_string()))
+}
+
+fn input_source_json(source: InputSource) -> JsonValue {
+    json!({
+        "label": source.label(),
+        "code": source.code_u8(),
+    })
+}
+
+fn seulgi_intent_json(intent: &SeulgiIntent) -> JsonValue {
+    match intent {
+        SeulgiIntent::None => json!({
+            "kind": "none",
+            "kind_code": intent.kind_u32(),
+        }),
+        SeulgiIntent::MoveTo { x, y } => json!({
+            "kind": "move_to",
+            "kind_code": intent.kind_u32(),
+            "x": x.to_string(),
+            "y": y.to_string(),
+            "x_raw_i64": x.raw_i64(),
+            "y_raw_i64": y.raw_i64(),
+        }),
+        SeulgiIntent::Attack { target_id } => json!({
+            "kind": "attack",
+            "kind_code": intent.kind_u32(),
+            "target_id": target_id,
+        }),
+        SeulgiIntent::Say { text } => json!({
+            "kind": "say",
+            "kind_code": intent.kind_u32(),
+            "text": text.as_str(),
+        }),
+    }
+}
+
+fn serialize_input_snapshot(input: &InputSnapshot, rng_base_seed: Option<u64>) -> JsonValue {
+    let mut out = Map::new();
+    out.insert("keys_pressed".to_string(), json!(input.keys_pressed));
+    out.insert("last_key_name".to_string(), json!(input.last_key_name));
+    out.insert("pointer_x_i32".to_string(), json!(input.pointer_x_i32));
+    out.insert("pointer_y_i32".to_string(), json!(input.pointer_y_i32));
+    out.insert("dt".to_string(), json!(input.dt.to_string()));
+    out.insert(
+        "frame_source".to_string(),
+        json!(input.frame_source.label()),
+    );
+    out.insert(
+        "frame_source_code".to_string(),
+        json!(input.frame_source.code_u8()),
+    );
+    out.insert("rng_seed".to_string(), json!(input.rng_seed));
+    if let Some(base_seed) = rng_base_seed {
+        out.insert("rng_base_seed".to_string(), json!(base_seed));
+    }
+    out.insert(
+        "ai_injections".to_string(),
+        JsonValue::Array(
+            input
+                .ai_injections
+                .iter()
+                .map(|packet| {
+                    json!({
+                        "agent_id": packet.agent_id,
+                        "recv_seq": packet.recv_seq,
+                        "accepted_madi": packet.accepted_madi,
+                        "target_madi": packet.target_madi,
+                        "source": packet.source.label(),
+                        "source_code": packet.source.code_u8(),
+                        "source_meta": input_source_json(packet.source),
+                        "intent": seulgi_intent_json(&packet.intent),
+                    })
+                })
+                .collect(),
+        ),
+    );
+    out.insert(
+        "net_events".to_string(),
+        JsonValue::Array(
+            input
+                .net_events
+                .iter()
+                .map(|event| {
+                    json!({
+                        "sender": event.sender.as_str(),
+                        "seq": event.seq,
+                        "order_key": event.order_key.as_str(),
+                        "payload_detjson": event.payload_detjson.as_str(),
+                        "source": event.source.label(),
+                        "source_code": event.source.code_u8(),
+                        "source_meta": input_source_json(event.source),
+                    })
+                })
+                .collect(),
+        ),
+    );
+    JsonValue::Object(out)
+}
+
+fn serialize_input_state(vm: &DdnWasmVm) -> JsonValue {
+    json!({
+        "keys_pressed": vm.input_keys_pressed,
+        "last_key_name": vm.input_last_key_name,
+        "pointer_x_i32": vm.input_pointer_x_i32,
+        "pointer_y_i32": vm.input_pointer_y_i32,
+        "dt": vm.input_dt.to_string(),
+        "frame_source": InputSource::Person.label(),
+        "frame_source_code": InputSource::Person.code_u8(),
+        "rng_seed": vm.rng_seed,
+        "rng_base_seed": vm.rng_seed,
+        "pending_ai_injection_count": vm.pending_ai_injections.len(),
+    })
+}
+
+fn serialize_patch(patch: &Patch) -> JsonValue {
+    let mut items = Vec::new();
+    for op in &patch.ops {
+        match op {
+            PatchOp::SetResourceJson { tag, json } => {
+                items.push(json!({ "op": "set_resource_json", "tag": tag, "value": json }));
+            }
+            PatchOp::SetResourceFixed64 { tag, value } => {
+                items.push(
+                    json!({ "op": "set_resource_fixed64", "tag": tag, "value": value.to_string() }),
+                );
+            }
+            PatchOp::SetResourceHandle { tag, handle } => {
+                items.push(json!({ "op": "set_resource_handle", "tag": tag, "value": handle_to_string(*handle) }));
+            }
+            PatchOp::SetResourceValue { tag, value } => {
+                items.push(json!({
+                    "op": "set_resource_value",
+                    "tag": tag,
+                    "value": value.canon_key(),
+                    "value_json": resource_value_to_json(value),
+                }));
+            }
+            PatchOp::DivAssignResourceFixed64 { tag, rhs, .. } => {
+                items.push(json!({ "op": "div_assign_resource_fixed64", "tag": tag, "value": rhs.to_string() }));
+            }
+            PatchOp::SetComponentJson { entity, tag, json } => {
+                items.push(json!({ "op": "set_component_json", "entity": entity.0, "tag": tag.0, "value": json }));
+            }
+            PatchOp::RemoveComponent { entity, tag } => {
+                items.push(json!({ "op": "remove_component", "entity": entity.0, "tag": tag.0 }));
+            }
+            PatchOp::EmitSignal { signal, targets } => {
+                items.push(
+                    json!({ "op": "emit_signal", "signal": signal.name(), "targets": targets }),
+                );
+            }
+            PatchOp::GuardViolation { entity, rule_id } => {
+                items.push(
+                    json!({ "op": "guard_violation", "entity": entity.0, "rule_id": rule_id }),
+                );
+            }
+        }
+    }
+    JsonValue::Array(items)
+}
+
+fn collect_columns_and_row(
+    world: &ddonirang_core::platform::NuriWorld,
+) -> (Vec<JsonValue>, Vec<JsonValue>) {
+    let mut table: BTreeMap<String, (String, JsonValue)> = BTreeMap::new();
+
+    for (tag, value) in world.resource_fixed64_entries() {
+        table.insert(tag, ("num".to_string(), json!(fixed64_to_f64(value))));
+    }
+
+    for (tag, value) in world.resource_json_entries() {
+        if let Some((dtype, scalar)) = json_text_to_scalar(&value) {
+            table.insert(tag, (dtype, scalar));
+        }
+    }
+
+    for (tag, value) in world.resource_value_entries() {
+        if let Some((dtype, scalar)) = resource_value_to_scalar(&value) {
+            table.insert(tag, (dtype, scalar));
+        }
+    }
+
+    let mut columns = Vec::with_capacity(table.len());
+    let mut row = Vec::with_capacity(table.len());
+    for (key, (dtype, value)) in table {
+        columns.push(json!({
+            "key": key,
+            "dtype": dtype,
+            "role": "state",
+        }));
+        row.push(value);
+    }
+    (columns, row)
+}
+
+fn classify_observation_role(key: &str) -> &'static str {
+    if key == "__tick__"
+        || key == "tick_id"
+        || key == "tick"
+        || key == "state_hash"
+        || key == "view_hash"
+        || key == "frame_id"
+        || key == "tick_time_ms"
+    {
+        return "파생";
+    }
+    if key.starts_with("보개_") || key.starts_with("__view_") {
+        return "뷰";
+    }
+    "상태"
+}
+
+fn build_observation_manifest(channels: &[JsonValue]) -> JsonValue {
+    let mut nodes = Vec::new();
+    let mut keys = Vec::new();
+
+    for entry in channels {
+        let JsonValue::Object(obj) = entry else {
+            continue;
+        };
+        let Some(key) = obj.get("key").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if key.trim().is_empty() {
+            continue;
+        }
+        keys.push(key.to_string());
+        let dtype = obj
+            .get("dtype")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let role = obj
+            .get("role")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| classify_observation_role(key));
+        nodes.push(json!({
+            "name": key,
+            "dtype": dtype,
+            "role": role,
+        }));
+    }
+
+    let x_channel = if keys.iter().any(|key| key == "프레임수") {
+        "프레임수".to_string()
+    } else if keys.iter().any(|key| key == "t") {
+        "t".to_string()
+    } else if keys.iter().any(|key| key == "tick_id") {
+        "tick_id".to_string()
+    } else {
+        keys.first().cloned().unwrap_or_default()
+    };
+    let y_channels: Vec<String> = keys
+        .iter()
+        .filter(|key| *key != &x_channel)
+        .take(2)
+        .cloned()
+        .collect();
+
+    json!({
+        "schema": OBSERVATION_MANIFEST_SCHEMA,
+        "version": OBSERVATION_MANIFEST_VERSION,
+        "nodes": nodes,
+        "params": [],
+        "traces": [],
+        "diagnostics": [],
+        "default_pivot": {
+            "x_channel": x_channel,
+            "y_channels": y_channels,
+        }
+    })
+}
+
+fn json_text_to_scalar(text: &str) -> Option<(String, JsonValue)> {
+    let trimmed = text.trim();
+    if trimmed == "참" {
+        return Some(("bool".to_string(), JsonValue::Bool(true)));
+    }
+    if trimmed == "거짓" {
+        return Some(("bool".to_string(), JsonValue::Bool(false)));
+    }
+    if let Ok(parsed) = serde_json::from_str::<JsonValue>(trimmed) {
+        return match parsed {
+            JsonValue::Bool(v) => Some(("bool".to_string(), JsonValue::Bool(v))),
+            JsonValue::Number(v) => Some(("num".to_string(), JsonValue::Number(v))),
+            JsonValue::String(v) => Some(("str".to_string(), JsonValue::String(v))),
+            _ => None,
+        };
+    }
+    if let Ok(number) = trimmed.parse::<f64>() {
+        if number.is_finite() {
+            return Some(("num".to_string(), json!(number)));
+        }
+    }
+    Some(("str".to_string(), JsonValue::String(text.to_string())))
+}
+
+fn resource_value_to_scalar(value: &ResourceValue) -> Option<(String, JsonValue)> {
+    match value {
+        ResourceValue::Bool(v) => Some(("bool".to_string(), JsonValue::Bool(*v))),
+        ResourceValue::Fixed64(v) => Some(("num".to_string(), json!(fixed64_to_f64(*v)))),
+        ResourceValue::Unit(v) => Some(("num".to_string(), json!(fixed64_to_f64(v.value)))),
+        ResourceValue::String(v) => Some(("str".to_string(), JsonValue::String(v.clone()))),
+        _ => None,
+    }
+}
+
+fn js_scalar_to_runtime_value(value: &JsValue) -> Option<Value> {
+    if let Some(v) = value.as_f64() {
+        if v.is_finite() {
+            return Some(Value::Fixed64(fixed64_from_f64_checked(v)));
+        }
+        return None;
+    }
+    if let Some(v) = value.as_bool() {
+        return Some(Value::Bool(v));
+    }
+    value.as_string().map(Value::String)
+}
+
+fn apply_param_value(
+    world: &mut ddonirang_core::platform::NuriWorld,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    match value {
+        Value::Fixed64(v) => {
+            world.set_resource_fixed64(key.to_string(), *v);
+            Ok(())
+        }
+        Value::Bool(v) => {
+            world.set_resource_json(key.to_string(), if *v { "참" } else { "거짓" }.to_string());
+            Ok(())
+        }
+        Value::String(v) => {
+            world.set_resource_json(key.to_string(), v.clone());
+            Ok(())
+        }
+        _ => Err("set_param: 수/참거짓/글 스칼라만 허용됩니다".to_string()),
+    }
+}
+
+fn handle_to_string(handle: ResourceHandle) -> String {
+    format!("handle:{}", handle.to_hex())
+}
+
+fn seed_bogae_defaults(defaults: &mut HashMap<String, Value>) {
+    defaults.insert(BOGAE_DRAWLIST_TAG.to_string(), Value::List(Vec::new()));
+    defaults.insert(BOGAE_SHOW_LINES_TAG.to_string(), Value::List(Vec::new()));
+    defaults.insert(
+        BOGAE_WIDTH_TAG.to_string(),
+        Value::Fixed64(Fixed64::from_i64(0)),
+    );
+    defaults.insert(
+        BOGAE_HEIGHT_TAG.to_string(),
+        Value::Fixed64(Fixed64::from_i64(0)),
+    );
+    defaults.insert("프레임수".to_string(), Value::Fixed64(Fixed64::from_i64(0)));
+    defaults.insert(
+        "__wasm_start_once".to_string(),
+        Value::Fixed64(Fixed64::from_i64(0)),
+    );
+    defaults.insert("회전_x".to_string(), Value::Fixed64(Fixed64::from_i64(0)));
+    defaults.insert("회전_y".to_string(), Value::Fixed64(Fixed64::from_i64(0)));
+}
+
+fn derive_space2d_from_bogae(world: &ddonirang_core::platform::NuriWorld) -> Option<String> {
+    let list = world.get_resource_value(BOGAE_DRAWLIST_TAG)?;
+    let ResourceValue::List(items) = list else {
+        return None;
+    };
+    let mut draw_items = Vec::new();
+    for item in &items {
+        if let Some(obj) = resource_value_to_draw_item(item) {
+            draw_items.push(obj);
+        }
+    }
+    if draw_items.is_empty() {
+        return None;
+    }
+    let mut space2d = Map::new();
+    space2d.insert(
+        "schema".to_string(),
+        JsonValue::String(SPACE2D_SCHEMA.to_string()),
+    );
+    space2d.insert("drawlist".to_string(), JsonValue::Array(draw_items));
+    if let (Some(w), Some(h)) = (
+        world.get_resource_fixed64(BOGAE_WIDTH_TAG),
+        world.get_resource_fixed64(BOGAE_HEIGHT_TAG),
+    ) {
+        let w = fixed64_to_f64(w);
+        let h = fixed64_to_f64(h);
+        if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            space2d.insert(
+                "camera".to_string(),
+                json!({
+                    "x_min": 0.0,
+                    "x_max": w,
+                    "y_min": 0.0,
+                    "y_max": h,
+                }),
+            );
+        }
+    }
+    Some(JsonValue::Object(space2d).to_string())
+}
+
+fn derive_graph_from_points(world: &ddonirang_core::platform::NuriWorld) -> Option<String> {
+    let mut series = Vec::new();
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+
+    for (tag, id, label) in GRAPH_POINTS_TAGS.iter() {
+        let Some(value) = world.get_resource_value(tag) else {
+            continue;
+        };
+        let Some(points) = points_from_resource_value(&value) else {
+            continue;
+        };
+        if points.is_empty() {
+            continue;
+        }
+        for (x, y) in &points {
+            if x.is_finite() {
+                x_min = x_min.min(*x);
+                x_max = x_max.max(*x);
+            }
+            if y.is_finite() {
+                y_min = y_min.min(*y);
+                y_max = y_max.max(*y);
+            }
+        }
+        let point_list: Vec<JsonValue> = points.into_iter().map(|(x, y)| json!([x, y])).collect();
+        series.push(json!({
+            "id": *id,
+            "label": *label,
+            "points": point_list,
+        }));
+    }
+
+    if series.is_empty() {
+        return None;
+    }
+
+    let mut graph = Map::new();
+    graph.insert(
+        "schema".to_string(),
+        JsonValue::String(GRAPH_SCHEMA.to_string()),
+    );
+    graph.insert("series".to_string(), JsonValue::Array(series));
+    if x_min.is_finite() && x_max.is_finite() && y_min.is_finite() && y_max.is_finite() {
+        graph.insert(
+            "axis".to_string(),
+            json!({
+                "x_min": x_min,
+                "x_max": x_max,
+                "y_min": y_min,
+                "y_max": y_max,
+            }),
+        );
+    }
+    graph.insert(
+        "meta".to_string(),
+        json!({
+            "graph_kind": "curve",
+            "update": "replace",
+        }),
+    );
+    Some(JsonValue::Object(graph).to_string())
+}
+
+fn points_from_resource_value(value: &ResourceValue) -> Option<Vec<(f64, f64)>> {
+    let ResourceValue::List(items) = value else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if let Some(point) = resource_value_to_point(item) {
+            out.push(point);
+        }
+    }
+    Some(out)
+}
+
+fn resource_value_to_point(value: &ResourceValue) -> Option<(f64, f64)> {
+    match value {
+        ResourceValue::Map(entries) => {
+            let mut x = None;
+            let mut y = None;
+            for entry in entries.values() {
+                let key = resource_key_to_string(&entry.key);
+                if key == "x" {
+                    x = resource_value_to_number(&entry.value);
+                } else if key == "y" {
+                    y = resource_value_to_number(&entry.value);
+                }
+            }
+            match (x, y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            }
+        }
+        ResourceValue::List(items) => {
+            if items.len() < 2 {
+                return None;
+            }
+            let x = resource_value_to_number(&items[0])?;
+            let y = resource_value_to_number(&items[1])?;
+            Some((x, y))
+        }
+        _ => None,
+    }
+}
+
+fn resource_value_to_number(value: &ResourceValue) -> Option<f64> {
+    match value {
+        ResourceValue::Fixed64(v) => Some(fixed64_to_f64(*v)),
+        ResourceValue::Unit(v) => Some(fixed64_to_f64(v.value)),
+        ResourceValue::Bool(v) => Some(if *v { 1.0 } else { 0.0 }),
+        ResourceValue::String(s) => s.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn resource_value_to_draw_item(value: &ResourceValue) -> Option<JsonValue> {
+    let ResourceValue::Map(entries) = value else {
+        return None;
+    };
+    let mut obj = Map::new();
+    let mut kind_raw: Option<String> = None;
+    for entry in entries.values() {
+        let key = resource_key_to_string(&entry.key);
+        let json_value = resource_value_to_json(&entry.value);
+        match key.as_str() {
+            "결" | "kind" | "shape" | "도형" | "형태" => {
+                kind_raw = Some(resource_value_to_string(&entry.value));
+            }
+            "채움색" | "채움" => {
+                obj.insert("fill".to_string(), json_value);
+            }
+            "색" | "선색" => {
+                obj.insert("color".to_string(), json_value);
+            }
+            "굵기" => {
+                obj.insert("width".to_string(), json_value);
+            }
+            "크기" => {
+                obj.insert("size".to_string(), json_value);
+            }
+            "글" | "내용" => {
+                obj.insert("text".to_string(), json_value);
+            }
+            "층" | "레이어" | "layer" | "layerIndex" | "z" | "z_index" => {
+                obj.insert("layer_index".to_string(), json_value);
+            }
+            "그룹" | "묶음" | "group" | "groupId" => {
+                obj.insert("group_id".to_string(), json_value);
+            }
+            _ => {
+                obj.insert(key, json_value);
+            }
+        }
+    }
+    if let Some(raw) = kind_raw {
+        obj.insert("kind".to_string(), JsonValue::String(map_bogae_kind(&raw)));
+    }
+    Some(JsonValue::Object(obj))
+}
+
+fn resource_key_to_string(value: &ResourceValue) -> String {
+    match value {
+        ResourceValue::String(s) => s.clone(),
+        _ => value.canon_key(),
+    }
+}
+
+fn resource_value_to_string(value: &ResourceValue) -> String {
+    match value {
+        ResourceValue::String(s) => s.clone(),
+        _ => value.canon_key(),
+    }
+}
+
+fn resource_value_to_json(value: &ResourceValue) -> JsonValue {
+    if let Some(formula) = formula_from_resource_value(value) {
+        let (dialect, raw) = formula_summary_parts(&formula);
+        return json!({
+            "dialect": dialect,
+            "raw": raw,
+        });
+    }
+    match value {
+        ResourceValue::None => JsonValue::Null,
+        ResourceValue::Bool(v) => JsonValue::Bool(*v),
+        ResourceValue::Fixed64(v) => json!(fixed64_to_f64(*v)),
+        ResourceValue::Unit(v) => json!(fixed64_to_f64(v.value)),
+        ResourceValue::String(s) => JsonValue::String(s.clone()),
+        ResourceValue::ResourceHandle(handle) => JsonValue::String(handle_to_string(*handle)),
+        ResourceValue::List(items) => {
+            JsonValue::Array(items.iter().map(resource_value_to_json).collect())
+        }
+        ResourceValue::Set(items) => {
+            JsonValue::Array(items.values().map(resource_value_to_json).collect())
+        }
+        ResourceValue::Map(entries) => {
+            let mut obj = Map::new();
+            for entry in entries.values() {
+                let key = resource_key_to_string(&entry.key);
+                obj.insert(key, resource_value_to_json(&entry.value));
+            }
+            JsonValue::Object(obj)
+        }
+    }
+}
+
+fn map_bogae_kind(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("rect") {
+        return "rect".to_string();
+    }
+    if lower.contains("text") {
+        return "text".to_string();
+    }
+    if lower.contains("circle") {
+        return "circle".to_string();
+    }
+    if lower.contains("polygon") {
+        return "polygon".to_string();
+    }
+    if lower.contains("poly") {
+        return "polyline".to_string();
+    }
+    if lower.contains("line") {
+        return "line".to_string();
+    }
+    if lower.contains("point") {
+        return "point".to_string();
+    }
+    if lower.contains("arrow") {
+        return "arrow".to_string();
+    }
+    if lower.contains("sprite") {
+        return "rect".to_string();
+    }
+    if lower.contains("사각") || lower.contains("네모") {
+        return "rect".to_string();
+    }
+    if lower.contains("동그라미") || lower == "원" || lower.contains("원형") {
+        return "circle".to_string();
+    }
+    if lower.contains("선분") || lower == "선" {
+        return "line".to_string();
+    }
+    if lower == "점" || lower.contains("점형") {
+        return "point".to_string();
+    }
+    if lower.contains("화살") || lower.contains("살표") {
+        return "arrow".to_string();
+    }
+    if lower == "글" || lower.contains("글자") || lower.contains("문자") {
+        return "text".to_string();
+    }
+    if lower.contains("다각") {
+        return "polygon".to_string();
+    }
+    raw.to_string()
+}
+
+fn fixed64_to_f64(value: Fixed64) -> f64 {
+    value.raw_i64() as f64 / Fixed64::ONE_RAW as f64
 }

@@ -66,7 +66,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="W96 somssi-hub pack contract checker")
     parser.add_argument(
         "--pack",
-        default="pack/gogae9_w96_somssi_hub",
+        default="tests/pack/gogae9_w96_somssi_hub",
         help="pack directory path",
     )
     args = parser.parse_args()
@@ -300,11 +300,8 @@ def main() -> int:
     cmd = first.get("cmd")
     if not isinstance(cmd, list) or len(cmd) < 2 or str(cmd[0]) != "canon":
         return fail("E_W96_GOLDEN_CMD", f"cmd={cmd}")
-    if str(first.get("expected_warning_code", "")).strip() != "W_BLOCK_HEADER_COLON_DEPRECATED":
-        return fail(
-            "E_W96_GOLDEN_WARNING_CODE",
-            f"expected_warning_code={first.get('expected_warning_code')}",
-        )
+    if first.get("cli_binary") != "public" or cmd[-2:] != ["--source-profile", "v1-core-v25"]:
+        return fail("E_W96_GOLDEN_PROFILE", "정본화 골든은 공개 CLI의 명시 V25 글판을 사용해야 합니다.")
     complete_probe("validate_golden_jsonl")
     complete_case("validate.golden_jsonl")
 

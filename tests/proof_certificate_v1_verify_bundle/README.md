@@ -3,13 +3,13 @@
 ## Stable Contract
 
 - 목적:
-  - `teul-cli cert verify-proof-certificate --in <bundle>`가 signed `proof_certificate_v1` bundle을 직접 읽어 cert/proof/runtime parity를 검증하는 최소 consumer surface를 고정한다.
+  - `ddonirang-tool cert verify-proof-certificate --in <bundle>`가 signed `proof_certificate_v1` bundle을 직접 읽어 cert/proof/runtime parity를 검증하는 최소 consumer surface를 고정한다.
   - 이 문서는 embedded cert manifest만 보는 것이 아니라, bundle과 source proof, runtime candidate/artifact의 일관성까지 함께 확인한다.
 - 대상 surface:
-  - `tools/teul-cli/src/cli/cert.rs`
-  - `tools/teul-cli/src/main.rs`
-  - `pack/age4_proof_detjson_smoke_v1/input.ddn`
-  - `pack/age4_proof_detjson_smoke_v1/input_abort.ddn`
+  - `tools/common-cli/tool/src/cert_workflow.rs`
+  - `tools/common-cli/tool/src/main.rs`
+  - `tests/pack/age4_proof_detjson_smoke_v1/input.ddn`
+  - `tests/pack/age4_proof_detjson_smoke_v1/input_abort.ddn`
   - `tests/proof_certificate_v1_signed_emit_profiles/README.md`
   - `tests/proof_certificate_v1_signed_contract/README.md`
   - `tests/proof_certificate_v1_family/README.md`
@@ -19,7 +19,7 @@
 ## Verify Scope
 
 - verify command:
-  - `teul-cli cert verify-proof-certificate --in <proof_certificate_v1.detjson>`
+  - `ddonirang-tool cert verify-proof-certificate --in <proof_certificate_v1.detjson>`
 - required parity:
   - embedded `ddn.cert_manifest.v1` signature가 유효해야 한다
   - bundle `proof_subject_hash/cert_pubkey/cert_signature`가 embedded cert manifest와 같아야 한다
@@ -28,8 +28,8 @@
 
 ## Consumer Surface
 
-- `pack/age4_proof_detjson_smoke_v1/README.md`
-- `pack/proof_certificate_verify_bundle_v1/README.md`
+- `tests/pack/age4_proof_detjson_smoke_v1/README.md`
+- `tests/pack/proof_certificate_verify_bundle_v1/README.md`
 - `tests/proof_certificate_v1_consumer_contract/README.md`
 - `tests/proof_certificate_v1_verify_report/README.md`
 - `tests/proof_certificate_v1_signed_emit_profiles/README.md`

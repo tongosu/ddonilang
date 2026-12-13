@@ -6,7 +6,7 @@
   - `proof_certificate_v1` signed bundle의 소비 라인을 `signed emit profiles -> verify bundle -> verify report -> verify report digest contract` 4단 contract로 한 번에 묶는다.
   - 이 문서는 emit 자체가 아니라, 발급된 bundle을 소비하는 CLI surface가 같은 상위 line을 가리키는지만 확인한다.
 - 대상 surface:
-  - `pack/age4_proof_detjson_smoke_v1/README.md`
+  - `tests/pack/age4_proof_detjson_smoke_v1/README.md`
   - `pack/proof_certificate_v1_consumer_transport_contract_v1/README.md`
   - `tests/proof_certificate_v1_signed_emit_profiles/README.md`
   - `tests/proof_certificate_v1_verify_bundle/README.md`
@@ -58,7 +58,7 @@
 
 ## Consumer Surface
 
-- `pack/age4_proof_detjson_smoke_v1/README.md`
+- `tests/pack/age4_proof_detjson_smoke_v1/README.md`
 - `pack/proof_certificate_v1_consumer_transport_contract_v1/README.md`
 - `tests/proof_certificate_v1_signed_emit_profiles/README.md`
 - `tests/proof_certificate_v1_verify_bundle/README.md`

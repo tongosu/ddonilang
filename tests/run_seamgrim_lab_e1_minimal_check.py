@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_lab_e1_minimal_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_lab_e1_minimal_v1"
 
 
 def fail(code: str, message: str) -> int:

@@ -93,15 +93,6 @@ function appendInstance(workspace, role, project, target = null, temporary = fal
 
 export function openSideView(workspace, project, capabilities) {
   if (!capabilities?.side?.supported || !capabilities.side.enabled) return workspace;
-  const existing = (workspace?.instances ?? []).find((instance) => (
-    instance.role === "side" && instance.family === familyFromProject(project)
-  ));
-  if (existing) {
-    const next = workspaceCopy(workspace);
-    next.instances.find((instance) => instance.view_instance_id === existing.view_instance_id).hidden = false;
-    next.active_view_instance_id = existing.view_instance_id;
-    return next;
-  }
   return appendInstance(workspace, "side", project);
 }
 
@@ -117,12 +108,6 @@ export function toggleOverlayView(workspace, project, capabilities) {
 
 export function selectViewTarget(workspace, target) {
   const next = workspaceCopy(workspace);
-  const current = next.selected_target;
-  const sameTarget = current && target && ["target_id", "kind", "run_id", "state_hash", "frame_id", "madi"]
-    .every((key) => current[key] === target[key]);
-  // A new committed target terminates the previous local magnifier. Re-selecting
-  // the same target only changes focus; it must not allocate another instance.
-  if (!sameTarget) next.instances = next.instances.filter((instance) => instance.role !== "magnifier");
   next.selected_target = target ? { ...target } : null;
   next.active_view_instance_id = next.primary_view_instance_id;
   return next;
@@ -130,24 +115,12 @@ export function selectViewTarget(workspace, target) {
 
 export function openMagnifierView(workspace, project, capabilities) {
   if (!capabilities?.magnifier?.supported || !capabilities.magnifier.enabled || !workspace?.selected_target) return workspace;
-  const existing = workspace.instances.find((instance) => instance.role === "magnifier");
-  if (existing) {
-    const next = workspaceCopy(workspace);
-    next.active_view_instance_id = existing.view_instance_id;
-    return next;
-  }
   return appendInstance(workspace, "magnifier", project, workspace.selected_target, true);
 }
 
 export function closeViewInstance(workspace, instanceId) {
   if (!workspace || instanceId === workspace.primary_view_instance_id) return workspace;
   const next = workspaceCopy(workspace);
-  const closing = next.instances.find((instance) => instance.view_instance_id === instanceId);
-  if (closing?.role === "side") {
-    closing.hidden = true;
-    next.active_view_instance_id = next.primary_view_instance_id;
-    return next;
-  }
   next.instances = next.instances.filter((instance) => (
     instance.view_instance_id !== instanceId && instance.target_view_instance_id !== instanceId
   ));
@@ -159,8 +132,7 @@ export function closeViewInstance(workspace, instanceId) {
 
 export function closeAllSideViews(workspace) {
   const next = workspaceCopy(workspace);
-  next.instances = next.instances.filter((instance) => instance.role !== "magnifier");
-  for (const instance of next.instances) if (instance.role === "side") instance.hidden = true;
+  next.instances = next.instances.filter((instance) => !["side", "magnifier"].includes(instance.role));
   next.active_view_instance_id = next.primary_view_instance_id;
   return next;
 }
@@ -186,9 +158,7 @@ export function reconcileViewWorkspace(workspace, project, committedFrame = null
   next.instances = next.instances.map((instance) => ({ ...instance, family }));
   const selectedHash = String(next.selected_target?.state_hash ?? "");
   const committedHash = String(committedFrame?.state_hash ?? "");
-  const changedScope = next.selected_target && ["run_id", "frame_id", "madi"]
-    .some((key) => next.selected_target[key] !== undefined && next.selected_target[key] !== committedFrame?.[key]);
-  if (next.selected_target && (!selectedHash || !committedHash || selectedHash !== committedHash || changedScope)) {
+  if (selectedHash && selectedHash !== committedHash) {
     next.selected_target = null;
     next.instances = next.instances.filter((instance) => !instance.temporary);
   }
@@ -203,7 +173,7 @@ export function primaryViewInstance(workspace) {
 }
 
 export function sideViewInstances(workspace) {
-  return (workspace?.instances ?? []).filter((instance) => !instance.hidden && ["side", "magnifier"].includes(instance.role));
+  return (workspace?.instances ?? []).filter((instance) => ["side", "magnifier"].includes(instance.role));
 }
 
 export function overlayViewInstances(workspace) {
@@ -213,7 +183,7 @@ export function overlayViewInstances(workspace) {
 export function legacySelectedView(workspace) {
   if ((workspace?.instances ?? []).some((instance) => instance.role === "overlay")) return "overlay";
   if ((workspace?.instances ?? []).some((instance) => instance.role === "magnifier")) return "magnifier";
-  if ((workspace?.instances ?? []).some((instance) => instance.role === "side" && !instance.hidden)) return "side";
+  if ((workspace?.instances ?? []).some((instance) => instance.role === "side")) return "side";
   return "primary";
 }
 

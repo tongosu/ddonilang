@@ -8,10 +8,10 @@
 - pack 계약:
   - `pack/proof_certificate_candidate_manifest_v1/README.md`
 - 대상 surface:
-  - `pack/age4_proof_detjson_smoke_v1/expected/clean.proof.detjson`
-  - `pack/age4_proof_detjson_smoke_v1/expected/abort.proof.detjson`
-  - `pack/age4_proof_artifact_cert_subject_v1/cert_cases.json`
-  - `tools/teul-cli/src/cli/cert.rs`
+  - `tests/pack/age4_proof_detjson_smoke_v1/expected/clean.proof.detjson`
+  - `tests/pack/age4_proof_detjson_smoke_v1/expected/abort.proof.detjson`
+  - `tests/pack/age4_proof_artifact_cert_subject_v1/cert_cases.json`
+  - `tools/common-cli/tool/src/cert_workflow.rs`
   - `tests/proof_certificate_candidate_manifest/fixtures/clean.proof_certificate_candidate.detjson`
   - `tests/proof_certificate_candidate_manifest/fixtures/abort.proof_certificate_candidate.detjson`
 - selftest:
@@ -42,7 +42,7 @@
 - `pack/age4_proof_certificate_v1_draft_candidate_v1/README.md`
 - `tests/proof_certificate_digest_axes/README.md`
 - `tests/proof_artifact_certificate_contract/README.md`
-- `pack/age4_proof_artifact_cert_subject_v1/README.md`
+- `tests/pack/age4_proof_artifact_cert_subject_v1/README.md`
 - `python tests/run_proof_certificate_candidate_manifest_selftest.py`
 - `python tests/run_proof_certificate_candidate_layers_selftest.py`
 - `python tests/run_proof_certificate_candidate_profile_split_selftest.py`

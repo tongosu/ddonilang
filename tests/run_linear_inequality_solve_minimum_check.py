@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_public_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,7 +40,7 @@ def require_contains(path: str, tokens: list[str]) -> None:
 
 def require_docs_ssot_clean() -> None:
     result = subprocess.run(
-        ["git", "status", "--short", "--", "docs/ssot"],
+        ["git", "--no-optional-locks", "status", "--short", "--", "docs/ssot"],
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -68,16 +70,12 @@ def run_pack() -> None:
 
 def run_unsupported_case() -> None:
     result = subprocess.run(
-        [
-            "cargo",
+        build_public_cli_cmd(ROOT, [
             "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            "run",
-            "pack/linear_inequality_solve_minimum_v1/input_unsupported.ddn",
-        ],
+            "tests/pack/linear_inequality_solve_minimum_v1/input_unsupported.ddn",
+            "--source-profile",
+            "v1-core-v25",
+        ]),
         cwd=ROOT,
         text=True,
         encoding="utf-8",
@@ -85,53 +83,22 @@ def run_unsupported_case() -> None:
         capture_output=True,
         check=False,
     )
-    combined = (result.stdout or "") + (result.stderr or "")
-    if result.returncode == 0:
-        fail("nonlinear unsupported case unexpectedly succeeded")
-    if "E_LINEAR_INEQUALITY_NONLINEAR" not in combined:
+    if result.returncode != 1 or result.stdout:
+        fail("nonlinear case must fail without publishing output")
+    diagnostic = json.loads(result.stderr)
+    if (diagnostic.get("code") != "E_RUNTIME_EXECUTION"
+            or not diagnostic.get("message", "").startswith("E_LINEAR_INEQUALITY_NONLINEAR:")):
         fail("unsupported case did not emit E_LINEAR_INEQUALITY_NONLINEAR")
 
 
 def main() -> None:
-    require("LINEAR_INEQUALITY_SOLVE_MINIMUM_V1.md")
-    require("CONSTRAINT_SOLVE_REBASE_V1.md")
-    require("NUMERIC_SOLVER_LONG_HORIZON_ROADMAP_V1.md")
-    require("pack/linear_inequality_solve_minimum_v1/contract.detjson")
-    require("pack/linear_inequality_solve_minimum_v1/golden.jsonl")
-    require("pack/constraint_solve_rebase_v1/golden.jsonl")
-    require("pack/polynomial_solve_minimum_v1/golden.jsonl")
+    pack = require("tests/pack/linear_inequality_solve_minimum_v1")
+    require("tests/pack/constraint_solve_rebase_v1/golden.jsonl")
+    require("tests/pack/polynomial_solve_minimum_v1/golden.jsonl")
+    require_contains("tools/common-cli/lang/src/stdlib.rs", ["선형부등식.풀기", "linear_inequality_solve_minimum_v1"])
+    require_contains("tools/common-cli/tool/src/ddn_runtime/builtin_calls.rs", ["builtin::선형부등식_풀기", "eval_linear_inequality_solve"])
 
-    require_contains(
-        "LINEAR_INEQUALITY_SOLVE_MINIMUM_V1.md",
-        [
-            "LINEAR_INEQUALITY_SOLVE_MINIMUM_V1",
-            "선형부등식.풀기",
-            "one-variable linear",
-            "linear_inequality_solution",
-            "이하",
-            "이상",
-            "미만",
-            "초과",
-            "방정식풀기",
-            "No multi-variable linear programming",
-            "docs/ssot/**",
-        ],
-    )
-    require_contains(
-        "NUMERIC_SOLVER_LONG_HORIZON_ROADMAP_V1.md",
-        [
-            "LINEAR_INEQUALITY_SOLVE_MINIMUM_V1",
-            "pack/linear_inequality_solve_minimum_v1",
-            "STUDIO_NUMERIC_CURRICULUM_TRACK_V1",
-        ],
-    )
-    require_contains("lang/src/stdlib.rs", ["선형부등식.풀기", "linear_inequality_solve_minimum_v1"])
-    require_contains("tools/teul-cli/src/runtime/eval.rs", ["선형부등식.풀기", "eval_linear_inequality_solve"])
-    require_contains("tool/src/ddn_runtime.rs", ["선형부등식.풀기", "eval_linear_inequality_solve"])
-    require_contains("docs/context/all/DEV_SUMMARY.md", ["LINEAR_INEQUALITY_SOLVE_MINIMUM_V1", "선형부등식.풀기"])
-    require_contains("docs/status/LANG_STATUS.md", ["LINEAR_INEQUALITY_SOLVE_MINIMUM_V1", "선형부등식.풀기"])
-
-    contract = json.loads(read_text(ROOT / "pack/linear_inequality_solve_minimum_v1/contract.detjson"))
+    contract = json.loads(read_text(pack / "contract.detjson"))
     if contract.get("surface") != "선형부등식.풀기":
         fail("contract surface must be 선형부등식.풀기")
     if contract.get("scope") != "one_variable_linear_interval":
@@ -140,20 +107,30 @@ def main() -> None:
         fail("contract must not overload 방정식풀기")
     if contract.get("solver_internal_inequality_claim") is not False:
         fail("contract must not claim solver-internal inequality support")
+    if any(contract.get(key) is not False for key in ("linear_programming_claim", "constraint_satisfaction_claim")):
+        fail("contract must preserve the one-variable scope")
+    if contract.get("target") != "ddonilang run --source-profile v1-core-v25":
+        fail("contract target must be the public V25 CLI")
     if contract.get("next_recommended_item") != "STUDIO_NUMERIC_CURRICULUM_TRACK_V1":
         fail("next recommended item must be STUDIO_NUMERIC_CURRICULUM_TRACK_V1")
 
     golden_lines = [
         json.loads(line)
-        for line in read_text(ROOT / "pack/linear_inequality_solve_minimum_v1/golden.jsonl").splitlines()
+        for line in read_text(pack / "golden.jsonl").splitlines()
         if line.strip()
     ]
     if len(golden_lines) != 3:
         fail("golden must contain three supported cases")
+    for case in golden_lines:
+        cmd = case.get("cmd", [])
+        if (case.get("cli_binary") != "public" or len(cmd) != 4 or cmd[0] != "run"
+                or Path(cmd[1]).parent != pack.relative_to(ROOT)
+                or cmd[2:] != ["--source-profile", "v1-core-v25"]):
+            fail(f"golden must use the public V25 CLI: {case.get('id')}")
     expected_stdout = [
-        ["구간", "3", "참", "4", "참"],
-        ["공집합"],
-        ["구간", "-3", "참"],
+        ["(__종류: linear_inequality_solution, 변수: x, 상태: 구간, 상한: 4, 상한포함: 참, 제약개수: 2, 하한: 3, 하한포함: 참)", "3", "참", "4", "참"],
+        ["(__종류: linear_inequality_solution, 변수: x, 상태: 공집합, 제약개수: 2)"],
+        ["(__종류: linear_inequality_solution, 변수: x, 상태: 구간, 제약개수: 1, 하한: -3, 하한포함: 참)", "-3", "참"],
     ]
     stdout = [case.get("stdout") for case in golden_lines]
     if stdout != expected_stdout:

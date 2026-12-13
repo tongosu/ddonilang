@@ -8,6 +8,8 @@ import sys
 import uuid
 from pathlib import Path
 
+from _pack_golden_paths import pack_golden_scratch_root
+
 
 def ascii_safe(text: str) -> str:
     return text.encode("ascii", errors="backslashreplace").decode("ascii")
@@ -35,8 +37,7 @@ def write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def build_negative_case_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_negative_case_pack(pack_dir: Path) -> Path:
     case_rel = "c01_forced_session_mismatch/case.detjson"
     case_path = pack_dir / case_rel
     case_payload = {
@@ -84,8 +85,7 @@ def build_negative_case_pack(root: Path, pack_name: str) -> Path:
     return pack_dir
 
 
-def build_invalid_contract_pack(root: Path, pack_name: str) -> Path:
-    pack_dir = root / "pack" / pack_name
+def build_invalid_contract_pack(pack_dir: Path) -> Path:
     case_rel = "c01_invalid_expect_view_combo/case.detjson"
     case_path = pack_dir / case_rel
     case_payload = {
@@ -139,10 +139,11 @@ def main() -> int:
 
     # case 2: intentionally wrong expectation must fail
     temp_name = f"_tmp_overlay_session_selftest_{uuid.uuid4().hex[:8]}"
-    temp_dir = root / "pack" / temp_name
+    scratch = pack_golden_scratch_root()
+    temp_dir = scratch / temp_name
     try:
-        build_negative_case_pack(root, temp_name)
-        proc_fail = run_pack(root, temp_name)
+        build_negative_case_pack(temp_dir)
+        proc_fail = run_pack(root, str(temp_dir))
         if proc_fail.returncode == 0:
             return fail("negative overlay session pack must fail")
         merged = (proc_fail.stdout or "") + "\n" + (proc_fail.stderr or "")
@@ -155,10 +156,10 @@ def main() -> int:
 
     # case 3: invalid expect.view_combo contract must fail before execution
     temp_name_contract = f"_tmp_overlay_session_selftest_contract_{uuid.uuid4().hex[:8]}"
-    temp_dir_contract = root / "pack" / temp_name_contract
+    temp_dir_contract = scratch / temp_name_contract
     try:
-        build_invalid_contract_pack(root, temp_name_contract)
-        proc_contract_fail = run_pack(root, temp_name_contract)
+        build_invalid_contract_pack(temp_dir_contract)
+        proc_contract_fail = run_pack(root, str(temp_dir_contract))
         if proc_contract_fail.returncode == 0:
             return fail("invalid contract overlay session pack must fail")
         merged_contract = (proc_contract_fail.stdout or "") + "\n" + (proc_contract_fail.stderr or "")

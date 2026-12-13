@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "malblock_authoring_ui_v1"
+PACK = ROOT / "tests" / "pack" / "malblock_authoring_ui_v1"
 RUNNER = ROOT / "tests" / "malblock_authoring_ui_browser_runner.mjs"
 
 

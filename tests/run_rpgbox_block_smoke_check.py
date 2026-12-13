@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PACK_DIR = ROOT / "pack" / "block_codec_rpg_alrimsi_v1"
+PACK_DIR = ROOT / "tests" / "pack" / "block_codec_rpg_alrimsi_v1"
 RUNNER = ROOT / "tests" / "rpgbox_block_runner.mjs"
 
 

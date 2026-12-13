@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
 BUILD_RELEASE = ROOT / "solutions" / "seamgrim_ui_mvp" / "deploy" / "build_private_pilot_release.py"
 DEPLOY_TOOL = ROOT / "solutions" / "seamgrim_ui_mvp" / "deploy" / "private_pilot_deploy.py"
-PACK = ROOT / "pack" / "seamgrim_private_pilot_release_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_pilot_release_contract_v1"
 sys.path.insert(0, str(TOOLS))
 
 from project_store import SeamgrimProjectStore, stable_json, sha256_hex  # noqa: E402

@@ -198,7 +198,7 @@ def main() -> int:
     allow_cache = not bool(args.update)
 
     def run_pack_check(name: str) -> list[str]:
-        pack_dir = root / "pack" / name
+        pack_dir = root / "tests" / "pack" / name
         if not pack_dir.exists():
             return [f"{pack_dir}: missing pack"]
         pack_cache_key = _cache_key_for_text(pack_dir.as_posix())

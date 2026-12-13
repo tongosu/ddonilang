@@ -17,7 +17,7 @@ CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
-PACK = ROOT / "pack" / "roadmap_v2_post_pa1_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_post_pa1_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 NEXT_FRONTIER = PACK / "next_frontier.detjson"
 
@@ -87,7 +87,7 @@ def check_files() -> None:
         CONTRACT,
         NEXT_FRONTIER,
         ROOT / "docs" / "status" / "roadmap_v2" / "하-0_REPORT_20260509.md",
-        ROOT / "pack" / "education_curriculum_template_v1",
+        ROOT / "tests" / "pack" / "education_curriculum_template_v1",
         ROOT / "tests" / "run_education_curriculum_template_check.py",
         ROOT / "tests" / "run_seamgrim_education_curriculum_template_check.py",
         ROOT / "tests" / "run_roadmap_v2_pa1_baseline_market_first_run_matrix_reconciliation_check.py",

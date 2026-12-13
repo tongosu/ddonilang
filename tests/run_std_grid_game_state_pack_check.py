@@ -43,7 +43,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str, expected: list[str]) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != expected:
@@ -60,19 +60,19 @@ def main() -> None:
     require_file(ROOT / "docs" / "context" / "proposals" / "STANDARD_GRID_GAME_SET_SPEC_V1_20260406.md")
 
     for pack in REQUIRED_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "README.md")
         require_file(pack_dir / "input.ddn")
         require_file(pack_dir / "golden.jsonl")
 
-    lifecycle_source = (ROOT / "pack" / LIFECYCLE_PACK / "input.ddn").read_text(encoding="utf-8")
+    lifecycle_source = (ROOT / "tests" / "pack" / LIFECYCLE_PACK / "input.ddn").read_text(encoding="utf-8")
     for token in ["격자게임상태.초기화", "격자게임상태.바꾸기", "격자게임상태.상태인가"]:
         if token not in lifecycle_source:
             fail(f"lifecycle input missing token: {token}")
 
-    pause_source = (ROOT / "pack" / PAUSE_RESUME_PACK / "input.ddn").read_text(encoding="utf-8")
+    pause_source = (ROOT / "tests" / "pack" / PAUSE_RESUME_PACK / "input.ddn").read_text(encoding="utf-8")
     for token in ["격자게임상태.멈춤", "격자게임상태.재개"]:
         if token not in pause_source:
             fail(f"pause/resume input missing token: {token}")
@@ -81,7 +81,7 @@ def main() -> None:
     require_stdout(PAUSE_RESUME_PACK, PAUSE_RESUME_STDOUT)
     require_stdout(MINIMUM_PACK, MINIMUM_STDOUT)
 
-    contract_path = ROOT / "pack" / MINIMUM_PACK / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / MINIMUM_PACK / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_grid_game_state_minimum.pack.contract.v1":

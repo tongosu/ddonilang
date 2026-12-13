@@ -1,12 +1,6 @@
 import { createInputRegistryState, getSelectedInputRegistryItem } from "./input_registry.js";
 import { resolveGraphUpdateTick } from "./update_tick_contract.js";
 import { normalizeViewFamilyList } from "./view_family_contract.js";
-import {
-  CANONICAL_VIEW_PAYLOAD_SCHEMA,
-  SCENE_SUMMARY_SEMANTIC_PROJECTION_SCHEMA,
-  buildCanonicalSceneSummaryViewPayload,
-  stableSemanticJson,
-} from "./workbench/semantic_view_payload.js";
 
 export const SCENE_SUMMARY_SCHEMA = "seamgrim.scene.v0";
 
@@ -200,131 +194,22 @@ function summarizeLayers(overlayRuns, runtimeDerived, lessonInfo) {
   });
 }
 
-function presentationViewKind(family) {
-  const value = String(family ?? "").trim();
-  if (value === "graph") return "view-graph";
-  if (value === "space2d" || value === "grid2d") return "view-2d";
-  if (value === "table") return "view-table";
-  if (value === "text" || value === "structure") return "view-text";
-  return "";
-}
+function selectViewKind(requiredViews, runtimeDerived) {
+  const runtimeViews = runtimeDerived?.views && typeof runtimeDerived.views === "object"
+    ? runtimeDerived.views
+    : {};
+  const hasGraph = Array.isArray(runtimeViews?.graph?.series) && runtimeViews.graph.series.length > 0;
+  if (hasGraph) return "view-graph";
+  if (runtimeViews.space2d) return "view-2d";
+  if (runtimeViews.table) return "view-table";
+  if (runtimeViews.text || runtimeViews.structure) return "view-text";
 
-const CANONICAL_VIEW_KEY_BY_FAMILY = Object.freeze({
-  console: "console",
-  "console-grid": "console_grid",
-  graph: "graph",
-  space2d: "space2d",
-  table: "table",
-  text: "text",
-  structure: "structure",
-  grid2d: "grid2d",
-  "workbench-line": "workbench_line",
-  "workbench-pendulum": "workbench_pendulum",
-  "workbench-projectile": "workbench_projectile",
-  "workbench-grid": "workbench_grid",
-});
-
-function canonicalPayloadForFamily(canonicalViewPayloads, family) {
-  const key = CANONICAL_VIEW_KEY_BY_FAMILY[String(family ?? "").trim()] ?? "";
-  if (!key) return null;
-  const payload = canonicalViewPayloads?.[key];
-  return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
-}
-
-function canonicalIdentityFromPayloads(payloads) {
-  const rows = (Array.isArray(payloads) ? payloads : [])
-    .filter((payload) => payload?.schema === CANONICAL_VIEW_PAYLOAD_SCHEMA && payload?.identity)
-    .map((payload) => payload.identity);
-  if (!rows.length) return {};
-  const first = stableSemanticJson(rows[0]);
-  return rows.every((row) => stableSemanticJson(row) === first) ? rows[0] : {};
-}
-
-function buildSceneSummarySemanticProjection({ requiredViews, primaryView, canonicalViewPayloads }) {
-  const requiredFamilies = normalizeViewFamilyList(requiredViews);
-  const explicitPrimary = String(primaryView ?? "").trim().toLowerCase();
-  const payloadRows = requiredFamilies
-    .map((family) => ({ family, payload: canonicalPayloadForFamily(canonicalViewPayloads, family) }))
-    .filter((row) => row.payload);
-  const allCanonicalPayloads = Object.values(
-    canonicalViewPayloads && typeof canonicalViewPayloads === "object" ? canonicalViewPayloads : {},
-  ).filter((payload) => payload?.schema === CANONICAL_VIEW_PAYLOAD_SCHEMA
-    && !["scene-summary", "curriculum-semantic-scene"].includes(String(payload?.family ?? "")));
-  const identity = canonicalIdentityFromPayloads(payloadRows.map((row) => row.payload).concat(allCanonicalPayloads));
-
-  if (explicitPrimary) {
-    const primaryPayload = canonicalPayloadForFamily(canonicalViewPayloads, explicitPrimary);
-    if (!primaryPayload) {
-      return {
-        identity,
-        projection: {
-          schema: SCENE_SUMMARY_SEMANTIC_PROJECTION_SCHEMA,
-          status: "no_view",
-          primary_family: explicitPrimary,
-          required_families: requiredFamilies,
-          reason: "explicit_primary_canonical_payload_absent",
-          source: "explicit_primary_view_contract",
-          provenance: "canonical_view_payload_projection",
-        },
-      };
-    }
-    return {
-      identity: primaryPayload.identity ?? identity,
-      projection: {
-        schema: SCENE_SUMMARY_SEMANTIC_PROJECTION_SCHEMA,
-        status: String(primaryPayload.status ?? "invalid"),
-        primary_family: explicitPrimary,
-        required_families: requiredFamilies,
-        primary_payload: primaryPayload.status === "available" ? primaryPayload : null,
-        reason: primaryPayload.status === "available" ? "" : "explicit_primary_canonical_payload_not_available",
-        source: "explicit_primary_view_contract",
-        provenance: "canonical_view_payload_projection",
-      },
-    };
-  }
-
-  const available = payloadRows.filter((row) => row.payload.status === "available");
-  if (available.length > 1) {
-    return {
-      identity,
-      projection: {
-        schema: SCENE_SUMMARY_SEMANTIC_PROJECTION_SCHEMA,
-        status: "ambiguous",
-        required_families: requiredFamilies,
-        reason: "multiple_equal_required_canonical_view_candidates",
-        source: "required_view_contract",
-        provenance: "canonical_view_payload_projection",
-      },
-    };
-  }
-  if (available.length === 1) {
-    return {
-      identity: available[0].payload.identity ?? identity,
-      projection: {
-        schema: SCENE_SUMMARY_SEMANTIC_PROJECTION_SCHEMA,
-        status: "available",
-        primary_family: available[0].family,
-        required_families: requiredFamilies,
-        primary_payload: available[0].payload,
-        reason: "",
-        source: "single_required_canonical_view_candidate",
-        provenance: "canonical_view_payload_projection",
-      },
-    };
-  }
-  const failure = payloadRows.find((row) => ["unsupported", "invalid", "ambiguous", "unavailable"].includes(row.payload.status));
-  return {
-    identity,
-    projection: {
-      schema: SCENE_SUMMARY_SEMANTIC_PROJECTION_SCHEMA,
-      status: String(failure?.payload?.status ?? "no_view"),
-      primary_family: failure?.family ?? "",
-      required_families: requiredFamilies,
-      reason: failure ? "required_canonical_view_candidate_not_available" : "no_required_canonical_view_candidate",
-      source: "required_view_contract",
-      provenance: "canonical_view_payload_projection",
-    },
-  };
+  const families = normalizeViewFamilyList(requiredViews);
+  if (families.includes("graph")) return "view-graph";
+  if (families.some((family) => family === "space2d" || family === "grid2d")) return "view-2d";
+  if (families.includes("table")) return "view-table";
+  if (families.includes("text") || families.includes("structure")) return "view-text";
+  return "view-graph";
 }
 
 function buildViewConfig(runtimeDerived) {
@@ -376,8 +261,6 @@ export function buildSceneSummarySnapshot({
   overlayRuns = [],
   runtimeDerived = null,
   runtimeHash = "",
-  primaryView = "",
-  canonicalViewPayloads = null,
   view = null,
   time = undefined,
   bogaeScene = null,
@@ -390,46 +273,23 @@ export function buildSceneSummarySnapshot({
     inputSummary,
   });
   const layers = summarizeLayers(overlayRuns, runtimeDerived, { lessonId, lessonTitle });
-  const canonicalPayloadSet = canonicalViewPayloads && typeof canonicalViewPayloads === "object"
-    ? canonicalViewPayloads
-    : runtimeDerived?.canonicalViewPayloads && typeof runtimeDerived.canonicalViewPayloads === "object"
-      ? runtimeDerived.canonicalViewPayloads
-      : {};
-  const sceneProjection = buildSceneSummarySemanticProjection({
-    requiredViews: normalizedRequiredViews,
-    primaryView,
-    canonicalViewPayloads: canonicalPayloadSet,
-  });
-  const canonicalViewPayload = buildCanonicalSceneSummaryViewPayload(sceneProjection);
-  const resolvedPrimaryFamily = canonicalViewPayload.status === "available"
-    ? String(canonicalViewPayload?.content?.scene_summary?.primary_family ?? "")
-    : String(primaryView ?? "").trim();
   const viewSummary = view && typeof view === "object"
     ? {
-      kind: toText(view.kind) || presentationViewKind(resolvedPrimaryFamily),
+      kind: toText(view.kind) || selectViewKind(normalizedRequiredViews, runtimeDerived),
       config: view.config && typeof view.config === "object" ? { ...view.config } : buildViewConfig(runtimeDerived),
     }
     : {
-      kind: presentationViewKind(resolvedPrimaryFamily),
+      kind: selectViewKind(normalizedRequiredViews, runtimeDerived),
       config: buildViewConfig(runtimeDerived),
     };
   const timeSummary = time === undefined
     ? inferTimelineFromRuntime(runtimeDerived)
     : normalizeTimeSummary(time);
 
-  const presentationSession = {
-    ts: normalizeTimestamp(timestamp),
-    view: viewSummary,
-    layers,
-    time: timeSummary,
-    bogae_scene: normalizeBogaeScene(bogaeScene),
-  };
   return {
     schema: SCENE_SUMMARY_SCHEMA,
-    canonical_view_payload: canonicalViewPayload,
-    presentation_session: presentationSession,
-    ts: presentationSession.ts,
-    view: presentationSession.view,
+    ts: normalizeTimestamp(timestamp),
+    view: viewSummary,
     inputs: {
       selected_id: inputSummary.selected_id,
       registry_summary: inputSummary.registry_summary,
@@ -439,22 +299,10 @@ export function buildSceneSummarySnapshot({
       result_hash: hashes.result_hash,
     },
     required_views: normalizedRequiredViews,
-    layers: presentationSession.layers,
-    time: presentationSession.time,
+    layers,
+    time: timeSummary,
     hashes,
-    bogae_scene: presentationSession.bogae_scene,
-    boundaries: {
-      canonical_owner: "semantic_view_payload",
-      top_level_scene_fields_are_session_compatibility: true,
-      canonical_identity_excludes: [
-        "timestamp",
-        "local_storage_custody",
-        "view_config",
-        "timeline",
-        "layers",
-        "bogae_scene",
-      ],
-    },
+    bogae_scene: normalizeBogaeScene(bogaeScene),
   };
 }
 
@@ -471,11 +319,5 @@ export function restoreSceneSummarySession(payload) {
   const row = payload && typeof payload === "object" ? payload : {};
   const scene = row.scene && typeof row.scene === "object" ? row.scene : row;
   if (toText(scene.schema) !== SCENE_SUMMARY_SCHEMA) return null;
-  if (scene.canonical_view_payload !== undefined) {
-    if (
-      scene.canonical_view_payload?.schema !== CANONICAL_VIEW_PAYLOAD_SCHEMA
-      || scene.canonical_view_payload?.family !== "scene-summary"
-    ) return null;
-  }
   return JSON.parse(JSON.stringify(scene));
 }

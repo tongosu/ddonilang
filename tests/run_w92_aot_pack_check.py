@@ -28,7 +28,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="W92 AOT pack contract checker")
     parser.add_argument(
         "--pack",
-        default="pack/gogae9_w92_aot_compiler_v2",
+        default="tests/pack/gogae9_w92_aot_compiler_v2",
         help="pack directory path",
     )
     args = parser.parse_args()

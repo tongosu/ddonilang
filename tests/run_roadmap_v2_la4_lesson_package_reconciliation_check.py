@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "라-4_RECONCILIATION_REPORT_
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_la4_lesson_package_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_la4_lesson_package_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,9 +81,9 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "studio_local_share_and_packaging_v1" / "contract.detjson",
-        ROOT / "pack" / "studio_registry_share_seed_v1" / "contract.detjson",
-        ROOT / "pack" / "seamgrim_lesson_library_curation_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_local_share_and_packaging_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_registry_share_seed_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_lesson_library_curation_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 4마루 나눔마루 | 말블록 예제 공유 | 교재/샘플/registry 연결 | lesson package | 닫힘-동작 |"])

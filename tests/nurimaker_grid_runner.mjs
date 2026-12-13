@@ -252,8 +252,7 @@ async function main() {
     return;
   }
 
-  // Git의 Windows checkout(CRLF)과 deterministic JSON emitter(LF)의 파일 줄바꿈만 정규화한다.
-  const expectedText = (await fs.readFile(expectedPath, "utf8")).replace(/\r\n/g, "\n");
+  const expectedText = await fs.readFile(expectedPath, "utf8");
   if (expectedText !== actualText) {
     console.error(`nurimaker grid smoke mismatch: ${path.relative(rootDir, expectedPath)}`);
     process.exit(1);

@@ -104,7 +104,7 @@ async function main() {
         && snapshot?.runs?.[0]?.latest_state_hash
         && Number(document.querySelector("[data-testid='semantic-observations']")?.dataset.rowCount ?? 0) > 0;
     }, null, { timeout: 30_000 });
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     await page.waitForFunction(() => {
       const snapshot = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
       return snapshot?.executionLifecycle?.status === "paused" && !snapshot?.livePump?.in_flight;
@@ -153,14 +153,14 @@ async function main() {
     steps.push("changed source committed by new run");
 
     await page.click("[data-testid='project-save']");
-    await page.waitForFunction(() => String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "").includes("서버 저장 완료"), null, { timeout: 30_000 });
+    await page.waitForFunction(() => String(document.querySelector("[data-testid='project-save-status']")?.textContent ?? "").includes("server saved"), null, { timeout: 30_000 });
     const saved = await page.evaluate(() => ({
       status: document.querySelector("[data-testid='project-save-status']")?.textContent ?? "",
       viewHref: document.querySelector("[data-testid='project-view-link']")?.href ?? "",
       editHref: document.querySelector("[data-testid='project-edit-link']")?.href ?? "",
       snapshot: window.__SEAMGRIM_APPROVED_WORKBENCH__.getSnapshot(),
     }));
-    assert(saved.status.includes("서버 저장 완료"), `server save status missing: ${saved.status}`);
+    assert(saved.status.includes("server saved"), `server save status missing: ${saved.status}`);
     assert(saved.viewHref.includes("#sg_project=") && saved.viewHref.includes("sg_role=view"), `view link missing: ${saved.viewHref}`);
     assert(saved.editHref.includes("#sg_project=") && saved.editHref.includes("sg_role=edit"), `edit link missing: ${saved.editHref}`);
     assert(saved.snapshot.serverProject.head_revision_id, "server revision missing after save");

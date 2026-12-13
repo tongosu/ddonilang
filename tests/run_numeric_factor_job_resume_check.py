@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = "7429"
@@ -13,7 +15,7 @@ TARGET = "7429"
 
 def run_cli(args: list[str]) -> dict:
     proc = subprocess.run(
-        ["cargo", "run", "-q", "--manifest-path", "tools/teul-cli/Cargo.toml", "--", *args],
+        build_common_cli_cmd(ROOT, args),
         cwd=ROOT,
         text=True,
         encoding="utf-8",

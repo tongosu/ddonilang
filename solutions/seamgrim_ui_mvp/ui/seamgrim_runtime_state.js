@@ -147,6 +147,11 @@ export function normalizeWasmStatePayload(payload) {
     ...((obj.bogae_projection ?? nestedState.bogae_projection) ? {
       bogae_projection: obj.bogae_projection ?? nestedState.bogae_projection,
     } : {}),
+    // Preserve supplied point addresses with the same Rust projection.
+    // Consumer owner/madi/table validation remains in readXyPointLinks.
+    ...((obj.bogae_xy_point_links ?? nestedState.bogae_xy_point_links) ? {
+      bogae_xy_point_links: obj.bogae_xy_point_links ?? nestedState.bogae_xy_point_links,
+    } : {}),
     // Public observations are also produced without an authored Bogae view.
     // Preserve that Rust-owned table independently; never recreate its seal.
     ...((obj.public_observation_table_projection ?? nestedState.public_observation_table_projection) ? {

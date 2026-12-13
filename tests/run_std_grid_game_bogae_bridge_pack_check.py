@@ -74,7 +74,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != EXPECTED_STDOUT[pack]:
@@ -91,11 +91,11 @@ def main() -> None:
     require_file(ROOT / "STD_GRID_GAME_VIEW_SAMPLE_10DAY_V1.md")
     require_file(ROOT / "tests" / "run_std_grid_game_view_pack_check.py")
     require_file(ROOT / "tests" / "run_std_grid_game_view_wasm_cli_parity_check.py")
-    require_file(ROOT / "pack" / "bogae_drawlist_listkey_v1" / "golden.jsonl")
-    require_file(ROOT / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson")
+    require_file(ROOT / "tests" / "pack" / "bogae_drawlist_listkey_v1" / "golden.jsonl")
+    require_file(ROOT / "tests" / "pack" / "bogae_backend_parity_console_web_v1" / "expected" / "smoke.detjson")
 
     for pack in ALL_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "README.md")
@@ -103,7 +103,7 @@ def main() -> None:
         require_file(pack_dir / "golden.jsonl")
         require_stdout(pack)
 
-    contract_path = ROOT / "pack" / CLOSURE_PACK / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / CLOSURE_PACK / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_grid_game_bogae_bridge_closure.pack.contract.v1":

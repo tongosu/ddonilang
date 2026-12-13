@@ -198,7 +198,7 @@ def run_negative_controls() -> list[dict[str, Any]]:
     }
 
     sealed_contract = json.loads(
-        (ROOT / "pack" / "seamgrim_wasm_sealed_runtime_binding_v1" / "contract.detjson").read_text(encoding="utf-8")
+        (ROOT / "tests" / "pack" / "seamgrim_wasm_sealed_runtime_binding_v1" / "contract.detjson").read_text(encoding="utf-8")
     )
     sealed_report = sealed_binding_selftest_report(sealed_contract)
     sealed_report["tamper"]["diag_code"] = ""

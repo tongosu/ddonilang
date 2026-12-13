@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_maru_verification_contract_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_maru_verification_contract_v1"
 CONTRACT = PACK / "contract.detjson"
 
 BRANCHES = ["가", "나", "다", "라", "마", "바", "사", "아", "자", "차", "카", "타", "파", "하", "거"]
@@ -231,7 +231,7 @@ def check_boundaries() -> None:
     if ssot.stdout.strip():
         fail(f"docs/ssot changed:\n{ssot.stdout}")
 
-    product = run(["git", "status", "--short", "--", "lang", "core", "tool", "tools/teul-cli/src"], timeout=60)
+    product = run(["git", "--no-optional-locks", "status", "--short", "--", "lang", "core", "tool", "tools/common-cli"], timeout=60)
     if product.returncode != 0:
         fail(f"git status product paths failed:\n{product.stdout}")
     if product.stdout.strip():

@@ -13,8 +13,8 @@ from _ganada_product_w4w5 import (
 
 LABEL = "ganada_la_malblock_roundtrip_check"
 PACK_NAME = "ganada_la_malblock_roundtrip_v1"
-PACK = ROOT / "pack" / PACK_NAME
-SUBSET_EXPECTED = ROOT / "pack" / "seamgrim_malblock_roundtrip_subset_v1" / "expected" / "malblock_roundtrip_subset.detjson"
+PACK = ROOT / "tests" / "pack" / PACK_NAME
+SUBSET_EXPECTED = ROOT / "tests" / "pack" / "seamgrim_malblock_roundtrip_subset_v1" / "expected" / "malblock_roundtrip_subset.detjson"
 
 
 def main() -> None:

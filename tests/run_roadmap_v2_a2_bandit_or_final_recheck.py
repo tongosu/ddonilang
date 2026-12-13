@@ -32,12 +32,12 @@ def require_files() -> int:
         ROOT / "tests" / "run_nurigym_cartpole_pendulum_expected_refresh_check.py",
         ROOT / "tests" / "run_nurigym_bandit_minimum_pack_check.py",
         ROOT / "tests" / "run_nuri_gym_contract_check.py",
-        ROOT / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
@@ -108,7 +108,7 @@ def check_report() -> int:
 
 
 def check_bandit_pack_exists() -> int:
-    bandit = sorted((ROOT / "pack").glob("*bandit*"))
+    bandit = sorted((ROOT / "tests" / "pack").glob("*bandit*"))
     if not bandit:
         return fail(
             "E_ROADMAP_V2_A2_BANDIT_RECHECK_PACK_MISSING",
@@ -118,14 +118,14 @@ def check_bandit_pack_exists() -> int:
 
 
 def check_product_env_dispatch() -> int:
-    text = read(ROOT / "tools" / "teul-cli" / "src" / "cli" / "nurigym.rs")
+    text = read(ROOT / "tools" / "common-cli" / "tool" / "src" / "nurigym_workflow.rs")
     for token in [
         "nurigym.bandit1d",
         "nurigym.cartpole1d",
         "nurigym.pendulum1d",
         "nurigym.gridmaze2d",
     ]:
-        if token not in text:
+        if f'"{token}" =>' not in text:
             return fail("E_ROADMAP_V2_A2_BANDIT_RECHECK_ENV_SUPPORT", token)
     return 0
 

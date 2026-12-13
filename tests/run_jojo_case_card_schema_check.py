@@ -10,7 +10,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "jojo_case_card_schema_v1"
+PACK = ROOT / "tests" / "pack" / "jojo_case_card_schema_v1"
 SCHEMA = "ddn.jojo.case_card.v1"
 DOMAINS = {"economics", "social", "history"}
 CASE_KINDS = {"reduced_form_model", "large_number_simulation", "historical_scenario"}

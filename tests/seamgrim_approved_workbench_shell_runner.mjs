@@ -131,8 +131,7 @@ async function main() {
   let browser = null;
   const failures = [];
   try {
-    browser = await chromium.launch({ headless: true,
-      ...(process.env.SEAMGRIM_BROWSER_CHANNEL ? { channel: process.env.SEAMGRIM_BROWSER_CHANNEL } : {}) });
+    browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       locale: "ko-KR",
@@ -162,7 +161,7 @@ async function main() {
       fileTabsHidden: document.querySelector("[data-testid='file-tabs']")?.classList.contains("hidden"),
       sourceText: document.querySelector("[data-testid='source-editor']")?.value ?? "",
     }));
-    assert(global.title === "셈그림 결정적 작업대 · 1.0.0-alpha.1 · 알파 후보", "document title mismatch");
+    assert(global.title === "셈그림 결정적 작업대", "document title mismatch");
     assert(global.ddnSearch === "DDN 찾기", "DDN search entry missing");
     assert(global.official === "공식 모음", "official collection entry missing");
     assert(global.myWork === "내 작업", "my work entry missing");

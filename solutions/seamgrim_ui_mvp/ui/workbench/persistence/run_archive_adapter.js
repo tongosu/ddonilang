@@ -50,7 +50,6 @@ function requireRunArchiveProjectBinding({ projectId = "", capability = "", serv
 export function buildRunArchiveDraft({
   projectId = "",
   sourceRevisionId = "",
-  expectedHeadRevisionId = "",
   sourceContentSha256 = "",
   recipeHash = "",
   seed = "ui-default",
@@ -62,7 +61,6 @@ export function buildRunArchiveDraft({
     schema: WORKBENCH_RUN_ARCHIVE_SCHEMA,
     project_id: String(projectId || ""),
     source_revision_id: String(sourceRevisionId || ""),
-    expected_head_revision_id: String(expectedHeadRevisionId || ""),
     source_content_sha256: String(sourceContentSha256 || ""),
     recipe_hash: String(recipeHash || ""),
     seed: String(seed || "ui-default"),

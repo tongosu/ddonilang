@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+COMMON_CLI = "tools/common-cli"
 
 
 def fail(message: str) -> int:
@@ -39,28 +40,35 @@ def main() -> int:
             "raw_text = body + \"\\n\"",
             "input_path.read_text(encoding=\"utf-8\") != raw_text",
         ],
-        "tool/src/wasm_api.rs": [
-            "ddonirang_lang::apply_currentline_cell(source, context_json.as_deref())",
-            "self.update_logic(&result.project_source)?",
+        f"{COMMON_CLI}/tool/src/wasm_api.rs": [
+            "crate::currentline_workflow::execute_currentline_with_supported_profile(",
+            "payload[\"currentline_context\"]",
         ],
-        "lang/src/ast.rs": [
+        f"{COMMON_CLI}/lang/src/ast.rs": [
             "Receive {",
             "Send {",
         ],
-        "lang/src/parser.rs": [
+        f"{COMMON_CLI}/lang/src/parser/statements.rs": [
             "try_parse_receive_stmt",
             "Stmt::Send {",
             "in_imja_seed_body",
         ],
-        "tool/src/ddn_runtime.rs": [
+        f"{COMMON_CLI}/tool/src/ddn_runtime/statement_execution.rs": [
+            "self.dispatch_signal_send(locals, sender.as_ref(), payload, receiver)?",
+        ],
+        f"{COMMON_CLI}/tool/src/ddn_runtime/signal_execution.rs": [
             "dispatch_signal_send",
             "dispatch_signal_to_receiver",
-            "imja_signal_send_dispatches_receive_handler",
         ],
-        "tools/teul-cli/src/main.rs": [
-            "#[command(name = \"currentline-run\")]",
-            "ddonirang_lang::apply_currentline_cell(",
-            "currentline.project_source.as_bytes()",
+        f"{COMMON_CLI}/tool/src/bin/ddonirang.rs": [
+            '"currentline-run" => parse_currentline_command(rest).map(Command::CurrentlineRun)',
+            "ddonirang_tool::currentline_workflow::execute_currentline_with_supported_profile(",
+        ],
+        f"{COMMON_CLI}/tool/src/currentline_workflow.rs": [
+            "ddonirang_lang::apply_currentline_cell_v25(cell_source, context_json)",
+            "crate::runtime_surface::run_summary_from_supported_source_profile(",
+            "run(&currentline.project_source)",
+            "supported_currentline_executes_and_unknown_profile_fails_closed",
         ],
         "solutions/seamgrim_ui_mvp/ui/seamgrim_runtime_state.js": [
             "const currentlineContext = obj.currentline_context ?? nestedState.currentline_context ?? null;",
@@ -96,14 +104,15 @@ def main() -> int:
             violations.append(f"{rel_path}::closure_claim=yes with acceptance_only")
 
     for rel_path in [
-        "tool/src/wasm_api.rs",
-        "tools/teul-cli/src/main.rs",
+        f"{COMMON_CLI}/tool/src/wasm_api.rs",
+        f"{COMMON_CLI}/tool/src/bin/ddonirang.rs",
+        f"{COMMON_CLI}/tool/src/currentline_workflow.rs",
         "tests/seamgrim_wasm_cli_runtime_parity_runner.mjs",
     ]:
         if "compiled_source" in read(rel_path):
             violations.append(f"{rel_path}::compiled_source escape hatch token")
 
-    context_path = ROOT / "pack" / "ddonirang_vol4_currentline_context_v1" / "context.detjson"
+    context_path = ROOT / "tests" / "pack" / "ddonirang_vol4_currentline_context_v1" / "context.detjson"
     context = json.loads(context_path.read_text(encoding="utf-8"))
     if not isinstance(context.get("prelude_source"), str) or not context["prelude_source"].strip():
         violations.append("pack/ddonirang_vol4_currentline_context_v1/context.detjson::missing raw prelude_source")

@@ -17,7 +17,7 @@ CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
-PACK = ROOT / "pack" / "roadmap_v2_na1_post_matrix_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_na1_post_matrix_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 NEXT_FRONTIER = PACK / "next_frontier.detjson"
 
@@ -85,8 +85,8 @@ def check_files() -> None:
         CONTRACT,
         NEXT_FRONTIER,
         ROOT / "docs" / "status" / "roadmap_v2" / "라-1_REPORT_20260428.md",
-        ROOT / "pack" / "seamgrim_intro_exec_rail_v1" / "expected" / "intro_exec_rail.detjson",
-        ROOT / "pack" / "block_editor_screen_intro_exec_v1" / "expected" / "block_editor_screen.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_intro_exec_rail_v1" / "expected" / "intro_exec_rail.detjson",
+        ROOT / "tests" / "pack" / "block_editor_screen_intro_exec_v1" / "expected" / "block_editor_screen.detjson",
         ROOT / "tests" / "run_seamgrim_intro_exec_rail_check.py",
         ROOT / "tests" / "run_seamgrim_editor_run_handoff_check.py",
         ROOT / "tests" / "run_seamgrim_editor_run_transaction_check.py",

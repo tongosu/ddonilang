@@ -57,15 +57,6 @@ const outputLinesOnlyPayload = {
       "3.4",
     ]),
   ],
-  observation_manifest: {
-    schema: "ddn.observation_manifest.v0",
-    version: "20.6.33",
-    nodes: [{ name: "보개_출력_줄들", dtype: "text", role: "view" }],
-    params: [],
-    traces: [],
-    diagnostics: [],
-    default_pivot: { x_channel: "", y_channels: [] },
-  },
   resources: { json: {}, fixed64: {}, handle: {}, value: {} },
 };
 

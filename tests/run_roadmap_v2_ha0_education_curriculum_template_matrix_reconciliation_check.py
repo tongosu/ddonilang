@@ -17,7 +17,7 @@ MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFE
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_ha0_education_curriculum_template_matrix_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ha0_education_curriculum_template_matrix_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -79,7 +79,7 @@ def check_files_and_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "education_curriculum_template_v1" / "README.md",
+        ROOT / "tests" / "pack" / "education_curriculum_template_v1" / "README.md",
         ROOT / "tests" / "run_education_curriculum_template_check.py",
         ROOT / "tests" / "run_seamgrim_education_curriculum_template_check.py",
     ]:

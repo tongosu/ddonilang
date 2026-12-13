@@ -7,10 +7,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SURFACE_ROOTS = (
-    ROOT / "pack",
+    ROOT / "tests" / "pack",
     ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons",
     ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons_rewrite_v1",
-    ROOT / "tools" / "teul-cli" / "tests" / "golden",
 )
 ALLOWED_SUFFIXES = {".ddn", ".json", ".jsonl", ".detjson", ".txt", ".md"}
 ALLOWED_NAMES = {"ddn.schema.json", "test.dtest.json", "golden.jsonl"}

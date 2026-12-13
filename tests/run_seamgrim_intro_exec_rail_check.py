@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_intro_exec_rail_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_intro_exec_rail_v1"
 
 
 def fail(message: str) -> int:

@@ -37,7 +37,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -62,24 +62,24 @@ def require_files() -> int:
         ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_CASE_SUITE_CHECK_RUNNER_V1V.md",
         ROOT / "CONNECT_ENDPOINT_SOLVE_RANGE_CASE_SUITE_CHECK_V1U.md",
         ROOT / RUNNER,
-        ROOT / "pack" / "connect_flow_v1u_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_solve_range_case_suite_check_pass_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_solve_range_case_suite_check_fail_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1u_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_range_case_suite_check_pass_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_solve_range_case_suite_check_fail_v1" / "golden.jsonl",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     required.extend(
         [
-            ROOT / "pack" / UNSUPPORTED / "non_check.ddn",
-            ROOT / "pack" / UNSUPPORTED / "invalid_judgement.ddn",
-            ROOT / "pack" / UNSUPPORTED / "tool_failed.ddn",
+            ROOT / "tests" / "pack" / UNSUPPORTED / "non_check.ddn",
+            ROOT / "tests" / "pack" / UNSUPPORTED / "invalid_judgement.ddn",
+            ROOT / "tests" / "pack" / UNSUPPORTED / "tool_failed.ddn",
         ]
     )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -89,19 +89,19 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    pass_contract = read_json(ROOT / "pack" / PASS / "contract.detjson")
+    pass_contract = read_json(ROOT / "tests" / "pack" / PASS / "contract.detjson")
     if pass_contract.get("runner_expected_exit") != 0:
         return fail("E_CONNECT_CASE_SUITE_CHECK_RUNNER_PASS_EXIT", str(pass_contract))
     if pass_contract.get("expected_stdout_prefix") != [EXPECTED_KIND, "통과"]:
         return fail("E_CONNECT_CASE_SUITE_CHECK_RUNNER_PASS_PREFIX", str(pass_contract))
 
-    fail_contract = read_json(ROOT / "pack" / FAIL / "contract.detjson")
+    fail_contract = read_json(ROOT / "tests" / "pack" / FAIL / "contract.detjson")
     if fail_contract.get("runner_expected_exit") != 1:
         return fail("E_CONNECT_CASE_SUITE_CHECK_RUNNER_FAIL_EXIT", str(fail_contract))
     if fail_contract.get("expected_stdout_prefix") != [EXPECTED_KIND, "실패"]:
         return fail("E_CONNECT_CASE_SUITE_CHECK_RUNNER_FAIL_PREFIX", str(fail_contract))
 
-    unsupported_contract = read_json(ROOT / "pack" / UNSUPPORTED / "contract.detjson")
+    unsupported_contract = read_json(ROOT / "tests" / "pack" / UNSUPPORTED / "contract.detjson")
     if unsupported_contract.get("runner_expected_errors") != [
         EXPECTED_STDOUT_MARKER,
         INVALID_JUDGEMENT_MARKER,
@@ -109,7 +109,7 @@ def check_contracts() -> int:
     ]:
         return fail("E_CONNECT_CASE_SUITE_CHECK_RUNNER_UNSUPPORTED_CONTRACT", str(unsupported_contract))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_CASE_SUITE_CHECK_RUNNER_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     return 0

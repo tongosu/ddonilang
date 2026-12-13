@@ -17,7 +17,7 @@ MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFE
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa1_bogae_graph_space2d_matrix_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa1_bogae_graph_space2d_matrix_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -88,8 +88,8 @@ def check_files_and_docs() -> None:
         RECONCILIATION,
         ROOT / "docs" / "status" / "roadmap_v2" / "사-1_REPORT_20260503.md",
         ROOT / "ROADMAP_V2_SA1_REBASE_V1.md",
-        ROOT / "pack" / "bogae_observe_basics" / "golden.jsonl",
-        ROOT / "pack" / "bogae_graph_prefix_v1" / "expected" / "bogae_graph_prefix.detjson",
+        ROOT / "tests" / "pack" / "bogae_observe_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "bogae_graph_prefix_v1" / "expected" / "bogae_graph_prefix.detjson",
         ROOT / "tests" / "run_bogae_graph_prefix_check.py",
         ROOT / "tests" / "run_seamgrim_bogae_madi_graph_ui_check.py",
         ROOT / "tests" / "run_roadmap_v2_sa1_rebase_check.py",

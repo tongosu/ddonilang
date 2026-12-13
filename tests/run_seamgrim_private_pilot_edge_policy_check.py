@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NGINX = ROOT / "solutions" / "seamgrim_ui_mvp" / "deploy" / "nginx" / "seamgrim.conf"
-PACK = ROOT / "pack" / "seamgrim_private_pilot_release_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_pilot_release_contract_v1"
 
 
 def fail(message: str) -> None:

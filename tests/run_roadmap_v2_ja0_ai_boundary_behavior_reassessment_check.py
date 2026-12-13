@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "자-0_REASSESSMENT_REPORT_20
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_ja0_ai_boundary_behavior_reassessment_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ja0_ai_boundary_behavior_reassessment_v1"
 CONTRACT = PACK / "contract.detjson"
 REASSESSMENT = PACK / "reassessment.detjson"
 
@@ -109,12 +109,12 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         REASSESSMENT,
-        ROOT / "pack" / "seulgi_v1" / "README.md",
-        ROOT / "pack" / "external_intent_boundary_v1" / "README.md",
-        ROOT / "pack" / "seulgi_gatekeeper_v1" / "README.md",
-        ROOT / "pack" / "sam_ai_ordering_v1" / "README.md",
-        ROOT / "pack" / "seulgi_proposal_ui_v1" / "contract.detjson",
-        ROOT / "pack" / "seulgi_replay_safe_workflow_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seulgi_v1" / "README.md",
+        ROOT / "tests" / "pack" / "external_intent_boundary_v1" / "README.md",
+        ROOT / "tests" / "pack" / "seulgi_gatekeeper_v1" / "README.md",
+        ROOT / "tests" / "pack" / "sam_ai_ordering_v1" / "README.md",
+        ROOT / "tests" / "pack" / "seulgi_proposal_ui_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seulgi_replay_safe_workflow_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 0마루 씨앗마루 | AI 경계 문서 | 슬기/배움틀/코어 3층 | boundary docs | 닫힘-동작 |"])

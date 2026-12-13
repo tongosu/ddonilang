@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "lang_tag_context_uniqueness_v1"
+PACK = ROOT / "tests" / "pack" / "lang_tag_context_uniqueness_v1"
 
 
 def fail(code: str, message: str) -> int:

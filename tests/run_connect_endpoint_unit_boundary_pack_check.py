@@ -42,7 +42,7 @@ def read_json(path: Path) -> dict:
 
 
 def read_rows(pack: str) -> list[dict]:
-    path = ROOT / "pack" / pack / "golden.jsonl"
+    path = ROOT / "tests" / "pack" / pack / "golden.jsonl"
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -54,18 +54,18 @@ def require_files() -> int:
     required = [
         ROOT / "CONNECT_ENDPOINT_UNIT_BOUNDARY_VALUE_V1M.md",
         ROOT / "CONNECT_ENDPOINT_EXPLICIT_SOLVE_HELPER_V1L.md",
-        ROOT / "pack" / "connect_flow_v1l_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "connect_endpoint_explicit_solve_flow_value_v1" / "golden.jsonl",
-        ROOT / "pack" / "connect_endpoint_boundary_value_injection_v1" / "golden.jsonl",
-        ROOT / "pack" / "lang_unit_temp_smoke_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_flow_v1l_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "connect_endpoint_explicit_solve_flow_value_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "connect_endpoint_boundary_value_injection_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "lang_unit_temp_smoke_v1" / "golden.jsonl",
     ]
     for pack in PACKS:
         required.extend(
             [
-                ROOT / "pack" / pack / "README.md",
-                ROOT / "pack" / pack / "input.ddn",
-                ROOT / "pack" / pack / "contract.detjson",
-                ROOT / "pack" / pack / "golden.jsonl",
+                ROOT / "tests" / "pack" / pack / "README.md",
+                ROOT / "tests" / "pack" / pack / "input.ddn",
+                ROOT / "tests" / "pack" / pack / "contract.detjson",
+                ROOT / "tests" / "pack" / pack / "golden.jsonl",
             ]
         )
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
@@ -75,7 +75,7 @@ def require_files() -> int:
 
 
 def check_contracts() -> int:
-    injection = read_json(ROOT / "pack" / INJECTION / "contract.detjson")
+    injection = read_json(ROOT / "tests" / "pack" / INJECTION / "contract.detjson")
     if injection.get("output_kind") != "endpoint_formula_relation_set_with_values":
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_INJECTION_KIND", str(injection))
     if injection.get("solver_relation_value_policy") != "canonical_base_numeric":
@@ -83,27 +83,27 @@ def check_contracts() -> int:
     if injection.get("unit_metadata_fields") != ["단위차원", "단위기호"]:
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_METADATA", str(injection))
 
-    solve = read_json(ROOT / "pack" / SOLVE_REMAP / "contract.detjson")
+    solve = read_json(ROOT / "tests" / "pack" / SOLVE_REMAP / "contract.detjson")
     if solve.get("explicit_solver_call") != "방정식풀기":
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_SOLVE_CALL", str(solve))
     if solve.get("unit_remap_policy") != "component_seed":
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_SOLVE_POLICY", str(solve))
 
-    explicit = read_json(ROOT / "pack" / EXPLICIT_SOLVE / "contract.detjson")
+    explicit = read_json(ROOT / "tests" / "pack" / EXPLICIT_SOLVE / "contract.detjson")
     if explicit.get("helper") != "이음관계.풀기":
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_EXPLICIT_HELPER", str(explicit))
     if explicit.get("implicit_statement_solve") is not False:
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_EXPLICIT_AUTORUN", str(explicit))
 
-    dim = read_json(ROOT / "pack" / DIM_CONFLICT / "contract.detjson")
+    dim = read_json(ROOT / "tests" / "pack" / DIM_CONFLICT / "contract.detjson")
     if dim.get("expected_error_code") != "connect_unit_boundary_dim_conflict":
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_DIM_MARKER", str(dim))
 
-    incompatible = read_json(ROOT / "pack" / INCOMPATIBLE_UNIT / "contract.detjson")
+    incompatible = read_json(ROOT / "tests" / "pack" / INCOMPATIBLE_UNIT / "contract.detjson")
     if incompatible.get("expected_error_code") != "connect_unit_boundary_incompatible_unit":
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_INCOMPAT_MARKER", str(incompatible))
 
-    closure = read_json(ROOT / "pack" / CLOSURE / "contract.detjson")
+    closure = read_json(ROOT / "tests" / "pack" / CLOSURE / "contract.detjson")
     if closure.get("bundled_packs") != BUNDLED:
         return fail("E_CONNECT_ENDPOINT_UNIT_BOUNDARY_CLOSURE_BUNDLE", str(closure.get("bundled_packs")))
     if closure.get("unit_boundary_value") is not True:

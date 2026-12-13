@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
-PACK = ROOT / "pack" / "seamgrim_private_pilot_release_contract_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_pilot_release_contract_v1"
 
 
 def fail(message: str) -> None:

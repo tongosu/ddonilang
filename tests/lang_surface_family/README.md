@@ -4,7 +4,7 @@
 
 - 목적:
   - 현재 gate에서 닫힌 핵심 언어 표면 5줄을 한 단계 위에서 함께 읽는 최상위 family contract를 고정한다.
-  - 이 문서는 하위 line의 세부 transport를 다시 정의하지 않고, `proof`, `bogae alias`, `compound update reject`, `lang/teul-cli parser parity`, `dialect alias safety`가 같은 language surface를 이룬다는 점만 확인한다.
+  - 하위 검사 다섯 개를 연결한다. 증명, 보개 별칭, 복합 갱신 거부, 공용 CLI 정본화, 말씨 별칭 충돌 검사다.
 - 대상 surface:
   - `tests/proof_family/README.md`
   - `tests/bogae_alias_family/README.md`

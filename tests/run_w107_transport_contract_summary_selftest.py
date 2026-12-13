@@ -7,7 +7,7 @@ from pathlib import Path
 from run_w107_progress_contract_selftest import CHECKS_TEXT
 
 
-README_PATH = Path("tools/teul-cli/tests/golden/W107/README.md")
+README_PATH = Path("tests/pack/diag_contract_seulgi_hook/README.md")
 REQUIRED_SNIPPETS = (
     "## Stable Contract",
     "checks_text",

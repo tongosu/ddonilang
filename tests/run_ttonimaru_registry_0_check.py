@@ -11,7 +11,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ttonimaru_registry_0_v1"
+PACK = ROOT / "tests" / "pack" / "ttonimaru_registry_0_v1"
 SCHEMA = "ddn.ttonimaru.platform_charter.v1"
 OBJECTS = {"lesson", "project", "package", "artifact"}
 SHARE_KINDS = {"link", "clone", "package"}

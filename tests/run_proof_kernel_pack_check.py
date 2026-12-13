@@ -35,7 +35,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     for pack_name, schema in PACKS.items():
-        pack = ROOT / "pack" / pack_name
+        pack = ROOT / "tests" / "pack" / pack_name
         required = [pack / "README.md", pack / "contract.detjson", pack / "golden.jsonl"]
         missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
         if missing:

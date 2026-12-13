@@ -9,9 +9,9 @@ from pathlib import Path
 
 PACK_SCHEMA = "ddn.lang_generic_iterable_strict.pack.contract.v1"
 REQUIRED_CASES = {
-    "c01_finite_snapshot_required": ("finite_snapshot_required", "tools/teul-cli/tests/golden/W97/W97_G03_foreach_bad_iterable/main.ddn", "E_RUNTIME_TYPE_MISMATCH"),
-    "c02_canonical_order_required": ("canonical_order_required", "tools/teul-cli/tests/golden/W97/W97_G04_foreach_map/main.ddn", ["차림[a, 1]", "차림[b, 2]"]),
-    "c03_deterministic_exhaustion_required": ("deterministic_exhaustion_required", "pack/stdlib_range_basics/input.ddn", ["차림[1, 2, 3]", "차림[0, 2, 4]", "차림[3, 2, 1]", "차림[]", "차림[0@m, 1@m, 2@m, 3@m]"]),
+    "c01_finite_snapshot_required": ("finite_snapshot_required", "tests/pack/lang_generic_iterable_strict_v1/cases/c01_finite_snapshot_required/input.ddn", "E_RUNTIME_ITERABLE_REQUIRED"),
+    "c02_canonical_order_required": ("canonical_order_required", "tests/pack/lang_generic_iterable_strict_v1/cases/c02_canonical_order_required/input.ddn", ["차림[a, 1]", "차림[b, 2]"]),
+    "c03_deterministic_exhaustion_required": ("deterministic_exhaustion_required", "tests/pack/stdlib_range_basics/input.ddn", ["차림[1, 2, 3]", "차림[0, 2, 4]", "차림[3, 2, 1]", "차림[]", "차림[0@m, 1@m, 2@m, 3@m]"]),
 }
 
 
@@ -47,7 +47,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Lang generic iterable strict supporting pack checker")
-    parser.add_argument("--pack", default="pack/lang_generic_iterable_strict_v1")
+    parser.add_argument("--pack", default="tests/pack/lang_generic_iterable_strict_v1")
     args = parser.parse_args()
 
     pack = Path(args.pack)

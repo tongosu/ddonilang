@@ -536,7 +536,6 @@ class SeamgrimProjectStore:
         *,
         source_revision_id: str,
         recipe_hash: str,
-        expected_head_revision_id: str | None = None,
         seed: str = "",
         parent_server_run_id: str | None = None,
         branch_madi: int | None = None,
@@ -550,10 +549,7 @@ class SeamgrimProjectStore:
             raise ProjectValidationError("recipe_hash is required")
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            project = self._require_project(conn, project_id)
-            normalized_expected_head = str(expected_head_revision_id or "").strip()
-            if normalized_expected_head and normalized_expected_head != str(project["head_revision_id"] or ""):
-                raise ProjectConflictError("expected run head revision does not match current head")
+            self._require_project(conn, project_id)
             source = self._require_revision(conn, project_id, source_revision_id)
             run_count = int(conn.execute("SELECT COUNT(*) FROM runs WHERE project_id = ?", (project_id,)).fetchone()[0])
             if run_count >= MAX_PROJECT_RUNS:

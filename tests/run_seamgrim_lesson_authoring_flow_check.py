@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_lesson_authoring_flow_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_lesson_authoring_flow_v1"
 RUNNER = ROOT / "tests" / "seamgrim_lesson_authoring_flow_browser_runner.mjs"
 
 
@@ -42,7 +42,7 @@ def require_files() -> int:
         RUNNER,
         ROOT / "package.json",
         ROOT / "package-lock.json",
-        ROOT / "pack" / "seamgrim_workbench_shell_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seamgrim_workbench_shell_v1" / "contract.detjson",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "index.html",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "app.js",
         ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "screens" / "browse.js",

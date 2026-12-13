@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "lesson_plan_roundtrip_v1"
+PACK = ROOT / "tests" / "pack" / "lesson_plan_roundtrip_v1"
 LESSON = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "rep_phys_pendulum_wave1_v1"
 PLAN_MODULE = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "lesson_plan_v0.js"
 RUN_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "screens" / "run.js"

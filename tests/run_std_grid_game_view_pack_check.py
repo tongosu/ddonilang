@@ -22,7 +22,7 @@ EXPECTED_STDOUT = {
     "std_grid_game_view_text_v1": [".OO.", ".OO.", "....", "X..."],
     "std_grid_game_view_overlay_v1": ["16", "빈칸", "낙하", "고정", "O"],
     "std_grid_game_view_summary_v1": [
-        "묶음{__종류=std_grid_game_view_summary, 낙하조각위치=차림[1, 0], 레벨=1, 상태=진행, 점수=300, 줄수=2, 틱=1}",
+        "(__종류: std_grid_game_view_summary, 낙하조각위치: 차림[1, 0], 레벨: 1, 상태: 진행, 점수: 300, 줄수: 2, 틱: 1)",
         "std_grid_game_view_summary",
         "1",
         "300",
@@ -68,9 +68,13 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
+    if rows[0].get("cli_binary") != "public" or rows[0].get("cmd") != [
+        "run", f"tests/pack/{pack}/input.ddn", "--source-profile", "v1-core-v25",
+    ]:
+        fail(f"pack/{pack}/golden must use the public V25 CLI")
     if rows[0].get("stdout") != EXPECTED_STDOUT[pack]:
         fail(f"pack/{pack}/golden stdout mismatch")
 
@@ -82,12 +86,11 @@ def run(args: list[str]) -> None:
 
 
 def main() -> None:
-    require_file(ROOT / "STD_GRID_GAME_PLAYABLE_KIT_12DAY_V1.md")
     require_file(ROOT / "tests" / "run_std_grid_game_playable_pack_check.py")
     require_file(ROOT / "tests" / "run_std_grid_game_playable_wasm_cli_parity_check.py")
 
     for pack in ALL_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "README.md")
@@ -95,7 +98,7 @@ def main() -> None:
         require_file(pack_dir / "golden.jsonl")
         require_stdout(pack)
 
-    contract_path = ROOT / "pack" / CLOSURE_PACK / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / CLOSURE_PACK / "contract.detjson"
     require_file(contract_path)
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_grid_game_playable_view_closure.pack.contract.v1":

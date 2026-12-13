@@ -53,11 +53,7 @@ async function closeServer(server) {
 }
 
 async function snapshot(page) {
-  return page.evaluate(() => {
-    const result = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
-    const button = document.querySelector("[data-testid='lifecycle-run']");
-    return {...result, primaryControl: {action: button?.dataset.action, enabled: button?.disabled === false}};
-  });
+  return page.evaluate(() => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.());
 }
 
 async function waitForState(page, state, timeout = 60000) {
@@ -80,11 +76,10 @@ async function main() {
   let browser = null;
   const pageErrors = [];
   try {
-    browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_EXECUTABLE || 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
+    browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, locale: "ko-KR" });
     page.on("pageerror", (err) => pageErrors.push(err.message));
     await page.goto(`${baseUrl}/solutions/seamgrim_ui_mvp/ui/workbench/index.html`, { waitUntil: "networkidle" });
-    await page.click("[data-testid='project-rail-toggle']");
     await page.click("[data-testid='project-card-rep_phys_pendulum_wave1_v1']");
     await page.waitForSelector("[data-testid='approved-workbench-root'][data-project-id='rep_phys_pendulum_wave1_v1']");
 
@@ -96,9 +91,6 @@ async function main() {
     let snap = await waitForState(page, "idle");
     assert(snap.runs.length === 0 && !snap.activeRunId, "preparing project switch retained stale run");
 
-    if (await page.getByTestId('project-rail-toggle').getAttribute('aria-expanded') !== 'true') {
-      await page.getByTestId('project-rail-toggle').click();
-    }
     await page.click("[data-testid='project-card-rep_phys_pendulum_wave1_v1']");
     await page.waitForSelector("[data-testid='approved-workbench-root'][data-project-id='rep_phys_pendulum_wave1_v1']");
     const duplicateResults = await page.evaluate(async () => {
@@ -111,13 +103,13 @@ async function main() {
     snap = await waitForState(page, "running");
     assert(snap.runs.length === 1, `duplicate start created ${snap.runs.length} runs`);
     assert(snap.executionLifecycle.mode === "live", `expected live mode: ${JSON.stringify(snap.executionLifecycle)}`);
-    assert(snap.primaryControl.action === "pause", "primary must pause, not start another run, while live/running");
-    assert(snap.primaryControl.enabled, "pause must be enabled while live/running");
+    assert(snap.controls.lifecycle_run.enabled === false, "run must be disabled while live/running");
+    assert(snap.controls.lifecycle_pause.enabled === true, "pause must be enabled while live/running");
     assert(snap.controls.lifecycle_step.enabled === false, "manual step must be disabled while live/running");
 
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     snap = await waitForState(page, "paused");
-    assert(snap.primaryControl.action === "resume" && snap.primaryControl.enabled && snap.controls.lifecycle_step.enabled, "paused controls mismatch");
+    assert(snap.controls.lifecycle_resume.enabled && snap.controls.lifecycle_step.enabled, "paused controls mismatch");
     const beforeStep = snap.runs[0].frame_count;
     await page.click("[data-testid='lifecycle-step']");
     await page.waitForFunction(
@@ -128,10 +120,10 @@ async function main() {
     snap = await waitForState(page, "paused");
     assert(snap.executionLifecycle.run_id === snap.activeRunId, "manual step changed active run");
 
-    await page.click("[data-testid='lifecycle-run'][data-action='resume']");
+    await page.click("[data-testid='lifecycle-resume']");
     snap = await waitForState(page, "running");
     const parentRunId = snap.activeRunId;
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
     await waitForState(page, "paused");
     await page.click("[data-testid='history-back']");
     snap = await waitForState(page, "history_readonly");
@@ -145,11 +137,8 @@ async function main() {
     await page.click("[data-testid='lifecycle-stop']");
     snap = await waitForState(page, "done");
     assert(snap.runtimeStatus === "stopped", `legacy stopped alias mismatch: ${snap.runtimeStatus}`);
-    assert(snap.primaryControl.action === "start" && snap.primaryControl.enabled && !snap.controls.lifecycle_stop.enabled, "done controls mismatch");
+    assert(snap.controls.lifecycle_run.enabled && !snap.controls.lifecycle_stop.enabled, "done controls mismatch");
 
-    if (await page.getByTestId('project-rail-toggle').getAttribute('aria-expanded') !== 'true') {
-      await page.getByTestId('project-rail-toggle').click();
-    }
     await page.click("[data-testid='new-ddn-project']");
     await page.waitForSelector("[data-testid='project-create-dialog'][open]");
     await page.fill("[data-testid='project-create-name']", "상태기계 한 번 실행");
@@ -161,7 +150,7 @@ async function main() {
     snap = await waitForState(page, "done");
     assert(snap.executionLifecycle.mode === "oneshot", `one-shot mode mismatch: ${JSON.stringify(snap.executionLifecycle)}`);
     assert(snap.runs.length === 1 && snap.runs[0].frame_count === 1, "one-shot must commit exactly one immediate frame");
-    assert(snap.primaryControl.action === "start", "completed one-shot must offer a new run, never pause or resume");
+    assert(!snap.controls.lifecycle_pause.enabled && !snap.controls.lifecycle_resume.enabled, "one-shot pause/resume must stay disabled");
     assert(!snap.controls.lifecycle_step.enabled && !snap.controls.lifecycle_stop.enabled, "one-shot step/stop must stay disabled");
     assert(pageErrors.length === 0, `page errors: ${pageErrors.join(" | ")}`);
     console.log("seamgrim_workbench_execution_lifecycle_browser: ok");

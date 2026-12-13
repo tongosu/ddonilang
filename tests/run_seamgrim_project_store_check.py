@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "solutions" / "seamgrim_ui_mvp" / "tools"
 STORE = TOOLS / "project_store.py"
-PACK = ROOT / "pack" / "seamgrim_project_store_v0"
+PACK = ROOT / "tests" / "pack" / "seamgrim_project_store_v0"
 
 sys.path.insert(0, str(TOOLS))
 

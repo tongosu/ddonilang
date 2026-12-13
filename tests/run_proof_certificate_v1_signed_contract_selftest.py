@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 README_PATH = Path("tests/proof_certificate_v1_signed_contract/README.md")
-PACK_README = Path("pack/age4_proof_detjson_smoke_v1/README.md")
+PACK_README = Path("tests/pack/age4_proof_detjson_smoke_v1/README.md")
 RUNTIME_EMIT_README = Path("tests/proof_certificate_v1_runtime_emit/README.md")
 SIGNED_EMIT_README = Path("tests/proof_certificate_v1_signed_emit/README.md")
 SIGNED_EMIT_PROFILES_README = Path("tests/proof_certificate_v1_signed_emit_profiles/README.md")
@@ -101,8 +101,8 @@ def main() -> int:
         ensure_snippets(
             SIGNED_EMIT_PROFILES_README,
             (
-                "`pack/age4_proof_detjson_smoke_v1/input.ddn`",
-                "`pack/age4_proof_detjson_smoke_v1/input_abort.ddn`",
+                "`tests/pack/age4_proof_detjson_smoke_v1/input.ddn`",
+                "`tests/pack/age4_proof_detjson_smoke_v1/input_abort.ddn`",
                 "`tests/proof_certificate_v1_signed_emit/README.md`",
                 "`tests/proof_certificate_v1_signed_contract/README.md`",
                 "`tests/proof_certificate_v1_family/README.md`",
@@ -112,10 +112,10 @@ def main() -> int:
         ensure_snippets(
             VERIFY_BUNDLE_README,
             (
-                "`tools/teul-cli/src/cli/cert.rs`",
-                "`tools/teul-cli/src/main.rs`",
-                "`pack/age4_proof_detjson_smoke_v1/input.ddn`",
-                "`pack/age4_proof_detjson_smoke_v1/input_abort.ddn`",
+                "`tools/common-cli/tool/src/cert_workflow.rs`",
+                "`tools/common-cli/tool/src/main.rs`",
+                "`tests/pack/age4_proof_detjson_smoke_v1/input.ddn`",
+                "`tests/pack/age4_proof_detjson_smoke_v1/input_abort.ddn`",
                 "`tests/proof_certificate_v1_signed_emit_profiles/README.md`",
                 "`tests/proof_certificate_v1_signed_contract/README.md`",
                 "`tests/proof_certificate_v1_family/README.md`",
@@ -125,8 +125,8 @@ def main() -> int:
         ensure_snippets(
             VERIFY_REPORT_README,
             (
-                "`tools/teul-cli/src/cli/cert.rs`",
-                "`tools/teul-cli/src/main.rs`",
+                "`tools/common-cli/tool/src/cert_workflow.rs`",
+                "`tools/common-cli/tool/src/main.rs`",
                 "`tests/proof_certificate_v1_verify_bundle/README.md`",
                 "`tests/proof_certificate_v1_signed_contract/README.md`",
                 "`tests/proof_certificate_v1_family/README.md`",

@@ -79,22 +79,6 @@ pub fn format_file_meta(meta: &FileMeta) -> String {
     out
 }
 
-pub fn file_meta_to_json(meta: &FileMeta) -> String {
-    let entries = meta
-        .entries
-        .iter()
-        .map(|entry| {
-            serde_json::json!({
-                "key": entry.key,
-                "value": entry.value,
-            })
-        })
-        .collect::<Vec<_>>();
-    let text = serde_json::to_string_pretty(&serde_json::json!({"entries": entries}))
-        .unwrap_or_else(|_| "{}".to_string());
-    format!("{}\n", text)
-}
-
 fn parse_meta_line(line: &str) -> Option<(String, String)> {
     if !line.starts_with('#') {
         return None;

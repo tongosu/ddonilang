@@ -7,12 +7,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REBASE_PACK = ROOT / "pack" / "roadmap_v2_studio_productization_rebase_v1"
+REBASE_PACK = ROOT / "tests" / "pack" / "roadmap_v2_studio_productization_rebase_v1"
 REBASE = REBASE_PACK / "rebase.detjson"
 REBASE_CONTRACT = REBASE_PACK / "contract.detjson"
-CLOSURE_PACK = ROOT / "pack" / "seamgrim_baseline_stabilization_closure_rebase_v1"
+CLOSURE_PACK = ROOT / "tests" / "pack" / "seamgrim_baseline_stabilization_closure_rebase_v1"
 CLOSURE_CONTRACT = CLOSURE_PACK / "contract.detjson"
-BENCHMARK_PREP = ROOT / "pack" / "studio_benchmark_baseline_prep_dry_run_v1" / "benchmark_baseline_prep_dry_run.detjson"
+BENCHMARK_PREP = ROOT / "tests" / "pack" / "studio_benchmark_baseline_prep_dry_run_v1" / "benchmark_baseline_prep_dry_run.detjson"
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 
 FAILED_GATES = [

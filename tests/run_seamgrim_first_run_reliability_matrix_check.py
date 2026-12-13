@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out" / "seamgrim_runner_lifecycle_reliability_v1"
 RUNNER = ROOT / "tests" / "seamgrim_workbench_run_archive_lineage_runner.mjs"
-PACK = ROOT / "pack" / "seamgrim_runner_lifecycle_reliability_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_runner_lifecycle_reliability_v1"
 
 
 def fail(code: str, message: str) -> int:

@@ -8014,5 +8014,49 @@
   ],
   "previous_rights_candidates_retained": [],
   "old_native_asset_copy": "entire old bin/workbench projection replaced by the current source asset producer",
-  "originals_preserved": true
+  "originals_preserved": true,
+  "current_rights_dispositions": {
+    "publish/assets/ddonirang_wordmark.png": {
+      "sha256": "126cd087156278841860532796e7de9ef950ae65a0ae752f0fc02e9a631b13cc",
+      "date": "2026-12-08",
+      "decision": "워드마크 그림 R1 나",
+      "licenseScope": "공개판의 해당 상징 그림 유지 승인",
+      "basis": "또니가 ChatGPT와 함께 만든 상징 그림(글자 없음). OpenAI 이용 약관에 따라 결과물 권리는 사용자에게 있음. 확인 2026-12-08.",
+      "terms": "https://openai.com/policies/terms-of-use/#content",
+      "approvalQuotes": [
+        "맞아 로고에 문제 없어",
+        "chatgpt 랑 만들었어"
+      ]
+    },
+    "tests/proof_certificate_candidate_manifest/README.md": {
+      "sha256": "8ad63351ec910684988a0cb7fc2d0538f4f326c2f3e4f98f01226f737a448333",
+      "licenseScope": "CC BY 4.0",
+      "basis": "증명 README 라이선스 R1 ② 가 및 LICENSE_SCOPE.md 후속 개발 문서 범위. 프로젝트 작성 계약 안내에 기존 공개 문서 라이선스를 적용."
+    },
+    "tests/proof_certificate_v1_verify_report_digest_contract/README.md": {
+      "sha256": "9ded1b558f5b218c46ddcd9772c00c26e50bf2ae0b7532b4c1006014e4c86ce6",
+      "licenseScope": "CC BY 4.0",
+      "basis": "증명 README 라이선스 R1 ② 가 및 LICENSE_SCOPE.md 후속 개발 문서 범위. 프로젝트 작성 계약 안내에 기존 공개 문서 라이선스를 적용."
+    },
+    "tests/lang_surface_family/README.md": {
+      "sha256": "b649b6338bd57d9b91170fa4295898fc435db0da06c82de067d054b67e776708",
+      "licenseScope": "CC BY 4.0",
+      "basis": "공개판 범위 R1 ① 다 및 LICENSE_SCOPE.md의 프로젝트 작성 개발 안내 범위. 기존 프로젝트 표면 검사 문서를 현행화함."
+    },
+    "tests/lang_teulcli_parser_parity/README.md": {
+      "sha256": "5fdaa3715feec0334ceaf8f29cb5eb5cc2c3cb69ba754a24c93d896576105d16",
+      "licenseScope": "CC BY 4.0",
+      "basis": "공개판 범위 R1 ① 다 및 LICENSE_SCOPE.md의 프로젝트 작성 개발 안내 범위. 기존 프로젝트 표면 검사 문서를 현행화함."
+    },
+    "tests/alrim_dispatch_runtime_contract/README.md": {
+      "sha256": "9ff7ccced9e89586e06b0de8b191b78416328fa4e7e2e6e61d488c7861e5dccf",
+      "licenseScope": "CC BY 4.0",
+      "basis": "LICENSE_SCOPE.md의 프로젝트 작성 개발 안내. V25 옛 알림 원문 거부 경계를 프로젝트가 직접 작성했다."
+    },
+    "tests/compound_update_reject_contract/README.md": {
+      "sha256": "c27d72473fc476405673e8553d37ea4cdd8ad72e9a51ce3ea7fe7e8a89964502",
+      "licenseScope": "CC BY 4.0",
+      "basis": "공개판 범위 R1 ① 다와 LICENSE_SCOPE.md의 프로젝트 작성 개발 안내 규칙. 프로젝트 검사 문서(4bcd8571e)를 d3252a68f에서 공용 V25 동작으로 현행화. 1d2bcfea2에서 끊어진 링크 한 줄을 프로젝트 작성 설명으로 교체."
+    }
+  }
 }

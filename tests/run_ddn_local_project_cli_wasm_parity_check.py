@@ -6,11 +6,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _ci_report_paths import default_build_root
+from _run_pack_golden_impl import build_common_cli_cmd
+
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ddn_local_project_cli_wasm_parity_v1"
+PACK = ROOT / "tests" / "pack" / "ddn_local_project_cli_wasm_parity_v1"
 FIXTURE = PACK / "fixtures" / "virtual_project.json"
 EXPECTED = PACK / "expected" / "normalized_manifest.detjson"
-MANIFEST = ROOT / "tool" / "Cargo.toml"
 
 
 def fail(code: str, message: str) -> int:
@@ -33,18 +35,7 @@ def run(cmd: list[str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
 
 def run_cli(fixture: Path) -> subprocess.CompletedProcess[str]:
     return run(
-        [
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            str(MANIFEST),
-            "--bin",
-            "ddonirang",
-            "--",
-            "project-normalize",
-            str(fixture),
-        ],
+        build_common_cli_cmd(ROOT, ["project-normalize", str(fixture)]),
         timeout=180,
     )
 
@@ -148,7 +139,7 @@ def check_negative_paths() -> int:
         )
     )
 
-    tmp_dir = ROOT / "build" / "tmp" / "ddn_project_parity_negative"
+    tmp_dir = default_build_root() / "ddn_project_parity_negative"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     for name, payload, code in bad_cases:
         path = tmp_dir / f"{name}.json"
@@ -163,7 +154,7 @@ def check_negative_paths() -> int:
 
 
 def check_docs_ssot_clean() -> int:
-    proc = run(["git", "status", "--short", "--", "docs/ssot"], timeout=30)
+    proc = run(["git", "--no-optional-locks", "status", "--short", "--", "docs/ssot"], timeout=30)
     if proc.returncode != 0:
         return fail("E_DDN_PROJECT_PARITY_SSOT_STATUS", proc.stderr.strip() or proc.stdout.strip())
     if proc.stdout.strip():

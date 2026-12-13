@@ -97,7 +97,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 
 def require_pack(pack: str) -> None:
-    pack_dir = ROOT / "pack" / pack
+    pack_dir = ROOT / "tests" / "pack" / pack
     require_dir(pack_dir)
     require_file(pack_dir / "README.md")
     require_file(pack_dir / "input.ddn")
@@ -111,7 +111,7 @@ def require_pack(pack: str) -> None:
 
 
 def require_contract() -> None:
-    contract_path = ROOT / "pack" / CLOSURE / "contract.detjson"
+    contract_path = ROOT / "tests" / "pack" / CLOSURE / "contract.detjson"
     require_file(contract_path)
     contract = load_json(contract_path)
     if contract.get("schema") != "ddn.std_grid_game_bogae_web_playback_closure.pack.contract.v1":
@@ -210,7 +210,7 @@ def run(args: list[str]) -> None:
 
 
 def main() -> None:
-    require_file(ROOT / "pack" / SHOWCASE_CLOSURE / "contract.detjson")
+    require_file(ROOT / "tests" / "pack" / SHOWCASE_CLOSURE / "contract.detjson")
     for pack in ALL_PACKS:
         require_pack(pack)
     require_contract()

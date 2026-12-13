@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "파-0_REASSESSMENT_REPORT_20
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_pa0_social_case_card_behavior_reassessment_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_pa0_social_case_card_behavior_reassessment_v1"
 CONTRACT = PACK / "contract.detjson"
 REASSESSMENT = PACK / "reassessment.detjson"
 
@@ -109,12 +109,12 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         REASSESSMENT,
-        ROOT / "pack" / "jojo_case_card_schema_v1" / "README.md",
-        ROOT / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1" / "README.md",
-        ROOT / "pack" / "social_world_econ_2_v1" / "contract.detjson",
-        ROOT / "pack" / "social_world_econ_3_v1" / "contract.detjson",
-        ROOT / "pack" / "social_world_econ_4_v1" / "contract.detjson",
-        ROOT / "pack" / "social_world_econ_5_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "jojo_case_card_schema_v1" / "README.md",
+        ROOT / "tests" / "pack" / "econ_age4_ready_baseline_tax_ceiling_v1" / "README.md",
+        ROOT / "tests" / "pack" / "social_world_econ_2_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "social_world_econ_3_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "social_world_econ_4_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "social_world_econ_5_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 0마루 씨앗마루 | 케이스 카드 표준 | JOJO_CASE_CARD_V1, view_requirements | case schema | 닫힘-동작 |"])

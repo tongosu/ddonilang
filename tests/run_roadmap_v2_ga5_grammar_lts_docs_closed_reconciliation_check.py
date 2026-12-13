@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "가-5_DOCS_CLOSED_RECONCILIA
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_ga5_grammar_lts_docs_closed_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ga5_grammar_lts_docs_closed_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,11 +81,11 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "language_design_priority_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "lang_language_risk_removal_closure_rebase_v1" / "contract.detjson",
-        ROOT / "pack" / "gogae9_w98_release_gate" / "README.md",
-        ROOT / "pack" / "seamgrim_lesson_loader_basics" / "c01_load" / "lesson_alpha.ddn",
-        ROOT / "pack" / "seamgrim_lesson_loader_basics" / "c01_load" / "lesson_beta.ddn",
+        ROOT / "tests" / "pack" / "language_design_priority_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "lang_language_risk_removal_closure_rebase_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "gogae9_w98_release_gate" / "README.md",
+        ROOT / "tests" / "pack" / "seamgrim_lesson_loader_basics" / "c01_load" / "lesson_alpha.ddn",
+        ROOT / "tests" / "pack" / "seamgrim_lesson_loader_basics" / "c01_load" / "lesson_beta.ddn",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 5마루 단단마루 | LTS 문법선 | breaking-change ledger / compat guide | release gate | 닫힘-문서 |"])
@@ -113,7 +113,7 @@ def check_docs() -> None:
     for path in [REPORT, DEV_SUMMARY, PROJECT_STATUS]:
         require_tokens(path, shared)
     require_tokens(CHANGELOG, ["ROADMAP_V2 GA5 grammar LTS docs-closed reconciliation", "65/90 = 72%", "5/90 = 6%"])
-    require_tokens(ROOT / "pack" / "gogae9_w98_release_gate" / "README.md", ["draft", "TODO"])
+    require_tokens(ROOT / "tests" / "pack" / "gogae9_w98_release_gate" / "README.md", ["draft", "TODO"])
 
 
 def check_payload() -> None:
@@ -183,7 +183,7 @@ def check_forbidden_claims() -> None:
         present = [token for token in forbidden if token in text]
         if present:
             fail(f"{path.relative_to(ROOT)} contains forbidden claim: {present}")
-    release_gate_golden = ROOT / "pack" / "gogae9_w98_release_gate" / "golden.jsonl"
+    release_gate_golden = ROOT / "tests" / "pack" / "gogae9_w98_release_gate" / "golden.jsonl"
     if release_gate_golden.exists():
         fail("gogae9_w98_release_gate unexpectedly has golden.jsonl; reassess GA5 status")
 

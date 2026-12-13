@@ -44,14 +44,14 @@ def require_files() -> int:
         ROOT / "tests" / "run_nuri_gym_contract_check.py",
         ROOT / "tests" / "run_nurigym_cartpole_pendulum_expected_refresh_check.py",
         ROOT / "tests" / "run_nurigym_bandit_minimum_pack_check.py",
-        ROOT / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_bandit_v1" / "golden.jsonl",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
@@ -142,14 +142,14 @@ def run_support_checks() -> int:
 
 
 def check_product_dispatch() -> int:
-    text = read(ROOT / "tools" / "teul-cli" / "src" / "cli" / "nurigym.rs")
+    text = read(ROOT / "tools" / "common-cli" / "tool" / "src" / "nurigym_workflow.rs")
     for token in [
         "nurigym.bandit1d",
         "nurigym.cartpole1d",
         "nurigym.pendulum1d",
         "nurigym.gridmaze2d",
     ]:
-        if token not in text:
+        if f'"{token}" =>' not in text:
             return fail("E_ROADMAP_V2_A2_FINAL_ENV_SUPPORT", token)
     return 0
 

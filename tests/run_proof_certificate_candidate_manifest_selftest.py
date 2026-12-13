@@ -9,21 +9,21 @@ from pathlib import Path
 README_PATH = Path("tests/proof_certificate_candidate_manifest/README.md")
 DIGEST_AXES_README = Path("tests/proof_certificate_digest_axes/README.md")
 ARTIFACT_CERT_README = Path("tests/proof_artifact_certificate_contract/README.md")
-BRIDGE_README = Path("pack/age4_proof_artifact_cert_subject_v1/README.md")
-CERT_RS = Path("tools/teul-cli/src/cli/cert.rs")
-CLEAN_PROOF = Path("pack/age4_proof_detjson_smoke_v1/expected/clean.proof.detjson")
-ABORT_PROOF = Path("pack/age4_proof_detjson_smoke_v1/expected/abort.proof.detjson")
-BRIDGE_CASES = Path("pack/age4_proof_artifact_cert_subject_v1/cert_cases.json")
+BRIDGE_README = Path("tests/pack/age4_proof_artifact_cert_subject_v1/README.md")
+CERT_RS = Path("tools/common-cli/tool/src/cert_workflow.rs")
+CLEAN_PROOF = Path("tests/pack/age4_proof_detjson_smoke_v1/expected/clean.proof.detjson")
+ABORT_PROOF = Path("tests/pack/age4_proof_detjson_smoke_v1/expected/abort.proof.detjson")
+BRIDGE_CASES = Path("tests/pack/age4_proof_artifact_cert_subject_v1/cert_cases.json")
 CLEAN_FIXTURE = Path("tests/proof_certificate_candidate_manifest/fixtures/clean.proof_certificate_candidate.detjson")
 ABORT_FIXTURE = Path("tests/proof_certificate_candidate_manifest/fixtures/abort.proof_certificate_candidate.detjson")
 
 README_SNIPPETS = (
     "## Stable Contract",
     "`ddn.proof_certificate_manifest_candidate.v1`",
-    "`pack/age4_proof_detjson_smoke_v1/expected/clean.proof.detjson`",
-    "`pack/age4_proof_detjson_smoke_v1/expected/abort.proof.detjson`",
-    "`pack/age4_proof_artifact_cert_subject_v1/cert_cases.json`",
-    "`tools/teul-cli/src/cli/cert.rs`",
+    "`tests/pack/age4_proof_detjson_smoke_v1/expected/clean.proof.detjson`",
+    "`tests/pack/age4_proof_detjson_smoke_v1/expected/abort.proof.detjson`",
+    "`tests/pack/age4_proof_artifact_cert_subject_v1/cert_cases.json`",
+    "`tools/common-cli/tool/src/cert_workflow.rs`",
     "`tests/proof_certificate_candidate_manifest/fixtures/clean.proof_certificate_candidate.detjson`",
     "`tests/proof_certificate_candidate_manifest/fixtures/abort.proof_certificate_candidate.detjson`",
     "`python tests/run_proof_certificate_candidate_manifest_selftest.py`",

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "tests" / "ddn_cli_wasm_post_wasm_shared_changes_runner.mjs"
-CONTRACT = ROOT / "pack" / "ddn_cli_wasm_sync_gate_v1" / "post_wasm_shared_changes.detjson"
+CONTRACT = ROOT / "tests" / "pack" / "ddn_cli_wasm_sync_gate_v1" / "post_wasm_shared_changes.detjson"
 
 
 def fail(message: str) -> int:

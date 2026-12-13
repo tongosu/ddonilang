@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ddn_local_project_workbench_multifile_v1"
+PACK = ROOT / "tests" / "pack" / "ddn_local_project_workbench_multifile_v1"
 RUNNER = ROOT / "tests" / "ddn_local_project_workbench_multifile_runner.mjs"
 
 
@@ -132,7 +132,7 @@ def check_contract() -> int:
         "product_behavior_claim": True,
         "browser_runner": "tests/ddn_local_project_workbench_multifile_runner.mjs",
         "checker": "tests/run_ddn_local_project_workbench_multifile_check.py",
-        "cli_frontdoor": "ddn.project-run.v1",
+        "cli_frontdoor": "teul-cli project-run --virtual",
     }
     for key, value in expected.items():
         if doc.get(key) != value:
@@ -164,8 +164,8 @@ def check_fixture_expected() -> int:
             return fail("E_DDN_LOCAL_PROJECT_WORKBENCH_FIXTURE_PATH", required)
     if expected.get("schema") != "ddn.local_project_run_summary.v1":
         return fail("E_DDN_LOCAL_PROJECT_WORKBENCH_EXPECTED_SCHEMA", repr(expected.get("schema")))
-    if expected.get("runtime_output_log_texts") != ["11"]:
-        return fail("E_DDN_LOCAL_PROJECT_WORKBENCH_OUTPUT", repr(expected.get("runtime_output_log_texts")))
+    if expected.get("output_rows") != ["11"]:
+        return fail("E_DDN_LOCAL_PROJECT_WORKBENCH_OUTPUT", repr(expected.get("output_rows")))
     for key in ("project_graph_sha256", "symbol_boundary_sha256", "bounded_state_sha256", "summary_sha256"):
         if not str(expected.get(key, "")).strip():
             return fail("E_DDN_LOCAL_PROJECT_WORKBENCH_HASH", key)

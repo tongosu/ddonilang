@@ -10,9 +10,9 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_WAIT_STATE_
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_STALE_RELEASE_DOC_AUDIT_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "RELEASE_APPROVAL_WAIT_STATE_CLOSURE_V1.md"
-PACK = ROOT / "pack" / "studio_release_approval_wait_state_closure_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_approval_wait_state_closure_v1"
 WAIT_STATE = PACK / "wait_state.detjson"
-STALE_AUDIT = ROOT / "pack" / "studio_stale_release_doc_audit_v1" / "audit.detjson"
+STALE_AUDIT = ROOT / "tests" / "pack" / "studio_stale_release_doc_audit_v1" / "audit.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 
 

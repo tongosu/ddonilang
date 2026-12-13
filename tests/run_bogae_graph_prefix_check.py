@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "bogae_graph_prefix_v1"
+PACK = ROOT / "tests" / "pack" / "bogae_graph_prefix_v1"
 
 
 def sort_json(value):

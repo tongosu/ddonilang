@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "라-0_REASSESSMENT_REPORT_20
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_la0_malblock_design_behavior_reassessment_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_la0_malblock_design_behavior_reassessment_v1"
 CONTRACT = PACK / "contract.detjson"
 REASSESSMENT = PACK / "reassessment.detjson"
 
@@ -109,8 +109,8 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         REASSESSMENT,
-        ROOT / "pack" / "seamgrim_malblock_0_v1" / "README.md",
-        ROOT / "pack" / "seamgrim_malblock_blocky_design_v1" / "README.md",
+        ROOT / "tests" / "pack" / "seamgrim_malblock_0_v1" / "README.md",
+        ROOT / "tests" / "pack" / "seamgrim_malblock_blocky_design_v1" / "README.md",
     ]:
         require_file(path)
     require_tokens(MATRIX, ["| 0마루 씨앗마루 | 말블록 설계 확정 | 말블록/짜임판/팔레트/텍스트섬 | proposal | 닫힘-동작 |"])

@@ -8,7 +8,7 @@ README_PATH = Path("tests/proof_certificate_v1_family/README.md")
 SIGNED_CONTRACT_README = Path("tests/proof_certificate_v1_signed_contract/README.md")
 CONSUMER_CONTRACT_README = Path("tests/proof_certificate_v1_consumer_contract/README.md")
 PROMOTION_README = Path("tests/proof_certificate_v1_promotion/README.md")
-PACK_README = Path("pack/age4_proof_detjson_smoke_v1/README.md")
+PACK_README = Path("tests/pack/age4_proof_detjson_smoke_v1/README.md")
 SANITY_GATE = Path("tests/run_ci_sanity_gate.py")
 
 README_SNIPPETS = (
@@ -16,7 +16,7 @@ README_SNIPPETS = (
     "`tests/proof_certificate_v1_signed_contract/README.md`",
     "`tests/proof_certificate_v1_consumer_contract/README.md`",
     "`tests/proof_certificate_v1_promotion/README.md`",
-    "`pack/age4_proof_detjson_smoke_v1/README.md`",
+    "`tests/pack/age4_proof_detjson_smoke_v1/README.md`",
     "`python tests/run_proof_certificate_v1_signed_contract_selftest.py`",
     "`python tests/run_proof_certificate_v1_consumer_contract_selftest.py`",
     "`python tests/run_proof_certificate_v1_promotion_selftest.py`",

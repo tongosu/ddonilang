@@ -17,7 +17,7 @@ CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
-PACK = ROOT / "pack" / "roadmap_v2_post_la1_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_post_la1_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 NEXT_FRONTIER = PACK / "next_frontier.detjson"
 
@@ -88,8 +88,8 @@ def check_files() -> None:
         NEXT_FRONTIER,
         ROOT / "docs" / "status" / "roadmap_v2" / "사-1_REPORT_20260503.md",
         ROOT / "ROADMAP_V2_SA1_REBASE_V1.md",
-        ROOT / "pack" / "bogae_observe_basics" / "golden.jsonl",
-        ROOT / "pack" / "bogae_graph_prefix_v1" / "expected" / "bogae_graph_prefix.detjson",
+        ROOT / "tests" / "pack" / "bogae_observe_basics" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "bogae_graph_prefix_v1" / "expected" / "bogae_graph_prefix.detjson",
         ROOT / "tests" / "run_bogae_graph_prefix_check.py",
         ROOT / "tests" / "run_seamgrim_bogae_madi_graph_ui_check.py",
         ROOT / "tests" / "run_roadmap_v2_sa1_rebase_check.py",

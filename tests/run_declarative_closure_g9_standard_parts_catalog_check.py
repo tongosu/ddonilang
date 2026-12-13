@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "sim_standard_parts_catalog_v1"
+PACK = ROOT / "tests" / "pack" / "sim_standard_parts_catalog_v1"
 
 EXPECTED_PARTS = {
     "mechanical": {"mass", "spring", "damper"},
@@ -95,7 +95,7 @@ def check_catalog() -> None:
                     if not evidence_path.exists():
                         fail(f"missing evidence path for {key!r}: {item!r}")
                     pack_name = item.get("pack")
-                    if not pack_name or not (ROOT / "pack" / pack_name).exists():
+                    if not pack_name or not (ROOT / "tests" / "pack" / pack_name).exists():
                         fail(f"missing evidence pack for {key!r}: {item!r}")
             else:
                 if part.get("status") != "candidate_only":

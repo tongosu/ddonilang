@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out" / "seamgrim_private_pilot_local_rehearsal"
-PACK = ROOT / "pack" / "seamgrim_private_pilot_operations_rehearsal_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_private_pilot_operations_rehearsal_v1"
 IDC_INPUT = ROOT / "work" / "codex" / "20260711_idc_deployment_intake" / "IDC_INPUT_SHEET.md"
 
 

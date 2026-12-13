@@ -75,7 +75,7 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def require_stdout(pack: str) -> None:
-    rows = read_jsonl(ROOT / "pack" / pack / "golden.jsonl")
+    rows = read_jsonl(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     if len(rows) != 1:
         fail(f"pack/{pack}/golden.jsonl must have exactly one row")
     if rows[0].get("stdout") != EXPECTED_STDOUT[pack]:
@@ -92,7 +92,7 @@ def main() -> None:
     require_file(ROOT / "docs" / "context" / "proposals" / "STANDARD_GRID_GAME_SET_SPEC_V1_20260406.md")
 
     for pack in ALL_PACKS:
-        pack_dir = ROOT / "pack" / pack
+        pack_dir = ROOT / "tests" / "pack" / pack
         if not pack_dir.is_dir():
             fail(f"missing pack: pack/{pack}")
         require_file(pack_dir / "README.md")
@@ -100,7 +100,7 @@ def main() -> None:
         require_file(pack_dir / "golden.jsonl")
         require_stdout(pack)
 
-    closure_dir = ROOT / "pack" / CLOSURE_PACK
+    closure_dir = ROOT / "tests" / "pack" / CLOSURE_PACK
     require_file(closure_dir / "contract.detjson")
     contract = json.loads((closure_dir / "contract.detjson").read_text(encoding="utf-8"))
     if contract.get("schema") != "ddn.std_grid_game_playable_closure.pack.contract.v1":

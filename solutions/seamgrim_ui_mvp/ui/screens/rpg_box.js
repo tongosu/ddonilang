@@ -260,12 +260,10 @@ export class RpgBoxScreen {
     this.statusEl.textContent = String(text ?? "");
   }
 
-  loadScene({ sceneId = "", gridState, actors = [], sourceText = "", statusText = "" } = {}) {
+  loadScene({ gridState, actors = [], sourceText = "", statusText = "" } = {}) {
     this.initialGridState = cloneGridState(gridState);
     this.gridState = cloneGridState(gridState);
     this.actorList = Array.isArray(actors) ? JSON.parse(JSON.stringify(actors)) : [];
-    const resultIdentity = String(sceneId ?? "").trim() || this.getSceneValue();
-    this.renderer.setCanonicalIdentity({ result_identity: resultIdentity });
     this.setSourceText(sourceText);
     this.setStatus(statusText);
     this.renderer.renderGrid(this.gridState);

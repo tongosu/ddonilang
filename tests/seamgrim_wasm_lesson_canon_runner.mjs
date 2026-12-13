@@ -38,15 +38,15 @@ async function main() {
     path.join(rootDir, "solutions", "seamgrim_ui_mvp", "ui", "wasm", "ddonirang_tool_bg.wasm"),
   );
   const ddnText = await fs.readFile(
-    path.join(rootDir, "pack", "seamgrim_wasm_canon_contract_v1", "fixtures", "maegim_input.ddn"),
+    path.join(rootDir, "tests", "pack", "seamgrim_wasm_canon_contract_v1", "fixtures", "maegim_input.ddn"),
     "utf8",
   );
   const guseongText = await fs.readFile(
-    path.join(rootDir, "pack", "seamgrim_wasm_canon_contract_v1", "fixtures", "guseong_input.ddn"),
+    path.join(rootDir, "tests", "pack", "seamgrim_wasm_canon_contract_v1", "fixtures", "guseong_input.ddn"),
     "utf8",
   );
   const alrimText = await fs.readFile(
-    path.join(rootDir, "pack", "seamgrim_wasm_canon_contract_v1", "fixtures", "alrim_input.ddn"),
+    path.join(rootDir, "tests", "pack", "seamgrim_wasm_canon_contract_v1", "fixtures", "alrim_input.ddn"),
     "utf8",
   );
 

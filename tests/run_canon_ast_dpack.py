@@ -303,7 +303,7 @@ def main() -> int:
     args = ap.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    pack_root = root / "pack"
+    pack_root = root / "tests" / "pack"
     pack_names = args.packs or DEFAULT_PACKS
     run_log_lines = ["python " + " ".join(sys.argv), "canon ast dpack updated"]
 

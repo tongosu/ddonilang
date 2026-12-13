@@ -42,6 +42,27 @@ function hasDefaultObservationXHint(text) {
   return DEFAULT_OBS_X_HINT_RE.test(String(text));
 }
 
+function inferStepFromValue(value) {
+  const abs = Math.abs(Number(value));
+  if (!Number.isFinite(abs)) return 0.1;
+  if (abs >= 20) return 1;
+  if (abs >= 5) return 0.5;
+  if (abs >= 1) return 0.1;
+  if (abs >= 0.2) return 0.05;
+  if (abs >= 0.05) return 0.01;
+  return 0.005;
+}
+
+function inferBounds(value) {
+  const numeric = Number(value);
+  const span = Math.max(Math.abs(numeric), 1);
+  return {
+    min: Number((numeric - span).toFixed(6)),
+    max: Number((numeric + span).toFixed(6)),
+    step: inferStepFromValue(numeric),
+  };
+}
+
 function deriveStepFromRangeAndSplitCount(min, max, splitCount) {
   const lo = Number(min);
   const hi = Number(max);
@@ -66,6 +87,30 @@ function isVariableType(type) {
   return keywords.some((token) => normalized.includes(token));
 }
 
+function isConstantLikeType(type) {
+  const normalized = normalizeType(type);
+  if (!normalized) return true;
+  if (isVariableType(normalized)) return false;
+  const numericTypes = ["수", "number", "num", "실수", "정수", "float", "int"];
+  if (numericTypes.some((token) => normalized.includes(token))) return true;
+  const constTypes = ["상수", "const", "constant", "parameter", "param", "조절", "control", "고정"];
+  return constTypes.some((token) => normalized.includes(token));
+}
+
+function parseRangeAnnotation(text) {
+  const match = String(text ?? "").match(/범위\s*\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*([+-]?\d+(?:\.\d+)?))?\s*\)/u);
+  if (!match) return null;
+  const min = Number(match[1]);
+  const max = Number(match[2]);
+  const step = Number(match[3]);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  return {
+    min: Math.min(min, max),
+    max: Math.max(min, max),
+    step: Number.isFinite(step) && step > 0 ? step : null,
+  };
+}
+
 function splitLineBodyAndComment(line) {
   const text = String(line ?? "");
   const idx = text.indexOf("//");
@@ -80,7 +125,7 @@ function splitLineBodyAndComment(line) {
 
 function parsePrepAssignmentLine(line) {
   const match = String(line ?? "").match(
-    /^\s*([A-Za-z0-9_가-힣]+)\s*(?::\s*([A-Za-z0-9_가-힣]+))?\s*(?::=|<-|=)\s*(.+)$/u,
+    /^\s*([A-Za-z0-9_가-힣]+)\s*(?::\s*([A-Za-z0-9_가-힣]+))?\s*(?:<-|=)\s*(.+)$/u,
   );
   if (!match) return null;
   const name = String(match[1] ?? "").trim();
@@ -140,7 +185,7 @@ function extractPrepBlockBody(text) {
 
 const NUMERIC_LITERAL_PART = String.raw`[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?`;
 const MAEGIM_START_RE = new RegExp(
-  String.raw`^\s*([A-Za-z0-9_가-힣]+)\s*(?::\s*([A-Za-z0-9_가-힣]+))?\s*(?::=|<-|=)\s*\(\s*(${NUMERIC_LITERAL_PART})\s*\)\s*(조건|매김)\s*\{(.*)$`,
+  String.raw`^\s*([A-Za-z0-9_가-힣]+)\s*(?::\s*([A-Za-z0-9_가-힣]+))?\s*(?:<-|=)\s*\(\s*(${NUMERIC_LITERAL_PART})\s*\)\s*(조건|매김)\s*\{(.*)$`,
   "iu",
 );
 
@@ -187,68 +232,38 @@ function consumeBalancedBlock(lines, startIndex, initialTail) {
   return null;
 }
 
-const MAEGIM_CONTROL_PLAN_SCHEMA = "ddn.maegim_control_plan.v1";
-const NUMERIC_CONTROL_TYPES = new Set(["수", "실수", "정수", "number", "float", "int"]);
-
-function controlPlanDiagnostic(code, message, detail = "") {
+function parseRangeSpecFromMaegimBlock(text) {
+  const rangeMatch = String(text ?? "").match(
+    new RegExp(
+      String.raw`범위\s*:\s*(${NUMERIC_LITERAL_PART})\s*\.\.(?:=)?\s*(${NUMERIC_LITERAL_PART})`,
+      "iu",
+    ),
+  );
+  const stepMatch = String(text ?? "").match(
+    new RegExp(String.raw`간격\s*:\s*(${NUMERIC_LITERAL_PART})`, "iu"),
+  );
+  const splitCountMatch = String(text ?? "").match(
+    new RegExp(String.raw`분할수\s*:\s*(${NUMERIC_LITERAL_PART})`, "iu"),
+  );
+  const min = Number(rangeMatch?.[1]);
+  const max = Number(rangeMatch?.[2]);
+  const step = Number(stepMatch?.[1]);
+  const splitCount = Number(splitCountMatch?.[1]);
   return {
-    code,
-    phase: "control_plan",
-    message,
-    detail: String(detail ?? ""),
+    min: Number.isFinite(min) && Number.isFinite(max) ? Math.min(min, max) : null,
+    max: Number.isFinite(min) && Number.isFinite(max) ? Math.max(min, max) : null,
+    step: Number.isFinite(step) && step > 0 ? step : null,
+    splitCount: Number.isFinite(splitCount) && splitCount > 0 ? splitCount : null,
   };
 }
 
 function parseMaegimControlPlanJson(rawText) {
-  const text = String(rawText ?? "").trim();
-  if (!text) {
-    return {
-      status: "missing",
-      controls: [],
-      warnings: [],
-      diagnostic: controlPlanDiagnostic(
-        "E_WORKBENCH_CONTROL_PLAN_MISSING",
-        "권위 있는 매김 조절 계획이 없습니다.",
-      ),
-    };
-  }
+  if (!rawText) return null;
   try {
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {
-        status: "invalid",
-        controls: [],
-        warnings: [],
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 계획 payload가 객체가 아닙니다.",
-        ),
-      };
-    }
-    const schema = String(parsed.schema ?? "").trim();
-    if (schema !== MAEGIM_CONTROL_PLAN_SCHEMA) {
-      return {
-        status: "unsupported",
-        controls: [],
-        warnings: [],
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_UNSUPPORTED",
-          "지원하지 않는 매김 조절 계획 schema입니다.",
-          schema || "schema_missing",
-        ),
-      };
-    }
-    if (!Array.isArray(parsed.controls)) {
-      return {
-        status: "invalid",
-        controls: [],
-        warnings: [],
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 계획 controls가 배열이 아닙니다.",
-        ),
-      };
-    }
+    const parsed = JSON.parse(String(rawText));
+    if (!parsed || typeof parsed !== "object") return null;
+    if (String(parsed.schema ?? "").trim() !== "ddn.maegim_control_plan.v1") return null;
+    const controls = Array.isArray(parsed.controls) ? parsed.controls : [];
     const warnings = Array.isArray(parsed.warnings)
       ? parsed.warnings
           .filter((warning) => warning && typeof warning === "object")
@@ -260,176 +275,59 @@ function parseMaegimControlPlanJson(rawText) {
           }))
           .filter((warning) => warning.code)
       : [];
-    return {
-      status: parsed.controls.length ? "ready" : "empty",
-      controls: parsed.controls,
-      warnings,
-      diagnostic: null,
-    };
-  } catch (error) {
-    return {
-      status: "invalid",
-      controls: [],
-      warnings: [],
-      diagnostic: controlPlanDiagnostic(
-        "E_WORKBENCH_CONTROL_PLAN_INVALID",
-        "매김 조절 계획 JSON을 해석할 수 없습니다.",
-        error?.message ?? String(error ?? ""),
-      ),
-    };
+    return { controls, warnings };
+  } catch (_) {
+    return null;
   }
 }
 
 function buildControlSpecsFromMaegimControlPlan(rawText) {
   const parsed = parseMaegimControlPlanJson(rawText);
-  if (parsed.status !== "ready") {
-    return {
-      specs: [],
-      warnings: parsed.warnings,
-      status: parsed.status,
-      diagnostic: parsed.diagnostic,
-    };
-  }
+  if (!parsed) return { specs: [], warnings: [] };
   const out = [];
   const seen = new Set();
-  for (const item of parsed.controls) {
+  parsed.controls.forEach((item) => {
     const name = String(item?.name ?? "").trim();
-    if (!name || seen.has(name)) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "invalid",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 identity가 없거나 중복됐습니다.",
-          name || "control_name_missing",
-        ),
-      };
-    }
-    const type = String(item?.type_name ?? "").trim();
-    if (!NUMERIC_CONTROL_TYPES.has(normalizeType(type))) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "unsupported",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_UNSUPPORTED",
-          "현재 slider가 지원하지 않는 매김 조절 type입니다.",
-          `${name}:${type || "type_missing"}`,
-        ),
-      };
-    }
-    const initText = String(item?.init_expr_canon ?? "").trim();
+    if (!name || seen.has(name)) return;
     const initValue = Number(item?.init_expr_canon);
-    if (!initText || !Number.isFinite(initValue)) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "invalid",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 초기값이 유한한 정본 수가 아닙니다.",
-          name,
-        ),
-      };
-    }
+    if (!Number.isFinite(initValue)) return;
     const range = item?.range && typeof item.range === "object" ? item.range : null;
     const minRaw = Number(range?.min_expr_canon);
     const maxRaw = Number(range?.max_expr_canon);
-    if (!range || !Number.isFinite(minRaw) || !Number.isFinite(maxRaw) || !(maxRaw > minRaw)) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "unsupported",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_UNSUPPORTED",
-          "slider 투영에 필요한 명시적 정본 범위가 없습니다.",
-          name,
-        ),
-      };
-    }
     const stepRaw = Number(item?.step_expr_canon);
     const splitCountRaw = Number(item?.split_count_expr_canon);
-    const hasStep = String(item?.step_expr_canon ?? "").trim() !== "";
-    const hasSplitCount = String(item?.split_count_expr_canon ?? "").trim() !== "";
-    if (hasStep && (!Number.isFinite(stepRaw) || !(stepRaw > 0))) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "invalid",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 간격이 양의 정본 수가 아닙니다.",
-          name,
-        ),
-      };
-    }
-    if (hasSplitCount && (!Number.isFinite(splitCountRaw) || !(splitCountRaw > 0))) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "invalid",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 분할수가 양의 정본 수가 아닙니다.",
-          name,
-        ),
-      };
-    }
-    if (hasStep && hasSplitCount) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "invalid",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_INVALID",
-          "매김 조절 간격과 분할수가 동시에 있습니다.",
-          name,
-        ),
-      };
-    }
     const derivedStep = deriveStepFromRangeAndSplitCount(minRaw, maxRaw, splitCountRaw);
-    const step = hasStep ? stepRaw : derivedStep;
-    if (!Number.isFinite(step) || !(step > 0)) {
-      return {
-        specs: [],
-        warnings: parsed.warnings,
-        status: "unsupported",
-        diagnostic: controlPlanDiagnostic(
-          "E_WORKBENCH_CONTROL_PLAN_UNSUPPORTED",
-          "slider 투영에 필요한 명시적 간격 또는 분할수가 없습니다.",
-          name,
-        ),
-      };
-    }
+    const inferred = inferBounds(initValue);
     out.push({
       id: name,
       name,
-      type,
+      type: String(item?.type_name ?? "수").trim() || "수",
       value: initValue,
-      min: minRaw,
-      max: maxRaw,
-      step,
-      splitCount: hasSplitCount ? splitCountRaw : null,
+      min: Number.isFinite(minRaw) && Number.isFinite(maxRaw) ? Math.min(minRaw, maxRaw) : inferred.min,
+      max: Number.isFinite(minRaw) && Number.isFinite(maxRaw) ? Math.max(minRaw, maxRaw) : inferred.max,
+      step: Number.isFinite(stepRaw) && stepRaw > 0 ? stepRaw : derivedStep ?? inferred.step,
+      splitCount: Number.isFinite(splitCountRaw) && splitCountRaw > 0 ? splitCountRaw : null,
       unit: "",
       source: "maegim_control_json",
       declKind: String(item?.decl_kind ?? "").trim(),
     });
     seen.add(name);
-  }
+  });
   return {
     specs: out,
     warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
-    status: "ready",
-    diagnostic: null,
   };
 }
 
 export function parsePrepBlockAssignments(text) {
   const blockBody = extractPrepBlockBody(text);
   const lines = String(blockBody ?? "").split("\n");
+  const numericPattern = /^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*$/i;
+
   const axisKeys = [];
   const axisSeen = new Set();
+  const numericAssignments = [];
+  const numericSeen = new Set();
   const warnings = [];
   let defaultAxisKey = "";
   let defaultXAxisKey = "";
@@ -442,12 +340,30 @@ export function parsePrepBlockAssignments(text) {
     if (trimmed && !trimmed.startsWith("//")) {
       const maegimStarter = parseMaegimStarter(textLine);
       if (maegimStarter) {
-        const { name, rawType, restAfterOpen } = maegimStarter;
+        const { name, rawType, value, restAfterOpen } = maegimStarter;
         if (name && isVariableType(rawType) && !axisSeen.has(name)) {
           axisSeen.add(name);
           axisKeys.push(name);
         }
         const maegimBlock = consumeBalancedBlock(lines, lineIndex, restAfterOpen);
+        if (name && isConstantLikeType(rawType) && !numericSeen.has(name)) {
+          const inferred = inferBounds(value);
+          const parsed = parseRangeSpecFromMaegimBlock(maegimBlock?.body ?? "");
+          const derivedStep = deriveStepFromRangeAndSplitCount(parsed.min, parsed.max, parsed.splitCount);
+          numericAssignments.push({
+            id: name,
+            name,
+            type: rawType,
+            value,
+            min: parsed.min ?? inferred.min,
+            max: parsed.max ?? inferred.max,
+            step: parsed.step ?? derivedStep ?? inferred.step,
+            splitCount: parsed.splitCount ?? null,
+            unit: "",
+            source: "maegim_inline",
+          });
+          numericSeen.add(name);
+        }
         if (maegimBlock) {
           lineIndex = maegimBlock.nextIndex;
         }
@@ -458,6 +374,7 @@ export function parsePrepBlockAssignments(text) {
       if (parsed) {
         const name = parsed.name;
         const rawType = parsed.rawType;
+        const rhs = parsed.rhs;
         const tail = parsed.tail;
         if (name && isVariableType(rawType) && !axisSeen.has(name)) {
           axisSeen.add(name);
@@ -470,13 +387,32 @@ export function parsePrepBlockAssignments(text) {
           defaultXAxisKey = name;
         }
 
-        if (name && tail.includes("범위(")) {
-          warnings.push({
-            code: "W_LEGACY_RANGE_COMMENT_DEPRECATED",
-            message: "`// 범위(...)`는 폐기 대상입니다. `매김 { 범위: a..b. 간격: c. }`로 옮기세요.",
-            name,
-            source: "legacy_range_comment",
-          });
+        const numMatch = rhs.match(numericPattern);
+        if (name && numMatch && isConstantLikeType(rawType) && !numericSeen.has(name)) {
+          const value = Number(numMatch[1]);
+          if (Number.isFinite(value)) {
+            const inferred = inferBounds(value);
+            numericAssignments.push({
+              id: name,
+              name,
+              type: rawType,
+              value,
+              min: inferred.min,
+              max: inferred.max,
+              step: inferred.step,
+              unit: "",
+              source: "prep",
+            });
+            if (tail.includes("범위(")) {
+              warnings.push({
+                code: "W_LEGACY_RANGE_COMMENT_DEPRECATED",
+                message: "`// 범위(...)`는 폐기 대상입니다. `매김 { 범위: a..b. 간격: c. }`로 옮기세요.",
+                name,
+                source: "legacy_range_comment",
+              });
+            }
+            numericSeen.add(name);
+          }
         }
       }
     }
@@ -484,7 +420,7 @@ export function parsePrepBlockAssignments(text) {
 
   return {
     axisKeys,
-    numericAssignments: [],
+    numericAssignments,
     defaultAxisKey,
     defaultXAxisKey,
     warnings,
@@ -498,19 +434,16 @@ export function buildControlSpecsFromDdn(ddnText, options = {}) {
   const defaultObsXRaw =
     String(meta?.default_observation_x ?? "") || findGuideMetaValue(rawMeta, "default_observation_x");
   const prep = parsePrepBlockAssignments(ddnText);
+  const inlineMaegimSpecs = Array.isArray(prep.numericAssignments)
+    ? prep.numericAssignments.filter((item) => String(item?.source ?? "").trim() === "maegim_inline")
+    : [];
   const prepWarnings = Array.isArray(prep.warnings) ? prep.warnings : [];
   const maegimParsed = buildControlSpecsFromMaegimControlPlan(options?.maegimControlJson);
   const maegimSpecs = Array.isArray(maegimParsed.specs) ? maegimParsed.specs : [];
   const maegimWarnings = Array.isArray(maegimParsed.warnings) ? maegimParsed.warnings : [];
-  const specs = maegimParsed.status === "ready" ? maegimSpecs : [];
-  const source = maegimParsed.status === "ready"
-    ? "maegim_control_json"
-    : maegimParsed.status === "empty"
-      ? "maegim_control_json_empty"
-      : "none";
-  const warnings = maegimParsed.status === "ready" || maegimParsed.status === "empty"
-    ? maegimWarnings
-    : prepWarnings;
+  const specs = maegimSpecs.length ? maegimSpecs : inlineMaegimSpecs;
+  const source = maegimSpecs.length ? "maegim_control_json" : inlineMaegimSpecs.length ? "maegim_inline" : "none";
+  const warnings = maegimSpecs.length ? maegimWarnings : prepWarnings;
   const axisKeys = Array.from(new Set(Array.isArray(prep.axisKeys) ? prep.axisKeys : []));
   const preferredMetaAxis = pickFirstIdentifier(defaultObsRaw);
   const preferredPrepAxis = pickFirstIdentifier(prep.defaultAxisKey);
@@ -529,8 +462,6 @@ export function buildControlSpecsFromDdn(ddnText, options = {}) {
     defaultXAxisKey,
     source,
     warnings,
-    controlPlanStatus: maegimParsed.status,
-    controlPlanDiagnostic: maegimParsed.diagnostic,
   };
 }
 
@@ -556,11 +487,11 @@ export function applyControlValuesToDdnText(text, values = {}) {
   const nextLines = [...lines];
   valueEntries.forEach(([key, value]) => {
     const maegimPattern = new RegExp(
-      `^(\\s*${escapeRegExp(key)}\\s*(?::\\s*[^<=]+)?\\s*(?::=|<-|=)\\s*\\()([+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?)(\\s*\\)\\s*(?:조건|매김)\\s*\\{.*)$`,
+      `^(\\s*${escapeRegExp(key)}\\s*(?::\\s*[^<=]+)?\\s*(?:<-|=)\\s*\\()([+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?)(\\s*\\)\\s*(?:조건|매김)\\s*\\{.*)$`,
       "iu",
     );
     const pattern = new RegExp(
-      `^(\\s*${escapeRegExp(key)}\\s*(?::\\s*[^<=]+)?\\s*(?::=|<-|=)\\s*)([+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?)(.*)$`,
+      `^(\\s*${escapeRegExp(key)}\\s*(?::\\s*[^<=]+)?\\s*(?:<-|=)\\s*)([+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?)(.*)$`,
       "iu",
     );
     // 새 문법 전환 후 채비/실행 블록에 같은 키가 반복될 수 있어 모든 매치를 갱신한다.

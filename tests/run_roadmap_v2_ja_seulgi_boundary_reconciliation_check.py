@@ -17,7 +17,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "자-0-1-2_RECONCILIATION_REP
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_ja_seulgi_boundary_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_ja_seulgi_boundary_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -81,9 +81,9 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         RECONCILIATION,
-        ROOT / "pack" / "seulgi_v1" / "contract.detjson",
-        ROOT / "pack" / "seulgi_gatekeeper_v1" / "contract.detjson",
-        ROOT / "pack" / "sam_ai_ordering_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seulgi_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seulgi_gatekeeper_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "sam_ai_ordering_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(

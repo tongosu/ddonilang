@@ -11,8 +11,6 @@ export class SliderPanel {
     this.defaultAxisKey = "";
     this.defaultXAxisKey = "";
     this.warnings = [];
-    this.controlPlanStatus = "missing";
-    this.controlPlanDiagnostic = null;
   }
 
   parseFromDdn(
@@ -22,6 +20,7 @@ export class SliderPanel {
       maegimControlJson = "",
       visibleControlNames = [],
       controlLabels = {},
+      controlBounds = {},
     } = {},
   ) {
     const parsed = buildControlSpecsFromDdn(ddnText, { maegimControlJson });
@@ -40,10 +39,20 @@ export class SliderPanel {
           - visibleNames.indexOf(String(right?.name ?? "").trim())
         ))
       : filteredSpecs;
-    const nextSpecs = orderedSpecs.map((spec) => ({
-      ...spec,
-      displayLabel: String(labelMap?.[spec.name] ?? spec.name ?? "").trim() || String(spec.name ?? ""),
-    }));
+    const boundsMap = controlBounds && typeof controlBounds === "object" ? controlBounds : {};
+    const nextSpecs = orderedSpecs.map((spec) => {
+      const bounds = boundsMap?.[spec.name] && typeof boundsMap[spec.name] === "object" ? boundsMap[spec.name] : {};
+      const min = Number(bounds.min);
+      const max = Number(bounds.max);
+      const step = Number(bounds.step);
+      return {
+        ...spec,
+        min: Number.isFinite(min) ? min : spec.min,
+        max: Number.isFinite(max) ? max : spec.max,
+        step: Number.isFinite(step) && step > 0 ? step : spec.step,
+        displayLabel: String(labelMap?.[spec.name] ?? bounds.label ?? spec.name ?? "").trim() || String(spec.name ?? ""),
+      };
+    });
     const nextValues = {};
     nextSpecs.forEach((spec) => {
       const prev = Number(this.values?.[spec.name]);
@@ -61,23 +70,13 @@ export class SliderPanel {
     this.defaultAxisKey = String(parsed.defaultAxisKey ?? "").trim();
     this.defaultXAxisKey = String(parsed.defaultXAxisKey ?? "").trim();
     this.warnings = Array.isArray(parsed.warnings) ? parsed.warnings : [];
-    this.controlPlanStatus = String(parsed.controlPlanStatus ?? "missing").trim() || "missing";
-    this.controlPlanDiagnostic = parsed.controlPlanDiagnostic && typeof parsed.controlPlanDiagnostic === "object"
-      ? { ...parsed.controlPlanDiagnostic }
-      : null;
 
     if (this.statusEl) {
       const warningSuffix = this.warnings.length ? ` · 구식 범위주석 ${this.warnings.length}건` : "";
-      if (this.controlPlanStatus === "ready") {
+      if (parsed.source === "maegim_control_json" || parsed.source === "maegim_inline") {
         this.statusEl.textContent = `매김 조절: ${this.specs.length}개${warningSuffix}`;
-        if (this.statusEl.dataset) this.statusEl.dataset.status = "ready";
-      } else if (this.controlPlanStatus === "empty") {
-        this.statusEl.textContent = `매김 조절: -${warningSuffix}`;
-        if (this.statusEl.dataset) this.statusEl.dataset.status = "empty";
       } else {
-        const code = String(this.controlPlanDiagnostic?.code ?? "E_WORKBENCH_CONTROL_PLAN_INVALID");
-        this.statusEl.textContent = `매김 조절 준비 안 됨 · ${code}${warningSuffix}`;
-        if (this.statusEl.dataset) this.statusEl.dataset.status = this.controlPlanStatus;
+        this.statusEl.textContent = `매김 조절: -${warningSuffix}`;
       }
     }
     this.render();
@@ -89,8 +88,6 @@ export class SliderPanel {
       defaultXAxisKey: this.defaultXAxisKey,
       source: parsed.source,
       warnings: [...this.warnings],
-      controlPlanStatus: this.controlPlanStatus,
-      controlPlanDiagnostic: this.controlPlanDiagnostic ? { ...this.controlPlanDiagnostic } : null,
     };
   }
 
@@ -101,15 +98,7 @@ export class SliderPanel {
     if (!this.specs.length) {
       const empty = document.createElement("div");
       empty.className = "hint";
-      if (this.controlPlanStatus === "empty") {
-        empty.textContent = "조절 가능한 매김이 없습니다.";
-      } else if (this.controlPlanStatus === "missing") {
-        empty.textContent = "권위 있는 매김 조절 계획을 불러오지 못했습니다.";
-      } else if (this.controlPlanStatus === "unsupported") {
-        empty.textContent = "현재 제품에서 지원하지 않는 매김 조절 계획입니다.";
-      } else {
-        empty.textContent = "매김 조절 계획이 올바르지 않습니다.";
-      }
+      empty.textContent = "조절 가능한 매김이 없습니다.";
       this.container.appendChild(empty);
       return;
     }

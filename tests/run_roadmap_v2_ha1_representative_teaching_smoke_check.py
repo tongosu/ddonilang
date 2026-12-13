@@ -18,14 +18,14 @@ MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFE
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "education_curriculum_1_v1"
+PACK = ROOT / "tests" / "pack" / "education_curriculum_1_v1"
 CONTRACT = PACK / "contract.detjson"
 SMOKE = PACK / "teaching_smoke.detjson"
 
 REPRESENTATIVES = {
-    "math": ROOT / "pack" / "edu_s1_function_graph",
-    "physics": ROOT / "pack" / "edu_p1_constant_accel",
-    "economics": ROOT / "pack" / "edu_e1_supply_demand_tax",
+    "math": ROOT / "tests" / "pack" / "edu_s1_function_graph",
+    "physics": ROOT / "tests" / "pack" / "edu_p1_constant_accel",
+    "economics": ROOT / "tests" / "pack" / "edu_e1_supply_demand_tax",
 }
 REQUIRED_ARTIFACTS = ["lesson.ddn", "meta.toml", "view_spec.toml", "teacher_notes.md", "student_sheet.md"]
 

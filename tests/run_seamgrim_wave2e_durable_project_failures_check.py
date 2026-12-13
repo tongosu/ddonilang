@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave2e_durable_project_failures_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave2e_durable_project_failures_v1"
 BASELINE = PACK / "baseline.detjson"
 RUNNER = ROOT / "tests" / "seamgrim_wave2e_durable_project_failure_capture_runner.mjs"
 

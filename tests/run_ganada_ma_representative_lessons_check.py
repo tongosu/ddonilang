@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ganada_ma_representative_lessons_v1"
+PACK = ROOT / "tests" / "pack" / "ganada_ma_representative_lessons_v1"
 CONTRACT = PACK / "contract.detjson"
 CATALOG = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "index.json"
 EXPECTED_IDS = ["math_parabola", "physics_projectile", "econ_supply_demand", "rep_science_phase_change_timeline_v1"]

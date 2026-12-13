@@ -7,9 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "lang_core_0_v1"
+PACK = ROOT / "tests" / "pack" / "lang_core_0_v1"
 
 
 def _sort_json(value):
@@ -34,16 +36,7 @@ def main() -> int:
         input_path = Path(tmp) / "minimal.ddn"
         input_path.write_text(str(contract["minimal_ddn"]), encoding="utf-8")
         cli = subprocess.run(
-            [
-                "cargo",
-                "run",
-                "-q",
-                "--manifest-path",
-                "tools/teul-cli/Cargo.toml",
-                "--",
-                "run",
-                str(input_path),
-            ],
+            build_common_cli_cmd(Path(__file__).resolve().parents[1], ["run", str(input_path)]),
             cwd=ROOT,
             capture_output=True,
             text=True,

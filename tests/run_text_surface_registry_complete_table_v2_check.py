@@ -7,10 +7,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-V1 = ROOT / "pack" / "text_surface_registry_table_v1" / "contract.detjson"
-V2 = ROOT / "pack" / "text_surface_registry_table_v2" / "contract.detjson"
-CONSOLE = ROOT / "pack" / "seamgrim_console_control_markup_v2" / "contract.detjson"
-COMPLETE = ROOT / "pack" / "text_surface_registry_table_v2" / "complete_table.detjson"
+V1 = ROOT / "tests" / "pack" / "text_surface_registry_table_v1" / "contract.detjson"
+V2 = ROOT / "tests" / "pack" / "text_surface_registry_table_v2" / "contract.detjson"
+CONSOLE = ROOT / "tests" / "pack" / "seamgrim_console_control_markup_v2" / "contract.detjson"
+COMPLETE = ROOT / "tests" / "pack" / "text_surface_registry_table_v2" / "complete_table.detjson"
 COMPLETE_MD = ROOT / "docs" / "context" / "design" / "TEXT_SURFACE_REGISTRY_COMPLETE_TABLE_V2_20260430.md"
 
 

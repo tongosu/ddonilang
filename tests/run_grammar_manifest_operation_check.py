@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _pack_golden_paths import pack_golden_scratch_root
+
 
 EXPECTED_SCHEMA = "ddn.grammar_manifest_operation_check.v1"
 
@@ -41,7 +43,9 @@ def main() -> int:
     if not tool.exists():
         return fail(f"tool_missing:{tool}")
 
-    with tempfile.TemporaryDirectory(prefix="grammar_manifest_operation_check_") as temp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="grammar_manifest_operation_check_", dir=pack_golden_scratch_root()
+    ) as temp_dir:
         temp_root = Path(temp_dir)
         report_path = temp_root / "report.detjson"
         table_path = temp_root / "table.md"

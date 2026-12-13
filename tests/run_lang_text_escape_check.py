@@ -6,9 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "lang_text_escape_v1"
+PACK = ROOT / "tests" / "pack" / "lang_text_escape_v1"
 
 
 def _sort_json(value):
@@ -49,18 +51,12 @@ def main() -> int:
         ("cases/c04_carriage_return_canon/input.ddn", ['"왼쪽\\r오른쪽"']),
     ]
     for rel, tokens in canon_checks:
-        proc = _run([
-            "cargo",
-            "run",
-            "-q",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        proc = _run(build_common_cli_cmd(Path(__file__).resolve().parents[1], [
             "canon",
             str(PACK / rel),
             "--emit",
             "ddn",
-        ])
+        ]))
         if proc.returncode != 0:
             return fail(f"canon failed for {rel}: {(proc.stderr or proc.stdout).strip()}")
         for token in tokens:
@@ -68,16 +64,10 @@ def main() -> int:
                 return fail(f"canon token missing for {rel}: {token}\n{proc.stdout}")
 
     invalid = contract["invalid_cases"][0]
-    bad = _run([
-        "cargo",
-        "run",
-        "-q",
-        "--manifest-path",
-        "tools/teul-cli/Cargo.toml",
-        "--",
+    bad = _run(build_common_cli_cmd(Path(__file__).resolve().parents[1], [
         "run",
         str(PACK / invalid["input"]),
-    ])
+    ]))
     if bad.returncode == 0:
         return fail("unknown escape unexpectedly passed")
     if str(invalid["expected_error"]) not in f"{bad.stderr}\n{bad.stdout}":

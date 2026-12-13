@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_project_save_reopen_v0"
+PACK = ROOT / "tests" / "pack" / "seamgrim_project_save_reopen_v0"
 RUNNER = ROOT / "tests" / "seamgrim_project_save_reopen_runner.mjs"
 APP_JS = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "app.js"
 INDEX = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "index.html"

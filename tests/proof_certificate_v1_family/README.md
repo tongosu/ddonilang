@@ -13,7 +13,7 @@
   - `tests/proof_certificate_v1_promotion/README.md`
   - `pack/proof_certificate_v1_family_contract_v1/README.md`
   - `pack/proof_certificate_v1_family_transport_contract_v1/README.md`
-  - `pack/age4_proof_detjson_smoke_v1/README.md`
+  - `tests/pack/age4_proof_detjson_smoke_v1/README.md`
 - selftest:
   - `python tests/run_proof_certificate_v1_signed_contract_selftest.py`
   - `python tests/run_proof_certificate_v1_consumer_contract_selftest.py`
@@ -83,7 +83,7 @@
 - `tests/proof_certificate_v1_promotion/README.md`
 - `pack/proof_certificate_v1_family_contract_v1/README.md`
 - `pack/proof_certificate_v1_family_transport_contract_v1/README.md`
-- `pack/age4_proof_detjson_smoke_v1/README.md`
+- `tests/pack/age4_proof_detjson_smoke_v1/README.md`
 - `python tests/run_proof_certificate_v1_signed_contract_selftest.py`
 - `python tests/run_proof_certificate_v1_consumer_contract_selftest.py`
 - `python tests/run_proof_certificate_v1_promotion_selftest.py`

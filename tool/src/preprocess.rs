@@ -1,20 +1,23 @@
-use std::fmt;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
-use serde_json::{json, Value as JsonValue};
+#[derive(Debug, Clone, Default)]
+pub struct FileMeta {
+    pub entries: Vec<FileMetaEntry>,
+}
 
-pub use crate::file_meta::{
-    format_file_meta, split_file_meta, FileMeta, FileMetaEntry, FileMetaParse,
-};
+#[derive(Debug, Clone)]
+pub struct FileMetaEntry {
+    pub key: String,
+    pub value: String,
+}
 
-fn split_line(chunk: &str) -> (&str, &str) {
-    if let Some(stripped) = chunk.strip_suffix('\n') {
-        if let Some(stripped_cr) = stripped.strip_suffix('\r') {
-            return (stripped_cr, "\r\n");
-        }
-        return (stripped, "\n");
-    }
-    (chunk, "")
+#[derive(Debug, Clone, Default)]
+pub struct FileMetaParse {
+    pub meta: FileMeta,
+    pub stripped: String,
+    pub dup_keys: Vec<String>,
+    pub meta_lines: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -25,120 +28,6 @@ pub struct AiMeta {
     pub toolchain_version: String,
     pub policy_hash: Option<String>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutionDiagnostic {
-    pub code: &'static str,
-    pub message: String,
-    pub source_path: String,
-    pub span: Option<(usize, usize)>,
-    pub phase: &'static str,
-    pub cause: Option<Box<ExecutionDiagnostic>>,
-    pub offending_field: Option<String>,
-    pub expected: Option<String>,
-    pub actual: Option<String>,
-}
-
-impl ExecutionDiagnostic {
-    pub fn to_json_value(&self) -> JsonValue {
-        json!({
-            "code": self.code,
-            "message": self.message,
-            "source_path": self.source_path,
-            "source_span": self.span.map(|(start, end)| json!({"start": start, "end": end})),
-            "phase": self.phase,
-            "cause": self.cause.as_deref().map(Self::to_json_value),
-            "offending_field": self.offending_field,
-            "expected": self.expected,
-            "actual": self.actual,
-        })
-    }
-
-    fn preprocessing(message: String, source_path: &str) -> Self {
-        Self {
-            code: "E_EXECUTION_PREPROCESS",
-            message,
-            source_path: source_path.to_string(),
-            span: None,
-            phase: "preprocess",
-            cause: None,
-            offending_field: None,
-            expected: None,
-            actual: None,
-        }
-    }
-
-    pub(crate) fn execution_mode_parse(err: ddonirang_lang::ParseError, source_path: &str) -> Self {
-        let code = err.code();
-        let message = err.message;
-        let span = Some((err.span.start, err.span.end));
-        if code == ddonirang_lang::STRUCTURE_PROFILE_REGISTRY_UNAVAILABLE {
-            return Self {
-                code,
-                message,
-                source_path: source_path.to_string(),
-                span,
-                phase: "structure_profile_lookup",
-                cause: None,
-                offending_field: None,
-                expected: None,
-                actual: None,
-            };
-        }
-        let cause = Self {
-            code,
-            message: message.clone(),
-            source_path: source_path.to_string(),
-            span,
-            phase: "lang_parse",
-            cause: None,
-            offending_field: None,
-            expected: None,
-            actual: None,
-        };
-        Self {
-            code,
-            message,
-            source_path: source_path.to_string(),
-            span,
-            phase: "execution_mode_decision",
-            cause: Some(Box::new(cause)),
-            offending_field: None,
-            expected: None,
-            actual: None,
-        }
-    }
-
-    pub fn remap_source(mut self, source_path: impl Into<String>, span: (usize, usize)) -> Self {
-        let source_path = source_path.into();
-        self.source_path = source_path.clone();
-        self.span = Some(span);
-        if let Some(cause) = self.cause.as_mut() {
-            cause.source_path = source_path;
-            cause.span = Some(span);
-        }
-        self
-    }
-}
-
-impl fmt::Display for ExecutionDiagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.span {
-            Some((start, end)) => write!(
-                f,
-                "{}: {} ({}#bytes={}:{})",
-                self.code, self.message, self.source_path, start, end
-            ),
-            None => write!(f, "{}: {} ({})", self.code, self.message, self.source_path),
-        }?;
-        if let Some(cause) = self.cause.as_deref() {
-            write!(f, "; cause={}", cause.message)?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for ExecutionDiagnostic {}
 
 impl AiMeta {
     pub fn default_with_schema(schema_hash: Option<String>) -> Self {
@@ -170,34 +59,34 @@ fn default_prompt_hash() -> String {
     )
 }
 
-pub use ddonirang_lang::{
-    find_legacy_header, has_legacy_boim_surface, validate_no_legacy_boim_surface,
-    validate_no_legacy_header, validate_no_legacy_range_comment,
-    validate_no_legacy_root_hide_directive, validate_no_legacy_root_surface,
-};
-
-pub fn validate_no_legacy_frontdoor_surface(source: &str) -> Result<(), String> {
-    validate_no_legacy_header(source)?;
-    validate_no_legacy_boim_surface(source)?;
-    validate_no_legacy_root_hide_directive(source)?;
-    validate_no_legacy_root_surface(source)?;
-    validate_no_legacy_range_comment(source)?;
-    Ok(())
+#[allow(dead_code)]
+pub fn find_legacy_header(source: &str) -> Option<(usize, &'static str)> {
+    ddonirang_lang::find_legacy_header(source)
 }
 
-pub use ddonirang_lang::preprocess_frontdoor_source as prepare_frontdoor_runtime_source;
-
-#[derive(Debug, Clone)]
-pub struct PreparedFrontdoorCanonInput {
-    pub prepared: String,
+pub fn validate_no_legacy_header(source: &str) -> Result<(), String> {
+    ddonirang_lang::validate_no_legacy_header(source)
 }
 
-pub fn prepare_frontdoor_canon_input(source: &str) -> PreparedFrontdoorCanonInput {
-    let stripped = split_file_meta(source).stripped;
-    // Canon frontdoor preserves canonical output meaning, so it must not use
-    // the runtime-only seed wrapping performed by preprocess_source_for_parse.
-    let prepared = ddonirang_lang::preprocess_frontdoor_source(&stripped);
-    PreparedFrontdoorCanonInput { prepared }
+#[allow(dead_code)]
+pub fn has_legacy_boim_surface(source: &str) -> bool {
+    ddonirang_lang::has_legacy_boim_surface(source)
+}
+
+pub fn validate_no_legacy_boim_surface(source: &str) -> Result<(), String> {
+    ddonirang_lang::validate_no_legacy_boim_surface(source)
+}
+
+pub fn validate_no_legacy_root_hide_directive(source: &str) -> Result<(), String> {
+    ddonirang_lang::validate_no_legacy_root_hide_directive(source)
+}
+
+pub fn validate_no_legacy_root_surface(source: &str) -> Result<(), String> {
+    ddonirang_lang::validate_no_legacy_root_surface(source)
+}
+
+pub fn validate_no_legacy_range_comment(source: &str) -> Result<(), String> {
+    ddonirang_lang::validate_no_legacy_range_comment(source)
 }
 
 pub fn preprocess_source_for_parse(source: &str) -> Result<String, String> {
@@ -214,38 +103,7 @@ pub fn preprocess_source_for_parse(source: &str) -> Result<String, String> {
 pub fn execution_mode_decision_from_source(
     source: &str,
 ) -> Result<ddonirang_lang::ExecutionModeDecision, String> {
-    execution_mode_decision_from_source_with_path(source, "<execution-mode-decision>")
-        .map_err(|err| err.to_string())
-}
-
-pub fn execution_mode_decision_from_source_with_path(
-    source: &str,
-    source_path: &str,
-) -> Result<ddonirang_lang::ExecutionModeDecision, ExecutionDiagnostic> {
-    // Modern product source is parsed before any legacy rewrite so a rejected
-    // call keeps offsets in the exact bytes supplied by the CLI/WASM/project
-    // frontdoors. Legacy preprocessing remains a compatibility path only when
-    // the raw parser reports a generic syntax miss.
-    let raw_frontdoor = ddonirang_lang::preprocess_frontdoor_source(source);
-    match ddonirang_lang::parse_with_mode(
-        &raw_frontdoor,
-        source_path,
-        ddonirang_lang::ParseMode::Strict,
-    ) {
-        Ok(program) => return Ok(ddonirang_lang::decide_execution_mode(&program)),
-        Err(err)
-            if err.code() != "E_PARSE"
-                || matches!(
-                    ddonirang_lang::has_natural_foreach_surface(&raw_frontdoor),
-                    Ok(true)
-                ) =>
-        {
-            return Err(ExecutionDiagnostic::execution_mode_parse(err, source_path));
-        }
-        Err(_) => {}
-    }
-    let before_hook_rewrite = preprocess_source_before_hook_rewrite(source)
-        .map_err(|message| ExecutionDiagnostic::preprocessing(message, source_path))?;
+    let before_hook_rewrite = preprocess_source_before_hook_rewrite(source)?;
     let rewritten = rewrite_legacy_shorthand(&before_hook_rewrite);
     let expanded_colons = expand_colon_blocks(&rewritten);
     let no_brace_dot = normalize_closing_brace_dot(&expanded_colons);
@@ -258,29 +116,14 @@ pub fn execution_mode_decision_from_source_with_path(
     );
     let program = match direct {
         Ok(program) => program,
-        Err(err)
-            if matches!(
-                ddonirang_lang::has_natural_foreach_surface(&frontdoor),
-                Ok(true)
-            ) || err.code() != "E_PARSE" =>
-        {
-            return Err(ExecutionDiagnostic::execution_mode_parse(err, source_path));
-        }
-        Err(direct_err) => {
+        Err(_) => {
             let wrapped = top_level_execution_mode_probe_source(&frontdoor);
-            match ddonirang_lang::parse_with_mode(
+            ddonirang_lang::parse_with_mode(
                 &wrapped,
                 "<execution-mode-decision>",
                 ddonirang_lang::ParseMode::Strict,
-            ) {
-                Ok(program) => program,
-                Err(_) => {
-                    return Err(ExecutionDiagnostic::execution_mode_parse(
-                        direct_err,
-                        source_path,
-                    ));
-                }
-            }
+            )
+            .map_err(|err| format!("실행 모드 판정 파싱 실패: {}", err.message))?
         }
     };
     Ok(ddonirang_lang::decide_execution_mode(&program))
@@ -307,7 +150,11 @@ fn top_level_execution_mode_probe_source(source: &str) -> String {
 fn preprocess_source_before_hook_rewrite(source: &str) -> Result<String, String> {
     let stripped = strip_slgi_blocks(source)?;
     let without_guide_hash_comments = strip_guide_hash_comments(&stripped);
-    validate_no_legacy_frontdoor_surface(&without_guide_hash_comments)?;
+    validate_no_legacy_header(&without_guide_hash_comments)?;
+    validate_no_legacy_boim_surface(&without_guide_hash_comments)?;
+    validate_no_legacy_root_hide_directive(&without_guide_hash_comments)?;
+    validate_no_legacy_root_surface(&without_guide_hash_comments)?;
+    validate_no_legacy_range_comment(&without_guide_hash_comments)?;
     if find_ai_call(&stripped).is_some() {
         return Err("AI_PREPROCESS_REQUIRED: `??()`/`??{}` 전처리가 필요합니다".to_string());
     }
@@ -595,7 +442,6 @@ struct IntroChooseBranch {
 }
 
 fn lower_intro_choose_blocks(source: &str) -> String {
-    // F5-GA[PRE_LINES] Every lines[index] access is dominated by its own while index<lines.len guard; returned next_index is tested again by the outer loop.
     if !source.contains("고르기:") {
         return source.to_string();
     }
@@ -1052,7 +898,6 @@ fn find_update_seed_insert(source: &str) -> Option<(usize, String)> {
 }
 
 fn find_matching_brace(source: &str, open_idx: usize) -> Option<usize> {
-    // F5-GA[PRE_BYTES] Byte scans index only under i<len, with explicit i+1<len before lookahead; these are byte slices, not UTF-8 string indices.
     let bytes = source.as_bytes();
     if *bytes.get(open_idx)? != b'{' {
         return None;
@@ -1260,7 +1105,6 @@ fn is_meta_block_header_line(trimmed: &str) -> bool {
 }
 
 fn rewrite_unary_minus_line(line: &str) -> String {
-    // F5-GA[PRE_CHARS] i/num_end are bounded by the unchanged char vector; lookahead short-circuits on len, and the extracted range runs from i+1 to the monotonically bounded num_end.
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
@@ -1325,7 +1169,6 @@ fn is_unary_minus_context(preceding: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    // F5-GA[PRE_LAST] The same valid UTF-8 str was just proved nonempty, so chars().last() must exist.
     let last = trimmed.chars().last().unwrap();
     matches!(
         last,
@@ -1385,8 +1228,92 @@ fn has_seed_def(source: &str) -> bool {
     false
 }
 
+pub fn split_file_meta(source: &str) -> FileMetaParse {
+    let mut entries: Vec<FileMetaEntry> = Vec::new();
+    let mut entry_pos: HashMap<String, usize> = HashMap::new();
+    let mut dup_keys: HashSet<String> = HashSet::new();
+    let mut out = String::with_capacity(source.len());
+    let mut in_header = true;
+    let mut meta_lines = 0usize;
+
+    for chunk in source.split_inclusive('\n') {
+        let (line, newline) = split_line(chunk);
+        if in_header {
+            let trimmed =
+                line.trim_start_matches(|ch| matches!(ch, ' ' | '\t' | '\r' | '\u{feff}'));
+            if let Some((key, value)) = parse_meta_line(trimmed) {
+                if let Some(pos) = entry_pos.get(&key).copied() {
+                    entries[pos].value = value;
+                    dup_keys.insert(key);
+                } else {
+                    entry_pos.insert(key.clone(), entries.len());
+                    entries.push(FileMetaEntry { key, value });
+                }
+                out.push_str(newline);
+                meta_lines += 1;
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                in_header = false;
+            } else {
+                in_header = false;
+            }
+        }
+        out.push_str(chunk);
+    }
+
+    let mut dup_keys: Vec<String> = dup_keys.into_iter().collect();
+    dup_keys.sort();
+    FileMetaParse {
+        meta: FileMeta { entries },
+        stripped: out,
+        dup_keys,
+        meta_lines,
+    }
+}
+
+pub fn format_file_meta(meta: &FileMeta) -> String {
+    if meta.entries.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for entry in &meta.entries {
+        out.push('#');
+        out.push_str(entry.key.trim());
+        out.push(':');
+        if !entry.value.is_empty() {
+            out.push(' ');
+            out.push_str(entry.value.trim());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn parse_meta_line(line: &str) -> Option<(String, String)> {
+    if !line.starts_with('#') {
+        return None;
+    }
+    let rest = line[1..].trim_start();
+    let (key, value) = rest.split_once(':')?;
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some((key.to_string(), value.trim().to_string()))
+}
+
+fn split_line(chunk: &str) -> (&str, &str) {
+    if let Some(stripped) = chunk.strip_suffix('\n') {
+        if let Some(stripped_cr) = stripped.strip_suffix('\r') {
+            return (stripped_cr, "\r\n");
+        }
+        return (stripped, "\n");
+    }
+    (chunk, "")
+}
+
 pub fn preprocess_ai_calls(source: &str, meta: &AiMeta) -> Result<String, String> {
-    // F5-GA[PRE_UTF8] These scanners start at boundary0 or immediately after a verified three-byte ASCII opener; they advance by char.len_utf8 or a child scanner's boundary. i<len therefore yields a nonempty valid suffix and next() succeeds, including strip_slgi_blocks's inner j loop.
     let mut out = String::new();
     let mut i = 0usize;
     let mut in_string = false;
@@ -1723,27 +1650,6 @@ mod tests {
     }
 
     #[test]
-    fn natural_iteration_execution_mode_preserves_current_item_diagnostic() {
-        let source = r#"
-(왼쪽:수, 오른쪽:수) 기록:움직씨 = { 없음. }
-매틱:움직씨 = {
-  채비 { 목록:(수)차림 <- (1) 차림. }.
-  목록마다 { () 기록하기. }.
-}
-"#;
-        let err = execution_mode_decision_from_source_with_path(source, "app/main.ddn")
-            .expect_err("ambiguous current item must fail before execution");
-        assert_eq!(err.code, "E_CURRENT_ITEM_AMBIGUOUS");
-        assert_eq!(err.source_path, "app/main.ddn");
-        assert_eq!(err.phase, "execution_mode_decision");
-        let (start, end) = err.span.expect("structured source span");
-        assert!(source[start..end].contains("기록하기"));
-        let cause = err.cause.expect("structured parse cause");
-        assert_eq!(cause.code, "E_CURRENT_ITEM_AMBIGUOUS");
-        assert_eq!(cause.span, Some((start, end)));
-    }
-
-    #[test]
     fn strip_slgi_blocks_keeps_newlines() {
         let source = "a\n!!{\n#meta\n}\nB";
         let stripped = strip_slgi_blocks(source).expect("strip");
@@ -1966,7 +1872,7 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_rejects_removed_boim_block() {
+    fn preprocess_accepts_boim_block() {
         let source = r#"
 보임 {
   y축: 값.
@@ -1975,12 +1881,12 @@ mod tests {
   없음.
 }
 "#;
-        let error = preprocess_source_for_parse(source).expect_err("legacy boim rejected");
-        assert!(error.contains("E_BOIM_LEGACY_REMOVED"));
+        let out = preprocess_source_for_parse(source).expect("preprocess");
+        assert!(out.contains("보임 {"));
     }
 
     #[test]
-    fn preprocess_rejects_malformed_removed_boim_block_before_parser() {
+    fn preprocess_leaves_malformed_boim_for_parser() {
         let source = r#"
 보임 {
   y축 값.
@@ -1989,8 +1895,8 @@ mod tests {
   없음.
 }
 "#;
-        let error = preprocess_source_for_parse(source).expect_err("legacy boim rejected");
-        assert!(error.contains("E_BOIM_LEGACY_REMOVED"));
+        let out = preprocess_source_for_parse(source).expect("preprocess");
+        assert!(out.contains("y축 값"));
     }
 
     #[test]
@@ -2001,10 +1907,9 @@ mod tests {
     }
 
     #[test]
-    fn validate_no_legacy_boim_surface_rejects_boim_block() {
+    fn validate_no_legacy_boim_surface_accepts_boim_block() {
         let source = "보임 { x: 1. }.";
-        let error = validate_no_legacy_boim_surface(source).expect_err("must reject");
-        assert!(error.contains("E_BOIM_LEGACY_REMOVED"));
+        validate_no_legacy_boim_surface(source).expect("must pass");
     }
 
     #[test]

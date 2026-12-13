@@ -1,6 +1,5 @@
 const MAEGIM_PLAN_SCHEMA = "ddn.maegim_control_plan.v1";
 const ACTION_MAP_SCHEMA = "ddn.input_action_map.v1";
-// Owner D12: Alpha1 host time step is one, not a real-time frame interval.
 
 function asFiniteNumber(value, fallback = null) {
   const numeric = Number(value);
@@ -26,8 +25,6 @@ function stableHash(text) {
 
 function normalizeControl(raw, sourcePath) {
   const name = String(raw?.name ?? "").trim();
-  // A Rust plan without a verified literal is not a zero-valued control.
-  if (raw?.init_expr_canon == null || String(raw.init_expr_canon).trim() === "") return null;
   const value = asFiniteNumber(raw?.init_expr_canon);
   if (!name || value === null) return null;
   const minRaw = asFiniteNumber(raw?.range?.min_expr_canon);
@@ -82,20 +79,16 @@ export function normalizeMaegimPlans(planRows = []) {
 }
 
 function normalizeAction(raw) {
-  const actionId = String(raw?.action_id ?? "").trim();
+  const actionId = String(raw?.action_id ?? raw?.id ?? "").trim();
   const snapshot = raw?.input_snapshot && typeof raw.input_snapshot === "object"
     ? raw.input_snapshot
-    : null;
-  const intent = String(snapshot?.intent ?? "").trim();
-  const rawKeys = snapshot?.keys;
-  const keys = typeof rawKeys === "number" && Number.isFinite(rawKeys) ? rawKeys : null;
-  const lastKey = String(snapshot?.last_key ?? "").trim();
-  // Reject conflicting authored values; never silently change an imported input.
-  // Variable real-time rates belong to the Alpha2 input contract.
-  const dtText = snapshot?.dt_text ?? null;
-  if (dtText !== null && (typeof dtText !== "string" || dtText.trim() !== "1")) return null;
-  if (snapshot?.dt != null && snapshot.dt !== 1) return null;
-  if (!snapshot || !actionId || !intent || keys === null || !Number.isInteger(keys) || keys < 0) return null;
+    : raw?.input && typeof raw.input === "object"
+      ? raw.input
+      : {};
+  const intent = String(snapshot.intent ?? raw?.intent ?? actionId).trim();
+  const keys = asFiniteNumber(snapshot.keys ?? raw?.keys, 0);
+  const lastKey = String(snapshot.last_key ?? snapshot.lastKey ?? raw?.last_key ?? raw?.lastKey ?? "").trim();
+  if (!actionId || !intent || keys === null) return null;
   return {
     action_id: actionId,
     label: String(raw?.label ?? actionId).trim() || actionId,
@@ -104,11 +97,9 @@ function normalizeAction(raw) {
       intent,
       keys: Math.max(0, Math.trunc(keys)),
       last_key: lastKey,
-      pointer_x: asFiniteNumber(snapshot.pointer_x, 0),
-      pointer_y: asFiniteNumber(snapshot.pointer_y, 0),
-      // Omitted values are bound from the Rust host policy at execution.
-      dt: snapshot.dt ?? null,
-      dt_text: dtText?.trim() ?? null,
+      pointer_x: asFiniteNumber(snapshot.pointer_x ?? snapshot.px, 0),
+      pointer_y: asFiniteNumber(snapshot.pointer_y ?? snapshot.py, 0),
+      dt: asFiniteNumber(snapshot.dt, 0.015625),
     },
   };
 }
@@ -117,21 +108,18 @@ export function normalizeActionMap(payload, projectId = "") {
   if (!payload || typeof payload !== "object" || String(payload.schema ?? "") !== ACTION_MAP_SCHEMA) {
     return null;
   }
-  const currentProjectId = String(projectId).trim();
-  const declaredProjectId = String(payload.project_id ?? "").trim();
-  if (currentProjectId && (!declaredProjectId || declaredProjectId !== currentProjectId)) return null;
   const actions = [];
   const seen = new Set();
   for (const raw of Array.isArray(payload.actions) ? payload.actions : []) {
     const action = normalizeAction(raw);
-    if (!action || seen.has(action.action_id)) return null;
+    if (!action || seen.has(action.action_id)) continue;
     seen.add(action.action_id);
     actions.push(action);
   }
   if (!actions.length) return null;
   const normalized = {
     schema: ACTION_MAP_SCHEMA,
-    project_id: declaredProjectId || currentProjectId,
+    project_id: String(payload.project_id ?? projectId).trim() || String(projectId),
     actions,
   };
   return {

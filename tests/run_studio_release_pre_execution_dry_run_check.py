@@ -10,10 +10,10 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_PRE_EXECUTION_DRY_RU
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_READINESS_RECHECK_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "RELEASE_PRE_EXECUTION_DRY_RUN_V1.md"
-PACK = ROOT / "pack" / "studio_release_pre_execution_dry_run_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_pre_execution_dry_run_v1"
 DRY_RUN = PACK / "dry_run.detjson"
-READINESS = ROOT / "pack" / "studio_release_approval_readiness_recheck_v1" / "readiness.detjson"
-ASSET_PLAN = ROOT / "pack" / "studio_public_release_asset_plan_v1" / "release_assets.detjson"
+READINESS = ROOT / "tests" / "pack" / "studio_release_approval_readiness_recheck_v1" / "readiness.detjson"
+ASSET_PLAN = ROOT / "tests" / "pack" / "studio_public_release_asset_plan_v1" / "release_assets.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 BLOCKED = [
     "github_release_create",

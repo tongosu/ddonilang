@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_portable_project_artifact_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_portable_project_artifact_v1"
 RUNNER = ROOT / "tests" / "seamgrim_portable_project_artifact_runner.mjs"
 HELPER = ROOT / "solutions" / "seamgrim_ui_mvp" / "ui" / "workbench" / "persistence" / "portable_project_artifact.js"
 

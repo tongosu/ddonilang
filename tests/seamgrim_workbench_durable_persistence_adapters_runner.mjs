@@ -177,7 +177,7 @@ async function main() {
     }, beforeSave, { timeout: 30_000 });
     const statusText = await page.textContent("[data-testid='project-save-status']");
     assert(statusText.includes("이 기기에만 임시 저장"), `local fallback status missing: ${statusText}`);
-    assert(!statusText.includes("서버 저장 완료"), `local fallback overclaimed server save: ${statusText}`);
+    assert(!statusText.includes("server saved"), `local fallback overclaimed server save: ${statusText}`);
 
     let snap = await page.evaluate(() => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.());
     assert(snap.persistenceStatus?.mode === "local_fallback", "debug snapshot did not expose local fallback mode");

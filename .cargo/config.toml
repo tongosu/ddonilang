@@ -1,8 +1,7 @@
-[build]
-# Default to the non-OneDrive target dir to keep build artifacts off sync.
-target-dir = "target"
-
 [target.'cfg(windows)']
-# teul-cli command tree(clap) initialization can overflow the default 1MB stack
-# on Windows debug builds. Raise stack size for deterministic local/CI runs.
+# Keep the established Windows stack reserve for local and CI commands.
 rustflags = ["-C", "link-arg=/STACK:16777216"]
+
+[target.wasm32-unknown-unknown]
+# Match the evaluator stack reserve used by the verified Native and WASM builds.
+rustflags = ["-C", "link-arg=-zstack-size=16777216"]

@@ -19,15 +19,8 @@ struct DetMathEntry {
     sha256: String,
 }
 
-fn build_manifest_dir() -> PathBuf {
-    match option_env!("DDN_BUILD_REPO_ROOT") {
-        Some(root) => Path::new(root).join("tool"),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-    }
-}
-
 pub fn default_manifest_path() -> PathBuf {
-    let base = build_manifest_dir();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
     base.join("assets")
         .join("detmath")
         .join("dtm_manifest.json")

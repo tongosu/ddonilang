@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "docs" / "reports" / "impl" / "SOLVEPLAN_PLAN_HASH_BOUNDARY_V1_20260709.md"
 INDEX = ROOT / "docs" / "reports" / "impl" / "INDEX.md"
 ARTIFACTS = [
-    ROOT / "pack" / "lang_seum_algebraic_v1" / "expected_solveplan_s0.detjson",
-    ROOT / "pack" / "lang_connect_lowering_v1" / "expected_solveplan_connect.detjson",
-    ROOT / "pack" / "sim_init_equation_v1" / "expected_init_s0.detjson",
-    ROOT / "pack" / "sim_ode_vector_v1" / "expected_solveplan_vector.detjson",
+    ROOT / "tests" / "pack" / "lang_seum_algebraic_v1" / "expected_solveplan_s0.detjson",
+    ROOT / "tests" / "pack" / "lang_connect_lowering_v1" / "expected_solveplan_connect.detjson",
+    ROOT / "tests" / "pack" / "sim_init_equation_v1" / "expected_init_s0.detjson",
+    ROOT / "tests" / "pack" / "sim_ode_vector_v1" / "expected_solveplan_vector.detjson",
 ]
 EXPECTED_INCLUDE = ["schema", "source_hash", "stage", "method", "relations", "unknowns", "lowering"]
 EXPECTED_EXCLUDE = ["diagnostics", "execution_results"]
@@ -89,7 +89,7 @@ def check_solveplan_artifacts() -> None:
 
 
 def check_experiment_manifest_boundary() -> None:
-    manifest = read_json(ROOT / "pack" / "sim_experiment_manifest_v1" / "experiment_manifest.detjson")
+    manifest = read_json(ROOT / "tests" / "pack" / "sim_experiment_manifest_v1" / "experiment_manifest.detjson")
     policy = manifest.get("state_hash_policy", {})
     if policy.get("formula_change") is not False:
         fail("experiment manifest must keep formula_change=false")

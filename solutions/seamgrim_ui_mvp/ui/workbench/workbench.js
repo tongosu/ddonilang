@@ -1,7 +1,16 @@
+import { onRuntimePrefetchProgress, readRuntimePrefetchProgress } from './runtime_prefetch.mjs';
+import { nextScreenWorkName, screenFileName } from './screen_r1_words.mjs';
+import { courseProjectName } from './screen_r1_course_names.mjs';
+import {createCurrentModelComparison} from './co_creation/current_model_comparison.mjs';
 import {installStageNavigation} from './cleanup/stage_navigation.mjs';
 import {installWorkbenchCleanup} from './cleanup/shell.mjs';
 import {completionAcceptsKey} from './cleanup/policy.mjs';
+performance.mark('seamgrim:module-evaluate');
+
 let cleanupShell=null;
+let refreshOwnedSourceMenu=()=>{};
+import {mountWorkerInitializationUi} from './worker_initialization_ui.mjs';
+let workerInitializationUi=null;
 import { createCoCreation } from './co_creation/co_creation.mjs';
 import { createCompletedRunSelection } from './co_creation/completed_run_selection.mjs';
 import { installCompletedSceneHost } from './co_creation/completed_scene_host.mjs';
@@ -14,12 +23,14 @@ function archiveRunWithComparisonContext(run,options){
   return createServerRunArchive(run,options);
 }
 import { mountCoCreationPanel } from './co_creation/panel.mjs';
-import { createEditorCoCreationAdapter, fixedSpeedSuggestion } from './co_creation/adapter.mjs';
+import { createEditorCoCreationAdapter, fixedSpeedSuggestion, sourceFromTextarea } from './co_creation/adapter.mjs';
 let coCreationFlow = null, coCreationEditEpoch = 0, coCreationApplying = false;
 let coCreationExactEdit = null;
 import {textareaSelectionForUtf8Span} from './multilang/source_selection.js';
 const coCreationDisplayText = source => source.replace(/\r\n?/g, "\n");
 function invalidateCoCreation(reason='edit'){
+  workerInitializationUi?.contextChanged();
+  workbenchHostExecutionState.failedRunDiagnosticContext = null;
   mathWorkbenchProductHost?.invalidate('원문 전환을 시작해 이전 수학 결과와 요청을 폐기했습니다.');
   for (const changed of projectMathSourceListeners) changed();
   invalidateSelectedTableHost(reason);
@@ -29,19 +40,14 @@ function invalidateCoCreation(reason='edit'){
 import { displayMessage } from './display_locale.js';
 import { installMultilangHost } from './multilang/host.js';
 import { installProofSourceInspection } from "./proof_source_inspection.js";
-import { installNotebookHost } from './notebook_host.js';
-import { mountProjectMathInspector } from './bogae/math_observation_view.mjs';
 import { mountSelectedTableView } from './bogae/selected_table_view.mjs';
-import { equationObservationHtml } from './notebook/view.js';
 const projectMathSourceListeners = new Set();
 // BOGAE_SELECTED_TABLE_HOST_STATE_BEGIN
 const selectedTableStateListeners = new Set();
 const selectedTableHostState = {contextFence: null, blockedRuns: new Set(), blockedLogical: new Set(), notified: undefined, disposed: false};
 // BOGAE_SELECTED_TABLE_HOST_STATE_END
-import { createUniformMotionProvider } from './notebook/uniform_motion.js';
 let notebookHost = null;
 import { createGajiController } from "./gaji_controller.js";
-import { prepareAuthoredGajiDraft } from "./authored_gaji_draft.js";
 import { createEditorPresentation } from "./editor_presentation.js";
 import { createApprovedWorkbenchApi } from "./approved_workbench_api.js";
 import { createProjectMetadata } from "./project_metadata.js";
@@ -58,6 +64,10 @@ import { createSourceReadinessModel } from "./source_readiness_model.js";
 import { createProjectNavigation } from "./project_navigation.js";
 import { createWorkbenchProjectCatalog } from "./project_catalog.js";
 import { createRuntimeBridgeV1 } from "../runtime/runtime_bridge.js";
+import { mountCourseOutputView } from './course_output_view.mjs';
+import { customLearningStart, firstCourseProjectId, mountLearningFlow } from './learning_web_flow.mjs';
+import { mountInquiryComparison } from './inquiry_comparison.mjs';
+import { mountWorkShare } from './work_share_link.mjs';
 import {mountTemporaryEditorRun} from './co_creation/temporary_run.mjs';
 import {mountPngProductHost} from './bogae/xy/png_product_host.mjs';
 let pngProductHost=null;
@@ -76,10 +86,7 @@ import { renderAuthoredBogae, createAuthoredCompositionHost } from "./authored_b
 import { applyExplorationPreset } from "./exploration_presets.js";
 // Owner 2026-10-05: first steps ship; authored Bogae composition is deferred.
 import { FIRST_STEPS_PROJECTS as FIRST_STEPS_ALPHA1_PROJECTS } from "./first_steps_catalog.js";
-import { FIRST_STEPS_ALPHA2_PROJECTS } from './first_steps_alpha2_catalog.js';
-import { FIRST_STEPS_ALPHA3_PROJECTS } from './first_steps_alpha3_catalog.js';
-import { FIRST_STEPS_ALPHA4_PROJECTS } from './first_steps_alpha4_catalog.js';
-const FIRST_STEPS_PROJECTS=[...FIRST_STEPS_ALPHA1_PROJECTS,...FIRST_STEPS_ALPHA2_PROJECTS,...FIRST_STEPS_ALPHA3_PROJECTS,...FIRST_STEPS_ALPHA4_PROJECTS];
+const FIRST_STEPS_PROJECTS=[...FIRST_STEPS_ALPHA1_PROJECTS];
 const DEFERRED_LESSONS = [];
 import { runHostStep } from "../runtime/host_step_watchdog.js";
 const workbenchHostExecutionState = {
@@ -91,7 +98,7 @@ const workbenchHostExecutionState = {
 const workbenchAuthoredPanelAccess = {
   get current() { return authoredProjectPanel; }
 };
-const authoredCompositionHost = createAuthoredCompositionHost(() => { renderAll(); drawPreview(); });
+const authoredCompositionHost = createAuthoredCompositionHost(() => { renderAll(); drawPreview(); }, {onPointPick: request => handleSelectedTablePointPick(request)});
 const workbenchLogicalPresentationState = {
   logicalPanel: null,
   logicalPresentation: null,
@@ -114,8 +121,15 @@ function renderCurrentMadi(value, fallback = null) {
 async function stepWithHostStop(vm, options) {
   workbenchHostExecutionState.hostStepInFlight = true;
   renderAll();
-  try { return await runHostStep(() => vm.step(options), (notice) => {
-    workbenchHostExecutionState.hostStopNotice = notice;
+  const context = readSourceAdmissionContext();
+  let lastLocation = null;
+  try { return await runHostStep(() => vm.step({...options, observeStopSource:location=>{
+    if (readSourceAdmissionContext() === context && activeSourceText() === options.sourceText) lastLocation=location;
+  }}), (notice) => {
+    workbenchHostExecutionState.hostStopNotice = lastLocation && readSourceAdmissionContext() === context
+      && activeSourceText() === options.sourceText
+      ? notice + " 마지막으로 확인한 원문: " + lastLocation.source_path + " " + lastLocation.line + "줄."
+      : notice;
     // Use the exact user-stop path; do not synthesize a runtime failure.
     void stopRun();
   }, {nativeSourceBound: vm.hasNativeSource?.() === true}); } finally { workbenchHostExecutionState.hostStepInFlight = false; }
@@ -240,7 +254,7 @@ const proofSourceInspection = installProofSourceInspection({
 });
 const hostBridge = createHostBridgeV1();
 
-const { PROJECTS, FALLBACK_PENDULUM_DDN, FALLBACK_PROJECTILE_DDN } = createWorkbenchProjectCatalog({ SOURCE_ANALYSIS_PROFILE_IDENTITY, FIRST_STEPS_PROJECTS, FIRST_STEPS_ALPHA3_PROJECTS, FIRST_STEPS_ALPHA4_PROJECTS });
+const { PROJECTS, FALLBACK_PENDULUM_DDN, FALLBACK_PROJECTILE_DDN } = createWorkbenchProjectCatalog({ SOURCE_ANALYSIS_PROFILE_IDENTITY, FIRST_STEPS_PROJECTS });
 
 const MY_WORK_INDEX_KEY = "seamgrim.workbench.my_work_index.v1";
 const PORTABLE_PROJECT_CATALOG_KEY = "seamgrim.workbench.portable_project_catalog.v1";
@@ -295,6 +309,13 @@ function syncNativeProjectFromState(project = currentProject()) {
   writeNativeProjectCatalog();
 }
 
+const firstCourseOriginals = new Map([["r1_course_1_물리", "첫거리 <- 3.\n둘째거리 <- 4.\n(첫거리 + 둘째거리) 보여주기.\n"], ["r1_course_1_경제", "공책값 <- 6.\n연필값 <- 2.\n(공책값 + 연필값) 보여주기.\n"], ["r1_course_1_수학", "첫수 <- 5.\n둘째수 <- 8.\n(첫수 + 둘째수) 보여주기.\n"], ["r1_course_1_게임", "첫보상 <- 2.\n둘째보상 <- 7.\n(첫보상 + 둘째보상) 보여주기.\n"]]);
+
+function isBundledFirstCourse(project) {
+  return firstCourseOriginals.has(project.id) && !project.authoredArtifact
+    && !project.logicalInput && project.files.length === 1;
+}
+
 function initialProjectIdFromLocation() {
   try {
     const params = new URLSearchParams(globalThis.location?.search ?? "");
@@ -305,6 +326,12 @@ function initialProjectIdFromLocation() {
     }
   } catch (_) {
     // Static file and restricted contexts can keep the default public project.
+  }
+  // The first-screen button can reuse the source already prepared for this entry.
+  const firstCourse = 'r1_course_1_물리';
+  if ((!globalThis.location?.search || firstCourseProjectId === firstCourse)
+    && FIRST_STEPS_PROJECTS.some(lesson => lesson.id === firstCourse)) {
+    return firstCourse;
   }
   return PROJECTS[0].id;
 }
@@ -612,7 +639,13 @@ document.querySelector('[data-testid="edit-recovery-dismiss"]').addEventListener
 document.querySelector('[data-testid="edit-recovery-open"]').addEventListener('click',()=>reopenProjectSnapshot().catch(()=>renderAll()));
 // Capture runs before the normal input handler. A renderer/control exception
 // cannot erase the just-typed text by preventing its model update.
-els.sourceEditor.addEventListener('input',()=>editRecoveryGuard.saveEditor(state.activeFilePath,els.sourceEditor.value),{capture:true});
+els.sourceEditor.addEventListener('input',()=>{
+  const exact=coCreationApplying?coCreationExactEdit:null;
+  const text=exact&&exact.projectId===state.projectId&&exact.documentId===state.activeFilePath
+    &&coCreationDisplayText(exact.source)===els.sourceEditor.value?exact.source
+    :sourceFromTextarea(state.fileTexts.get(state.activeFilePath)??'',els.sourceEditor.value);
+  editRecoveryGuard.saveEditor(state.activeFilePath,text);
+},{capture:true});
 window.addEventListener('error',event=>editRecoveryGuard.fault(event.error??event.message));
 window.addEventListener('unhandledrejection',event=>editRecoveryGuard.fault(event.reason));
 
@@ -831,6 +864,7 @@ const EXECUTION_CONTROL_BINDINGS = Object.freeze([
 ]);
 
 function renderExecutionControls() {
+  workbenchLogicalPresentationState.logicalPanel?.logicalExecution.refreshCoursePlay();
   const policy = executionControlPolicy(state.executionLifecycle, executionLifecycleContext());
   const primary = document.querySelector("[data-testid='lifecycle-run']");
   const changed = activeRunSourceChanged();
@@ -838,7 +872,7 @@ function renderExecutionControls() {
   const locale = document.documentElement.dataset.displayLocale ?? 'ko';
   const labelKey = action === "pause" ? "pause" : action === "resume" ? "resume" : changed && policy.canResume ? "runChanged" : "run";
   const label = displayMessage(labelKey, locale).text;
-  primary.textContent = action === "pause" ? "Ⅱ" : "▶";
+  let renderedRunLabel = action === "pause" ? "일시정지" : "▶ 실행";
   primary.dataset.action = action;
   primary.title = label;
   primary.setAttribute("aria-label", label);
@@ -871,14 +905,16 @@ function renderExecutionControls() {
   els.root.dataset.executionGeneration = String(state.executionLifecycle.generation);
   if (workbenchLogicalPresentationState.logicalPanel && (workbenchLogicalPresentationState.logicalPanel.logicalExecution.ownsCurrentSource() || workbenchLogicalPresentationState.logicalPanel.logicalExecution.status().started)) {
     const logical = workbenchLogicalPresentationState.logicalPanel.logicalExecution.status();
-    primary.textContent = logical.running ? "Ⅱ" : "▶";
+    renderedRunLabel = logical.running ? "일시정지" : "▶ 실행";
     primary.dataset.action = logical.running ? "pause" : logical.started && !logical.failed ? "resume" : "start";
     primary.title = displayMessage(logical.running ? 'pause' : logical.started && !logical.failed ? 'resume' : 'logicalRun', locale).text;
     primary.setAttribute("aria-label", primary.title);
     primary.disabled = logical.busy || state.runtimeBusy || state.sourceAnalysisInFlight;
     for (const id of ["lifecycle-step","lifecycle-stop"]) {
       const node = document.querySelector(`[data-testid="${id}"]`);
-      node.disabled = logical.busy || !logical.started || (id === "lifecycle-step" && logical.running);
+      node.disabled = logical.busy || (id === "lifecycle-step"
+        ? logical.running || state.runtimeBusy || state.sourceAnalysisInFlight
+        : !logical.started);
       node.removeAttribute("data-disabled-reason");
     }
     for (const id of ["history-back","history-branch"]) document.querySelector(`[data-testid="${id}"]`).disabled = true;
@@ -886,7 +922,7 @@ function renderExecutionControls() {
     els.root.dataset.executionState = logical.running ? "running" : logical.started ? "paused" : "idle";
     const committed=currentLogicalPresentation()?.value;
     els.runStatus.textContent=displayMessage(logical.failed ? 'logicalFailed' : logical.running ? 'logicalRunning' : committed ? 'logicalPaused' : 'logicalReady', locale).text;
-    if(logical.temporary)els.runStatus.textContent='편집판 임시 입력 · '+els.runStatus.textContent;
+    els.runStatus.textContent=logical.failed?'멈췄어요':logical.running?'실행 중':committed?'끝났어요':'실행 전';
     renderCurrentMadi(committed);
     els.runHash.textContent=`state_hash: ${committed?.state_hash ?? committed?.frame?.state_hash ?? '-'}`;
   } else {
@@ -897,7 +933,7 @@ function renderExecutionControls() {
     }
   }
   if (temporaryEditorRunning) {
-    primary.textContent = '취소';
+    renderedRunLabel = '취소';
     primary.dataset.action = 'cancel-temporary';
     primary.title = '현재 편집판 실행 취소';
     primary.setAttribute('aria-label', primary.title);
@@ -906,9 +942,30 @@ function renderExecutionControls() {
       document.querySelector(`[data-testid="${id}"]`).disabled = true;
     }
   }
+  const progress = readRuntimePrefetchProgress();
+  if (progress !== null && firstCourseOriginals.has(state.projectId) && action === 'start') {
+    const preparing = `준비 중 (${progress}%)`;
+    renderedRunLabel = preparing;
+    primary.title = preparing;
+    primary.setAttribute('aria-label', preparing);
+    primary.disabled = true;
+  }
+  if (primary.textContent !== renderedRunLabel) primary.textContent = renderedRunLabel;
 }
 
 document.addEventListener('ddn-display-locale-change', renderExecutionControls);
+onRuntimePrefetchProgress(renderExecutionControls);
+
+function currentFailedRunDiagnostics() {
+  const context = workbenchHostExecutionState.failedRunDiagnosticContext;
+  const run = context?.run;
+  if (!run || context.projectId !== state.projectId || context.editEpoch !== coCreationEditEpoch
+      || !state.runs.includes(run) || run.project_id !== state.projectId
+      || state.executionLifecycle.status !== 'failed' || state.executionLifecycle.run_id !== run.run_id) return [];
+  const sourceHash = currentVirtualProjectSourceHash(currentProject())
+    || `candidate:fnv1a32:${stableHash(activeRuntimeSourceText(currentProject()))}`;
+  return run.source_hash === sourceHash && run.failure ? [{...run.failure, severity: 'error'}] : [];
+}
 
 function activeRunSourceChanged() {
   const run = activeRun();
@@ -922,19 +979,35 @@ function isPortableJ1Tree(project, projectSource) {
     && (projectSource ?? currentVirtualProjectSource(project))?.root_path);
 }
 
+function useTransportInput() {
+  return currentProject().id !== 'ten_madi_transport'
+    || /입력사용\s*:\s*참거짓\s*:=\s*참\s*\./u.test(els.sourceEditor.value);
+}
+
 async function primaryExecutionCommand() {
   if(cleanupShell&&temporaryEditorRunning){temporaryEditorRun.cancel();renderExecutionControls();cleanupShell.refresh();return false;}
-  if(currentProject().logicalInput&&workbenchLogicalPresentationState.logicalPanel&&logicalEditorSourceSnapshot()){
+  if(useTransportInput()&&currentProject().logicalInput&&workbenchLogicalPresentationState.logicalPanel&&logicalEditorSourceSnapshot()){
     const logical=workbenchLogicalPresentationState.logicalPanel.logicalExecution;
     if(logical.status().busy)return false;
     if(!logical.ownsCurrentSource())await selectProjectInputContract(currentProject());
     return logical.command('primary');
   }
+  const logical=workbenchLogicalPresentationState.logicalPanel?.logicalExecution;
+  if(useTransportInput()&&logical?.ownsBoundStandaloneSource()){
+    if(logical.status().busy||state.runtimeBusy||state.sourceAnalysisInFlight)return false;
+    return logical.command('primary');
+  }
   if(cleanupShell&&temporaryEditorRun&&!state.runtimeBusy&&state.runtimeStatus!=='running'){
     const panel=workbenchAuthoredPanelAccess.current;
-    // A checked registered Native source must use the existing selected-source
+    // A checked saved Native source must use the existing selected-source
     // run owner, not the separate temporary editor VM (which has no Run grant).
-    let registeredNative=false;
+    const registeredSource = workbenchSourceProfile(currentProject())==='v1-core-v25-ja-base-r1'
+      &&panel.getRegisteredSourceArtifact();
+    if(registeredSource){
+      const result=await temporaryEditorRun.start(1);
+      renderExecutionControls();cleanupShell.refresh();return result;
+    }
+    let selectedNativeSource=false;
     if(currentProject().sourceOnlyFreshExecution&&panel.hasNativeSourceContext()&&!panel.hasSourceEdits()){
       const artifact=panel.getRunProjectArtifact();
       if(artifact){
@@ -943,11 +1016,14 @@ async function primaryExecutionCommand() {
       if(binding!==JSON.stringify([state.projectId,state.projectEditGeneration,els.sourceEditor.value,panel.getRunProjectArtifact()]))return false;
       if(!['true','false'].includes(probe))throw Error('등록 원문의 실행 문맥을 확인하지 못했습니다. 저장본은 유지했습니다.');
       if(state.runtimeBusy||state.runtimeStatus==='running')return false;
-      registeredNative=probe==='true'||panel.nativeSourceRunOptions?.().nativeSourceFirstRetry===true;
+      // source_probe says whether registration is required, not whether
+      // the protected Native source is selected. Both accepted answers keep
+      // the saved source on its Native owner; the host still checks authority.
+      selectedNativeSource=true;
       }
     }
     // Other editor-local execution retains its existing A/B/C isolation.
-    if(!registeredNative&&(pngProductHost?.state().hasInput||currentProject().directDdnWork||isPortableJ1Tree(currentProject())||(currentProject().sourceOnlyFreshExecution&&!workbenchLogicalPresentationState.logicalPanel?.logicalExecution.ownsCurrentSource())||panel.hasSourceEdits()||(currentProject().nativeSaveOnFirstUse&&!panel.hasNativeSourceContext()))){
+    if(!selectedNativeSource&&(pngProductHost?.state().hasInput||currentProject().directDdnWork||isPortableJ1Tree(currentProject())||(currentProject().sourceOnlyFreshExecution&&!workbenchLogicalPresentationState.logicalPanel?.logicalExecution.ownsCurrentSource())||panel.hasSourceEdits()||(currentProject().nativeSaveOnFirstUse&&!panel.hasNativeSourceContext()))){
       const result=await temporaryEditorRun.start(Number(temporaryRunRoot.querySelector('[data-temp="count"]').value),
         {bogaeEntry:pngProductHost?.state().hasInput?document.querySelector('[data-testid="bogae-entry"]').value.trim():temporaryRunRoot.querySelector('[data-temp="view"]').value});
       renderExecutionControls();cleanupShell.refresh();return result;
@@ -1148,7 +1224,23 @@ function seedImportedProjectExecutionRecord(project = currentProject()) {
 }
 
 function markCurrentProjectExecutionStale(reason = "source_edit") {
-  invalidateSelectedTableHost(reason);
+  const failedRun = reason === 'step_failed' ? state.runs.find(run =>
+    run.run_id === state.executionLifecycle.run_id && run.project_id === state.projectId) : null;
+  workbenchHostExecutionState.failedRunDiagnosticContext = failedRun
+    ? {run: failedRun, projectId: state.projectId, editEpoch: coCreationEditEpoch} : null;
+  // Retire only the active read-only child. Its immutable parent/history
+  // stays available; an old Native reply cannot become this edited source.
+  if (["source_edit", "edit_recovered"].includes(reason) && state.wasm?.isReadOnlyBranch?.()) {
+    cancelLivePump("branch_source_edited");
+    runtimeBridge.cancelExecution("원문이 바뀌어 이전 갈래를 닫았습니다.");
+    applyExecutionEvent(EXECUTION_EVENTS.SOURCE_EDITED);
+    state.wasm = null;
+    state.activeRunId = "";
+    state.cursorIndex = -1;
+    state.runtimeBusy = false;
+  }
+  // Branch acquisition changes owner, not source; normal source guards remain.
+  if (reason !== "native_readonly_branch") invalidateSelectedTableHost(reason);
   temporaryEditorRun?.contextChanged();
   workbenchLogicalPresentationState.logicalPanel?.logicalExecution.contextChanged()?.catch(error=>pushDiagnostic('E_LOGICAL_INPUT_CLOSE',String(error),'error'));
   mathWorkbenchProductHost?.invalidate('원문이 바뀌어 이전 수학 결과와 요청을 폐기했습니다.');
@@ -1466,7 +1558,9 @@ function clearDiagnostics() {
 
 const { canShowSpace3Run, resizeCanvasToDisplaySize, setPrimaryAspect, drawProjectRunEvidence, buildCommittedFrameCanonicalViewPayloads, buildCommittedCanonicalViewHistory, drawPreview } = createCanvasPresentation({ activeFrame, activeRun, activeRunSourceChanged, authoredCompositionHost, buildCanonicalViewPayloadSet, buildCommittedSemanticViewPayload, buildCommittedSpace2dOverlay, committedLogicalSpace2d, currentLogicalPresentation, currentProject, displayedProjectTitle, els, EXECUTION_STATES, extractCanonicalViewAuthorityInputsFromState, localProjectRunEvidenceFromProject, overlayViewInstances, primaryViewInstance, reconcileViewWorkspace, renderAuthoredBogae, renderCommittedSemanticView, renderSpace2dCanvas2d, selectCommittedOutputView, spatialView, stableCanonicalJson, stableHash, stableSemanticJson, state, updateSpatialView, workbenchHostExecutionState, workbenchSpatialPresentationState });
 
-const { renderMode, buildViewInstanceSemanticPayload, setViewActionState, renderSideViewInstances, initialDragPoint, renderViewPolicy, selectPrimaryCanvasTarget, renderSemanticObservations, renderRunMetadata, renderPersistenceFeedback, renderDiagnostics } = createViewPresentation({ activeFrame, activeRun, activeRuntimeSourceText, applyExplorationPreset, applySourceReadinessFixIt, authoredCompositionHost, buildCommittedCanonicalViewHistory, buildCommittedFrameCanonicalViewPayloads, buildCommittedSemanticViewPayload, canShowSpace3Run, currentLogicalPresentation, currentProject, currentVirtualProjectSourceHash, describePersistenceStatus, els, escapeHtml, EXECUTION_STATES, executionStatusLabel, extractObservationOutputRowsFromState, formatNumber, getSourceReadinessCandidate, loadLocalFallbackSnapshot, localProjectRunEvidenceFromProject, overlayViewInstances, primaryViewInstance, pushDiagnostic, reconcileViewWorkspace, renderAll, renderCommittedSemanticView, renderCurrentMadi, resizeCanvasToDisplaySize, selectCommittedOutputView, selectViewTarget, sideViewInstances, sourceReadinessViewOnly, stableHash, state, viewRoleCapabilities, workbenchHostExecutionState });
+const readSourceAdmissionContext = () => JSON.stringify([state.projectId, state.projectEditGeneration, coCreationEditEpoch, state.activeFilePath]);
+
+const { renderMode, buildViewInstanceSemanticPayload, setViewActionState, renderSideViewInstances, initialDragPoint, renderViewPolicy, selectPrimaryCanvasTarget, renderSemanticObservations, renderRunMetadata, renderPersistenceFeedback, renderDiagnostics } = createViewPresentation({ activeFrame, activeRun, activeRuntimeSourceText, applyExplorationPreset, applySourceReadinessFixIt, authoredCompositionHost, buildCommittedCanonicalViewHistory, buildCommittedFrameCanonicalViewPayloads, buildCommittedSemanticViewPayload, canShowSpace3Run, currentLogicalPresentation, currentProject, currentVirtualProjectSourceHash, describePersistenceStatus, els, escapeHtml, EXECUTION_STATES, executionStatusLabel, extractObservationOutputRowsFromState, formatNumber, getSourceReadinessCandidate, loadLocalFallbackSnapshot, localProjectRunEvidenceFromProject, overlayViewInstances, primaryViewInstance, pushDiagnostic, reconcileViewWorkspace, renderAll, renderCommittedSemanticView, renderCurrentMadi, resizeCanvasToDisplaySize, selectCommittedOutputView, selectViewTarget, sideViewInstances, sourceReadinessViewOnly, sourceAdmissionPending:()=>state.sourceAnalysisInFlight===readSourceAdmissionContext(), stableHash, state, viewRoleCapabilities, workbenchHostExecutionState });
 
 const { inputSnapshotRequestBinding, inputSnapshotRequestHash, queuedInputBindingValid, makeSnapshot, buildFrame, appendFrame, runtimeStateSignalsDone, runReachedDone, editableProjectSession, renderRunArchiveHistory, openRunArchiveDetail, refreshRunArchives, createServerRunArchive, persistRunCheckpoint, finalizeRunRecord, finalizeActiveRun, finalizeFailedRunArchive } = createWorkbenchRunArchive({ activeRun, activeRuntimeSourceText, appendRunCheckpoint, buildCheckpointPayload, buildRunArchiveDraft, claimRunFinalization, createRunArchive, currentProject, currentVirtualProjectSourceHash, els, finalizeRunArchive, getRunArchive, listRunArchives, localProjectEntryPath, primaryViewInstance, pushDiagnostic, readMadi, readStateHash, readWorkbenchCapabilitySession, stableCanonicalJson, stableHash, state, workbenchSourceProfile });
 
@@ -1487,20 +1581,36 @@ function blocksReadOnlyFirstFrame() {
   return true;
 }
 
-const { clearFailedExecutionOutput, startRun, commitNextLiveStep, stepForward, pauseRun, resumeRun, stopRun, backOneMadi, branchFromCursor } = createExecutionController({ activeFrame, activeRun, activeRuntimeSourceText, activeSourceText, alpha2HostPacing, appendFrame, applyExecutionEvent, applyRunRecipeToWasm, assertExecutionGeneration, beginCommittedLiveStep, buildCurrentProjectRunEvidence, buildFrame, buildRunId, cancelLivePump, clearDiagnostics, createServerRunArchive:archiveRunWithComparisonContext, currentProject, currentVirtualProjectSource, els, EXECUTION_EVENTS, EXECUTION_STATES, executionControlPolicy, executionGenerationIsCurrent, executionLifecycleContext, finalizeActiveRun, finalizeFailedRunArchive, finalizeRunRecord, inputSnapshotRequestBinding, livePumpToken, livePumpTokenIsCurrent, localProjectEntryPath, logicalInputRequired, makeSnapshot, markCurrentProjectExecutionStale, openProgressiveDialog, persistRunCheckpoint, prepareCurrentProjectLink, projectDiagnosticFromError, projectExecutionPlanFromPrepared, pushDiagnostic, queuedInputBindingValid, readStateHash, recipeHash, recordVerifiedProjectLockTrust, refreshAuthoritativeSourceReadiness, refreshGeneratedProjectLockForRun, renderAll, requireParsedExecutionModeDecision, resetLivePumpMetricsForRun, runReachedDone, runtimeBridge, scheduleLivePump, sha256HexUtf8, sharedRunSummaryBindingValid, SOURCE_READINESS_DIAGNOSTIC_CODE, sourceReadinessRunOutcome, stableHash, state, stepWithHostStop, virtualProjectSourceHash, workbenchAuthoredPanelAccess, workbenchHostExecutionState, workbenchSourceProfile, blocksReadOnlyFirstFrame });
+const { clearFailedExecutionOutput, startRun:executeStartRun, commitNextLiveStep, stepForward, pauseRun, resumeRun, stopRun, backOneMadi, branchFromCursor } = createExecutionController({ activeFrame, activeRun, activeRuntimeSourceText, activeSourceText, alpha2HostPacing, appendFrame, applyExecutionEvent, applyRunRecipeToWasm, assertExecutionGeneration, beginCommittedLiveStep, buildCurrentProjectRunEvidence, buildFrame, buildRunId, cancelLivePump, clearDiagnostics, createServerRunArchive:archiveRunWithComparisonContext, currentProject, currentVirtualProjectSource, els, EXECUTION_EVENTS, EXECUTION_STATES, executionControlPolicy, executionGenerationIsCurrent, executionLifecycleContext, finalizeActiveRun, finalizeFailedRunArchive, finalizeRunRecord, inputSnapshotRequestBinding, livePumpToken, livePumpTokenIsCurrent, localProjectEntryPath, logicalInputRequired, makeSnapshot, markCurrentProjectExecutionStale, openProgressiveDialog, persistRunCheckpoint, prepareCurrentProjectLink, projectDiagnosticFromError, projectExecutionPlanFromPrepared, pushDiagnostic, queuedInputBindingValid, readStateHash, recipeHash, recordVerifiedProjectLockTrust, refreshAuthoritativeSourceReadiness, refreshGeneratedProjectLockForRun, readSourceAdmissionContext, renderSourceAdmission:()=>{renderRunMetadata(currentProject());renderExecutionControls();}, renderAll, requireParsedExecutionModeDecision, resetLivePumpMetricsForRun, runReachedDone, runtimeBridge, scheduleLivePump, sha256HexUtf8, sharedRunSummaryBindingValid, SOURCE_READINESS_DIAGNOSTIC_CODE, sourceReadinessRunOutcome, stableHash, state, stepWithHostStop, virtualProjectSourceHash, workbenchAuthoredPanelAccess, workbenchHostExecutionState, workbenchSourceProfile, blocksReadOnlyFirstFrame });
 
 const { captureRuntimeStorageContext, restoredRuntimeCandidate, saveCurrentRuntimeProject, reopenCurrentRuntimeProject, exportCurrentRuntimeProject } = createRuntimePersistence({ activeFrame, activeRun, activeRunSourceChanged, alpha2HostPacing, buildFrame, buildRunId, commitRuntimeProject, currentProject, currentVirtualProjectSource, drawPreview, EXECUTION_EVENTS, hostBridge, loadRuntimeProject, nativeSourceAvailable, nativeSourceRequest, newRuntimeRevisionHex, projectExecutionPlanFromPrepared, readStateHash, recipeHash, renderAll, runtimeBridge, runtimeStorageRecord, state, syncExecutionLifecycleCompatibility, transitionExecutionLifecycle, virtualProjectSourceHash, workbenchAuthoredPanelAccess, workbenchHostExecutionState, workbenchLogicalPresentationState, workbenchSourceProfile });
 
-const { beginPersistenceOperation, completePersistenceOperation, saveProjectSnapshot, reopenProjectSnapshot } = createProjectPersistence({ activeRun, appendServerRevision, applyExecutionEvent, applySetupRecipe, authoredCompositionHost, backOneMadi, branchFromCursor, buildProjectSnapshot, buildServerProjectArtifact, cancelLivePump, closeAllSideViews, closeViewInstance, createServerProject, currentProject, describePersistenceStatus, editRecoveryGuard, els, EXECUTION_EVENTS, finalizeRunRecord, hydrateProductViewWorkspace, isPortableJ1Tree, loadLocalFallbackSnapshot, nativeSourceAvailable, openProjectFromServerSession, primaryExecutionCommand, pushDiagnostic, readWorkbenchCapabilitySession, recordServerConflict, refreshServerRevisions, rememberMyWorkProject, renderAll, renderPersistenceFeedback, renderServerProject, saveCurrentRuntimeProject, saveLocalFallbackSnapshot, selectProjectInputContract, setNextAction, sourceStorageErrorMessage, state, stepForward, stopRun, updateServerStateFromPayload, workbenchAuthoredPanelAccess, workbenchLogicalPresentationState });
+const { beginPersistenceOperation, completePersistenceOperation, saveProjectSnapshot, reopenProjectSnapshot, readPersistenceDiagnostic } = createProjectPersistence({ activeRun, appendServerRevision, applyExecutionEvent, applySetupRecipe, authoredCompositionHost, backOneMadi, branchFromCursor, buildProjectSnapshot, buildServerProjectArtifact, cancelLivePump, closeAllSideViews, closeViewInstance, createServerProject, currentProject, describePersistenceStatus, editRecoveryGuard, els, EXECUTION_EVENTS, finalizeRunRecord, hydrateProductViewWorkspace, isPortableJ1Tree, loadLocalFallbackSnapshot, nativeSourceAvailable, openProjectFromServerSession, primaryExecutionCommand, pushDiagnostic, readWorkbenchCapabilitySession, recordServerConflict, refreshServerRevisions, rememberMyWorkProject, renderAll, renderPersistenceFeedback: presentation=>{renderPersistenceFeedback(presentation);if(state.persistenceOperation?.phase!=="saving"){try{cleanupShell?.refresh();}catch{/* A presentation refresh cannot change the completed save result. */}}}, renderServerProject, saveCurrentRuntimeProject, saveLocalFallbackSnapshot, selectProjectInputContract, setNextAction, sourceStorageErrorMessage, state, stepForward, stopRun, updateServerStateFromPayload, workbenchAuthoredPanelAccess, workbenchLogicalPresentationState });
 
 const { renderFileDrawer, projectDiagnosticFix, renderProjectGraph, renderSource, completionPosition, completionOffset, closeCompletionPopup, renderCompletionPopup, selectCompletion, requestCompletion, renderProjectMeta, renderFirstSteps } = createEditorPresentation({ activeFile, currentProject, displayedProjectTitle, els, escapeHtml, FIRST_STEPS_PROJECTS, localProjectTreePayloadFromSnapshot, runtimeBridge, selectFile, SOURCE_ANALYSIS_PROFILE_IDENTITY, state, workbenchProjectRegistryState, workbenchSourceProfile });
 
 const { closeGajiBundleDialog, openGajiBundleDialog, previewGajiBundle, publishGajiBundle, currentCapabilityIsViewOnly, selectedShelfProfiles, refreshGajiShelf, reportGajiShelfError, previewShelfInstall, applyShelfInstall, removeShelfInstall, startShelfRemix, publishShelfRemix, openGajiShelf, exportSelectedGajiArtifact, importGajiArtifactFile } = createGajiController({ activeFile, applyVirtualProjectSource, currentProject, currentVirtualProjectSource, ddnQuotedText, els, exportLocalGotganArtifact, hostBridge, importLocalGotganArtifact, loadLocalGotganStore, publishToLocalGotgan, pushDiagnostic, refreshProjectGraph, renderAll, runtimeBridge, searchLocalGotgan, state, triggerPortableDownload, workbenchGajiPresentationState, workbenchProjectRegistryState });
 
+workerInitializationUi=mountWorkerInitializationUi({runtimeBridge,
+  readContext:()=>JSON.stringify([coCreationEditEpoch,currentProject().id,activeFile().path,
+    workbenchSourceProfile(currentProject()),currentProject().authoredArtifact?.authored_identity?.logical_dependency_id??'',
+    currentVirtualProjectSource(currentProject())]),
+  syncControls:()=>renderExecutionControls(),
+  isBusy:()=>Boolean(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running'),
+});
+window.addEventListener('pagehide',()=>workerInitializationUi.dispose(),{once:true});
+
+async function startRun(options) {
+  if(state.projectLoadError||state.runtimeBusy||state.sourceAnalysisInFlight)return false;
+  if(workerInitializationUi&&!await workerInitializationUi.beforeExplicitRun())return false;
+  return executeStartRun(options);
+}
+
 function renderAll() {
   // Publish the current editor source before any observer reads strict context.
   const project = currentProject();
   renderSource(project);
+  refreshOwnedSourceMenu();
   pngProductHost?.contextChanged();
   syncPngSelector();
   temporaryEditorRun?.contextChanged();
@@ -1514,7 +1624,13 @@ function renderAll() {
   renderProjectMeta(project);
   renderFileTabs(project);
   renderFileDrawer(project);
-  proofSourceInspection.observe();
+  const proofSource = state.fileTexts.get(activeFile().path);
+  const plainFirstCourse = (!globalThis.location?.search || firstCourseProjectId === project.id)
+    && !state.capabilitySession?.project_id
+    && isBundledFirstCourse(project) && (proofSource === undefined || proofSource === firstCourseOriginals.get(project.id));
+  // This fixed source has no conditional proof. Any edit still uses shared source analysis.
+  if (plainFirstCourse) proofSourceInspection.invalidate();
+  else void proofSourceInspection.observe();
   renderMode();
   // Metadata below consumes semanticRenderModel. Derive it from this committed
   // frame before laying out its observations, then repaint at the final size.
@@ -1540,14 +1656,17 @@ function renderAll() {
   renderExecutionControls();
   notifySelectedTableHost();
   cleanupShell?.refresh();
+  workerInitializationUi?.refresh();
 }
 
 function logicalEditorSourceSnapshot() {
   const project=currentProject(),panel=workbenchAuthoredPanelAccess.current;
-  let selection=null;try{selection=JSON.parse(panel.nativeSourceRunOptions().nativeSourceSelectionJson??'null');}catch{}
+  const options=panel.nativeSourceRunOptions();
+  let selection=null;try{selection=JSON.parse(options.nativeSourceSelectionJson??'null');}catch{}
   const edited=panel.hasSourceEdits();
-  // An existing saved world keeps its original Native admission/continuation.
-  if(!edited&&selection?.kind===1)return null;
+  // Clean protected source selections keep Native admission for restore or a new run.
+  if(!edited&&(selection?.kind===1
+      ||(selection?.kind===0&&options.nativeSourceNewRun&&panel.hasNativeSourceContext())))return null;
   if(!(edited||project.directDdnWork||project.sourceOnlyFreshExecution
       ||(project.nativeAuthoredFiles&&!panel.hasNativeSourceContext())))return null;
   const projectSource=currentVirtualProjectSource(project);
@@ -1555,7 +1674,16 @@ function logicalEditorSourceSnapshot() {
   return {projectId:project.id,documentId:activeFile().path,profile:workbenchSourceProfile(project),projectSource,
     original:project.directDdnArtifactText??(project.authoredArtifact?.source_snapshot?.root_path?JSON.stringify(project.authoredArtifact):null)};
 }
-function logicalEditorSourceKey(){return JSON.stringify(logicalEditorSourceSnapshot());}
+function logicalEditorSourceKey(){
+  const snapshot=logicalEditorSourceSnapshot();
+  if(snapshot)return JSON.stringify(snapshot);
+  const project=currentProject(),panel=workbenchAuthoredPanelAccess.current;
+  if(project.directDdnWork&&!panel.hasNativeSourceContext()&&!panel.getRunProjectArtifact()
+      &&!currentVirtualProjectSource(project)?.root_path){
+    return 'direct-ddn:'+JSON.stringify([coCreationEditEpoch,project.id,activeFile().path]);
+  }
+  return 'null';
+}
 async function prepareLogicalEditorSource() {
   const captured=logicalEditorSourceSnapshot();if(!captured)return null;
   const key=JSON.stringify(captured),snapshot={root_path:captured.projectSource.root_path,entry_path:captured.projectSource.entry_path,
@@ -1569,7 +1697,7 @@ async function prepareLogicalEditorSource() {
 }
 
 async function selectProjectInputContract(project) {
-  if(!project.logicalInput||!workbenchLogicalPresentationState.logicalPanel)return;
+  if(!project.logicalInput||!workbenchLogicalPresentationState.logicalPanel||!useTransportInput())return;
   const readContract=async name=>{
     const response=await fetch(new URL(`../../samples/${name}`,import.meta.url));
     if(!response.ok)throw new Error(`E_LOGICAL_INPUT_CONTRACT_LOAD: ${name} (${response.status})`);
@@ -1579,7 +1707,7 @@ async function selectProjectInputContract(project) {
   await workbenchLogicalPresentationState.logicalPanel.logicalExecution.selectContract({bindingJson,actionsJson,capacity:project.logicalInput.capacity,reveal:false});
 }
 
-async function selectProject(projectId, { preserveServerSession = false, selectedFilePath = "" } = {}) {
+async function selectProject(projectId, { preserveServerSession = false, selectedFilePath = "", deferFirstCourseAnalysis = false } = {}) {
   // Only built-in lesson metadata may open a document. Imported projects do
   // not obtain navigation behavior, and the active execution remains intact.
   const documentLesson = FIRST_STEPS_PROJECTS.find(item => item.id === projectId && item.documentOnly === true);
@@ -1635,7 +1763,13 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
       state.activeFilePath=project.files.some(file=>file.path===selectedFilePath)
         ?selectedFilePath:localProjectEntryPath(project);
     }
-    await loadProjectFiles(project);
+    if (deferFirstCourseAnalysis && FIRST_STEPS_PROJECTS.includes(project)
+        && isBundledFirstCourse(project) && !currentVirtualProjectSource(project)) {
+      state.fileTexts = new Map([[state.activeFilePath, firstCourseOriginals.get(project.id)]]);
+      state.loadedFileTexts = new Map(state.fileTexts);
+    } else {
+      await loadProjectFiles(project);
+    }
     state.pendingRecipe = null;
     state.nextInput = null;
     state.selectedRunArchive = null;
@@ -1663,7 +1797,15 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
       state.serverProject = emptyServerProjectState();
       state.runArchives = [];
     }
-    await refreshProjectControls(project);
+    // The bundled original has no adjustable values. Edits still refresh the control plan.
+    const sideAnalysisDeferred = deferFirstCourseAnalysis && isBundledFirstCourse(project)
+      && !currentVirtualProjectSource(project)
+      && state.fileTexts.get(state.activeFilePath) === firstCourseOriginals.get(project.id);
+    if (sideAnalysisDeferred) {
+      state.projectControls = emptyProjectControlModel(project.id);
+    } else {
+      await refreshProjectControls(project);
+    }
     await selectProjectInputContract(project);
   } catch (error) {
     state.projectLoadError = String(error?.message ?? error);
@@ -1931,7 +2073,7 @@ els.sourceEditor.addEventListener("input", (event) => {
   if (exactEdit && (exactEdit.projectId !== state.projectId || exactEdit.documentId !== editedPath
       || coCreationDisplayText(exactEdit.source) !== els.sourceEditor.value)) return;
   coCreationExactEdit = null;
-  const nextSource = exactEdit ? exactEdit.source : els.sourceEditor.value;
+  const nextSource = exactEdit ? exactEdit.source : sourceFromTextarea(state.fileTexts.get(editedPath)??'',els.sourceEditor.value);
   // 다중행 붙여넣기가 같은 전체 값을 여러 input 이벤트로 전달해도
   // 실제 변경 한 번만 처리한다. 게시 이력·세계 입력은 바꾸지 않는다.
   if (state.fileTexts.get(editedPath) === nextSource) return;
@@ -1950,6 +2092,7 @@ els.sourceEditor.addEventListener("input", (event) => {
     };
   }
   state.lastPortableExport = null;
+  renderPortableExportStatus();
   syncNativeProjectFromState();
   state.projectControlsGeneration += 1;
   state.projectControls = emptyProjectControlModel(state.projectId, "loading");
@@ -2097,19 +2240,33 @@ window.addEventListener("resize", () => drawPreview());
 // Side docks and wrapped controls can resize the canvas without a window
 // resize. Repaint the committed frame at the settled display dimensions;
 // never advance the world or rerun source in response to layout changes.
+let bogaeCanvasResizeFrame = null;
 const bogaeCanvasResizeObserver = new ResizeObserver(() => {
-  const rect = els.canvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-  const width = Math.max(1, Math.floor(rect.width));
-  const height = Math.max(1, Math.floor(rect.height));
-  if (els.canvas.width !== width || els.canvas.height !== height) drawPreview();
+  if (bogaeCanvasResizeFrame !== null) return;
+  // Wait until the observer delivery is over before changing canvas layout.
+  bogaeCanvasResizeFrame = requestAnimationFrame(() => {
+    bogaeCanvasResizeFrame = null;
+    const rect = els.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
+    if (els.canvas.width !== width || els.canvas.height !== height) drawPreview();
+  });
 });
 bogaeCanvasResizeObserver.observe(els.canvas);
 
 loadNativeProjectCatalog();
 loadPortableProjectCatalog();
 state.capabilitySession = captureWorkbenchCapabilitySession() ?? readWorkbenchCapabilitySession();
-await selectProject(state.projectId, { preserveServerSession: Boolean(state.capabilitySession?.project_id) });
+const directFirstCourse = !state.capabilitySession?.project_id && firstCourseProjectId
+  && FIRST_STEPS_PROJECTS.some(project => project.id === firstCourseProjectId
+    && isBundledFirstCourse(project) && !currentVirtualProjectSource(project));
+performance.mark('seamgrim:initial-project-start');
+await selectProject(directFirstCourse ? firstCourseProjectId : state.projectId, {
+  preserveServerSession: Boolean(state.capabilitySession?.project_id),
+  deferFirstCourseAnalysis: (!globalThis.location?.search || directFirstCourse) && !state.capabilitySession?.project_id,
+});
+performance.mark('seamgrim:initial-project-ready');
 try {
   await openProjectFromServerSession();
 } catch (err) {
@@ -2196,6 +2353,8 @@ async function applyVirtualProjectSource(source, { rememberUndo = true } = {}) {
   const authored=Boolean(currentProjectValue.authoredArtifact?.source_snapshot?.root_path);
   const context={projectId:state.projectId,generation:state.projectEditGeneration,sourceJson:JSON.stringify(currentVirtualProjectSource())};
   if(authored) {
+    const { prepareAuthoredGajiDraft } = await import('./authored_gaji_draft.js');
+    requireProjectEditContext(context);
     source=await prepareAuthoredGajiDraft({artifact:currentProjectValue.authoredArtifact,source,bridge:runtimeBridge,
       assertCurrent:()=>requireProjectEditContext(context)});
     requireProjectEditContext(context);
@@ -2748,7 +2907,7 @@ function applyProjectSnapshot(snapshot = {}) {
   seedImportedProjectExecutionRecord(project);
 }
 
-async function refreshServerRevisions() {
+async function refreshServerRevisions(isCurrent = () => true) {
   const session = state.capabilitySession ?? readWorkbenchCapabilitySession();
   const projectId = state.serverProject.projectId || session?.project_id || "";
   const capability = session?.capability || state.serverProject.editCapability || state.serverProject.viewCapability || "";
@@ -2758,28 +2917,31 @@ async function refreshServerRevisions() {
     return [];
   }
   const payload = await listServerRevisions({ projectId, capability });
+  if (!isCurrent()) return [];
   state.serverProject.revisions = Array.isArray(payload.revisions) ? payload.revisions : [];
   state.serverProject.role = String(payload.capability_role ?? state.serverProject.role ?? "");
   renderServerProject();
   return state.serverProject.revisions;
 }
 
-async function recordServerConflict(err, artifact) {
+async function recordServerConflict(err, artifact, isCurrent = () => true) {
   const session = state.capabilitySession ?? readWorkbenchCapabilitySession();
   const projectId = state.serverProject.projectId || session?.project_id || "";
   let head = null;
   if (projectId && session?.capability) {
     try {
       head = await openServerProject({ projectId, capability: session.capability });
+      if (!isCurrent()) return null;
       updateServerStateFromPayload(head, {
         editCapability: session.role === "edit" ? session.capability : "",
         viewCapability: session.role === "view" ? session.capability : "",
       });
-      await refreshServerRevisions();
+      await refreshServerRevisions(isCurrent);
     } catch (_) {
       // The original conflict diagnostic remains the user-facing result.
     }
   }
+  if (!isCurrent()) return null;
   state.serverProject.conflict = {
     schema: "seamgrim.workbench.project_conflict.v1",
     message: err?.message || "다른 창에서 먼저 저장되었습니다.",
@@ -2968,6 +3130,7 @@ document.querySelector('[data-authored-close]')?.addEventListener('click',()=>{
   else dialog.close();
 });
 const authoredProjectPanel = installAuthoredProjectPanel({
+  onAdmittedModelSelectionChanged:()=>temporaryEditorRun?.contextChanged(),
   root:document.querySelector('[data-testid="authored-project-drawer"]'),bridge:runtimeBridge,host:hostBridge,
   saveRuntime:saveCurrentRuntimeProject,
   reopenRuntime:reopenCurrentRuntimeProject,
@@ -2980,6 +3143,7 @@ const authoredProjectPanel = installAuthoredProjectPanel({
     state.persistenceStatus={schema:'seamgrim.workbench.persistence_status.v1',mode:'source_only',
       server_saved:false,local_saved:true,user_label:message};
     renderPersistenceFeedback({phase:'source_reopened',original:message});
+    refreshOwnedSourceMenu();
   },
   capture:()=>({
     selected_project:state.projectId,
@@ -3093,8 +3257,10 @@ document.querySelector('[data-testid="source-file-save"]').onclick=()=>{
     const name=c.documentId.split(/[\\/]/u).at(-1);
     if(!/\.(ddn|또니)$/iu.test(name))throw Error('현재 DDN 파일의 이름을 확인하세요.');
     const blob=new Blob([c.source],{type:'text/plain;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');
-    a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    notice.textContent=currentProject().directDdnWork?'현재 DDN 파일 하나만 저장을 요청했습니다. 다른 원문과 세계·진행은 포함하지 않습니다. 다운로드 완료는 브라우저에서 확인하세요.':'DDN 원문 파일 저장을 요청했습니다. 다운로드 완료는 브라우저에서 확인하세요. 세계·진행은 포함하지 않습니다.';
+    const project=currentProject();
+    const namedSource=project.files.length===1&&(project.id.startsWith('새작품_')||new URLSearchParams(location.search).has('shelf'));
+    a.href=url;a.download=namedSource?screenFileName(name,displayedProjectTitle(project)):courseProjectName(name, project.id)?.file??name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    notice.textContent=currentProject().directDdnWork?'원문 파일 하나를 내려받아요. 다른 원문과 실행 결과·진행 상태는 담지 않아요. 브라우저에서 완료를 확인해 주세요.':'원문 파일을 내려받아요. 실행 결과·진행 상태는 담지 않아요. 브라우저에서 완료를 확인해 주세요.';
   }catch(error){notice.textContent=String(error.message??error);}
 };
 let sourceFileRequest=0;
@@ -3205,6 +3371,7 @@ els.projectClone?.addEventListener("click", () => {
     renderAll();
   });
 });
+let nativeCatalogOpenSequence=0;
 els.myWorkList?.addEventListener("click", (event) => {
   const visibility = event.target?.closest?.("[data-my-work-visibility]");
   if (visibility) {
@@ -3214,11 +3381,15 @@ els.myWorkList?.addEventListener("click", (event) => {
     else {
       const projectId = visibility.dataset.projectId;
       const rows = store === "portable" ? readPortableProjectCatalog() : readMyWorkIndex();
-      const row = rows.find((item) => String(item.project_id || "") === projectId);
+      let row = rows.find((item) => String(item.project_id || "") === projectId);
+      if(!row&&store==='index') {
+        const discovered=state.myWorkRows.find(item=>item.project_id===projectId&&item.native_source_discovered);
+        if(discovered){row={...discovered,schema:'seamgrim.workbench.my_work_entry.v1'};rows.unshift(row);}
+      }
       if (!row) return;
       row.hidden_from_list = !row.hidden_from_list;
       if (store === "portable") writePortableProjectCatalog(rows);
-      else { writeMyWorkIndex(rows); state.myWorkRows = []; }
+      else { writeMyWorkIndex(rows); state.myWorkRows=state.myWorkRows.map(item=>item.project_id===projectId?{...item,hidden_from_list:row.hidden_from_list}:item); }
     }
     renderMyWork();
     return;
@@ -3245,9 +3416,46 @@ els.myWorkList?.addEventListener("click", (event) => {
     return;
   }
   const projectId = String(link.dataset.projectId || "");
-  const row = readMyWorkIndex().find((item) => String(item.project_id || "") === projectId);
+  const openingSequence=++nativeCatalogOpenSequence;
+  const row = (state.myWorkRows.length?state.myWorkRows:readMyWorkIndex()).find((item) => String(item.project_id || "") === projectId
+    &&(!link.dataset.originKind||item.origin_kind===link.dataset.originKind));
   if(row?.origin_kind==='native_source') {
-    workbenchAuthoredPanelAccess.current.reopenNativeLocator(row.native_source_locator,{title:row.title,logicalInput:row.native_input_profile,expectedNativeProjectId:projectId}).then(async result=>{
+    if(row.native_discovery_error)return;
+    const openingContext=()=>JSON.stringify([state.projectId,coCreationEditEpoch,activeFile().path,els.sourceEditor.value]);
+    const capturedOpening=openingContext();
+    const locator=async()=>{
+      if(!row.native_source_discovered)return row.native_source_locator;
+      const read=await nativeSourceRequest('open_saved_source',undefined,{project_hex:projectId});
+      if(openingContext()!==capturedOpening)return null;
+      if(read?.kind!=='native_saved_source_open'||read.source?.project_hex!==projectId||typeof read.source.locator!=='string')
+        throw new Error('E_NATIVE_SOURCE_DISCOVERY_READBACK: 선택한 저장 원문을 확인하지 못했습니다.');
+      return read.source.locator;
+    };
+    locator().then(async value=>{
+      if(value===null||openingSequence!==nativeCatalogOpenSequence||openingContext()!==capturedOpening)return null;
+      const selected=JSON.parse(value);
+      const saved=typeof selected?.authored_project_json_utf8==='string'?JSON.parse(selected.authored_project_json_utf8):null;
+      if(saved?.schema==='ddn.authored_project_artifact.v4'){
+        if(selected.native_source_project_id!==projectId||saved.authored_identity?.logical_dependency_id!==projectId)
+          throw new Error('E_NATIVE_WORK_LOCATOR_MISMATCH: 목록과 저장 위치의 작품 ID가 다릅니다.');
+        const stillCurrent=()=>openingSequence===nativeCatalogOpenSequence
+          &&openingContext()===capturedOpening&&!state.runtimeBusy&&!state.livePump?.in_flight
+          &&state.runtimeStatus!=='running';
+        if(!stillCurrent())return null;
+        if(!multilangDialog.open)multilangDialog.show();
+        let closed=false;
+        const markClosed=()=>{closed=true;};
+        multilangDialog.addEventListener('close',markClosed,{once:true});
+        try{
+          await multilangHost.openSavedDdlEdition(projectId,()=>!closed&&stillCurrent()&&multilangDialog.open);
+        }finally{
+          multilangDialog.removeEventListener('close',markClosed);
+        }
+        return null;
+      }
+      return workbenchAuthoredPanelAccess.current.reopenNativeLocator(value,{title:row.title,logicalInput:row.native_input_profile,expectedNativeProjectId:projectId});
+    }).then(async result=>{
+      if(!result)return;
       await selectProjectInputContract(currentProject());
       // A project switch during input-contract resolution invalidates this UI completion.
       if(currentProject().authoredArtifact?.authored_identity?.logical_dependency_id!==projectId)return;
@@ -3341,63 +3549,124 @@ async function saveNotebookEquationSource(expected) {
   }
   return { context: current, artifactText, locator };
 }
-notebookHost = installNotebookHost({
-  root: document.querySelector('[data-testid="math-notebook-dialog"]'),
-  opener: document.querySelector('[data-testid="math-notebook-open"]'),
-  runtimeBridge,
-  readEquationContext: readNotebookEquationContext,
-  sourceStatusElement: els.saveStatus,
-  modelProviders: {
-    uniform_motion: createUniformMotionProvider(runtimeBridge, 'uniform_motion'),
-    water_tank: createUniformMotionProvider(runtimeBridge, 'water_tank'),
-  },
-  applyEquationSource: applyNotebookEquationSource,
-  saveEquationSource: saveNotebookEquationSource,
-  readSource: () => {
-    const raw = workbenchAuthoredPanelAccess.current?.getArtifactText() || '';
-    if (!raw) return '';
-    const artifact = JSON.parse(raw), project = currentProject();
-    if (project.authoredArtifact?.authored_identity?.logical_dependency_id !== artifact.authored_identity?.logical_dependency_id) return '';
-    const files = artifact.source_snapshot?.files;
-    if (!Array.isArray(files) || files.length !== project.files.length
-        || files.some(file => state.fileTexts.get(file.path) !== file.text)) {
-      throw new Error('수정한 작품 원문을 먼저 저장하세요.');
+const notebookOpener = document.querySelector('[data-testid="math-notebook-open"]');
+async function loadNotebook() {
+  if (notebookOpener.disabled) return;
+  notebookOpener.disabled = true;
+  try {
+    const styleURL = new URL('./notebook/notebook.css', import.meta.url);
+    const stylesReady = new Promise((resolve, reject) => {
+      const style = document.createElement('link');
+      style.rel = 'stylesheet';
+      style.href = styleURL;
+      style.onload = resolve;
+      style.onerror = () => { style.remove(); reject(new Error('탐구 노트 화면을 불러오지 못했습니다.')); };
+      document.head.append(style);
+    });
+    const [{ installNotebookHost }, { createUniformMotionProvider }] = await Promise.all([
+      import('./notebook_host.js'), import('./notebook/uniform_motion.js'), stylesReady
+    ]);
+    notebookHost = installNotebookHost({
+      root: document.querySelector('[data-testid="math-notebook-dialog"]'),
+      opener: notebookOpener,
+      runtimeBridge,
+      readEquationContext: readNotebookEquationContext,
+      sourceStatusElement: els.saveStatus,
+      modelProviders: {
+        uniform_motion: createUniformMotionProvider(runtimeBridge, 'uniform_motion'),
+        water_tank: createUniformMotionProvider(runtimeBridge, 'water_tank'),
+      },
+      applyEquationSource: applyNotebookEquationSource,
+      saveEquationSource: saveNotebookEquationSource,
+      readSource: () => {
+        const raw = workbenchAuthoredPanelAccess.current?.getArtifactText() || '';
+        if (!raw) return '';
+        const artifact = JSON.parse(raw), project = currentProject();
+        if (project.authoredArtifact?.authored_identity?.logical_dependency_id !== artifact.authored_identity?.logical_dependency_id) return '';
+        const files = artifact.source_snapshot?.files;
+        if (!Array.isArray(files) || files.length !== project.files.length
+            || files.some(file => state.fileTexts.get(file.path) !== file.text)) {
+          throw new Error('수정한 작품 원문을 먼저 저장하세요.');
+        }
+        return raw;
+      },
+      readLocator: () => localStorage.getItem('ddn.authored_project.last.v1') ?? '',
+      rememberLocator: locator => localStorage.setItem('ddn.authored_project.last.v1', locator),
+      applyReopenedLocator: locator => workbenchAuthoredPanelAccess.current.reopenNativeLocator(locator),
+      readSavedSources: () => readMyWorkIndex().filter(row => row.origin_kind === 'native_source' && row.native_source_locator),
+      rememberSavedSource: (slot, locator) => {
+        const owner=JSON.parse(locator);
+        rememberMyWorkProject({projectId:owner.native_source_project_id,title:`탐구 실험 ${slot}`,source:'native_source',nativeLocator:locator});
+      },
+    });
+    notebookHost.connectProducer(createUniformMotionProvider(runtimeBridge));
+    window.addEventListener('pagehide', () => notebookHost.dispose(), { once: true });
+    notebookOpener.removeEventListener('click', loadNotebook);
+    if (notebookOpener.nextElementSibling?.matches('[data-notebook-load-status]')) {
+      notebookOpener.nextElementSibling.remove();
     }
-    return raw;
-  },
-  readLocator: () => localStorage.getItem('ddn.authored_project.last.v1') ?? '',
-  rememberLocator: locator => localStorage.setItem('ddn.authored_project.last.v1', locator),
-  applyReopenedLocator: locator => workbenchAuthoredPanelAccess.current.reopenNativeLocator(locator),
-  readSavedSources: () => readMyWorkIndex().filter(row => row.origin_kind === 'native_source' && row.native_source_locator),
-  rememberSavedSource: (slot, locator) => {
-    const owner=JSON.parse(locator);
-    rememberMyWorkProject({projectId:owner.native_source_project_id,title:`탐구 실험 ${slot}`,source:'native_source',nativeLocator:locator});
-  },
-});
-notebookHost.connectProducer(createUniformMotionProvider(runtimeBridge));
-window.addEventListener('pagehide', () => notebookHost.dispose(), { once: true });
+    notebookOpener.disabled = false;
+    notebookOpener.focus();
+    notebookOpener.click();
+  } catch {
+    let status = notebookOpener.nextElementSibling;
+    if (!status?.matches('[data-notebook-load-status]')) {
+      status = document.createElement('span');
+      status.dataset.notebookLoadStatus = '';
+      status.setAttribute('role', 'status');
+      notebookOpener.after(status);
+    }
+    status.textContent = '탐구 노트를 열지 못했습니다. 다시 눌러 주세요.';
+  } finally {
+    notebookOpener.disabled = false;
+  }
+}
+notebookOpener.addEventListener('click', loadNotebook);
 const projectMathRoot = document.createElement('details');
 projectMathRoot.dataset.testid = 'project-math-inspector';
 const projectMathSummary = document.createElement('summary');
 projectMathSummary.textContent = '전체 작품 보임 관찰'; projectMathRoot.append(projectMathSummary);
 const projectMathBody = document.createElement('div'); projectMathRoot.append(projectMathBody);
 document.querySelector('[data-testid="math-notebook-dialog"]').append(projectMathRoot);
-const projectMathInspector = mountProjectMathInspector(projectMathBody, {
+const projectMathOptions = {
   readSourceProject: () => {
     const raw = workbenchAuthoredPanelAccess.current?.getRunProjectArtifact();
     if (!raw) throw new Error('현재 전체 작품의 작성 자료를 먼저 여세요.');
     return raw;
   },
   inspectObservation: request => runtimeBridge.observeAlgebraProject(request),
-  renderSteps: equationObservationHtml,
   subscribeSource: invalidate => {
     projectMathSourceListeners.add(invalidate);
     const saved = new MutationObserver(invalidate);
     saved.observe(els.saveStatus, {childList:true, subtree:true, characterData:true});
     return () => { projectMathSourceListeners.delete(invalidate); saved.disconnect(); };
   },
+};
+let projectMathInspector = null;
+let projectMathLoading = null;
+let projectMathDisposed = false;
+projectMathRoot.addEventListener('toggle', () => {
+  if (!projectMathRoot.open || projectMathDisposed || projectMathInspector || projectMathLoading) return;
+  projectMathBody.textContent = '전체 작품 관찰을 불러오는 중입니다.';
+  projectMathLoading = Promise.all([
+    import('./bogae/math_observation_view.mjs'),
+    import('./notebook/view.js'),
+  ]).then(([{ mountProjectMathInspector }, { equationObservationHtml }]) => {
+    if (projectMathDisposed) return;
+    projectMathBody.replaceChildren();
+    projectMathInspector = mountProjectMathInspector(projectMathBody, {
+      ...projectMathOptions, renderSteps: equationObservationHtml,
+    });
+  }).catch(() => {
+    if (!projectMathDisposed) {
+      projectMathBody.textContent = '전체 작품 관찰을 불러오지 못했습니다. 닫고 다시 열어 주세요.';
+    }
+  }).finally(() => { projectMathLoading = null; });
 });
-window.addEventListener('pagehide', () => projectMathInspector.dispose(), {once:true});
+window.addEventListener('pagehide', () => {
+  projectMathDisposed = true;
+  projectMathInspector?.dispose();
+}, { once: true });
 
 // BOGAE_SELECTED_TABLE_HOST_BEGIN
 function selectedTableRunKey(run) {
@@ -3451,6 +3720,10 @@ function selectedTableCurrentContext() {
   selectedTableHostState.contextFence = null;
   return context;
 }
+function handleSelectedTablePointPick(request) {
+  if (readSelectedTableState() !== request?.state) return false;
+  return selectedTableInspector.selectCanvasPoint(request);
+}
 function readSelectedTableState() {
   try { return selectedTableCurrentContext()?.value ?? null; } catch { return null; }
 }
@@ -3474,6 +3747,15 @@ selectedTableRoot.append(selectedTableSummary, selectedTableBody);
 document.querySelector('[data-testid="math-notebook-dialog"]').append(selectedTableRoot);
 const selectedTableInspector = mountSelectedTableView(selectedTableBody, {
   readState: readSelectedTableState,
+  onReveal: () => {
+    const dialog = document.querySelector('[data-testid="math-notebook-dialog"]');
+    if (!dialog.open) document.querySelector('[data-testid="math-notebook-open"]').click();
+    selectedTableRoot.open = true;
+  },
+  onReturnFocus: target => {
+    const dialog = document.querySelector('[data-testid="math-notebook-dialog"]');
+    if (dialog.open && !dialog.contains(target)) dialog.close();
+  },
   subscribeState: changed => {
     selectedTableStateListeners.add(changed);
     return () => selectedTableStateListeners.delete(changed);
@@ -3490,16 +3772,7 @@ window.addEventListener('pagehide', () => {
 }, {once: true});
 // BOGAE_SELECTED_TABLE_HOST_END
 
-const multilangHost = installMultilangHost({
-  root:multilangDialog.querySelector('[data-testid="multilang-root"]'),runtimeBridge,
-  rememberNativeSave:({projectId,nativeLocator}) => {
-    try {
-      rememberMyWorkProject({projectId,title:currentProject().title,source:'native_source',nativeLocator});
-    } catch (error) {
-      pushDiagnostic('W_NATIVE_WORK_LIST_NOT_UPDATED','Native 원문은 저장했지만 내 작업 목록을 갱신하지 못했습니다.','warning');
-    }
-  },
-  readContext:() => {
+const readMultilangContext=()=>{
     const project=currentProject();
     return {projectId:project.id,path:activeFile().path,profile:workbenchSourceProfile(project),
       running:Boolean(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running'),
@@ -3511,9 +3784,77 @@ const multilangHost = installMultilangHost({
         files:project.files.map(file=>({path:file.path,text:state.fileTexts.get(file.path)??''})),
         ...((project.authoredArtifact?.source_snapshot.root_path??localProjectTreePayloadFromSnapshot(project.portableSnapshot??{})?.root_path)
           ?{root_path:project.authoredArtifact?.source_snapshot.root_path??localProjectTreePayloadFromSnapshot(project.portableSnapshot??{}).root_path}:{})}};
+};
+const multilangHost = installMultilangHost({
+  root:multilangDialog.querySelector('[data-testid="multilang-root"]'),runtimeBridge,
+  rememberNativeSave:({projectId,nativeLocator,title}) => {
+    try {
+      rememberMyWorkProject({projectId,title:title||currentProject().title,source:'native_source',nativeLocator});
+      return true;
+    } catch (error) {
+      pushDiagnostic('W_NATIVE_WORK_LIST_NOT_UPDATED','Native 원문은 저장했지만 내 작업 목록을 갱신하지 못했습니다.','warning');
+      return false;
+    }
   },
+  readContext:readMultilangContext,
 });
-document.querySelector('[data-testid="multilang-open"]').addEventListener('click',()=>{
+// WO17/A.5: only current, complete owned-source evidence may hide the menu.
+const multilangOpenButton=document.querySelector('[data-testid="multilang-open"]');
+let ownedMenuKey=null,ownedMenuGeneration=0,ownedMenuDisposed=false;
+const readOwnedMenuContext=()=>{
+  try{return readMultilangContext();}
+  catch(error){
+    const message=String(error?.message??error);
+    if(error?.name==='SecurityError'||message==='E_PROJECT_RUNTIME_SOURCE_CHANGED'||message.startsWith('E_PROJECT_RUNTIME_SOURCE_CHANGED:'))return null;
+    throw error;
+  }
+};
+const ownedMenuContextKey=(context=readOwnedMenuContext())=>{
+  if(context===null)return null;
+  const {projectId,profile,artifactText,locator,sourceSnapshot}=context;
+  return JSON.stringify({projectId,profile,artifactText,locator,sourceSnapshot});
+};
+const renderOwnedSourceMenu=()=>{
+  const checked=multilangHost.getSupportedLanguages();
+  const owned=checked.status==='verified'?checked.owned_source_languages:null;
+  multilangOpenButton.hidden=Boolean(owned?.complete===true&&owned.count===1);
+};
+refreshOwnedSourceMenu=()=>{
+  if(ownedMenuDisposed)return;
+  const context=readOwnedMenuContext();
+  if(context===null){
+    ownedMenuKey=null;ownedMenuGeneration++;
+    // Synchronize the existing provider so the old complete set is discarded.
+    multilangHost.getSupportedLanguages();
+    multilangOpenButton.hidden=false;
+    return;
+  }
+  renderOwnedSourceMenu();
+  const key=ownedMenuContextKey(context);
+  if(key===ownedMenuKey||context.running)return;
+  ownedMenuKey=key;
+  const request=++ownedMenuGeneration;
+  multilangOpenButton.hidden=false;
+  Promise.resolve().then(()=>multilangHost.refreshSupportedLanguages()).then(()=>{
+    if(!ownedMenuDisposed&&request===ownedMenuGeneration&&key===ownedMenuContextKey())renderOwnedSourceMenu();
+  }).catch(()=>{
+    if(!ownedMenuDisposed&&request===ownedMenuGeneration)multilangOpenButton.hidden=false;
+  });
+};
+const invalidateOwnedSourceMenu=()=>{
+  ownedMenuKey=null;ownedMenuGeneration++;
+  multilangOpenButton.hidden=false;
+  queueMicrotask(refreshOwnedSourceMenu);
+};
+projectMathSourceListeners.add(invalidateOwnedSourceMenu);
+window.addEventListener('pagehide',()=>{
+  ownedMenuDisposed=true;ownedMenuGeneration++;
+  projectMathSourceListeners.delete(invalidateOwnedSourceMenu);
+  refreshOwnedSourceMenu=()=>{};
+},{once:true});
+refreshOwnedSourceMenu();
+
+multilangOpenButton.addEventListener('click',()=>{
   if(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running'){
     pushDiagnostic('E_MULTILANG_PAUSE_REQUIRED','현재 실행을 일시정지한 뒤 다국어 소비 패널을 여세요.','warning');return;
   }
@@ -3522,7 +3863,10 @@ document.querySelector('[data-testid="multilang-open"]').addEventListener('click
 });
 document.querySelector('[data-testid="multilang-close"]').addEventListener('click',()=>multilangDialog.close());
 window.addEventListener('pagehide',()=>multilangHost.dispose(),{once:true});
-workbenchLogicalPresentationState.logicalPanel = createLogicalPresentationPanel({ installLogicalInputPanel, activeSourceText, workbenchAuthoredPanelAccess, nativeSourceAvailable, nativeSourceRequest, renderExecutionControls:()=>{renderExecutionControls();notifySelectedTableHost();}, els, workbenchLogicalPresentationState, state, renderViewPolicy, currentProject, drawPreview, renderSemanticObservations, createNativeProject, prepareLogicalEditorSource, logicalEditorSourceKey });
+workbenchLogicalPresentationState.logicalPanel = createLogicalPresentationPanel({ installLogicalInputPanel, activeSourceText, workbenchAuthoredPanelAccess, nativeSourceAvailable, nativeSourceRequest, renderExecutionControls:()=>{
+    renderExecutionControls();notifySelectedTableHost();
+    if (document.querySelector('[data-testid="course-play"]')?.hidden === false) cleanupShell?.refresh();
+  }, els, workbenchLogicalPresentationState, state, renderViewPolicy, currentProject, drawPreview, renderSemanticObservations, createNativeProject, prepareLogicalEditorSource, logicalEditorSourceKey, prepareCoursePlay: () => selectProjectInputContract(currentProject()) });
 document.querySelector('[data-testid="logical-record-open"]').addEventListener('click', () => {
   const drawer = document.querySelector('[data-testid="logical-record-drawer"]');
   workbenchLogicalPresentationState.logicalPanel.open = true;
@@ -3642,7 +3986,56 @@ document.querySelector('[data-testid="editor-run"]').onclick=()=>{
   temporaryRunRoot.querySelector('[data-temp="start"]').click();
   temporaryRunRoot.scrollIntoView({block:'start'});
 };
+let oneRunControls = null;
+const readTemporaryEditorContext=()=>{
+  const project=currentProject(),documentId=activeFile().path,source=state.fileTexts.get(documentId);
+  if(typeof source!=='string'||coCreationDisplayText(source)!==els.sourceEditor.value)throw Error('화면과 실제 원문이 다릅니다.');
+  if(state.nextInput&&!queuedInputBindingValid(state.nextInput,inputSnapshotRequestBinding(project,source)))throw Error('E_INPUT_SNAPSHOT_BINDING_REQUIRED');
+  const projectSource=currentVirtualProjectSource(project);
+  const recipe=state.pendingRecipe?.project_id===project.id&&state.pendingRecipe?.authoring_plan_hash===state.projectControls?.authoring_plan_hash?state.pendingRecipe:null;
+  const panel = workbenchAuthoredPanelAccess.current;
+  const nominalSourceArtifactText = panel.getNominalSourceArtifact();
+  const registeredSourceArtifactText = workbenchSourceProfile(project)==='v1-core-v25-ja-base-r1'
+    ? panel.getRegisteredSourceArtifact() : '';
+  const savedProjectArtifactText = panel.hasNativeSourceContext() && !panel.hasSourceEdits()
+    && (state.persistenceStatus?.mode === 'source_only' || panel.nativeSourceRunOptions().nativeSourceFirstRetry)
+    ? panel.getRunProjectArtifact() : '';
+  const captured={projectId:project.id,documentId,source,profile:workbenchSourceProfile(project),projectSource,
+    savedModelSelection:panel.readAdmittedModelSelection?.()??null,
+    portableJ1Tree:isPortableJ1Tree(project,projectSource),nominalSourceArtifactText,registeredSourceArtifactText,
+    registeredProjectArtifactText:registeredSourceArtifactText?panel.getArtifactText():'',
+    projectArtifactText:savedProjectArtifactText||(project.directDdnArtifactText??(project.sourceOnlyFreshExecution&&project.authoredArtifact?.source_snapshot?.root_path?JSON.stringify(project.authoredArtifact):null)),
+    revision:JSON.stringify([coCreationEditEpoch,project.id,documentId,source,projectSource,nominalSourceArtifactText]),
+    initialInput:state.nextInput?{keys:state.nextInput.keys,lastKey:state.nextInput.lastKey,px:state.nextInput.px,py:state.nextInput.py,dt:state.nextInput.dt,dtText:state.nextInput.dtText}:null,
+    controls:oneRunControls??recipe?.controls??[],bogaeEntry:document.querySelector('[data-testid="bogae-entry"]').value.trim(),
+    running:Boolean(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running')};
+  captured.binaryInput=pngProductHost?.captureFor(captured)??null;return captured;
+};
+const currentModelComparison=createCurrentModelComparison({readContext:readTemporaryEditorContext});
+let modelComparisonReturnFocus=null;
+const modelCompareOpen=document.createElement('button');modelCompareOpen.type='button';
+modelCompareOpen.dataset.testid='model-run-compare-open';modelCompareOpen.textContent='두 실행 비교';modelCompareOpen.hidden=true;
+modelCompareOpen.onclick=()=>{
+  const pair=currentModelComparison.pair();
+  if(!pair){modelCompareOpen.hidden=true;completedSceneHost.clearCurrentModels();return;}
+  try { completedSceneHost.chooseCurrentModels(...pair); }
+  catch(error){modelCompareOpen.hidden=true;completedSceneHost.clear();pushDiagnostic('E_MODEL_COMPARISON',String(error?.message??error),'error');return;}
+  modelComparisonReturnFocus=modelCompareOpen;coCreationRoot.open=true;
+  showMobileCoCreation({force:true});
+  completedSceneRoot.scrollIntoView({block:'start'});
+};
+let showCourseOutput = () => {};
+let showInquiry = () => {};
 temporaryEditorRun=mountTemporaryEditorRun(temporaryRunRoot,{onChanged:record=>{
+  showCourseOutput(record);
+  showInquiry(record);
+  const stopNotice = document.querySelector('[data-testid="temporary-stop-notice"]');
+  stopNotice.textContent = record?.currentEditorDifferent ? '' : record?.watchdogNotice ?? '';
+  stopNotice.hidden = !stopNotice.textContent;
+  completedRunSelection.captureModelRun(record);
+  currentModelComparison.observe(record);
+  modelCompareOpen.hidden=!currentModelComparison.pair();
+  completedSceneHost.clearCurrentModels();
   const running=record?.status==='running';
   if(temporaryEditorRunning!==running){
     temporaryEditorRunning=running;
@@ -3652,35 +4045,58 @@ temporaryEditorRun=mountTemporaryEditorRun(temporaryRunRoot,{onChanged:record=>{
   cleanupShell?.refresh();
 },onDiagnosticSource:(location,context)=>{
   const path=location.source_path;
-  const captured=context.projectSource?.files.find(file=>file.path===path)?.utf8_text;
+  const captured=context.projectSource?.files.find(file=>file.path===path)?.utf8_text
+    ??(!context.projectSource&&path===context.documentId?context.source:undefined);
   if(currentProject().id!==context.projectId||state.fileTexts.get(path)!==captured)return;
   const selection=textareaSelectionForUtf8Span(captured,location.source_span);
   if(!selection||!currentProject().files.some(file=>file.path===path))return;
+  // Use the existing view action so a narrow/full viewing layout cannot
+  // leave a correctly selected diagnostic hidden outside the source pane.
+  document.querySelector('[data-testid="mode-ddn-main"]')?.click();
   selectFile(path);
   if(activeFile().path!==path||els.sourceEditor.value!==coCreationDisplayText(captured))return;
   els.sourceEditor.focus();
   els.sourceEditor.setSelectionRange(selection.start,selection.end);
-},readContext:()=>{
-  const project=currentProject(),documentId=activeFile().path,source=state.fileTexts.get(documentId);
-  if(typeof source!=='string'||coCreationDisplayText(source)!==els.sourceEditor.value)throw Error('화면과 실제 원문이 다릅니다.');
-  if(state.nextInput&&!queuedInputBindingValid(state.nextInput,inputSnapshotRequestBinding(project,source)))throw Error('E_INPUT_SNAPSHOT_BINDING_REQUIRED');
-  const projectSource=currentVirtualProjectSource(project);
-  const recipe=state.pendingRecipe?.project_id===project.id&&state.pendingRecipe?.authoring_plan_hash===state.projectControls?.authoring_plan_hash?state.pendingRecipe:null;
-  const panel = workbenchAuthoredPanelAccess.current;
-  const nominalSourceArtifactText = panel.getNominalSourceArtifact();
-  const savedProjectArtifactText = panel.hasNativeSourceContext() && !panel.hasSourceEdits()
-    && (state.persistenceStatus?.mode === 'source_only' || panel.nativeSourceRunOptions().nativeSourceFirstRetry)
-    ? panel.getRunProjectArtifact() : '';
-  const captured={projectId:project.id,documentId,source,profile:workbenchSourceProfile(project),projectSource,
-    portableJ1Tree:isPortableJ1Tree(project,projectSource),nominalSourceArtifactText,
-    projectArtifactText:savedProjectArtifactText||(project.directDdnArtifactText??(project.sourceOnlyFreshExecution&&project.authoredArtifact?.source_snapshot?.root_path?JSON.stringify(project.authoredArtifact):null)),
-    revision:JSON.stringify([coCreationEditEpoch,project.id,documentId,source,projectSource,nominalSourceArtifactText]),
-    initialInput:state.nextInput?{keys:state.nextInput.keys,lastKey:state.nextInput.lastKey,px:state.nextInput.px,py:state.nextInput.py,dt:state.nextInput.dt,dtText:state.nextInput.dtText}:null,
-    controls:recipe?.controls??[],bogaeEntry:document.querySelector('[data-testid="bogae-entry"]').value.trim(),
-    running:Boolean(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running')};
-  captured.binaryInput=pngProductHost?.captureFor(captured)??null;return captured;
-}});
-window.addEventListener('pagehide',()=>temporaryEditorRun.dispose(),{once:true});
+  els.sourceEditor.scrollIntoView({block:'nearest'});
+},readContext:readTemporaryEditorContext});
+showCourseOutput = mountCourseOutputView(temporaryRunRoot);
+showInquiry = mountInquiryComparison(temporaryRunRoot);
+document.querySelector('[data-testid="workbench-layout"]').before(els.setupControls);
+document.querySelector('[data-testid="inquiry-run"]').addEventListener('click', async event => {
+  const action = event.currentTarget;
+  const model = state.projectControls;
+  if (action.disabled || temporaryEditorRunning || model.project_id !== state.projectId || !model.controls.length) return;
+  const values = Object.fromEntries([...els.setupControlList.querySelectorAll('input[data-control-name]')]
+    .map(input => [input.dataset.controlName, input.valueAsNumber]));
+  const recipe = buildSetupRecipe(model, values);
+  if (!recipe) return;
+  temporaryRunRoot.open = true;
+  action.disabled = true;
+  try {
+    oneRunControls = recipe.controls;
+    // start captures readContext synchronously; the pending regular recipe is untouched.
+    const result = temporaryEditorRun.start(Number(temporaryRunRoot.querySelector('[data-temp="count"]').value));
+    oneRunControls = null;
+    await result;
+    temporaryRunRoot.querySelector('summary').focus();
+  } catch (error) {
+    temporaryRunRoot.querySelector('[data-temp="status"]').textContent = error.message;
+  } finally {
+    oneRunControls = null;
+    action.disabled = false;
+  }
+});
+mountWorkShare(() => {
+  const project = currentProject();
+  if (project.files.length !== 1 || project.directDdnArtifactText || project.authoredArtifact) {
+    throw new Error("한 파일로 실행하는 v25 원문만 링크로 나눌 수 있습니다.");
+  }
+  const context = coCreationAdapter.read();
+  return { key: context.revision, payload: { source: context.source, path: context.documentId,
+    profile: workbenchSourceProfile(project) } };
+});
+temporaryRunRoot.querySelector('[data-temp="status"]').after(modelCompareOpen);
+window.addEventListener('pagehide',()=>{currentModelComparison.dispose();completedSceneHost.clear();temporaryEditorRun.dispose();},{once:true});
 const pngRoot=document.createElement('details');pngRoot.dataset.testid='png-product-host';
 const pngSummary=document.createElement('summary');pngSummary.textContent='그림 원자료와 현재 보기';pngRoot.append(pngSummary);pngRoot.style.cssText='flex:0 1 auto;min-height:0;max-height:60%;overflow:auto;padding:8px;box-sizing:border-box';document.querySelector('[data-testid="bogae-panel"]').append(pngRoot);
 pngProductHost=mountPngProductHost(pngRoot,{readRun:()=>temporaryEditorRun.snapshot(),
@@ -3727,6 +4143,17 @@ coCreationMobileScopedStyle.textContent=`
 [data-testid="co-creation-mobile-dialog"] select { min-width:0; max-width:100%; box-sizing:border-box; }
 [data-testid="co-creation-mobile-dialog"] pre { max-width:100%; overflow-wrap:anywhere; white-space:pre-wrap; box-sizing:border-box; }
 [data-testid="co-creation-mobile-dialog"] [data-completed-pair-view] { display:grid; grid-template-columns:minmax(0,1fr); }
+[data-testid="co-creation-mobile-dialog"].model-comparison-dialog { width:min(1180px,calc(100vw - 24px)); max-width:calc(100vw - 24px); }
+[data-testid="co-creation-mobile-dialog"].model-comparison-dialog [data-completed-model-pair] { display:grid; }
+[data-completed-model-observation] table { width:max-content; min-width:100%; }
+[data-completed-model-observation] th, [data-completed-model-observation] td { white-space:nowrap; overflow-wrap:normal; word-break:normal; }
+[data-testid="co-creation-mobile-dialog"].model-comparison-dialog [data-completed-model-pair] > p,
+[data-testid="co-creation-mobile-dialog"].model-comparison-dialog [data-completed-model-times] { grid-column:1/-1; }
+@media(min-width:900px){
+  [data-testid="co-creation-mobile-dialog"].model-comparison-dialog [data-completed-model-pair] { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+  [data-testid="co-creation-mobile-dialog"].model-comparison-dialog [data-completed-model-times] > div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
+}
+
 `;
 document.head.append(coCreationMobileScopedStyle);
 const coCreationMobileHeader=document.createElement('header');
@@ -3744,12 +4171,14 @@ document.body.append(coCreationMobileDialog);
 const coCreationMobileMedia=matchMedia('(max-width:720px)');
 const coCreationMobileStyle={maxHeight:coCreationRoot.style.maxHeight,overflow:coCreationRoot.style.overflow};
 let coCreationMobileDisposed=false;
-function showMobileCoCreation(){
-  if(coCreationMobileDisposed || !coCreationMobileMedia.matches || !coCreationRoot.open
+function showMobileCoCreation({force=false}={}){
+  if(coCreationMobileDisposed || (!force&&!coCreationMobileMedia.matches) || !coCreationRoot.open
     || coCreationMobileDialog.open || document.querySelector('dialog[open]'))return;
   coCreationSummary.hidden=true;
   coCreationRoot.style.maxHeight='none';coCreationRoot.style.overflow='visible';
   coCreationMobileDialog.append(coCreationRoot);
+  coCreationMobileDialog.classList.toggle('model-comparison-dialog',force);
+  coCreationMobileTitle.textContent=force?'두 모형 실행 비교':'실행 비교 · 수정 후보';
   coCreationMobileDialog.showModal();coCreationMobileClose.focus();
 }
 function restoreMobileCoCreation(returnFocus=true){
@@ -3757,7 +4186,10 @@ function restoreMobileCoCreation(returnFocus=true){
   coCreationRoot.style.maxHeight=coCreationMobileStyle.maxHeight;
   coCreationRoot.style.overflow=coCreationMobileStyle.overflow;
   coCreationRoot.open=false;coCreationSummary.hidden=false;
-  if(returnFocus && coCreationSummary.isConnected)coCreationSummary.focus({preventScroll:true});
+  coCreationMobileDialog.classList.remove('model-comparison-dialog');coCreationMobileTitle.textContent='실행 비교 · 수정 후보';
+  if(returnFocus && modelComparisonReturnFocus?.isConnected)modelComparisonReturnFocus.focus({preventScroll:true});
+  else if(returnFocus && coCreationSummary.isConnected)coCreationSummary.focus({preventScroll:true});
+  modelComparisonReturnFocus=null;
 }
 const coCreationMobileClosed=()=>restoreMobileCoCreation();
 coCreationMobileClose.addEventListener('click',()=>coCreationMobileDialog.close());
@@ -3802,17 +4234,18 @@ function currentTemporaryExecutionDiagnostics() {
 // WO17 common shell; dedicated producers/math components keep their ownership.
 const requestedLesson = new URLSearchParams(location.search).get("lesson");
 cleanupShell=installWorkbenchCleanup({
- openLessonOnStartup: requestedLesson === state.projectId
+ openLessonOnStartup: customLearningStart || requestedLesson === state.projectId
    && FIRST_STEPS_PROJECTS.some(lesson => lesson.id === requestedLesson && !lesson.documentOnly),
- read:()=>({title:displayedProjectTitle(currentProject()),path:activeFile().path,mode:state.mode,diagnostics:[...((state.projectLoadError||activeRun()&&!activeRunSourceChanged())?state.diagnostics:
+ read:()=>({project:state.projectId,editGeneration:state.projectEditGeneration,title:displayedProjectTitle(currentProject()),path:activeFile().path,mode:state.mode,diagnostics:[...((state.projectLoadError||activeRun()&&!activeRunSourceChanged())?state.diagnostics:
+   currentFailedRunDiagnostics().length ? currentFailedRunDiagnostics() :
    space3RunNotice?.projectId===state.projectId&&space3RunNotice.sourceHash
      &&space3RunNotice.sourceHash===currentVirtualProjectSourceHash()&&state.diagnostics.includes(space3RunNotice.diagnostic)
      ?[space3RunNotice.diagnostic]:[]),...currentTemporaryExecutionDiagnostics()],temporaryRunning:temporaryEditorRunning,committedSourceCurrent:Boolean(activeRun()?.frames?.length&&!activeRunSourceChanged()),
-   readiness:state.sourceReadiness,runId:activeRun()?.run_id,hasFrames:Boolean(activeRun()?.frames?.length),save:state.persistenceOperation}),
+   readiness:state.sourceReadiness,runId:activeRun()?.run_id,hasFrames:Boolean(activeRun()?.frames?.length),hasLogicalPicture:Boolean(currentLogicalPresentation()),save:state.persistenceOperation,persistenceDiagnostic:readPersistenceDiagnostic()}),
  openDdnWork:()=>ddnWorkOpen.open(),
  projects:allProjects,lanes:()=>({learning:FIRST_STEPS_PROJECTS.map(p=>p.id),examples:PROJECTS.map(p=>p.id)}),
- openProject:selectProject,
- newProject:async()=>{const project={...buildOneFileProject(' '),id:`새작품_${Date.now()}`,title:'새 작품',summary:'DDN 원문을 작성하고 실행하세요.',
+ openProject:projectId=>selectProject(projectId,{deferFirstCourseAnalysis:!state.capabilitySession?.project_id}),
+ newProject:async()=>{const project={...buildOneFileProject(' '),id:`새작품_${Date.now()}`,title:nextScreenWorkName(),summary:'원문을 쓰고 실행해 보세요.',
    files:[{path:'새작품.또니',role:'main',fallback:''}],viewGrade:'source-only',sourceProfileIdentity:SOURCE_ANALYSIS_PROFILE_IDENTITY};
    workbenchProjectRegistryState.customOneFileProject=project;await selectProject(project.id);},
  readSavedLocator:()=>{const panel=workbenchAuthoredPanelAccess.current;
@@ -3837,3 +4270,37 @@ cleanupShell=installWorkbenchCleanup({
    return false;
  }});
 window.addEventListener('pagehide',()=>cleanupShell.dispose(),{once:true});
+mountLearningFlow({
+  firstCourseOpened: directFirstCourse && state.projectId === firstCourseProjectId
+    && state.fileTexts.get(state.activeFilePath) === firstCourseOriginals.get(firstCourseProjectId),
+  readEditable: () => !els.sourceEditor.readOnly && !els.sourceEditor.disabled,
+  readCurrent: () => {
+    const project = currentProject();
+    return { title: displayedProjectTitle(project), snapshot: {
+      profile: workbenchSourceProfile(project), entry: localProjectEntryPath(project),
+      root: currentVirtualProjectSource(project)?.root_path ?? '',
+      files: project.files.map(file => ({ path: file.path, role: file.role, source: state.fileTexts.get(file.path) })),
+    }};
+  },
+  openWork: async (title, snapshot) => {
+    const { entry, files, profile, root } = snapshot;
+    const id = 'learning_shelf_' + crypto.randomUUID();
+    const project = { ...buildOneFileProject(' '), id, title, kind: '한 파일 또는 여러 원문',
+      sourceOnlyFreshExecution: true, directDdnWork: true, sourceProfileIdentity: profile,
+      nativeStandaloneSource: files.length === 1,
+      files: files.map(file => ({ path: file.path, role: file.role, fallback: file.source })),
+    };
+    if (root) {
+      project.portableSnapshot = { source_profile_identity: profile, local_package_payload: {
+        kind: 'seamgrim.local_project_tree.v0', root_path: root, entry_path: entry,
+        files: project.files.map(file => ({ path: file.path, role: file.role, utf8_text: file.fallback })),
+      }};
+    }
+    workbenchProjectRegistryState.receivedPortableProjects.unshift(project);
+    await selectProject(id, { selectedFilePath: entry });
+    cleanupShell.showWork();
+  },
+});
+
+
+performance.mark('seamgrim:workbench-ready');

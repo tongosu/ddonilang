@@ -15,7 +15,7 @@ DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
-PACK = ROOT / "pack" / "roadmap_v2_post_ha1_frontier_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_post_ha1_frontier_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 
 

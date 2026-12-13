@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "declarative_closure_g5_unit"
@@ -45,7 +47,7 @@ def check_pack_golden() -> None:
 
 
 def check_contract() -> None:
-    contract = read_json(ROOT / "pack" / "lang_unit_check_v1" / "contract.detjson")
+    contract = read_json(ROOT / "tests" / "pack" / "lang_unit_check_v1" / "contract.detjson")
     if contract.get("product_entrypoint") != "teul-cli run":
         fail("contract must bind to teul-cli run product path")
     if contract.get("state_hash_formula_change") is not False:
@@ -76,18 +78,12 @@ def check_unit_does_not_emit_solveplan_state_hash_inputs() -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     out_path = BUILD / "unit_literal_solveplan.detjson"
     proc = run(
-        [
-            "cargo",
-            "run",
-            "--quiet",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
+        build_common_cli_cmd(ROOT, [
             "run",
             "pack/lang_unit_check_v1/c01_meter_literal.ddn",
             "--solveplan-out",
             str(out_path),
-        ],
+        ]),
         timeout=300,
     )
     if proc.returncode != 0:

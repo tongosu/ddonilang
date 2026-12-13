@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_PUBLIC_LESSON_PUBLICATION_PREP_V1.md"
 REPORT = ROOT / "docs" / "studio" / "PUBLIC_LESSON_PUBLICATION_PREP_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
-PACK = ROOT / "pack" / "studio_public_lesson_publication_prep_v1"
+PACK = ROOT / "tests" / "pack" / "studio_public_lesson_publication_prep_v1"
 MANIFEST = PACK / "publication_prep.detjson"
 CHECKER = ROOT / "tests" / "run_studio_public_lesson_publication_prep_check.py"
 ALLOWLIST = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "active_allowlist.detjson"
 LESSON_INDEX = ROOT / "solutions" / "seamgrim_ui_mvp" / "lessons" / "index.json"
 LOCAL_PACKAGING_CHECKER = ROOT / "tests" / "run_studio_local_packaging_consolidation_check.py"
-EVIDENCE_REGISTRY = ROOT / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
+EVIDENCE_REGISTRY = ROOT / "tests" / "pack" / "ganada_execution_evidence_registry_v1" / "registry.detjson"
 NEXT = "STUDIO_REGISTRY_SHARE_SEED_V1"
 
 
@@ -86,7 +86,7 @@ def check_required_files() -> None:
         LOCAL_PACKAGING_CHECKER,
         EVIDENCE_REGISTRY,
         ROOT / "docs" / "context" / "queue" / "STUDIO_LOCAL_PACKAGING_CONSOLIDATION_V1.md",
-        ROOT / "pack" / "studio_local_packaging_consolidation_v1" / "local_package_manifest.detjson",
+        ROOT / "tests" / "pack" / "studio_local_packaging_consolidation_v1" / "local_package_manifest.detjson",
     ]:
         require(path)
 

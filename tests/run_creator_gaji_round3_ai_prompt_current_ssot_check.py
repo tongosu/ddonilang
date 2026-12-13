@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "creator_gaji_round3_ai_prompt_current_ssot_v1"
+PACK = ROOT / "tests" / "pack" / "creator_gaji_round3_ai_prompt_current_ssot_v1"
 EVIDENCE = PACK / "r3_evidence.detjson"
 TEMPLATE = ROOT / "tool" / "assets" / "ai_prompt_template_v20.0.3.txt"
 SOURCE = ROOT / "tool" / "src" / "ai_prompt.rs"

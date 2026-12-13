@@ -34,11 +34,11 @@ def require_files() -> int:
         QUEUE,
         ROOT / "ROADMAP_V2_A2_NURIGYM_BANDIT_OR_FINAL_RECHECK_V1.md",
         ROOT / "tests" / "run_roadmap_v2_a2_bandit_or_final_recheck.py",
-        ROOT / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_pendulum_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridworld_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_canon_contract_v1" / "golden.jsonl",
     ]
     required.extend(ROOT / rel for rel in EXPECTED_TEXT)
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]

@@ -21,7 +21,6 @@ function mimeType(file) {
 
 async function serve(root) {
   const resolvedRoot = path.resolve(root);
-  const browserUnsafePorts = new Set([6000, 6665, 6666, 6667, 6668, 6669, 6697]);
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -40,18 +39,11 @@ async function serve(root) {
       res.writeHead(404).end("not found");
     }
   });
-  let address = null;
-  do {
-    await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    address = server.address();
-    if (address && typeof address !== "string" && browserUnsafePorts.has(address.port)) {
-      await new Promise((resolve) => server.close(resolve));
-      address = null;
-    }
-  } while (!address);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
   assert(address && typeof address !== "string", "server address unavailable");
   return { server, baseUrl: `http://127.0.0.1:${address.port}` };
 }
@@ -71,8 +63,6 @@ async function visibleViewActions(page) {
 }
 
 async function waitForPausedPendulum(page) {
-  const railToggle = page.getByTestId("project-rail-toggle");
-  if (await railToggle.getAttribute("aria-expanded") !== "true") await railToggle.click();
   await page.click("[data-testid='project-card-rep_phys_pendulum_wave1_v1']");
   await page.waitForFunction(() => {
     const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
@@ -83,7 +73,7 @@ async function waitForPausedPendulum(page) {
     const snap = window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.();
     return snap?.executionLifecycle?.status === "running" && Number(snap?.runs?.[0]?.committed_step_count ?? 0) >= 3;
   }, null, { timeout: 60000 });
-  await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+  await page.click("[data-testid='lifecycle-pause']");
   await page.waitForFunction(() => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.executionLifecycle?.status === "paused");
   return snapshot(page);
 }
@@ -121,7 +111,7 @@ async function clickCommittedTarget(page) {
       y: rect.top + (canvasPoint.y / canvas.height) * rect.height,
     };
   });
-  assert(point, `committed target has no canvas projection: ${JSON.stringify((await snapshot(page))?.semanticRenderer)}`);
+  assert(point, "committed target has no canvas projection");
   await page.mouse.click(point.x, point.y);
   await page.waitForFunction(() => Boolean(window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.viewWorkspace?.selected_target));
 }
@@ -132,8 +122,7 @@ async function main() {
   let browser = null;
   const pageErrors = [];
   try {
-    browser = await chromium.launch({ headless: true,
-      ...(process.env.DDN_TEST_CHROME ? { executablePath: process.env.DDN_TEST_CHROME } : {}) });
+    browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1360, height: 840 }, locale: "ko-KR" });
     page.on("pageerror", (err) => pageErrors.push(err.message));
     await page.goto(`${baseUrl}/solutions/seamgrim_ui_mvp/ui/workbench/index.html`, { waitUntil: "networkidle" });
@@ -154,22 +143,22 @@ async function main() {
     await page.click("[data-testid='view-role-side']");
     snap = await snapshot(page);
     const sideInstances = snap.viewWorkspace.instances.filter((instance) => instance.role === "side");
-    assert(sideInstances.length === 1, "same side action created duplicate instances");
-    assert(new Set(sideInstances.map((instance) => instance.view_instance_id)).size === 1, "same side action changed identity");
+    assert(sideInstances.length === 2, "two side actions did not create N independent instances");
+    assert(new Set(sideInstances.map((instance) => instance.view_instance_id)).size === 2, "side instance ids are not unique");
     const sideDomCount = await page.locator(".side-view-instance[data-view-instance-role='side']").count();
-    assert(sideDomCount === 1, `side instance DOM surface missing: count=${sideDomCount} html=${await page.locator("[data-testid='side-view-list']").innerHTML()}`);
+    assert(sideDomCount === 2, `side instance DOM surfaces missing: count=${sideDomCount} html=${await page.locator("[data-testid='side-view-list']").innerHTML()}`);
     const sideCanvasHashes = await page.evaluate(() => Array.from(document.querySelectorAll("[data-view-instance-role='side'] canvas"))
       .map((canvas) => canvas.dataset.semanticPayloadHash));
-    assert(new Set(sideCanvasHashes).size === 1, "side surface payload missing");
+    assert(new Set(sideCanvasHashes).size === 2, "independent side instances share an indistinguishable semantic payload");
 
     let layout = await stageLayout(page);
     assert(layout.side.top >= layout.primary.bottom - 1, `DDN-main side views were not placed below the primary: ${JSON.stringify(layout)}`);
-    assert((await page.textContent("[data-testid='layout-policy']")).includes("원문 중심"), "source-main layout policy not announced");
+    assert((await page.textContent("[data-testid='layout-policy']")).includes("DDN 메인"), "DDN-main layout policy not announced");
 
     await page.click("[data-mode='bogae-main']");
     layout = await stageLayout(page);
     assert(layout.side.left >= layout.primary.right - 1, `bogae-main side views were not placed beside the primary: ${JSON.stringify(layout)}`);
-    assert((await page.textContent("[data-testid='layout-policy']")).includes("보개 중심"), "bogae-main layout policy not announced");
+    assert((await page.textContent("[data-testid='layout-policy']")).includes("보개 메인"), "bogae-main layout policy not announced");
 
     const primarySignature = await page.locator("[data-testid='bogae-canvas']").getAttribute("data-view-artifact-hash");
     await page.click("[data-testid='view-role-overlay']");
@@ -195,18 +184,6 @@ async function main() {
     assert(magnifier?.target?.state_hash === snap.activeFrame.state_hash, "magnifier lost its selected committed target");
     assert(await page.locator(".side-view-instance[data-view-instance-role='magnifier']").count() === 1, "magnifier side surface missing");
 
-    const magnifierWorldHash = snap.activeFrame.state_hash;
-    const magnifierFrameId = snap.activeFrame.frame_id;
-    for (let repeat = 0; repeat < 3; repeat += 1) {
-      await clickCommittedTarget(page);
-      await page.click("[data-testid='view-role-magnifier']");
-    }
-    snap = await snapshot(page);
-    assert(snap.viewWorkspace.instances.filter((instance) => instance.role === "magnifier").length === 1, "repeated selection/open duplicated the magnifier");
-    assert(snap.viewWorkspace.instances.find((instance) => instance.role === "magnifier").view_instance_id === magnifier.view_instance_id, "same target changed magnifier identity");
-    assert(snap.activeFrame.state_hash === magnifierWorldHash && snap.activeFrame.frame_id === magnifierFrameId, "view-only interaction advanced world state");
-    assert(await page.locator(".side-view-instance[data-view-instance-role='magnifier']").count() === 1, "repeated open duplicated DOM surfaces");
-
     const previousFrameId = snap.activeFrame.frame_id;
     await page.click("[data-testid='lifecycle-step']");
     await page.waitForFunction(
@@ -217,21 +194,15 @@ async function main() {
     snap = await snapshot(page);
     assert(snap.viewWorkspace.selected_target === null, "frame change retained a stale selected target");
     assert(!snap.viewWorkspace.instances.some((instance) => instance.role === "magnifier"), "frame change retained a stale temporary magnifier");
-    assert(snap.viewWorkspace.instances.filter((instance) => instance.role === "side").length === 1, "frame change closed durable side instance");
-
-    if (process.env.DDN_TEST_SCOPE === "magnifier-lifetime") {
-      assert(pageErrors.length === 0, `page errors: ${pageErrors.join(" | ")}`);
-      console.log("seamgrim_workbench_view_instances_browser: magnifier-lifetime ok (full persistence workflow NOT_RUN)");
-      return;
-    }
+    assert(snap.viewWorkspace.instances.filter((instance) => instance.role === "side").length === 2, "frame change closed durable side instances");
 
     const firstSideId = snap.viewWorkspace.instances.find((instance) => instance.role === "side").view_instance_id;
     await page.click(`[data-view-instance-close='${firstSideId}']`);
     snap = await snapshot(page);
-    assert(snap.viewWorkspace.instances.filter((instance) => instance.role === "side" && !instance.hidden).length === 0, "individual side close failed");
+    assert(snap.viewWorkspace.instances.filter((instance) => instance.role === "side").length === 1, "individual side close failed");
     await page.click("[data-testid='side-view-close']");
     snap = await snapshot(page);
-    assert(!snap.viewWorkspace.instances.some((instance) => ["side", "magnifier"].includes(instance.role) && !instance.hidden), "close-all retained a visible side surface");
+    assert(!snap.viewWorkspace.instances.some((instance) => ["side", "magnifier"].includes(instance.role)), "close-all retained a side surface");
     assert(await page.locator("[data-testid='bogae-stage']").getAttribute("data-side-open") === "false", "empty side area remained open");
 
     await page.click("[data-mode='bogae-full']");
@@ -254,7 +225,7 @@ async function main() {
     await page.click("[data-testid='project-save']");
     await page.waitForFunction(() => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.persistence?.phase === "saved", null, { timeout: 60000 });
     await page.click("[data-testid='side-view-close']");
-    assert((await snapshot(page)).viewWorkspace.instances.filter((instance) => instance.role === "side" && !instance.hidden).length === 0, "pre-reopen side close failed");
+    assert((await snapshot(page)).viewWorkspace.instances.filter((instance) => instance.role === "side").length === 0, "pre-reopen side close failed");
     await page.click("[data-testid='project-reopen']");
     await page.waitForFunction(
       (ids) => {

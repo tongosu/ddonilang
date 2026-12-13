@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "proof_certificate_v1_draft_contract_v1"
+PACK = ROOT / "tests" / "pack" / "proof_certificate_v1_draft_contract_v1"
 
 
 def run_selftest(script: str) -> subprocess.CompletedProcess[str]:

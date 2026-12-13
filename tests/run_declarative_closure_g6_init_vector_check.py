@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "declarative_closure_g6"
@@ -42,18 +44,7 @@ def read_json(path: Path) -> dict:
 def run_solveplan(input_path: Path, out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     proc = run(
-        [
-            "cargo",
-            "run",
-            "--quiet",
-            "--manifest-path",
-            "tools/teul-cli/Cargo.toml",
-            "--",
-            "run",
-            str(input_path),
-            "--solveplan-out",
-            str(out_path),
-        ],
+        build_common_cli_cmd(ROOT, ["run", str(input_path), "--solveplan-out", str(out_path)]),
         timeout=300,
     )
     if proc.returncode != 0:
@@ -77,15 +68,15 @@ def check_pack_golden() -> None:
 def check_init_artifacts() -> None:
     cases = [
         (
-            ROOT / "pack" / "sim_init_equation_v1" / "source_init_s0.ddn",
-            ROOT / "pack" / "sim_init_equation_v1" / "expected_init_s0.detjson",
+            ROOT / "tests" / "pack" / "sim_init_equation_v1" / "source_init_s0.ddn",
+            ROOT / "tests" / "pack" / "sim_init_equation_v1" / "expected_init_s0.detjson",
             BUILD / "sim_init_equation_v1_s0.detjson",
             "S0",
             [],
         ),
         (
-            ROOT / "pack" / "sim_init_equation_v1" / "source_init_s2_reject.ddn",
-            ROOT / "pack" / "sim_init_equation_v1" / "expected_init_s2_reject.detjson",
+            ROOT / "tests" / "pack" / "sim_init_equation_v1" / "source_init_s2_reject.ddn",
+            ROOT / "tests" / "pack" / "sim_init_equation_v1" / "expected_init_s2_reject.detjson",
             BUILD / "sim_init_equation_v1_s2_reject.detjson",
             "S3",
             ["E_INIT_UNSUPPORTED"],
@@ -114,8 +105,8 @@ def check_init_artifacts() -> None:
 
 def check_vector_component_order() -> None:
     actual_path = ROOT / "build" / "declarative_closure_g3" / "sim_ode_vector_v1_solveplan.detjson"
-    run_solveplan(ROOT / "pack" / "sim_ode_vector_v1" / "source_vector.ddn", actual_path)
-    expected = read_json(ROOT / "pack" / "sim_ode_vector_v1" / "expected_solveplan_vector.detjson")
+    run_solveplan(ROOT / "tests" / "pack" / "sim_ode_vector_v1" / "source_vector.ddn", actual_path)
+    expected = read_json(ROOT / "tests" / "pack" / "sim_ode_vector_v1" / "expected_solveplan_vector.detjson")
     actual = read_json(actual_path)
     if actual != expected:
         fail("sim_ode_vector_v1 artifact does not match expected_solveplan_vector.detjson")
@@ -130,7 +121,7 @@ def check_vector_component_order() -> None:
 
 
 def check_contracts() -> None:
-    init_contract = read_json(ROOT / "pack" / "sim_init_equation_v1" / "contract.detjson")
+    init_contract = read_json(ROOT / "tests" / "pack" / "sim_init_equation_v1" / "contract.detjson")
     if init_contract.get("runtime_claim") is not False:
         fail("sim_init_equation_v1 must not claim runtime initialization behavior")
     if init_contract.get("state_hash_integration") != "manifest_field_only_pending_tonni_confirmation":
@@ -138,7 +129,7 @@ def check_contracts() -> None:
     if init_contract.get("unsupported_code") != "E_INIT_UNSUPPORTED":
         fail("sim_init_equation_v1 unsupported code mismatch")
 
-    vector_contract = read_json(ROOT / "pack" / "sim_ode_vector_v1" / "contract.detjson")
+    vector_contract = read_json(ROOT / "tests" / "pack" / "sim_ode_vector_v1" / "contract.detjson")
     if vector_contract.get("component_order") != "axis_order_x_y_z":
         fail("sim_ode_vector_v1 must record x/y/z axis order")
 

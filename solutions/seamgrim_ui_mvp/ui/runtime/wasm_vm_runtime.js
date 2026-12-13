@@ -2,6 +2,7 @@ import {
   createWasmLoader,
   stripMetaHeader,
 } from "../wasm_page_common.js";
+import { createNativeExecutionBranch } from './native_execution_branch.js';
 import { preprocessDdnText } from "./ddn_preprocess.js";
 import {
   inspectNativeObservationManifest,
@@ -396,7 +397,7 @@ export class WasmVmHandle {
     }
   }
 
-  async step({ n = null, input = null, sourceText = null } = {}) {
+  async step({ n = null, input = null, sourceText = null, observeSource = null } = {}) {
     const client = await this.ensureClientForOp(
       sourceText ?? this.lastSourceText ?? this.defaultSourceText,
       "E_WASM_STEP_ENSURE_FAILED",
@@ -412,7 +413,7 @@ export class WasmVmHandle {
     const hasFrameInput = input !== null && input !== undefined;
     try {
       if (!hasFrameInput && count === 1 && typeof client.stepOneParsed === "function") {
-        state = client.stepOneParsed();
+        state = client.stepOneParsed(observeSource);
       } else if (!hasFrameInput && typeof client.runTicksParsed === "function") {
         state = client.runTicksParsed(count);
       } else {
@@ -683,6 +684,8 @@ export async function createWasmVm({
   projectEntryName = "",
   bogaeEntryName = "",
   authoredArtifactText = "",
+  onModuleState = null,
+  loadVerifiedModule = null,
   projectRuntimeArtifactText = "",
   nativeSourceRequested = false,
   nativeSourceNewRun = false,
@@ -739,6 +742,8 @@ export async function createWasmVm({
   const loader = createWasmLoader({
     vmFactory,
     cacheBust,
+    onModuleState,
+    loadVerifiedModule,
     modulePath,
     wrapperPath: "./wasm_ddn_wrapper.js",
     setStatus: (lines) => {
@@ -765,5 +770,16 @@ export async function createWasmVm({
   if (sourceBoundProject || String(ddnSourceText ?? "").trim()) {
     await handle.ensureClient(ddnSourceText);
   }
+  // Only the actual Worker-held Native-bound VM can supply this parent.
+  // madi/hash are selectors; the retained Native Rust owner verifies them.
+  handle.acquireOwnedBranch=async ({madi,stateHash,onAcquisition}={})=>{
+    if(handle.closed||!handle.hasNativeSource()||!projectRuntimeArtifactText)
+      throw new Error('E_EXECUTION_BRANCH_OWNER: 보유한 실행 부모가 필요합니다.');
+    const actual=await handle.getStateJson();
+    const run=actual?.public_observation_table_projection?.run?.run_id;
+    if(typeof run!=='string'||!run)throw new Error('E_EXECUTION_BRANCH_OWNER: 실제 부모 실행 출처가 없습니다.');
+    return createNativeExecutionBranch({authoredProjectJson:projectRuntimeArtifactText,parentRunId:run,madi,stateHash,
+      executionModeDecision:handle.getExecutionModeDecision(),executionSource:handle.lastSourceText||handle.defaultSourceText,onAcquisition});
+  };
   return handle;
 }

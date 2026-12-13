@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_foundation12_cli_raw_wasm_parity_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_foundation12_cli_raw_wasm_parity_v1"
 RUNNER = ROOT / "tests" / "seamgrim_foundation12_cli_raw_wasm_parity_runner.mjs"
 
 

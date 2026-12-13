@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_projectile_damping_promotion_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_projectile_damping_promotion_v1"
 LESSONS = [
     "rep_phys_projectile_xy_v1",
     "rep_phys_damped_oscillation_v1",

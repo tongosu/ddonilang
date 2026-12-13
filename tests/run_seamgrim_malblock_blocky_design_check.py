@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_malblock_blocky_design_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_malblock_blocky_design_v1"
 
 
 def fail(message: str) -> int:

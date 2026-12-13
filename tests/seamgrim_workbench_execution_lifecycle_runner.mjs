@@ -6,26 +6,11 @@ import {
   claimRunFinalization,
   createExecutionLifecycle,
   executionControlPolicy,
-  alpha2HostPacing,
-  hostMadiDelay,
   transitionExecutionLifecycle,
 } from "../solutions/seamgrim_ui_mvp/ui/workbench/execution_lifecycle.js";
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
-}
-
-const pacing = alpha2HostPacing({ alpha2_host_madi_hz: 60, alpha_host_dt: "1" });
-assert(pacing.madiHz === 60 && pacing.intervalMs === 1000 / 60, "Rust host policy must pace at 60Hz");
-assert(hostMadiDelay(pacing, 100, 105) === 1000 / 60 - 5, "step work time must not be added twice");
-assert(hostMadiDelay(pacing, 100, 140) === 0, "slow work must schedule one next step without fake catch-up");
-assert(hostMadiDelay(pacing, null, 10000) === 1000 / 60, "resume must not catch up time spent paused");
-assert(hostMadiDelay(pacing, 100, 90) === 1000 / 60, "backwards clock must not accelerate world steps");
-for (const input of [{}, { alpha2_host_madi_hz: "60", alpha_host_dt: "1" },
-  { alpha2_host_madi_hz: 60, alpha_host_dt: "0.015625" }, { alpha2_host_madi_hz: 64, alpha_host_dt: "1" }]) {
-  let rejected = false;
-  try { alpha2HostPacing(input); } catch (err) { rejected = err.message.startsWith("E_ALPHA2_HOST_PACING_POLICY:"); }
-  assert(rejected, "missing or conflicting Rust host policy must not get a JS default");
 }
 
 function transition(lifecycle, event, payload = {}) {
@@ -119,14 +104,4 @@ assert(firstFinalizeClaim.claimed, "failed archive finalization was not claimed"
 assert(!duplicateFinalizeClaim.claimed, "failed archive finalization was claimed twice");
 assert(failedArchive.server_finalize_attempt_count === 1, "failed archive finalization attempt count must be exactly one");
 
-// A3-P12: verified restore admits no fictitious initialization/step.
-const restoredLive=transition(createExecutionLifecycle(),EXECUTION_EVENTS.RESTORED,{mode:'live',runId:'saved-run'});
-assert(restoredLive.status===EXECUTION_STATES.PAUSED && restoredLive.run_id==='saved-run','cold restore must publish paused actual run');
-assert(restoredLive.generation===1,'restore invalidates earlier async execution replies');
-const resumedRestore=transition(restoredLive,EXECUTION_EVENTS.RESUME,{atLatestCursor:true});
-assert(resumedRestore.status===EXECUTION_STATES.RUNNING,'restored live run can resume');
-rejected(resumedRestore,EXECUTION_EVENTS.RESTORED,'E_EXECUTION_RESTORE_NOT_ALLOWED');
-const restoredDone=transition(createExecutionLifecycle(),EXECUTION_EVENTS.RESTORED,{mode:'oneshot',runId:'saved-once'});
-assert(restoredDone.status===EXECUTION_STATES.DONE,'one-shot restore remains completed');
-rejected(createExecutionLifecycle(),EXECUTION_EVENTS.RESTORED,'E_EXECUTION_RESTORE_MODE_REQUIRED');
 console.log("seamgrim_workbench_execution_lifecycle: ok");

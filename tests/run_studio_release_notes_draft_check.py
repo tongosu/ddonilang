@@ -10,7 +10,7 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_NOTES_DRAFT_V1.md"
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_DOC_INDEX_REFRESH_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 NOTES = ROOT / "docs" / "studio" / "RELEASE_NOTES_DRAFT_V1.md"
-PACK = ROOT / "pack" / "studio_release_notes_draft_v1"
+PACK = ROOT / "tests" / "pack" / "studio_release_notes_draft_v1"
 MANIFEST = PACK / "release_notes_manifest.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 
@@ -52,12 +52,12 @@ def require_files() -> int:
         MANIFEST,
         PACK / "input.ddn",
         PACK / "golden.jsonl",
-        ROOT / "pack" / "studio_doc_index_refresh_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "studio_doc_index_refresh_v1" / "contract.detjson",
     ]
     if MANIFEST.exists():
         data = manifest()
         for pack in data.get("verification_packs", []):
-            required.append(ROOT / "pack" / pack / "golden.jsonl")
+            required.append(ROOT / "tests" / "pack" / pack / "golden.jsonl")
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
         return fail("E_STUDIO_RELEASE_NOTES_MISSING", str(missing))

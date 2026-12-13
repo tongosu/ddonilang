@@ -17,7 +17,7 @@ GUIDE = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MAT
 TRACKER = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_TRACKER.md"
 MANIFEST = ROOT / "docs" / "status" / "roadmap_v2" / "ROADMAP_V2_EVIDENCE_MANIFEST.md"
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
-PACK = ROOT / "pack" / "roadmap_v2_na2_matrix_status_reconciliation_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_na2_matrix_status_reconciliation_v1"
 CONTRACT = PACK / "contract.detjson"
 RECONCILIATION = PACK / "reconciliation.detjson"
 
@@ -89,9 +89,9 @@ def check_files_and_docs() -> None:
         ROOT / "STD_CORE_GRID_UNIT_CLOSURE_V1.md",
         ROOT / "STD_RANDOM_BAG_MINIMUM_V1.md",
         ROOT / "STD_EVENT_MINIMUM_CLOSURE_V1.md",
-        ROOT / "pack" / "std_core_grid_unit_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "std_random_bag_minimum_v1" / "contract.detjson",
-        ROOT / "pack" / "std_event_minimum_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_core_grid_unit_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_random_bag_minimum_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_event_minimum_closure_v1" / "contract.detjson",
         ROOT / "tests" / "run_std_core_grid_unit_closure_check.py",
         ROOT / "tests" / "run_std_random_bag_pack_check.py",
         ROOT / "tests" / "run_std_event_minimum_closure_check.py",

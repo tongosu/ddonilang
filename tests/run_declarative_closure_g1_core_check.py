@@ -11,22 +11,22 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "declarative_closure_g1"
 ARTIFACTS = [
     (
-        ROOT / "pack" / "lang_seum_algebraic_v1" / "expected_solveplan_s0.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_algebraic_v1" / "expected_solveplan_s0.detjson",
         BUILD / "lang_seum_algebraic_v1_solveplan.detjson",
         "S0",
     ),
     (
-        ROOT / "pack" / "lang_seum_linear_v1" / "expected_solveplan_s1_n8.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_linear_v1" / "expected_solveplan_s1_n8.detjson",
         BUILD / "lang_seum_linear_v1_n8_solveplan.detjson",
         "S1",
     ),
     (
-        ROOT / "pack" / "lang_seum_linear_v1" / "expected_solveplan_s1_n9_reject.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_linear_v1" / "expected_solveplan_s1_n9_reject.detjson",
         BUILD / "lang_seum_linear_v1_n9_solveplan.detjson",
         "S3",
     ),
     (
-        ROOT / "pack" / "lang_seum_linear_v1" / "expected_solveplan_s1_tiebreak.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_linear_v1" / "expected_solveplan_s1_tiebreak.detjson",
         BUILD / "lang_seum_linear_v1_tiebreak_solveplan.detjson",
         "S1",
     ),
@@ -124,7 +124,7 @@ def check_boundaries() -> None:
 
 def check_contracts() -> None:
     for pack_name in ["lang_seum_algebraic_v1", "lang_seum_linear_v1"]:
-        contract = read_json(ROOT / "pack" / pack_name / "contract.detjson")
+        contract = read_json(ROOT / "tests" / "pack" / pack_name / "contract.detjson")
         if contract.get("runtime_claim") is not False:
             fail(f"{pack_name} must not claim full runtime landing")
         if contract.get("product_code_change") is not True:

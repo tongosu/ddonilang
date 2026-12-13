@@ -5,28 +5,27 @@ from pathlib import Path
 
 
 REQUIRED_TOKEN_MAP = {
-    "tools/teul-cli/src/main.rs": [
-        "GajiCommands::Install {",
-        "GajiCommands::Update {",
-        "GajiCommands::Vendor {",
+    "tools/common-cli/tool/src/management_cli.rs": [
+        "Local(crate::gaji_local_deploy::GajiLocalCommands)",
+    ],
+    "tools/common-cli/tool/src/gaji_local_deploy.rs": [
+        "Self::Install {",
+        "Self::Update {",
+        "Self::Vendor {",
         '#[arg(long = "verify-registry")]',
         '#[arg(long = "strict-registry")]',
         '#[arg(long = "registry-audit-log")]',
         '#[arg(long = "verify-registry-audit")]',
         '#[arg(long = "registry-audit-verify-out")]',
         '#[arg(long = "frozen-lockfile")]',
-        '"--verify-registry".to_string()',
-        '"--strict-registry".to_string()',
-        '"--registry-audit-log".to_string()',
-        '"--verify-registry-audit".to_string()',
-        '"--registry-audit-verify-out".to_string()',
-        '"--frozen-lockfile".to_string()',
-        '"verify-registry requires index"',
-        '"verify-registry-audit requires log"',
-        '"registry_snapshot": {',
+        '"--verify-registry requires --registry-index"',
+        '"--strict-registry requires --registry-index"',
+        '"--verify-registry-audit requires --registry-audit-log"',
         '.get("registry_audit")',
+        '"frozen-lockfile requires registry_snapshot(snapshot_id/index_root_hash)"',
+        '"registry_snapshot.snapshot_id is missing"',
     ],
-    "tools/teul-cli/src/cli/gaji_registry.rs": [
+    "tools/common-cli/tool/src/gaji_registry.rs": [
         "pub const VERIFY_DUPLICATE_RESOLUTION_POLICY",
         '"ddn.registry.verify_report.v1"',
         '"ddn.registry.audit_verify_report.v1"',
@@ -35,8 +34,6 @@ REQUIRED_TOKEN_MAP = {
         '"source_hash"',
         '"source_provenance"',
         '"frozen-lockfile requires ddn.lock registry_snapshot(snapshot_id/index_root_hash)"',
-        '"frozen-lockfile requires registry_snapshot(snapshot_id/index_root_hash)"',
-        '"registry_snapshot.snapshot_id is missing"',
     ],
 }
 

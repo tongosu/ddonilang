@@ -8,6 +8,8 @@ import sys
 import uuid
 from pathlib import Path
 
+from _pack_golden_paths import pack_golden_scratch_root
+
 
 def ascii_safe(text: str) -> str:
     return text.encode("ascii", errors="backslashreplace").decode("ascii")
@@ -43,7 +45,7 @@ def run_pack_golden(root: Path, *args: str) -> tuple[int, str]:
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    source_pack = root / "pack" / "seamgrim_graph_v0_basics"
+    source_pack = root / "tests" / "pack" / "seamgrim_graph_v0_basics"
     source_input = source_pack / "c02_parabola" / "input.ddn"
     source_expected_graph = source_pack / "c02_parabola" / "expected.seamgrim.graph.v0.json"
     if not source_input.exists() or not source_expected_graph.exists():
@@ -51,8 +53,9 @@ def main() -> int:
 
     temp_name = f"_tmp_pack_graph_export_{uuid.uuid4().hex[:8]}"
     temp_update_name = f"_tmp_pack_graph_export_update_{uuid.uuid4().hex[:8]}"
-    temp_pack = root / "pack" / temp_name
-    temp_update_pack = root / "pack" / temp_update_name
+    scratch = pack_golden_scratch_root()
+    temp_pack = scratch / temp_name
+    temp_update_pack = scratch / temp_update_name
     try:
         absolute_input = source_input.resolve()
         expected_graph_obj = json.loads(source_expected_graph.read_text(encoding="utf-8"))
@@ -90,7 +93,7 @@ def main() -> int:
             source_input.read_text(encoding="utf-8"),
         )
 
-        code, detail = run_pack_golden(root, temp_name)
+        code, detail = run_pack_golden(root, str(temp_pack))
         if code != 0:
             return fail(f"run_pack_golden(default) failed: {detail}")
 
@@ -106,7 +109,7 @@ def main() -> int:
             )
             + "\n",
         )
-        code, detail = run_pack_golden(root, "--update", temp_update_name)
+        code, detail = run_pack_golden(root, "--update", str(temp_update_pack))
         if code != 0:
             return fail(f"run_pack_golden(--update) failed: {detail}")
 
@@ -117,7 +120,7 @@ def main() -> int:
         if canonical_json(generated_obj) != canonical_json(expected_graph_obj):
             return fail("generated expected_graph mismatch with source expected graph")
 
-        code, detail = run_pack_golden(root, temp_update_name)
+        code, detail = run_pack_golden(root, str(temp_update_pack))
         if code != 0:
             return fail(f"run_pack_golden(after --update) failed: {detail}")
 

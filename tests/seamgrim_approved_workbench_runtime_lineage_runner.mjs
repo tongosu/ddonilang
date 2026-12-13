@@ -84,7 +84,7 @@ async function selectProjectByCard(page, testId, projectId) {
 async function pauseAtBoundary(page, label = "paused") {
   let snap = await snapshot(page);
   if (snap?.executionLifecycle?.status === "running") {
-    await page.click("[data-testid='lifecycle-run'][data-action='pause']");
+    await page.click("[data-testid='lifecycle-pause']");
   }
   snap = await waitForRuntime(
     page,
@@ -129,7 +129,6 @@ async function main() {
   for (const rel of [
     "solutions/seamgrim_ui_mvp/ui/workbench/index.html",
     "solutions/seamgrim_ui_mvp/ui/workbench/workbench.js",
-    "solutions/seamgrim_ui_mvp/ui/runtime/runtime_bridge.js",
     "solutions/seamgrim_ui_mvp/ui/runtime/wasm_vm_runtime.js",
     "solutions/seamgrim_ui_mvp/ui/wasm/ddonirang_tool.js",
     "solutions/seamgrim_ui_mvp/ui/wasm/ddonirang_tool_bg.wasm",
@@ -179,7 +178,7 @@ async function main() {
     snap = await manualStep(page, "pendulum step");
     assert(snap.activeFrame.madi >= 1 || snap.cursorIndex >= 1, `madi did not advance: ${JSON.stringify(snap.activeFrame)}`);
 
-    await page.click("[data-testid='lifecycle-run'][data-action='resume']");
+    await page.click("[data-testid='lifecycle-resume']");
     snap = await waitForRuntime(
       page,
       () => window.__SEAMGRIM_APPROVED_WORKBENCH__?.getSnapshot?.()?.runtimeStatus === "running",

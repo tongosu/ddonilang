@@ -70,7 +70,7 @@ def collect_violations() -> list[dict[str, str]]:
                 }
             )
 
-    pack = ROOT / "pack"
+    pack = ROOT / "tests" / "pack"
     if pack.exists():
         for path in sorted(pack.iterdir()):
             if path.is_dir() and (path.name.startswith("_tmp") or path.name.startswith("_dbg")):

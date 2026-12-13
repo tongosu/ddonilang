@@ -5,6 +5,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from _run_pack_golden_impl import build_common_cli_cmd
+
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "solutions" / "seamgrim_ui_mvp" / "samples"
 CASES = [
@@ -21,7 +23,7 @@ def fail(code: str, message: str) -> int:
 
 def run_teul(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["cargo", "run", "-q", "--manifest-path", "tools/teul-cli/Cargo.toml", "--", *args],
+        build_common_cli_cmd(Path(__file__).resolve().parents[1], [*args]),
         cwd=ROOT,
         text=True,
         encoding="utf-8",

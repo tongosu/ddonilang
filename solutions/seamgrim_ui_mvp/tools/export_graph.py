@@ -3,12 +3,10 @@ import argparse
 import atexit
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 import hashlib
 import re
-import tempfile
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
@@ -248,117 +246,45 @@ def _normalize_bin_path(project_root: Path, raw_path: str) -> Path:
     return path.resolve()
 
 
-def resolve_ddonilang_bin(project_root: Path) -> Path:
-    """Resolve only the official V1 CLI; legacy teul is never a fallback."""
-    env_path = os.environ.get("DDONILANG_BIN")
-    if env_path:
-        candidate = _normalize_bin_path(project_root, env_path)
-        if candidate.is_file():
-            return candidate
-        raise RuntimeError("E_DDONILANG_BIN_NOT_FOUND DDONILANG_BIN does not name a file")
-
-    suffix = ".exe" if os.name == "nt" else ""
-    candidates = [
-        project_root / "bin" / f"ddonilang{suffix}",
-        project_root / "target" / "debug" / f"ddonilang{suffix}",
-        project_root / "target" / "release" / f"ddonilang{suffix}",
-        project_root.parent.parent / "target" / "debug" / f"ddonilang{suffix}",
-        project_root.parent.parent / "target" / "release" / f"ddonilang{suffix}",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate.resolve()
-    path_bin = shutil.which("ddonilang")
-    if path_bin:
-        return Path(path_bin).resolve()
-    raise RuntimeError("E_DDONILANG_BIN_NOT_FOUND official ddonilang binary is required")
+def _resolve_common_cli_bin(project_root: Path) -> Path:
+    raw = os.environ.get("DDN_COMMON_CLI_BIN")
+    if not raw:
+        # Both direct and Worker graph consumers use the shared runtime.
+        suffix = ".exe" if os.name == "nt" else ""
+        candidates = [
+            project_root / "bin" / f"ddonilang{suffix}",
+            project_root / "target" / "debug" / f"ddonilang{suffix}",
+            project_root / "target" / "release" / f"ddonilang{suffix}",
+        ]
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate.resolve()
+        raise RuntimeError("E_COMMON_CLI_BIN_NOT_FOUND 그래프의 공통 실행물을 찾을 수 없습니다. DDN_COMMON_CLI_BIN을 지정하세요.")
+    candidate = _normalize_bin_path(project_root, raw)
+    if not candidate.is_file():
+        raise RuntimeError("E_COMMON_CLI_BIN_NOT_FOUND DDN_COMMON_CLI_BIN의 공통 실행물을 찾을 수 없습니다.")
+    return candidate
 
 
-def run_ddonilang(root: Path, input_path: Path, madi: int | None = None) -> dict:
-    """Run raw V25 source through the one official CLI adapter."""
+def _run_common_cli(root: Path, binary: Path, input_path: Path, madi: Optional[int], receive_result=None) -> list[str]:
     cmd = [
-        str(resolve_ddonilang_bin(root)),
-        "run",
-        str(input_path),
-        "--source-profile",
-        "v1-core-v25",
-        "--json",
+        str(binary), "run", str(input_path), "--source-profile", "v1-core-v25", "--json",
     ]
     if madi is not None:
-        try:
-            parsed_madi = int(madi)
-        except (TypeError, ValueError):
-            parsed_madi = 0
-        if parsed_madi > 0:
-            cmd.extend(["--madi", str(parsed_madi)])
-    result = subprocess.run(
-        cmd,
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+        cmd.extend(["--madi", str(madi)])
+    result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"ddonilang failed: {result.returncode}")
-    try:
-        summary = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"E_DDONILANG_RUN_SUMMARY_INVALID:{exc}") from exc
-    if not isinstance(summary, dict):
-        raise RuntimeError("E_DDONILANG_RUN_SUMMARY_INVALID:object_required")
-    if str(summary.get("source_profile_identity") or "") != "v1-core-v25":
-        raise RuntimeError("E_DDONILANG_RUN_PROFILE_MISMATCH")
-    return summary
+        raise RuntimeError(result.stderr.strip() or f"공통 실행 실패: {result.returncode}")
+    summary = json.loads(result.stdout)
+    if not isinstance(summary, dict) or summary.get("schema") != "ddn.ddonirang_tool.shared_run_summary.v1":
+        raise RuntimeError("E_COMMON_CLI_RESULT_SCHEMA 공통 실행 결과 형식을 확인할 수 없습니다.")
+    lines = summary.get("output_log_texts")
+    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
+        raise RuntimeError("E_COMMON_CLI_RESULT_OUTPUT 공통 실행의 출력 목록을 확인할 수 없습니다.")
+    if receive_result is not None:
+        receive_result({"view_meta": summary.get("engine_state", {}).get("view_meta"), "state_hash": summary.get("state_hash"), "view_hash": summary.get("view_hash"), "source_path": summary.get("source_path")})
+    return [line.strip() for line in lines if line.strip()]
 
-
-def _read_teul_cli_bin_from_project(project_root: Path) -> Optional[Path]:
-    meta_path = project_root / "ddn.project.json"
-    if not meta_path.exists():
-        return None
-    try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return None
-    toolchain = meta.get("toolchain")
-    if not isinstance(toolchain, dict):
-        return None
-    value = toolchain.get("teul_cli_bin")
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return _normalize_bin_path(project_root, value)
-
-
-def _resolve_teul_cli_bin(project_root: Path) -> Path:
-    env_path = os.environ.get("TEUL_CLI_BIN")
-    if env_path:
-        candidate = _normalize_bin_path(project_root, env_path)
-        if candidate.exists():
-            return candidate
-
-    project_path = _read_teul_cli_bin_from_project(project_root)
-    if project_path and project_path.exists():
-        return project_path
-
-    mode = os.environ.get("TEUL_CLI_MODE", "").lower()
-    suffix = ".exe" if os.name == "nt" else ""
-    if mode in ("debug", "release"):
-        modes = [mode]
-    else:
-        modes = ["debug", "release"]
-    for build_mode in modes:
-        candidate = project_root / "target" / build_mode / f"teul-cli{suffix}"
-        if candidate.exists():
-            return candidate.resolve()
-
-    path_bin = shutil.which("teul-cli")
-    if path_bin:
-        return Path(path_bin).resolve()
-
-    raise RuntimeError(
-        "E_TEUL_BIN_NOT_FOUND teul-cli 바이너리를 찾을 수 없습니다. "
-        "TEUL_CLI_BIN 또는 ddn.project.json.toolchain.teul_cli_bin을 설정하세요."
-    )
 
 _worker_client = None
 _worker_counter = 1
@@ -368,10 +294,11 @@ _worker_client_lock = threading.Lock()
 class _WorkerClient:
     def __init__(self, root: Path):
         self.root = root
-        self.teul_cli = _resolve_teul_cli_bin(root)
+        self.runtime_cli = _resolve_common_cli_bin(root)
+        self.engine_key = (str(root.resolve()), os.environ.get("DDN_COMMON_CLI_BIN"))
         self._lock = threading.Lock()
         self.proc = subprocess.Popen(
-            [str(self.teul_cli), "worker"],
+            [str(self.runtime_cli), "worker"],
             cwd=root,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -379,8 +306,16 @@ class _WorkerClient:
         )
 
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        # Finish an owned request before releasing its process.
+        with self._lock:
+            if self.proc and self.proc.poll() is None:
+                if self.proc.stdin is not None:
+                    self.proc.stdin.close()
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.terminate()
+                    self.proc.wait(timeout=5)
 
     def request(self, payload: dict) -> dict:
         if self.proc.poll() is not None:
@@ -391,8 +326,10 @@ class _WorkerClient:
         assert self.proc.stdout is not None
         self.proc.stdin.write(header + raw)
         self.proc.stdin.flush()
-        resp = self._read_frame(self.proc.stdout)
-        return json.loads(resp.decode("utf-8"))
+        response = json.loads(self._read_frame(self.proc.stdout).decode("utf-8"))
+        if response.get("jsonrpc") != "2.0" or response.get("id") != payload["id"]:
+            raise RuntimeError("E_COMMON_CLI_WORKER_RESPONSE Worker 응답이 현재 요청과 일치하지 않습니다.")
+        return response
 
     def _read_frame(self, stream) -> bytes:
         length = None
@@ -409,9 +346,11 @@ class _WorkerClient:
         if length is None:
             raise RuntimeError("worker response missing content-length")
         body = stream.read(length)
+        if len(body) != length:
+            raise RuntimeError("worker response ended before Content-Length")
         return body
 
-    def run_file(self, input_path: Path, args: Optional[list[str]] = None) -> list[str]:
+    def run_file(self, input_path: Path, args: Optional[list[str]] = None, receive_result=None) -> list[str]:
         with self._lock:
             global _worker_counter
             payload = {
@@ -424,6 +363,8 @@ class _WorkerClient:
                     "mode": "inproc",
                 },
             }
+            if receive_result is not None:
+                payload["params"]["include_view_meta"] = True
             _worker_counter += 1
             response = self.request(payload)
             if "error" in response:
@@ -434,6 +375,8 @@ class _WorkerClient:
                 stderr_lines = result.get("stderr", [])
                 message = "\n".join(stderr_lines) if stderr_lines else "worker run failed"
                 raise RuntimeError(message)
+            if receive_result is not None:
+                receive_result({key: result.get(key) for key in ("view_meta", "state_hash", "view_hash", "source_path")})
             stdout_lines = result.get("stdout", [])
             return [line.strip() for line in stdout_lines if line.strip()]
 
@@ -441,14 +384,18 @@ class _WorkerClient:
 def _get_worker_client(root: Path) -> _WorkerClient:
     global _worker_client
     with _worker_client_lock:
+        key = (str(root.resolve()), os.environ.get("DDN_COMMON_CLI_BIN"))
+        if _worker_client is not None and _worker_client.engine_key != key:
+            _worker_client.close()
+            _worker_client = None
         if _worker_client is None:
             _worker_client = _WorkerClient(root)
             atexit.register(_worker_client.close)
     return _worker_client
 
 
-def run_teul_cli(root: Path, input_path: Path, madi: int | None = None) -> list[str]:
-    use_worker = os.environ.get("TEUL_CLI_WORKER", "").strip().lower() in ("1", "true", "yes")
+def run_common_cli(root: Path, input_path: Path, madi: int | None = None, receive_result=None) -> list[str]:
+    use_worker = os.environ.get("DDN_COMMON_CLI_WORKER", "").strip().lower() in ("1", "true", "yes")
     requested_madi = None
     if madi is not None:
         try:
@@ -458,34 +405,13 @@ def run_teul_cli(root: Path, input_path: Path, madi: int | None = None) -> list[
         except Exception:
             requested_madi = None
 
-    if use_worker and requested_madi is None:
-        client = _get_worker_client(root)
-        return client.run_file(input_path)
-
-    teul_cli = _resolve_teul_cli_bin(root)
-    cmd = [str(teul_cli), "run", str(input_path)]
-    if requested_madi is not None:
-        cmd.extend(["--madi", str(requested_madi)])
-    result = subprocess.run(
-        cmd,
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"teul-cli failed: {result.returncode}")
-
-    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    lines = [
-        line
-        for line in lines
-        if not line.startswith("state_hash=")
-        and not line.startswith("trace_hash=")
-        and not line.startswith("bogae_hash=")
-    ]
-    return lines
+    common = _resolve_common_cli_bin(root)
+    if use_worker:
+        args = ["--source-profile", "v1-core-v25"]
+        if requested_madi is not None:
+            args.extend(["--madi", str(requested_madi)])
+        return _get_worker_client(root).run_file(input_path, args=args, receive_result=receive_result)
+    return _run_common_cli(root, common, input_path, requested_madi, receive_result=receive_result)
 
 
 def _parse_numbers_from_line(line: str) -> tuple[list[Decimal], str]:
@@ -671,7 +597,7 @@ def build_graph(points: list[dict], label: str, source_hash: str) -> dict:
         "meta": {
             "source_input_hash": f"sha256:{source_hash}",
             "result_hash": f"sha256:{result_hash}",
-            "source_mode": "teul-cli-stdout",
+            "source_mode": "common-cli-stdout",
         },
     }
 
@@ -1245,7 +1171,7 @@ def rewrite_korean_if_branches(input_text: str) -> str:
 
 
 def strip_legacy_hash_header_lines(input_text: str) -> str:
-    """teul-cli strict 표면에서 금지된 '#' 헤더/주석 줄을 제거한다."""
+    """공통 CLI strict 표면에서 금지된 '#' 헤더/주석 줄을 제거한다."""
     kept: list[str] = []
     for line in input_text.splitlines():
         if line.lstrip().startswith("#"):
@@ -1274,25 +1200,6 @@ def rewrite_legacy_range_comments(input_text: str) -> str:
     if input_text.endswith("\n"):
         rendered += "\n"
     return rendered
-
-
-def preprocess_ddn_for_teul(input_text: str, strip_draw: bool = True) -> str:
-    text = strip_legacy_hash_header_lines(input_text)
-    text = rewrite_legacy_range_comments(text)
-    text, _ = strip_bogae_scene_blocks(text)
-    text = flatten_storage_blocks(text)
-    text = rewrite_legacy_formula_assignments(text)
-    text = rewrite_legacy_boim_blocks(text)
-    text = rewrite_bogae_shape_blocks(text)
-    text = rewrite_show_object_particle(text)
-    text = rewrite_korean_if_branches(text)
-    text = normalize_inline_calls(text)
-    text = normalize_pow_half(text)
-    if strip_draw:
-        text = strip_draw_blocks(text)
-    text = normalize_int_cast(text)
-    text = normalize_inline_statements(text)
-    return text
 
 
 def main() -> int:
@@ -1326,27 +1233,7 @@ def main() -> int:
     meta = extract_meta(input_text)
     series_labels = extract_series_labels(input_text)
     source_hash = hash_text(normalize_ddn_for_hash(input_text))
-    stripped_text = preprocess_ddn_for_teul(input_text, strip_draw=True)
-    teul_input_path = input_path
-    temp_path: Optional[Path] = None
-    if stripped_text != input_text:
-        temp = tempfile.NamedTemporaryFile(
-            "w",
-            suffix=".ddn",
-            delete=False,
-            encoding="utf-8",
-            newline="\n",
-        )
-        temp.write(stripped_text)
-        temp.flush()
-        temp.close()
-        temp_path = Path(temp.name)
-        teul_input_path = temp_path
-    try:
-        lines = run_teul_cli(root, teul_input_path)
-    finally:
-        if temp_path and temp_path.exists():
-            temp_path.unlink()
+    lines = run_common_cli(root, input_path)
     points = parse_points(lines, series_labels)
     label = args.label
     if args.label_from_input:

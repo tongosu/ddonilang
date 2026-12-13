@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "ddn_cli_wasm_sync_gate_v1"
+PACK = ROOT / "tests" / "pack" / "ddn_cli_wasm_sync_gate_v1"
 BASELINE = PACK / "baseline.detjson"
 
 

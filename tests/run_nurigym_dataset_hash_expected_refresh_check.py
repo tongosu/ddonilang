@@ -34,9 +34,9 @@ def require_files() -> int:
         DOC,
         REBASE_DOC,
         QUEUE,
-        ROOT / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
-        ROOT / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "gogae5_w47_nurigym_observation_spec" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_gridmaze_v1" / "golden.jsonl",
+        ROOT / "tests" / "pack" / "nuri_gym_cartpole_shared_sync_v1" / "golden.jsonl",
     ]
     required.extend(ROOT / rel for rel in EXPECTED_HASHES)
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]

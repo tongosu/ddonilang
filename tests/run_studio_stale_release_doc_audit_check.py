@@ -10,7 +10,7 @@ DOC = ROOT / "docs" / "context" / "queue" / "STUDIO_STALE_RELEASE_DOC_AUDIT_V1.m
 PREV = ROOT / "docs" / "context" / "queue" / "STUDIO_RELEASE_APPROVAL_FAST_CHECK_V1.md"
 INDEX = ROOT / "docs" / "studio" / "INDEX.md"
 REPORT = ROOT / "docs" / "studio" / "STALE_RELEASE_DOC_AUDIT_V1.md"
-PACK = ROOT / "pack" / "studio_stale_release_doc_audit_v1"
+PACK = ROOT / "tests" / "pack" / "studio_stale_release_doc_audit_v1"
 AUDIT = PACK / "audit.detjson"
 REQUIRED_APPROVAL = "STUDIO_PUBLIC_RELEASE_EXECUTION_V1 실행을 승인합니다"
 

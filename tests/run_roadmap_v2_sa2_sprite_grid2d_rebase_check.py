@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "SA2_SPRITE_GRID2D_CLOSURE_REBASE_V1.md"
-PACK = ROOT / "pack" / "roadmap_v2_sa2_sprite_grid2d_rebase_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_sa2_sprite_grid2d_rebase_v1"
 CONTRACT = PACK / "contract.detjson"
 REBASE = PACK / "rebase.detjson"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
@@ -75,12 +75,12 @@ def check_files_and_docs() -> None:
         PACK / "input.ddn",
         PACK / "golden.jsonl",
         ROOT / "SA2_SPRITE_SKIN_MINIMUM_PACK_V1.md",
-        ROOT / "pack" / "sa2_sprite_skin_minimum_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "sa2_sprite_skin_minimum_v1" / "contract.detjson",
         ROOT / "tests" / "run_sa2_sprite_skin_minimum_pack_check.py",
-        ROOT / "pack" / "bogae_grid2d_smoke_v1" / "README.md",
-        ROOT / "pack" / "std_grid_game_bogae_bridge_closure_v1" / "contract.detjson",
-        ROOT / "pack" / "std_grid_game_bogae_browser_input_delivery_v1" / "contract.detjson",
-        ROOT / "pack" / "std_grid_game_bogae_viewer_js_dom_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "bogae_grid2d_smoke_v1" / "README.md",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_bridge_closure_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_browser_input_delivery_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "std_grid_game_bogae_viewer_js_dom_closure_v1" / "contract.detjson",
         ROOT / "tests" / "run_std_grid_game_bogae_bridge_pack_check.py",
         ROOT / "tests" / "run_std_grid_game_bogae_browser_input_delivery_check.py",
         ROOT / "tests" / "run_std_grid_game_bogae_viewer_js_dom_check.py",

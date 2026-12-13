@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "seamgrim_wave3b_product_quality_gate_v1"
+PACK = ROOT / "tests" / "pack" / "seamgrim_wave3b_product_quality_gate_v1"
 
 
 def run(cmd: list[str], timeout: int | None = None) -> str:

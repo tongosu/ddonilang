@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "pack" / "llm_corpus_extract_deterministic_v1"
+PACK = ROOT / "tests" / "pack" / "llm_corpus_extract_deterministic_v1"
 TOOL = ROOT / "tests" / "tools" / "extract_llm_corpus_v1.py"
 
 

@@ -18,7 +18,7 @@ REPORT = ROOT / "docs" / "status" / "roadmap_v2" / "거-0_REASSESSMENT_REPORT_20
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 PROJECT_STATUS = ROOT / "docs" / "status" / "PROJECT_STATUS.md"
 CHANGELOG = ROOT / "docs" / "status" / "CHANGELOG.md"
-PACK = ROOT / "pack" / "roadmap_v2_geo0_ai_question_card_seed_behavior_reassessment_v1"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_geo0_ai_question_card_seed_behavior_reassessment_v1"
 CONTRACT = PACK / "contract.detjson"
 REASSESSMENT = PACK / "reassessment.detjson"
 
@@ -109,12 +109,12 @@ def check_docs() -> None:
         PACK / "golden.jsonl",
         CONTRACT,
         REASSESSMENT,
-        ROOT / "pack" / "seulgi_question_card_schema_v1" / "README.md",
-        ROOT / "pack" / "question_card_smoke_v1" / "contract.detjson",
-        ROOT / "pack" / "question_card_validation_v1" / "contract.detjson",
-        ROOT / "pack" / "question_card_dev_assist_v1" / "contract.detjson",
-        ROOT / "pack" / "question_card_author_tool_share_v1" / "contract.detjson",
-        ROOT / "pack" / "question_card_workflow_hardening_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "seulgi_question_card_schema_v1" / "README.md",
+        ROOT / "tests" / "pack" / "question_card_smoke_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "question_card_validation_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "question_card_dev_assist_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "question_card_author_tool_share_v1" / "contract.detjson",
+        ROOT / "tests" / "pack" / "question_card_workflow_hardening_v1" / "contract.detjson",
     ]:
         require_file(path)
     require_tokens(MATRIX, [

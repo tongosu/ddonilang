@@ -9,13 +9,13 @@ from pathlib import Path
 
 PACK_SCHEMA = "ddn.geoul_record_query_timeline_minimum.pack.contract.v1"
 REQUIRED_CASES = {
-    "c01_record_check": ["geoul", "record", "check", "pack/geoul_min_schema_v0/record_ok.jsonl"],
-    "c02_bundle_hash": ["geoul", "hash", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G01_geoul_query/out/geoul"],
-    "c03_state_seek": ["geoul", "seek", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G01_geoul_query/out/geoul", "--madi", "3"],
-    "c04_key_query": ["geoul", "query", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G01_geoul_query/out/geoul", "--madi", "3", "--key", "점수"],
-    "c05_key_backtrace": ["geoul", "backtrace", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G02_geoul_backtrace/out/geoul", "--key", "점수", "--from", "0", "--to", "5"],
-    "c06_story_make": ["story", "make", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G01_geoul_query/out/geoul", "--out", "build/tmp/geoul_story.detjson"],
-    "c07_timeline_make": ["timeline", "make", "--geoul", "tools/teul-cli/tests/golden/W43/W43_G01_geoul_query/out/geoul", "--story", "build/tmp/geoul_story.detjson", "--out", "build/tmp/geoul_timeline.detjson"],
+    "c01_record_check": (["geoul", "record", "check", "tests/pack/geoul_min_schema_v0/record_ok.jsonl"], None),
+    "c02_bundle_hash": (["geoul", "hash", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul"], 'w43'),
+    "c03_state_seek": (["geoul", "seek", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--madi", "3"], 'w43'),
+    "c04_key_query": (["geoul", "query", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--madi", "3", "--key", "점수"], 'w43'),
+    "c05_key_backtrace": (["geoul", "backtrace", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--key", "점수", "--from", "0", "--to", "5"], 'w43'),
+    "c06_story_make": (["story", "make", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--out", "{{PACK_GOLDEN_OUT}}/story.detjson"], 'w43'),
+    "c07_timeline_make": (["timeline", "make", "--geoul", "{{PACK_GOLDEN_OUT}}/geoul", "--story", "{{PACK_GOLDEN_OUT}}/input-story.detjson", "--out", "{{PACK_GOLDEN_OUT}}/timeline.detjson"], 'w43'),
 }
 
 
@@ -51,7 +51,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Geoul record/query/timeline minimum pack checker")
-    parser.add_argument("--pack", default="pack/geoul_record_query_timeline_minimum_v1")
+    parser.add_argument("--pack", default="tests/pack/geoul_record_query_timeline_minimum_v1")
     args = parser.parse_args()
 
     pack = Path(args.pack)
@@ -90,14 +90,14 @@ def main() -> int:
     if set(golden_index) != set(REQUIRED_CASES):
         return fail("E_GEOUL_MIN_GOLDEN_SET", f"golden={sorted(golden_index)}")
 
-    for case_id, expected_cmd in REQUIRED_CASES.items():
+    for case_id, (expected_cmd, fixture) in REQUIRED_CASES.items():
         expected = load_json(pack / "cases" / case_id / "expected.json")
         if not isinstance(expected, dict) or str(expected.get("case_id", "")).strip() != case_id:
             return fail("E_GEOUL_MIN_EXPECTED", case_id)
         if str(case_index[case_id].get("command_kind", "")).strip() != str(expected.get("command_kind", "")).strip():
             return fail("E_GEOUL_MIN_KIND", case_id)
         golden_row = golden_index[case_id]
-        if golden_row.get("cmd") != expected_cmd:
+        if golden_row.get("cmd") != expected_cmd or golden_row.get("geoul_fixture") != fixture:
             return fail("E_GEOUL_MIN_CMD", case_id)
         if golden_row.get("stdout") != expected.get("stdout"):
             return fail("E_GEOUL_MIN_STDOUT", case_id)

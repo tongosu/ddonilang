@@ -17,19 +17,19 @@ PACKS = [
 ]
 EXPECTED = [
     (
-        ROOT / "pack" / "sim_ode_first_order_v1" / "expected_solveplan_first_order.detjson",
+        ROOT / "tests" / "pack" / "sim_ode_first_order_v1" / "expected_solveplan_first_order.detjson",
         BUILD / "sim_ode_first_order_v1_solveplan.detjson",
     ),
     (
-        ROOT / "pack" / "sim_ode_second_order_v1" / "expected_solveplan_second_order.detjson",
+        ROOT / "tests" / "pack" / "sim_ode_second_order_v1" / "expected_solveplan_second_order.detjson",
         BUILD / "sim_ode_second_order_v1_solveplan.detjson",
     ),
     (
-        ROOT / "pack" / "sim_ode_method_switch_v1" / "expected_solveplan_method_switch.detjson",
+        ROOT / "tests" / "pack" / "sim_ode_method_switch_v1" / "expected_solveplan_method_switch.detjson",
         BUILD / "sim_ode_method_switch_v1_solveplan.detjson",
     ),
     (
-        ROOT / "pack" / "sim_ode_vector_v1" / "expected_solveplan_vector.detjson",
+        ROOT / "tests" / "pack" / "sim_ode_vector_v1" / "expected_solveplan_vector.detjson",
         BUILD / "sim_ode_vector_v1_solveplan.detjson",
     ),
 ]
@@ -139,7 +139,7 @@ def check_stdlib_integrator_source() -> None:
 
 def check_contracts() -> None:
     for pack_name in PACKS:
-        contract = read_json(ROOT / "pack" / pack_name / "contract.detjson")
+        contract = read_json(ROOT / "tests" / "pack" / pack_name / "contract.detjson")
         if contract.get("goal") != "G3":
             fail(f"{pack_name} goal mismatch")
         if contract.get("runtime_claim") is not False:

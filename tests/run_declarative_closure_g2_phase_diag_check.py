@@ -12,32 +12,32 @@ BUILD = ROOT / "build" / "declarative_closure_g2"
 PHASE_TICK_ORDER = ["state_read", "seum_solve", "state_write", "hook_next_segment"]
 EXPECTED = [
     (
-        ROOT / "pack" / "sim_seum_tick_phase_v1" / "expected_solveplan_phase.detjson",
+        ROOT / "tests" / "pack" / "sim_seum_tick_phase_v1" / "expected_solveplan_phase.detjson",
         BUILD / "sim_seum_tick_phase_v1_solveplan.detjson",
         None,
     ),
     (
-        ROOT / "pack" / "lang_seum_diag_v1" / "expected_cycle.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_diag_v1" / "expected_cycle.detjson",
         BUILD / "lang_seum_diag_v1_cycle.detjson",
         "E_SEUM_CYCLE",
     ),
     (
-        ROOT / "pack" / "lang_seum_diag_v1" / "expected_assign_conflict.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_diag_v1" / "expected_assign_conflict.detjson",
         BUILD / "lang_seum_diag_v1_assign_conflict.detjson",
         "E_SEUM_ASSIGN_CONFLICT",
     ),
     (
-        ROOT / "pack" / "lang_seum_diag_v1" / "expected_underdetermined.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_diag_v1" / "expected_underdetermined.detjson",
         BUILD / "lang_seum_diag_v1_underdetermined.detjson",
         "E_SEUM_UNDERDETERMINED",
     ),
     (
-        ROOT / "pack" / "lang_seum_diag_v1" / "expected_overdetermined.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_diag_v1" / "expected_overdetermined.detjson",
         BUILD / "lang_seum_diag_v1_overdetermined.detjson",
         "E_SEUM_OVERDETERMINED",
     ),
     (
-        ROOT / "pack" / "lang_seum_diag_v1" / "expected_unsupported_n9.detjson",
+        ROOT / "tests" / "pack" / "lang_seum_diag_v1" / "expected_unsupported_n9.detjson",
         BUILD / "lang_seum_diag_v1_unsupported_n9.detjson",
         "E_SEUM_UNSUPPORTED",
     ),
@@ -134,7 +134,7 @@ def check_artifacts() -> None:
 
 def check_contracts() -> None:
     for pack_name in ["sim_seum_tick_phase_v1", "lang_seum_diag_v1"]:
-        contract = read_json(ROOT / "pack" / pack_name / "contract.detjson")
+        contract = read_json(ROOT / "tests" / "pack" / pack_name / "contract.detjson")
         if contract.get("goal") != "G2":
             fail(f"{pack_name} goal mismatch")
         if contract.get("runtime_claim") is not False:

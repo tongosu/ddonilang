@@ -9,9 +9,9 @@ from pathlib import Path
 
 PACK_SCHEMA = "ddn.lang_generic_iterable_order_contract.pack.contract.v1"
 REQUIRED_CASES = {
-    "c01_declared_order": ("declared_order", "tools/teul-cli/tests/golden/W97/W97_G04_foreach_map/main.ddn", ["차림[a, 1]", "차림[b, 2]"]),
-    "c02_snapshot_stable_order": ("snapshot_stable_order", "tools/teul-cli/tests/golden/W97/W97_G06_foreach_map_field_update/main.ddn", ["짝맞춤{vx=>2, vy=>-1, x=>3, y=>9}", "짝맞춤{vx=>-1, vy=>3, x=>4, y=>3}"]),
-    "c03_exhaustion_count_deterministic": ("exhaustion_count_deterministic", "pack/stdlib_range_basics/input.ddn", ["차림[1, 2, 3]", "차림[0, 2, 4]", "차림[3, 2, 1]", "차림[]", "차림[0@m, 1@m, 2@m, 3@m]"]),
+    "c01_declared_order": ("declared_order", "tests/pack/lang_generic_iterable_strict_v1/cases/c02_canonical_order_required/input.ddn", ["차림[a, 1]", "차림[b, 2]"]),
+    "c02_snapshot_stable_order": ("snapshot_stable_order", "tests/pack/lang_generic_iterable_order_contract_v1/cases/c02_snapshot_stable_order/input.ddn", ["3", "9", "4", "3", "1"]),
+    "c03_exhaustion_count_deterministic": ("exhaustion_count_deterministic", "tests/pack/stdlib_range_basics/input.ddn", ["차림[1, 2, 3]", "차림[0, 2, 4]", "차림[3, 2, 1]", "차림[]", "차림[0@m, 1@m, 2@m, 3@m]"]),
 }
 
 
@@ -47,7 +47,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Lang generic iterable order-contract supporting pack checker")
-    parser.add_argument("--pack", default="pack/lang_generic_iterable_order_contract_v1")
+    parser.add_argument("--pack", default="tests/pack/lang_generic_iterable_order_contract_v1")
     args = parser.parse_args()
 
     pack = Path(args.pack)
@@ -93,6 +93,10 @@ def main() -> int:
         cmd = golden_row.get("cmd")
         if not isinstance(cmd, list) or len(cmd) < 2 or cmd[0] != "run" or cmd[1] != target:
             return fail("E_LANG_GENERIC_ITERABLE_ORDER_CMD", case_id)
+        if (
+            golden_row.get("cli_binary") != "public" or cmd[2:] != ["--source-profile", "v1-core-v25"]
+        ):
+            return fail("E_LANG_GENERIC_ITERABLE_ORDER_PROFILE", case_id)
         if golden_row.get("stdout") != stdout:
             return fail("E_LANG_GENERIC_ITERABLE_ORDER_STDOUT", case_id)
         if int(golden_row.get("exit_code", -1)) != 0:

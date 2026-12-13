@@ -26,6 +26,12 @@ Docker:
 docker compose -f solutions/seamgrim_ui_mvp/deploy/docker-compose.yml up --build -d
 ```
 
+종료하려면 다음 명령을 실행합니다.
+
+```sh
+docker compose -f solutions/seamgrim_ui_mvp/deploy/docker-compose.yml down
+```
+
 ## 현재 작업실 구조
 
 - `run-topbar`: 셈그림/교과/작업실/현재 제목/겹보기/설정

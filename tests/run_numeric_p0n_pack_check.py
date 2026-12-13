@@ -35,7 +35,7 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     missing: list[str] = []
     for pack in PACKS:
-        pack_dir = root / "pack" / pack
+        pack_dir = root / "tests" / "pack" / pack
         golden = pack_dir / "golden.jsonl"
         readme = pack_dir / "README.md"
         if not pack_dir.is_dir():

@@ -35,7 +35,7 @@ def load_jsonl(path: Path) -> list[dict]:
 
 def main() -> int:
     for pack_name, schema in PACKS.items():
-        pack = ROOT / "pack" / pack_name
+        pack = ROOT / "tests" / "pack" / pack_name
         required = [pack / "README.md", pack / "contract.detjson", pack / "golden.jsonl"]
         missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
         if missing:
@@ -50,10 +50,12 @@ def main() -> int:
             cmd = row.get("cmd") or []
             target = str(contract.get("target", "")).strip()
             command_kind = cmd[0] if isinstance(cmd, list) and cmd else None
-            if target == "teul-cli run":
-                cmd_ok = len(cmd) >= 2 and command_kind == "run"
-            else:
+            if target == "ddonilang run":
+                cmd_ok = len(cmd) >= 2 and command_kind == "run" and row.get("cli_binary") == "public"
+            elif target.startswith("ddonirang-tool symbolic "):
                 cmd_ok = len(cmd) >= 2 and command_kind == "symbolic"
+            else:
+                cmd_ok = False
             if not cmd_ok:
                 return fail("E_SYMBOLIC_CMD", f"{pack_name}:{row.get('id')} cmd={cmd}")
             if row.get("exit_code") != 0:

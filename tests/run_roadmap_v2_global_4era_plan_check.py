@@ -11,10 +11,10 @@ DOC = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GLOBAL_4ERA_PLAN_V5_20
 INDEX = ROOT / "docs" / "context" / "roadmap" / "INDEX.md"
 STUDIO_3ERA = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_STUDIO_PRODUCTIZATION_3ERA_PLAN_V4_20260605.md"
 MATRIX = ROOT / "docs" / "context" / "roadmap" / "ROADMAP_V2_GANADA_MILESTONE_MATRIX_20260426.md"
-PACK = ROOT / "pack" / "roadmap_v2_global_4era_plan_v5"
+PACK = ROOT / "tests" / "pack" / "roadmap_v2_global_4era_plan_v5"
 PLAN = PACK / "plan.detjson"
 CONTRACT = PACK / "contract.detjson"
-TA2_FIXTURE = ROOT / "pack" / "toolchain_pack_2_v1" / "fixtures" / "work_items.detjson"
+TA2_FIXTURE = ROOT / "tests" / "pack" / "toolchain_pack_2_v1" / "fixtures" / "work_items.detjson"
 DEV_SUMMARY = ROOT / "docs" / "context" / "all" / "DEV_SUMMARY.md"
 
 
@@ -56,7 +56,7 @@ def require_files() -> int:
         PACK / "input.ddn",
         PACK / "golden.jsonl",
         TA2_FIXTURE,
-        ROOT / "pack" / "toolchain_pack_2_v1",
+        ROOT / "tests" / "pack" / "toolchain_pack_2_v1",
         ROOT / "tests" / "run_roadmap_v2_work_item_evidence_check.py",
         ROOT / "tests" / "run_roadmap_v2_pack_runner_basis_check.py",
         ROOT / "tests" / "run_roadmap_v2_pack_skeleton_check.py",

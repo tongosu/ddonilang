@@ -128,7 +128,7 @@ async function main() {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const root = path.resolve(scriptDir, "..");
   const uiRoot = path.join(root, "solutions", "seamgrim_ui_mvp", "ui");
-  const contractPath = path.join(root, "pack", "studio_classroom_mode_switch_v1", "contract.detjson");
+  const contractPath = path.join(root, "tests", "pack", "studio_classroom_mode_switch_v1", "contract.detjson");
   for (const rel of ["index.html", "app.js", "styles.css", "screens/browse.js", "screens/run.js"]) {
     await requireFile(path.join(uiRoot, rel));
   }
