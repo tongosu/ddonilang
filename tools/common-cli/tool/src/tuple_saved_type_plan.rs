@@ -389,7 +389,7 @@ fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>) {
                 if let Some(body) = else_body { pending.extend(body.stmts.iter().map(Scan::Stmt)); }
             }
             Stmt::Repeat { body, .. } | Stmt::While { body, .. } | Stmt::ForEach { body, .. }
-            | Stmt::Quantifier { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. }
+            | Stmt::Quantifier { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. }
             | Stmt::HookWhenBecomes { body, .. } | Stmt::HookWhile { body, .. } | Stmt::Guard { body, .. }
             | Stmt::Try { body, .. } | Stmt::Receive { body, .. } => pending.extend(body.stmts.iter().map(Scan::Stmt)),
             Stmt::Choose { branches, else_body, .. } => {

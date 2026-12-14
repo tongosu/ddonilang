@@ -454,7 +454,7 @@ mod tests {
     }
     #[test]
     fn r3_1_source_catalog_builtin_result_uses_fixed_manifest_without_user_rows() {
-        let artifact=project("실행:움직씨 := { (바른수,글)맺음.$잘됨(값=3)에 따라 { (바른수,글)맺음.$잘됨(값)이면 { 값 보여주기. }. (바른수,글)맺음.$안됨(이유)이면 { 이유 보여주기. }. }. }.");
+        let artifact=project("실행:움직씨 := { (바른수,글)맺음.$잘됨(값=3)에 따라 { (바른수,글)맺음.$잘됨(값)이면 { 값 보여주기. }. (바른수,글)맺음.$안됨(까닭)이면 { 까닭 보여주기. }. }. }.");
         let sealed=prepare(&request(&artifact,"","01",None)).unwrap();let first=Source::from_artifact(&sealed).unwrap();
         let blob=first.owned().registration().unwrap().artifacts().iter().find(|blob|blob.role()==Some("resolved-supply-catalog-r3.3")).unwrap();
         let transport:serde_json::Value=serde_json::from_slice(blob.bytes()).unwrap();

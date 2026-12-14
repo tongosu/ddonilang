@@ -164,19 +164,43 @@ impl Parser {
                 }
             }
         }
-        let binding=match &stmt {
-            Stmt::Mutate {target,..}=>match &target.kind {ExprKind::Var(name)=>Some(name),_=>None},
-            Stmt::Definition {name,..}=>Some(name),
-            _=>None,
-        };
-        if let Some(name)=binding {
-            if let Some(scope)=self.declared_scopes.last_mut() {scope.ordinary.insert(name.clone());}
+        match &stmt {
+            Stmt::Mutate { target, value, .. } => {
+                if let ExprKind::Var(name) = &target.kind {
+                    self.note_attached_binding_type(name, value);
+                }
+            }
+            Stmt::Definition { name, value, .. } => self.note_attached_binding_type(name, value),
+            _ => {}
         }
         Ok(stmt)
     }
 
     pub(super) fn parse_stmt_inner(&mut self, allow_implicit_terminator: bool) -> Result<Stmt, ParseError> {
         let s = self.current_span();
+        if self.is_required_call_stmt_start() {
+            self.advance();
+            let single = !self.check(&TokenKind::LBrace);
+            let (body, mood) = if single {
+                let mut stmt = self.parse_stmt(false)?;
+                match &stmt {
+                    Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Call { .. }) => {}
+                    Stmt::RequiredBlock { .. } => {}
+                    Stmt::Mutate { value, keep_on_failure: Some(_), .. }
+                        if matches!(value.kind, ExprKind::Call { .. }) => {
+                            return Err(Self::required_recovery_conflict(value.span));
+                        }
+                    _ => return Err(ParseError { span: s, message: "E_REQUIRED_CALL_SHAPE: 꼭 뒤에는 호출 또는 호출 블록이 필요합니다".into() }),
+                }
+                Self::mark_required_calls(&mut stmt)?;
+                (Body { id: self.next_id(), span: s.merge(&self.previous_span()), stmts: vec![stmt] }, Mood::Declarative)
+            } else {
+                let mut body = self.parse_body()?;
+                for stmt in &mut body.stmts { Self::mark_required_calls(stmt)?; }
+                (body, self.consume_optional_terminator()?)
+            };
+            return Ok(Stmt::RequiredBlock { id: self.next_id(), span: s.merge(&self.previous_span()), mood, body, single });
+        }
         if self.source_epoch == SourceEpoch::V25
             && matches!(&self.current().kind, TokenKind::Ident(name) if name == "마침")
             && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Dot))
@@ -300,14 +324,7 @@ impl Parser {
         }
 
         if self.source_epoch == SourceEpoch::V25 && self.is_current_if_start() {
-            self.advance();
-            let thunk_body = self.parse_thunk_body_after_lbrace(s)?;
-            self.validate_eval_body(&thunk_body, ThunkEvalMode::Bool, thunk_body.span)?;
-            let thunk = Expr::new(self.next_id(), thunk_body.span, ExprKind::Thunk(thunk_body));
-            self.advance(); // 정확한 `이면`
-            let condition = Expr::new(self.next_id(), thunk.span, ExprKind::Eval {
-                thunk: Box::new(thunk), mode: ThunkEvalMode::Bool,
-            });
+            let condition = self.parse_braced_if_condition(s)?;
             return self.parse_if_stmt_from_condition(s, condition);
         }
         if self.is_ordinary_while_start() {
@@ -532,6 +549,7 @@ impl Parser {
                 deferred,
                 deferred_span,
                 keep_on_failure: None,
+                right_arrow: false,
             });
         }
         if self.consume_right_arrow() {
@@ -548,9 +566,18 @@ impl Parser {
                     deferred,
                     deferred_span,
                     None,
+                    false,
                 );
             }
             let destination_expr = self.parse_expr()?;
+            if matches!(&destination_expr.kind, ExprKind::Var(_))
+                && !self.is_owned_result_place(&destination_expr)
+            {
+                let mood = self.consume_stmt_terminator()?;
+                return self.build_mutate_stmt_from_assignment(
+                    s, destination_expr, e, mood, false, None, None, true,
+                );
+            }
             let destination = self.build_result_flow_destination(destination_expr)?;
             if self.consume_deferred_marker()?.is_some() {
                 return Err(self.error(
@@ -571,7 +598,7 @@ impl Parser {
             let deferred_span = self.consume_deferred_marker()?;
             let deferred = deferred_span.is_some();
             let mood = self.consume_stmt_terminator()?;
-            self.build_mutate_stmt_from_assignment(s, e, value, mood, deferred, deferred_span, keep_on_failure)
+            self.build_mutate_stmt_from_assignment(s, e, value, mood, deferred, deferred_span, keep_on_failure, false)
         } else if self.check(&TokenKind::KwBoyeojugi) {
             self.advance();
             let mood = self.consume_stmt_terminator()?;
@@ -994,6 +1021,49 @@ impl Parser {
                 .unwrap_or(false)
     }
 
+    pub(super) fn is_required_call_stmt_start(&self) -> bool {
+        self.source_epoch == SourceEpoch::V25
+            && matches!(&self.current().kind, TokenKind::Ident(name) if name == "꼭")
+            && self.peek_starts_expr()
+            && self.tokens[self.pos + 1].span.start > self.current().span.end
+    }
+
+    fn required_recovery_conflict(span: Span) -> ParseError {
+        ParseError { span, message: "E_REQUIRED_CALL_RECOVERY_CONFLICT: 같은 호출에는 꼭과 해보고 안되면을 함께 쓸 수 없습니다".into() }
+    }
+
+    fn mark_required_calls(stmt: &mut Stmt) -> Result<(), ParseError> {
+        let mark = |expr: &mut Expr| {
+            if matches!(expr.kind, ExprKind::Call { .. }) { expr.required_call = true; }
+        };
+        let scan = |body: &mut Body| body.stmts.iter_mut().try_for_each(Self::mark_required_calls);
+        match stmt {
+            Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => mark(expr),
+            Stmt::Mutate { value, keep_on_failure, .. } => {
+                mark(value);
+                if value.required_call && keep_on_failure.is_some() {
+                    return Err(Self::required_recovery_conflict(value.span));
+                }
+            }
+            Stmt::Definition { value, .. } | Stmt::ResultFlow { producer: value, .. } => mark(value),
+            Stmt::If { then_body, else_body, .. } => {
+                scan(then_body)?;
+                if let Some(body) = else_body { scan(body)?; }
+            }
+            Stmt::Repeat { body, .. } | Stmt::While { body, .. } | Stmt::ForEach { body, .. } => scan(body)?,
+            Stmt::Choose { branches, else_body, .. } => {
+                for branch in branches { scan(&mut branch.body)?; }
+                scan(else_body)?;
+            }
+            Stmt::SumMatch { arms, default_body, .. } => {
+                for arm in arms { scan(&mut arm.body)?; }
+                if let Some(body) = default_body { scan(body)?; }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn parse_manyak_if_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current_span();
         self.advance();
@@ -1021,35 +1091,55 @@ impl Parser {
         false
     }
 
+    fn parse_braced_if_condition(&mut self, start: Span) -> Result<Expr, ParseError> {
+        self.advance();
+        let body = self.parse_thunk_body_after_lbrace(start)?;
+        self.validate_eval_body(&body, ThunkEvalMode::Bool, body.span)?;
+        let thunk = Expr::new(self.next_id(), body.span, ExprKind::Thunk(body));
+        self.advance(); // 정확한 `이면`
+        Ok(Expr::new(self.next_id(), thunk.span, ExprKind::Eval {
+            thunk: Box::new(thunk), mode: ThunkEvalMode::Bool,
+        }))
+    }
+
     pub(super) fn parse_if_stmt_from_condition(
         &mut self,
-        start: Span,
-        condition: Expr,
+        mut start: Span,
+        mut condition: Expr,
     ) -> Result<Stmt, ParseError> {
-        let then_body = self.parse_body()?;
-        let else_body = if let Some(pos) = self.find_if_else_lead_pos() {
+        let mut earlier = Vec::new();
+        let (then_body, else_body) = loop {
+            let then_body = self.parse_body()?;
+            let Some(pos) = self.find_if_else_lead_pos() else {
+                break (then_body, None);
+            };
             if self.source_epoch == SourceEpoch::V25
                 && (pos != self.pos || self.tokens[pos].raw != "아니면") {
                 return Err(self.error("E_V25_IF_SURFACE: '아니면'은 앞 본문의 닫는 중괄호 바로 뒤에 작성하세요"));
             }
             self.pos = pos;
             self.advance();
-            if self.source_epoch == SourceEpoch::V25 && self.is_current_if_start() {
-                return Err(self.error("E_V25_IF_CHAIN_UNSUPPORTED: 연쇄 조건 대신 '아니면 { { 조건 }이면 { ... }. }'처럼 중첩하세요"));
+            if self.source_epoch != SourceEpoch::V25 || !self.is_current_if_start() {
+                break (then_body, Some(self.parse_body()?));
             }
-            Some(self.parse_body()?)
-        } else {
-            None
+            earlier.push((start, condition, then_body));
+            start = self.current_span();
+            condition = self.parse_braced_if_condition(start)?;
         };
         let mood = self.consume_optional_terminator()?;
-        Ok(Stmt::If {
-            id: self.next_id(),
-            span: start.merge(&self.previous_span()),
-            mood,
-            condition,
-            then_body,
-            else_body,
-        })
+        let end = self.previous_span();
+        let mut span = start.merge(&end);
+        let mut stmt = Stmt::If {
+            id: self.next_id(), span, mood: mood.clone(), condition, then_body, else_body, else_is_chain: false,
+        };
+        for (start, condition, then_body) in earlier.into_iter().rev() {
+            let else_body = Some(Body { id: self.next_id(), span, stmts: vec![stmt] });
+            span = start.merge(&end);
+            stmt = Stmt::If {
+                id: self.next_id(), span, mood: mood.clone(), condition, then_body, else_body, else_is_chain: true,
+            };
+        }
+        Ok(stmt)
     }
 
     pub(super) fn find_if_else_lead_pos(&self) -> Option<usize> {
@@ -1644,7 +1734,7 @@ impl Parser {
         let mut items = Vec::new();
         while !self.check(&TokenKind::RBrace) {
             let item_start = self.current_span();
-            let name = self.expect_ident("선언 이름")?.raw.clone();
+            let name = self.expect_ident("선언 이름")?.name().to_owned();
             if name == "없음" && self.check(&TokenKind::Dot) {
                 return Err(ParseError {
                     span: self.current_span(),
@@ -1740,7 +1830,7 @@ impl Parser {
 
     pub(super) fn parse_definition_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current_span();
-        let name = self.expect_ident("정의 이름")?.raw.clone();
+        let name = self.expect_ident("정의 이름")?.name().to_owned();
         let type_ref = if self.check(&TokenKind::Colon) {
             self.advance();
             self.parse_type_ref()?
@@ -1796,11 +1886,11 @@ impl Parser {
         let params=self.parse_params()?;
         if params.len()!=1 {return Err(self.error("E_REACTION_PAYLOAD: 반응에는 형을 밝힌 알림 받는자리 하나가 필요합니다"));}
         let payload=params.into_iter().next().unwrap();
-        let name=self.expect_ident("반응 움직씨 이름")?.raw.clone();
+        let name=self.expect_ident("반응 움직씨 이름")?.name().to_owned();
         self.expect(&TokenKind::Colon,":")?;
         self.parse_seed_kind()?;
         self.expect(&TokenKind::LBrace,"{")?;
-        let alert_type=self.expect_ident("알림씨 이름")?.raw.clone();
+        let alert_type=self.expect_ident("알림씨 이름")?.name().to_owned();
         let particle=self.advance();
         if !matches!(&particle.kind,TokenKind::Josa(josa) if josa=="을"||josa=="를") {
             return Err(self.error("E_REACTION_REGISTRATION: 알림씨 뒤에는 을/를 받으면이 필요합니다"));
@@ -2062,7 +2152,7 @@ impl Parser {
     pub(super) fn parse_foreach_stmt(&mut self) -> Result<Stmt, ParseError> {
         let s = self.current_span();
         self.expect(&TokenKind::LParen, "(")?;
-        let name = self.expect_ident("항목")?.raw.clone();
+        let name = self.expect_ident("항목")?.name().to_owned();
         let item_type = if self.check(&TokenKind::Colon) {
             self.advance();
             Some(self.parse_type_ref()?)
@@ -2187,7 +2277,7 @@ impl Parser {
 
     pub(super) fn parse_quantifier_stmt(&mut self) -> Result<Stmt, ParseError> {
         let s = self.current_span();
-        let variable = self.expect_ident("양화 변수")?.raw.clone();
+        let variable = self.expect_ident("양화 변수")?.name().to_owned();
         let token = self.advance();
         let subject = match &token.kind {
             TokenKind::Josa(name) => name.as_str(),

@@ -779,6 +779,7 @@ pub(crate) fn reference_from_detjson(
         owner_space_identity: identity("owner_space_identity_hex")?,
         target_identity: identity("target_identity_hex")?,
         generation,
+        temporary_scope: None,
     })
 }
 
@@ -1629,7 +1630,7 @@ mod tests {
     #[test]
     fn beta1_reference_json_checks_closed_tuple_and_custody_before_collection_keys(){
         use crate::subject_reference_owner::{SavedSubjectRow,SavedWorldIdentityCustodyV1,SubjectReferenceContextV1};
-        let reference=ddonirang_core::platform::IdentityReferenceValueV1{profile_version:1,target_type_identity:vec![0x11,0],owner_space_identity:vec![2;32],target_identity:vec![3;32],generation:0};
+        let reference=ddonirang_core::platform::IdentityReferenceValueV1{profile_version:1,target_type_identity:vec![0x11,0],owner_space_identity:vec![2;32],target_identity:vec![3;32],generation:0, temporary_scope: None,};
         let custody=SavedWorldIdentityCustodyV1{nonce:[1;32],world:[2;32],pesi:[4;32],next_subject_ordinal:1,
             rows:vec![SavedSubjectRow{identity:[3;32],ordinal:0,live:true,target_type:vec![0x11,0]}]};
         let context=SubjectReferenceContextV1::new(&custody).unwrap();

@@ -19,6 +19,49 @@ enum TemporaryProvenance {
     Linked(Arc<crate::local_project::LinkedEntrySource>),
 }
 
+struct TemporaryIdentities {
+    source: [u8; 32],
+    next: u64,
+}
+
+impl TemporaryIdentities {
+    fn for_sources<'a>(
+        profile: [&str; 2],
+        entry: &str,
+        sources: &[(String, SourceCapture)],
+        module_name: impl Fn(&str) -> Option<&'a str>,
+    ) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"DDN-RD698-TEMPORARY-SOURCE-V1\0");
+        fn field(hash: &mut Sha256, value: &[u8]) {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value);
+        }
+        for name in profile {
+            field(&mut hash, name.as_bytes());
+        }
+        field(&mut hash, entry.as_bytes());
+        hash.update((sources.len() as u64).to_be_bytes());
+        for (path, capture) in sources {
+            field(&mut hash, path.as_bytes());
+            field(&mut hash, module_name(path).unwrap_or_default().as_bytes());
+            hash.update(capture.content_digest());
+        }
+        Self { source: hash.finalize().into(), next: 0 }
+    }
+
+    fn issue(&mut self, id: &mut [u8; 32]) -> Result<(), String> {
+        let ordinal = self.next;
+        self.next = ordinal.checked_add(1).ok_or_else(|| fail("임시 정체 발급 차례 한도입니다"))?;
+        let mut hash = Sha256::new();
+        hash.update(b"DDN-RD698-TEMPORARY-IDENTITY-V1\0");
+        hash.update(self.source);
+        hash.update(ordinal.to_be_bytes());
+        *id = hash.finalize().into();
+        Ok(())
+    }
+}
+
 impl TemporarySourceActivation {
     pub(super) fn checked_program(&self) -> &CanonProgram { &self.checked_program }
 
@@ -62,8 +105,10 @@ impl TemporarySourceActivation {
     fn from_linked(
         canonical: &CanonProgram,
         link: Arc<crate::local_project::LinkedEntrySource>,
-    ) -> Result<Self, String> {
+        profile: [&str; 2],
+    ) -> Result<(Self, TemporaryIdentities), String> {
         let captures = link.captures()?.to_vec();
+        let mut identities = TemporaryIdentities::for_sources(profile, link.entry_path(), &captures, |path| link.module(path));
         let mut module_ids = BTreeMap::new();
         let mut used = BTreeSet::from([[0; 32]]);
         let mut modules = BTreeMap::new();
@@ -72,8 +117,7 @@ impl TemporarySourceActivation {
             let module = match module_ids.get(name) {
                 Some(id) => *id,
                 None => {
-                    let id = fresh(&mut used, &mut |id| getrandom::fill(id)
-                        .map_err(|_| fail("임시 모듈 정체를 준비하지 못했습니다")))?;
+                    let id = fresh(&mut used, &mut |id| identities.issue(id))?;
                     module_ids.insert(name, id);
                     id
                 }
@@ -99,8 +143,8 @@ impl TemporarySourceActivation {
         }
         occurrences.sort_by(|(a, op), (b, oq)| (a, op.span.start, op.span.end).cmp(&(b, oq.span.start, oq.span.end)));
         let declarations = link.declarations().to_vec();
-        Ok(Self { scope, modules, captures, occurrences, declarations,
-            checked_program: Arc::new(canonical.clone()), provenance: TemporaryProvenance::Linked(link) })
+        Ok((Self { scope, modules, captures, occurrences, declarations,
+            checked_program: Arc::new(canonical.clone()), provenance: TemporaryProvenance::Linked(link) }, identities))
     }
 }
 
@@ -118,7 +162,7 @@ mod tests {
         let capture=*program.sealed_source_capture().unwrap().identity();
         let first=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
         let second=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
-        assert_ne!(first.digest(),second.digest());
+        assert_eq!(first.digest(),second.digest());
         let catalog=first.registration.resolved.as_ref().unwrap();
         let transport:serde_json::Value=serde_json::from_slice(catalog.bytes()).unwrap();
         assert_eq!(transport["mode"],"temporary");assert!(transport["scope"].as_str().unwrap().starts_with("temporary:"));
@@ -146,7 +190,7 @@ mod tests {
         let capture=*program.sealed_source_capture().unwrap().identity();
         let first=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
         let second=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
-        assert_ne!(first.digest(),second.digest());
+        assert_eq!(first.digest(),second.digest());
         let schemas=first.bind_constructors(program.canonical_program()).unwrap();
         let ids=schemas.values().map(|schema|schema.name_type).collect::<BTreeSet<_>>();assert_eq!(ids.len(),2);
         program.prepare_temporary_source_execution().unwrap();program.prepare_temporary_source_execution().unwrap();
@@ -228,35 +272,32 @@ impl TemporaryRegisteredSource {
             ||canonical.origin.atom_value_occurrences.values().any(|o|matches!(o.role,ddonirang_lang::ast::AtomValueRole::LocalValue))
             ||super::resolved_supply::requires_resolved_program(canonical);
         if !needed{return Ok(None)}
-        let activation = match program.linked_entry_source() {
-            Some(link) => TemporarySourceActivation::from_linked(canonical, link.clone())?,
-            None => Self::direct(program, canonical)?,
+        let (path, profile) = program.temporary_source_context();
+        let (activation, mut identities) = match program.linked_entry_source() {
+            Some(link) => TemporarySourceActivation::from_linked(canonical, link.clone(), profile)?,
+            None => Self::direct(program, canonical, path, profile)?,
         };
         let activation = Arc::new(activation);
-        let mut registration=prepare_from_source_view(activation.as_ref(),None,&mut |id|{
-            getrandom::fill(id).map_err(|_|fail("임시 등록 정체를 준비하지 못했습니다"))
-        })?;
+        let mut registration=prepare_from_source_view(activation.as_ref(),None,&mut |id| identities.issue(id))?;
         let view=super::resolved_supply::Source::temporary(activation.clone())?;
         if super::resolved_supply::ResolvedCatalog::needed(&view)? {
-            registration.resolved=Some(Arc::new(super::resolved_supply::ResolvedCatalog::issue(&view,&registration,&mut |id|{
-                getrandom::fill(id).map_err(|_|fail("임시 고름씨 등록 정체를 준비하지 못했습니다"))
-            })?));
+            registration.resolved=Some(Arc::new(super::resolved_supply::ResolvedCatalog::issue(&view,&registration,&mut |id| identities.issue(id))?));
         }
-        let mut result=Self{activation,registration,digest:[0;32]};
-        result.digest=result.context_digest()?;
+        let result=Self{activation,registration,digest:identities.source};
         result.bind_constructors(canonical)?;result.bind_atoms(canonical)?;
         Ok(Some(result))
     }
 
-    fn direct(program: &crate::ddn_runtime::DdnProgram, canonical: &CanonProgram)
-        -> Result<TemporarySourceActivation, String>
+    fn direct(program: &crate::ddn_runtime::DdnProgram, canonical: &CanonProgram, path: &str, profile: [&str; 2])
+        -> Result<(TemporarySourceActivation, TemporaryIdentities), String>
     {
         let capture=program.sealed_source_capture().ok_or_else(||fail("임시 등록에는 실제 원문 봉인이 필요합니다"))?.clone();
         let stripped=crate::file_meta::split_file_meta(capture.text()).stripped;
         if canonical.origin.source!=stripped{return Err(fail("임시 원문의 실제 해석 경계를 확인할 수 없습니다"))}
         let removed_header_bytes=capture.bytes().len().checked_sub(stripped.len()).ok_or_else(||fail("원문 머리 범위 오류"))?;
-        let mut module=[0;32];getrandom::fill(&mut module).map_err(|_|fail("임시 모듈 정체를 준비하지 못했습니다"))?;
-        if module==[0;32]{return Err(fail("임시 모듈 정체가 비어 있습니다. 재발급하지 않습니다"));}
+        let captures = vec![(path.to_owned(), capture)];
+        let mut identities = TemporaryIdentities::for_sources(profile, path, &captures, |_| None);
+        let module = fresh(&mut BTreeSet::new(), &mut |id| identities.issue(id))?;
         let mut occurrences=Vec::new();
         for original in canonical.origin.atom_value_occurrences.values().filter(|o|matches!(o.role,ddonirang_lang::ast::AtomValueRole::LocalValue)){
             let mut occurrence=original.clone();
@@ -270,16 +311,16 @@ impl TemporaryRegisteredSource {
         let declarations=canonical.items.iter().map(|TopLevelItem::SeedDef(seed)|{
             let mut seed=seed.clone();seed.span=Span{start:seed.span.start.checked_add(removed_header_bytes).ok_or_else(||fail("선언 범위 초과"))?,end:seed.span.end.checked_add(removed_header_bytes).ok_or_else(||fail("선언 범위 초과"))?};Ok(seed)
         }).collect::<Result<Vec<_>,String>>()?;
-        let path = "source.ddn".to_string();
-        Ok(TemporarySourceActivation {
+        let path = path.to_owned();
+        Ok((TemporarySourceActivation {
             scope: format!("temporary:{}", hex::encode(module)),
             modules: BTreeMap::from([(path.clone(), module)]),
-            captures: vec![(path.clone(), capture)],
+            captures,
             occurrences: occurrences.into_iter().map(|row| (path.clone(), row)).collect(),
             declarations: declarations.into_iter().map(|seed| (path.clone(), seed)).collect(),
             checked_program: Arc::new(canonical.clone()),
             provenance: TemporaryProvenance::Direct { removed_header_bytes },
-        })
+        }, identities))
     }
     pub(crate) fn bind_constructors(&self,program:&CanonProgram)->Result<BTreeMap<NodeId,ResolvedConstructorV1>,String>{
         self.registration.bind_constructors_from(self.activation.as_ref(),program)
@@ -302,28 +343,4 @@ impl TemporaryRegisteredSource {
         Ok(())
     }
     pub(crate) fn digest(&self)->[u8;32]{self.digest}
-    fn context_digest(&self)->Result<[u8;32],String>{
-        let mut bytes=b"DDN-VC04-TEMPORARY-SOURCE-CONTEXT-V1\0".to_vec();bytes.extend(1u16.to_be_bytes());
-        bytes.extend((self.activation.captures.len() as u32).to_be_bytes());
-        let blob=|bytes:&mut Vec<u8>,value:&[u8]|->Result<(),String>{
-            let n=u32::try_from(value.len()).map_err(|_|fail("임시 문맥 크기 한도"))?;bytes.extend(n.to_be_bytes());bytes.extend(value);Ok(())};
-        for (path,capture) in &self.activation.captures {
-            blob(&mut bytes,path.as_bytes())?;bytes.extend(capture.identity());bytes.extend((capture.bytes().len() as u64).to_be_bytes());
-            bytes.extend(capture.content_digest());
-            bytes.extend(self.activation.module(path)?.ok_or_else(|| fail("임시 원문의 모듈을 확인할 수 없습니다"))?);
-        }
-        bytes.extend((self.registration.descriptor.len() as u64).to_be_bytes());bytes.extend(Sha256::digest(&self.registration.descriptor));
-        if let Some(catalog)=self.registration.resolved.as_deref() {
-            blob(&mut bytes,b"resolved-supply-catalog.r3.3")?;
-            blob(&mut bytes,catalog.bytes())?;
-            blob(&mut bytes,&super::resolved_supply::builtin_manifest_bytes()?)?;
-        }
-        let candidate=wire::Candidate::parse(&self.registration.descriptor).map_err(contract_error)?;
-        bytes.extend((candidate.registries.len() as u32).to_be_bytes());
-        for registry in &candidate.registries {
-            let contract=self.registration.contracts.iter().find(|c|c.custody().snapshot_identity.as_slice()==registry.snapshot).ok_or_else(||fail("임시 원자 계약 누락"))?;
-            bytes.extend(registry.identity);bytes.extend(contract.custody().byte_length.to_be_bytes());bytes.extend(contract.custody().sha256);
-        }
-        blob(&mut bytes,b"v1-core-v25")?;Ok(Sha256::digest(bytes).into())
-    }
 }

@@ -91,7 +91,7 @@ fn stmt_span(stmt: &Stmt) -> Span {
         | Stmt::ContinueLoop { span, .. }
         | Stmt::Contract { span, .. }
         | Stmt::Guard { span, .. }
-        | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
+        | Stmt::RequiredBlock { span, .. } | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
         | Stmt::Hook { span, .. }
         | Stmt::HookWhenBecomes { span, .. }
         | Stmt::HookWhile { span, .. }

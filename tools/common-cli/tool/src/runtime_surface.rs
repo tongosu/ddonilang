@@ -1921,7 +1921,7 @@ pub(crate) fn run_summary_with_legacy_cli_trace(
         return Err("E_LEGACY_TRACE_MODEL_UNSUPPORTED: 모형은 옛 실행 trace를 만들지 않습니다".into());
     }
     run_summary_with_general_input_supplier(source,path,ticks,None,None,None,source_profile,tape,
-        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,initial,LegacyCliEvidence::Trace, None, None)
+        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,initial,LegacyCliEvidence::Trace, None, None, None)
         .map_err(|error|error.to_json_value().to_string())
 }
 
@@ -1949,7 +1949,7 @@ pub(crate) fn run_doc_example_state_hash(source: &str, path: &str, seed: u64, ti
     let mut hash = None;
     run_summary_with_general_input_supplier(source,path,Some(ticks),None,None,None,None,None,
         seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,None,
-        LegacyCliEvidence::StateHash(&mut hash), None, None).map_err(|error|error.to_json_value().to_string())?;
+        LegacyCliEvidence::StateHash(&mut hash), None, None, None).map_err(|error|error.to_json_value().to_string())?;
     hash.ok_or_else(|| "E_DOCTEST_STATE_HASH_MISSING".into())
 }
 
@@ -1987,7 +1987,7 @@ pub(crate) fn run_closed_project_default_summary(
         source, path, madi, None, None, Some(age), None, tape,
         seed, DEFAULT_UPDATE_NAME, None, false, None, None, None, None,
         None, None, None, None, initial, LegacyCliEvidence::ProjectConfig { age_source, solveplan, bogae, legacy_pack_display, legacy_error_display, warnings_out },
-        tape.map(|_| &mut latency), None,
+        tape.map(|_| &mut latency), None, None,
     ).map_err(|error| error.to_json_value().to_string())?;
     Ok((summary, latency.applied))
 }
@@ -2058,7 +2058,7 @@ pub(crate) fn run_legacy_v1_tape_latency<'a>(
         source, path, ticks, None, None, age_target, None, tape,
         seed, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None,
         None, None, None,
-        if legacy_trace { LegacyCliEvidence::Trace } else { LegacyCliEvidence::None }, Some(&mut latency), None,
+        if legacy_trace { LegacyCliEvidence::Trace } else { LegacyCliEvidence::None }, Some(&mut latency), None, None,
     ).map_err(|error| error.to_json_value().to_string())?;
     Ok((summary, latency.applied))
 }
@@ -2279,6 +2279,22 @@ pub fn run_summary_from_supported_source_profile_diagnostic(
     )
 }
 
+/// Internal host adapter. The second value is never part of the JSON result.
+#[doc(hidden)]
+pub fn run_j1_summary_for_human_output(
+    source: &str,
+    file_path: &str,
+    requested_ticks: Option<u32>,
+) -> Result<(JsonValue, BTreeMap<i64, String>), String> {
+    let mut display = BTreeMap::new();
+    let summary = run_summary_with_general_input_supplier(
+        source, file_path, requested_ticks, None, None, None, Some(SupportedSourceProfile::V1CoreV25JaBaseR1),
+        None, 0, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None, None,
+        None, None, LegacyCliEvidence::None, None, None, Some(&mut display),
+    ).map_err(|error| error.to_json_value().to_string())?;
+    Ok((summary, display))
+}
+
 /// Runs a current source through the supported profile using the caller's
 /// already-selected update callable.  Local Project targets are typed source
 /// identities, not a request to rewrite that callable to the legacy default.
@@ -2327,7 +2343,7 @@ pub(crate) fn run_summary_from_linked_project_entry(
     run_summary_with_general_input_supplier(
         source, file_path, requested_ticks, project_asset_registry, None, None, Some(profile),
         None, 0, update_name, None, true, None, None, None, None, None, None, None, None,
-        None, LegacyCliEvidence::None, None, Some(entry),
+        None, LegacyCliEvidence::None, None, Some(entry), None,
     )
 }
 
@@ -2416,7 +2432,7 @@ pub fn run_summary_with_authored_bogae(
         None, 0, project_start.as_deref().unwrap_or(DEFAULT_UPDATE_NAME), None,
         project_start.is_some(), inputs.as_deref(),
         param_overrides, None, Some(artifact_json), None, owned.as_ref(), None, None,
-    None, LegacyCliEvidence::None, None, None).map_err(|error| error.to_json_value().to_string())
+    None, LegacyCliEvidence::None, None, None, None).map_err(|error| error.to_json_value().to_string())
 }
 
 /// Actual general-run input supplier. This is an in-process source-bound

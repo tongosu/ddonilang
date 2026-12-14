@@ -73,7 +73,14 @@ pub fn analyze_snapshot(
     snapshot: &DocumentSnapshot,
     encoding: PositionEncoding,
 ) -> Result<DiagnosticReport, DiagnosticError> {
-    analyze_snapshot_using(snapshot, encoding, &snapshot.uri, ANALYSIS_PROFILE, analyze_source)
+    // Standalone documents are analyzed from the open buffer. Their URI is
+    // transport identity, while the compiler expects a logical source name.
+    let source_name = snapshot.uri.split(['?', '#']).next().unwrap_or_default()
+        .rsplit('/').next().unwrap_or_default();
+    let path = crate::local_project::normalize_project_path(source_name)
+        .ok().filter(|name| !name.contains('/'))
+        .unwrap_or_else(|| "document.ddn".to_owned());
+    analyze_snapshot_using(snapshot, encoding, &path, ANALYSIS_PROFILE, analyze_source)
 }
 
 /// Consume this attempt's shared analysis with an explicitly supplied owner path

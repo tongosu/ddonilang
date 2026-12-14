@@ -297,7 +297,7 @@ fn collect_stmt(statement: &Stmt, candidates: &mut Vec<ByteRange>) {
         }
         Stmt::Repeat { body, .. }
         | Stmt::Quantifier { body, .. }
-        | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+        | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
         | Stmt::Hook { body, .. } => collect_body(body, candidates),
         Stmt::While {
             condition, body, ..
@@ -436,7 +436,7 @@ fn statement_span(statement: &Stmt) -> ddonirang_lang::Span {
         | Stmt::ContinueLoop { span, .. }
         | Stmt::Contract { span, .. }
         | Stmt::Guard { span, .. }
-        | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
+        | Stmt::RequiredBlock { span, .. } | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
         | Stmt::Hook { span, .. }
         | Stmt::HookWhenBecomes { span, .. }
         | Stmt::HookWhile { span, .. } => *span,

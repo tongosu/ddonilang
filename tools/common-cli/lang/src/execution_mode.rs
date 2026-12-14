@@ -152,7 +152,7 @@ fn scan_stmt(stmt: &Stmt, counts: &mut LiveHookCounts) {
             }
             scan_body(else_body, counts);
         }
-        Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => scan_body(body, counts),
+        Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => scan_body(body, counts),
         Stmt::While {
             condition, body, ..
         }

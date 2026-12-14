@@ -746,7 +746,7 @@ mod tests {
         // source acquire/read callable is not supplied by this test.
         let reference=ddonirang_core::platform::IdentityReferenceValueV1{profile_version:1,
             target_type_identity:handle.name_type_identity.to_vec(),owner_space_identity:handle.world_identity.to_vec(),
-            target_identity:handle.subject_identity.to_vec(),generation:0};
+            target_identity:handle.subject_identity.to_vec(),generation:0, temporary_scope: None,};
         staged.retire(&reference).unwrap();
         let dead=staged.committed_snapshot().unwrap();
         assert_eq!(dead.subject_values,0u64.to_be_bytes());
@@ -848,13 +848,13 @@ mod tests {
         이전:(병사,가리킴안됨)맺음 := 이전표적 읽기.
         이전에 따라 {
             (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }.
-            (병사,가리킴안됨)맺음.$안됨(이유)이면 { "이전참조실패" 보여주기. }.
+            (병사,가리킴안됨)맺음.$안됨(까닭)이면 { "이전참조실패" 보여주기. }.
         }.
         (대상=이전표적) 폐기하기.
         폐기뒤:(병사,가리킴안됨)맺음 := 이전표적 읽기.
         폐기뒤에 따라 {
             (병사,가리킴안됨)맺음.$잘됨(값)이면 { "폐기실패" 보여주기. }.
-            (병사,가리킴안됨)맺음.$안됨(이유)이면 { "폐기확인" 보여주기. }.
+            (병사,가리킴안됨)맺음.$안됨(까닭)이면 { "폐기확인" 보여주기. }.
         }.
     }.
     철수:병사 := (이름="철수")인 병사.
@@ -863,7 +863,7 @@ mod tests {
     읽은것:(병사,가리킴안됨)맺음 := 표적 읽기.
     읽은것에 따라 {
         (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }.
-        (병사,가리킴안됨)맺음.$안됨(이유)이면 { }.
+        (병사,가리킴안됨)맺음.$안됨(까닭)이면 { }.
     }.
 }. }."#;
         let (root,_,saved)=fixture(source);let locator=saved.grant_locator.as_deref().unwrap();
@@ -954,7 +954,7 @@ mod tests {
     }
     #[test]
     fn vc04_actual_read_snapshot_survives_retirement_and_reports_broken(){
-        let source="병사:임자 := { 이름:글. }. 실행:움직씨 := { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. (대상=표적) 폐기하기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 이름복사 <- 값.이름. 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(이유)이면 { \"실패\" 보여주기. }. }. 이름복사 보여주기. 표적 읽기 보여주기. }.";
+        let source="병사:임자 := { 이름:글. }. 실행:움직씨 := { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. (대상=표적) 폐기하기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 이름복사 <- 값.이름. 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { \"실패\" 보여주기. }. }. 이름복사 보여주기. 표적 읽기 보여주기. }.";
         let (root,_,saved)=fixture(source);
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),&saved.revision_identity,&saved.revision_integrity).unwrap()
             .execute(1,53,None,None).unwrap();
@@ -975,7 +975,7 @@ mod tests {
     }
     #[test]
     fn r3_3_optional_source_proof_native_actual_cold_preserves_registered_identity() {
-        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표:명찰 := (이름=\"처음\")인 명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 자료 <- ((수)있없,글)맺음.$잘됨(값=없음). 자료에 따라 { ((수)있없,글)맺음.$잘됨(값)이면 { (값 == 없음) 보여주기. }. ((수)있없,글)맺음.$안됨(이유)이면 { 이유 보여주기. }. }. 이름표 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표:명찰 := (이름=\"처음\")인 명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 자료 <- ((수)있없,글)맺음.$잘됨(값=없음). 자료에 따라 { ((수)있없,글)맺음.$잘됨(값)이면 { (값 == 없음) 보여주기. }. ((수)있없,글)맺음.$안됨(까닭)이면 { 까닭 보여주기. }. }. 이름표 보여주기. }. }.";
         // Reuse the actual Native first-world -> SQLite -> new-process cold
         // owner, compared with uninterrupted execution from the same owner.
         // The Optional remains a local value/None, not a new stored Sum tag.
@@ -1005,7 +1005,7 @@ mod tests {
     }
     #[test]
     fn vc04_snapshot_rational_projection_preserves_exact_source_kind(){
-        let source="병사:임자 := { 비율:나눔수. }. 실행:움직씨 := { 철수:병사 := (비율=1 / 3)인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 비율복사:나눔수 := 값.비율. (비율복사 == 1 / 3) 보여주기. 비율복사 보여주기. }. (병사,가리킴안됨)맺음.$안됨(이유)이면 { }. }. }.";
+        let source="병사:임자 := { 비율:나눔수. }. 실행:움직씨 := { 철수:병사 := (비율=1 / 3)인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 비율복사:나눔수 := 값.비율. (비율복사 == 1 / 3) 보여주기. 비율복사 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { }. }. }.";
         let (root,_,saved)=fixture(source);
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),&saved.revision_identity,&saved.revision_integrity).unwrap()
             .execute(1,53,None,None).unwrap();

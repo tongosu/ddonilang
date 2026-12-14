@@ -585,6 +585,7 @@ pub fn stmt_registry_key(stmt: &Stmt) -> &'static str {
         Stmt::ContinueLoop { .. } => "stmt.continue_loop",
         Stmt::Contract { .. } => "stmt.contract",
         Stmt::Guard { .. } => "stmt.guard",
+        Stmt::RequiredBlock { .. } => "stmt.required_block",
         Stmt::BeatBlock { .. } => "stmt.beat_block",
         Stmt::Hook { .. } => "stmt.hook",
         Stmt::HookWhenBecomes { .. } => "stmt.hook_when_becomes",
@@ -787,6 +788,10 @@ fn stdlib_signature_rows() -> Vec<(&'static str, ddonirang_lang::stdlib::Functio
         ddonirang_lang::stdlib::string_function_sigs
     );
     extend_group!(
+        "text_boundary_function_sigs",
+        ddonirang_lang::stdlib::text_boundary_function_sigs
+    );
+    extend_group!(
         "regex_function_sigs",
         ddonirang_lang::stdlib::regex_function_sigs
     );
@@ -939,8 +944,10 @@ const TIMELINE_SIGNATURE_LEDGER_SHA256: &str = "33e00cd5868b6c1255336b69de3f52f8
 const SOURCE_SNAPSHOT_SIGNATURE_COUNT: usize = 5;
 const SOURCE_SNAPSHOT_SIGNATURE_HASH: &str = "c7bc7f73c2cb7d0368ed26f218ae1be65622c047b498f4aeeb69a4b08fc69308";
 const DATA_TEXT_SIGNATURE_COUNT: usize = 4;
+const TEXT_BOUNDARY_SIGNATURE_COUNT: usize = 3;
+const TEXT_BOUNDARY_SIGNATURE_HASH: &str = "26c982486fa7eef5dadc0c4fbe4b7c57d6dcb1b7a0e20bb400cdf393001edf81";
 const STDLIB_SIGNATURE_ROW_COUNT_CURRENT: usize =
-    STDLIB_SIGNATURE_ROW_COUNT_BAR_R1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + 3;
+    STDLIB_SIGNATURE_ROW_COUNT_BAR_R1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + 3;
 const DATA_TEXT_SIGNATURE_HASH: &str = "c9859e7ea904f6ebf5f9669e10224db1a3f0cffcb177bf02542ca997822b70e9";
 const DETERMINISTIC_RANDOM_SIGNATURE_COUNT: usize = 6;
 const DETERMINISTIC_RANDOM_SIGNATURE_HASH: &str = "03f15244166262d3ff946f250ea8005a2408686155bcd390a4401fdd34d8e0c9";
@@ -951,6 +958,10 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
         .into_iter().partition(|(group, _)| *group == "logical_input_function_sigs");
     let logical_count = logical_rows.len();
     let logical_hash = hex::encode(Sha256::digest(signature_ledger_rows(logical_rows).as_bytes()));
+    let (text_boundary_rows, other_rows): (Vec<_>, Vec<_>) = other_rows
+        .into_iter().partition(|(group, _)| *group == "text_boundary_function_sigs");
+    let text_boundary_count = text_boundary_rows.len();
+    let text_boundary_hash = hex::encode(Sha256::digest(signature_ledger_rows(text_boundary_rows).as_bytes()));
     let (data_text_rows, other_rows): (Vec<_>, Vec<_>) = other_rows
         .into_iter().partition(|(group, _)| *group == "data_text_function_sigs");
     let data_text_count = data_text_rows.len();
@@ -1001,6 +1012,7 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
     let actual_hash = hex::encode(Sha256::digest(signature_ledger_rows(base_rows).as_bytes()));
     let view_hash = hex::encode(Sha256::digest(signature_ledger_rows(view_rows).as_bytes()));
     if signatures.len() != STDLIB_SIGNATURE_ROW_COUNT_CURRENT
+        || text_boundary_count != TEXT_BOUNDARY_SIGNATURE_COUNT || text_boundary_hash != TEXT_BOUNDARY_SIGNATURE_HASH
         || data_text_count != DATA_TEXT_SIGNATURE_COUNT || data_text_hash != DATA_TEXT_SIGNATURE_HASH
         || rng_count != DETERMINISTIC_RANDOM_SIGNATURE_COUNT || rng_hash != DETERMINISTIC_RANDOM_SIGNATURE_HASH
         || source_snapshot_count != SOURCE_SNAPSHOT_SIGNATURE_COUNT
@@ -1069,6 +1081,9 @@ use ddonirang_lang::stdlib::builtin_registry as builtin;
 
 const UTF8_VISIT_BUILTINS: &[&str] = &[
     builtin::길이,
+    builtin::글자수,
+    builtin::코드점수,
+    builtin::코드점들,
     builtin::대문자로바꾸기,
     builtin::소문자로바꾸기,
     builtin::다듬기,

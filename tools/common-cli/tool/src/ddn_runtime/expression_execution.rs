@@ -453,6 +453,16 @@ impl<'a> EvalContext<'a> {
         expr: &Expr,
     ) -> Result<Value, EvalError> {
         let result = self.eval_expr_inner(locals, expr);
+        if expr.required_call
+            && matches!(&result, Ok(Value::SumBranch { owner, branch, payload })
+                if owner.starts_with('(') && owner.ends_with(")맺음")
+                    && branch == "안됨" && payload.len() == 1
+                    && payload.contains_key(ddonirang_lang::sum_owner::RESULT_FAILURE_PIN))
+        {
+            return Err(EvalError::RequiredCallRejected {
+                original_span: self.program.legacy_span_in_original(expr.span),
+            });
+        }
         if matches!(&expr.kind, ExprKind::Call { func, .. }
             if matches!(ddonirang_lang::stdlib::canonicalize_stdlib_alias(func),
                 "번째" | "차림.값" | "차림.바꾼값"))
@@ -653,6 +663,10 @@ impl<'a> EvalContext<'a> {
 
     fn original_expression_span(&self, span: ddonirang_lang::Span) -> Option<(usize, usize)> {
         let program = self.program;
+        if program.embedded_gaji_canonical_source.is_some() {
+            let (path, span, _) = program.embedded_original_site(span)?;
+            return (path == program.program.origin.file_path).then_some((span.start, span.end));
+        }
         program.legacy_span_in_original(span).or_else(|| {
             let parsed = &program.program;
             let source = if let Some(source) = program.compiler_source_text() {
@@ -1067,6 +1081,8 @@ impl<'a> EvalContext<'a> {
             None
         };
         if (rng_signature.is_some() || matches!(func.as_str(), 씨에스브이_읽기 | 씨에스브이_쓰기 | 제이슨_읽기 | 제이슨_쓰기))
+            && (func != 제이슨_읽기 || (!self.program.program.origin.authored_call_candidates.contains_key(&expr.id)
+                && !self.program.program.origin.registered_call_candidates.contains_key(&expr.id)))
             && !self.program.functions.contains_key(func)
             && !locals.contains_key(func)
             && !self.resource_exists(func)
@@ -1083,7 +1099,12 @@ impl<'a> EvalContext<'a> {
             let mut slots = vec![None; names.len()];
             for index in order {
                 let arg = &args[index];
-                let position = names.iter().position(|name| Some(*name) == arg.resolved_pin.as_deref())
+                let pin = if func == 제이슨_읽기 {
+                    ddonirang_lang::stdlib::json_read_argument_pin(arg)
+                } else {
+                    arg.resolved_pin.as_deref()
+                };
+                let position = names.iter().position(|name| Some(*name) == pin)
                     .ok_or_else(|| EvalError::from(format!("E_CALL_PIN_UNKNOWN: {func} 받는자리 이름이 필요합니다")))?;
                 if slots[position].is_some() {
                     return Err(format!("E_CALL_PIN_DUPLICATE: {func}에 중복 받는자리가 있습니다").into());
@@ -1106,7 +1127,7 @@ impl<'a> EvalContext<'a> {
             let shadowed = [func.as_str(), "표준보기"].iter()
                 .any(|name| locals.contains_key(*name) || self.get_resource(name).is_some());
             if let Some(admitted) = crate::authored_bogae::bar::resolve_call(
-                &self.program.program, expr, shadowed,
+                crate::numeric_constraint_plan::ObservationSource::Runtime(self.program), expr, shadowed,
             ).map_err(EvalError::from)? {
                 if locals.contains_key("관찰") {
                     return Err("E_AUTHORED_BOGAE: 가려진 관찰 참조입니다".to_string().into());
@@ -1138,7 +1159,7 @@ impl<'a> EvalContext<'a> {
                 let span=this.original_expression_span(failure.span).unwrap_or((failure.span.start,failure.span.end));
                 EvalError::FieldAccess {code:"E_CHECK_XY_SELECTION",message:failure.message,span}
             };
-            if let Some((selection,display))=crate::authored_bogae::xy::resolve_call(&self.program.program,expr,shadowed).map_err(|failure| locate(self,failure))? {
+            if let Some((selection,display))=crate::authored_bogae::xy::resolve_call(crate::numeric_constraint_plan::ObservationSource::Runtime(self.program),expr,shadowed).map_err(|failure| locate(self,failure))? {
                 self.work_cost.borrow_mut().charge_dispatch()?;
                 builtin_work_cost_rule(func)?;
                 self.work_cost.borrow_mut().charge_element_visits(2)?;
@@ -1175,7 +1196,7 @@ impl<'a> EvalContext<'a> {
             let shadowed=[func.as_str(),"표준보기"].iter().any(|name|
                 locals.contains_key(*name)||self.get_resource(name).is_some());
             if let Some(admitted)=crate::numeric_constraint_plan::resolve_registered_result_table_call(
-                &self.program.program,expr,&registration,shadowed).map_err(EvalError::from)? {
+                crate::numeric_constraint_plan::ObservationSource::Runtime(self.program),expr,&registration,shadowed).map_err(EvalError::from)? {
                 return self.eval_checked_result_table(locals,expr,admitted);
             }
         }
@@ -1220,7 +1241,7 @@ impl<'a> EvalContext<'a> {
                 let outcome=stage.borrow().read(reference,&expected).map_err(EvalError::from)?;
                 let (branch,pin,payload)=match outcome {
                     crate::unit_wire::subject_execution::SubjectReadOutcome::Snapshot(view)=>("잘됨","값",Value::FrozenSubjectViewV1(view)),
-                    crate::unit_wire::subject_execution::SubjectReadOutcome::Broken=>("안됨","이유",Value::SumBranch{owner:"가리킴안됨".into(),branch:"끊김".into(),payload:BTreeMap::new()}),
+                    crate::unit_wire::subject_execution::SubjectReadOutcome::Broken=>("안됨",ddonirang_lang::sum_owner::RESULT_FAILURE_PIN,Value::SumBranch{owner:"가리킴안됨".into(),branch:"끊김".into(),payload:BTreeMap::new()}),
                 };
                 return Ok(Value::SumBranch{owner:owner.key,branch:branch.into(),payload:BTreeMap::from([(pin.into(),payload)])});
             }
@@ -1585,6 +1606,9 @@ impl<'a> EvalContext<'a> {
             let (_, capture) = saved.captures().iter().find(|(owner, _)| owner == &path)?;
             capture.text().get(original.start..original.end)?;
             Some(((original.start, original.end), Some(path)))
+        } else if program.embedded_gaji_canonical_source.is_some() {
+            let (path, span, _) = program.embedded_original_site(span)?;
+            Some(((span.start, span.end), Some(path)))
         } else {
             Some((map(program.compiler_source_text()?)?, None))
         }
@@ -1971,13 +1995,7 @@ impl<'a> EvalContext<'a> {
                         let key = Value::String(field.clone());
                         let value = map_get(&entries, &key);
                         if matches!(value, Value::None) {
-                            let original_span = self.program.legacy_span_in_original(*field_span)
-                                .or_else(|| {
-                                    let source = self.program.compiler_source_text()
-                                        .or(self.program.compatibility_source_text.as_deref())?;
-                                    crate::source_analysis::static_span_in_original_source(
-                                        &self.program.program, source, field_span.start, field_span.end)
-                                });
+                            let original_span = self.original_expression_span(*field_span);
                             return Err(EvalError::MapDotKeyMissing { field: field.clone(), original_span });
                         }
                         Ok(value)
@@ -2183,7 +2201,7 @@ mod checked_table_consumer_tests {
             Stmt::Definition{name,value,..} if name=="보기"=>Some(value.clone()),_=>None,
         }).unwrap();
         let admitted=crate::numeric_constraint_plan::resolve_registered_result_table_call(
-            &program.program,&call,&descriptor(),false)?.unwrap();
+            crate::numeric_constraint_plan::ObservationSource::Runtime(&program),&call,&descriptor(),false)?.unwrap();
         let world=NuriWorld::default();let defaults=HashMap::new();
         let mut context=EvalContext::new(&program,&world,&defaults,None,InputState::new(0,0),0,0,None);
         // The public observation statement has not executed. Reading its

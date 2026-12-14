@@ -364,7 +364,7 @@ fn collect_stmt_calls<'a>(stmt: &'a Stmt, calls: &mut Vec<CallCandidate<'a>>) {
             }
             collect_body_calls(else_body, calls);
         }
-        Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
+        Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
             collect_body_calls(body, calls)
         }
         Stmt::While {

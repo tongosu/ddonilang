@@ -40,6 +40,16 @@ impl Parser {
             | TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::StringLit(_))) {
             return Ok(());
         }
+        let end = adjacent.map_or(token.span.end, |next| next.span.end);
+        let had_adjacent = adjacent.is_some();
+        if self.source_epoch == SourceEpoch::V25 && !foreach_relation {
+            if let Some((value, suffix)) = self.capture_attached_names(&token, end) {
+                self.tokens[self.pos] = value;
+                if had_adjacent { self.tokens[self.pos + 1] = suffix; }
+                else { self.tokens.insert(self.pos + 1, suffix); }
+                return Ok(());
+            }
+        }
         let candidates: Vec<_> = ["에게서", "으로", "에서", "에게", "부터", "까지",
             "한테", "를", "을", "가", "이", "은", "는", "의", "로", "와", "과", "에"]
             .into_iter().filter_map(|particle| {
@@ -51,8 +61,6 @@ impl Parser {
                     && self.pattern_name_is_bound(base)).then_some((base.to_string(), particle))
             }).collect();
         if candidates.is_empty() { return Ok(()); }
-        let end = adjacent.map_or(token.span.end, |next| next.span.end);
-        let had_adjacent = adjacent.is_some();
         if candidates.len() != 1 || self.pattern_name_is_bound(&whole) {
             return Err(ParseError { span: self.to_ast_span(crate::lexer::Span::new(token.span.start, end)),
                 message: format!("E_PARTICLE_NAME_AMBIGUOUS: '{}'의 이름·조사 결속이 유일하지 않습니다", whole) });
@@ -134,7 +142,7 @@ impl Parser {
                 let mut params=Vec::with_capacity(parameter_tokens.len());
                 for token in parameter_tokens {
                     self.validate_ident_token(&token)?;
-                    params.push(token.raw);
+                    params.push(token.name().to_owned());
                 }
                 self.advance();self.advance();
                 let mut seen=std::collections::HashSet::new();
@@ -712,6 +720,7 @@ impl Parser {
                     return self.parse_primary_tail(literal, allow_bare_bound_call);
                 }
                 if n == "정규식" && self.check(&TokenKind::LBrace) {
+                    self.require_historical_regex_mode(self.to_ast_span(t.span))?;
                     let brace = self.current();
                     if brace.span.start != t.span.end {
                         return Err(self.error("Gate0: 정규식{ 는 붙여쓰기만 허용됩니다"));
@@ -808,7 +817,7 @@ impl Parser {
                                 return Err(self.error("E_PACK_MIXED_SHAPE: 위치값·고정 인자와 이름형 값꾸러미 필드를 섞을 수 없습니다"));
                             }
                             saw_pack = true;
-                            let name = self.expect_ident("묶음 필드")?.raw.clone();
+                            let name = self.expect_ident("묶음 필드")?.name().to_owned();
                             self.expect(&TokenKind::Colon, ":")?;
                             let value = self.parse_expr()?;
                             pack_fields.push((name, value));
@@ -1100,7 +1109,7 @@ impl Parser {
         self.expect(&TokenKind::Pipe, "|")?;
         self.enter_scope();
         if let Some(scope) = self.declared_scopes.last_mut() {
-            scope.ordinary.insert(binder.raw.clone());
+            scope.ordinary.insert(binder.name().to_owned());
         }
         let saved_condition = self.mathematical_condition;
         self.mathematical_condition = self.has_mathematical_set_suffix();
@@ -1120,7 +1129,7 @@ impl Parser {
             self.advance();
             let kind_span = self.to_ast_span(subject.span);
             let set = crate::mathematical_set::MathematicalSet::comprehension(
-                binder.raw, &subject.raw, kind_span, &predicate,
+                binder.name().to_owned(), subject.name(), kind_span, &predicate,
             )?;
             let span = self.to_ast_span(open.span).merge(&self.to_ast_span(suffix_span));
             let expression = Expr::new(self.next_id(), span, ExprKind::MathematicalSet(set));
@@ -1134,7 +1143,7 @@ impl Parser {
         }
         let suffix = self.advance();
         let subject_expr = Expr::new(self.next_id(), self.to_ast_span(subject.span),
-            ExprKind::Literal(Literal::String(subject.raw)));
+            ExprKind::Literal(Literal::String(subject.name().to_owned())));
         let predicate = Expr::new(self.next_id(), self.to_ast_span(binder.span).merge(&predicate.span),
             ExprKind::SeedLiteral { param: binder.raw, body: Box::new(predicate) });
         let args = vec![self.new_arg_binding(subject_expr), self.new_arg_binding(predicate)];
@@ -1172,7 +1181,7 @@ impl Parser {
 
     pub(super) fn try_parse_seed_literal_params(&mut self) -> Result<Option<String>, ParseError> {
         if self.check_ident() && self.peek_kind_n_is(1, |k| matches!(k, TokenKind::Pipe)) {
-            let param = self.expect_ident("씨앗 인자")?.raw.clone();
+            let param = self.expect_ident("씨앗 인자")?.name().to_owned();
             self.expect(&TokenKind::Pipe, "|")?;
             return Ok(Some(param));
         }
@@ -1187,7 +1196,7 @@ impl Parser {
                 self.pos = checkpoint;
                 return Ok(None);
             }
-            params.push(self.expect_ident("씨앗 인자")?.raw.clone());
+            params.push(self.expect_ident("씨앗 인자")?.name().to_owned());
             if self.check(&TokenKind::Comma) {
                 self.advance();
                 continue;

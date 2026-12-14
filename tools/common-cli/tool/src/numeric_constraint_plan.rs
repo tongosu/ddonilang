@@ -2,6 +2,7 @@
 //! Projection and consumers must use source owners, never runtime Value shapes.
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
+use crate::ddn_runtime::DdnProgram;
 use ddonirang_core::platform::RecordFieldType;
 use ddonirang_lang::{CanonProgram, Expr, ExprKind, Literal, NodeId, SeedDef, Stmt, TopLevelItem, TypeRef};
 mod generic_application;
@@ -38,26 +39,61 @@ impl TableSelectionCandidate {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ObservationSource<'a> {
+    Analysis(&'a CanonProgram),
+    Runtime(&'a DdnProgram),
+}
+
+impl<'a> ObservationSource<'a> {
+    pub(crate) fn program(self) -> &'a CanonProgram {
+        match self {
+            Self::Analysis(program) => program,
+            Self::Runtime(program) => program.canonical_program(),
+        }
+    }
+
+    fn field_ref(
+        self,
+        declaration: NodeId,
+        span: ddonirang_lang::Span,
+    ) -> Result<String, String> {
+        match self {
+            Self::Analysis(program) => Ok(format!(
+                "{}#bytes={}:{}", program.origin.file_path, span.start, span.end
+            )),
+            Self::Runtime(program) => program.public_observation_source_ref(declaration)
+                .map(|(source_ref, _, _)| source_ref),
+        }
+    }
+}
+
+impl<'a> From<&'a CanonProgram> for ObservationSource<'a> {
+    fn from(program: &'a CanonProgram) -> Self {
+        Self::Analysis(program)
+    }
+}
+
 /// Resolve direct selectors against actual root public declarations. Nested /
 /// imported scopes require their existing owner supplier; never guess by name.
-pub(crate) fn table_selection_candidate(program: &CanonProgram, selection: &Expr)
+pub(crate) fn table_selection_candidate<'a>(source: impl Into<ObservationSource<'a>>, selection: &Expr)
     -> Result<TableSelectionCandidate, String> {
     let fail = |message: &str| format!("E_AUTHORED_BOGAE: {message}");
     let ExprKind::CollectionConstructor { elements } = &selection.kind else {
         return Err(fail("열 선택 후보는 직접 관찰 참조의 차림이어야 합니다"));
     };
-    direct_observation_columns(program, elements.iter(), false)
+    direct_observation_columns(source.into(), elements.iter(), false)
 }
 
 /// Resolve two roles against one source plan. Some views deliberately let
 /// both roles name the same observation column.
 pub(crate) fn direct_observation_pair(
-    program: &CanonProgram,
+    source: ObservationSource<'_>,
     first: &Expr,
     second: &Expr,
     allow_same_column: bool,
 ) -> Result<(String, [TableSelectionField; 2]), String> {
-    let selection = direct_observation_columns(program, [first, second].into_iter(), allow_same_column)?;
+    let selection = direct_observation_columns(source, [first, second].into_iter(), allow_same_column)?;
     let fields: [TableSelectionField; 2] = selection.fields.try_into()
         .map_err(|_| "E_AUTHORED_BOGAE: 두 관측 열이 필요합니다".to_string())?;
     if fields[0].observation != fields[1].observation {
@@ -68,11 +104,12 @@ pub(crate) fn direct_observation_pair(
 
 /// Each direct reference keeps its declaration, emission owner and source location.
 fn direct_observation_columns<'a>(
-    program: &CanonProgram,
+    source: ObservationSource<'_>,
     elements: impl ExactSizeIterator<Item = &'a Expr>,
     allow_same_column: bool,
 ) -> Result<TableSelectionCandidate, String> {
     let fail = |message: &str| format!("E_AUTHORED_BOGAE: {message}");
+    let program = source.program();
     if elements.len() == 0 { return Err(fail("열 선택 후보는 비어 있을 수 없습니다")); }
     // This helper deliberately supports only the root scope. A local binding
     // named 관찰 must not silently fall back to the builtin namespace.
@@ -113,8 +150,7 @@ fn direct_observation_columns<'a>(
             _=>None,
         }).ok_or_else(||fail("공개 관측의 선언 소유를 해소하지 못했습니다"))?;
         fields.push(TableSelectionField { declaration:declaration.id, observation, name: field.clone(), kind,
-            source_ref: format!("{}#bytes={}:{}", program.origin.file_path,
-                declaration.name_span.start, declaration.name_span.end) });
+            source_ref: source.field_ref(declaration.id, declaration.name_span)? });
     }
     Ok(TableSelectionCandidate {
         source: format!("sha256:{}", crate::runtime_surface::sha256_hex(program.origin.source.as_bytes())),
@@ -151,10 +187,12 @@ impl ResolvedResultTableCall {
     }
 }
 
-pub(crate) fn resolve_registered_result_table_call(program:&CanonProgram,call:&Expr,
+pub(crate) fn resolve_registered_result_table_call<'a>(source:impl Into<ObservationSource<'a>>,call:&Expr,
     registration:&ddonirang_lang::stdlib::CheckedResultTableDescriptor,shadowed:bool)
     ->Result<Option<ResolvedResultTableCall>,String> {
     use ddonirang_lang::stdlib::ResultTablePinRole as R;
+    let source = source.into();
+    let program = source.program();
     let ExprKind::Call {func,args}=&call.kind else {return Ok(None)};
     if func!="표준보기.결과표" {return Ok(None);}
     let shadow_name=|name:&str|name==func || name=="표준보기";
@@ -180,7 +218,7 @@ pub(crate) fn resolve_registered_result_table_call(program:&CanonProgram,call:&E
         roles.push(role);
     }
     let slots=registration.argument_slots(&roles)?;
-    let selection=slots[1].map(|index|table_selection_candidate(program,&args[index].expr)
+    let selection=slots[1].map(|index|table_selection_candidate(source,&args[index].expr)
         .and_then(|candidate|candidate.into_typed(registration))).transpose()?;
     Ok(Some(ResolvedResultTableCall {registration:registration.clone(),
         source:format!("sha256:{}",crate::runtime_surface::sha256_hex(program.origin.source.as_bytes())),
@@ -3016,7 +3054,7 @@ impl Projection<'_> {
                     let result=self.statements(scope_id,&mut scope.clone(),&body.stmts,callable);
                     self.root_world_hook=old;result?;
                 }
-                Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+                Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                     self.statements(scope_id, &mut scope.clone(), &body.stmts, callable)?;
                 }
                 Stmt::While { condition, body, .. } | Stmt::Guard { condition, body, .. }

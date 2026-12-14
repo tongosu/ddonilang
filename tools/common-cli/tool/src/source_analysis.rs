@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ddonirang_lang::{
     CanonProgram, Expr, ExprKind, Lexer, Literal, ParseMode, Stmt, TokenKind, TopLevelItem, TypeRef,
 };
+use ddonirang_lang::source_types::{infix_result, literal_kind, static_types_compatible, type_ref_kind, StaticType};
 use serde::{Deserialize, Serialize};
 
 use crate::ddn_runtime::{
@@ -14,52 +15,6 @@ pub const SOURCE_ANALYSIS_SNAPSHOT_SCHEMA: &str = "ddn.source_analysis_snapshot.
 pub const STRICT_SOURCE_PROFILE_IDENTITY: &str = "strict";
 pub const REPAIR_PROPOSAL_SCHEMA: &str = "ddn.source_analysis_repair_proposal.candidate.v1";
 pub const REMOVE_SETUP_COLON_FIX_ID: &str = "FIX_SOURCE_REMOVE_SETUP_COLON";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum StaticType {
-    Number,
-    Text,
-    Bytes,
-    Bool,
-    Function,
-    Collection(Box<StaticType>),
-    Tuple(Vec<StaticType>),
-    None,
-    Unknown,
-}
-
-impl StaticType {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Number => "수",
-            Self::Text => "글",
-            Self::Bytes => "바이트열",
-            Self::Bool => "참거짓",
-            Self::Function => "함수값",
-            Self::Collection(_) => "차림",
-            Self::Tuple(_) => "위치형 값꾸러미",
-            Self::None => "없음",
-            Self::Unknown => "알수없음",
-        }
-    }
-}
-
-// Unknown is an unresolved static component, not permission to erase an
-// already known element type. Compare each known component without requiring
-// an empty or dynamically produced collection to invent an element type.
-fn static_types_compatible(left: &StaticType, right: &StaticType) -> bool {
-    if let (StaticType::Tuple(a),StaticType::Tuple(b))=(left,right) {
-        return a.len()==b.len() && a.iter().zip(b).all(|(a,b)|static_types_compatible(a,b));
-    }
-    let mut pair = (left, right);
-    loop {
-        match pair {
-            (StaticType::Unknown, _) | (_, StaticType::Unknown) => return true,
-            (StaticType::Collection(a), StaticType::Collection(b)) => pair = (a, b),
-            (a, b) => return a == b,
-        }
-    }
-}
 
 fn is_range_expression(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Call { func, .. } if func == "표준.범위")
@@ -143,23 +98,6 @@ struct StaticDiagnostic {
     message: String,
     start: usize,
     end: usize,
-}
-
-fn type_ref_kind(type_ref: &TypeRef) -> StaticType {
-    match type_ref {
-        TypeRef::Named(name) => match name.as_str() {
-            "수" | "셈수" | "바른수" | "큰바른수" | "나눔수" => StaticType::Number,
-            "글" | "이름씨" => StaticType::Text,
-            "바이트열" => StaticType::Bytes,
-            "참거짓" | "논" => StaticType::Bool,
-            "없음" => StaticType::None,
-            _ => StaticType::Unknown,
-        },
-        TypeRef::Function {..} => StaticType::Function,
-        TypeRef::Applied { name, args } if name == "차림" => StaticType::Collection(Box::new(
-            args.first().map(type_ref_kind).unwrap_or(StaticType::Unknown))),
-        _ => StaticType::Unknown,
-    }
 }
 
 fn static_error(code: &'static str, message: impl Into<String>, expr: &Expr) -> StaticDiagnostic {
@@ -311,14 +249,7 @@ fn infer_expr(
             for value in payload {infer_expr(&value.value,symbols,call_results,unknown_names_allowed)?;}
             Ok(StaticType::Unknown)
         }
-        ExprKind::Literal(value) => Ok(match value {
-            Literal::Int(_) | Literal::Fixed64(_) => StaticType::Number,
-            Literal::String(_) | Literal::Atom(_) => StaticType::Text,
-            Literal::Bool(_) => StaticType::Bool,
-            Literal::None => StaticType::None,
-            Literal::Bytes(_) => StaticType::Bytes,
-            Literal::Regex(_) | Literal::Resource(_) => StaticType::Unknown,
-        }),
+        ExprKind::Literal(value) => Ok(literal_kind(value)),
         ExprKind::Var(name) => match name.as_str() {
             "참" | "거짓" => Ok(StaticType::Bool),
             "없음" => Ok(StaticType::None),
@@ -345,35 +276,18 @@ fn infer_expr(
         ExprKind::Infix { left, op, right } => {
             let left_type = infer_expr(left, symbols, call_results, unknown_names_allowed)?;
             let right_type = infer_expr(right, symbols, call_results, unknown_names_allowed)?;
-            if matches!(op.as_str(), "그리고" | "또는" | "&&" | "||") {
-                // 실행의 단락 평가와 달리 정적 검사는 양쪽 식을 모두 검사한다.
-                check_logical_operand(op, &left_type, left)?;
-                check_logical_operand(op, &right_type, right)?;
-                return Ok(StaticType::Bool);
-            }
-            if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") {
-                return Ok(StaticType::Bool);
-            }
-            if op == "+" && left_type == StaticType::Text && right_type == StaticType::Text {
-                return Ok(StaticType::Text);
-            }
-            if matches!(op.as_str(), "+" | "-" | "*" | "/") {
-                if left_type == StaticType::Number && right_type == StaticType::Number {
-                    return Ok(StaticType::Number);
-                }
-                if left_type != StaticType::Unknown && right_type != StaticType::Unknown {
-                    return Err(static_error(
-                        "E_CHECK_TYPE_MISMATCH",
-                        format!(
-                            "연산자 {op}의 피연산자 형식이 맞지 않습니다: {} {op} {}",
-                            left_type.label(),
-                            right_type.label()
-                        ),
-                        expr,
-                    ));
-                }
-            }
-            Ok(StaticType::Unknown)
+            use ddonirang_lang::source_types::InfixTypeMismatch::*;
+            infix_result(&left_type, op, &right_type).map_err(|mismatch| {
+                let (message, location) = match mismatch {
+                    LogicalLeft => (format!("{op}의 피연산자는 참거짓이어야 합니다: {}", left_type.label()), &**left),
+                    LogicalRight => (format!("{op}의 피연산자는 참거짓이어야 합니다: {}", right_type.label()), &**right),
+                    Arithmetic => (format!(
+                        "연산자 {op}의 피연산자 형식이 맞지 않습니다: {} {op} {}",
+                        left_type.label(), right_type.label()
+                    ), expr),
+                };
+                static_error("E_CHECK_TYPE_MISMATCH", message, location)
+            })
         }
         ExprKind::MultiAxisSelection(selection) => {
             let target_type = infer_expr(&selection.target, symbols, call_results, unknown_names_allowed)?;
@@ -450,8 +364,22 @@ fn infer_expr(
                     }
                 }
             }
+            let builtin_json_read = func == ddonirang_lang::stdlib::builtin_registry::제이슨_읽기
+                && !symbols.contains_key(func)
+                && call_results.program.is_some_and(|program| {
+                    !program.origin.authored_call_candidates.contains_key(&expr.id)
+                        && !program.origin.registered_call_candidates.contains_key(&expr.id)
+                });
             for (index,arg) in args.iter().enumerate() {
                 if selected_argument==Some(index)||xy_arguments.contains(&index) {continue;}
+                if builtin_json_read && ddonirang_lang::stdlib::json_read_argument_pin(arg) == Some("씨") {
+                    if !matches!(&arg.expr.kind, ExprKind::Var(_)) {
+                        return Err(static_error("E_DATA_TEXT_TYPE",
+                            "씨 받는자리에는 정적으로 해소할 씨 이름이 필요합니다", &arg.expr));
+                    }
+                    // The runtime's JSON schema resolver owns this type name.
+                    continue;
+                }
                 // RD-520: the recipe pin refers to an authored named callable,
                 // not a world variable. Only this exact pin admits a definition
                 // reference; its type and capture-free seal are checked by the
@@ -809,7 +737,7 @@ fn validate_root_statements(
                 infer_expr(condition, symbols, call_results, true)?;
                 validate_root_statements(&body.stmts, &mut symbols.clone(), call_results, true)?;
             }
-            Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
+            Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
                 validate_root_statements(&body.stmts, &mut symbols.clone(), call_results, true)?;
             }
             Stmt::ForEach {
@@ -955,7 +883,7 @@ pub(crate) fn collect_world_bindings(
             }
             Stmt::While { body, .. } | Stmt::Guard { body, .. }
             | Stmt::HookWhenBecomes { body, .. } | Stmt::HookWhile { body, .. }
-            | Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+            | Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
             | Stmt::Hook { body, .. } => collect_world_bindings(&body.stmts, &locals, names),
             Stmt::ForEach { item, body, .. } => {
                 let mut nested = locals.clone(); nested.insert(item.clone());

@@ -1,0 +1,42 @@
+{
+  "version": "v0.10.0",
+  "status": "CANDIDATE_TRANSITION_SEALED_NOT_CURRENT_INDEPENDENT_REVIEW_PENDING",
+  "internal_normative_basis": "v25.159.0",
+  "manifest_sha256": "84410751a67526561f3aab17c180fa7f595100d301ef5873cad8ebc8e11f3e49",
+  "inventory_sha256": "c4f7a69359073ead4fb7ea7aff2a0b7c5b087dee9dc7f72ee84774bdbd5e2f13",
+  "predecessor_seals": [
+    {
+      "version": "v0.9.0",
+      "path": "../v0.9.0/SPEC_SEAL_v0.9.0.json",
+      "sha256": "33de501a7ded2f215fb9d4b1ba582c8afbbb95b8ce0f90782e32589cf0221f87",
+      "files": 52
+    },
+    {
+      "version": "v0.9.1",
+      "path": "../v0.9.1/SPEC_SEAL_v0.9.1.json",
+      "sha256": "528b046aee8cd0a6caeb186f1097b35c1aa63b37cd4c7d32e400159c8c568a47",
+      "files": 4
+    },
+    {
+      "version": "v0.9.2",
+      "path": "../v0.9.2/SPEC_SEAL_v0.9.2.json",
+      "sha256": "78f3761d0b597a893104d460fe8fa4a19c7fca5d1a9c85d82bc8085f7287c3be",
+      "files": 4
+    },
+    {
+      "version": "v0.9.3",
+      "path": "../v0.9.3/SPEC_SEAL_v0.9.3.json",
+      "sha256": "cbac7a1d3615d0ac353fcde5b5223556f660b4af908a3b143d6b3b15856e6003",
+      "files": 4
+    }
+  ],
+  "product_tests": "NOT_RUN",
+  "previous_candidate_seal_sha256": "374a1e05fd3e16f09dc6c789bd395a0ea6a9d9a96fa34c26a6249254c43fb861",
+  "corrections_review_sha256": "69708a4b002411feb4b551bdd7f6b012dd044f0fdbc2676ea354f8c8746a807b",
+  "example_support_review_sha256": "8c4de3a81969eeb92bf62cf0fe5c7409bc32b9ce7423735451a3312757f5f487",
+  "base_version": "v0.9.3",
+  "base_seal_sha256": "cbac7a1d3615d0ac353fcde5b5223556f660b4af908a3b143d6b3b15856e6003",
+  "current_sha256": "d2068e516e585bc0a233b93198355b81bb5eec642d7c8163bb44bec6b270728d",
+  "pre_transition_current_sha256": "504b0a1d141fa1e0ac659e14e0830e4fcdd9b4c633bc08a0e0daa4fe7e43922d",
+  "display_baseline_review_sha256": "8a62d711bfbf06e5fd9f2f456334ed03e01da341800a59e17a9dd455571068e4"
+}

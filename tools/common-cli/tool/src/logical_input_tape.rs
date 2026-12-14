@@ -455,10 +455,11 @@ impl LogicalInputSession {
         ));
     }
     // Shared source ingress rejects BOM and retired source forms without JS lowering.
-    let program = crate::ddn_runtime::DdnProgram::from_v25_source(source, "logical-input.ddn")?;
+    let mut program = crate::ddn_runtime::DdnProgram::from_v25_source(source, "logical-input.ddn")?;
     crate::runtime_surface::prepare_supported_source_for_execution_with_program(
         source, "logical-input.ddn", &program,
     ).map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
+    program.prepare_temporary_logical_execution()?;
         Ok(Self {
             result_original_start:Some(OriginalLogicalResultStartV1{binding:binding.clone()}),
             settled: binding.initial_held.clone(), binding,

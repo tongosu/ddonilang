@@ -55,7 +55,7 @@ def verify_json_seal(spec: Path, directory: Path, version: str) -> tuple[str, in
         raise ValueError("public inventory must be a list")
     for entry in inventory:
         name = entry.get("path") if isinstance(entry, dict) else None
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or name in files:
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9가-힣_][A-Za-z0-9가-힣_.-]*", name) or name in files:
             raise ValueError("invalid or duplicate public inventory path")
         content = read(directory / name, directory)
         if entry.get("bytes") != len(content) or entry.get("sha256") != hashlib.sha256(content).hexdigest():

@@ -341,6 +341,7 @@ pub struct IdentityReferenceValueV1 {
     pub owner_space_identity:Vec<u8>,
     pub target_identity:Vec<u8>,
     pub generation:u64,
+    pub temporary_scope: Option<crate::nominal::TemporarySubjectScope>,
 }
 
 #[derive(Debug)]
@@ -1157,6 +1158,7 @@ impl StateHash {
 pub struct SubjectWorldStateV1 {
     pub subject_values: Vec<u8>,
     pub subject_custody: Vec<u8>,
+    pub temporary_scope: Option<crate::nominal::TemporarySubjectScope>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2525,7 +2527,7 @@ mod tests {
             ResourceValue::ResourceHandle(crate::ResourceHandle::from_raw(9)),
             ResourceValue::Unit(UnitValue::new(Fixed64::ONE, Unit::Second)),
             ResourceValue::BasicTensorV1(vec![255]), // trait cloning is not Tensor admission
-            ResourceValue::IdentityReference(Box::new(IdentityReferenceValueV1 { profile_version: 9, target_type_identity: vec![2], owner_space_identity: vec![3], target_identity: vec![4], generation: 8 })),
+            ResourceValue::IdentityReference(Box::new(IdentityReferenceValueV1 { profile_version: 9, target_type_identity: vec![2], owner_space_identity: vec![3], target_identity: vec![4], generation: 8, temporary_scope: None, })),
             ResourceValue::RegisteredAtom(Box::new(RegisteredAtomValueV1 { profile_version: 9, owner_registry_identity: vec![1], registered_atom_identity: vec![2], contract_profile: "unadmitted".into(), contract_version: 7, contract_snapshot_identity: vec![3], contract_sha256: [4; 32] })),
         ];
         for leaf in leaves {

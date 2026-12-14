@@ -1239,10 +1239,15 @@ impl<'a> EvalContext<'a> {
         if let Some(cached) = self.source_span_cache.borrow().get(&key) {
             return Some(cached.clone());
         }
-        let (start_line, start_col) = position_to_line_col(&origin.source, span.start);
-        let (end_line, end_col) = position_to_line_col(&origin.source, span.end);
+        let (file, site, text) = if self.program.embedded_gaji_canonical_source.is_some() {
+            self.program.embedded_original_site(*span)?
+        } else {
+            (origin.file_path.clone(), *span, origin.source.as_str())
+        };
+        let (start_line, start_col) = position_to_line_col(text, site.start);
+        let (end_line, end_col) = position_to_line_col(text, site.end);
         let result = SourceSpan {
-            file: origin.file_path.clone(),
+            file,
             start_line,
             start_col: Some(start_col),
             end_line,
@@ -1539,9 +1544,9 @@ impl<'a> EvalContext<'a> {
         // that behavior in recorded replay without inspecting or removing keys.
         if self.program.legacy_replay_display_only {
             let line_no = self.display_outputs.len().saturating_add(1).min(i64::MAX as usize) as i64;
-            self.display_outputs.push(crate::output_display::OutputDisplay {
-                madi: self.tick_id, line_no, text: display_text,
-            });
+            self.display_outputs.push(crate::output_display::CapturedOutput::from_value(
+                self.tick_id, line_no, display_text, &value,
+            ));
             return Ok(());
         }
         let mut entries = self.take_list_resource("output_log");
@@ -1571,9 +1576,9 @@ impl<'a> EvalContext<'a> {
         // The existing compatibility CLI displays None as `없음`. Keep the
         // typed value and V25 presentation unchanged; do not coerce state.
         insert(&mut row, "text", Value::String(if compatibility_none{"없음".into()}else{value_to_string(&value)}));
-        self.display_outputs.push(crate::output_display::OutputDisplay {
-            madi: self.tick_id, line_no, text: display_text,
-        });
+        self.display_outputs.push(crate::output_display::CapturedOutput::from_value(
+            self.tick_id, line_no, display_text, &value,
+        ));
         entries.push(Value::Map(row));
         self.set_resource("output_log", Value::List(entries))
     }

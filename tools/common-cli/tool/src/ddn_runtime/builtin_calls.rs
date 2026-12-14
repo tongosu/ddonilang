@@ -1115,14 +1115,20 @@ impl<'a> EvalContext<'a> {
                     }
                     match args[0] {
                         Value::List(_) => list_len(&args[0]).map_err(runtime_error),
-                        Value::String(ref text)
-                            if vc17_definition == Some(ddonirang_lang::stdlib::vc17::Definition::Giri) =>
-                        {
-                            Ok(Value::Fixed64(Fixed64::from_i64(text.graphemes(true).count() as i64)))
-                        }
                         Value::String(_) => string_len(&args[0]).map_err(runtime_error),
                         _ => Err("길이는 차림/글에만 적용됩니다".to_string().into()),
                     }
+                }),
+                builtin::글자수 | builtin::코드점수 | builtin::코드점들 => in_call_arm_frame(|| {
+                    let [text] = args.as_slice() else {
+                        return Err(format!("{func}는 글 인자 1개를 받습니다").into());
+                    };
+                    let operation = match func {
+                        builtin::코드점수 => ddonirang_lang::runtime::string_scalar_len,
+                        builtin::코드점들 => ddonirang_lang::runtime::string_scalars,
+                        _ => string_len,
+                    };
+                    operation(text).map_err(runtime_error)
                 }),
                 builtin::범위 => in_call_arm_frame(|| {
                     let (start, end, step) = match args.len() {

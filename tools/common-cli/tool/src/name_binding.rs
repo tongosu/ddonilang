@@ -521,7 +521,7 @@ impl Facts {
                 self.body(else_body);
             }
             Stmt::Repeat { body, .. }
-            | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+            | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
             | Stmt::Hook { body, .. } => self.body(body),
             Stmt::While { condition, body, .. }
             | Stmt::Guard { condition, body, .. }

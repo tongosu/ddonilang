@@ -1,6 +1,7 @@
 // lang/src/lexer.rs
 use crate::dialect::DialectConfig;
 use std::fmt;
+use unicode_normalization::UnicodeNormalization;
 
 /// Length of the existing one- or two-apostrophe identifier suffix.
 #[doc(hidden)]
@@ -425,6 +426,15 @@ pub struct Token {
     pub raw: String,
 }
 
+impl Token {
+    pub(crate) fn name(&self) -> &str {
+        match &self.kind {
+            TokenKind::Ident(name) if !unicode_normalization::is_nfc(&self.raw) => name,
+            _ => &self.raw,
+        }
+    }
+}
+
 pub struct Lexer<'a> {
     source: &'a str,
     pos: usize,
@@ -610,23 +620,20 @@ impl<'a> Lexer<'a> {
             '\u{ff01}'..='\u{ff5e}' | '、' | '。' | '〈' | '〉' | '《' | '》'
             | '「' | '」' | '『' | '』' | '【' | '】' | '〔' | '〕'
             | '〖' | '〗' | '〘' | '〙' | '〚' | '〛' | '・');
-        if let Some(profile)=self.j1_profile {
+        if self.j1_profile.is_some() {
             let start=self.pos;let ch=self.peek_char().ok_or_else(||LexError::new(start,"EOF"))?;
             if is_fullwidth_syntax(ch){return Err(LexError::new(start,"E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다"));}
             if ch=='#'&&self.source[start..].starts_with("#!"){return Err(LexError::new(start,"E_J1_DUPLICATE_HEADER"));}
-            if !ch.is_ascii()&&!ch.is_whitespace()&&!matches!(ch,'가'..='힣'|'ㄱ'..='ㅎ'|'ㅏ'..='ㅣ'){
+            if !ch.is_ascii() && !ch.is_whitespace()
+                && !is_ident_continue(ch) && !is_japanese_name_start(ch)
+            {
                 while let Some(next)=self.peek_char(){
                     if is_fullwidth_syntax(next){return Err(LexError::new(self.pos,"E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다"));}
                     if next.is_whitespace()||next.is_ascii()&&!(next.is_alphanumeric()||next=='_'){break;}
                     self.advance();
                 }
-                let raw=&self.source[start..self.pos];
-                if !profile.admits_word(raw) {
-                    self.rejected_j1_word_end = Some(self.pos);
-                    return Err(LexError::new(start, "E_J1_UNREGISTERED_SURFACE"));
-                }
-                let kind=if matches!(raw,"に"|"を"){TokenKind::Josa(raw.into())}else{TokenKind::Ident(raw.into())};
-                return Ok(Token{kind,span:Span::new(start,self.pos),raw:raw.into()});
+                self.rejected_j1_word_end = Some(self.pos);
+                return Err(LexError::new(start, "E_J1_UNREGISTERED_SURFACE"));
             }
         }
         if let Some(profile)=self.public_callable_projection.clone(){
@@ -733,6 +740,10 @@ impl<'a> Lexer<'a> {
             }
             '가'..='힣' | 'ㄱ'..='ㅎ' | 'ㅏ'..='ㅣ' => return self.read_hangul(),
             'a'..='z' | 'A'..='Z' | '_' => return self.read_ascii(),
+            ch if is_japanese_name_start(ch) => {
+                let raw = self.read_identifier_body();
+                return Ok(self.japanese_name_token(start, raw));
+            }
             ':' => {
                 self.advance();
                 if self.peek_char() == Some('=') {
@@ -947,15 +958,10 @@ impl<'a> Lexer<'a> {
 
     fn read_hangul(&mut self) -> Result<Token, LexError> {
         let start = self.pos;
-        while let Some(ch) = self.peek_char() {
-            if matches!(ch, '가'..='힣' | 'ㄱ'..='ㅎ' | 'ㅏ'..='ㅣ' | 'a'..='z' | 'A'..='Z' | '0'..='9' | '_')
-            {
-                self.advance();
-            } else {
-                break;
-            }
+        let text = self.read_identifier_body();
+        if text.chars().any(is_japanese_name_start) {
+            return Ok(self.japanese_name_token(start, text));
         }
-        let text = &self.source[start..self.pos];
         if text == "글무늬" {
             let checkpoint = self.pos;
             self.skip_inline_whitespace();
@@ -1488,16 +1494,37 @@ impl<'a> Lexer<'a> {
         Err(LexError::new(start, "짜임 블록이 닫히지 않았습니다"))
     }
 
-    fn read_ascii(&mut self) -> Result<Token, LexError> {
+    fn read_identifier_body(&mut self) -> &'a str {
         let start = self.pos;
+        let mut after_kana = false;
         while let Some(ch) = self.peek_char() {
-            if is_ident_continue(ch) {
-                self.advance();
-            } else {
+            let continuation = self.pos > start
+                && (matches!(ch, 'ー' | '々' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ')
+                    || after_kana && matches!(ch, '\u{3099}' | '\u{309a}'));
+            if !is_ident_continue(ch) && !is_japanese_name_start(ch) && !continuation {
                 break;
             }
+            self.advance();
+            after_kana = is_kana_letter(ch);
         }
-        let text = &self.source[start..self.pos];
+        &self.source[start..self.pos]
+    }
+
+    fn japanese_name_token(&self, start: usize, raw: &str) -> Token {
+        let kind = if self.j1_profile.is_some() && matches!(raw, "に" | "を") {
+            TokenKind::Josa(raw.into())
+        } else {
+            TokenKind::Ident(raw.nfc().collect())
+        };
+        Token { kind, raw: raw.into(), span: Span::new(start, self.pos) }
+    }
+
+    fn read_ascii(&mut self) -> Result<Token, LexError> {
+        let start = self.pos;
+        let text = self.read_identifier_body();
+        if text.chars().any(is_japanese_name_start) {
+            return Ok(self.japanese_name_token(start, text));
+        }
         let mut lexeme = text.to_string();
         if let Some(canon) = self.dialect.canonicalize_keyword(text) {
             lexeme = canon.to_string();
@@ -1678,6 +1705,21 @@ impl<'a> Lexer<'a> {
 
 fn is_josa_tail_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_' || ch == '-'
+}
+
+// RD-482 B⑤. Use only the kana and unified Han ranges, intersected with the
+// Unicode 17 XID table. Compatibility normalization is not name admission.
+fn is_japanese_name_start(ch: char) -> bool {
+    is_kana_letter(ch)
+        || (matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{20000}'..='\u{2ee5f}' | '\u{30000}'..='\u{3347f}')
+            && unicode_ident::is_xid_start(ch))
+}
+
+fn is_kana_letter(ch: char) -> bool {
+    matches!(ch, '\u{3041}'..='\u{3096}' | '\u{309f}' | '\u{30a1}'..='\u{30fa}'
+        | '\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{1aff0}'..='\u{1b16f}')
+        && unicode_ident::is_xid_start(ch)
 }
 
 pub(crate) fn is_ident_continue(ch: char) -> bool {

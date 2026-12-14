@@ -19,6 +19,9 @@ pub struct ResolvedSumBranch {
 /// not a registered identity or authority; the caller resolves source-visible
 /// user declarations before consulting the builtin owner.
 pub const DATA_TEXT_FAILURE: &str = "자료글실패씨";
+
+/// The declared pin shared by the applied 맺음 failure branch and its producers.
+pub const RESULT_FAILURE_PIN: &str = "까닭";
 pub const CSV_READ_RESULT: &str = "씨에스브이읽기씨";
 pub const RNG_STATE: &str = "결정난수상태씨";
 // NUL cannot be spelled as a source branch. State has no public constructor.
@@ -79,7 +82,7 @@ pub fn resolve_applied_sum_owner(kind:&TypeRef,span:Span)->Result<ResolvedApplie
     let args=vec![value.clone(),error.cloned().unwrap_or_else(||TypeRef::Named("글".into()))];
     let branches=vec![
         ResolvedSumBranch{name:"잘됨".into(),payload:vec![SumBranchPayload{binder:"값".into(),binder_span:span,type_ref:args[0].clone()}]},
-        ResolvedSumBranch{name:"안됨".into(),payload:vec![SumBranchPayload{binder:"이유".into(),binder_span:span,type_ref:args[1].clone()}]},
+        ResolvedSumBranch{name:"안됨".into(),payload:vec![SumBranchPayload{binder:RESULT_FAILURE_PIN.into(),binder_span:span,type_ref:args[1].clone()}]},
     ];
     let type_ref=TypeRef::Applied{name:"맺음".into(),args};
     let key=crate::runtime::format_type_ref(&type_ref);

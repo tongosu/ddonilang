@@ -595,6 +595,7 @@ pub enum Stmt {
         deferred: bool,
         deferred_span: Option<Span>,
         keep_on_failure: Option<Span>,
+        right_arrow: bool,
     },
     /// A produced value written to an already-addressed writable place.
     /// This is deliberately not a reverse spelling of `Mutate`: `producer ->
@@ -684,6 +685,8 @@ pub enum Stmt {
         condition: Expr,
         then_body: Body,
         else_body: Option<Body>,
+        // The else body contains one source-level continuation, without braces.
+        else_is_chain: bool,
     },
     Try {
         id: NodeId,
@@ -757,6 +760,8 @@ pub enum Stmt {
         condition: Expr,
         body: Body,
     },
+    /// RD-713 source scope. Execution uses the surrounding commit boundary.
+    RequiredBlock { id: NodeId, span: Span, mood: Mood, body: Body, single: bool },
     BeatBlock {
         id: NodeId,
         span: Span,
@@ -811,6 +816,7 @@ pub struct Expr {
     /// In particular `1` and `1.0` must not be distinguished by Fixed64 bits.
     pub numeric_literal_source: Option<NumericLiteralSource>,
     pub(crate) source_unary_minus: bool,
+    pub required_call: bool,
     /// Original grouping delimiters for source presentation only. Runtime and
     /// diagnostic node spans keep their established bounds. Not serialized.
     pub(crate) source_group_span: Option<Span>,
@@ -1157,7 +1163,7 @@ pub struct Modifier {
 
 impl Expr {
     pub fn new(id: NodeId, span: Span, kind: ExprKind) -> Self {
-        Self { id, span, kind, numeric_literal_source: None, source_unary_minus: false, source_group_span: None }
+        Self { id, span, kind, numeric_literal_source: None, source_unary_minus: false, source_group_span: None, required_call: false }
     }
 
     /// Parser-owned negation evidence; synthetic zero is not a source literal.
@@ -1190,6 +1196,11 @@ impl RegisteredPublicCallSite {
 }
 
 impl OriginMap {
+    /// Name ranges of call expressions in the authored source, before linking.
+    pub fn authored_call_name_spans(&self) -> impl Iterator<Item = Span> + '_ {
+        self.authored_call_name_spans.values().copied()
+    }
+
     pub fn registered_public_sites(&self) -> &[RegisteredPublicCallSite] {
         &self.registered_public_sites
     }

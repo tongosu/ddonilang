@@ -20,8 +20,8 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang worker: 프레임 JSON-RPC 표준 입출력\n\
   ddonilang canon <원문.ddn> --글판 <프로필> --emit maegim-control-json|guseong-flat-json\n\
   ddonilang 작품자료 실행 <준비된_작품.json> --마디수 1\n\
-일반 실행: 등록 파일 없이 실행마다 임시 정체를 새로 만듭니다.\n\
-  이름씨·원자·임자를 쓰면 같은 원문·입력도 실행 간 state_hash가 다를 수 있습니다.\n\
+일반 실행: 이름씨·원자·임자의 임시 정체는 논리 원문과 실행 글판, 발급 순서를 따릅니다.\n\
+  같은 입력과 발급 순서를 재현하면 식별값이 같습니다. 가리킴은 발급한 실행에서만 쓸 수 있습니다.\n\
   결정론: 같은 초기 정체·입력·난수 상태 등 필요한 문맥을 담은 기록 재생 → 같은 결과.\n\
   입력 기록 하나만으로 모든 재생 문맥이 보존되지는 않습니다.\n\
   저장한 작품은 보존된 정체를 그대로 사용합니다. 임시 정체를 저장·내보내는 권한은 생기지 않습니다.\n\
@@ -1666,6 +1666,13 @@ fn pretty_json(value: &ddonirang_tool::runtime_surface::RuntimeJsonOutput) -> Re
 }
 
 fn human_run_output(summary: &ddonirang_tool::serde_json::Value) -> Result<String, ExecutionError> {
+    human_run_output_with_overrides(summary, &std::collections::BTreeMap::new())
+}
+
+fn human_run_output_with_overrides(
+    summary: &ddonirang_tool::serde_json::Value,
+    overrides: &std::collections::BTreeMap<i64, String>,
+) -> Result<String, ExecutionError> {
     let display = summary.get("output_display").filter(|projection|
         projection["schema"] == "ddn.output-display.v1");
     let output_log = summary
@@ -1677,8 +1684,11 @@ fn human_run_output(summary: &ddonirang_tool::serde_json::Value) -> Result<Strin
         let original = value
             .as_str()
             .ok_or_else(|| ExecutionError::runtime("E_CLI_OUTPUT_LOG_INVALID"))?;
-        let text = display.and_then(|projection| projection["texts"].get(index))
-            .and_then(ddonirang_tool::serde_json::Value::as_str).unwrap_or(original);
+        let text = i64::try_from(index).ok().and_then(|index| index.checked_add(1))
+            .and_then(|line| overrides.get(&line)).map(String::as_str)
+            .or_else(|| display.and_then(|projection| projection["texts"].get(index))
+                .and_then(ddonirang_tool::serde_json::Value::as_str))
+            .unwrap_or(original);
         output.push_str(text);
         output.push('\n');
     }
@@ -2146,6 +2156,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 return execute_control_input(&command, &source);
             }
             let prepared = prepare_host_resources_for_cli(&command.host_resources, &outputs)?;
+            let mut human_integer_overrides = std::collections::BTreeMap::new();
             let summary = if let Some(entry) = &command.bogae_entry {
                 ddonirang_tool::runtime_surface::run_summary_with_bogae_entry(
                     &source,&path,command.requested_madi,&command.source_profile,entry,
@@ -2158,6 +2169,13 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                     Some(&command.source_profile),
                     prepared,
                 )
+            } else if !command.json_stdout && command.source_profile == "v1-core-v25-ja-base-r1" {
+                ddonirang_tool::runtime_surface::run_j1_summary_for_human_output(
+                    &source, &path, command.requested_madi,
+                ).map(|(summary, overrides)| {
+                    human_integer_overrides = overrides;
+                    summary
+                })
             } else {
                 ddonirang_tool::runtime_surface::run_summary_from_supported_source_profile(
                     &source,
@@ -2172,7 +2190,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             let output = if command.json_stdout {
                 summary_json.clone()
             } else {
-                human_run_output(&summary)?
+                human_run_output_with_overrides(&summary, &human_integer_overrides)?
             };
             publish_invocation_artifacts(
                 &command.host_resources,

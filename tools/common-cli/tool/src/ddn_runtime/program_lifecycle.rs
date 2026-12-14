@@ -46,7 +46,7 @@ impl DdnProgram {
                     let expected=ddonirang_lang::sum_owner::resolve_applied_sum_owner(type_ref,ddonirang_lang::Span{start:0,end:0})
                         .map_err(|_|ddonirang_lang::runtime::TypeMismatchDetail{expected:"맺음".into(),actual:ddonirang_lang::runtime::value_type_name(value)})?;
                     if let Value::SumBranch{owner,branch,payload}=value {
-                        let selected=match branch.as_str(){"잘됨"=>Some(("값",0)),"안됨"=>Some(("이유",1)),_=>None};
+                        let selected=match branch.as_str(){"잘됨"=>Some(("값",0)),"안됨"=>Some((ddonirang_lang::sum_owner::RESULT_FAILURE_PIN,1)),_=>None};
                         if let Some((pin,index))=selected {
                             if owner==&expected.key&&payload.len()==1 {
                                 if let Some(child)=payload.get(pin){pending.push((child,&args[index]));continue;}
@@ -124,6 +124,11 @@ impl DdnProgram {
         }
         Ok(())
     }
+    pub(crate) fn prepare_temporary_logical_execution(&mut self) -> Result<(), String> {
+        self.temporary_source_profile[0] = crate::logical_input_tape::LOGICAL_INPUT_PROFILE;
+        self.prepare_temporary_source_execution()
+    }
+
     pub(crate) fn prepare_temporary_source_execution(&mut self)->Result<(),String>{
         if self.saved_project_sources.is_some()||self.temporary_registration.is_some()||self.nominal_source_registration.is_some(){return Ok(())}
         let Some(context)=crate::authored_project::registration::temporary::TemporaryRegisteredSource::prepare(self)? else{return Ok(())};
@@ -624,6 +629,14 @@ impl DdnProgram {
             return Err("E_HISTORICAL_ASYNC_MIGRATION_EXECUTION_FORBIDDEN: migration evidence mode cannot enter product execution".to_string());
         }
         let source = source_capture.as_ref().map_or(source, |sealed| sealed.text());
+        let temporary_source_profile = [
+            if j1_profile.is_some() {
+                ddonirang_lang::ddl::J1_SOURCE_PROFILE
+            } else {
+                V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY
+            },
+            age_target.label(),
+        ];
         if j1_profile.is_none() && first_callable_context.is_none() && public_callable_context.is_none() {
             if first_callable_header_requires_context(source) {
                 return Err("E_MULTILANG_CONTEXT_REQUIRED: 日本語の原本・DDL・登録文脈が必要です".into());
@@ -639,20 +652,54 @@ impl DdnProgram {
         } else {
             preprocess_source_for_parse(&meta_parse.stripped)?
         };
-        let prepared = if v25 {
+        let unlinked = if v25 {
             cleaned
         } else {
             ddonirang_lang::preprocess_frontdoor_source(&cleaned)
+        };
+        let embedded = if v25 && mode == ParseMode::Strict && source_capture.is_some()
+            && first_callable_context.is_none() && public_callable_context.is_none()
+            && logic_context.is_none() && linked_logic.is_none()
+        {
+            crate::local_project::prepare_embedded_gaji_source(&unlinked, file_path, j1_profile).map_err(|error| {
+                let mut diagnostic = error.into_execution_diagnostic();
+                if diagnostic.source_path == file_path {
+                    diagnostic.span = diagnostic.span.map(|(start, end)| (
+                        captured_source_offset(source, meta_parse.meta_lines, start),
+                        captured_source_offset(source, meta_parse.meta_lines, end),
+                    ));
+                }
+                let message = diagnostic.to_string();
+                if let Some(slot) = diagnostic_out.as_deref_mut() { *slot = Some(diagnostic); }
+                message
+            })?
+        } else { None };
+        let prepared = embedded.as_ref().map_or(unlinked.as_str(), |(link, _)| link.source.as_str());
+        let original_location = |start: usize, end: usize| {
+            let (path, span) = match &embedded {
+                Some((link, _)) => link.original_span(ddonirang_lang::Span::new(start, end)).ok()?,
+                None => (file_path.to_string(), ddonirang_lang::Span::new(start, end)),
+            };
+            let range = if path == file_path && v25 {
+                (captured_source_offset(source, meta_parse.meta_lines, span.start),
+                 captured_source_offset(source, meta_parse.meta_lines, span.end))
+            } else { (span.start, span.end) };
+            Some((path, range))
         };
         // Retain the actual parser/canonical failure before the legacy String
         // boundary. Caller-owned storage cannot outlive or leak into a next run.
         let mut parse_failure=|error:ddonirang_lang::ParseError|{
             let registration_unavailable =
                 error.code() == ddonirang_lang::STRUCTURE_PROFILE_REGISTRY_UNAVAILABLE;
+            let location = original_location(error.span.start, error.span.end);
             let message = if registration_unavailable {
                 error.message.clone()
+            } else if let Some((_, (start, end))) = location.as_ref().filter(|(path, _)| embedded.is_some() && path == file_path) {
+                format_parse_error(source, &ddonirang_lang::ParseError {
+                    span: ddonirang_lang::Span::new(*start, *end), message: error.message.clone(),
+                })
             } else {
-                format_parse_error(&prepared, &error)
+                format_parse_error(prepared, &error)
             };
             if let Some(slot)=diagnostic_out.as_deref_mut(){
                 let code=if j1_profile.is_some(){error.j1_source_code()}else{error.code()};
@@ -660,12 +707,10 @@ impl DdnProgram {
                 diagnostic.code=code;if let Some(cause)=diagnostic.cause.as_mut(){cause.code=code;}
                 // Metadata stripping retains lines but removes header bytes. Project
                 // actual parser coordinates back to the captured original without reparsing.
-                if v25 {
-                    if let Some((start,end))=diagnostic.span {
-                        diagnostic.span=Some((captured_source_offset(source,meta_parse.meta_lines,start),
-                            captured_source_offset(source,meta_parse.meta_lines,end)));
-                    }
-                    if let Some(cause)=diagnostic.cause.as_mut(){cause.span=diagnostic.span;}
+                if let Some((path, range)) = location {
+                    diagnostic = diagnostic.remap_source(path, range);
+                } else if embedded.is_some() {
+                    diagnostic.span = None;
                 }
                 diagnostic.message = message.clone();
                 if !registration_unavailable {
@@ -727,8 +772,15 @@ impl DdnProgram {
         if (first_callable_context.is_some()||public_callable_context.is_some()) && !ast_fields.is_empty() {
             return Err("E_MULTILANG_OBSERVATION_SCOPE_UNSUPPORTED: 첫 함수의 관찰 의존 공급 범위를 벗어났습니다".into());
         }
-        let original_fields = if v25 {
-            source_validation::original_public_observation_fields_v25(source, &prepared, &ast_fields)?
+        let original_fields = if embedded.is_some() {
+            ast_fields.iter().map(|field| {
+                let (_, (start, end)) = original_location(field.name_span.start, field.name_span.end)
+                    .filter(|(path, (start, end))| path == file_path && source.get(*start..*end) == Some(field.name.as_str()))
+                    .ok_or("E_BOIM_SOURCE_REF_MISMATCH: 공개 관찰 필드를 사용자 원문 위치와 연결할 수 없습니다")?;
+                Ok(OriginalObservationFieldRef { name: field.name.clone(), start, end })
+            }).collect::<Result<Vec<_>, String>>()?
+        } else if v25 {
+            source_validation::original_public_observation_fields_v25(source, prepared, &ast_fields)?
         } else {
             scan_original_public_observation_fields(source)?
         };
@@ -787,8 +839,9 @@ impl DdnProgram {
                 .map_err(|error|{
                     if let (Some(slot),Some(mut diagnostic))=(diagnostic_out.as_deref_mut(),numeric_failure){
                         if let Some((start,end))=diagnostic.span{
-                            diagnostic.span=Some((captured_source_offset(source,meta_parse.meta_lines,start),
-                                captured_source_offset(source,meta_parse.meta_lines,end)));
+                            if let Some((path, range)) = original_location(start, end) {
+                                diagnostic = diagnostic.remap_source(path, range);
+                            } else { diagnostic.span = None; }
                         }
                         let message=diagnostic.message.clone();*slot=Some(diagnostic);return message;
                     }
@@ -802,8 +855,9 @@ impl DdnProgram {
                         if let Some(slot)=diagnostic_out.as_deref_mut() {
                             if let Some(mut diagnostic)=crate::source_analysis::existing_static_rejection_diagnostic(&program,file_path,None) {
                                 if let Some((start,end))=diagnostic.span {
-                                    diagnostic.span=Some((captured_source_offset(source,meta_parse.meta_lines,start),
-                                        captured_source_offset(source,meta_parse.meta_lines,end)));
+                                    if let Some((path, range)) = original_location(start, end) {
+                                        diagnostic = diagnostic.remap_source(path, range);
+                                    } else { diagnostic.span = None; }
                                 }
                                 let message=diagnostic.message.clone();*slot=Some(diagnostic);message
                             } else {error}
@@ -851,8 +905,10 @@ impl DdnProgram {
             public_callable_context,public_callable_authored_owner:None,public_callable_canonical_source,
             source_identity,
             source_capture,
-            linked_entry_source: None,
-            linked_compiler_text: None,
+            temporary_source_profile,
+            linked_entry_source: embedded.as_ref().and_then(|(link, _)| link.linked_entry_source.clone()),
+            linked_compiler_text: embedded.as_ref().map(|(link, _)| Arc::from(link.source.as_str())),
+            embedded_gaji_canonical_source: embedded.map(|(_, canonical)| canonical),
             first_callable_context,
             first_callable_authored_owner: None,
             first_callable_canonical_source,
@@ -933,6 +989,10 @@ impl DdnProgram {
         self.source_capture.as_ref()
     }
 
+    pub(crate) fn temporary_source_context(&self) -> (&str, [&'static str; 2]) {
+        (&self.public_observation_logical_path, self.temporary_source_profile)
+    }
+
     pub(crate) fn linked_entry_source(&self) -> Option<&Arc<crate::local_project::LinkedEntrySource>> {
         self.linked_entry_source.as_ref()
     }
@@ -942,16 +1002,34 @@ impl DdnProgram {
             .or(self.linked_compiler_text.as_deref())
     }
 
+    pub(super) fn embedded_original_site(
+        &self, span: ddonirang_lang::Span,
+    ) -> Option<(String, ddonirang_lang::Span, &str)> {
+        self.embedded_gaji_canonical_source.as_ref()?;
+        let link = self.linked_entry_source()?;
+        let (path, mut original) = link.original_span(span).ok()?;
+        let text = if path == link.entry_path() {
+            let text = self.sealed_source_capture()?.text();
+            let meta = split_file_meta(text);
+            original.start = captured_source_offset(text, meta.meta_lines, original.start);
+            original.end = captured_source_offset(text, meta.meta_lines, original.end);
+            text
+        } else {
+            link.original_text(&path)?
+        };
+        text.get(original.start..original.end)?;
+        Some((path, original, text))
+    }
+
     pub(crate) fn entry_snapshot_read(&self) -> Result<crate::source_snapshot_admission::invocation_read::SourceSnapshotRead<'_>, String> {
         use crate::source_snapshot_admission::invocation_read::SourceSnapshotRead;
         if let Some(sources) = self.sealed_project_sources() {
             return Ok(SourceSnapshotRead::for_saved_entry(sources));
         }
-        let entry = match &self.linked_entry_source {
-            Some(source) => source.capture()?,
-            None => self.sealed_source_capture().ok_or(
-                "E_SOURCE_SNAPSHOT_ENTRY_REQUIRED: 봉인된 실제 입구 원문이 필요합니다",
-            )?,
+        let entry = match (self.sealed_source_capture(), &self.linked_entry_source) {
+            (Some(capture), _) => capture,
+            (None, Some(source)) => source.capture()?,
+            (None, None) => return Err("E_SOURCE_SNAPSHOT_ENTRY_REQUIRED: 봉인된 실제 입구 원문이 필요합니다".into()),
         };
         Ok(SourceSnapshotRead::new(entry))
     }
@@ -989,6 +1067,7 @@ impl DdnProgram {
     pub fn canonical_ddn(&self) -> String {
         if let Some(source)=&self.public_callable_canonical_source{return source.clone();}
         if let Some(source) = &self.first_callable_canonical_source { return source.clone(); }
+        if let Some(source) = &self.embedded_gaji_canonical_source { return source.clone(); }
         ddonirang_lang::normalize(&self.program, ddonirang_lang::NormalizationLevel::N1)
     }
 

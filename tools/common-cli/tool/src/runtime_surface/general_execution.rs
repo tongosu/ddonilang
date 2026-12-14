@@ -8,7 +8,7 @@ pub fn run_summary_from_source_with_initial_state(
     initial:&BTreeMap<String,crate::runtime_initial_state::InitialStateValue>,
 )->Result<JsonValue,String> {
     run_summary_with_general_input_supplier(source,path,ticks,None,None,None,None,tape,
-        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,Some(initial), LegacyCliEvidence::None, None, None)
+        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,Some(initial), LegacyCliEvidence::None, None, None, None)
         .map_err(|error|error.to_json_value().to_string())
 }
 
@@ -55,7 +55,7 @@ pub(super) fn run_general_input_prefix_with_evidence(
         &preparation.source,&preparation.target_path,Some(requested_ticks),project_text_registry,None,Some(age),
         Some(profile),input_tape,base_seed,owned.sources().entry_declaration().name(),
         None,true,input_snapshots,None,None,Some(artifact),Some(&mut rows),Some(&owned),Some(GeneralExecutionCollector{destination:&mut execution,source:replay_source,replay_observer:None}),subject_bootstrap,
-    None, LegacyCliEvidence::None, None, None).map_err(|error|error.to_json_value().to_string())?;
+    None, LegacyCliEvidence::None, None, None, None).map_err(|error|error.to_json_value().to_string())?;
     let result = GeneralSuccessfulInputPrefix { owned, rows, base_seed, summary:RuntimeJsonOutput::new(summary),
         execution:execution.ok_or("E_PROJECT_RUNTIME_GENERAL_BOUNDARY: 성공 실행 상태가 없습니다")?,
         construction:GeneralInputConstruction {requested_ticks,age,subject_bootstrap:subject_bootstrap.cloned(),
@@ -414,7 +414,7 @@ pub(super) fn run_summary_from_source_with_authored_bogae(
     run_summary_with_general_input_supplier(source,file_path,requested_ticks,
         project_asset_registry,standard_limits,age_target,source_profile,input_tape,
         rng_base_seed,update_name,live_input,named_entry_after_definitions,
-        input_snapshots,param_overrides,bogae_entry,authored_artifact,None,None,None,None,None, LegacyCliEvidence::None, None, None)
+        input_snapshots,param_overrides,bogae_entry,authored_artifact,None,None,None,None,None, LegacyCliEvidence::None, None, None, None)
 }
 
 /// Optional internal supplier shares the actual product loop. Public summaries
@@ -437,6 +437,7 @@ pub(super) fn run_summary_with_general_input_supplier(
     mut legacy_evidence: LegacyCliEvidence<'_>,
     mut legacy_latency: Option<&mut LegacyInputLatency<'_>>,
     linked_entry_source: Option<Arc<crate::local_project::LinkedEntrySource>>,
+    human_integer_overrides: Option<&mut BTreeMap<i64, String>>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
     let mut staged_inputs = Vec::new();
     let initial_state=initial_state.filter(|values|!values.is_empty());
@@ -875,6 +876,7 @@ pub(super) fn run_summary_with_general_input_supplier(
     let mut last_bogae_projection = None;
     let mut last_table_selections = crate::bogae_projection::BoundTableSelections::default();
     let mut display_outputs = Vec::new();
+    let mut integer_rationals = BTreeMap::new();
     let mut observation_frames = preflight_observation_frames(&runner, effective_ticks as usize)
         .map_err(|failure| {
             work_cost_failure_diagnostic(failure, file_path, "resource_preflight")
@@ -1006,9 +1008,17 @@ pub(super) fn run_summary_with_general_input_supplier(
         if let Some(texts) = project_display.as_mut() {
             texts.extend(output.display_outputs.iter().map(|row| row.text.clone()));
         }
+        if human_integer_overrides.is_some() {
+            crate::output_display::record_integer_rationals(
+                &mut integer_rationals, &output.display_outputs, &output.integer_rational_outputs,
+            );
+        }
         display_outputs.extend(output.display_outputs);
         if !display_outputs.is_empty() {
             crate::output_display::retain_current(&mut display_outputs, &serialize_world_resources(world.world()));
+        }
+        if !integer_rationals.is_empty() {
+            crate::output_display::retain_integer_rationals(&mut integer_rationals, &display_outputs);
         }
         let input_json = serialize_input_snapshot(&input, Some(rng_base_seed));
         input_receipts.push(actual_receipt);
@@ -1061,6 +1071,11 @@ pub(super) fn run_summary_with_general_input_supplier(
             world=candidate;
             if let Some(latency) = legacy_latency.as_deref_mut() {
                 latency.retain_committed_contract_evidence(sink.diag_events, &output.contract_condition_spans);
+            }
+            if human_integer_overrides.is_some() {
+                crate::output_display::record_integer_rationals(
+                    &mut integer_rationals, &output.display_outputs, &output.integer_rational_outputs,
+                );
             }
             display_outputs.extend(output.display_outputs);
             crate::output_display::retain_current(&mut display_outputs,&serialize_world_resources(world.world()));
@@ -1380,6 +1395,9 @@ pub(super) fn run_summary_with_general_input_supplier(
         );
     }
     let summary = finalize_run_summary_result_artifact(summary, &mut runner, file_path)?;
+    if let Some(destination) = human_integer_overrides {
+        *destination = crate::output_display::integer_rational_overrides(&integer_rationals, &display_outputs);
+    }
     if let Some(destination) = successful_inputs { *destination = staged_inputs; }
     if let Some(collector) = completed_execution { *collector.destination = Some(GeneralCompletedExecution { runner, world, next_tick:tick_id,result:result_collector,saved_runtime:None }); }
     Ok(summary)
@@ -1464,6 +1482,6 @@ pub(crate) fn run_observed_replay_input(
     run_summary_with_general_input_supplier(source,path,Some(ticks),None,None,None,None,None,
         inputs[0].rng_seed,DEFAULT_UPDATE_NAME,None,false,Some(inputs),None,None,None,None,None,
         Some(GeneralExecutionCollector{destination:&mut execution,source:None,
-            replay_observer:Some(ReplayFrameObserver{controls,on_commit:observe})}),None,None, LegacyCliEvidence::None, None, None)
+            replay_observer:Some(ReplayFrameObserver{controls,on_commit:observe})}),None,None, LegacyCliEvidence::None, None, None, None)
         .map_err(|e|e.to_json_value().to_string())
 }

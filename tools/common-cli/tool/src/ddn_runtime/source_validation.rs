@@ -229,7 +229,7 @@ fn collect_v1_core_named_calls_stmts(
                 }
                 collect_v1_core_named_calls_body(else_body, alias_owner, calls);
             }
-            Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
+            Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
                 collect_v1_core_named_calls_body(body, alias_owner, calls)
             }
             Stmt::While {
@@ -463,7 +463,7 @@ pub(super) fn validate_v25_known_infix_operand_types(program: &CanonProgram) -> 
                 validate_stmts(&else_body.stmts, &mut bindings.clone())?;
             }
                 Stmt::Repeat { body, .. }
-                | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+                | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
                 | Stmt::Hook { body, .. }
                 | Stmt::Quantifier { body, .. } => {
                     validate_stmts(&body.stmts, &mut bindings.clone())?
@@ -838,7 +838,7 @@ fn collect_public_observation_fields_stmts<'a>(
                 }
                 collect_public_observation_fields_body(else_body, fields);
             }
-            Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
+            Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
                 collect_public_observation_fields_body(body, fields);
             }
             Stmt::While {
@@ -1411,7 +1411,7 @@ fn stmt_regex_feature(stmt: &Stmt) -> Option<&'static str> {
         Stmt::ForEach { iterable, body, .. } => {
             expr_regex_feature(iterable).or_else(|| body_regex_feature(body))
         }
-        Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_regex_feature(body),
+        Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_regex_feature(body),
         Stmt::HookWhenBecomes {
             condition, body, ..
         }
@@ -1520,7 +1520,7 @@ fn stmt_assertion_feature(stmt: &Stmt) -> Option<&'static str> {
         Stmt::ForEach { iterable, body, .. } => {
             expr_assertion_feature(iterable).or_else(|| body_assertion_feature(body))
         }
-        Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_assertion_feature(body),
+        Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_assertion_feature(body),
         Stmt::HookWhenBecomes {
             condition, body, ..
         }
@@ -1630,7 +1630,7 @@ fn stmt_state_machine_feature(stmt: &Stmt) -> Option<&'static str> {
         Stmt::ForEach { iterable, body, .. } => {
             expr_state_machine_feature(iterable).or_else(|| body_state_machine_feature(body))
         }
-        Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_state_machine_feature(body),
+        Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_state_machine_feature(body),
         Stmt::HookWhenBecomes {
             condition, body, ..
         }
@@ -1711,7 +1711,7 @@ fn stmt_quantifier_feature(stmt: &Stmt) -> Option<&'static str> {
         Stmt::Repeat { body, .. } => body_quantifier_feature(body),
         Stmt::While { body, .. } => body_quantifier_feature(body),
         Stmt::ForEach { body, .. } => body_quantifier_feature(body),
-        Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_quantifier_feature(body),
+        Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => body_quantifier_feature(body),
         Stmt::HookWhenBecomes { body, .. } | Stmt::HookWhile { body, .. } => {
             body_quantifier_feature(body)
         }

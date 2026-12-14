@@ -2,16 +2,44 @@
 //! or identity issuers. The shared runtime must bind every ID/type to its
 //! recorded catalog before construction or restoration becomes usable.
 use crate::platform::{RecordFieldType, ResourceValue};
+use std::{fmt, sync::Arc};
+
+/// In-memory authority to use deterministic temporary subject identities in
+/// one invocation. Canonical encoders never write this marker.
+#[derive(Clone)]
+pub struct TemporarySubjectScope(Arc<()>);
+
+impl TemporarySubjectScope {
+    pub fn new() -> Self {
+        Self(Arc::new(()))
+    }
+}
+
+impl fmt::Debug for TemporarySubjectScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TemporarySubjectScope")
+    }
+}
+
+impl PartialEq for TemporarySubjectScope {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TemporarySubjectScope {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NominalSlotTableV1 {
     name_type_identity: [u8; 32],
     body: Vec<u8>,
     node_count: usize,
+    temporary_scope: Option<TemporarySubjectScope>,
+    has_unscoped_subject: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NominalCarrierError { LimitExceeded, DuplicateOrUnsortedSlot, SubjectPayloadInValue }
+pub enum NominalCarrierError { LimitExceeded, DuplicateOrUnsortedSlot, SubjectPayloadInValue, ForeignTemporaryScope }
 
 impl NominalSlotTableV1 {
     /// Takes resolved slots in exact SlotID order, not declaration spelling.
@@ -33,6 +61,8 @@ impl NominalSlotTableV1 {
         // Preflight all children before allocating the output; a bounded probe
         // uses the same canonical writer and a shared materialization budget.
         let mut length = 42usize; // version + NameTypeID + slot count
+        let mut temporary_scope: Option<TemporarySubjectScope> = None;
+        let mut has_unscoped_subject = false;
         for (_, kind, child) in slots {
             let (type_length, type_nodes) = kind.canonical_measure(byte_limit, remaining_nodes).ok_or(Error::LimitExceeded)?;
             remaining_nodes = remaining_nodes.checked_sub(type_nodes).ok_or(Error::LimitExceeded)?;
@@ -40,13 +70,34 @@ impl NominalSlotTableV1 {
             remaining_nodes = remaining_nodes.checked_sub(child_nodes).ok_or(Error::LimitExceeded)?;
             let mut pending = vec![child];
             while let Some(value) = pending.pop() {
-                match value {
+                let scope = match value {
                     ResourceValue::SubjectPayloadV1(_) => return Err(Error::SubjectPayloadInValue),
-                    ResourceValue::List(items) | ResourceValue::Tuple { items, .. } => pending.extend(items),
-                    ResourceValue::Set(items) => pending.extend(items.values()),
-                    ResourceValue::Map(items) => for entry in items.values() { pending.push(&entry.key); pending.push(&entry.value); },
-                    ResourceValue::Record { fields, .. } => pending.extend(fields.values()),
-                    _ => {},
+                    ResourceValue::SubjectHandleV1(handle) => {
+                        has_unscoped_subject |= handle.temporary_scope.is_none();
+                        handle.temporary_scope.as_ref()
+                    }
+                    ResourceValue::IdentityReference(reference) => {
+                        has_unscoped_subject |= reference.temporary_scope.is_none();
+                        reference.temporary_scope.as_ref()
+                    }
+                    ResourceValue::NominalValueV1(table) => {
+                        has_unscoped_subject |= table.has_unscoped_subject;
+                        table.temporary_scope.as_ref()
+                    }
+                    ResourceValue::List(items) | ResourceValue::Tuple { items, .. } => { pending.extend(items); None }
+                    ResourceValue::Set(items) => { pending.extend(items.values()); None }
+                    ResourceValue::Map(items) => {
+                        for entry in items.values() { pending.push(&entry.key); pending.push(&entry.value); }
+                        None
+                    }
+                    ResourceValue::Record { fields, .. } => { pending.extend(fields.values()); None }
+                    _ => None,
+                };
+                if let Some(scope) = scope {
+                    if temporary_scope.as_ref().is_some_and(|current| current != scope) {
+                        return Err(Error::ForeignTemporaryScope);
+                    }
+                    temporary_scope.get_or_insert_with(|| scope.clone());
                 }
             }
             length = length.checked_add(48).and_then(|n| n.checked_add(type_length))
@@ -66,12 +117,19 @@ impl NominalSlotTableV1 {
             child.encode_canon(&mut body);
         }
         debug_assert_eq!(body.len(), length);
-        Ok(Self { name_type_identity, body, node_count:node_budget-remaining_nodes })
+        Ok(Self { name_type_identity, body, node_count:node_budget-remaining_nodes,
+            temporary_scope, has_unscoped_subject })
     }
 
     pub fn name_type_identity(&self) -> &[u8; 32] { &self.name_type_identity }
     pub fn canonical_body(&self) -> &[u8] { &self.body }
     pub fn node_count(&self) -> usize { self.node_count }
+    pub fn belongs_to_subject_scope(&self, owner: Option<&TemporarySubjectScope>) -> bool {
+        match owner {
+            Some(owner) => !self.has_unscoped_subject && self.temporary_scope.as_ref().is_none_or(|scope| scope == owner),
+            None => self.temporary_scope.is_none(),
+        }
+    }
 }
 
 /// A Subject value is an identity-bearing handle, never a payload or an
@@ -81,6 +139,7 @@ pub struct SubjectHandleV1 {
     pub name_type_identity: [u8; 32],
     pub world_identity: [u8; 32],
     pub subject_identity: [u8; 32],
+    pub temporary_scope: Option<TemporarySubjectScope>,
 }
 
 #[cfg(test)]
@@ -109,7 +168,7 @@ mod tests {
         assert_ne!(nominal,payload);assert_ne!(nominal.canon_key(),payload.canon_key());
         let other=ResourceValue::NominalValueV1(Arc::new(NominalSlotTableV1::from_slots([3;32],&slots,4096,20).unwrap()));
         assert_ne!(nominal,other);assert_ne!(nominal.canon_key(),other.canon_key());
-        let handle=ResourceValue::SubjectHandleV1(Box::new(SubjectHandleV1{name_type_identity:[1;32],world_identity:[2;32],subject_identity:[3;32]}));
+        let handle=ResourceValue::SubjectHandleV1(Box::new(SubjectHandleV1{name_type_identity:[1;32],world_identity:[2;32],subject_identity:[3;32], temporary_scope: None,}));
         let mut bytes=Vec::new();handle.encode_canon(&mut bytes);
         assert_eq!(bytes.len(),107);assert_eq!(&bytes[..3],&[0x12,1,0]);
         assert_eq!(&bytes[3..35],&[1;32]);assert_eq!(&bytes[35..67],&[2;32]);

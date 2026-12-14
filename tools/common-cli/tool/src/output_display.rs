@@ -10,6 +10,61 @@ pub struct OutputDisplay {
     pub text: String,
 }
 
+/// Captured only while a typed output is being produced. It is not a wire
+/// type and cannot be reconstructed from the formatted text of a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CapturedOutput {
+    pub(crate) structured: OutputDisplay,
+    pub(crate) integer_rational_text: Option<String>,
+}
+
+impl CapturedOutput {
+    pub(crate) fn from_value(madi: u64, line_no: i64, text: String, value: &Value) -> Self {
+        let integer_rational_text = match value {
+            Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
+            _ => None,
+        };
+        Self { structured: OutputDisplay { madi, line_no, text }, integer_rational_text }
+    }
+}
+
+pub(crate) fn record_integer_rationals(
+    rows: &mut BTreeMap<(u64, i64), String>,
+    display_outputs: &[OutputDisplay],
+    integer_rational_outputs: &[Option<String>],
+) {
+    for (row, value) in display_outputs.iter().zip(integer_rational_outputs) {
+        let key = (row.madi, row.line_no);
+        match value {
+            Some(text) => { rows.insert(key, text.clone()); }
+            None => { rows.remove(&key); }
+        }
+    }
+}
+
+pub(crate) fn retain_integer_rationals(
+    rows: &mut BTreeMap<(u64, i64), String>,
+    retained: &[OutputDisplay],
+) {
+    let current: BTreeSet<_> = retained.iter().map(|row| (row.madi, row.line_no)).collect();
+    rows.retain(|key, _| current.contains(key));
+}
+
+pub(crate) fn integer_rational_overrides(
+    rows: &BTreeMap<(u64, i64), String>,
+    retained: &[OutputDisplay],
+) -> BTreeMap<i64, String> {
+    let mut overrides = BTreeMap::new();
+    for row in retained {
+        if let Some(text) = rows.get(&(row.madi, row.line_no)) {
+            overrides.insert(row.line_no, text.clone());
+        } else {
+            overrides.remove(&row.line_no);
+        }
+    }
+    overrides
+}
+
 pub fn text(value: &Value) -> String {
     // Recursively formats typed numbers even in solver results/record packs.
     // Text, exact rationals and integers keep their original representation.

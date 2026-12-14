@@ -34,6 +34,14 @@ pub fn canonicalize_type_alias(name: &str) -> &str {
     }
 }
 
+pub fn text_boundary_function_sigs() -> Vec<FunctionSig> {
+    vec![
+        FunctionSig { name: builtin::글자수, params: &["글"], ret: "정수" },
+        FunctionSig { name: builtin::코드점수, params: &["글"], ret: "정수" },
+        FunctionSig { name: builtin::코드점들, params: &["글"], ret: "(글)차림" },
+    ]
+}
+
 pub fn string_function_sigs() -> Vec<FunctionSig> {
     vec![
         FunctionSig { name: builtin::UTF8바이트열로, params: &["글"], ret: "바이트열" },
@@ -619,6 +627,16 @@ pub fn resource_function_sigs() -> Vec<FunctionSig> {
             ret: "묶음",
         },
     ]
+}
+
+/// The registered JSON read pins accept explicit labels and their particles.
+#[doc(hidden)]
+pub fn json_read_argument_pin(arg: &crate::ArgBinding) -> Option<&str> {
+    arg.resolved_pin.as_deref().or_else(|| match arg.josa.as_deref() {
+        Some("을" | "를") => Some("글"),
+        Some("로" | "으로") => Some("씨"),
+        _ => None,
+    })
 }
 
 pub fn data_text_function_sigs() -> Vec<FunctionSig> {
@@ -1627,6 +1645,7 @@ pub fn logical_input_function_sigs() -> Vec<FunctionSig> {
 pub fn minimal_stdlib_sigs() -> Vec<FunctionSig> {
     let mut out = Vec::new();
     out.extend(string_function_sigs());
+    out.extend(text_boundary_function_sigs());
     out.extend(source_snapshot::EXPORTS.iter().map(|export| export.signature.clone()));
     out.extend(regex_function_sigs());
     out.extend(language_core_collection_constructor_sigs());

@@ -549,6 +549,9 @@ mod r31_logic_source_scope_tests {
         let export=scope.builtin_export().check_ddl(DDL,"論理.ddl",syntax).unwrap().issue_exported_profile(&mut registry,&mut |bytes|{bytes.fill(8);Ok(())}).unwrap();
         let selected=export.select_import_request(&registry,LOGIC_CALLS,"利用.ddn",syntax).unwrap();
         let compiled=selected.parse_program(syntax).unwrap();assert_eq!(compiled.origin.source,LOGIC_CALLS);assert_eq!(compiled.items.len(),1);
+        let nonexact = LOGIC_CALLS.replace("否定である", "否定て\u{3099}ある");
+        let selected = export.select_import_request(&registry, &nonexact, "利用.ddn", syntax).unwrap();
+        assert!(selected.parse_program(syntax).unwrap_err().message.contains("E_LOGIC_CALL_UNREGISTERED"));
         let ddonirang_lang::TopLevelItem::SeedDef(seed)=&compiled.items[0];assert_eq!(seed.canonical_name,"実行");
         let mut ids=std::collections::BTreeSet::new();
         for stmt in &seed.body.as_ref().unwrap().stmts{
@@ -825,10 +828,10 @@ mod r31_logic_source_scope_tests {
     #[test]fn r31_logic_preparation_distinguishes_unregistered_j1_word_from_call_binding(){
         let context=logic_compiler_context();let actual=actual_logic_source(LOGIC_CALLS,context.clone()).unwrap();
         let syntax=ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE).unwrap();
-        let text=LOGIC_CALLS.replacen("論理.かつ","論理.未知",1);let at=text.find("未知").unwrap();
+        let text=LOGIC_CALLS.replacen("論理.かつ","論理.Ж字",1);let at=text.find("Ж字").unwrap();
         let mut source=actual.sources().saved().source().clone();source.files.iter_mut().find(|f|f.path=="main.ddn").unwrap().utf8_text=text;
         let error=crate::local_project::prepare_logic_callable_authored_execution(source,syntax,context).unwrap_err();
-        assert_eq!(error.code,"E_J1_UNREGISTERED_SURFACE");assert_eq!(error.source_span,Some((at,at+"未知".len())));assert_eq!(error.phase,Some("lang_lex"));
+        assert_eq!(error.code,"E_J1_UNREGISTERED_SURFACE");assert_eq!(error.source_span,Some((at,at+"Ж字".len())));assert_eq!(error.phase,Some("lang_lex"));
     }
 
     #[test]fn r31_logic_pin_error_points_at_exact_unicode_label_not_comment_or_value(){

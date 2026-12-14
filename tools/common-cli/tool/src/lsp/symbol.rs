@@ -602,7 +602,7 @@ fn walk_stmt(
         }
         Stmt::Repeat { body, .. }
         | Stmt::Quantifier { body, .. }
-        | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+        | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
         | Stmt::Hook { body, .. } => walk_body(body, caller_identity, tokens, calls),
         Stmt::While {
             condition, body, ..

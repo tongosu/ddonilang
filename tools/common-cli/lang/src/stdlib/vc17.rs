@@ -2,6 +2,7 @@
 //! Surface spelling ends at admission. Runtime dispatch consumes Definition, never a name.
 use crate::ast::NodeId;
 use crate::runtime::Value;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// RD-542 S08 finite call tail; not a general alias or stem rule.
 pub const SUJARO_CALL_TAIL: &str = "숫자로 바꾸기";
@@ -478,9 +479,15 @@ pub fn replace_text(text: &str, pattern: &str, replacement: &str) -> Result<Stri
 }
 
 pub fn split_text(text: &str, delimiter: &str) -> Result<Vec<Value>, AdmissionError> {
-    if delimiter.is_empty() { return Err(AdmissionError::EmptyPattern); }
     if text.len() as u64 > TEXT_BYTES_MAX || delimiter.len() as u64 > TEXT_BYTES_MAX {
         return Err(AdmissionError::Bound);
+    }
+    if delimiter.is_empty() {
+        let parts = text.graphemes(true);
+        if parts.clone().count() as u64 > SEQUENCE_ELEMENTS_MAX {
+            return Err(AdmissionError::Bound);
+        }
+        return Ok(parts.map(|part| Value::String(part.to_owned())).collect());
     }
     let count = (text.match_indices(delimiter).count() as u64).checked_add(1)
         .ok_or(AdmissionError::Bound)?;
@@ -777,7 +784,7 @@ mod tests {
         assert_eq!(replace_text("", "", "b"), Err(AdmissionError::EmptyPattern));
         assert_eq!(split_text("", "/").unwrap(), vec![Value::String("".into())]);
         assert_eq!(split_text("/가//", "/").unwrap(), ["", "가", "", ""].map(|s| Value::String(s.into())));
-        assert_eq!(split_text("abc", ""), Err(AdmissionError::EmptyPattern));
+        assert_eq!(split_text("á🇰🇷", "").unwrap(), ["á", "🇰🇷"].map(|s| Value::String(s.into())));
         let exact = "x".repeat(TEXT_BYTES_MAX as usize);
         assert_eq!(replace_text(&exact, "x", "x").unwrap().len(), TEXT_BYTES_MAX as usize);
         assert_eq!(replace_text(&exact, "x", "xx"), Err(AdmissionError::Bound));

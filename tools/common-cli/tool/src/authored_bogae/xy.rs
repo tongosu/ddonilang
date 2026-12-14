@@ -5,8 +5,8 @@ pub(crate) use branch_context::{BranchContext, ExecutionBranch, FrameContext, ch
 pub(crate) mod binary_assets;
 pub(crate) mod runtime_static_png;
 pub(crate) use ddonirang_lang::runtime::static_png_assets;
-use crate::numeric_constraint_plan::{direct_observation_pair, TableColumnKind, TableSelectionField};
-use ddonirang_lang::{CanonProgram, Expr, ExprKind, TypeRef};
+use crate::numeric_constraint_plan::{direct_observation_pair, ObservationSource, TableColumnKind, TableSelectionField};
+use ddonirang_lang::{Expr, ExprKind, TypeRef};
 use serde_json::Value;
 
 fn fail(message:&str)->String {format!("E_AUTHORED_BOGAE: {message}")}
@@ -25,8 +25,8 @@ fn numeric(kind:&TableColumnKind)->bool {
     }
 }
 /// An explicit same-observation XY still has two axis roles.
-pub(crate) fn resolve_axes(program:&CanonProgram, x:&Expr, y:&Expr)->Result<ResolvedXyAxes,String> {
-    let (source, [a, b]) = direct_observation_pair(program, x, y, true)?;
+pub(crate) fn resolve_axes<'a>(source:impl Into<ObservationSource<'a>>, x:&Expr, y:&Expr)->Result<ResolvedXyAxes,String> {
+    let (source, [a, b]) = direct_observation_pair(source.into(), x, y, true)?;
     if !numeric(&a.kind)||!numeric(&b.kind) {return Err(fail("축에는 실제 수량 타입의 공개 관측이 필요합니다"));}
     Ok(ResolvedXyAxes{source,axes:[a,b]})
 }
@@ -172,7 +172,7 @@ impl XyCallError {
 
 type XySelection = ddonirang_lang::runtime::XySelection;
 
-pub(crate) fn resolve_call<'a>(program:&CanonProgram,call:&'a Expr,shadowed:bool)
+pub(crate) fn resolve_call<'a, 'p>(source:impl Into<ObservationSource<'p>>,call:&'a Expr,shadowed:bool)
     ->Result<Option<(XySelection, Option<&'a Expr>)>,XyCallError> {
     use ddonirang_lang::stdlib::xy_registration_r1::{XyMode,AxisRole,checked_descriptor};
     let ExprKind::Call{func,args}=&call.kind else{return Ok(None)};
@@ -182,6 +182,8 @@ pub(crate) fn resolve_call<'a>(program:&CanonProgram,call:&'a Expr,shadowed:bool
         "표준보기.시간선"=>None,
         _=>return Ok(None),
     };
+    let source = source.into();
+    let program = source.program();
     let masks=|name:&str|name==func||name=="표준보기";
     if shadowed||program.items.iter().any(|ddonirang_lang::TopLevelItem::SeedDef(seed)|seed.callable_surface_names().iter().any(|n|masks(n)))
         ||program.root_stmts.iter().any(|s|match s {
@@ -189,7 +191,7 @@ pub(crate) fn resolve_call<'a>(program:&CanonProgram,call:&'a Expr,shadowed:bool
             ddonirang_lang::Stmt::DeclBlock{items,..}=>items.iter().any(|i|masks(&i.name)),
             _=>false,
         }) {return Ok(None)}
-    let Some(mode)=mode else { return resolve_timeline_call(program,call,args).map(Some); };
+    let Some(mode)=mode else { return resolve_timeline_call(source,call,args).map(Some); };
     let located = |message| XyCallError::at(call, message);
     let descriptor=checked_descriptor(mode).map_err(located)?;
     let mut roles=Vec::new();
@@ -209,13 +211,13 @@ pub(crate) fn resolve_call<'a>(program:&CanonProgram,call:&'a Expr,shadowed:bool
         columns.push(&arg.expr);
     }
     let [x,y]=descriptor.argument_slots(&roles).map_err(located)?;
-    let selection=resolve_axes(program,columns[x],columns[y]).map_err(located)?
+    let selection=resolve_axes(source,columns[x],columns[y]).map_err(located)?
         .into_typed(&descriptor).map_err(located)?;
     if let Some(display)=display { check_literal_display_units(&selection,display)?; }
     Ok(Some((selection,display)))
 }
 
-fn resolve_timeline_call<'a>(program:&CanonProgram,call:&Expr,args:&'a [ddonirang_lang::ArgBinding])
+fn resolve_timeline_call<'a>(source:ObservationSource<'_>,call:&Expr,args:&'a [ddonirang_lang::ArgBinding])
     ->Result<(XySelection,Option<&'a Expr>),XyCallError> {
     let [first,second]=args else {
         return Err(XyCallError::at(call,"시간선에는 열들·단위 받는자리가 각각 필요합니다"));
@@ -231,7 +233,7 @@ fn resolve_timeline_call<'a>(program:&CanonProgram,call:&Expr,args:&'a [ddoniran
     let [time,measure]=elements.as_slice() else {
         return Err(XyCallError::at(columns,"시간선 열들에는 실제 공개 관측 두 열이 필요합니다"));
     };
-    let axes=resolve_axes(program,time,measure).map_err(|message|XyCallError::at(columns,message))?;
+    let axes=resolve_axes(source,time,measure).map_err(|message|XyCallError::at(columns,message))?;
     if !matches!(&axes.axes[0].kind,TableColumnKind::Unit(dim) if *dim==ddonirang_core::UnitDim::TIME) {
         return Err(XyCallError::at(time,"시간선 가로축에는 시간 차원의 실제 관측 열이 필요합니다"));
     }

@@ -53,7 +53,7 @@
       import { startRuntimePrefetch } from './runtime_prefetch.mjs';
       void startRuntimePrefetch();
     </script>
-    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./workbench.css" />
 
 
@@ -91,7 +91,6 @@
           <span class="brand-mark" aria-hidden="true">DDN</span>
           <span>
             <strong>셈그림 작업대</strong>
-            <small data-testid="product-version" style="display: block">1.0.0-rc.1 · 검증 후보</small>
           </span>
         </div>
         <nav class="global-nav" aria-label="전역 탐색">
@@ -171,7 +170,7 @@
 <section aria-label="CLI 내려받기" data-testid="cli-download-entry">
   <strong>CLI 내려받기</strong>
   <p>터미널에서 또니랑 원문을 실행하는 도구예요. 내려받은 뒤 <code>ddonilang --help</code>로 시작하세요.</p>
-  <p><a data-testid="cli-download-link" href="https://github.com/tongosu/ddonilang/releases/download/v1.0.0/ddonilang-v1-windows-x64.zip">Windows x64용 CLI</a></p>
+  <p><a data-testid="cli-download-link" href="https://github.com/tongosu/ddonilang/releases/download/v1.1.0/ddonilang-v1-windows-x64.zip">Windows x64용 CLI</a></p>
 </section></div></details>
 <input type="search" data-testid="cleanup-search" placeholder="작품 찾기" aria-label="작품 찾기">
 <nav class="cleanup-browser-tabs" data-testid="cleanup-browser-tabs" aria-label="찾아보기 분류"><button type="button" aria-pressed="true">처음</button><button type="button" aria-pressed="false">배우기</button><button type="button" aria-pressed="false">교과</button><button type="button" aria-pressed="false">대표 예시</button><button type="button" aria-pressed="false">내 작품</button></nav><div class="cleanup-cards" data-testid="cleanup-cards"></div></section>
@@ -181,7 +180,7 @@
               <span class="eyebrow" id="project-kind">DDN 프로젝트</span>
               <h1 id="project-title">프로젝트를 여는 중</h1>
             </div>
-            <div class="project-actions sg-workbench-actions" aria-label="작품"><details class="cleanup-title-menu" data-testid="cleanup-title-menu"><summary data-testid="cleanup-title">새 작품</summary><div class="cleanup-menu"><button type="button" data-testid="cleanup-new">새 작품</button><button type="button" class="panel-action" data-testid="source-file-open" title=".또니 또는 .ddn 원문 파일 열기 (호환 판 v25)">파일로 열기</button><input type="file" class="hidden-file-input" data-testid="source-file-input" accept=".ddn,.또니" aria-label="원문 파일 하나 선택" /><button class="panel-action" data-testid="source-file-save" title="현재 원문만 저장해요. 실행 결과와 진행 상태는 담지 않아요." type="button">원문 파일로 저장</button><span data-testid="source-file-save-status" role="status"></span><button type="button" data-testid="cleanup-open-work" data-sg-button="secondary">여러 파일로 작품 열기</button><button type="button" class="panel-action" data-testid="project-files-open" data-display-key="files">작품 파일</button><details class="first-steps-guide hidden" data-testid="first-steps-guide">
+            <div class="project-actions sg-workbench-actions" aria-label="작품"><details class="cleanup-title-menu" data-testid="cleanup-title-menu"><summary data-testid="cleanup-title">새 작품</summary><div class="cleanup-menu"><button type="button" data-testid="cleanup-new">새 작품</button><button type="button" class="panel-action" data-testid="source-file-open" title=".또니 또는 .ddn 원문 파일 열기 (호환 판 v25)">파일로 열기</button><button type="button" class="panel-action" data-testid="source-file-open-j1" title="일본어 J1 글판으로 원문 파일 하나 열기">일본어 파일로 열기</button><input type="file" class="hidden-file-input" data-testid="source-file-input" accept=".ddn,.또니" aria-label="원문 파일 하나 선택" /><button class="panel-action" data-testid="source-file-save" title="현재 원문만 저장해요. 실행 결과와 진행 상태는 담지 않아요." type="button">원문 파일로 저장</button><span data-testid="source-file-save-status" role="status"></span><button type="button" data-testid="cleanup-open-work" data-sg-button="secondary">여러 파일로 작품 열기</button><button type="button" class="panel-action" data-testid="project-files-open" data-display-key="files">작품 파일</button><details class="first-steps-guide hidden" data-testid="first-steps-guide">
                 <summary class="panel-action" data-testid="first-steps-open" data-display-key="lessonGuide">학습 안내</summary>
                 <section class="first-steps-panel" data-testid="first-steps-panel" aria-label="첫걸음 활동">
                   <div class="drawer-header">

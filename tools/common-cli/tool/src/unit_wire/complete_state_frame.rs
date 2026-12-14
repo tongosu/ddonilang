@@ -319,6 +319,7 @@ mod tests {
         let mut custody=(raw.len() as u64).to_be_bytes().to_vec();custody.extend(&raw);custody.extend(Sha256::digest(&raw));
         let reference=ResourceValue::IdentityReference(ddonirang_core::platform::IdentityReferenceValueV1{
             profile_version:1,target_type_identity:vec![0x11,0],owner_space_identity:raw[70..102].to_vec(),target_identity:target.to_vec(),generation:0,
+            temporary_scope: None,
         }.into());
         let mut leaf=Vec::new();reference.encode_canon(&mut leaf);
         let mut resources=1u64.to_be_bytes().to_vec();resources.extend(1u32.to_be_bytes());resources.push(b'r');resources.extend((leaf.len() as u64).to_be_bytes());resources.extend(&leaf);

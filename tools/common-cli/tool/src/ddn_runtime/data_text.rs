@@ -10,7 +10,7 @@ pub(super) fn builtin_result_value(value_type: &str, error_type: &str, succeeded
     let owner = ddonirang_lang::sum_owner::resolve_applied_sum_owner(
         &applied, ddonirang_lang::Span { start: 0, end: 0 },
     ).map_err(EvalError::from)?;
-    let (branch, pin) = if succeeded { ("잘됨", "값") } else { ("안됨", "이유") };
+    let (branch, pin) = if succeeded { ("잘됨", "값") } else { ("안됨", ddonirang_lang::sum_owner::RESULT_FAILURE_PIN) };
     Ok(Value::SumBranch { owner: owner.key, branch: branch.into(), payload: BTreeMap::from([(pin.into(), value)]) })
 }
 

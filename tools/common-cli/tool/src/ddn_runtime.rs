@@ -513,10 +513,12 @@ pub struct DdnProgram {
     legacy_comment_locations: Option<Arc<crate::preprocess::LegacyCommentLocations>>,
     source_identity: String,
     source_capture: Option<crate::source_snapshot_admission::SourceCapture>,
+    temporary_source_profile: [&'static str; 2],
     linked_entry_source: Option<Arc<crate::local_project::LinkedEntrySource>>,
     // Linked compiler text is used for location projection and lexical scope.
     // It carries no source admission ordinal or provider read authority.
     linked_compiler_text: Option<Arc<str>>,
+    embedded_gaji_canonical_source: Option<String>,
     public_callable_context: Option<Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>>,
     public_callable_authored_owner: Option<Arc<crate::authored_project::PublicCallableAuthoredContext>>,
     public_callable_canonical_source: Option<String>,
@@ -663,6 +665,9 @@ pub struct DdnRunOutput {
     pub explicit_nfc_provenance: Vec<(NodeId, ddonirang_core::bytes::NfcDecodeProvenance)>,
     /// A3-P1: typed display sidecar; never a world resource or input authority.
     pub display_outputs: Vec<crate::output_display::OutputDisplay>,
+    /// Indexed like display_outputs. It is for the current human presenter,
+    /// never for a structured response, receipt or restored state.
+    pub(crate) integer_rational_outputs: Vec<Option<String>>,
     pub bogae_projection: Option<serde_json::Value>,
     pub(crate) table_selections: crate::bogae_projection::BoundTableSelections,
     pub patch: Patch,
@@ -890,7 +895,7 @@ struct EvalContext<'a> {
     factor_bits_min: Option<u64>,
     factor_bits_max: u64,
     public_observations: Vec<PublicObservationEvent>,
-    display_outputs: Vec<crate::output_display::OutputDisplay>,
+    display_outputs: Vec<crate::output_display::CapturedOutput>,
     /// Root-program `<-` bindings are ordinary mutable bindings, but they must
     /// not silently change their runtime value category on a later rebind.
     root_program_active: bool,
@@ -974,7 +979,7 @@ struct EvalFrameSnapshot {
     factor_bits_min: Option<u64>,
     factor_bits_max: u64,
     public_observations: Vec<PublicObservationEvent>,
-    display_outputs: Vec<crate::output_display::OutputDisplay>,
+    display_outputs: Vec<crate::output_display::CapturedOutput>,
     root_binding_types: HashMap<String, String>,
     sum_definitions: HashMap<String, Vec<SumBranchDecl>>,
     sum_pattern_bindings: Vec<String>,
@@ -1172,6 +1177,7 @@ pub(crate) const RANGE_ZERO_STEP_MESSAGE: &str = "범위 간격은 0이 될 수 
 
 #[derive(Debug)]
 pub(crate) enum EvalError {
+    RequiredCallRejected { original_span: Option<(usize, usize)> },
     Lifecycle { code: &'static str, message: String },
     Message(String),
     QuantileDomain {
@@ -1281,6 +1287,7 @@ impl EvalError {
             EvalError::QuantileDomain { message, .. } => (*message).to_owned(),
             EvalError::NumericStepDomain { label, reason, .. } =>
                 format!("E_CALC_NUMERIC_BAD_STEP: {label} {reason}"),
+            EvalError::RequiredCallRejected { .. } => "지정한 호출이 안됨을 반환해 미공개 변경을 폐기했습니다".to_string(),
             EvalError::Lifecycle {code,message} => format!("{code}: {message}"),
             EvalError::PiecewiseApplication { error } => error.message(),
             EvalError::NumericBracketDomain { .. } => crate::fixed_trapezoid::BISECTION_BRACKET_MESSAGE.to_owned(),
@@ -1401,6 +1408,11 @@ impl EvalError {
             EvalError::TensorConversion { failure, original_span } =>
                 (failure.code, failure.message.clone(), *original_span),
             EvalError::WorkCost(failure) => (failure.code, self.message(), None),
+            EvalError::RequiredCallRejected { original_span } => (
+                ddonirang_core::atomic_commit::AtomicCommitError::GuardViolation.code(),
+                self.message(),
+                *original_span,
+            ),
             EvalError::ArithmeticFault(ArithmeticFaultKind::Overflow) => {
                 ("E_RUNTIME_ARITH_OVERFLOW", self.message(), None)
             }

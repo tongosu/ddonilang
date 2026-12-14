@@ -136,6 +136,7 @@ impl Parser {
         for sig in minimal_stdlib_sigs() {
             known_seeds.insert(sig.name.to_string());
         }
+        self.collect_attached_call_owners(program, &known_seeds);
 
         for item in &mut program.items {
             match item {
@@ -383,7 +384,7 @@ impl Parser {
                 self.validate_body_units(body)?;
                 Ok(())
             }
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                 self.validate_body_units(body)?;
                 Ok(())
             }
@@ -741,7 +742,7 @@ impl Parser {
                 Stmt::Repeat { body, .. } => {
                     self.apply_defaults_in_body(body, signatures, known_seeds)?;
                 }
-                Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+                Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                     self.apply_defaults_in_body(body, signatures, known_seeds)?;
                 }
                 Stmt::Hook { body, .. } => {
@@ -947,6 +948,7 @@ impl Parser {
                 self.record_registered_call(expr.id, expr.span, &func_name);
                 let resolved = self.resolve_call_target(&func_name, known_seeds, expr.span)?;
                 self.record_authored_call(expr.id, &func_name, &resolved.0);
+                self.resolve_attached_arguments(args, expr.id, expr.span, &resolved.0, signatures)?;
                 // RD-684/685/688: resolve a named builtin through its sealed
                 // definition/pins before projecting its existing WorkCost name.
                 // Authored owners and legacy positional calls keep their paths.
@@ -995,6 +997,7 @@ impl Parser {
                     self.normalize_transform_call(args, &resolved.0, expr.span)?;
                 } else {
                     self.apply_defaults_to_call(args, &resolved.0, expr.span, signatures)?;
+                    self.record_attached_call_return(expr.id, args);
                 }
             }
             ExprKind::FieldAccess { target, .. } => {
@@ -1462,6 +1465,13 @@ impl Parser {
     }
 
     fn record_authored_call(&mut self, id: NodeId, form: &str, resolved: &str) {
+        let candidates = self.authored_owner_candidates(form, resolved);
+        if !candidates.is_empty() {
+            self.authored_call_candidates.insert(id, candidates);
+        }
+    }
+
+    pub(super) fn authored_owner_candidates(&self, form: &str, resolved: &str) -> Vec<NodeId> {
         // Preserve an explicitly registered alternate's exact overload subset.
         // The shared resolver may retain an admitted legacy call tail. Reuse
         // the declaration's existing surface set, never guess suffixes here.
@@ -1471,9 +1481,7 @@ impl Parser {
                 .map(|seed| seed.id).collect());
         candidates.sort_unstable();
         candidates.dedup();
-        if !candidates.is_empty() {
-            self.authored_call_candidates.insert(id, candidates);
-        }
+        candidates
     }
 
     pub(super) fn apply_defaults_to_call(

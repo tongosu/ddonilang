@@ -7,6 +7,9 @@ use crate::{authored_project::registration::SavedNominalCatalogV1,subject_refere
 enum ExecutionLifecycle {Saved(LiveSubjectOwnerV1),Temporary(TemporarySubjectOwnerV1)}
 impl ExecutionLifecycle {
     fn world(&self)->&[u8;32]{match self{Self::Saved(owner)=>&owner.custody().world,Self::Temporary(owner)=>owner.world()}}
+    fn temporary_scope(&self)->Option<&ddonirang_core::nominal::TemporarySubjectScope>{
+        match self { Self::Saved(_) => None, Self::Temporary(owner) => Some(owner.scope()) }
+    }
     fn rows(&self)->&[crate::subject_reference_owner::SavedSubjectRow]{match self{Self::Saved(owner)=>&owner.custody().rows,Self::Temporary(owner)=>owner.rows()}}
     fn references(&self)->Result<SubjectReferenceContextV1<'_>,Failure>{match self{Self::Saved(owner)=>SubjectReferenceContextV1::new(owner.custody()),Self::Temporary(owner)=>owner.references()}}
     fn allocate(&mut self,ty:&[u8])->Result<IdentityReferenceValueV1,Failure>{match self{Self::Saved(owner)=>{let pending=owner.prepare_allocation(ty)?;owner.commit_allocation(pending)},Self::Temporary(owner)=>owner.allocate(ty)}}
@@ -26,6 +29,17 @@ pub(crate) enum SubjectReadOutcome {
 }
 impl SubjectExecutionStage {
     pub(crate) fn reference_context(&self)->Result<SubjectReferenceContextV1<'_>,String>{self.owner.references().map_err(error)}
+    pub(crate) fn for_new_temporary_runner(&self) -> Self {
+        let ExecutionLifecycle::Temporary(owner) = &self.owner else {
+            unreachable!("temporary runner requires a temporary bootstrap");
+        };
+        Self {
+            owner: ExecutionLifecycle::Temporary(owner.for_new_invocation()),
+            values: BTreeMap::new(),
+            catalog: Arc::clone(&self.catalog),
+            atom_evidence: Arc::clone(&self.atom_evidence),
+        }
+    }
     /// Only called after the actual Native once-session verifies permission.
     /// A cloned transaction stage issues neither a nonce nor an ordinal.
     pub(crate) fn fresh_for_permitted_source(owned:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1)->Result<Option<Self>,String>{
@@ -46,7 +60,7 @@ impl SubjectExecutionStage {
     }
     pub(crate) fn stage_committed(&self,snapshot:&SubjectWorldStateV1)->Result<Self,String>{
         if let ExecutionLifecycle::Temporary(previous)=&self.owner {
-            let owner=previous.restage(&snapshot.subject_custody).map_err(error)?;
+            let owner=previous.restage(&snapshot.subject_custody,snapshot.temporary_scope.as_ref()).map_err(error)?;
             let contracts=super::complete_state_tables::decode_registered_atom_evidence(&self.atom_evidence).map_err(error)?;
             let refs=owner.references().map_err(error)?;
             let rows=super::complete_state_tables::decode_temporary_subject_values(&snapshot.subject_values,owner.rows(),&contracts,&refs,&self.catalog).map_err(error)?;
@@ -55,6 +69,7 @@ impl SubjectExecutionStage {
             return Ok(Self{owner:ExecutionLifecycle::Temporary(owner),values,catalog:Arc::clone(&self.catalog),atom_evidence:Arc::clone(&self.atom_evidence)})
         }
         let ExecutionLifecycle::Saved(previous)=&self.owner else{unreachable!()};
+        if snapshot.temporary_scope.is_some(){return Err(error(Failure::SubjectCustodyInvalid));}
         let empty=[0;8];
         let frame=super::complete_state_frame::CompleteStateFrameV1{pesi:&previous.custody().pesi,
             resources:&empty,parameters:&empty,next_tick:0,subjects:&snapshot.subject_values,
@@ -89,10 +104,12 @@ impl SubjectExecutionStage {
     }
     pub(crate) fn create(&mut self,payload:Arc<NominalSlotTableV1>)->Result<SubjectHandleV1,String>{
         if self.catalog.schema(payload.name_type_identity()).is_none_or(|s|s.category!=1){return Err(error(Failure::SubjectCustodyInvalid))}
+        if !payload.belongs_to_subject_scope(self.owner.temporary_scope()){return Err(error(Failure::SubjectCustodyInvalid))}
         let mut candidate=self.clone();
         let reference=candidate.owner.allocate(payload.name_type_identity()).map_err(error)?;
         let handle=SubjectHandleV1{name_type_identity:*payload.name_type_identity(),world_identity:*candidate.owner.world(),
-            subject_identity:reference.target_identity.as_slice().try_into().map_err(|_|error(Failure::SubjectCustodyInvalid))?};
+            subject_identity:reference.target_identity.as_slice().try_into().map_err(|_|error(Failure::SubjectCustodyInvalid))?,
+            temporary_scope:reference.temporary_scope};
         candidate.values.insert(handle.subject_identity,payload);
         candidate.committed_snapshot()?;*self=candidate;Ok(handle)
     }
@@ -105,20 +122,21 @@ impl SubjectExecutionStage {
     pub(crate) fn acquire(&self,handle:&SubjectHandleV1)->Result<IdentityReferenceValueV1,String>{
         self.owner.references().and_then(|context|context.verify_handle(handle)).map_err(error)?;
         Ok(IdentityReferenceValueV1{profile_version:1,target_type_identity:handle.name_type_identity.to_vec(),
-            owner_space_identity:self.owner.world().to_vec(),target_identity:handle.subject_identity.to_vec(),generation:0})
+            owner_space_identity:self.owner.world().to_vec(),target_identity:handle.subject_identity.to_vec(),generation:0,
+            temporary_scope:self.owner.temporary_scope().cloned()})
     }
     pub(crate) fn read(&self,reference:&IdentityReferenceValueV1,expected:&[u8;32])->Result<SubjectReadOutcome,String>{
         self.committed_snapshot()?;
         // Only the actually issued generation-zero profile is admitted. A
         // malformed/missing-row value is not a fabricated semantic tombstone.
-        if reference.profile_version!=1||reference.generation!=0||reference.owner_space_identity.as_slice()!=self.owner.world()
-            ||reference.target_type_identity.as_slice()!=expected {return Err(error(Failure::SubjectCustodyInvalid));}
+        let references=self.owner.references().map_err(error)?;
+        references.verify_scope(reference).map_err(error)?;
+        if reference.target_type_identity.as_slice()!=expected {return Err(error(Failure::SubjectCustodyInvalid));}
         let id:&[u8;32]=reference.target_identity.as_slice().try_into().map_err(|_|error(Failure::SubjectCustodyInvalid))?;
         let row=self.owner.rows().iter().find(|row|&row.identity==id).ok_or_else(||error(Failure::SubjectCustodyInvalid))?;
         if row.target_type.as_slice()!=expected{return Err(error(Failure::SubjectCustodyInvalid));}
         if !row.live{return Ok(SubjectReadOutcome::Broken);}
         let table=self.values.get(id).cloned().ok_or_else(||error(Failure::SubjectCustodyInvalid))?;
-        let references=self.owner.references().map_err(error)?;
         let contracts=super::complete_state_tables::decode_registered_atom_evidence(&self.atom_evidence).map_err(error)?;
         let view=super::saved_resource_value::capture_subject_view(table,&self.catalog,&references,&contracts).map_err(error)?;
         Ok(SubjectReadOutcome::Snapshot(Arc::new(view)))
@@ -149,6 +167,7 @@ impl SubjectExecutionStage {
                 owner_space_identity: frozen.owner.world().to_vec(),
                 target_identity: id.to_vec(),
                 generation: 0,
+                temporary_scope: frozen.owner.temporary_scope().cloned(),
             };
             context.verify(&reference).map_err(error)?;
             rows.push((reference, Arc::new(view)));
@@ -158,7 +177,7 @@ impl SubjectExecutionStage {
 
     pub(crate) fn replace_payload(&mut self,handle:&SubjectHandleV1,payload:Arc<NominalSlotTableV1>)->Result<(),String>{
         self.owner.references().and_then(|context|context.verify_handle(handle)).map_err(error)?;
-        if payload.name_type_identity()!=&handle.name_type_identity{return Err(error(Failure::SubjectCustodyInvalid))}
+        if payload.name_type_identity()!=&handle.name_type_identity||!payload.belongs_to_subject_scope(self.owner.temporary_scope()){return Err(error(Failure::SubjectCustodyInvalid))}
         let mut candidate=self.clone();
         if candidate.values.insert(handle.subject_identity,payload).is_none(){return Err(error(Failure::SubjectCustodyInvalid))}
         candidate.committed_snapshot()?;*self=candidate;Ok(())
@@ -174,7 +193,8 @@ impl SubjectExecutionStage {
             subjects.push(0x13);subjects.extend(value.canonical_body());
         }
         let custody=match &self.owner {ExecutionLifecycle::Saved(owner)=>super::complete_state_tables::encode_saved_world_custody(owner.custody()),ExecutionLifecycle::Temporary(owner)=>owner.encode()}.map_err(error)?;
-        let snapshot=SubjectWorldStateV1{subject_values:subjects,subject_custody:custody};
+        let snapshot=SubjectWorldStateV1{subject_values:subjects,subject_custody:custody,
+            temporary_scope:self.owner.temporary_scope().cloned()};
         if matches!(self.owner,ExecutionLifecycle::Temporary(_)){self.stage_committed(&snapshot)?;return Ok(snapshot)}
         let ExecutionLifecycle::Saved(owner)=&self.owner else{unreachable!()};
         let empty=[0;8];
@@ -186,3 +206,53 @@ impl SubjectExecutionStage {
     }
 }
 fn error(cause:Failure)->String{format!("E_VC04_SUBJECT_STATE: 대상 상태·수명 결속이 올바르지 않습니다 ({cause:?})")}
+
+#[cfg(test)]
+mod rd698_tests {
+    use super::*;
+
+    #[test]
+    fn rd698_replay_and_cross_invocation_reference_boundary() {
+        use crate::authored_project::registration::temporary::TemporaryRegisteredSource;
+        use crate::ddn_runtime::{DdnProgram, SupportedSourceProfile};
+
+        let source = "병사:임자 := { 이름:글. }. 표적 <- (이름=\"철수\")인 병사.";
+        let open = |path| {
+            let program = DdnProgram::from_supported_source_profile_with_mode(
+                source, path, ddonirang_lang::ParseMode::Strict, SupportedSourceProfile::V1CoreV25,
+            ).unwrap();
+            let registration = TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
+            SubjectExecutionStage::fresh_for_temporary(&registration, program.canonical_program()).unwrap().unwrap()
+        };
+        let mut a = open("병사.ddn");
+        let mut b = open("병사.ddn");
+        let schema = a.catalog.schemas().find(|schema| schema.category == 1).unwrap();
+        let slot = &schema.slots[0];
+        let name_type = schema.name_type;
+        let payload = Arc::new(NominalSlotTableV1::from_slots(name_type,
+            &[(slot.identity, slot.kind.clone(), ResourceValue::String("철수".into()))], 4096, 100,
+        ).unwrap());
+        let handle_a = a.create(payload.clone()).unwrap();
+        let handle_b = b.create(payload).unwrap();
+        let reference_a = a.acquire(&handle_a).unwrap();
+        let reference_b = b.acquire(&handle_b).unwrap();
+        assert_eq!(reference_a.owner_space_identity, reference_b.owner_space_identity);
+        assert_eq!(reference_a.target_identity, reference_b.target_identity);
+        let a_frame = a.committed_snapshot().unwrap();
+        let b_frame = b.committed_snapshot().unwrap();
+        assert_eq!(a_frame.subject_values, b_frame.subject_values);
+        assert_eq!(a_frame.subject_custody, b_frame.subject_custody);
+        assert!(matches!(a.stage_committed(&a_frame).unwrap().read(&reference_a, &name_type),
+            Ok(SubjectReadOutcome::Snapshot(_))));
+        assert!(matches!(b.stage_committed(&b_frame).unwrap().read(&reference_b, &name_type),
+            Ok(SubjectReadOutcome::Snapshot(_))));
+        assert!(a.stage_committed(&b_frame).is_err());
+        assert!(b.stage_committed(&a_frame).is_err());
+        assert!(a.acquire(&handle_b).is_err());
+        assert!(b.acquire(&handle_a).is_err());
+        assert!(a.read(&reference_b, &name_type).is_err());
+        assert!(b.read(&reference_a, &name_type).is_err());
+        assert!(a.retire(&reference_b).is_err());
+        assert!(b.retire(&reference_a).is_err());
+    }
+}

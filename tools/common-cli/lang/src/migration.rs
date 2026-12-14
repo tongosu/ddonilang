@@ -141,7 +141,7 @@ fn collect_stmt(stmt: &Stmt, source: &str, out: &mut Vec<HistoricalAsyncMigratio
             collect_body(else_body, source, out);
         }
         Stmt::Repeat { body, .. }
-        | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+        | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
         | Stmt::Quantifier { body, .. } => {
             collect_body(body, source, out);
         }

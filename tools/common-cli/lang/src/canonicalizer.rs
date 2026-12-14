@@ -763,7 +763,7 @@ fn canonicalize_stmt(
         Stmt::Repeat { body, .. } => {
             canonicalize_body(body, signatures, warnings)?;
         }
-        Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+        Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
             canonicalize_body(body, signatures, warnings)?;
         }
         Stmt::Hook { body, .. } => {
@@ -1290,7 +1290,7 @@ fn lint_tailless_body(
             Stmt::Repeat { body, .. } => {
                 lint_tailless_body(body, context, warnings)
             }
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                 lint_tailless_body(body, context, warnings)
             }
             Stmt::Hook { body, .. } => {

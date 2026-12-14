@@ -273,7 +273,7 @@ fn scan_sum_syntax_with_visit<'a>(mut jobs:Vec<SyntaxJob<'a>>,mut visit:impl FnM
                 jobs.push(Job::Body(&else_body.stmts,else_body.span));
                 for branch in branches {jobs.push(Job::Expr(&branch.condition,scope));jobs.push(Job::Body(&branch.body.stmts,branch.body.span));}
             },
-            Stmt::Repeat{body,..}|Stmt::Quantifier{body,..}|Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::Hook{body,..}=>jobs.push(Job::Body(&body.stmts,body.span)),
+            Stmt::Repeat{body,..}|Stmt::Quantifier{body,..}|Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::Hook{body,..}=>jobs.push(Job::Body(&body.stmts,body.span)),
             Stmt::While{condition,body,..}|Stmt::Guard{condition,body,..}|Stmt::HookWhenBecomes{condition,body,..}|Stmt::HookWhile{condition,body,..}=>{
                 jobs.push(Job::Expr(condition,scope));jobs.push(Job::Body(&body.stmts,body.span));
             },

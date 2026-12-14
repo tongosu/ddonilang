@@ -744,6 +744,7 @@ impl<'a> EvalContext<'a> {
                     Ok(ThunkResult::Value(Value::None))
                 }
             }
+            Stmt::RequiredBlock { body, .. } => self.eval_body_for_value_inner(locals, body),
             Stmt::BeatBlock { .. }
             | Stmt::HookWhenBecomes { .. }
             | Stmt::HookWhile { .. } => Err(
@@ -1209,7 +1210,7 @@ impl<'a> EvalContext<'a> {
                     val = match (&mut val, expected_owner) {
                         (Value::SumBranch { owner, branch, payload }, Some(expected)) if *owner == expected.key => {
                             match branch.as_str() {
-                                "안됨" if payload.len() == 1 && payload.contains_key("이유") => return Ok(FlowControl::Continue),
+                                "안됨" if payload.len() == 1 && payload.contains_key(ddonirang_lang::sum_owner::RESULT_FAILURE_PIN) => return Ok(FlowControl::Continue),
                                 "잘됨" if payload.len() == 1 => payload.remove("값").ok_or(()),
                                 _ => Err(()),
                             }
@@ -1623,6 +1624,9 @@ impl<'a> EvalContext<'a> {
                 } else {
                     Ok(FlowControl::Continue)
                 }
+            }),
+            Stmt::RequiredBlock { body, single, .. } => in_statement_frame(|| {
+                if *single { self.eval_body_unscoped(locals, body) } else { self.eval_body(locals, body) }
             }),
             Stmt::BeatBlock { .. }
             | Stmt::HookWhenBecomes { .. }

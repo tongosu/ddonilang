@@ -797,7 +797,7 @@ mod tests{
     #[cfg(windows)]
     fn actual_controller_keeps_native_owner_and_saved_source(){
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
-        let raw="병사:임자 := { 이름:글. }. 실행:움직씨 := { (매마디)마다 { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(이유)이면 { }. }. (대상=표적) 폐기하기. 색 <- #빨강. }. }.";
+        let raw="병사:임자 := { 이름:글. }. 실행:움직씨 := { (매마디)마다 { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { }. }. (대상=표적) 폐기하기. 색 <- #빨강. }. }.";
         let project=ProjectArtifact::create("v1-core-v25".into(),SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
             SourceFile{path:"main.ddn".into(),text:raw.into()}]},String::new()).unwrap().save().unwrap();

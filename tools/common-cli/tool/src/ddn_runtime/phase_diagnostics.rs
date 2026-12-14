@@ -119,7 +119,7 @@ impl Collector<'_> {
                         };
                     }
                 }
-                Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. }
+                Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. }
                     | Stmt::Repeat { body, .. } | Stmt::Quantifier { body, .. } => {
                     let mut local = env.clone(); invalidate(&mut local);
                     self.statements(&body.stmts, &mut local); invalidate(env);

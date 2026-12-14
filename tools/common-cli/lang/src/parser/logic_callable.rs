@@ -197,6 +197,11 @@ fn collect_logic_calls(program:&CanonProgram,context:Arc<RegisteredLogicCallable
                 if let Some(surface)=func.strip_prefix(prefix){
                     let name_span=*origin.authored_call_name_spans.get(&expr.id).ok_or_else(||failure(expr.span,"E_LOGIC_SOURCE_CALL_NAME_REQUIRED"))?;
                     if bound.contains(alias){return Err(failure(name_span,"E_LOGIC_ALIAS_SHADOWED"));}
+                    let original = origin.source.get(name_span.start..name_span.end)
+                        .and_then(|name| name.rsplit_once('.')).map(|(_, name)| name);
+                    if original != Some(surface) {
+                        return Err(failure(name_span, "E_LOGIC_CALL_UNREGISTERED"));
+                    }
                     let found=context.definitions.iter().enumerate().filter(|(_,d)|d.surface()==surface).collect::<Vec<_>>();
                     if found.len()!=1{return Err(failure(name_span,"E_LOGIC_CALL_UNREGISTERED"));}
                     let (index,descriptor)=found[0];

@@ -959,10 +959,4 @@ impl CheckedJ1Profile {
         Ok(Self{sealed:()})
     }
     pub fn identity(&self)->&'static str{J1_SOURCE_PROFILE}
-    /// First-work vocabulary only; this is not whole-Unicode identifier admission.
-    pub(crate) fn admits_word(&self,word:&str)->bool{
-        matches!(word,"構成"|"版"|"モジュール群"|"列"|"名前"|"見出し"|"原文"|"開始"|"モジュール"|"定義"
-            |"使用"|"公開"|"翻訳"|"対象言語"|"対象版"|"手続き"|"実行"|"関数"|"有理数"|"真偽"|"表示"|"真"|"偽"
-            |"に"|"を"|"アプリ"|"計算"|"合計"|"倍"|"内部"|"金額"|"税額"|"論理"|"かつ"|"または"|"否定する"|"否定である"|"左"|"右"|"値")
-    }
 }

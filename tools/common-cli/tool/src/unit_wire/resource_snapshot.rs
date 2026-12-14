@@ -99,7 +99,7 @@ fn complete_frame_resource_candidate(resources:&Value,frame:&super::complete_sta
     if bytes!=frame.resources{return Err("E_VC04_COMPLETE_RESOURCE_BINDING: JSON·binary 자원이 다릅니다".into());}
     let mut world=candidate.0;
     if custody.is_some(){world.set_subject_world(ddonirang_core::platform::SubjectWorldStateV1{
-        subject_values:frame.subjects.to_vec(),subject_custody:frame.subject_custody.to_vec()});}
+        subject_values:frame.subjects.to_vec(),subject_custody:frame.subject_custody.to_vec(),temporary_scope:None});}
     Ok(ResourceCandidate(world))
 }
 

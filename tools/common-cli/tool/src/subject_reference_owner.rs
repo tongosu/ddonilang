@@ -134,6 +134,7 @@ mod tests{
         let mut handle = ddonirang_core::nominal::SubjectHandleV1 {
             name_type_identity: first_type, world_identity: restored.world,
             subject_identity: second.target_identity.as_slice().try_into().unwrap(),
+            temporary_scope: None,
         };
         assert!(current.verify_handle(&handle).is_ok());
         handle.name_type_identity = second_type;
@@ -246,7 +247,7 @@ impl LiveSubjectOwnerV1 {
         let reference = ddonirang_core::platform::IdentityReferenceValueV1 {
             profile_version: 1, target_type_identity: pending.row.target_type.clone(),
             owner_space_identity: self.custody.world.to_vec(),
-            target_identity: pending.row.identity.to_vec(), generation: 0,
+            target_identity: pending.row.identity.to_vec(), generation: 0, temporary_scope: None,
         };
         self.custody.rows.push(pending.row);
         self.custody.next_subject_ordinal += 1;
@@ -268,12 +269,14 @@ impl LiveSubjectOwnerV1 {
 /// Its lifetime ties all nested reference admission to the same PESI/world.
 pub(crate) struct SubjectReferenceContextV1<'a> {
     world: &'a [u8; 32],
+    temporary_scope: Option<&'a ddonirang_core::nominal::TemporarySubjectScope>,
     live_by_type: BTreeMap<&'a [u8], BTreeSet<[u8; 32]>>,
 }
 
 impl<'a> SubjectReferenceContextV1<'a> {
     pub(crate) fn verify_handle(&self, value: &ddonirang_core::nominal::SubjectHandleV1) -> Result<(), Failure> {
         if value.world_identity != *self.world
+            || value.temporary_scope.as_ref() != self.temporary_scope
             || !self.live_subjects(&value.name_type_identity).contains(&value.subject_identity)
         {
             return Err(Failure::SubjectCustodyInvalid);
@@ -282,10 +285,14 @@ impl<'a> SubjectReferenceContextV1<'a> {
     }
 
     pub(crate) fn new(custody: &'a SavedWorldIdentityCustodyV1) -> Result<Self, Failure> {
-        Self::from_lifecycle_parts(&custody.world, &custody.rows)
+        Self::from_lifecycle_parts(&custody.world, &custody.rows, None)
     }
 
-    fn from_lifecycle_parts(world: &'a [u8; 32], lifecycle: &'a [SavedSubjectRow]) -> Result<Self, Failure> {
+    fn from_lifecycle_parts(
+        world: &'a [u8; 32],
+        lifecycle: &'a [SavedSubjectRow],
+        temporary_scope: Option<&'a ddonirang_core::nominal::TemporarySubjectScope>,
+    ) -> Result<Self, Failure> {
         if lifecycle.len() > 65_536 {
             return Err(Failure::LimitExceeded);
         }
@@ -301,7 +308,11 @@ impl<'a> SubjectReferenceContextV1<'a> {
                 live_by_type.entry(&row.target_type).or_default().insert(row.identity);
             }
         }
-        Ok(Self { world, live_by_type })
+        Ok(Self { world, temporary_scope, live_by_type })
+    }
+
+    pub(crate) fn temporary_scope(&self) -> Option<&ddonirang_core::nominal::TemporarySubjectScope> {
+        self.temporary_scope
     }
 
     pub(crate) fn live_subjects(&self, target: &[u8]) -> &BTreeSet<[u8; 32]> {
@@ -310,15 +321,21 @@ impl<'a> SubjectReferenceContextV1<'a> {
     }
 
     pub(crate) fn verify(&self, value: &ddonirang_core::platform::IdentityReferenceValueV1) -> Result<(), Failure> {
-        if value.profile_version != 1 || value.generation != 0
-            || value.target_type_identity.is_empty() || value.target_type_identity.len() > 4096
-            || value.owner_space_identity.as_slice() != self.world
-        {
-            return Err(Failure::SubjectCustodyInvalid);
-        }
+        self.verify_scope(value)?;
         let identity: &[u8; 32] = value.target_identity.as_slice().try_into()
             .map_err(|_| Failure::SubjectCustodyInvalid)?;
         if !self.live_subjects(&value.target_type_identity).contains(identity) {
+            return Err(Failure::SubjectCustodyInvalid);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_scope(&self, value: &ddonirang_core::platform::IdentityReferenceValueV1) -> Result<(), Failure> {
+        if value.profile_version != 1 || value.generation != 0
+            || value.target_type_identity.is_empty() || value.target_type_identity.len() > 4096
+            || value.owner_space_identity.as_slice() != self.world
+            || value.temporary_scope.as_ref() != self.temporary_scope
+        {
             return Err(Failure::SubjectCustodyInvalid);
         }
         Ok(())

@@ -442,6 +442,7 @@ mod tests {
                 ddonirang_core::platform::IdentityReferenceValueV1 {
                     profile_version: 1, target_type_identity: vec![1],
                     owner_space_identity: vec![2; 32], target_identity: vec![3; 32], generation: 0,
+                    temporary_scope: None,
                 }.into());
             for _ in 0..20_000 { value = ResourceValue::List(vec![value]); }
             assert!(matches!(check_reference_value_targets(&value, &BTreeMap::new()),
@@ -476,6 +477,7 @@ mod tests {
         let reference=ResourceValue::IdentityReference(IdentityReferenceValueV1{
             profile_version:1,target_type_identity:vec![0x11,0],
             owner_space_identity:vec![4;32],target_identity:id.to_vec(),generation:0,
+            temporary_scope: None,
         }.into());
         let subjects=BTreeMap::from([(id,SubjectValueCandidateV1{
             target_type:vec![0x11,0],value:ResourceValue::None,

@@ -97,7 +97,7 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
             Stmt::Choose{branches,else_body,..}=>{jobs.push(Job::Body(else_body));for branch in branches {jobs.push(Job::Expr(&branch.condition,false));jobs.push(Job::Body(&branch.body));}},
             Stmt::Try{action,body,..}=>{jobs.push(Job::Expr(action,false));jobs.push(Job::Body(body));},
             Stmt::While{condition,body,..}|Stmt::Guard{condition,body,..}|Stmt::HookWhenBecomes{condition,body,..}|Stmt::HookWhile{condition,body,..}=>{jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(body));},
-            Stmt::Repeat{body,..}|Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::ForEach{body,..}|Stmt::Quantifier{body,..}|Stmt::Hook{body,..}=>{
+            Stmt::Repeat{body,..}|Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::ForEach{body,..}|Stmt::Quantifier{body,..}|Stmt::Hook{body,..}=>{
                 jobs.push(Job::Body(body));if let Stmt::ForEach{iterable,..}=stmt {jobs.push(Job::Expr(iterable,false));}},
             Stmt::Contract{condition,then_body,else_body,..}=>{jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(else_body));if let Some(body)=then_body {jobs.push(Job::Body(body));}},
             Stmt::SumMatch{subject,arms,default_body,..}=>{

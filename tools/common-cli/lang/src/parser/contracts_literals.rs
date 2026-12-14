@@ -182,7 +182,7 @@ impl Parser {
                 }) || self.body_has_mutation(else_body)
             }
             Stmt::Repeat { body, .. } => self.body_has_mutation(body),
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_mutation(body),
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_mutation(body),
             Stmt::Hook { body, .. } => self.body_has_mutation(body),
             Stmt::HookWhenBecomes {
                 condition, body, ..
@@ -288,7 +288,7 @@ impl Parser {
                 }) || self.body_has_eval_do(else_body)
             }
             Stmt::Repeat { body, .. } => self.body_has_eval_do(body),
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_eval_do(body),
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_eval_do(body),
             Stmt::Hook { body, .. } => self.body_has_eval_do(body),
             Stmt::HookWhenBecomes {
                 condition, body, ..
@@ -395,7 +395,7 @@ impl Parser {
                 }) || self.body_has_random(else_body)
             }
             Stmt::Repeat { body, .. } => self.body_has_random(body),
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_random(body),
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_random(body),
             Stmt::Hook { body, .. } => self.body_has_random(body),
             Stmt::HookWhenBecomes {
                 condition, body, ..
@@ -502,7 +502,7 @@ impl Parser {
                 }) || self.body_has_show(else_body)
             }
             Stmt::Repeat { body, .. } => self.body_has_show(body),
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_show(body),
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => self.body_has_show(body),
             Stmt::Hook { body, .. } => self.body_has_show(body),
             Stmt::HookWhenBecomes {
                 condition, body, ..
@@ -820,12 +820,7 @@ impl Parser {
         }
         if self.check(&TokenKind::Tilde) {
             self.advance();
-            if let TokenKind::Josa(value) = &self.current().kind {
-                josa = Some(value.clone());
-                self.advance();
-            } else {
-                return Err(self.error("~ 뒤 조사"));
-            }
+            josa = Some(self.explicit_call_particle("~ 뒤 조사")?);
         } else if let TokenKind::Josa(value) = &self.current().kind {
             josa = Some(value.clone());
             self.advance();
@@ -1179,6 +1174,9 @@ impl Parser {
         let span = self
             .to_ast_span(lparen.span)
             .merge(&self.to_ast_span(template_token.span));
+        if tag == "regex" {
+            self.require_historical_regex_mode(span)?;
+        }
         if self.source_epoch == SourceEpoch::V25 && tag == "또니정규" {
             let normalized = crate::lexer::normalize_regex_template(raw);
             if let Err(error) = crate::regex_ir::RegexIr::parse(&normalized) {

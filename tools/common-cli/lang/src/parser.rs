@@ -19,6 +19,7 @@ pub struct Parser {
     piecewise_definitions: HashMap<NodeId, PiecewiseDefinition>,
     tokens: Vec<Token>,
     source_epoch: SourceEpoch,
+    discovering_module_declarations: bool,
     mathematical_condition: bool,
     type_reference_sites: Option<Vec<(String,Span,bool)>>,
     source: String,
@@ -30,6 +31,8 @@ pub struct Parser {
     chaebi_forbidden_depth: usize,
     declared_scopes: Vec<DeclaredNames>,
     declared_type_scopes: Vec<HashMap<String, TypeRef>>,
+    attached_names: HashMap<usize, attached_names::AttachedNames>,
+    attached_types: attached_names::AttachedTypes,
     seed_kind_stack: Vec<SeedKind>,
     result_place_owner: Option<ResultPlaceOwner>,
     result_place_writes: HashSet<NodeId>,
@@ -216,6 +219,7 @@ struct DeclaredNames {
     // Keep root-hide authorization distinct from ordinary value bindings.
     explicit: HashSet<String>,
     ordinary: HashSet<String>,
+    binding_types: HashMap<String, attached_names::TypeEvidence>,
 }
 struct ArgSuffix {
     josa: Option<String>,
@@ -265,6 +269,7 @@ impl Parser {
         Self {
             tokens,
             source_epoch,
+            discovering_module_declarations: false,
             mathematical_condition: false,
             type_reference_sites:None,
             piecewise_definitions: HashMap::new(),
@@ -277,6 +282,8 @@ impl Parser {
             chaebi_forbidden_depth: 0,
             declared_scopes: vec![DeclaredNames::default()],
             declared_type_scopes: vec![HashMap::new()],
+            attached_names: HashMap::new(),
+            attached_types: attached_names::AttachedTypes::default(),
             seed_kind_stack: Vec::new(),
             result_place_owner: None,
             result_place_writes: HashSet::new(),
@@ -498,7 +505,7 @@ impl Parser {
 
     fn parse_sum_definition_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current_span();
-        let name = self.expect_ident("고름씨 이름")?.raw.clone();
+        let name = self.expect_ident("고름씨 이름")?.name().to_owned();
         if self.sum_definitions.contains_key(&name) {
             return Err(ParseError {
                 span: start,
@@ -602,8 +609,14 @@ impl Parser {
             loop {
                 let pin_span=self.current_span();
                 let pin=self.expect_ident("고름씨 값 이름")?.raw.clone();
-                if !declaration.payload.iter().any(|schema|schema.binder==pin) {return Err(ParseError{span:pin_span,
-                    message:format!("E_SUM_BRANCH_PAYLOAD_PIN: `{owner}.${branch}`에 선언되지 않은 값 이름입니다: {pin}")});}
+                if !declaration.payload.iter().any(|schema|schema.binder==pin) {
+                    let message = if applied_owner.is_some() && branch == "안됨" && pin == "이유" {
+                        "E_SUM_BRANCH_PAYLOAD_PIN: 맺음의 실패 값 이름은 `까닭`으로 바뀌었습니다".to_owned()
+                    } else {
+                        format!("E_SUM_BRANCH_PAYLOAD_PIN: `{owner}.${branch}`에 선언되지 않은 값 이름입니다: {pin}")
+                    };
+                    return Err(ParseError { span: pin_span, message });
+                }
                 if !supplied.insert(pin.clone()) {return Err(ParseError{span:pin_span,
                     message:format!("E_SUM_BRANCH_PAYLOAD_DUPLICATE: 값 이름이 중복되었습니다: {pin}")});}
                 self.expect(&TokenKind::Equals,"=")?;
@@ -734,10 +747,16 @@ impl Parser {
                 let token = self.expect_ident("값 갈래 받는 이름")?;
                 let pin = token.raw.clone();
                 if !declaration.payload.iter().any(|schema|schema.binder==pin) {
-                    return Err(ParseError {
-                        span: self.to_ast_span(token.span),
-                        message: format!("E_SUM_MATCH_BINDER_UNKNOWN: `{owner}.${branch}`의 선언된 받는 이름만 선택할 수 있습니다: {pin}"),
-                    });
+                    let allowed = declaration.payload.iter()
+                        .map(|schema| schema.binder.as_str()).collect::<Vec<_>>().join(", ");
+                    let message = if applied_owner.is_some() && branch == "안됨" && pin == "이유" {
+                        "E_SUM_MATCH_BINDER_UNKNOWN: 맺음의 실패 받는 이름은 `까닭`으로 바뀌었습니다".to_owned()
+                    } else {
+                        format!(
+                            "E_SUM_MATCH_BINDER_UNKNOWN: `{owner}.${branch}`에서 `{pin}`을 받을 수 없습니다. 받을 수 있는 이름: {allowed}"
+                        )
+                    };
+                    return Err(ParseError { span: self.to_ast_span(token.span), message });
                 }
                 if !selected.insert(pin.clone()) {
                     return Err(ParseError {span:self.to_ast_span(token.span),
@@ -836,6 +855,7 @@ impl Parser {
     /// Preserve the exact token span supplied by parse_call_name separately
     /// from the whole call/argument syntax. Neither span selects a target.
     fn parsed_source_call(&mut self,span:Span,mut args:Vec<ArgBinding>,func:String,name_span:Span)->Expr {
+        self.remember_positional_attached_names(&args);
         // These definitions own the authored 시작 pin despite general lexer normalization.
         if matches!(func.as_str(), crate::stdlib::builtin_registry::원문고정본_바이트범위
             | crate::stdlib::builtin_registry::결정난수_눈금값)
@@ -850,6 +870,7 @@ impl Parser {
         }
         let id=self.next_id();self.authored_call_name_spans.insert(id,name_span);
         self.authored_argument_order.insert(id,args.iter().map(|arg|arg.id).collect());
+        self.remember_attached_call(id, &func, span, &args);
         Expr::new(id,span,ExprKind::Call{args,func})
     }
 
@@ -896,8 +917,11 @@ impl Parser {
         resolve_calls: bool,
         module_schema_headers:&[String],
     ) -> Result<CanonProgram, ParseError> {
-        self.parse_program_inner(source, file_path, resolve_calls, module_schema_headers)
-            .map_err(|error| self.v1_excluded_syntax_diagnostic(error))
+        let previous = std::mem::replace(&mut self.discovering_module_declarations, !resolve_calls);
+        let result = self.parse_program_inner(source, file_path, resolve_calls, module_schema_headers)
+            .map_err(|error| self.v1_excluded_syntax_diagnostic(error));
+        self.discovering_module_declarations = previous;
+        result
     }
 
     fn parse_program_inner(
@@ -915,6 +939,8 @@ impl Parser {
         self.declared_scopes.clear();
         self.declared_scopes.push(DeclaredNames::default());
         self.declared_type_scopes.clear();
+        self.attached_names.clear();
+        self.attached_types = attached_names::AttachedTypes::default();
         self.product_definitions.clear();
         self.schema_categories.clear();
         self.schema_header_names.clear();
@@ -1010,7 +1036,7 @@ impl Parser {
                         kind: ExprKind::Literal(Literal::String(text)),
                         numeric_literal_source: None,
                         source_unary_minus: false,
-                        source_group_span: None,
+                        source_group_span: None, required_call: false,
                     };
                     root_stmts.push(Stmt::Show {
                         id: self.next_id(),
@@ -1306,6 +1332,7 @@ impl Parser {
         deferred: bool,
         deferred_span: Option<Span>,
         keep_on_failure: Option<Span>,
+        right_arrow: bool,
     ) -> Result<Stmt, ParseError> {
         if let Some(span) = keep_on_failure {
             let valid_target = matches!(&target.kind, ExprKind::Var(name) if self.pattern_name_is_bound(name));
@@ -1323,12 +1350,12 @@ impl Parser {
                 return Ok(Stmt::Mutate {id:self.next_id(),span:stmt_start.merge(&self.previous_span()),mood,
                     target:Expr::new(self.next_id(),target.span,ExprKind::SelectionPlace {
                         target:selection.target.clone(),index:index.clone(),
-                    }),value,deferred,deferred_span,keep_on_failure});
+                    }),value,deferred,deferred_span,keep_on_failure,right_arrow});
             }
             let mut selection = selection.clone();
             selection.writable = true;
             return Ok(Stmt::Mutate {id:self.next_id(),span:stmt_start.merge(&self.previous_span()),mood,
-                target:Expr::new(self.next_id(),target.span,ExprKind::MultiAxisSelection(selection)),value,deferred,deferred_span,keep_on_failure});
+                target:Expr::new(self.next_id(),target.span,ExprKind::MultiAxisSelection(selection)),value,deferred,deferred_span,keep_on_failure,right_arrow});
         }
         if let ExprKind::Call { func, args } = &target.kind {
             if func == "차림.값" && args.len() == 2 {
@@ -1358,6 +1385,7 @@ impl Parser {
                     deferred,
                     deferred_span,
                     keep_on_failure,
+                    right_arrow,
                 });
             }
         }
@@ -1381,6 +1409,7 @@ impl Parser {
             deferred,
             deferred_span,
             keep_on_failure,
+            right_arrow,
         })
     }
 
@@ -1534,7 +1563,7 @@ impl Parser {
             | Stmt::ContinueLoop { span, .. }
             | Stmt::Contract { span, .. }
             | Stmt::Guard { span, .. }
-            | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
+            | Stmt::RequiredBlock { span, .. } | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
             | Stmt::Hook { span, .. }
             | Stmt::HookWhenBecomes { span, .. }
             | Stmt::HookWhile { span, .. }
@@ -1656,6 +1685,16 @@ impl Parser {
         Ok(())
     }
 
+    fn require_historical_regex_mode(&self, span: Span) -> Result<(), ParseError> {
+        if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence {
+            return Err(ParseError {
+                span,
+                message: "E_REGEX_MIGRATION_REQUIRED: 이 정규식 표기는 판본을 지정한 이관 원문에서만 쓸 수 있습니다".into(),
+            });
+        }
+        Ok(())
+    }
+
     fn parse_call_name(&mut self) -> Result<Option<(String, Span)>, ParseError> {
         // RD-542/543 exact source phrases share the registered definitions.
         if self.source_epoch == SourceEpoch::V25 {
@@ -1708,7 +1747,8 @@ impl Parser {
         } else {
             return Err(self.error("함수"));
         };
-        let mut name = first.raw.clone();
+        let mut name = first.name().to_owned();
+        let mut authored = first.raw.clone();
         let mut span = self.to_ast_span(first.span);
         let mut end = first.span.end;
         while self.check(&TokenKind::Dot) {
@@ -1737,12 +1777,37 @@ impl Parser {
                 return Err(self.error("함수"));
             };
             name.push('.');
-            name.push_str(&next.raw);
+            name.push_str(next.name());
+            authored.push('.');
+            authored.push_str(&next.raw);
             span = span.merge(&self.to_ast_span(next.span));
             end = next.span.end;
         }
+        if name != authored
+            && (self.registered_forms.contains_key(&name)
+                || self.registered_form_candidates.contains_key(&name))
+        {
+            return Err(ParseError {
+                span,
+                message: "E_REGISTERED_FORM_REQUIRED: 등록된 호출 표면의 정확한 철자가 필요합니다".into(),
+            });
+        }
+        if matches!(
+            name.as_str(),
+            crate::stdlib::builtin_registry::정규맞추기
+                | crate::stdlib::builtin_registry::정규찾기
+                | crate::stdlib::builtin_registry::정규바꾸기
+                | crate::stdlib::builtin_registry::정규나누기
+                | crate::stdlib::builtin_registry::정규캡처하기
+                | crate::stdlib::builtin_registry::정규이름캡처하기
+        ) {
+            self.require_historical_regex_mode(span)?;
+        }
         if self.source_epoch == SourceEpoch::V25
             && self.mode != ParseMode::HistoricalMigrationEvidence
+            // A qualified spelling in an unlinked module may belong to a
+            // declared import. The linked executable is parsed again.
+            && !self.discovering_module_declarations
             && crate::stdlib::is_deferred_v1_solver(&name)
         {
             return Err(ParseError {
@@ -2616,7 +2681,7 @@ fn validate_field_body(
                 }
                 validate_field_body(else_body, &mut env.clone())?;
             }
-            Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
+            Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } | Stmt::Hook { body, .. } => {
                 validate_field_body(body, &mut env.clone())?
             }
             Stmt::While {
@@ -2814,11 +2879,14 @@ impl ParseError {
             "E_RESULTPLACE_TERMINAL_UNASSIGNED",
             "E_RESULTPLACE_DEFINITE_ASSIGNMENT_REQUIRED",
             "E_RESULT_FLOW_DESTINATION_PLACE_REQUIRED",
+            "E_REQUIRED_CALL_SHAPE",
+            "E_REQUIRED_CALL_RECOVERY_CONFLICT",
             "E_RESULTPLACE_CALL_FORM_FORBIDDEN",
             "E_PARTICLE_NAME_AMBIGUOUS",
             "E_CONDITIONAL_REBINDING_UNASSIGNED",
             "E_REGEX_PROFILE_UNSUPPORTED",
             "E_REGEX_PATTERN_INVALID",
+            "E_REGEX_MIGRATION_REQUIRED",
             "E_V1_NESTED_CALL_BOUNDARY_UNSUPPORTED",
             "E_V1_REGISTERED_FORM_EXPANSION_UNSUPPORTED",
             "E_V1_HOTT_SYNTAX_UNSUPPORTED",
@@ -2827,6 +2895,7 @@ impl ParseError {
             "E_SET_LITERAL_SURFACE",
             "E_SUM_MATCH_BINDER_DUPLICATE",
             "E_SUM_MATCH_BINDER_UNKNOWN",
+            "E_SUM_BRANCH_PAYLOAD_PIN",
             "E_SUM_MATCH_BINDER_CAPTURE",
             "E_SUM_MATCH_BRANCH_DUPLICATE",
             "E_SUM_MATCH_OWNER_MISMATCH",
@@ -3060,6 +3129,7 @@ mod contracts_literals;
 
 mod expressions;
 mod progression_particles;
+mod attached_names;
 
 mod callables;
 mod piecewise;
@@ -3201,12 +3271,12 @@ pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->
     let mut tokens = Lexer::tokenize_j1_source(source, profile)
         .map_err(|(error, span)| ParseError { span: Span::new(span.start, span.end), message: error.message })?;
     for index in 0..tokens.len(){
-        let TokenKind::Ident(name)=&tokens[index].kind else{continue};let name=name.clone();
+        let TokenKind::Ident(_)=&tokens[index].kind else{continue};
         let colon=index>0&&matches!(tokens[index-1].kind,TokenKind::Colon);
         let after_value=index>0&&matches!(tokens[index-1].kind,TokenKind::RParen|TokenKind::RBracket);
         let expression_end=index>0&&matches!(tokens[index-1].kind,TokenKind::RParen|TokenKind::RBracket|TokenKind::Ident(_)|TokenKind::Josa(_)|TokenKind::Integer(_)|TokenKind::Float(_)|TokenKind::StringLit(_));
         let next=tokens.get(index+1).map(|t|&t.kind);
-        let kind=match name.as_str(){
+        let kind=match tokens[index].raw.as_str(){
             "手続き" if colon=>Some(TokenKind::KwUmjikssi),
             "関数" if colon=>Some(TokenKind::KwSemssi),
             "有理数" if colon||after_value=>Some(TokenKind::Ident("나눔수".into())),
@@ -3232,6 +3302,14 @@ impl Parser {
             return Err(ParseError{span:Span::new(0,0),message:"E_DDL_DECLARATION_INPUT".into()});
         }
         let tokens=j1_role_tokens(source,profile)?;
+        // A DDL issues no new spelling for an existing registration.
+        if let Some(token) = tokens.iter().find(|token| matches!(token.kind, TokenKind::Ident(_))
+            && !unicode_normalization::is_nfc(&token.raw)) {
+            return Err(ParseError {
+                span: Span::new(token.span.start, token.span.end),
+                message: "E_DDL_DECLARATION_INPUT: 등록 선언의 정확한 철자가 필요합니다".into(),
+            });
+        }
         let mut parser=Self::new_v25_with_mode(tokens,ParseMode::Strict);
         parser.source=source.into();parser.first_callable_ddl=true;
         let mut declarations=Vec::new();
@@ -3272,27 +3350,36 @@ impl Parser {
         Self::parse_j1_tokens(source,path,tokens,mode,profile)
     }
 
+    /// Read standalone J1 syntax for link discovery. Module metadata and
+    /// callable resolution belong to their separate admission paths.
+    pub fn parse_unlinked_j1_source(
+        source: &str, path: &str, profile: crate::ddl::CheckedJ1Profile,
+    ) -> Result<CanonProgram, ParseError> {
+        let tokens = j1_role_tokens(source, profile)?;
+        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, 1, false)
+    }
+
     /// Imported checked definitions reserve their existing node range.
     pub fn parse_j1_linked_public_consumer(
         source: &str, path: &str, profile: crate::ddl::CheckedJ1Profile,
         context: &RegisteredPublicCallableContext,
     ) -> Result<CanonProgram, ParseError> {
         let tokens = j1_role_tokens(source, profile)?;
-        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, context.next_node)
+        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, context.next_node, true)
     }
 
     pub(crate) fn parse_j1_tokens(source:&str,path:&str,tokens:Vec<Token>,mode:ParseMode,profile:crate::ddl::CheckedJ1Profile)->Result<CanonProgram,ParseError>{
-        Self::parse_j1_tokens_from(source, path, tokens, mode, profile, 1)
+        Self::parse_j1_tokens_from(source, path, tokens, mode, profile, 1, true)
     }
 
     fn parse_j1_tokens_from(
         source: &str, path: &str, tokens: Vec<Token>, mode: ParseMode,
-        profile: crate::ddl::CheckedJ1Profile, next_node: NodeId,
+        profile: crate::ddl::CheckedJ1Profile, next_node: NodeId, resolve_calls: bool,
     ) -> Result<CanonProgram, ParseError> {
         let show_roles=tokens.iter().filter(|t|matches!(t.kind,TokenKind::KwBoyeojugi)&&t.raw=="表示").map(|t|t.span.start).collect::<Vec<_>>();
         let mut parser=Self::new_v25_with_mode(tokens,mode);
         parser.nid = next_node;
-        let mut program=parser.parse_program(source.into(),path.into())?;
+        let mut program = parser.parse_program_phase(source.into(), path.into(), resolve_calls, &[])?;
         crate::canonicalizer::resolve_j1_type_roles(&mut program,profile)?;
         resolve_j1_expression_roles(&mut program,&show_roles)?;Ok(program)
     }
@@ -3409,5 +3496,30 @@ mod type_reference_prefix_sites {
     fn proof_expression_variables_are_not_named_type_sites(){
         let(ty,sites)=parse("(점수표 != 0)보임");assert!(matches!(ty,TypeRef::Applied{..}));
         assert!(sites.iter().all(|(_,_,named)|!*named));
+    }
+}
+
+#[cfg(test)]
+mod rd458_history_tests {
+    use super::*;
+
+    #[test]
+    fn rd458_history_surface_requires_the_history_parser() {
+        for (source, site) in [
+            ("무늬 <- 정규식{\"a\"}.", "정규식"),
+            ("무늬 <- (#regex)글무늬{a}.", "(#regex)글무늬{a}"),
+            ("(\"a\", \"a\") 정규맞추기 보여주기.", "정규맞추기"),
+            ("(\"a\", \"a\") 정규찾기 보여주기.", "정규찾기"),
+            ("(\"a\", \"a\", \"b\") 정규바꾸기 보여주기.", "정규바꾸기"),
+            ("(\"a\", \"a\") 정규나누기 보여주기.", "정규나누기"),
+            ("(\"a\", \"a\") 정규캡처하기 보여주기.", "정규캡처하기"),
+            ("(\"a\", \"a\") 정규이름캡처하기 보여주기.", "정규이름캡처하기"),
+        ] {
+            let error = crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).unwrap_err();
+            assert_eq!(error.code(), "E_REGEX_MIGRATION_REQUIRED", "{source}");
+            assert_eq!(source.get(error.span.start..error.span.end), Some(site));
+            crate::parse_v25_with_mode(source, "history.ddn", ParseMode::HistoricalMigrationEvidence)
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+        }
     }
 }

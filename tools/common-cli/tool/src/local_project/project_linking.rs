@@ -8,6 +8,9 @@
 use super::*;
 use crate::ddn_runtime::first_lifecycle_hook;
 
+#[path = "embedded_gaji.rs"]
+mod embedded_gaji;
+
 pub(super) fn prepare_logic_callable_authored_execution(source:VirtualProjectSource,syntax:ddonirang_lang::ddl::CheckedJ1Profile,
     context:Arc<ddonirang_lang::parser::RegisteredLogicCallableContext>,
 )->Result<AuthoredPreparation,LocalProjectError>{
@@ -283,6 +286,66 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
     public: Option<(&str, &ddonirang_lang::ModuleDirectiveDocument)>,
 )->Result<LinkedProject,LocalProjectError>{
     let graph = build_project_graph_selected(source.clone(),j1)?;
+    let texts = source.files.iter().map(|file| {
+        Ok((normalize_project_path(&file.path)?, file.utf8_text.clone()))
+    }).collect::<Result<BTreeMap<_, _>, LocalProjectError>>()?;
+    connect_modules(graph, texts, Some(&source), None, target_path_override,
+        run_for_symbol_values, project_asset_registry, j1, logic, public)
+}
+
+pub(super) fn prepare_embedded_gaji_source(
+    text: &str, path: &str, j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+)
+    -> Result<Option<(AuthoredPreparation, String)>, LocalProjectError>
+{
+    if !embedded_gaji::may_have_call(text) {
+        return Ok(None);
+    }
+    let discovered = match j1 {
+        Some(profile) => ddonirang_lang::Parser::parse_unlinked_j1_source(text, path, profile),
+        None => parse_unlinked_work_module_with_headers(text, path, None, &[]),
+    };
+    let Ok(program) = discovered else {
+        // The ordinary frontdoor reports original syntax failures.
+        return Ok(None);
+    };
+    if !embedded_gaji::has_call(&program, text) {
+        return Ok(None);
+    }
+    let graph = LocalProjectGraph {
+        schema: PROJECT_GRAPH_SCHEMA,
+        project_name: String::new(),
+        root_path: path.into(),
+        entry_path: path.into(),
+        targets: BTreeMap::new(),
+        module_paths: BTreeMap::from([("__ddn_single_source".into(), path.into())]),
+        gaji_aliases: BTreeMap::new(),
+        module_sources: BTreeMap::from([("__ddn_single_source".into(), vec![path.into()])]),
+        start_definition: None,
+        file_count: 1,
+        files: Vec::new(),
+        project_graph_sha256: String::new(),
+        diagnostics: Vec::new(),
+    };
+    let canonical = ddonirang_lang::normalize(&program, ddonirang_lang::NormalizationLevel::N1);
+    let linked = connect_modules(graph, BTreeMap::from([(path.into(), text.into())]),
+        None, Some(program), None, false, None, j1, None, None)?;
+    Ok(Some((AuthoredPreparation::from_linked_project(linked), canonical)))
+}
+
+fn connect_modules(
+    mut graph: LocalProjectGraph,
+    mut texts: BTreeMap<String, String>,
+    source: Option<&VirtualProjectSource>,
+    mut direct: Option<ddonirang_lang::CanonProgram>,
+    target_path_override: Option<&str>,
+    run_for_symbol_values: bool,
+    project_asset_registry: Option<Arc<ProjectAssetRegistry>>,
+    j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+    logic: Option<(&str, &ddonirang_lang::CanonProgram)>,
+    public: Option<(&str, &ddonirang_lang::ModuleDirectiveDocument)>,
+) -> Result<LinkedProject, LocalProjectError> {
+    let is_direct = direct.is_some();
     if let Some((path, _)) = public {
         if !graph.module_paths.values().any(|head| head == path) {
             return Err(LocalProjectError::with_path("E_DDL_CONSUMER_SOURCE_OWNER_REQUIRED", path,
@@ -300,14 +363,12 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
     if target_path_override.is_some_and(|path| path != graph.entry_path) {
         return Err(LocalProjectError::new("E_PROJECT_START_OVERRIDE", "호출자가 얽음의 시작을 덮을 수 없습니다"));
     }
-    let texts = source.files.iter().map(|file| {
-        Ok((normalize_project_path(&file.path)?, file.utf8_text.clone()))
-    }).collect::<Result<BTreeMap<_, _>, LocalProjectError>>()?;
     let mut module_definitions = BTreeMap::<String,BTreeSet<String>>::new();
     let mut programs = BTreeMap::new();
     let mut directives = BTreeMap::new();
     for (module, paths) in &graph.module_sources {
-        let module_schema_headers=module_schema_headers(&source,&graph,module,paths,j1)?;
+        let module_schema_headers = source.map(|source| module_schema_headers(source, &graph, module, paths, j1))
+            .transpose()?.unwrap_or_default();
         let mut names = BTreeSet::new();
         for path in paths {
             let masked = if j1.is_some(){texts[path].clone()}else{source_resolution::mask_project_module_metadata(&texts[path], path)?};
@@ -319,15 +380,17 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
                 names.extend(model.ir.definitions.into_iter().map(|definition| definition.name));
                 continue;
             }
-            if is_model_recipe_dependency(&source, &graph, module)? {
+            if source.map(|source| is_model_recipe_dependency(source, &graph, module))
+                .transpose()?.unwrap_or(false) {
                 let recipes = ddonirang_lang::parse_model_recipe_library_with_source_file(&masked, path)
                     .map_err(|error| LocalProjectError::with_path_span(error.candidate_code, path,
                         error.message, (error.span.start, error.span.end)))?;
                 names.extend(recipes.into_iter().map(|recipe| recipe.name));
                 continue;
             }
-            let program = match logic {
-                Some((owner, checked)) if path == owner => checked.clone(),
+            let program = match (direct.take(), logic) {
+                (Some(program), _) => program,
+                (_, Some((owner, checked))) if path == owner => checked.clone(),
                 _ => parse_unlinked_work_module_with_headers(&masked,path,j1,&module_schema_headers)
                     .map_err(|error| {
                         let mut failure = LocalProjectError::with_path_span(
@@ -366,7 +429,7 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
                     names.insert(name.clone());
                 } else if let Stmt::DeclBlock { items, .. } = statement {
                     names.extend(items.iter().map(|item| item.name.clone()));
-                } else if matches!(statement, Stmt::PublicObservation { .. })
+                } else if is_direct || matches!(statement, Stmt::PublicObservation { .. })
                     && graph.module_paths[module] == graph.entry_path {
                     // The existing read-only observation declaration belongs
                     // to this executable module. It is evaluated by the runner
@@ -388,10 +451,29 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
                     .map_err(|error| LocalProjectError::with_path_span(error.j1_source_code(), head, error.message, (error.span.start, error.span.end)))?;
                 external_provider_directives(&prefix)
             }
-            _ => resolve_work_project_module_directives_selected(&source,head,j1)?,
+            _ if is_direct => ProjectModuleDirectives { imports: Vec::new(), exports: Vec::new(), typed_current: true },
+            _ => resolve_work_project_module_directives_selected(
+                source.ok_or_else(|| LocalProjectError::new("E_PROJECT_SOURCE_NOT_FOUND", "작품 원문이 필요합니다"))?, head, j1,
+            )?,
         };
         directives.insert(module.clone(), module_directives);
     }
+    let authored_module_count = graph.module_sources.len();
+    let embedded_calls = if logic.is_none() && public.is_none() {
+        embedded_gaji::include_requested(
+            &mut graph, &mut texts, &mut programs, &mut directives, &mut module_definitions,
+        )?
+    } else {
+        BTreeMap::new()
+    };
+    let embedded_paths = embedded_calls.values().flatten()
+        .map(|call| graph.module_paths[&call.provider].clone())
+        .collect::<BTreeSet<_>>();
+    // Product-supplied sources were parsed in the Korean grammar. Do not
+    // apply the caller's header or source-coordinate rules to those files.
+    let authored_profile = |path: &str| {
+        if embedded_paths.contains(path) { None } else { j1 }
+    };
     // Actual per-module declaration owners remain distinct. Only ambiguous
     // flat-runtime spellings need compiler-private link addresses.
     let mut forms_by_module=BTreeMap::<String,BTreeMap<String,String>>::new();
@@ -411,10 +493,63 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
     }
     for (module,paths) in &graph.module_sources {for path in paths {
         if let Some(program)=programs.get(path) {
-            let facts=crate::project_authoring::module_link_facts(program,&texts[path],path,&forms_by_module[module],j1)?;
+            let facts=crate::project_authoring::module_link_facts(program,&texts[path],path,&forms_by_module[module],authored_profile(path))?;
             module_definitions.get_mut(module).unwrap().extend(facts.globals.iter().cloned());facts_by_path.insert(path.clone(),facts);
         }
     }}
+    fn visit_module(name: &str, directives: &BTreeMap<String, ProjectModuleDirectives>,
+        active: &mut BTreeSet<String>, done: &mut BTreeSet<String>, order: &mut Vec<String>) -> Result<(), LocalProjectError> {
+        if done.contains(name) { return Ok(()); }
+        if !active.insert(name.to_string()) {
+            return Err(LocalProjectError::new("E_IMPORT_CYCLE", format!("모듈 순환입니다: {name}")));
+        }
+        let module = directives.get(name).ok_or_else(|| LocalProjectError::new("E_MODULE_MISSING", name))?;
+        for import in &module.imports { visit_module(&import.source, directives, active, done, order)?; }
+        active.remove(name);
+        done.insert(name.to_string());
+        order.push(name.to_string());
+        Ok(())
+    }
+    let mut module_order = Vec::new();
+    let mut done = BTreeSet::new();
+    for module in graph.module_sources.keys() {
+        visit_module(module, &directives, &mut BTreeSet::new(), &mut done, &mut module_order)?;
+    }
+    let mut qualified_uses = BTreeMap::new();
+    let mut protected_exports = BTreeMap::<String, BTreeSet<String>>::new();
+    for module in &module_order {
+        let imports = &directives[module].imports;
+        if imports.is_empty() { continue; }
+        for path in &graph.module_sources[module] {
+            let mut uses = Vec::new();
+            for request in collect_alias_symbol_requests_selected(&texts[path], j1)? {
+                let Some(import) = imports.iter().find(|row| row.alias == request.alias) else { continue };
+                let exports = &directives[&import.source].exports;
+                let known = exports.iter().map(|row| row.external_name.clone()).collect::<HashSet<_>>();
+                let (start, end) = request.source_span.unwrap_or((0, request.symbol.len()));
+                let (stem, call) = resolve_known_call_target(&request.symbol, &known, Span::new(start, end))
+                    .unwrap_or_else(|_| (request.symbol.clone(), request.symbol.clone()));
+                let export = exports.iter().find(|row| row.external_name == stem)
+                    .ok_or_else(|| LocalProjectError::with_path_span(
+                        "E_SYMBOL_NOT_EXPORTED", path, format!("공개하지 않은 이름입니다: {}.{}", request.alias, request.symbol),
+                        request.source_span.unwrap_or((0, 0)),
+                    ))?;
+                let suffix = call.strip_prefix(&stem).unwrap_or_default().to_string();
+                // The qualified use already selected an exported definition.
+                // Keep the authored local name; only the provider's executable
+                // address needs protection from capture in the flat program.
+                if facts_by_path.get(path).is_some_and(|facts| {
+                    facts.local_bindings.contains(&export.internal_name)
+                        || (!suffix.is_empty()
+                            && facts.local_bindings.contains(&format!("{}{suffix}", export.internal_name)))
+                }) {
+                    protected_exports.entry(import.source.clone()).or_default().insert(export.internal_name.clone());
+                }
+                uses.push((request, import, export, suffix));
+            }
+            qualified_uses.insert(path, uses);
+        }
+    }
     // A distinct canonical name can still generate an occupied call form.
     // Index the actual owner of each finite spelling before flattening modules;
     // same-module ambiguity remains with the existing parser/owner guard.
@@ -428,21 +563,32 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
     let mut colliding=owners.values().filter(|owners|
         owners.iter().map(|(module,_)|module).collect::<BTreeSet<_>>().len()>1)
         .flat_map(|owners|owners.iter().map(|(_,canonical)|canonical.clone())).collect::<BTreeSet<_>>();
+    for calls in embedded_calls.values() {
+        for call in calls {
+            colliding.extend(module_definitions[&call.provider].iter().cloned());
+        }
+    }
     // Every type in a real multi-module source has its own namespace, even
     // when its spelling is unique. Otherwise an unqualified foreign private
     // type could become visible solely because the files were flattened.
     // Single-module raw source keeps its existing temporary execution scope.
-    if graph.module_sources.len()>1{
+    if authored_module_count > 1 {
         for program in programs.values(){for TopLevelItem::SeedDef(seed)in &program.items{
             if matches!(seed.seed_kind,ddonirang_lang::SeedKind::Schema(_)){colliding.insert(seed.canonical_name.clone());}
         }}
     }
+    let needs_private_address = |module: &str, name: &str| {
+        colliding.contains(name) || protected_exports.get(module).is_some_and(|names| names.contains(name))
+    };
     // Original AST declarations, retained before private executable names are
     // assigned. The registration producer consumes these exact source owners;
     // private names never become canonical labels or physical type identities.
-    let original_declarations=programs.iter().flat_map(|(path,program)|program.items.iter().map(move |item|{
-        let TopLevelItem::SeedDef(seed)=item;(path.clone(),seed.clone())
-    })).collect::<Vec<_>>();
+    let original_declarations = programs.iter()
+        .filter(|(path, _)| !embedded_paths.contains(*path))
+        .flat_map(|(path, program)| program.items.iter().map(move |item| {
+            let TopLevelItem::SeedDef(seed) = item;
+            (path.clone(), seed.clone())
+        })).collect::<Vec<_>>();
     let module_types=graph.module_sources.iter().map(|(module,paths)|{
         let names=paths.iter().filter_map(|path|programs.get(path)).flat_map(|program|program.items.iter()).filter_map(|item|{
             let TopLevelItem::SeedDef(seed)=item;
@@ -469,19 +615,19 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
         encoded
     };
     let mut prefixes=BTreeMap::<String,String>::new();
-    if !colliding.is_empty() {
+    if !colliding.is_empty() || !protected_exports.is_empty() {
         let mut tokens_in_source=BTreeSet::new();
-        for text in texts.values() {
-            let mut lexer=match j1 {Some(profile)=>Lexer::with_j1_profile(text,profile),None=>Ok(Lexer::new(text))}
+        for (path, text) in &texts {
+            let mut lexer=match authored_profile(path) {Some(profile)=>Lexer::with_j1_profile(text,profile),None=>Ok(Lexer::new(text))}
                 .map_err(|e|LocalProjectError::new("E_PROJECT_NAMESPACE_LEX",e.message))?;
             for token in lexer.tokenize().map_err(|e|LocalProjectError::new("E_PROJECT_NAMESPACE_LEX",e.message))? {if let Some(name)=token_name(&token){tokens_in_source.insert(name.to_string());}}}
         for (module,names) in &module_definitions {
-            if !names.iter().any(|n|colliding.contains(n)){continue;}
+            if !names.iter().any(|name| needs_private_address(module, name)) { continue; }
             if ambiguous_form_modules.contains(module){return Err(LocalProjectError::new("E_PROJECT_NAMESPACE_CALL_COLLISION","모듈 호출 꼴의 정의 소유가 모호합니다"));}
             // This is a private executable address, not ModuleLogicalIdentity,
             // generated source semantics, a registration ID or a public alias.
             let prefix=format!("__ddn_mod_{}_",&sha256_hex(module.as_bytes())[..24]);
-            for name in names.iter().filter(|n|colliding.contains(*n)) {
+            for name in names.iter().filter(|name| needs_private_address(module, name)) {
                 let forms=&forms_by_module[module];
                 if std::iter::once(name).chain(forms.iter().filter_map(|(surface,canonical)|(canonical==name).then_some(surface)))
                     .any(|surface|tokens_in_source.contains(&private_name(&prefix,surface))){return Err(LocalProjectError::new("E_PROJECT_NAMESPACE_INTERNAL_COLLISION","내부 실행 주소와 작성 이름이 충돌합니다"));}
@@ -494,7 +640,7 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
             // Escape-looking authored names cannot collide with another
             // definition's private address. Same-owner finite forms coalesce.
             let mut address_owners=BTreeMap::new();
-            for name in names.iter().filter(|n|colliding.contains(*n)) {
+            for name in names.iter().filter(|name| needs_private_address(module, name)) {
                 for surface in std::iter::once(name).chain(forms_by_module[module].iter().filter_map(|(s,c)|(c==name).then_some(s))){
                     if let Some(prior)=address_owners.insert(private_name(&prefix,surface),name){
                         if prior!=name{return Err(LocalProjectError::new("E_PROJECT_NAMESPACE_INTERNAL_COLLISION","서로 다른 정의의 내부 실행 주소가 충돌합니다"));}
@@ -504,25 +650,11 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
             prefixes.insert(module.clone(),prefix);
         }
     }
-    let linked_name=|module:&str,name:&str| if colliding.contains(name) {private_name(prefixes.get(module).map(String::as_str).unwrap_or(""),name)}else{name.into()};
-    fn visit_module(name: &str, directives: &BTreeMap<String, ProjectModuleDirectives>,
-        active: &mut BTreeSet<String>, done: &mut BTreeSet<String>, order: &mut Vec<String>) -> Result<(), LocalProjectError> {
-        if done.contains(name) { return Ok(()); }
-        if !active.insert(name.to_string()) {
-            return Err(LocalProjectError::new("E_IMPORT_CYCLE", format!("모듈 순환입니다: {name}")));
-        }
-        let module = directives.get(name).ok_or_else(|| LocalProjectError::new("E_MODULE_MISSING", name))?;
-        for import in &module.imports { visit_module(&import.source, directives, active, done, order)?; }
-        active.remove(name);
-        done.insert(name.to_string());
-        order.push(name.to_string());
-        Ok(())
-    }
-    let mut module_order = Vec::new();
-    let mut done = BTreeSet::new();
-    for module in graph.module_sources.keys() {
-        visit_module(module, &directives, &mut BTreeSet::new(), &mut done, &mut module_order)?;
-    }
+    let linked_name = |module: &str, name: &str| {
+        if needs_private_address(module, name) {
+            private_name(prefixes.get(module).map(String::as_str).unwrap_or(""), name)
+        } else { name.into() }
+    };
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut resolved_symbols = Vec::new();
@@ -547,35 +679,32 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
                 internal_name: export.internal_name.clone() });
         }
         for path in paths {
-            for request in collect_alias_symbol_requests_selected(&texts[path],j1)? {
-                if let Some(import) = directives[module].imports.iter().find(|row| row.alias == request.alias) {
-                    let known_exports = directives[&import.source].exports.iter()
-                        .map(|row| row.external_name.clone()).collect::<HashSet<_>>();
-                    let (span_start, span_end) = request.source_span.unwrap_or((0, request.symbol.len()));
-                    let (external_stem, canonical_call) = resolve_known_call_target(
-                        &request.symbol, &known_exports, Span::new(span_start, span_end))
-                        .unwrap_or_else(|_| (request.symbol.clone(), request.symbol.clone()));
-                    let export = directives[&import.source].exports.iter()
-                        .find(|row| row.external_name == external_stem)
-                        .ok_or_else(|| LocalProjectError::with_path_span("E_SYMBOL_NOT_EXPORTED", path,
-                            format!("공개하지 않은 이름입니다: {}.{}", request.alias, request.symbol),
-                            request.source_span.unwrap_or((0, 0))))?;
-                    let suffix = canonical_call.strip_prefix(&external_stem).unwrap_or_default();
-                    rewrites.insert(format!("{}.{}", import.alias, request.symbol),
-                        format!("{}{}", linked_name(&import.source,&export.internal_name), suffix));
-                    resolved_symbols.push(ResolvedSymbol {
-                        alias: request.alias, symbol: request.symbol,
-                        module_path: graph.module_paths[&import.source].clone(),
-                        internal_name: export.internal_name.clone(), value: String::new(),
-                    });
-                }
+            for (request, import, export, suffix) in qualified_uses.get(path).into_iter().flatten() {
+                rewrites.insert(format!("{}.{}", import.alias, request.symbol),
+                    format!("{}{}", linked_name(&import.source, &export.internal_name), suffix));
+                resolved_symbols.push(ResolvedSymbol {
+                    alias: request.alias.clone(), symbol: request.symbol.clone(),
+                    module_path: graph.module_paths[&import.source].clone(),
+                    internal_name: export.internal_name.clone(), value: String::new(),
+                });
             }
-            let mut mapped=match j1{Some(profile)=>source_resolution::strip_j1_module_metadata_mapped(&texts[path],profile)?,None=>strip_module_metadata_blocks_mapped(&texts[path])?};
+            let source_profile = authored_profile(path);
+            let mut mapped = match source_profile {
+                Some(_) if is_direct && path == &graph.entry_path => {
+                    let source = &texts[path];
+                    let header_len = source.split_once('\n').map_or(source.len(), |(header, _)| header.len());
+                    let mut text = source.clone();
+                    text.replace_range(..header_len, &" ".repeat(header_len));
+                    MappedSourceText { text, source_boundaries: (0..=source.len()).collect() }
+                }
+                Some(profile) => source_resolution::strip_j1_module_metadata_mapped(&texts[path], profile)?,
+                None => strip_module_metadata_blocks_mapped(&texts[path])?,
+            };
             if let Some(prefix)=prefixes.get(module) {
                 let facts=facts_by_path.get(path).ok_or_else(||LocalProjectError::new("E_PROJECT_NAMESPACE_BINDINGS_REQUIRED","원문 바인딩이 없습니다"))?;
                 if facts.unsupported{return Err(LocalProjectError::with_path("E_PROJECT_NAMESPACE_LOWERING_UNSUPPORTED",path,"내부 원문을 가진 식/분기 바인더의 결속은 추측하지 않습니다"));}
                 let mut edits=Vec::new();
-                for occurrence in facts.occurrences.iter().filter(|o|colliding.contains(&o.name)&&module_definitions[module].contains(&o.name)) {
+                for occurrence in facts.occurrences.iter().filter(|o| needs_private_address(module, &o.name) && module_definitions[module].contains(&o.name)) {
                     let start=mapped.source_boundaries.binary_search(&occurrence.start).map_err(|_|LocalProjectError::new("E_PROJECT_NAMESPACE_SPAN","시작 범위가 다릅니다"))?;
                     let end=mapped.source_boundaries.binary_search(&occurrence.end).map_err(|_|LocalProjectError::new("E_PROJECT_NAMESPACE_SPAN","끝 범위가 다릅니다"))?;
                     let value=private_name(prefix,&occurrence.surface);
@@ -591,7 +720,17 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
                 }
                 edits.sort();edits.dedup();mapped=source_resolution::rewrite_mapped_source_ranges(mapped,edits)?;
             }
-            let rewritten = source_resolution::rewrite_alias_refs_in_mapped_source_selected(mapped,&rewrites,j1)?;
+            let mut rewritten = source_resolution::rewrite_alias_refs_in_mapped_source_selected(mapped,&rewrites,source_profile)?;
+            if let Some(calls) = embedded_calls.get(path) {
+                let edits = calls.iter().map(|call| {
+                    let start = rewritten.source_boundaries.binary_search(&call.span.0)
+                        .map_err(|_| LocalProjectError::with_path("E_PROJECT_NAMESPACE_SPAN", path, "기본 갖춤 호출의 시작 범위가 다릅니다"))?;
+                    let end = rewritten.source_boundaries.binary_search(&call.span.1)
+                        .map_err(|_| LocalProjectError::with_path("E_PROJECT_NAMESPACE_SPAN", path, "기본 갖춤 호출의 끝 범위가 다릅니다"))?;
+                    Ok((start, end, linked_name(&call.provider, &call.target)))
+                }).collect::<Result<Vec<_>, LocalProjectError>>()?;
+                rewritten = source_resolution::rewrite_mapped_source_ranges(rewritten, edits)?;
+            }
             let start = source_text.len();
             source_text.push_str(&rewritten.text);
             source_map.push(LinkedSourceSegment { generated_start: start, generated_end: source_text.len(),
@@ -665,6 +804,7 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
         files,
         source_map: source_map.clone(),
         declarations: original_declarations.clone(),
+        embedded_paths,
         j1,
         captures: std::sync::OnceLock::new(),
     });
@@ -673,7 +813,12 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
             "E_PROJECT_START_REQUIRED", "시작 없는 라이브러리는 실행할 수 없습니다"))?;
         let result = runtime_surface::run_summary_from_linked_project_entry(
             &source_text, &graph.entry_path, Some(1),
-            match j1 { Some(profile) => profile.identity(), None => project_source_profile(&source, None)? },
+            match j1 {
+                Some(profile) => profile.identity(),
+                None => project_source_profile(
+                    source.ok_or_else(|| LocalProjectError::new("E_PROJECT_SOURCE_NOT_FOUND", "작품 원문이 필요합니다"))?, None,
+                )?,
+            },
             target, project_asset_registry, entry_source.clone(),
         )
             .map_err(|error| LocalProjectError::from_execution_diagnostic(remap_execution_diagnostic(&source_map, error)))?;

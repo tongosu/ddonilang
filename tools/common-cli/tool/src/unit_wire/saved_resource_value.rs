@@ -355,8 +355,10 @@ impl<'a> Reader<'a> {
                 let world_identity=self.take(32)?.try_into().map_err(|_|Failure::InvalidInput)?;
                 let subject_identity=self.take(32)?.try_into().map_err(|_|Failure::InvalidInput)?;
                 if self.le64()?!=0{return Err(Failure::SubjectCustodyInvalid);}
-                let handle=ddonirang_core::nominal::SubjectHandleV1{name_type_identity,world_identity,subject_identity};
-                self.references.ok_or(Failure::SubjectCustodyInvalid)?.verify_handle(&handle)?;
+                let references=self.references.ok_or(Failure::SubjectCustodyInvalid)?;
+                let handle=ddonirang_core::nominal::SubjectHandleV1{name_type_identity,world_identity,subject_identity,
+                    temporary_scope:references.temporary_scope().cloned()};
+                references.verify_handle(&handle)?;
                 budget.charge(std::mem::size_of::<ddonirang_core::nominal::SubjectHandleV1>())?;
                 budget.target(&handle.name_type_identity,handle.subject_identity)?;
                 ResourceValue::SubjectHandleV1(Box::new(handle))
@@ -438,10 +440,12 @@ impl<'a> Reader<'a> {
                 let owner_space_identity=self.identity(budget,32)?;
                 let target_identity=self.identity(budget,32)?;
                 let generation=self.le64()?;
+                let references=self.references.ok_or(Failure::SubjectCustodyInvalid)?;
                 let value=ddonirang_core::platform::IdentityReferenceValueV1 {
                     profile_version:1,target_type_identity,owner_space_identity,target_identity,generation,
+                    temporary_scope:references.temporary_scope().cloned(),
                 };
-                self.references.ok_or(Failure::SubjectCustodyInvalid)?.verify(&value)?;
+                references.verify(&value)?;
                 budget.target(&value.target_type_identity,value.target_identity.as_slice().try_into().map_err(|_|Failure::SubjectCustodyInvalid)?)?;
                 budget.charge(std::mem::size_of::<ddonirang_core::platform::IdentityReferenceValueV1>())?;
                 ResourceValue::IdentityReference(value.into())
@@ -648,6 +652,9 @@ pub(super) fn decode_nominal_slots(
     references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
     contracts:&[crate::registered_atom_contract::RecordedAtomContract],category:u8,
 )->Result<BTreeMap<[u8;32],ResourceValue>,Failure>{
+    if !table.belongs_to_subject_scope(references.and_then(|context| context.temporary_scope())) {
+        return Err(Failure::SubjectCustodyInvalid);
+    }
     let schema=catalog.schema(table.name_type_identity()).filter(|schema|schema.category==category).ok_or(Failure::CustodyConflict)?;
     let mut reader=Reader{bytes:table.canonical_body(),at:0,contracts,references};
     if reader.take(2)?!=1u16.to_le_bytes()||reader.take(32)?!=table.name_type_identity()
@@ -754,7 +761,7 @@ pub(crate) fn check_actual_r5_nominal_catalog_vectors(catalog:&crate::authored_p
     let mut owner=LiveSubjectOwnerV1::fresh(*pesi).unwrap();
     let allocated=owner.commit_allocation(owner.prepare_allocation(&subject.name_type).unwrap()).unwrap();
     let handle=ResourceValue::SubjectHandleV1(Box::new(SubjectHandleV1{name_type_identity:subject.name_type,
-        world_identity:owner.custody().world,subject_identity:allocated.target_identity.as_slice().try_into().unwrap()}));
+        world_identity:owner.custody().world,subject_identity:allocated.target_identity.as_slice().try_into().unwrap(), temporary_scope: None,}));
     let subject_id:[u8;32]=allocated.target_identity.as_slice().try_into().unwrap();
     let references=SubjectReferenceContextV1::new(owner.custody()).unwrap();
     let subject_slots=subject.slots.iter().map(|slot|(slot.identity,slot.kind.clone(),decoded[0].clone())).collect::<Vec<_>>();
@@ -990,7 +997,7 @@ mod tests {
     fn beta1_reference_binary_uses_one_recorded_world_and_checks_nested_leaves(){
         use crate::subject_reference_owner::{SavedSubjectRow,SavedWorldIdentityCustodyV1,SubjectReferenceContextV1};
         let identity=[2;32];let world=[3;32];
-        let reference=ddonirang_core::platform::IdentityReferenceValueV1{profile_version:1,target_type_identity:vec![0x11,0],owner_space_identity:world.to_vec(),target_identity:identity.to_vec(),generation:0};
+        let reference=ddonirang_core::platform::IdentityReferenceValueV1{profile_version:1,target_type_identity:vec![0x11,0],owner_space_identity:world.to_vec(),target_identity:identity.to_vec(),generation:0, temporary_scope: None,};
         let saved=ResourceValue::IdentityReference(reference.clone().into());
         let mut custody=SavedWorldIdentityCustodyV1{nonce:[1;32],world,pesi:[4;32],next_subject_ordinal:1,
             rows:vec![SavedSubjectRow{identity,ordinal:0,live:true,target_type:vec![0x11,0]}]};

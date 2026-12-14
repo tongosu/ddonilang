@@ -259,7 +259,7 @@ impl ResultTerminalCheck {
                 ResultExits { wrote_result: body_exits.wrote_result, for_each_gap,
                     ..ResultExits::continuing(assigned) }
             }
-            Stmt::BeatBlock { body, .. } | Stmt::Try { body, .. } => self.body(body, assigned)?,
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::Try { body, .. } => self.body(body, assigned)?,
             Stmt::Contract { then_body, else_body, .. } =>
                 self.optional_body(then_body.as_ref(), assigned)?.alternatives(self.body(else_body, assigned)?),
             Stmt::Hook { body, .. } | Stmt::HookWhenBecomes { body, .. } | Stmt::HookWhile { body, .. }

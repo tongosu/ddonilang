@@ -90,7 +90,8 @@ impl DdnRunner {
     }
 
     pub fn new(program: DdnProgram, update_name: &str) -> Self {
-        let temporary_subject_bootstrap=program.temporary_subject_bootstrap.clone();
+        let temporary_subject_bootstrap = program.temporary_subject_bootstrap.as_ref()
+            .map(crate::unit_wire::subject_execution::SubjectExecutionStage::for_new_temporary_runner);
         let tuple_type_plan = Rc::new(compile_runner_tuple_plan(&program, update_name, false));
         Self {
             subject_bootstrap:temporary_subject_bootstrap,
@@ -862,6 +863,7 @@ impl DdnRunner {
                 contract_condition_spans: Vec::new(),
                 result_emissions: Default::default(),
                 display_outputs: Vec::new(),
+                integer_rational_outputs: Vec::new(),
                 bogae_projection: None,
                 table_selections: Default::default(),
                 patch: Patch {
@@ -972,12 +974,16 @@ impl DdnRunner {
             pending.previous_keys=Some(prev_keys_pressed);
             Some(pending)
         } else { None };
+        let (display_outputs, integer_rational_outputs) = ctx.display_outputs.into_iter()
+            .map(|row| (row.structured, row.integer_rational_text))
+            .unzip();
         let output = DdnRunOutput {
             start_occurrences: ctx.start_occurrences,
             contract_condition_spans: ctx.contract_condition_spans.as_ref()
                 .map(|spans| spans.take()).unwrap_or_default(),
             result_emissions: ctx.result_emissions,
-            display_outputs: ctx.display_outputs,
+            display_outputs,
+            integer_rational_outputs,
             bogae_projection,
             table_selections,
             patch,
@@ -1134,6 +1140,29 @@ impl EvalContext<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod temporary_runner_tests {
+    use super::*;
+
+    #[test]
+    fn rd698_cloned_program_starts_independent_runners() {
+        let mut program = DdnProgram::from_v25_source("병사:임자 := { 이름:글. }.", "병사.ddn").unwrap();
+        program.prepare_temporary_source_execution().unwrap();
+        let first = DdnRunner::new(program.clone(), "매마디");
+        let second = DdnRunner::new(program, "매마디");
+        let a = first.subject_bootstrap.as_ref().unwrap();
+        let b = second.subject_bootstrap.as_ref().unwrap();
+        let first_frame = a.committed_snapshot().unwrap();
+        let second_frame = b.committed_snapshot().unwrap();
+        assert_eq!(first_frame.subject_custody, second_frame.subject_custody);
+        assert_ne!(first_frame.temporary_scope, second_frame.temporary_scope);
+        assert!(a.stage_committed(&first_frame).is_ok());
+        assert!(b.stage_committed(&second_frame).is_ok());
+        assert!(a.stage_committed(&second_frame).is_err());
+        assert!(b.stage_committed(&first_frame).is_err());
     }
 }
 

@@ -2147,6 +2147,7 @@ pub(crate) struct ModuleLinkOccurrence {
     pub name:String, pub start:usize, pub end:usize, pub surface:String, pub label:Option<String>,
 }
 pub(crate) struct ModuleLinkFacts {
+    pub local_bindings: BTreeSet<String>,
     pub globals:BTreeSet<String>, pub occurrences:Vec<ModuleLinkOccurrence>, pub unsupported:bool,
     pub type_names:BTreeSet<String>,
     pub type_occurrences:Vec<(String,Span)>,
@@ -2165,6 +2166,11 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
         (c.link_labels,c.link_unsupported,c.link_type_names,c.link_type_occurrences,c.link_unmapped_type_names)
     };
     let file_scope=scopes.iter().find(|s|s.parent_id.is_none()).map(|s|s.id.as_str());
+    let local_bindings = definitions.iter()
+        .filter(|definition| Some(definition.scope_id.as_str()) != file_scope
+            && definition.kind != "record_field")
+        .map(|definition| definition.normalized_name.clone())
+        .collect();
     let mut globals=definitions.iter().filter(|d|Some(d.scope_id.as_str())==file_scope).map(|d|d.normalized_name.clone()).collect::<BTreeSet<_>>();
     // Root derived targets are actual world destinations in this AST. They
     // supply a compiler binding, never a callable/physical DefinitionIdentity.
@@ -2194,7 +2200,7 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
             if token_name(t).is_some_and(|n|seed.alternate_forms.iter().any(|a|a==n)) {result.push(ModuleLinkOccurrence{name:seed.canonical_name.clone(),start:t.span.start,end:t.span.end,surface:token_name(t).unwrap().into(),label:None});}
         }
     }
-    Ok(ModuleLinkFacts{globals,occurrences:result,unsupported,type_names,type_occurrences,unmapped_type_names})
+    Ok(ModuleLinkFacts{local_bindings,globals,occurrences:result,unsupported,type_names,type_occurrences,unmapped_type_names})
 }
 
 struct DefinitionCollector<'a> {
@@ -2626,7 +2632,7 @@ impl<'a> DefinitionCollector<'a> {
                     self.collect_body(body, &scope_id, true);
                 }
                 Stmt::Repeat { body, .. }
-                | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+                | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
                 | Stmt::Hook { body, .. } => self.collect_body(body, &scope_id, true),
                 Stmt::If {
                     condition,

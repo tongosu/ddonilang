@@ -4,6 +4,7 @@ use ddonirang_core::{
     UnitValue,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[cfg(test)]
 mod canonical_decimal_tests {
@@ -1423,9 +1424,23 @@ fn map_key_leaf_canon(value: &Value) -> String {
 
 pub fn string_len(value: &Value) -> Result<Value, RuntimeError> {
     match value {
-        Value::String(s) => Ok(Value::Fixed64(Fixed64::from_i64(s.chars().count() as i64))),
+        Value::String(s) => Ok(Value::Fixed64(Fixed64::from_i64(s.graphemes(true).count() as i64))),
         _ => Err(RuntimeError::TypeMismatch { expected: "글" }),
     }
+}
+
+pub fn string_scalar_len(value: &Value) -> Result<Value, RuntimeError> {
+    let Value::String(text) = value else {
+        return Err(RuntimeError::TypeMismatch { expected: "글" });
+    };
+    Ok(Value::Fixed64(Fixed64::from_i64(text.chars().count() as i64)))
+}
+
+pub fn string_scalars(value: &Value) -> Result<Value, RuntimeError> {
+    let Value::String(text) = value else {
+        return Err(RuntimeError::TypeMismatch { expected: "글" });
+    };
+    Ok(Value::List(text.chars().map(|scalar| Value::String(scalar.to_string())).collect()))
 }
 
 pub fn string_concat(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
@@ -1439,7 +1454,7 @@ pub fn string_split(value: &Value, delim: &Value) -> Result<Value, RuntimeError>
     match (value, delim) {
         (Value::String(s), Value::String(d)) => {
             let parts = if d.is_empty() {
-                s.chars().map(|c| Value::String(c.to_string())).collect()
+                s.graphemes(true).map(|part| Value::String(part.to_owned())).collect()
             } else {
                 s.split(d).map(|p| Value::String(p.to_string())).collect()
             };
@@ -2058,7 +2073,7 @@ pub fn check_value_type_with_records(
                     if owner!=&resolved.key {return Err(type_mismatch_detail(&resolved.key,value));}
                     let (pin,kind)=match branch.as_str() {
                         "잘됨"=>("값",args.first()),
-                        "안됨"=>("이유",args.get(1)),
+                        "안됨"=>(crate::sum_owner::RESULT_FAILURE_PIN,args.get(1)),
                         _=>return Err(type_mismatch_detail(&resolved.key,value)),
                     };
                     if payload.len()!=1 {return Err(type_mismatch_detail(&resolved.key,value));}

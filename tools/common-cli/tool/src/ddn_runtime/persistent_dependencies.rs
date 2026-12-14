@@ -185,7 +185,7 @@ fn nested_bodies(stmt:&Stmt)->Vec<&Body> {
         Stmt::SumMatch{arms,default_body,..}=>arms.iter().map(|arm|&arm.body).chain(default_body.iter()).collect(),
         Stmt::If{then_body,else_body,..}=>std::iter::once(then_body).chain(else_body.iter()).collect(),
         Stmt::Choose{branches,else_body,..}=>branches.iter().map(|branch|&branch.body).chain(std::iter::once(else_body)).collect(),
-        Stmt::Receive{body,..}|Stmt::Try{body,..}|Stmt::Repeat{body,..}|Stmt::While{body,..}|Stmt::ForEach{body,..}|Stmt::Quantifier{body,..}|Stmt::Guard{body,..}|Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::Hook{body,..}|Stmt::HookWhenBecomes{body,..}|Stmt::HookWhile{body,..}=>vec![body],
+        Stmt::Receive{body,..}|Stmt::Try{body,..}|Stmt::Repeat{body,..}|Stmt::While{body,..}|Stmt::ForEach{body,..}|Stmt::Quantifier{body,..}|Stmt::Guard{body,..}|Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::Hook{body,..}|Stmt::HookWhenBecomes{body,..}|Stmt::HookWhile{body,..}=>vec![body],
         Stmt::Contract{then_body,else_body,..}=>then_body.iter().chain(std::iter::once(else_body)).collect(),
         _=>Vec::new(),
     }

@@ -554,11 +554,18 @@ impl Normalizer {
                 value,
                 deferred,
                 keep_on_failure,
+                right_arrow,
                 ..
             } => {
-                self.normalize_expr(target);
-                self.write(" <- ");
-                self.normalize_expr(value);
+                if *right_arrow {
+                    self.normalize_expr(value);
+                    self.write(" -> ");
+                    self.normalize_expr(target);
+                } else {
+                    self.normalize_expr(target);
+                    self.write(" <- ");
+                    self.normalize_expr(value);
+                }
                 if keep_on_failure.is_some() {
                     self.write(" 해보고 안되면 그대로둠");
                 }
@@ -714,31 +721,8 @@ impl Normalizer {
                 self.normalize_expr(receiver);
                 self.write_stmt_terminator(stmt);
             }
-            Stmt::If {
-                condition,
-                then_body,
-                else_body,
-                ..
-            } => {
-                if self.source_epoch == SourceEpoch::V25 {
-                    if let ExprKind::Eval { thunk, mode: ThunkEvalMode::Bool } = &condition.kind {
-                        self.normalize_expr(thunk);
-                    } else {
-                        self.write("{ ");
-                        self.normalize_expr(condition);
-                        self.write(" }");
-                    }
-                    self.write("이면 ");
-                } else {
-                    self.write("만약 ");
-                    self.normalize_expr(condition);
-                    self.write(" 이라면 ");
-                }
-                self.normalize_body(then_body);
-                if let Some(body) = else_body {
-                    self.write(" 아니면 ");
-                    self.normalize_body(body);
-                }
+            Stmt::If { .. } => {
+                self.normalize_if_chain(stmt);
                 if self.source_epoch == SourceEpoch::V25 {
                     self.write_stmt_terminator(stmt);
                 }
@@ -775,6 +759,15 @@ impl Normalizer {
                 if let Some(name)=name { self.write(name);self.write(" = "); }
                 self.write(match kind {LifecycleUnitKind::Pan=>"판 ",LifecycleUnitKind::Madang=>"마당 "});
                 self.normalize_body(body);self.write_stmt_terminator(stmt);
+            }
+            Stmt::RequiredBlock { body, single, .. } => {
+                self.write("꼭 ");
+                if *single {
+                    if let [call] = body.stmts.as_slice() { self.normalize_stmt(call); }
+                } else {
+                    self.normalize_body(body);
+                    self.write_stmt_terminator(stmt);
+                }
             }
             Stmt::BeatBlock { body, .. } => {
                 self.write("덩이 ");
@@ -1626,6 +1619,36 @@ impl Normalizer {
         }
     }
 
+    fn normalize_if_chain(&mut self, mut stmt: &Stmt) {
+        while let Stmt::If { condition, then_body, else_body, else_is_chain, .. } = stmt {
+            if self.source_epoch == SourceEpoch::V25 {
+                if let ExprKind::Eval { thunk, mode: ThunkEvalMode::Bool } = &condition.kind {
+                    self.normalize_expr(thunk);
+                } else {
+                    self.write("{ ");
+                    self.normalize_expr(condition);
+                    self.write(" }");
+                }
+                self.write("이면 ");
+            } else {
+                self.write("만약 ");
+                self.normalize_expr(condition);
+                self.write(" 이라면 ");
+            }
+            self.normalize_body(then_body);
+            let Some(body) = else_body else { break };
+            self.write(" 아니면 ");
+            if *else_is_chain && self.source_epoch == SourceEpoch::V25 {
+                if let [next @ Stmt::If { .. }] = body.stmts.as_slice() {
+                    stmt = next;
+                    continue;
+                }
+            }
+            self.normalize_body(body);
+            break;
+        }
+    }
+
     fn write_stmt_terminator(&mut self, stmt: &Stmt) {
         let mood = match stmt {
             Stmt::SumDefinition { mood, .. } | Stmt::SumMatch { mood, .. } => mood,
@@ -1645,7 +1668,7 @@ impl Normalizer {
             Stmt::Try { mood, .. } => mood,
             Stmt::Choose { mood, .. } => mood,
             Stmt::Repeat { mood, .. } => mood,
-            Stmt::BeatBlock { mood, .. } | Stmt::LifecycleBlock { mood, .. } => mood,
+            Stmt::RequiredBlock { mood, .. } | Stmt::BeatBlock { mood, .. } | Stmt::LifecycleBlock { mood, .. } => mood,
             Stmt::Hook { mood, .. } => mood,
             Stmt::HookWhenBecomes { mood, .. } => mood,
             Stmt::HookWhile { mood, .. } => mood,
@@ -2162,7 +2185,7 @@ fn statement_source_start(stmt: &Stmt) -> usize {
             | Stmt::ContinueLoop { span, .. }
             | Stmt::Contract { span, .. }
             | Stmt::Guard { span, .. }
-            | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
+            | Stmt::RequiredBlock { span, .. } | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
             | Stmt::Hook { span, .. }
             | Stmt::HookWhenBecomes { span, .. }
             | Stmt::HookWhile { span, .. }

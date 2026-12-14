@@ -105,6 +105,7 @@ pub struct NameResolutionFacts {
     definitions: Vec<NameDefinition>,
     uses: Vec<NameUse>,
     errors: Vec<(Span, &'static str)>,
+    owned_source_calls: HashSet<NodeId>,
 }
 impl NameResolutionFacts {
     pub fn is_for_source(&self, source: &str, path: &str) -> bool {
@@ -137,6 +138,7 @@ impl NameResolutionFacts {
 type Scope = HashMap<String, Vec<DefinitionKey>>;
 struct Resolver<'a> {
     program: &'a CanonProgram,
+    authored_call_candidates: &'a HashMap<NodeId, Vec<NodeId>>,
     tokens: Vec<&'a Token>,
     use_index: HashMap<(usize, usize), usize>,
     facts: NameResolutionFacts,
@@ -491,7 +493,7 @@ impl Resolver<'_> {
                 self.body(body);
                 self.phase_scope = previous;
             }
-            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
             | Stmt::Hook { body, .. }
             | Stmt::HookWhenBecomes { body, .. }
             | Stmt::HookWhile { body, .. }
@@ -513,7 +515,7 @@ impl Resolver<'_> {
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Var(name) => self.var(expr, name),
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call { func, args } => {
                 // Injected/default expressions belong to their original source
                 // context; do not bind a copied default in the caller's scope.
                 for arg in args {
@@ -529,8 +531,7 @@ impl Resolver<'_> {
                     .get(&expr.id)
                     .copied();
                 let diagnostic_span = name_span.unwrap_or(expr.span);
-                let state = if let Some(nodes) =
-                    self.program.origin.authored_call_candidates.get(&expr.id)
+                let state = if let Some(nodes) = self.authored_call_candidates.get(&expr.id)
                 {
                     let candidates = nodes
                         .iter()
@@ -581,6 +582,13 @@ impl Resolver<'_> {
                 } else {
                     BindingState::Unresolved(Issue::CallOwnerNotSupplied)
                 };
+                if matches!(state, BindingState::Candidates(_))
+                    && !self.uncertain_name(func, true) && !self.unknown_global.contains(func)
+                    && self.lookup(func, true).is_none_or(|visible|
+                        visible.iter().all(|key| self.facts.definitions[key.ordinal].kind == DefinitionKind::Callable))
+                {
+                    self.facts.owned_source_calls.insert(expr.id);
+                }
                 if let Some(span) = name_span {
                     self.note(expr.id, span, state);
                 }
@@ -630,6 +638,22 @@ impl Resolver<'_> {
     }
 }
 pub(crate) fn resolve(program: &CanonProgram, tokens: &[Token]) -> NameResolutionFacts {
+    resolve_with_call_candidates(program, tokens, &program.origin.authored_call_candidates)
+}
+
+pub(crate) fn locally_owned_calls(
+    program: &CanonProgram,
+    tokens: &[Token],
+    authored_call_candidates: &HashMap<NodeId, Vec<NodeId>>,
+) -> HashSet<NodeId> {
+    resolve_with_call_candidates(program, tokens, authored_call_candidates).owned_source_calls
+}
+
+fn resolve_with_call_candidates(
+    program: &CanonProgram,
+    tokens: &[Token],
+    authored_call_candidates: &HashMap<NodeId, Vec<NodeId>>,
+) -> NameResolutionFacts {
     let source_hash = *blake3::hash(program.origin.source.as_bytes()).as_bytes();
     let mut hash = blake3::Hasher::new();
     hash.update(&(program.origin.file_path.len() as u64).to_be_bytes());
@@ -642,9 +666,11 @@ pub(crate) fn resolve(program: &CanonProgram, tokens: &[Token]) -> NameResolutio
         definitions: vec![],
         uses: vec![],
         errors: vec![],
+        owned_source_calls: HashSet::new(),
     };
     let mut r = Resolver {
         program,
+        authored_call_candidates,
         tokens: {
             let mut names = tokens
                 .iter()

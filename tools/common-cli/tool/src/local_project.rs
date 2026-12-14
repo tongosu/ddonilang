@@ -1625,6 +1625,7 @@ pub(crate) struct LinkedEntrySource {
     files: BTreeMap<String, (String, String)>,
     source_map: Vec<LinkedSourceSegment>,
     declarations: Vec<(String, ddonirang_lang::SeedDef)>,
+    embedded_paths: BTreeSet<String>,
     j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
     captures: std::sync::OnceLock<Result<
         Vec<(String, crate::source_snapshot_admission::SourceCapture)>,
@@ -1633,6 +1634,10 @@ pub(crate) struct LinkedEntrySource {
 }
 
 impl LinkedEntrySource {
+    pub(crate) fn entry_path(&self) -> &str {
+        &self.entry_path
+    }
+
     pub(crate) fn captures(&self)
         -> Result<&[(String, crate::source_snapshot_admission::SourceCapture)], String>
     {
@@ -1647,6 +1652,10 @@ impl LinkedEntrySource {
         self.captures()?.iter().find(|(path, _)| path == &self.entry_path)
             .map(|(_, capture)| capture)
             .ok_or_else(|| "E_SOURCE_SNAPSHOT_ENTRY_REQUIRED: 봉인된 실제 입구 원문이 필요합니다".into())
+    }
+
+    pub(crate) fn original_text(&self, path: &str) -> Option<&str> {
+        self.files.get(path).map(|(_, text)| text.as_str())
     }
 
     pub(crate) fn module(&self, path: &str) -> Option<&str> {
@@ -1679,6 +1688,10 @@ pub(crate) struct AuthoredPreparation {
 }
 
 impl AuthoredPreparation {
+    pub(crate) fn is_embedded_source(&self, path: &str) -> bool {
+        self.linked_entry_source.as_ref().is_some_and(|source| source.embedded_paths.contains(path))
+    }
+
     pub fn permits_import(&self,importer_head:&str,owner_head:&str,name:&str)->bool {
         self.imported_definitions.contains(&(importer_head.into(),owner_head.into(),name.into()))
     }
@@ -1731,6 +1744,14 @@ pub(crate) fn prepare_logic_callable_authored_execution(source:VirtualProjectSou
 }
 pub(crate) fn prepare_authored_execution_with_first_callable(source:VirtualProjectSource,first:&crate::authored_project::FirstCallableAuthoredContext)->Result<AuthoredPreparation,LocalProjectError>{
     project_linking::prepare_first_callable_authored_execution(source,first)
+}
+
+pub(crate) fn prepare_embedded_gaji_source(
+    source: &str, path: &str, j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+)
+    -> Result<Option<(AuthoredPreparation, String)>, LocalProjectError>
+{
+    project_linking::prepare_embedded_gaji_source(source, path, j1)
 }
 
 pub(crate) fn prepare_authored_execution(source: VirtualProjectSource)
@@ -1889,6 +1910,13 @@ fn parse_gaji_manifest_text(
             continue;
         }
         match key {
+            "supported_languages" => {
+                return Err(LocalProjectError::with_path(
+                    "E_GAJI_UNSUPPORTED_LANGUAGE_DECLARATION",
+                    manifest_path,
+                    "이 판의 가지 정보에는 supported_languages 항목을 쓸 수 없습니다",
+                ));
+            }
             "id" => {
                 if let Some(value) = strip_toml_string(value) {
                     id = Some(value.to_string());
@@ -2663,7 +2691,7 @@ fn collect_alias_show_requests_from_body(
             | Stmt::ForEach { body, .. }
             | Stmt::Quantifier { body, .. }
             | Stmt::Guard { body, .. }
-            | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+            | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
             | Stmt::Hook { body, .. }
             | Stmt::HookWhenBecomes { body, .. }
             | Stmt::HookWhile { body, .. } => {

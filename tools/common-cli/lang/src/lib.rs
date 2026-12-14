@@ -31,6 +31,8 @@ pub mod module_directive;
 pub mod work_root;
 pub mod normalizer;
 pub mod ordinary_callable;
+#[doc(hidden)]
+pub mod source_types;
 pub mod parser;
 mod regex_ir;
 pub mod runtime;

@@ -43,6 +43,9 @@ mod w22_tests {
 
 impl Parser {
     pub(super) fn is_root_statement_start(&self) -> bool {
+        if self.is_required_call_stmt_start() {
+            return true;
+        }
         match &self.current().kind {
             TokenKind::Ident(_) | TokenKind::Josa(_) => {
                 let v25 = self.source_epoch == SourceEpoch::V25;
@@ -215,7 +218,7 @@ impl Parser {
 
     pub(super) fn parse_vc04_schema(&mut self) -> Result<SeedDef, ParseError> {
         let start = self.current_span();
-        let name = self.expect_ident("schema 이름")?.raw.clone();
+        let name = self.expect_ident("schema 이름")?.name().to_owned();
         self.expect(&TokenKind::Colon, ":")?;
         let category = match self.advance().raw.as_str() {
             "임자" => SchemaCategory::Subject,
@@ -228,7 +231,7 @@ impl Parser {
         let mut names = HashSet::new();
         while !self.check(&TokenKind::RBrace) {
             let slot_start = self.current_span();
-            let pin_name = self.expect_ident("schema 성분 이름")?.raw.clone();
+            let pin_name = self.expect_ident("schema 성분 이름")?.name().to_owned();
             if !names.insert(pin_name.clone()) {
                 return Err(self.error("E_SCHEMA_SLOT_DUPLICATE: 같은 성분 이름을 중복 선언할 수 없습니다"));
             }
@@ -263,7 +266,7 @@ impl Parser {
             let mut propositions = Vec::new();
             loop {
                 let span = self.current_span();
-                let name = self.expect_ident("정적 매개변수")?.raw.clone();
+                let name = self.expect_ident("정적 매개변수")?.name().to_owned();
                 self.expect(&TokenKind::Colon, ":")?;
                 let kind = self.expect_ident("세움 또는 씨자리")?.raw.clone();
                 if !matches!(kind.as_str(), "세움" | "씨자리") || name == "_" {
@@ -310,7 +313,7 @@ impl Parser {
                 }).collect(),
             });
         }
-        let name = self.expect_ident("씨앗 이름")?.raw.clone();
+        let name = self.expect_ident("씨앗 이름")?.name().to_owned();
         let alternate_forms =
             if self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::LBrace) {
                 self.parse_callable_alternate_forms(&name)?
@@ -486,7 +489,7 @@ impl Parser {
     /// lowered into an ordinary binding or an anonymous expression.
     pub(super) fn parse_named_single_expression_callable(&mut self) -> Result<SeedDef, ParseError> {
         let start = self.current_span();
-        let name = self.expect_ident("호출가능 정의 이름")?.raw.clone();
+        let name = self.expect_ident("호출가능 정의 이름")?.name().to_owned();
         let conditional_body = self.tokens[self.pos..].windows(3)
             .take_while(|pair| !matches!(pair[0].kind, TokenKind::Eof))
             .find(|pair| matches!(pair[0].kind, TokenKind::Define))
@@ -500,7 +503,7 @@ impl Parser {
                 break;
             }
             let param_start = self.current_span();
-            let pin_name = self.expect_ident("호출가능 매개변수")?.raw.clone();
+            let pin_name = self.expect_ident("호출가능 매개변수")?.name().to_owned();
             self.expect(&TokenKind::Colon, ":")?;
             let type_ref = match self.parse_type_operand()? {
                 ParsedTypeOperand::Single(type_ref) => type_ref,
@@ -736,11 +739,11 @@ impl Parser {
         let mut seen_default = false;
         while !self.check(&TokenKind::RParen) {
             let s = self.current_span();
-            let name = self.expect_ident("파라미터")?.raw.clone();
+            let name = self.expect_ident("파라미터")?.name().to_owned();
             let mut explicit_local_name = None;
             if let Some(header) = header.as_deref_mut() {
                 self.expect(&TokenKind::Equals, "공개핀=본문변수")?;
-                let local_name = self.expect_ident("증거 본문 변수")?.raw.clone();
+                let local_name = self.expect_ident("증거 본문 변수")?.name().to_owned();
                 header.evidence_bindings.push(ProofEvidenceBinding {
                     public_pin: name.clone(), local_name,
                     span: s.merge(&self.previous_span()),
@@ -751,7 +754,7 @@ impl Parser {
                 && self.peek_kind_n_is(2, |kind| matches!(kind, TokenKind::Colon)) {
                 // A typed binder before ':' is not an expression default.
                 self.advance();
-                let local = self.expect_ident("본문 변수")?.raw.clone();
+                let local = self.expect_ident("본문 변수")?.name().to_owned();
                 if local != name {
                     return Err(self.error("E_CALLABLE_LOCAL_BINDER_UNSUPPORTED: 서로 다른 공개핀과 본문 변수의 소비 연결은 아직 지원하지 않습니다"));
                 }
@@ -770,12 +773,7 @@ impl Parser {
             let mut josa_list = Vec::new();
             while self.check(&TokenKind::Tilde) {
                 self.advance();
-                if let TokenKind::Josa(josa) = &self.current().kind {
-                    josa_list.push(josa.clone());
-                    self.advance();
-                } else {
-                    return Err(self.error("조사"));
-                }
+                josa_list.push(self.explicit_call_particle("조사")?);
             }
             let mut optional = false;
             if self.check(&TokenKind::Question) {
@@ -942,9 +940,9 @@ impl Parser {
             loop {
                 if proof_goal && self.check_ident()
                     && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Dot)) {
-                    let structure=self.expect_ident("구조 목표")?.raw.clone();
+                    let structure=self.expect_ident("구조 목표")?.name().to_owned();
                     self.advance();
-                    let member=self.expect_ident("구조 법칙 목표")?.raw.clone();
+                    let member=self.expect_ident("구조 법칙 목표")?.name().to_owned();
                     if structure=="_" || (member!="법칙" && !COORDINATE_GOAL_MEMBERS.contains(&member.as_str())) {
                         return Err(self.error("E_PROOF_GOAL: 구조의 명시된 법칙 목표가 필요합니다"));
                     }
@@ -961,7 +959,7 @@ impl Parser {
             self.expect(&TokenKind::RParen, ")")?;
             if self.check_ident() && self.current().raw != "이고" {
                 let token=self.expect_ident("타입")?.clone();
-                let name=token.raw.clone();let span=self.to_ast_span(token.span);
+                let name=token.name().to_owned();let span=self.to_ast_span(token.span);
                 if let Some(sites)=&mut self.type_reference_sites{sites.push((name.clone(),span,false));}
                 if name == "_" {
                     return Err(self.error("타입 이름"));
@@ -983,7 +981,7 @@ impl Parser {
             });
         }
         let token=self.expect_ident("타입")?.clone();
-                let name=token.raw.clone();let span=self.to_ast_span(token.span);
+                let name=token.name().to_owned();let span=self.to_ast_span(token.span);
                 if let Some(sites)=&mut self.type_reference_sites{sites.push((name.clone(),span,true));}
         if name == "_" {
             Ok(ParsedTypeOperand::Single(TypeRef::Infer))

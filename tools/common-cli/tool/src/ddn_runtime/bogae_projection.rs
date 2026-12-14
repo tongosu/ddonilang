@@ -1,4 +1,19 @@
 //! Existing evaluator methods moved without changing their bodies.
+impl super::DdnProgram {
+    pub(crate) fn public_observation_source_ref(
+        &self,
+        declaration: ddonirang_lang::NodeId,
+    ) -> Result<(String, usize, usize), String> {
+        let original = self.public_observation_source_refs.get(&declaration)
+            .ok_or_else(|| "E_BOIM_SOURCE_REF_MISMATCH: 공개 관찰 원문 위치가 없습니다".to_string())?;
+        let source_ref = format!(
+            "{}#bytes={}:{}",
+            self.public_observation_logical_path, original.start, original.end
+        );
+        Ok((source_ref, original.start, original.end))
+    }
+}
+
 use super::{
     BOGAE_DEFAULT_CIRCLE_RADIUS,
     BOGAE_DEFAULT_POINT_SIZE,
@@ -105,26 +120,15 @@ impl<'a> EvalContext<'a> {
                         None,
                     )
                 };
-            let original = self
-                .program
-                .public_observation_source_refs
-                .get(&field.id)
-                .ok_or_else(|| {
-                    EvalError::from(
-                        "E_BOIM_SOURCE_REF_MISMATCH: 공개 관찰 원문 위치가 없습니다".to_string(),
-                    )
-                })?;
-            let source_ref = format!(
-                "{}#bytes={}:{}",
-                self.program.public_observation_logical_path, original.start, original.end
-            );
+            let (source_ref, source_start, source_end) =
+                self.program.public_observation_source_ref(field.id).map_err(EvalError::from)?;
             committed.push(PublicObservationEvent {
                 committed_madi: self.tick_id,
                 starts_observation_event: field_index == 0,
                 name,
                 source_ref,
-                source_start: original.start,
-                source_end: original.end,
+                source_start,
+                source_end,
                 dtype,
                 unit,
                 format: "ddn-canonical".to_string(),

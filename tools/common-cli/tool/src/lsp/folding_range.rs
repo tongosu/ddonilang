@@ -106,7 +106,7 @@ fn collect_nested_candidates(body: &Body, candidates: &mut Vec<Candidate>) {
             }
             Stmt::Receive { body, .. }
             | Stmt::Repeat { body, .. }
-            | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
+            | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
             | Stmt::Hook { body, .. } => {
                 push_compound(statement, std::slice::from_ref(&body), candidates);
                 collect_nested_candidates(body, candidates);
@@ -229,7 +229,7 @@ fn statement_span(statement: &Stmt) -> ddonirang_lang::Span {
         | Stmt::ContinueLoop { span, .. }
         | Stmt::Contract { span, .. }
         | Stmt::Guard { span, .. }
-        | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
+        | Stmt::RequiredBlock { span, .. } | Stmt::BeatBlock { span, .. } | Stmt::LifecycleBlock { span, .. }
         | Stmt::Hook { span, .. }
         | Stmt::HookWhenBecomes { span, .. }
         | Stmt::HookWhile { span, .. } => *span,

@@ -168,6 +168,12 @@ fn issue_saved_start_impl(
     let mut heads = Vec::with_capacity(program.items.len());
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
+        let (path, _) = preparation.original_span(seed.span)?;
+        if preparation.is_embedded_source(&path) {
+            // The resolved program still seals the executable supply. Only
+            // authored definitions claim ownership in the saved module table.
+            continue;
+        }
         let actual=source_types.as_ref().map(|types|types.original_definition(seed)).transpose()?;
         let material=|kind:&TypeRef,raw:&TypeRef|->Result<Value,String>{
             match (&source_types,actual) {
@@ -183,7 +189,6 @@ fn issue_saved_start_impl(
         if !seed.modifiers.is_empty() {
             return Err("E_SAVED_DEFINITION_MODIFIER_UNSUPPORTED: 정의 매김의 저장 정체를 해소할 수 없습니다".into());
         }
-        let (path, _) = preparation.original_span(seed.span)?;
         let mut owners = project.authored_identity.modules.iter()
             .filter(|module| module.sources.iter().any(|source| source == &path));
         let owner = owners.next().ok_or("E_SAVED_DEFINITION_OWNER: 정의의 소유 모듈이 없습니다")?;

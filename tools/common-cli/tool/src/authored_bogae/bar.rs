@@ -5,11 +5,11 @@ use ddonirang_lang::runtime::{
     BarSelection, PlaneElement, PlaneScene, ResultTableColumn, ResultTableColumnType,
 };
 use ddonirang_lang::stdlib::builtin_registry::표준보기_막대;
-use ddonirang_lang::{CanonProgram, Expr, ExprKind, Stmt, TopLevelItem, TypeRef};
+use ddonirang_lang::{Expr, ExprKind, Stmt, TopLevelItem, TypeRef};
 use serde_json::Value;
 
 use super::xy::{produce_joint_candidate, BranchContext, JointXyCandidate, ResolvedXyAxes};
-use crate::numeric_constraint_plan::{direct_observation_pair, TableColumnKind};
+use crate::numeric_constraint_plan::{direct_observation_pair, ObservationSource, TableColumnKind};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BarHeight {
@@ -24,12 +24,12 @@ pub(crate) struct BarRow {
     pub(crate) height: BarHeight,
 }
 
-pub(crate) fn resolve_columns(
-    program: &CanonProgram,
+pub(crate) fn resolve_columns<'a>(
+    source: impl Into<ObservationSource<'a>>,
     category: &Expr,
     height: &Expr,
 ) -> Result<ResolvedXyAxes, String> {
-    let (source, axes) = direct_observation_pair(program, category, height, false)?;
+    let (source, axes) = direct_observation_pair(source.into(), category, height, false)?;
     if !matches!(&axes[0].kind, TableColumnKind::Existing(TypeRef::Named(name))
         if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "글")
     {
@@ -61,14 +61,16 @@ impl BarCall {
     }
 }
 
-pub(crate) fn resolve_call(
-    program: &CanonProgram,
+pub(crate) fn resolve_call<'a>(
+    source: impl Into<ObservationSource<'a>>,
     call: &Expr,
     shadowed: bool,
 ) -> Result<Option<BarCall>, String> {
     let ExprKind::Call { func, args } = &call.kind else {
         return Ok(None);
     };
+    let source = source.into();
+    let program = source.program();
     let masked = |name: &str| name == func || name == "표준보기";
     if func != 표준보기_막대
         || shadowed
@@ -133,7 +135,7 @@ pub(crate) fn resolve_call(
     };
     let (category, height) =
         pair.ok_or("E_AUTHORED_BOGAE: 막대의 열들에는 직접 관찰한 범주와 높이 두 열이 필요합니다")?;
-    let columns = resolve_columns(program, category, height)?;
+    let columns = resolve_columns(source, category, height)?;
     Ok(Some(BarCall {
         columns_index,
         unit_index,
