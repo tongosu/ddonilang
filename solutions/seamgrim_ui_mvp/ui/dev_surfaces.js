@@ -26,7 +26,7 @@ const DEV_SURFACE_CONTAINERS = [
   ["ma3-next-queue-coordinate-lock", "마-3 다음 큐 좌표 잠금"],
   ["operations-preview-stage-closure", "Studio operations preview stage closure"],
   ["productization-stage-rebase", "Studio productization stage rebase"],
-  ["seamgrim-numeric-track-consolidation", "Seamgrim numeric track consolidation"],
+  ["seamgrim-numeric-track-consolidation", "Semglim numeric track consolidation"],
   ["numeric-report-workflow-stage", "Studio numeric report workflow consolidation stage"],
   ["numeric-result-report-stage", "Studio numeric result report consolidation stage"],
   ["productization-stage-closure", "Studio productization stage closure"],

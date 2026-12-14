@@ -2592,7 +2592,7 @@ function buildRunHistoryExportSummaryRows(runs = []) {
 function formatRunHistoryExportSummaryText(model = {}) {
   const payload = model && typeof model === "object" ? model : {};
   const lines = [
-    "Seamgrim run history export summary",
+    "Semglim run history export summary",
     `schema: ${String(payload.schema ?? "seamgrim.run_history_export_summary.v1")}`,
     `runs: ${Math.max(0, Number(payload.run_count) || 0)}`,
     `visible: ${Math.max(0, Number(payload.visible_count) || 0)}`,
@@ -9548,7 +9548,7 @@ export class RunScreen {
           <span class="run-history-export-summary-meta" data-run-history-export-summary-meta>0개 run</span>
           <button id="btn-run-history-export-summary-copy" type="button" disabled>요약 복사</button>
         </div>
-        <pre class="run-history-export-summary-text" data-run-history-export-summary-text>Seamgrim run history export summary
+        <pre class="run-history-export-summary-text" data-run-history-export-summary-text>Semglim run history export summary
 runs: 0</pre>
       </div>
       <div id="run-manager-list" class="run-manager-list"></div>

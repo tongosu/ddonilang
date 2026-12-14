@@ -87,8 +87,8 @@
     },
     {
       "path": "README.en.md",
-      "bytes": 960,
-      "sha256": "08c63ed2ed595399502a61af42e70a06e86731ff4b38930e72b4b4b86692b68a",
+      "bytes": 958,
+      "sha256": "5d1a5e97dc6fa127b3598e28ed8631a9753db2632a418e595246ee0d10711ca0",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
@@ -129,8 +129,8 @@
     },
     {
       "path": "STATUS.md",
-      "bytes": 16531,
-      "sha256": "9bcf2e5cd9b87ce44948fdc208dd8bb8078c4d4c35acccc5d804d91ffbe2a964",
+      "bytes": 16747,
+      "sha256": "dd499acd34dbaa5ef064ac9ffadf57ef0c3d85ac2a64ea452ed3155ddf38b4c9",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
@@ -3685,8 +3685,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/README.md",
-      "bytes": 4056,
-      "sha256": "7ad64fb3f006ead2b2099848c2ebe0a363feffa6eb41bf2268274a004c3ea70d",
+      "bytes": 4055,
+      "sha256": "d9f7662f0abbc631c61e946311e2670a7adb4dae5246e0b59d9e76c1184b7c34",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
@@ -3860,8 +3860,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/dev_surfaces.js",
-      "bytes": 30923,
-      "sha256": "949e6f34d05d8ab4c2f5533e02846ebd3c7d89e922a064b1b64d3b115fef89d4",
+      "bytes": 30922,
+      "sha256": "864e98f1662655d8cd9e9c40c37c5f5b19509a6162832b72230492cbdcd78aab",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -4434,8 +4434,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/screens/run.js",
-      "bytes": 659015,
-      "sha256": "513f891be9701b9720b6fcd3ab55115ab51a0fca7646fb713b6967b2169dc8ff",
+      "bytes": 659013,
+      "sha256": "1538521ab526f2ab8101736d0ad5bd961f0fbcc4f6ee1569709b467b86348558",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -5001,8 +5001,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/index.html",
-      "bytes": 53212,
-      "sha256": "ebc0fb3cc397253f17699a5f35152a34fbd6c5caaea40513e885cb7b9713b9d7",
+      "bytes": 53242,
+      "sha256": "2007827dd6f3df908eb331c067a978afbb77386543503c68ce04ee5ebd5d6b4d",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -13730,8 +13730,8 @@
     },
     {
       "path": "tests/seamgrim_lab_e1_minimal_runner.mjs",
-      "bytes": 8399,
-      "sha256": "406421cb207d071c65c5e8702548d01197336119121ac130dc05e21543ffa578",
+      "bytes": 8398,
+      "sha256": "310b7fbb6f7714dadbedea424ab6dfba2374d5b7a2106c1518b391d6cb8bb54a",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -14388,8 +14388,8 @@
     },
     {
       "path": "tests/seamgrim_run_history_export_summary_runner.mjs",
-      "bytes": 9617,
-      "sha256": "962f5b89b18a1a846704656b390ae0432fec8f74bfb751c8abee299557e798d6",
+      "bytes": 9616,
+      "sha256": "5b59eeaff70254ea3de54300e731a95c494fb05d87d8d36f1f5fb3a6790b9181",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -18714,8 +18714,8 @@
     },
     {
       "path": "tools/vscode-ddn/README.md",
-      "bytes": 3413,
-      "sha256": "239bd4fa680909c074148df35435dc065fb54ee4b383bc465d5abf1634be4932",
+      "bytes": 3412,
+      "sha256": "c3b2952d78d67fc3784603db462d015c95d2810181281ed0c814f6b4fad64cdf",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },

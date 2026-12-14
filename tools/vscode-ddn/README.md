@@ -10,7 +10,7 @@ This folder contains the current-line VS Code shell for `.ddn` files.
 ## Current-Line Surface
 - Syntax highlighting for `.ddn`.
 - Starter snippets for `설정 {}`, `(시작)할때`, `(매마디)마다`, `보임 {}` 구조화 관찰, 조사/핀 예시.
-- Fix-it rail stays in Seamgrim studio autofix. This package does not run semantic rewrite locally.
+- Fix-it rail stays in Semglim studio autofix. This package does not run semantic rewrite locally.
 
 ## Immediate Dev Priority
 - 1순위: quick-fix

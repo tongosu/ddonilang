@@ -1,4 +1,4 @@
-# Seamgrim UI MVP
+# Semglim UI MVP
 
 셈그림 작업실은 `index.html` 단일 진입점으로 동작하는 웹 UI입니다. 현재 기준은 DDN 정본 편집, WASM 우선 실행, 보개/거울/결과표 확인입니다.
 

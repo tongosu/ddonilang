@@ -176,7 +176,7 @@ async function main() {
     }));
     assert(Number(manager.runCount) >= 2, `run history did not record original and my version: ${JSON.stringify(manager)}`);
     assert(manager.active === "active", `active run missing: ${JSON.stringify(manager)}`);
-    assert(manager.exportText.includes("Seamgrim run history export summary"), "run history export summary missing");
+    assert(manager.exportText.includes("Semglim run history export summary"), "run history export summary missing");
     assert(failures.length === 0, failures.join("\n"));
     process.stdout.write(`${OK}\n`);
   } finally {

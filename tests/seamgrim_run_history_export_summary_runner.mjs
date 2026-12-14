@@ -183,7 +183,7 @@ async function main() {
     assert(summary.meta === "2개 run · 표시 1", `meta mismatch: ${summary.meta}`);
     assert(summary.metaValue === "2", `meta value mismatch: ${summary.metaValue}`);
     assert(summary.buttonDisabled === false, "copy button should be enabled");
-    assert(summary.text.includes("Seamgrim run history export summary"), "missing export heading");
+    assert(summary.text.includes("Semglim run history export summary"), "missing export heading");
     assert(summary.text.includes("runs: 2"), "missing run count");
     assert(summary.text.includes("visible: 1"), "missing visible count");
     assert(summary.text.includes("1. 기준 run [visible] hash:result-a points:2"), `missing alpha row:\n${summary.text}`);
