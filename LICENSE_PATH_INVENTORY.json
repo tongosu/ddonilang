@@ -2354,10 +2354,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md",
-      "bytes": 694,
+      "bytes": 480,
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "path": "publish/spec/CURRENT.md",
-      "sha256": "504b0a1d141fa1e0ac659e14e0830e4fcdd9b4c633bc08a0e0daa4fe7e43922d"
+      "sha256": "d2068e516e585bc0a233b93198355b81bb5eec642d7c8163bb44bec6b270728d"
     },
     {
       "basis": "LICENSE_SCOPE.md",
