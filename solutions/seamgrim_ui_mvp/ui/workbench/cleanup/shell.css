@@ -118,3 +118,22 @@
 [data-ui-cleanup="r1"] .cleanup-stage-controls:not(:has(.view-role:not([data-testid="view-role-primary"]):not([hidden]), [data-testid="authored-side-chip"]:not([hidden]), [data-authored-relation-toggle]:not([hidden]))) [data-testid="view-role-primary"] {display:none;}
 /* 돋보기 창은 무대 칩(z-index 5) 위에 둔다. 창이 무대 위쪽에 붙어도 제목 줄이 칩에 가리지 않는다. */
 [data-ui-cleanup="r1"] .authored-magnifier-popover {z-index:6;}
+
+.cleanup-diagnostic-underline {
+  position: absolute;
+  z-index: 2;
+  overflow: hidden;
+  color: transparent;
+  pointer-events: none;
+}
+.cleanup-diagnostic-underline > div { box-sizing: border-box; }
+.cleanup-diagnostic-underline span {
+  text-decoration: underline wavy #b52636;
+  text-underline-offset: .18em;
+}
+@media (prefers-color-scheme: dark) {
+  .cleanup-diagnostic-underline span { text-decoration-color: #ec7580; }
+}
+@media (forced-colors: active) {
+  .cleanup-diagnostic-underline { display: none; }
+}

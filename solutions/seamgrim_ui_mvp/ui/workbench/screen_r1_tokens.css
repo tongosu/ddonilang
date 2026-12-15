@@ -1,0 +1,49 @@
+:root {
+  color-scheme: light;
+  --bg: #f7f7f4;
+  --panel: #ffffff;
+  --panel-soft: #f0f5f1;
+  --ink: #18201b;
+  --muted: #667064;
+  --line: #d7ded4;
+  --green: #1f7a4d;
+  --green-soft: #dff3e8;
+  --cyan: #0e7490;
+  --amber: #a16207;
+  --red: #b42318;
+  --focus: #111827;
+  font-family: "Segoe UI", "Noto Sans KR", system-ui, sans-serif;
+}
+
+:root {
+  --sg-ui: system-ui, sans-serif;
+  --sg-border: 1px;
+  --sg-prime-height: 40px;
+  --sg-control-height: 36px;
+  --sg-touch-height: 44px;
+  --sg-control-radius: 6px;
+  --sg-panel-radius: 8px;
+  --sg-space-1: 4px;
+  --sg-space-2: 8px;
+  --sg-space-3: 12px;
+  --sg-space-4: 16px;
+  --sg-space-6: 24px;
+  --sg-disabled-opacity: .55;
+  --sg-small: 13px;
+  --sg-body: 15px;
+  --sg-heading: 18px;
+  --sg-title: 22px;
+  --sg-leading: 1.5;
+  --sg-mono: "Cascadia Code", Consolas, monospace;
+  --sg-card-height: 124px;
+  --sg-card-mobile-height: 136px;
+  --sg-card-width: 228px;
+  --sg-page-width: 768px;
+  --sg-panel-mobile-height: 360px;
+  --sg-panel-head-height: 36px;
+  --sg-sheet-height: 72dvh;
+  --sg-layout-offset: 176px;
+  --sg-split-source: 3fr;
+  --sg-split-view: 2fr;
+  --sg-equal: 1fr;
+}

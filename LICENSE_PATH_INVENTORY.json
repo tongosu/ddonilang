@@ -3753,6 +3753,13 @@
       "sha256": "bb47ced4490346425502facfbd5f51cfc9cdfda34feadfc828caa569572dd0db"
     },
     {
+      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "bytes": 2672,
+      "license_scope": "Apache-2.0",
+      "path": "solutions/seamgrim_ui_mvp/tools/rebuild_v111_workbench.py",
+      "sha256": "951c52dc05caf00824be07dbfe8acbcbb8578725292cd4755b820ead6c0ed84e"
+    },
+    {
       "basis": "publish/development/FILE_INVENTORY.json: 동일 바이트",
       "bytes": 251,
       "license_scope": "기존 프로젝트·파일별 조건 및 제3자 고지 유지",
@@ -5007,10 +5014,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 10645,
+      "bytes": 11159,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/cleanup/shell.css",
-      "sha256": "d90f62d777e168234eb866c2c4a6ed07856e25468c2bd45c85c316940fe296ae"
+      "sha256": "93f9a9a9befefe67e8ff5626cb3c1c7985d326c8809007653b0b1bd3f8f978af"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -5088,6 +5095,20 @@
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/index.html",
       "sha256": "d201cb9317e8ebe66cc02c1db6f06960cec3f12a3e1e9eaaff99c20ebe43fc78"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "bytes": 563,
+      "license_scope": "Apache-2.0",
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/inquiry_flow.css",
+      "sha256": "ac25d462b18a2bd58352ee022b54e9c378bfea4bd8a8db26cf727e3dc6a556d5"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "bytes": 5284,
+      "license_scope": "Apache-2.0",
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/learning_web_flow.mjs",
+      "sha256": "20c700b08bda78242bdfa288e8df2d777a741073a5c560bf58a5185904f9b116"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -5251,6 +5272,20 @@
       "sha256": "2054630469c5e9a9d2c775f28671180fb4ae5deabffd868e26f946f23eb693f2"
     },
     {
+      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "bytes": 14436,
+      "license_scope": "Apache-2.0",
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/screen_r1.css",
+      "sha256": "a5c0899995e6eb890122bb3ae26492a8c7a44b6c4d865f6fa6f4617b11f10586"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "bytes": 1139,
+      "license_scope": "Apache-2.0",
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/screen_r1_tokens.css",
+      "sha256": "d9d720eb12195f65f3129a4d7402eccc8f8aa216ddc1b64c92f52df6d1dd2199"
+    },
+    {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 46830,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
@@ -5301,10 +5336,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 230541,
+      "bytes": 233684,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/workbench.js",
-      "sha256": "c578999921c3cccbd1ba387fbbb36af92d5546ff48599d6baf26df3eaeaa3d29"
+      "sha256": "f832b99be7be8ecb0fe093e1a135cd6984b2ea430689b8628e327f45b54e5350"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",

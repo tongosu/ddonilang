@@ -957,6 +957,12 @@ document.addEventListener('ddn-display-locale-change', renderExecutionControls);
 onRuntimePrefetchProgress(renderExecutionControls);
 
 function currentFailedRunDiagnostics() {
+  const preparationFailure = state.projectExecution.failure;
+  if (state.executionLifecycle.status === 'failed' && state.executionLifecycle.reason === 'prepare_failed'
+      && preparationFailure?.source_hash && preparationFailure.diagnostic
+      && preparationFailure.source_hash === currentVirtualProjectSourceHash(currentProject())) {
+    return [{...preparationFailure.diagnostic, severity: 'error'}];
+  }
   const context = workbenchHostExecutionState.failedRunDiagnosticContext;
   const run = context?.run;
   if (!run || context.projectId !== state.projectId || context.editEpoch !== coCreationEditEpoch
@@ -1024,8 +1030,11 @@ async function primaryExecutionCommand() {
     }
     // Other editor-local execution retains its existing A/B/C isolation.
     if(!selectedNativeSource&&(pngProductHost?.state().hasInput||currentProject().directDdnWork||isPortableJ1Tree(currentProject())||(currentProject().sourceOnlyFreshExecution&&!workbenchLogicalPresentationState.logicalPanel?.logicalExecution.ownsCurrentSource())||panel.hasSourceEdits()||(currentProject().nativeSaveOnFirstUse&&!panel.hasNativeSourceContext()))){
-      const result=await temporaryEditorRun.start(Number(temporaryRunRoot.querySelector('[data-temp="count"]').value),
-        {bogaeEntry:pngProductHost?.state().hasInput?document.querySelector('[data-testid="bogae-entry"]').value.trim():temporaryRunRoot.querySelector('[data-temp="view"]').value});
+      const lessonRun = currentProject().lessonRun;
+      const count = lessonRun?.count ?? temporaryEditorRun.readRequestedMadi();
+      const view = lessonRun?.view ?? temporaryRunRoot.querySelector('[data-temp="view"]').value;
+      const result=await temporaryEditorRun.start(count,
+        {bogaeEntry:pngProductHost?.state().hasInput?document.querySelector('[data-testid="bogae-entry"]').value.trim():view});
       renderExecutionControls();cleanupShell.refresh();return result;
     }
   }
@@ -3249,7 +3258,14 @@ els.portableImport?.addEventListener("click", () => {
   els.portableImportInput?.click();
 });
 const sourceFileInput=document.querySelector('[data-testid="source-file-input"]');
-document.querySelector('[data-testid="source-file-open"]')?.addEventListener('click',()=>sourceFileInput.click());
+const japaneseFileProfile = 'v1-core-v25-ja-base-r1';
+let sourceFileProfile = SOURCE_ANALYSIS_PROFILE_IDENTITY;
+function openSourceFile(profile) {
+  sourceFileProfile = profile;
+  sourceFileInput.click();
+}
+document.querySelector('[data-testid="source-file-open"]')?.addEventListener('click', () => openSourceFile(SOURCE_ANALYSIS_PROFILE_IDENTITY));
+document.querySelector('[data-testid="source-file-open-j1"]')?.addEventListener('click', () => openSourceFile(japaneseFileProfile));
 document.querySelector('[data-testid="source-file-save"]').onclick=()=>{
   const notice=document.querySelector('[data-testid="source-file-save-status"]');
   try {
@@ -3266,6 +3282,8 @@ document.querySelector('[data-testid="source-file-save"]').onclick=()=>{
 let sourceFileRequest=0;
 sourceFileInput?.addEventListener('change',async()=>{
   const file=sourceFileInput.files?.[0];if(!file)return;
+  const profile=sourceFileProfile;
+  sourceFileProfile=SOURCE_ANALYSIS_PROFILE_IDENTITY;
   const request=++sourceFileRequest;
   const prior={project:state.projectId,generation:state.sourceAnalysisGeneration,text:els.sourceEditor.value};
   try{
@@ -3276,8 +3294,10 @@ sourceFileInput?.addEventListener('change',async()=>{
     // This ID is an in-memory UI locator, never a permanent authored identity.
     const id=`opened_v25_source_${Date.now().toString(36)}_${request}`;
     const project={...buildOneFileProject(opened.source),id,title:opened.name,
-      kind:'v25 한 파일',nativeStandaloneSource:true,nativeSaveOnFirstUse:true,directDdnWork:true,sourceOnlyFreshExecution:true,summary:'v25로 명시하여 연 원문입니다. 열기만으로 실행하거나 영구 정체를 만들지 않습니다.',
-      sourceProfileIdentity:SOURCE_ANALYSIS_PROFILE_IDENTITY,
+      kind:(profile===japaneseFileProfile?'일본어 J1':'한국어 v25')+' 한 파일',
+      nativeStandaloneSource:true,nativeSaveOnFirstUse:true,directDdnWork:true,sourceOnlyFreshExecution:true,
+      summary:'선택한 글판으로 연 원문입니다. 열기만으로 실행하거나 영구 정체를 만들지 않습니다.',
+      sourceProfileIdentity:profile,
       files:[{path:opened.name,role:'main',fallback:opened.source}]};
     workbenchProjectRegistryState.receivedPortableProjects=[project,...workbenchProjectRegistryState.receivedPortableProjects.filter(row=>row.id!==id)];
     await selectProject(id);
@@ -3984,7 +4004,12 @@ document.querySelector('[data-testid="workbench-layout"]').after(temporaryRunRoo
 document.querySelector('[data-testid="editor-run"]').onclick=()=>{
   temporaryRunRoot.open=true;
   temporaryRunRoot.querySelector('[data-temp="start"]').click();
-  temporaryRunRoot.scrollIntoView({block:'start'});
+  if (!matchMedia('(max-width:720px)').matches) {
+    // The result is already beside the source. Reset only its own pane.
+    const resultPanel = temporaryRunRoot.closest('[data-testid="bogae-panel"]');
+    if (resultPanel) resultPanel.scrollTop = 0;
+  }
+  // Mobile result navigation is performed by the shell after completion.
 };
 let oneRunControls = null;
 const readTemporaryEditorContext=()=>{
@@ -4075,7 +4100,7 @@ document.querySelector('[data-testid="inquiry-run"]').addEventListener('click', 
   try {
     oneRunControls = recipe.controls;
     // start captures readContext synchronously; the pending regular recipe is untouched.
-    const result = temporaryEditorRun.start(Number(temporaryRunRoot.querySelector('[data-temp="count"]').value));
+    const result = temporaryEditorRun.start(temporaryEditorRun.readRequestedMadi());
     oneRunControls = null;
     await result;
     temporaryRunRoot.querySelector('summary').focus();
@@ -4222,8 +4247,9 @@ function currentTemporaryExecutionDiagnostics() {
   // not a SourceAnalysis snapshot or a position parsed from human wording.
   let diagnostic;try{diagnostic=JSON.parse(run.error);}catch{return [];}
   const span=diagnostic?.source_span;
-  if(typeof diagnostic?.code!=='string'||typeof diagnostic.message!=='string'||diagnostic.source_path!==path
-    ||!span||!Number.isSafeInteger(span.start)||!Number.isSafeInteger(span.end)
+  if(typeof diagnostic?.code!=='string'||typeof diagnostic.message!=='string'||diagnostic.source_path!==path)return [];
+  if(span==null)return [{...diagnostic,path,severity:'error'}];
+  if(!Number.isSafeInteger(span.start)||!Number.isSafeInteger(span.end)
     ||span.start<0||span.end<span.start)return [];
   const bytes=new TextEncoder().encode(source);if(span.end>bytes.length)return [];
   try {const decoder=new TextDecoder('utf-8',{fatal:true});decoder.decode(bytes.slice(0,span.start));decoder.decode(bytes.slice(0,span.end));}
@@ -4269,6 +4295,40 @@ cleanupShell=installWorkbenchCleanup({
    }
    return false;
  }});
+// Keep the focused mobile source in view when the keyboard changes only
+// the visual viewport, without locking the document or its inner controls.
+const sourceViewport = window.visualViewport;
+const sourceMobile = matchMedia('(max-width:720px)');
+const sourceViewportRoot = document.querySelector('[data-testid="approved-workbench-root"]');
+let sourceViewportFrame = 0;
+function syncSourceViewport() {
+  cancelAnimationFrame(sourceViewportFrame);
+  sourceViewportFrame = requestAnimationFrame(() => {
+    const editor = els.sourceEditor;
+    const keyboard = sourceMobile.matches && document.activeElement === editor && !editor.readOnly
+      && sourceViewport && Math.abs(sourceViewport.scale - 1) < 0.01
+      && innerHeight - sourceViewport.height > 48;
+    if (!keyboard) {
+      sourceViewportRoot.style.removeProperty('--sg-source-visible-height');
+      sourceViewportRoot.style.removeProperty('--sg-source-keyboard-inset');
+      return;
+    }
+    const top = sourceViewport.offsetTop;
+    const bottom = top + sourceViewport.height;
+    sourceViewportRoot.style.setProperty('--sg-source-visible-height', Math.floor(sourceViewport.height) + 'px');
+    sourceViewportRoot.style.setProperty('--sg-source-keyboard-inset', Math.max(0, innerHeight - bottom) + 'px');
+    const rect = editor.getBoundingClientRect();
+    const margin = 12;
+    const offset = rect.top < top + margin ? rect.top - top - margin
+      : rect.bottom > bottom - margin ? rect.bottom - bottom + margin : 0;
+    if (offset) window.scrollBy(0, offset);
+  });
+}
+els.sourceEditor.addEventListener('focus', syncSourceViewport);
+els.sourceEditor.addEventListener('blur', syncSourceViewport);
+sourceMobile.addEventListener('change', syncSourceViewport);
+sourceViewport?.addEventListener('resize', syncSourceViewport);
+
 window.addEventListener('pagehide',()=>cleanupShell.dispose(),{once:true});
 mountLearningFlow({
   firstCourseOpened: directFirstCourse && state.projectId === firstCourseProjectId
