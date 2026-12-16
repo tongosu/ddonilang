@@ -293,6 +293,7 @@
                 requested_madi: Some(3),
                 json_stdout: true,
                 summary_json: Some(PathBuf::from("summary.detjson")),
+                canon_emit: None,
                 host_resources: HostResourceOptions::default(),
                 control_input: ControlInputOptions::default(),
                 bogae_entry: None,
@@ -377,6 +378,30 @@
         });
         assert_eq!(human_run_output(&summary).unwrap(), "19.02\n19.019999999\n");
         assert_eq!(summary["output_log_texts"][0], "19.019999999");
+    }
+
+    #[test]
+    fn rd726_human_rational_output_preserves_the_structured_run() {
+        use ddonirang_tool::runtime_surface::{
+            run_summary_for_human_output, run_summary_from_supported_source_profile,
+        };
+        let source = "(1 / 3 + 1 / 6) 보여주기.\n\"1/2\" 보여주기.\n";
+        let path = "rd726.ddn";
+        let profile = "v1-core-v25";
+        let (summary, overrides) =
+            run_summary_for_human_output(source, path, Some(1), profile).unwrap();
+        let structured =
+            run_summary_from_supported_source_profile(source, path, Some(1), Some(profile)).unwrap();
+        assert_eq!(summary, structured);
+        assert_eq!(
+            summary["output_log_texts"],
+            ddonirang_tool::serde_json::json!(["1/2", "1/2"])
+        );
+        assert_eq!(summary["output_display"]["texts"], summary["output_log_texts"]);
+        assert_eq!(
+            human_run_output_with_overrides(&summary, &overrides).unwrap(),
+            "0.5\n1/2\n"
+        );
     }
 
     #[test]

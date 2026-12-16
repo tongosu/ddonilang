@@ -43,13 +43,18 @@ impl ValueDecodeBudget {
         let mut frames:Vec<Box<dyn Iterator<Item=&ResourceValue>+'_>>=vec![Box::new(std::iter::once(root))];
         while let Some(frame)=frames.last_mut() {
             let Some(value)=frame.next() else {frames.pop();continue;};
-            match value {
-                ResourceValue::RationalV1(value)=>{
+            let exact_magnitude = match value {
+                ResourceValue::RationalV1(value) => Some(value.as_ref()),
+                ResourceValue::ExactUnitV1(unit) => Some(unit.saved_magnitude()),
+                _ => None,
+            };
+            if let Some(value) = exact_magnitude {
                     let remaining=&mut self.remaining;
                     encode(value,self.rational.as_mut(),&mut |n|{
                         *remaining=remaining.checked_sub(n).ok_or(SavedRationalError::LimitExceeded)?;Ok(())
                     }).map_err(|error|match error {SavedRationalError::LimitExceeded=>Failure::LimitExceeded,_=>Failure::InvalidInput})?;
-                }
+            }
+            match value {
                 ResourceValue::List(items)|ResourceValue::Tuple{items,..}=>frames.push(Box::new(items.iter())),
                 ResourceValue::Set(items)=>frames.push(Box::new(items.values())),
                 ResourceValue::Record{fields,..}=>frames.push(Box::new(fields.values())),
@@ -306,6 +311,22 @@ impl<'a> Reader<'a> {
         frame.next_field = Some(name.to_owned());
         Ok(())
     }
+    fn rational(&mut self, budget: &mut ValueDecodeBudget)
+        -> Result<std::sync::Arc<ddonirang_core::saved_rational::NormalizedRationalValueV1>, Failure>
+    {
+        use ddonirang_core::saved_rational::{decode_prefix, SavedRationalError};
+        let remaining = &mut budget.remaining;
+        let candidate = decode_prefix(&self.bytes[self.at..], budget.rational.as_mut(), &mut |n| {
+            *remaining = remaining.checked_sub(n).ok_or(SavedRationalError::LimitExceeded)?;
+            Ok(())
+        }).map_err(|error| match error {
+            SavedRationalError::LimitExceeded => Failure::LimitExceeded,
+            _ => Failure::InvalidInput,
+        })?;
+        self.at = self.at.checked_add(candidate.consumed()).ok_or(Failure::LimitExceeded)?;
+        Ok(candidate.value().clone())
+    }
+
     fn value(&mut self,_depth:usize,budget:&mut ValueDecodeBudget,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,subject_payload:bool)->Result<ResourceValue,Failure> {
         // F5-GA[SAVED_CURSOR] A tag take(1) proves start<current length; later takes keep at bounded. Rational decode_prefix returns a checked consumed prefix, and nominal outer limits were captured from this same full slice.
         let full_bytes=self.bytes;
@@ -363,16 +384,40 @@ impl<'a> Reader<'a> {
                 budget.target(&handle.name_type_identity,handle.subject_identity)?;
                 ResourceValue::SubjectHandleV1(Box::new(handle))
             },
+            ddonirang_core::binary64::Binary64Value::RESOURCE_TAG => {
+                use ddonirang_core::binary64::Binary64Value;
+                if self.take(2)? != Binary64Value::RESOURCE_VERSION.to_le_bytes() {
+                    return Err(Failure::InvalidInput);
+                }
+                let mut axes = [0i8; UnitDim::AXIS_COUNT];
+                for (axis, byte) in axes.iter_mut().zip(self.take(UnitDim::AXIS_COUNT)?) {
+                    *axis = *byte as i8;
+                }
+                let bits = self.le64()?;
+                let value = Binary64Value::from_bits(bits, UnitDim::from_exponents(axes))
+                    .map_err(|_| Failure::InvalidInput)?;
+                if value.bits() != bits {
+                    return Err(Failure::InvalidInput);
+                }
+                ResourceValue::Binary64V1(value)
+            }
+            ddonirang_core::exact_unit::ExactUnitValue::RESOURCE_TAG => {
+                use ddonirang_core::exact_unit::ExactUnitValue;
+                if self.take(2)? != ExactUnitValue::RESOURCE_VERSION.to_le_bytes() {
+                    return Err(Failure::InvalidInput);
+                }
+                let mut axes = [0i8; UnitDim::AXIS_COUNT];
+                for (axis, byte) in axes.iter_mut().zip(self.take(UnitDim::AXIS_COUNT)?) {
+                    *axis = *byte as i8;
+                }
+                let magnitude = self.rational(budget)?;
+                let value = ExactUnitValue::from_saved(magnitude, UnitDim::from_exponents(axes))
+                    .map_err(|_| Failure::LimitExceeded)?;
+                ResourceValue::ExactUnitV1(value)
+            }
             0x10=>{
-                use ddonirang_core::saved_rational::{decode_prefix,SavedRationalError};
-                let remaining=&mut budget.remaining;
-                let candidate=decode_prefix(&self.bytes[start..],budget.rational.as_mut(),&mut |n| {
-                    *remaining=remaining.checked_sub(n).ok_or(SavedRationalError::LimitExceeded)?;Ok(())
-                }).map_err(|error|match error {
-                    SavedRationalError::LimitExceeded=>Failure::LimitExceeded,_=>Failure::InvalidInput,
-                })?;
-                self.at=start.checked_add(candidate.consumed()).ok_or(Failure::LimitExceeded)?;
-                ResourceValue::RationalV1(candidate.value().clone())
+                self.at = start;
+                ResourceValue::RationalV1(self.rational(budget)?)
             },
             tag @ (6..=0x0a | 0x0f)=>{
                 let mut frame = ValueFrame { value: StagedValue(ResourceValue::None), remaining: 0,

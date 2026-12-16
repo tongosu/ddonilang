@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 pub mod linear_interval;
 pub mod deterministic_rng;
 pub mod saved_rational;
+pub mod exact_decimal;
+pub mod binary64_conversion;
+pub mod rational_display;
 
 /// Scale an exact ratio and round once to the nearest signed integer, ties to even.
 pub fn round_scaled_ratio_to_i64(value: &BigRational, scale: u64) -> Option<i64> {

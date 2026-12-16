@@ -892,6 +892,14 @@ impl Parser {
     }
 
     pub(super) fn parse_type_operand(&mut self) -> Result<ParsedTypeOperand, ParseError> {
+        if self.source_epoch == SourceEpoch::V25 && self.current().raw == "8"
+            && self.tokens.get(self.pos + 1).is_some_and(|next|
+                next.raw == "셈수" && self.current().span.end == next.span.start)
+        {
+            self.advance();
+            self.advance();
+            return Ok(ParsedTypeOperand::Single(TypeRef::Named("8셈수".into())));
+        }
         if let Some(end) = self.find_matching_rparen_after_current_lparen() {
             if self.source_epoch == SourceEpoch::V25
                 && self.tokens.get(end + 1).is_some_and(|token| token.raw == "보임")
@@ -980,14 +988,26 @@ impl Parser {
                 message: "E_FUNCTION_TYPE_GROUP_INVALID: 괄호 타입 목록에는 적용 타입 이름 또는 `-->`가 필요합니다".to_string(),
             });
         }
-        let token=self.expect_ident("타입")?.clone();
-                let name=token.name().to_owned();let span=self.to_ast_span(token.span);
-                if let Some(sites)=&mut self.type_reference_sites{sites.push((name.clone(),span,true));}
-        if name == "_" {
-            Ok(ParsedTypeOperand::Single(TypeRef::Infer))
-        } else {
-            Ok(ParsedTypeOperand::Single(TypeRef::Named(name)))
+        let token = self.expect_ident("타입")?.clone();
+        let name = token.name();
+        let span = self.to_ast_span(token.span);
+        if let Some(sites) = &mut self.type_reference_sites {
+            sites.push((name.to_owned(), span, true));
         }
+        if name == "_" {
+            return Ok(ParsedTypeOperand::Single(TypeRef::Infer));
+        }
+        // Resolve the authored default at the source boundary. Internal
+        // Q31.32 suppliers and stored descriptors keep their original kind.
+        let name = if self.source_epoch == SourceEpoch::V25
+            && self.mode != ParseMode::HistoricalMigrationEvidence
+            && name == "셈수"
+        {
+            "8셈수"
+        } else {
+            name
+        };
+        Ok(ParsedTypeOperand::Single(TypeRef::Named(name.to_owned())))
     }
     pub(super) fn parse_seed_kind(&mut self) -> Result<SeedKind, ParseError> {
         let t = self.advance();

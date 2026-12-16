@@ -274,6 +274,37 @@ impl UnitDim {
         })
     }
 
+    fn base_factors(self) -> [(&'static str, i8); 9] {
+        [
+            ("kg", self.mass),
+            ("m", self.length),
+            ("s", self.time),
+            ("rad", self.angle),
+            ("px", self.pixel),
+            ("K", self.temperature),
+            ("KRW", self.krw),
+            ("USD", self.usd),
+            ("mol", self.amount_of_substance),
+        ]
+    }
+
+    pub(crate) fn append_source_for_compound_denominator(self, source: &mut String) -> bool {
+        let factors = self.base_factors();
+        if factors.iter().filter(|(_, exponent)| *exponent < 0).count() < 2 {
+            return false;
+        }
+        // Use the existing arithmetic on unit quantities. Apply each base factor
+        // separately so a denominator with exponent -128 never creates +128.
+        for (unit, exponent) in factors {
+            let operation = if exponent < 0 { " / 1e0@" } else { " * 1e0@" };
+            for _ in 0..i16::from(exponent).abs() {
+                source.push_str(operation);
+                source.push_str(unit);
+            }
+        }
+        true
+    }
+
     pub fn format(self) -> String {
         if self.is_dimensionless() {
             return "1".to_string();
@@ -281,20 +312,9 @@ impl UnitDim {
 
         let mut numerator = Vec::new();
         let mut denominator = Vec::new();
-        push_unit(&mut numerator, &mut denominator, "kg", self.mass);
-        push_unit(&mut numerator, &mut denominator, "m", self.length);
-        push_unit(&mut numerator, &mut denominator, "s", self.time);
-        push_unit(&mut numerator, &mut denominator, "rad", self.angle);
-        push_unit(&mut numerator, &mut denominator, "px", self.pixel);
-        push_unit(&mut numerator, &mut denominator, "K", self.temperature);
-        push_unit(&mut numerator, &mut denominator, "KRW", self.krw);
-        push_unit(&mut numerator, &mut denominator, "USD", self.usd);
-        push_unit(
-            &mut numerator,
-            &mut denominator,
-            "mol",
-            self.amount_of_substance,
-        );
+        for (unit, exponent) in self.base_factors() {
+            push_unit(&mut numerator, &mut denominator, unit, exponent);
+        }
 
         let num = if numerator.is_empty() {
             "1".to_string()
@@ -333,6 +353,15 @@ pub struct UnitSpec {
     pub symbol: &'static str,
     pub dim: UnitDim,
     scale: (i64, i64),
+}
+
+impl UnitSpec {
+    /// Exact multiplier from this linear unit into the canonical unit.
+    /// Affine temperature units also require an offset, so they have no
+    /// standalone multiplier for conversion of absolute temperatures.
+    pub fn linear_scale_ratio(self) -> Option<(i64, i64)> {
+        (!matches!(self.symbol, "C" | "F")).then_some(self.scale)
+    }
 }
 
 pub fn unit_spec_from_symbol(symbol: &str) -> Option<UnitSpec> {

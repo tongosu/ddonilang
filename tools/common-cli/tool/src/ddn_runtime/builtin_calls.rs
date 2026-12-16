@@ -820,6 +820,9 @@ impl<'a> EvalContext<'a> {
                         }
                     }
                     self.work_cost.borrow_mut().charge_solver_evaluations(1)?;
+                    if pack.values().any(|value| matches!(value, Value::Binary64(_))) {
+                        return super::formula_values::eval_formula_binary64(&parsed, pack);
+                    }
                     if let Some(integer_inputs)=&exact_formula_inputs {
                         let mut exact_pack=pack.clone();
                         for (name,value) in &mut exact_pack {
@@ -836,7 +839,7 @@ impl<'a> EvalContext<'a> {
                         }
                         return super::formula_values::eval_formula_exact(&parsed,&exact_pack);
                     }
-                    let value = eval_formula_expr(&parsed.expr, pack)?;
+                    let value = super::formula_values::eval_formula_fixed64_call(&parsed, pack)?;
                     Ok(unit_value_to_value(value))
                 }),
                 builtin::살피기 => in_call_arm_frame(|| {
@@ -1916,6 +1919,20 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("바닥은 인자 1개를 받습니다".to_string().into());
                     }
+                    if let Value::ExactUnit(unit) = &args[0] {
+                        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                            &[unit.magnitude().numer(), unit.magnitude().denom()], &[],
+                        )?;
+                        let rounded = unit.magnitude().floor();
+                        return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(rounded, unit.dim())
+                            .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
+                    }
+                    if let Value::Rational(value) = &args[0] {
+                        self.charge_big_number_parts(&[&args[0]])?;
+                        let result = value.ratio().floor().to_integer().to_i32()
+                            .ok_or(ArithmeticFaultKind::Overflow)?;
+                        return Ok(Value::Fixed64(Fixed64::from_i32(result)));
+                    }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_floor(qty.value);
                     Ok(unit_value_to_value(UnitValue {
@@ -1927,6 +1944,20 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("천장은 인자 1개를 받습니다".to_string().into());
                     }
+                    if let Value::ExactUnit(unit) = &args[0] {
+                        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                            &[unit.magnitude().numer(), unit.magnitude().denom()], &[],
+                        )?;
+                        let rounded = unit.magnitude().ceil();
+                        return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(rounded, unit.dim())
+                            .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
+                    }
+                    if let Value::Rational(value) = &args[0] {
+                        self.charge_big_number_parts(&[&args[0]])?;
+                        let result = value.ratio().ceil().to_integer().to_i32()
+                            .ok_or(ArithmeticFaultKind::Overflow)?;
+                        return Ok(Value::Fixed64(Fixed64::from_i32(result)));
+                    }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_ceil(qty.value)?;
                     Ok(unit_value_to_value(UnitValue {
@@ -1937,6 +1968,24 @@ impl<'a> EvalContext<'a> {
                 builtin::반올림 => in_call_arm_frame(|| {
                     if args.len() != 1 {
                         return Err("반올림은 인자 1개를 받습니다".to_string().into());
+                    }
+                    if let Value::ExactUnit(unit) = &args[0] {
+                        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                            &[unit.magnitude().numer(), unit.magnitude().denom()], &[],
+                        )?;
+                        let rounded = BigRational::from_integer(BigInt::from(
+                            ddonirang_numeric::round_scaled_ratio_to_i64(unit.magnitude(), 1)
+                                .ok_or(ArithmeticFaultKind::Overflow)?,
+                        ));
+                        return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(rounded, unit.dim())
+                            .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
+                    }
+                    if let Value::Rational(value) = &args[0] {
+                        self.charge_big_number_parts(&[&args[0]])?;
+                        let result = ddonirang_numeric::round_scaled_ratio_to_i64(value.ratio(), 1)
+                            .and_then(|rounded| i32::try_from(rounded).ok())
+                            .ok_or(ArithmeticFaultKind::Overflow)?;
+                        return Ok(Value::Fixed64(Fixed64::from_i32(result)));
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_round_even(qty.value)?;
@@ -2403,6 +2452,13 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("제곱근은 인자 1개를 받습니다".to_string().into());
                     }
+                    if let Value::Binary64(input) = args[0] {
+                        let ratio = input.exact_ratio();
+                        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                            &[ratio.numer(), ratio.denom()], &[],
+                        )?;
+                        return input.sqrt().map(Value::Binary64).map_err(EvalError::Binary64Arithmetic);
+                    }
                     let qty = unit_value_from_value(&args[0])?;
                     if qty.value.raw_i64() < 0 {
                         return Err("음수의 제곱근은 지원하지 않습니다".to_string().into());
@@ -2418,6 +2474,14 @@ impl<'a> EvalContext<'a> {
                 builtin::SIN | builtin::COS | builtin::TAN => in_call_arm_frame(|| {
                     if args.len() != 1 {
                         return Err(format!("{}는 인자 1개를 받습니다", func).into());
+                    }
+                    if let Value::Binary64(input) = args[0] {
+                        let operation = match func {
+                            builtin::SIN => "sin",
+                            builtin::COS => "cos",
+                            _ => return Err("8셈수 탄젠트는 아직 지원하지 않습니다".to_owned().into()),
+                        };
+                        return super::numeric_values::binary64_transcendental(operation, input).map(Value::Binary64);
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     if !(qty.is_dimensionless() || qty.dim == UnitDim::ANGLE) {

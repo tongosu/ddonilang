@@ -1,0 +1,212 @@
+use crate::saved_rational::NormalizedRationalValueV1;
+use crate::units::{UnitDim, UnitSpec};
+use ddonirang_numeric::exact_decimal::{within_exact_component_bits, V12_EXACT_COMPONENT_BITS};
+use num_rational::BigRational;
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExactUnitError {
+    DimensionMismatch { left: UnitDim, right: UnitDim },
+    DimensionOverflow,
+    DivisionByZero,
+    ValueLimit,
+}
+
+/// The canonical magnitude is exact and independent of the spelling or
+/// display unit. The legacy Fixed64 unit carrier remains separate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExactUnitValue {
+    magnitude: Arc<NormalizedRationalValueV1>,
+    dim: UnitDim,
+}
+
+impl ExactUnitValue {
+    pub const RESOURCE_TAG: u8 = 0x14;
+    pub const RESOURCE_VERSION: u16 = 1;
+
+    pub fn from_canonical(magnitude: BigRational, dim: UnitDim) -> Result<Self, ExactUnitError> {
+        if !within_exact_component_bits(&magnitude, V12_EXACT_COMPONENT_BITS) {
+            return Err(ExactUnitError::ValueLimit);
+        }
+        let (numerator, denominator) = magnitude.into_raw();
+        let magnitude = NormalizedRationalValueV1::from_parts(numerator, denominator)
+            .expect("a reduced BigRational has a nonzero denominator");
+        Ok(Self { magnitude, dim })
+    }
+
+    pub fn from_saved(magnitude: Arc<NormalizedRationalValueV1>, dim: UnitDim) -> Result<Self, ExactUnitError> {
+        if !within_exact_component_bits(magnitude.ratio(), V12_EXACT_COMPONENT_BITS) {
+            return Err(ExactUnitError::ValueLimit);
+        }
+        Ok(Self { magnitude, dim })
+    }
+
+    pub fn from_unit(magnitude: &BigRational, spec: UnitSpec) -> Result<Self, ExactUnitError> {
+        Self::from_canonical(Self::canonical_magnitude(magnitude, spec), spec.dim)
+    }
+
+    pub fn canonical_magnitude(magnitude: &BigRational, spec: UnitSpec) -> BigRational {
+        let (scale, offset) = unit_transform(spec);
+        magnitude * scale + offset
+    }
+
+    pub fn to_unit(&self, spec: UnitSpec) -> Result<BigRational, ExactUnitError> {
+        self.require_dimension(spec.dim)?;
+        let (scale, offset) = unit_transform(spec);
+        let result = (self.magnitude() - offset) / scale;
+        if !within_exact_component_bits(&result, V12_EXACT_COMPONENT_BITS) {
+            return Err(ExactUnitError::ValueLimit);
+        }
+        Ok(result)
+    }
+
+    pub fn canonical_text(&self) -> String {
+        let magnitude = self.magnitude();
+        let mut units = String::new();
+        if self.dim.append_source_for_compound_denominator(&mut units) {
+            return format!("(({}e0 / {}e0){units})", magnitude.numer(), magnitude.denom());
+        }
+        let magnitude = if magnitude.denom() == &1.into() {
+            magnitude.numer().to_string()
+        } else {
+            format!("{}/{}", magnitude.numer(), magnitude.denom())
+        };
+        format!("{magnitude}@{}", self.canonical_unit())
+    }
+
+    pub fn canonical_unit(&self) -> String {
+        crate::units::base_unit_symbol_for_dim(self.dim)
+            .map_or_else(|| self.dim.format(), str::to_owned)
+    }
+
+    pub fn human_unit(&self) -> String {
+        let unit = self.canonical_unit();
+        match unit.split_once('/') {
+            Some((numerator, denominator)) if denominator.contains('*') => {
+                format!("{numerator}/({denominator})")
+            }
+            _ => unit,
+        }
+    }
+
+    pub fn dim(&self) -> UnitDim { self.dim }
+    pub fn magnitude(&self) -> &BigRational { self.magnitude.ratio() }
+    pub fn saved_magnitude(&self) -> &NormalizedRationalValueV1 { &self.magnitude }
+
+    pub fn add(&self, other: &Self) -> Result<Self, ExactUnitError> {
+        self.require_dimension(other.dim)?;
+        Self::from_canonical(self.magnitude() + other.magnitude(), self.dim)
+    }
+
+    pub fn sub(&self, other: &Self) -> Result<Self, ExactUnitError> {
+        self.require_dimension(other.dim)?;
+        Self::from_canonical(self.magnitude() - other.magnitude(), self.dim)
+    }
+
+    pub fn mul(&self, other: &Self) -> Result<Self, ExactUnitError> {
+        let dim = self.combine_dimensions(other.dim, i8::checked_add)?;
+        Self::from_canonical(self.magnitude() * other.magnitude(), dim)
+    }
+
+    pub fn div(&self, other: &Self) -> Result<Self, ExactUnitError> {
+        if other.magnitude().numer().bits() == 0 {
+            return Err(ExactUnitError::DivisionByZero);
+        }
+        let dim = self.combine_dimensions(other.dim, i8::checked_sub)?;
+        Self::from_canonical(self.magnitude() / other.magnitude(), dim)
+    }
+
+    pub fn compare(&self, other: &Self) -> Result<Ordering, ExactUnitError> {
+        self.require_dimension(other.dim)?;
+        Ok(self.magnitude().cmp(other.magnitude()))
+    }
+
+    fn require_dimension(&self, dim: UnitDim) -> Result<(), ExactUnitError> {
+        if self.dim != dim {
+            return Err(ExactUnitError::DimensionMismatch { left: self.dim, right: dim });
+        }
+        Ok(())
+    }
+
+    fn combine_dimensions(
+        &self,
+        other: UnitDim,
+        combine: fn(i8, i8) -> Option<i8>,
+    ) -> Result<UnitDim, ExactUnitError> {
+        let mut exponents = self.dim.exponents();
+        for (left, right) in exponents.iter_mut().zip(other.exponents()) {
+            *left = combine(*left, right).ok_or(ExactUnitError::DimensionOverflow)?;
+        }
+        Ok(UnitDim::from_exponents(exponents))
+    }
+}
+
+fn ratio(numerator: i64, denominator: i64) -> BigRational {
+    BigRational::new(numerator.into(), denominator.into())
+}
+
+fn unit_transform(spec: UnitSpec) -> (BigRational, BigRational) {
+    if let Some((numerator, denominator)) = spec.linear_scale_ratio() {
+        return (ratio(numerator, denominator), ratio(0, 1));
+    }
+    let kelvin_offset = ratio(27_315, 100);
+    if spec.symbol == "F" {
+        let scale = ratio(5, 9);
+        let offset = kelvin_offset - ratio(32, 1) * &scale;
+        (scale, offset)
+    } else {
+        (ratio(1, 1), kelvin_offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::units::Unit;
+
+    #[test]
+    fn canonical_scale_matches_independent_of_unit_spelling() {
+        let centimeters = ExactUnitValue::from_unit(&ratio(100, 1), Unit::Centimeter.spec()).unwrap();
+        let meters = ExactUnitValue::from_unit(&ratio(1, 1), Unit::Meter.spec()).unwrap();
+        assert_eq!(centimeters, meters);
+        assert_eq!(meters.to_unit(Unit::Centimeter.spec()).unwrap(), ratio(100, 1));
+        let speed = ExactUnitValue::from_unit(&ratio(37, 1), Unit::KilometerPerHour.spec()).unwrap();
+        assert_eq!(speed.to_unit(Unit::MeterPerSecond.spec()).unwrap(), ratio(185, 18));
+    }
+
+    #[test]
+    fn affine_transform_round_trips_absolute_temperature() {
+        let celsius = ExactUnitValue::from_unit(&ratio(0, 1), Unit::Celsius.spec()).unwrap();
+        let fahrenheit = ExactUnitValue::from_unit(&ratio(32, 1), Unit::Fahrenheit.spec()).unwrap();
+        assert_eq!(celsius, fahrenheit);
+        assert_eq!(fahrenheit.magnitude(), &ratio(27_315, 100));
+        assert_eq!(celsius.to_unit(Unit::Fahrenheit.spec()).unwrap(), ratio(32, 1));
+    }
+
+    #[test]
+    fn arithmetic_keeps_small_magnitudes_and_rejects_mismatched_dimensions() {
+        let distance = ExactUnitValue::from_unit(&ratio(1, 100_000_000_000), Unit::Meter.spec()).unwrap();
+        let duration = ExactUnitValue::from_unit(&ratio(2, 1), Unit::Second.spec()).unwrap();
+        let speed = distance.div(&duration).unwrap();
+        assert_eq!(speed.dim(), UnitDim::SPEED);
+        assert_eq!(speed.magnitude(), &ratio(1, 200_000_000_000));
+        assert_eq!(speed.mul(&duration).unwrap().compare(&distance), Ok(Ordering::Equal));
+        assert!(matches!(distance.add(&duration), Err(ExactUnitError::DimensionMismatch { .. })));
+        assert_eq!(distance.sub(&distance).unwrap().magnitude(), &ratio(0, 1));
+        let zero = ExactUnitValue::from_unit(&ratio(0, 1), Unit::Second.spec()).unwrap();
+        assert_eq!(distance.div(&zero), Err(ExactUnitError::DivisionByZero));
+    }
+
+    #[test]
+    fn arithmetic_bounds_reduced_magnitude_and_dimension_separately() {
+        let tiny = ExactUnitValue::from_canonical(ratio(1, 10).pow(77), UnitDim::LENGTH).unwrap();
+        let tenth = ExactUnitValue::from_canonical(ratio(1, 10), UnitDim::NONE).unwrap();
+        assert_eq!(tiny.mul(&tenth), Err(ExactUnitError::ValueLimit));
+        assert_eq!(tiny.div(&tiny).unwrap().magnitude(), &ratio(1, 1));
+        let dim = UnitDim::from_exponents([127, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let high_axis = ExactUnitValue::from_canonical(ratio(1, 1), dim).unwrap();
+        let meter = ExactUnitValue::from_unit(&ratio(1, 1), Unit::Meter.spec()).unwrap();
+        assert_eq!(high_axis.mul(&meter), Err(ExactUnitError::DimensionOverflow));
+    }
+}

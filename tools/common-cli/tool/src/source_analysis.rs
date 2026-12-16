@@ -913,6 +913,19 @@ pub(crate) fn collect_world_bindings(
 }
 
 fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDiagnostic> {
+    if let Some(span) = program.origin.name_resolution()
+        .and_then(|names| names.named_callable_root_value_reads().first())
+    {
+        let name = program.origin.source.get(span.start..span.end).unwrap_or_default();
+        return Err(StaticDiagnostic {
+            code: "E_CHECK_UNKNOWN_NAME",
+            message: format!(
+                "이 셈씨에서 바깥 실행값 '{name}'을 직접 읽을 수 없습니다. 셈씨 안에서 정하거나 핀으로 넘기세요."
+            ),
+            start: span.start,
+            end: span.end,
+        });
+    }
     let call_results = program
         .items
         .iter()

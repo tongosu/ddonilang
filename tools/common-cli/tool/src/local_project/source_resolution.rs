@@ -567,20 +567,27 @@ pub fn build_project_gaji_lock(
     }
     packages.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let lock_hash_input = serde_json::to_string(&json!({
+    let ddl_selections = super::gaji_ddl_lock::resolve(&graph, &text_by_path, &packages)?;
+    let mut lock_hash_input = json!({
         "schema": "ddn.local_gaji_lock.hash_input.v1",
         "project_graph_sha256": graph.project_graph_sha256,
         "packages": packages,
-    }))
-    .expect("local gaji lock hash input serialization");
+    });
+    if !ddl_selections.is_empty() {
+        lock_hash_input["schema"] = "ddn.local_gaji_lock.hash_input.v2".into();
+        lock_hash_input["ddl_selections"] = json!(ddl_selections);
+    }
+    let lock_hash_input = serde_json::to_string(&lock_hash_input)
+        .expect("local gaji lock hash input serialization");
     let lock_sha256 = sha256_hex(lock_hash_input.as_bytes());
     let lock = LocalGajiLock {
         schema: LOCAL_GAJI_LOCK_SCHEMA,
-        lock_format: "ddn.lock.v0-local",
+        lock_format: if ddl_selections.is_empty() { "ddn.lock.v0-local" } else { "ddn.lock.v1-local-ddl" },
         root_path: graph.root_path,
         entry_path: graph.entry_path,
         project_graph_sha256: graph.project_graph_sha256,
         packages,
+        ddl_selections,
         lock_sha256,
         diagnostics: Vec::new(),
     };
@@ -734,12 +741,13 @@ pub fn build_project_prepare_link(
     // Lock validation is an admission gate in every build. Inspection only
     // controls the reported view, never whether stale/missing input is accepted.
     let lock_required = !graph.gaji_aliases.is_empty();
-    let verified_lock = if lock_required {
-        Some(build_project_gaji_lock(source.clone(), true)?)
-    } else {
-        None
+    let verified_lock = lock_required.then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
+    let registered = verified_lock.as_ref().map(|lock| super::gaji_ddl_lock::link(&source, &graph, lock))
+        .transpose()?.flatten();
+    let linked = match registered {
+        Some(registered) => registered,
+        None => build_linked_project_with_options(source, Some(&target_path), false, None)?,
     };
-    let linked = build_linked_project_with_options(source, Some(&target_path), false, None)?;
     let target = linked.start_definition.as_deref().ok_or_else(||
         LocalProjectError::new("E_PROJECT_START_REQUIRED", "검증한 시작 정의가 없습니다"))?;
     // The linker validated the authored start definition. Let the shared
@@ -749,11 +757,9 @@ pub fn build_project_prepare_link(
     // actual project-run and VM registered-context guards remain in place.
     let requires_registered_nominal_owner=linked.requires_registered_nominal_owner;
     let linked_execution_source_sha256 = sha256_hex(linked.execution_source.as_bytes());
-    let mut runtime_execution_envelope = runtime_surface::execution_envelope_from_source_with_profile(
-        &linked.execution_source,
-        &target_path,
-        Some(1),
-        Some(source_profile),
+    let registered_entry = linked.entry_source.as_ref().filter(|entry| entry.gaji_ddl().is_some()).cloned();
+    let mut runtime_execution_envelope = runtime_surface::execution_envelope_from_project_source(
+        &linked.execution_source, &target_path, Some(1), Some(source_profile), registered_entry,
     )
     .map_err(|err| {
         LocalProjectError::from_execution_diagnostic(linked.remap_execution_diagnostic(err))
@@ -947,17 +953,16 @@ pub(super) fn build_project_run_summary_internal(
             format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
         )
     })?;
-    if !graph.gaji_aliases.is_empty() {
-        build_project_gaji_lock(source.clone(), true)?;
-    }
-    let lock_sha256 = if graph.gaji_aliases.is_empty() {
-        None
-    } else {
-        Some(build_project_gaji_lock(source.clone(), false)?.lock_sha256)
-    };
+    let lock = (!graph.gaji_aliases.is_empty()).then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
+    let registered = lock.as_ref().map(|lock| super::gaji_ddl_lock::link(&source, &graph, lock))
+        .transpose()?.flatten();
+    let lock_sha256 = lock.as_ref().map(|lock| lock.lock_sha256.clone());
     // project-run은 아래의 asset-aware 공통 runtime에서 실제 실행을 한 번 수행한다.
     // linker 내부의 asset-unaware 사전 실행을 중복 호출하면 검증된 registry를 잃는다.
-    let linked = build_linked_project_with_options(source, Some(&target_path), false, None)?;
+    let linked = match registered {
+        Some(registered) => registered,
+        None => build_linked_project_with_options(source, Some(&target_path), false, None)?,
+    };
     if linked.requires_registered_nominal_owner {
         return Err(LocalProjectError::new("E_PROJECT_REGISTERED_NOMINAL_OWNER_REQUIRED",
             "동명 모듈 이름씨는 실제 등록자료를 Native에 명시 보관한 뒤 실행해 주세요"));
@@ -1066,6 +1071,16 @@ pub(super) fn build_project_run_summary_internal(
             serde_json::to_value(&domain_evidence_manifests)
                 .expect("domain evidence identities serialize"),
         );
+    }
+    if let Some(lock) = lock.as_ref().filter(|lock| !lock.ddl_selections.is_empty()) {
+        runtime_execution_envelope["reproduction_dependencies"] = json!({
+            "schema": "ddn.reproduction.project_dependencies.v1",
+            "engine": crate::reproduction_identity::engine(),
+            "source_profile": source_profile,
+            "lock_sha256": lock.lock_sha256,
+            "packages": lock.packages,
+            "ddl_selections": lock.ddl_selections,
+        });
     }
     let canonical_ddn = runtime
         .get("canonical_ddn")
@@ -1331,6 +1346,7 @@ pub fn build_virtual_project_source_from_disk(
         let role = metadata_roles.get(&path).cloned().unwrap_or_else(|| "ddn_source".into());
         files.push(VirtualProjectFileSource { path, role, utf8_text: text });
     }
+    collect_installed_gaji_ddl_files(root_dir, &mut files)?;
     collect_disk_project_text_assets(root_dir, &mut files)?;
     let source = VirtualProjectSource {
         schema: VIRTUAL_PROJECT_SOURCE_SCHEMA.to_string(),
@@ -1342,6 +1358,47 @@ pub fn build_virtual_project_source_from_disk(
     };
     build_project_graph(source.clone())?;
     Ok(source)
+}
+
+fn collect_installed_gaji_ddl_files(
+    project_root: &Path, files: &mut Vec<VirtualProjectFileSource>,
+) -> Result<(), LocalProjectError> {
+    let mut staged = BTreeSet::new();
+    for file in files.iter() {
+        let Some(prefix) = file.path.strip_suffix("/artifact.detjson") else { continue; };
+        if !prefix.starts_with("vendor/") || file.role != "metadata" { continue; }
+        let artifact: LocalGajiArtifact = serde_json::from_str(&file.utf8_text)
+            .map_err(|error| LocalProjectError::with_path("E_GAJI_ARTIFACT_JSON", &file.path, error.to_string()))?;
+        if !artifact.files.iter().any(|row| row.path == super::gaji_ddl_lock::CATALOG_PATH) { continue; }
+        verify_local_gaji_artifact(&artifact)?;
+        for row in &artifact.files {
+            if row.path == super::gaji_ddl_lock::CATALOG_PATH
+                || (row.path.starts_with("ddl/") && (row.path.ends_with(".ddl") || row.path.ends_with(".detjson"))) {
+                staged.insert(format!("{prefix}/{}", row.path));
+            }
+        }
+    }
+    if files.len().saturating_add(staged.len()) > MAX_PROJECT_FILES {
+        return Err(LocalProjectError::new("E_PROJECT_FILE_COUNT_LIMIT", "설치한 DDL 자료를 포함한 파일 수 제한을 넘었습니다"));
+    }
+    let existing = files.iter().map(|file| file.path.clone()).collect::<BTreeSet<_>>();
+    let mut remaining = MAX_PROJECT_TOTAL_UTF8_BYTES.saturating_sub(files.iter().map(|file| file.utf8_text.len()).sum());
+    if staged.is_empty() { return Ok(()); }
+    let root = fs::canonicalize(project_root).map_err(|error| {
+        LocalProjectError::new("E_PROJECT_FILE_READ", error.to_string())
+    })?;
+    for path in staged.difference(&existing) {
+        let text = read_disk_project_text(&root, path, MAX_FILE_BYTES.min(remaining)).map_err(|error| {
+            if error.code == "E_PROJECT_ASSET_REGISTRY" {
+                LocalProjectError::with_path("E_GAJI_ARTIFACT_FILE_HASH", path, "설치 가지의 DDL 파일이 없습니다")
+            } else {
+                error
+            }
+        })?;
+        remaining = remaining.saturating_sub(text.len());
+        files.push(VirtualProjectFileSource { path:path.clone(), role:"metadata".into(), utf8_text:text });
+    }
+    Ok(())
 }
 
 fn collect_disk_project_text_assets(

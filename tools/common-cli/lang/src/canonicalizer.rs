@@ -1467,8 +1467,13 @@ mod declared_su_alias_tests {
         let TopLevelItem::SeedDef(seed)=&program.items[0];
         assert_eq!(seed.params[0].type_ref,TypeRef::Named("셈수".into()));
         assert_eq!(seed.result_type,Some(TypeRef::Named("셈수".into())));
-        let output=crate::parse_v25_and_normalize(source,"declared-su.ddn",crate::NormalizationLevel::N1).unwrap();
-        assert!(output.contains("(셈수) 차림"),"{output}");
+        let output=crate::Normalizer::normalize_reparseable_source(&program,crate::NormalizationLevel::N1);
+        assert!(output.contains("(fixed64) 차림"),"{output}");
+        let mut reparsed=crate::parse_v25(&output,"declared-su.ddn").unwrap();
+        canonicalize(&mut reparsed).unwrap();
+        let roundtrip=crate::Normalizer::normalize_reparseable_source(&reparsed,crate::NormalizationLevel::N1);
+        assert_eq!(output, roundtrip);
+        assert!(crate::normalize(&program,crate::NormalizationLevel::N1).contains("(셈수) 차림"));
         assert!(output.contains("수 :="),"value identifier must remain: {output}");
         assert!(output.contains("\"그대로\""));
     }

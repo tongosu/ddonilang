@@ -9,7 +9,7 @@ pub(super) const DOMAIN:&[u8]=b"DDN.R3.TYPEPROOF.1\0";
 const LIMIT:usize=1_000_000;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Scalar {Integer,Approximate,Rational,Bool,Text,Bytes}
+enum Scalar {Integer,Approximate,Binary64,Rational,Bool,Text,Bytes}
 #[derive(Clone,Copy)]
 enum SymbolKind {Sum(DefinitionId),Nominal(u8,[u8;32]),StructuralProduct(usize)}
 struct Symbol {name:String,scope:Span,site:Site,kind:SymbolKind}
@@ -142,7 +142,7 @@ impl StaticTypeOwner {
                     }} else if ddonirang_lang::sum_owner::resolve_named_builtin_sum_owner(&name).is_some() {
                         Node::Sum{template:builtin_sum_definition(&name)?,args:Vec::new()}
                     } else {leaf(match name.as_str() {
-                        "바른수"=>Scalar::Integer,"셈수"=>Scalar::Approximate,"나눔수"=>Scalar::Rational,"참거짓"=>Scalar::Bool,"글"=>Scalar::Text,"바이트열"=>Scalar::Bytes,
+                        "바른수"=>Scalar::Integer,"셈수"=>Scalar::Approximate,"8셈수"=>Scalar::Binary64,"나눔수"=>Scalar::Rational,"참거짓"=>Scalar::Bool,"글"=>Scalar::Text,"바이트열"=>Scalar::Bytes,
                         _=>return Err(format!("E_R3_TYPE_OWNER_UNRESOLVED: `{name}`의 실제 닫힌 형식 소유자가 없습니다 @{}..{}",at.start,at.end)),
                     })}
                 },
@@ -197,7 +197,7 @@ fn take(built:&mut Vec<usize>,n:usize)->Result<Vec<usize>,String> {
     let at=built.len().checked_sub(n).ok_or_else(||fail("형식 증명의 자식 개수가 다릅니다"))?;Ok(built.split_off(at))
 }
 fn leaf(kind:Scalar)->Node {
-    let name=match kind{Scalar::Integer=>"바른수",Scalar::Approximate=>"셈수",Scalar::Rational=>"나눔수",Scalar::Bool=>"참거짓",Scalar::Text=>"글",Scalar::Bytes=>"바이트열"};
+    let name=match kind{Scalar::Integer=>"바른수",Scalar::Approximate=>"셈수",Scalar::Binary64=>"8셈수",Scalar::Rational=>"나눔수",Scalar::Bool=>"참거짓",Scalar::Text=>"글",Scalar::Bytes=>"바이트열"};
     let mut bytes=Vec::new();RecordFieldType::Named{name:name.into()}.encode_canon(&mut bytes);Node::Leaf{bytes,scalar:Some(kind)}
 }
 

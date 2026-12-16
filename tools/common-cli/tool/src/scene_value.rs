@@ -70,12 +70,32 @@ fn polygon(vertices: &[Value],math:&mut GeometryMath<'_>) -> Result<PlaneElement
     Ok(PlaneElement::Polygon{vertices:points})
 }
 
-fn pair(value: &Value) -> Result<[Fixed64; 2], String> {
-    let Value::List(values) = value else { return Err("E_SCENE_COORDINATE: 두 수의 차림이 필요합니다".into()); };
-    match values.as_slice() {
-        [Value::Fixed64(a), Value::Fixed64(b)] => Ok([*a,*b]),
-        _ => Err("E_SCENE_COORDINATE: 차원 2의 유한 무단위 수 차림이 필요합니다".into()),
+fn display_coordinate(value: &Value) -> Result<Fixed64, String> {
+    match value {
+        Value::Fixed64(value) => Ok(*value),
+        Value::Binary64(value) if value.dim().is_dimensionless() => {
+            // A scene stores its existing renderer coordinates in Q31.32.
+            // Project the explicitly approximate value without changing its
+            // type or precision in the program or its stored world.
+            let raw = ddonirang_numeric::round_scaled_ratio_to_i64(
+                &value.exact_ratio(),
+                Fixed64::ONE_RAW as u64,
+            ).filter(|raw| *raw != 0 || value.bits() == 0)
+                .ok_or("E_SCENE_COORDINATE_RANGE: 장면 좌표가 표시할 수 있는 범위를 벗어났습니다")?;
+            Ok(Fixed64::from_raw_i64(raw))
+        }
+        _ => Err("E_SCENE_COORDINATE: 유한한 무단위 바른수 또는 셈수가 필요합니다".into()),
     }
+}
+
+fn pair(value: &Value) -> Result<[Fixed64; 2], String> {
+    let Value::List(values) = value else {
+        return Err("E_SCENE_COORDINATE: 두 수의 차림이 필요합니다".into());
+    };
+    let [a, b] = values.as_slice() else {
+        return Err("E_SCENE_COORDINATE: 차원 2의 유한 무단위 수 차림이 필요합니다".into());
+    };
+    Ok([display_coordinate(a)?, display_coordinate(b)?])
 }
 
 pub fn clone_visits(value: &Value) -> usize {
@@ -128,9 +148,10 @@ pub fn construct_with_meter(name: &str, args: &[Value],mut meter:Option<&mut cra
         ("표준장면.선분", [start, end]) => {
             Ok(Value::SceneElement(PlaneElement::Segment { start: pair(start)?, end: pair(end)? }))
         }
-        ("표준장면.원", [center,Value::Fixed64(radius)]) => {
-            if *radius <= Fixed64::ZERO { return Err("E_SCENE_RADIUS: 원 반지름은 양수여야 합니다".into()); }
-            Ok(Value::SceneElement(PlaneElement::Circle {center:pair(center)?,radius:*radius}))
+        ("표준장면.원", [center, radius]) => {
+            let radius = display_coordinate(radius)?;
+            if radius <= Fixed64::ZERO { return Err("E_SCENE_RADIUS: 원 반지름은 양수여야 합니다".into()); }
+            Ok(Value::SceneElement(PlaneElement::Circle { center: pair(center)?, radius }))
         }
         ("표준장면.글", [position,Value::String(content)]) =>
             Ok(Value::SceneElement(PlaneElement::Text {position:pair(position)?,content:content.clone()})),

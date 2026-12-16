@@ -99,6 +99,55 @@ fn parse_input(payload:Option<&JsonValue>)->Result<RestoredInputState,String>{
         // replace the recorded base seed used to derive subsequent frames.
         rng_seed:u("rng_base_seed")?.ok_or_else(||missing("rng_base_seed"))?,dt:crate::input_receipt::parse_recorded_dt(payload)?})
 }
+// Owned checkpoint data must identify the numeric rules that will run
+// after restore. Wire tags alone describe the saved values, not those rules.
+use crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE;
+
+fn has_profile_sensitive_payload(value: &JsonValue) -> bool {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            JsonValue::Object(fields) => {
+                if matches!(
+                    fields.get("type").and_then(JsonValue::as_str),
+                    Some("unit" | "exact_unit_v1" | "binary64_v1")
+                ) {
+                    return true;
+                }
+                pending.extend(fields.values());
+            }
+            JsonValue::Array(values) => pending.extend(values),
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn bind_snapshot_numeric_profile(snapshot: &mut JsonValue) {
+    if snapshot.get("resources").is_some_and(has_profile_sensitive_payload)
+        || snapshot.get("param_overrides").is_some_and(has_profile_sensitive_payload)
+    {
+        snapshot["numeric_profile"] = EXECUTION_NUMERIC_PROFILE.into();
+    }
+}
+
+pub(super) fn check_snapshot_numeric_profile(
+    snapshot: &serde_json::Map<String, JsonValue>,
+    resources: &JsonValue,
+) -> Result<(), String> {
+    match snapshot.get("numeric_profile") {
+        Some(owner) if owner.as_str() == Some(EXECUTION_NUMERIC_PROFILE) => Ok(()),
+        Some(_) => Err(
+            "E_CHECKPOINT_NUMERIC_PROFILE_MISMATCH: 저장된 수치 판본을 이 실행기에서 이어갈 수 없습니다. 저장할 때 쓴 판에서 열어 주세요.".into()
+        ),
+        None if has_profile_sensitive_payload(resources)
+            || snapshot.get("param_overrides").is_some_and(has_profile_sensitive_payload) => Err(
+                "E_CHECKPOINT_NUMERIC_PROFILE_REQUIRED: 저장 자료에 수치 판본이 없습니다. 저장할 때 쓴 판에서 열어 주세요.".into()
+            ),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn stage_runtime_state(
     payload:&JsonValue,source_path:&str,source_bytes_sha256:&str,canonical_ddn_sha256:&str,
 )->Result<StagedRuntimeState,String>{
@@ -136,6 +185,7 @@ pub(crate) fn stage_runtime_state_with_complete_frame(
         if actual!=Some(expected){return Err(format!("{code}: expected {expected}, got {}",actual.unwrap_or("<missing>")));}
     }
     let resources=snapshot.get("resources").ok_or("E_RESOURCE_SNAPSHOT_MISSING: snapshot_v2.resources")?;
+    check_snapshot_numeric_profile(snapshot, resources)?;
     let mut world=DetNuri::new();
     if let Some(frame)=frame{*world.world_mut()=super::resource_snapshot::stage_resource_snapshot_with_complete_frame(resources,&frame,plan,catalog)?;}
     else{super::resource_snapshot::restore_world_resources_with_catalog(world.world_mut(),resources,plan,catalog)?;}

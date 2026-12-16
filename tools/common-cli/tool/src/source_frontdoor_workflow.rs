@@ -295,7 +295,7 @@ fn check_expr_type(expr: &Expr, symbols: &BTreeMap<String, CheckTypeKind>) -> Ch
     match &expr.kind {
         ExprKind::Literal(literal) => match literal {
             Literal::String(_) | Literal::Atom(_) => CheckTypeKind::Str,
-            Literal::Int(_) | Literal::Fixed64(_) => CheckTypeKind::Num,
+            Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } | Literal::Binary64 { .. } => CheckTypeKind::Num,
             Literal::Bool(_) => CheckTypeKind::Bool,
             Literal::None => CheckTypeKind::None,
             Literal::Bytes(_) => CheckTypeKind::Bytes,

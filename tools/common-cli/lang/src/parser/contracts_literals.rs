@@ -984,6 +984,23 @@ impl Parser {
         })
     }
 
+    fn parse_basic_tensor_element_type(&mut self) -> Result<TypeRef, ParseError> {
+        // RD-682 pins this operand to the Basic Tensor V1 Q31.32
+        // identity. The same spelling in an ordinary source type
+        // resolves to the default scalar numeric profile instead.
+        if self.current().raw != "셈수" {
+            return Err(self.error(
+                "E_TENSOR_ELEMENT_PROFILE_UNSUPPORTED: 기본 텐서 V1의 원소씨에는 고정소수점 판의 셈수만 쓸 수 있습니다"
+            ));
+        }
+        let token = self.advance().clone();
+        let span = self.to_ast_span(token.span);
+        if let Some(sites) = &mut self.type_reference_sites {
+            sites.push(("셈수".into(), span, true));
+        }
+        Ok(TypeRef::Named("셈수".into()))
+    }
+
     pub(super) fn parse_tensor_type(&mut self) -> Result<TypeRef, ParseError> {
         self.expect(&TokenKind::LParen, "텐서씨 (")?;
         let mut pins = HashSet::new();
@@ -997,10 +1014,7 @@ impl Parser {
             self.expect(&TokenKind::Equals, "텐서씨 핀 =")?;
             match pin.as_str() {
                 "원소씨" => {
-                    let kind = self.parse_type_ref()?;
-                    if !matches!(&kind, TypeRef::Named(name) if name == "셈수") {
-                        return Err(self.error("V1 Tensor 원소씨는 정본 셈수만 허용됩니다"));
-                    }
+                    let kind = self.parse_basic_tensor_element_type()?;
                     element = Some(Box::new(kind));
                 }
                 "모양" => shape = Some(self.parse_tensor_static_shape()?),
@@ -1062,10 +1076,7 @@ impl Parser {
             match (provider, pin.as_str()) {
                 ("텐서로", "차림") | ("차림으로", "텐서") => input = Some(Box::new(self.parse_expr()?)),
                 ("텐서로", "원소씨") => {
-                    let kind = self.parse_type_ref()?;
-                    if !matches!(&kind, TypeRef::Named(name) if name == "셈수") {
-                        return Err(self.error("V1 Tensor 원소씨는 정본 셈수만 허용됩니다"));
-                    }
+                    let kind = self.parse_basic_tensor_element_type()?;
                     element_type = Some(kind);
                 }
                 ("텐서로", "모양") => shape = Some(self.parse_tensor_static_shape()?),

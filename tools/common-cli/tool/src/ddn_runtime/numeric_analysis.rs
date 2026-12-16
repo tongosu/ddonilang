@@ -12,12 +12,32 @@ pub(super) fn apply_suffix_value(value: Value, suffix: &AtSuffix) -> Result<Valu
     }
 }
 
+pub(super) fn exact_unit_error(error: ddonirang_core::exact_unit::ExactUnitError) -> EvalError {
+    use ddonirang_core::exact_unit::ExactUnitError;
+    match error {
+        ExactUnitError::DimensionMismatch { left, right } => unit_error(UnitError::DimensionMismatch { left, right }),
+        ExactUnitError::DimensionOverflow => ArithmeticFaultKind::Overflow.into(),
+        ExactUnitError::DivisionByZero => unit_error(UnitError::DivisionByZero),
+        ExactUnitError::ValueLimit => EvalError::ExactRationalValueLimit,
+    }
+}
+
 pub(super) fn apply_unit_suffix(value: Value, unit: &str) -> Result<Value, EvalError> {
     let Some(spec) = unit_spec_from_symbol(unit) else {
         return Err(format!("단위 '{}'를 알 수 없습니다", unit).into());
     };
     match value {
         Value::Fixed64(v) => Ok(Value::Unit(UnitValue::try_from_spec(v, spec).map_err(unit_error)?)),
+        Value::Rational(ref value) => ddonirang_core::exact_unit::ExactUnitValue::from_unit(value.ratio(), spec)
+            .map(Value::ExactUnit).map_err(exact_unit_error),
+        Value::ExactUnit(ref existing) => {
+            if existing.dim() != spec.dim {
+                return Err(unit_error(UnitError::DimensionMismatch {
+                    left: existing.dim(), right: spec.dim,
+                }));
+            }
+            Ok(value)
+        }
         Value::Unit(existing) => {
             if existing.dim != spec.dim {
                 return Err(unit_error(UnitError::DimensionMismatch {

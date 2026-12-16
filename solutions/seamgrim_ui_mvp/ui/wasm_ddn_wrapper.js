@@ -274,14 +274,19 @@ export class DdnWasmVmClient {
   }
 
   attachDerived(state, advance) {
+    const presentation = state.human_output_display ?? (
+      typeof this.vm.get_human_output_display_json === "function"
+        ? JSON.parse(this.vm.get_human_output_display_json()) : null
+    );
+    const framedState = presentation ? { ...state, human_output_display: presentation } : state;
     const now = nowMs();
     const tickTime = this.lastStepMs === null ? 0 : Math.max(0, now - this.lastStepMs);
     if (advance) {
       this.lastStepMs = now;
-      const next = { ...state, frame_id: this.frameId, tick_time_ms: tickTime };
+      const next = { ...framedState, frame_id: this.frameId, tick_time_ms: tickTime };
       this.frameId += 1;
       return next;
     }
-    return { ...state, frame_id: this.frameId, tick_time_ms: 0 };
+    return { ...framedState, frame_id: this.frameId, tick_time_ms: 0 };
   }
 }

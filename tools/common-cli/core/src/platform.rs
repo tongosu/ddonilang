@@ -363,6 +363,8 @@ pub enum ResourceValue {
     Bool(bool),
     Fixed64(Fixed64),
     Unit(UnitValue),
+    ExactUnitV1(crate::exact_unit::ExactUnitValue),
+    Binary64V1(crate::binary64::Binary64Value),
     String(String),
     Bytes(crate::bytes::ByteSequence),
     ResourceHandle(ResourceHandle),
@@ -550,6 +552,8 @@ impl Clone for ResourceValue {
                     Self::RegisteredAtom(value) => built.push(Self::RegisteredAtom(value.clone())),
                     Self::BasicTensorV1(value) => built.push(Self::BasicTensorV1(value.clone())),
                     Self::RationalV1(value) => built.push(Self::RationalV1(value.clone())),
+                    Self::ExactUnitV1(value) => built.push(Self::ExactUnitV1(value.clone())),
+                    Self::Binary64V1(value) => built.push(Self::Binary64V1(*value)),
                     Self::None => built.push(Self::None), Self::Bool(value) => built.push(Self::Bool(*value)),
                     Self::Fixed64(value) => built.push(Self::Fixed64(*value)), Self::Unit(value) => built.push(Self::Unit(*value)),
                     Self::String(value) => built.push(Self::String(value.clone())), Self::Bytes(value) => built.push(Self::Bytes(value.clone())),
@@ -602,6 +606,8 @@ impl PartialEq for ResourceValue {
                 (Self::ResourceHandle(a), Self::ResourceHandle(b)) if a == b => {}
                 (Self::BasicTensorV1(a), Self::BasicTensorV1(b)) if a == b => {}
                 (Self::RationalV1(a),Self::RationalV1(b)) if a==b => {}
+                (Self::ExactUnitV1(a), Self::ExactUnitV1(b)) if a == b => {}
+                (Self::Binary64V1(a), Self::Binary64V1(b)) if a == b => {}
                 (Self::RegisteredAtom(a), Self::RegisteredAtom(b)) if a == b => {}
                 (Self::IdentityReference(a), Self::IdentityReference(b)) if a == b => {}
                 (Self::List(a), Self::List(b)) if a.len() == b.len() => pending.extend(a.iter().zip(b)),
@@ -830,6 +836,16 @@ impl ResourceValue {
                 format!("record-v1:{hex}")
             }
             ResourceValue::BasicTensorV1(carrier) => format!("basic-tensor-v1:{}", crate::commit_canon::carrier_base64url(carrier)),
+            ResourceValue::Binary64V1(_) => {
+                let mut bytes = Vec::new();
+                value.encode_canon(&mut bytes);
+                format!("binary64-v1:{}", crate::commit_canon::carrier_base64url(&bytes))
+            }
+            ResourceValue::ExactUnitV1(_) => {
+                let mut bytes = Vec::new();
+                value.encode_canon(&mut bytes);
+                format!("exact-unit-v1:{}", crate::commit_canon::carrier_base64url(&bytes))
+            }
             ResourceValue::RationalV1(_) => {
                 let mut bytes=Vec::new();value.encode_canon(&mut bytes);
                 format!("rational-v1:{}",crate::commit_canon::carrier_base64url(&bytes))
@@ -968,6 +984,20 @@ impl ResourceValue {
             ResourceValue::Bytes(value) => { out.push(0x0c); out.bytes_value(value); }
             ResourceValue::BasicTensorV1(carrier) => { out.push(0x0e); out.extend_from_slice(carrier); }
             ResourceValue::RationalV1(value) => out.rational_value(value),
+            ResourceValue::Binary64V1(value) => {
+                use crate::binary64::Binary64Value;
+                out.push(Binary64Value::RESOURCE_TAG);
+                out.extend_from_slice(&Binary64Value::RESOURCE_VERSION.to_le_bytes());
+                out.extend_from_slice(&value.dim().exponents().map(|axis| axis as u8));
+                out.extend_from_slice(&value.bits().to_le_bytes());
+            }
+            ResourceValue::ExactUnitV1(value) => {
+                use crate::exact_unit::ExactUnitValue;
+                out.push(ExactUnitValue::RESOURCE_TAG);
+                out.extend_from_slice(&ExactUnitValue::RESOURCE_VERSION.to_le_bytes());
+                out.extend_from_slice(&value.dim().exponents().map(|axis| axis as u8));
+                out.rational_value(value.saved_magnitude());
+            }
             ResourceValue::Record { field_types, fields } => {
                 if !out.children(fields.len().saturating_add(field_types.len())){return;}
                 out.push(0x0a);

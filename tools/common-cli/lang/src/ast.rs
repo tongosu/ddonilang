@@ -26,6 +26,8 @@ pub type NodeId = u64;
 /// Internal call node emitted only for the typed RD-446 suffix expression.
 /// Its spelling is outside the source identifier grammar.
 pub const SUBJECT_FILTER_FORM: &str = ":rd446-subject-filter";
+pub const BINARY64_CONVERSION_FORM: &str = "@binary64-conversion";
+pub const RATIONAL_CONVERSION_FORM: &str = "@rational-conversion";
 pub const PROGRESSION_RANGE_FORM: &str = ":rd618-progression-range";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1074,7 +1076,15 @@ pub enum Mood {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Literal {
     Int(i64),
+    Binary64 {
+        spelling: String,
+        value: ddonirang_core::binary64::Binary64Value,
+    },
     Fixed64(Fixed64),
+    ExactDecimal {
+        spelling: String,
+        value: std::sync::Arc<ddonirang_core::saved_rational::NormalizedRationalValueV1>,
+    },
     String(String),
     Bytes(ddonirang_core::bytes::ByteSequence),
     Bool(bool),

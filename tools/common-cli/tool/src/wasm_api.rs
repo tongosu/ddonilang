@@ -1277,7 +1277,7 @@ fn build_wasm_state_snapshot_v2(
     next_tick_id: u64,
     scene_history: JsonValue,
 ) -> JsonValue {
-    JsonValue::Object([
+    let mut snapshot = JsonValue::Object([
         ("schema".into(), WASM_STATE_SNAPSHOT_SCHEMA_V2.into()),
         ("resource_snapshot_schema".into(), RESOURCE_SNAPSHOT_SCHEMA_V2.into()),
         ("unit_wire_schema".into(), UNIT_VALUE_WIRE_SCHEMA_V2.into()),
@@ -1286,7 +1286,9 @@ fn build_wasm_state_snapshot_v2(
         ("public_observation_frames".into(), JsonValue::Array(public_observation_frames)),
         ("next_tick_id".into(), next_tick_id.into()),
         ("scene_history".into(), scene_history),
-    ].into_iter().collect())
+    ].into_iter().collect());
+    crate::unit_wire::runtime_checkpoint::bind_snapshot_numeric_profile(&mut snapshot);
+    snapshot
 }
 
 fn last_committed_madi(frames: &[JsonValue]) -> JsonValue {
@@ -1407,6 +1409,7 @@ pub struct DdnWasmVm {
     native_source_binding:Option<NativeSourceBinding>,
     runner: DdnRunner,
     saved_project_owner: Option<Arc<crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1>>,
+    saved_reproduction_status: Option<&'static str>,
     world: DetNuri,
     defaults: HashMap<String, Value>,
     param_overrides: BTreeMap<String, Value>,
@@ -1425,6 +1428,7 @@ pub struct DdnWasmVm {
     display_outputs: Vec<crate::output_display::OutputDisplay>,
     j1_human_output: bool,
     integer_rational_outputs: BTreeMap<(u64, i64), String>,
+    human_rational_outputs: BTreeMap<(u64, i64), String>,
     pending_ai_injections: Vec<(String, String)>,
     lang_mode: ParseMode,
     parse_warnings: Vec<DdnParseWarning>,
@@ -1559,6 +1563,7 @@ impl DdnWasmVm {
         self.display_outputs.clear();
         self.j1_human_output = false;
         self.integer_rational_outputs.clear();
+        self.human_rational_outputs.clear();
         self.model_source = Some(candidate);
         Ok(())
     }
@@ -1566,20 +1571,29 @@ impl DdnWasmVm {
     fn retain_display_outputs(
         &mut self,
         rows: Vec<crate::output_display::OutputDisplay>,
-        integer_rationals: &[Option<String>],
+        rationals: &[Option<crate::output_display::CapturedExactNumber>],
         resources: &JsonValue,
     ) {
         if self.j1_human_output {
-            crate::output_display::record_integer_rationals(
+            crate::output_display::record_rational_overrides(
                 &mut self.integer_rational_outputs,
                 &rows,
-                integer_rationals,
+                rationals,
+                false,
+                |ratio| ratio.is_integer().then(|| ratio.numer().to_string()),
             );
         }
+        crate::output_display::record_rational_overrides(
+            &mut self.human_rational_outputs, &rows, rationals, true,
+            |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
+        );
         self.display_outputs.extend(rows);
         crate::output_display::retain_current(&mut self.display_outputs, resources);
         if !self.integer_rational_outputs.is_empty() {
-            crate::output_display::retain_integer_rationals(&mut self.integer_rational_outputs, &self.display_outputs);
+            crate::output_display::retain_rational_overrides(&mut self.integer_rational_outputs, &self.display_outputs);
+        }
+        if !self.human_rational_outputs.is_empty() {
+            crate::output_display::retain_rational_overrides(&mut self.human_rational_outputs, &self.display_outputs);
         }
     }
 
@@ -1657,6 +1671,7 @@ fn update_wasm_logic_with_supported_source_profile(
     vm.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation();
     vm.j1_human_output = profile == crate::ddn_runtime::SupportedSourceProfile::V1CoreV25JaBaseR1;
     vm.saved_project_owner = None;
+    vm.saved_reproduction_status = None;
     vm.runner
         .set_project_asset_registry(vm.project_asset_registry.clone());
     vm.source_bytes_sha256 = runtime_surface::sha256_hex(source.as_bytes());
@@ -1704,6 +1719,7 @@ fn reset_wasm_public_observation_surface(vm: &mut DdnWasmVm) -> Result<(), Strin
     vm.clear_retained_observation_json();
     vm.display_outputs.clear();
     vm.integer_rational_outputs.clear();
+    vm.human_rational_outputs.clear();
     let surface = stage_wasm_public_observation_surface(vm, None)?;
     publish_wasm_public_observation_surface(vm, surface);
     Ok(())
@@ -1822,6 +1838,7 @@ fn build_wasm_vm_from_program(
         Ok(DdnWasmVm {
             runner: DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation(),
             saved_project_owner: None,
+            saved_reproduction_status: None,
             native_source_binding:None,
             #[cfg(not(feature = "web-course-starter"))]
             model_source:None,
@@ -1845,6 +1862,7 @@ fn build_wasm_vm_from_program(
             display_outputs: Vec::new(),
             j1_human_output: false,
             integer_rational_outputs: BTreeMap::new(),
+            human_rational_outputs: BTreeMap::new(),
             pending_ai_injections: Vec::new(),
             lang_mode: ParseMode::Strict,
             parse_warnings,
@@ -1911,6 +1929,7 @@ pub(crate) fn restore_saved_v25_project_candidate(
     ).map_err(|err|JsValue::from_str(&err))?;
     let mut candidate=build_saved_authored_project_vm(Arc::new(owned.clone()))?;
     candidate.restore_runtime_state(state_json)?;
+    candidate.saved_reproduction_status = Some(context.reproduction_status());
     // Saved presentation is only a hint that a graph existed. It cannot
     // authorize publishing a typed selection without checked input replay.
     if candidate.last_bogae_projection.as_ref().is_some_and(|restored| {
@@ -2056,8 +2075,7 @@ impl DdnWasmVm {
             .ok_or_else(||JsValue::from_str("E_PROJECT_RUNTIME_OWNER_REQUIRED: 명시 작품으로 실행한 상태만 저장할 수 있습니다"))?;
         let parent=decode_storage_lineage(expected_parent_hex,true)?;
         let revision=decode_storage_lineage(revision_hex,false)?;
-        let runtime=self.get_state_json().as_string()
-            .ok_or_else(||JsValue::from_str("E_PROJECT_RUNTIME_STATE_ENCODING"))?;
+        let runtime = self.current_state_json_text();
         let catalog=owner.registration().map(|registration|registration.saved_nominal_catalog(owner)).transpose()
             .map_err(|error|JsValue::from_str(&error))?;
         let parsed=crate::unit_wire::parse_snapshot_json_with_catalog(&runtime,catalog.as_ref())
@@ -2133,6 +2151,7 @@ impl DdnWasmVm {
         Ok(DdnWasmVm {
             runner: DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation(),
             saved_project_owner: None,
+            saved_reproduction_status: None,
             native_source_binding:None,
             #[cfg(not(feature = "web-course-starter"))]
             model_source:None,
@@ -2156,6 +2175,7 @@ impl DdnWasmVm {
             display_outputs: Vec::new(),
             j1_human_output: false,
             integer_rational_outputs: BTreeMap::new(),
+            human_rational_outputs: BTreeMap::new(),
             pending_ai_injections: Vec::new(),
             lang_mode: mode,
             parse_warnings,
@@ -2217,6 +2237,7 @@ impl DdnWasmVm {
         self.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation();
         self.j1_human_output = false;
         self.saved_project_owner = None;
+        self.saved_reproduction_status = None;
         self.runner
             .set_project_asset_registry(self.project_asset_registry.clone());
         self.source_path = source_path.to_string();
@@ -2274,6 +2295,7 @@ impl DdnWasmVm {
         self.runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_bogae_activation();
         self.j1_human_output = false;
         self.saved_project_owner = None;
+        self.saved_reproduction_status = None;
         self.runner
             .set_project_asset_registry(self.project_asset_registry.clone());
         self.lang_mode = mode;
@@ -2921,7 +2943,7 @@ impl DdnWasmVm {
         self.last_bogae_projection = next_projection;
         self.last_bogae_xy_point_links = links;
         let resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources(self.world.world()));
-        self.retain_display_outputs(output.display_outputs, &output.integer_rational_outputs, &resources);
+        self.retain_display_outputs(output.display_outputs, &output.rational_outputs, &resources);
         let (columns, row) = collect_columns_and_row(self.world.world());
         let streams = collect_streams(self.world.world());
         let view_meta = build_view_meta(self.world.world());
@@ -3095,7 +3117,7 @@ impl DdnWasmVm {
             }
             self.last_patch = Some(output.patch);
             let resources = serialize_world_resources(self.world.world());
-            self.retain_display_outputs(output.display_outputs, &output.integer_rational_outputs, &resources);
+            self.retain_display_outputs(output.display_outputs, &output.rational_outputs, &resources);
             state = self.get_state_json();
         }
         Ok(state)
@@ -3124,6 +3146,9 @@ impl DdnWasmVm {
             source, &self.source_path, context_json.as_deref(), source_profile_identity,
         ).map_err(|error| JsValue::from_str(&error.message))?;
         let mut payload = result.summary;
+        if let Some(display) = result.human_output_display {
+            payload["human_output_display"] = display;
+        }
         payload["currentline_context"] = serde_json::from_str(&result.context_json)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         Ok(JsValue::from_str(&payload.to_string()))
@@ -3136,7 +3161,31 @@ impl DdnWasmVm {
     }
 
     pub fn get_state_json(&self) -> JsValue {
-        JsValue::from_str(&self.current_state_json_text())
+        let Some(status) = self.saved_reproduction_status else {
+            return JsValue::from_str(&self.current_state_json_text());
+        };
+        let mut response = self.current_state_json_owner();
+        response.value_mut()["reproduction_status"] = status.into();
+        JsValue::from_str(&crate::unit_wire::serialize_resource_snapshot_json(&response))
+    }
+
+    /// The screen reads this separately from the structured state and any
+    /// saved snapshot. Output rows retain the identity of the committed log.
+    pub fn get_human_output_display_json(&self) -> String {
+        if self.human_rational_outputs.is_empty() {
+            return "null".into();
+        }
+        let rows: Vec<_> = self.display_outputs.iter()
+            .filter_map(|row| self.human_rational_outputs.get(&(row.madi, row.line_no))
+                .map(|text| crate::output_display::OutputDisplay {
+                    madi: row.madi, line_no: row.line_no, text: text.clone(),
+                }))
+            .collect();
+        json!({
+            "schema": "ddn.human-output-display.v1",
+            "state_hash": self.get_state_hash(),
+            "rows": rows,
+        }).to_string()
     }
 
     // Keep the ordinary response bytes testable on Native without constructing
@@ -3316,6 +3365,7 @@ impl DdnWasmVm {
         // Restore the explicitly stored non-world projection, never guess from text.
         self.display_outputs = display_outputs;
         self.integer_rational_outputs.clear();
+        self.human_rational_outputs.clear();
         self.public_observation_frames = match staged.public_observation_frames.into_parent_value() {
             JsonValue::Array(values)=>values,_=>unreachable!("staged frames are an array"),
         };

@@ -91,7 +91,8 @@ pub(crate) fn produce_joint_candidate(axes:&ResolvedXyAxes, trace:&Value,
             // Reuse the core unit registry/dimension formatter. A consistent
             // trace label cannot override the source's checked UnitDim, and
             // admitting an equivalent symbol does not convert its values.
-            if column["dtype"]!="unit" || !(unit==expected.format()
+            if !matches!(column["dtype"].as_str(), Some("unit" | "exact_unit_v1"))
+                || !(unit==expected.format()
                 || ddonirang_core::unit_spec_from_symbol(unit).is_some_and(|spec|spec.dim==expected)) {
                 return Err(fail("축 관측의 단위 차원이 원문 타입과 다릅니다"));
             }
@@ -290,11 +291,34 @@ pub(crate) fn bind_display_units(selection: XySelection, expression: &Expr, supp
     selection.with_display_units(units).map_err(|message|XyCallError::at(expression,message))
 }
 
-fn converted_display_bound(cell: &Value, display: ddonirang_core::UnitSpec) -> Option<f64> {
+pub(super) fn exact_observation_unit(
+    canonical: &str,
+    dim: ddonirang_core::UnitDim,
+) -> Option<ddonirang_core::exact_unit::ExactUnitValue> {
+    use ddonirang_core::exact_unit::ExactUnitValue;
+
+    let (text, _) = canonical.split_once('@')?;
+    let magnitude = text.parse::<num_rational::BigRational>().ok()?;
+    let value = ExactUnitValue::from_canonical(magnitude, dim).ok()?;
+    (value.canonical_text() == canonical).then_some(value)
+}
+
+fn converted_display_bound(
+    cell: &Value,
+    dtype: Option<&str>,
+    display: ddonirang_core::UnitSpec,
+) -> Option<f64> {
     use ddonirang_core::{Fixed64, UnitValue};
-    let (text,symbol)=cell["value_canon"].as_str()?.split_once('@')?;
+    let canonical = cell["value_canon"].as_str()?;
+    let (text, symbol) = canonical.split_once('@')?;
+    let dim = display.dim;
+    if dtype == Some("exact_unit_v1") {
+        use num_traits::ToPrimitive;
+
+        return exact_observation_unit(canonical, dim)?
+            .to_unit(display).ok()?.to_f64().filter(|value| value.is_finite());
+    }
     let value=Fixed64::parse_decimal_exact(text)?;
-    let dim=display.dim;
     let source = if ddonirang_core::units::base_unit_symbol_for_dim(dim)==Some(symbol) || dim.format()==symbol {
         UnitValue { value,dim }
     } else {
@@ -395,7 +419,8 @@ pub(crate) fn project_joint(selection:&ddonirang_lang::runtime::XySelection,trac
             (Some(x),Some(y)) => {
                 if let Some(units)=display_units {
                     for i in 0..2 {
-                        if let Some(value)=converted_display_bound(&sample.cells[i],units[i]) {
+                        let dtype = candidate.axis_columns[i]["dtype"].as_str();
+                        if let Some(value) = converted_display_bound(&sample.cells[i], dtype, units[i]) {
                             let (lo,hi)=&mut display_bounds[i];
                             *lo=lo.min(value);
                             *hi=hi.max(value);
@@ -515,6 +540,22 @@ mod tests {
         let same=super::tests::axes(SOURCE,"관찰.위치","관찰.위치").unwrap();
         let same=produce_joint_candidate(&same,&trace,run,None).unwrap();assert_eq!(same.samples[0].cells[0],same.samples[0].cells[1]);
         assert_eq!(trace,before);
+    }
+    #[test]
+    fn exact_unit_timeline_keeps_fractional_trace_and_converts_display_bounds() {
+        let source = r#"(경과: 0.125@s, 위치: 0.25@m) 내보임. 높이보기 := (열들=차림[관찰.경과, 관찰.위치], 단위=차림["ms", "cm"]) 표준보기.시간선."#;
+        let result = crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "xy-exact.ddn", Some(1), Some("v1-core-v25"),
+        ).unwrap();
+        let trace = &result["public_observation_trace"];
+        assert_eq!(trace["columns"][0]["dtype"], "exact_unit_v1");
+        assert_eq!(trace["samples"][0]["cells"][0]["value_canon"], "1/8@s");
+        assert_eq!(trace["samples"][0]["cells"][1]["value_canon"], "1/4@m");
+        let cm = ddonirang_core::unit_spec_from_symbol("cm").unwrap();
+        assert_eq!(
+            converted_display_bound(&trace["samples"][0]["cells"][1], Some("exact_unit_v1"), cm),
+            Some(25.0),
+        );
     }
     #[test]
     fn refuse_non_numeric_other_emissions_and_unresolved_axes() {

@@ -151,6 +151,7 @@ pub struct PublicCallableSurfaceSpec {
 }
 #[derive(Clone)]
 pub struct PublicCallablePublicDdl {
+    bundle: Option<RecordedDdlBundle>,
     original:ProjectArtifact,module_head:String,
     source_owner:std::sync::Arc<crate::project_revision_envelope_supply::PreCanonAuthoredSourceV1>,
     registration:std::sync::Arc<registration::RegistrationDraft>,
@@ -169,6 +170,7 @@ pub(crate) struct PublicCallableOriginalMaterial {
     original_json:String,module:String,start_identity:Vec<u8>,captures:String,
     resources:Vec<registration::RecordedRegistrationBlob>,
     profile:ddonirang_lang::ddl::RegisteredSuccessorProfile,ddl:String,ddl_path:String,
+    bundle: Option<RecordedDdlBundle>,
 }
 impl PublicCallablePublicDdl {
     pub fn profile(&self)->&ddonirang_lang::ddl::RegisteredSuccessorProfile{self.compiler.profile()}
@@ -180,7 +182,7 @@ impl PublicCallablePublicDdl {
         Ok(PublicCallableOriginalMaterial{original_json:self.original.save()?,module:self.facts.module.clone(),
             start_identity:owned.definition_identity().as_bytes().to_vec(),
             captures:self.source_owner.sources().recorded_capture_catalog_json()?,resources:self.registration.recorded_blobs(),
-            profile:self.profile().clone(),ddl:self.compiler.ddl_source().into(),ddl_path:self.compiler.ddl_path().into()})
+            profile:self.profile().clone(),ddl:self.compiler.ddl_source().into(),ddl_path:self.compiler.ddl_path().into(),bundle:self.bundle.clone()})
     }
     /// Reconstruct the original capture/G1 owner from actual recorded bytes.
     /// The profile is still a live registry capability, NOT cold admission.
@@ -247,7 +249,7 @@ impl PublicCallablePublicDdl {
         let compiler=ddonirang_lang::parser::RegisteredPublicCallableContext::from_public_and_ddl(material.profile,bindings,
             &material.ddl,&material.ddl_path,next_node)
             .map_err(|error|ddl_parse_failure(error,&material.ddl_path,&mut diagnostic))?;
-        let export=Self{module_head:module.head.clone(),original,source_owner:std::sync::Arc::new(owned),
+        let export=Self{bundle:material.bundle,module_head:module.head.clone(),original,source_owner:std::sync::Arc::new(owned),
             registration:std::sync::Arc::new(registration),facts,compiler:std::sync::Arc::new(compiler)};
         export.recheck()?;Ok(export)
     }
@@ -312,7 +314,23 @@ impl PublicCallablePublicDdl {
                 }
                 message
             })?;
-        let compiler=std::sync::Arc::new(compiler.with_module_activation(request.binding).map_err(|error|error.to_string())?);
+        let selected = self.bundle.as_ref().map(|bundle| &bundle.selection);
+        if request.request.bundle.as_ref() != selected {
+            let code = if request.request.bundle.is_none() { "E_DDL_BUNDLE_SELECTION_REQUIRED" }
+                else if selected.is_none() { "E_DDL_BUNDLE_SUPPLY_REQUIRED" }
+                else { "E_DDL_BUNDLE_SELECTION_MISMATCH" };
+            let message = format!("{code}: 원문에서 지정한 공급자·DDL 묶음·판본이 등록 공급과 일치해야 합니다");
+            if let Some(output) = diagnostic.as_deref_mut() {
+                *output = Some(crate::preprocess::ExecutionDiagnostic {
+                    code, message: message.clone(), source_path: path.into(),
+                    span: Some((request.request.span.start, request.request.span.end)),
+                    phase: "lang_parse", cause: None, offending_field: None, expected: None, actual: None,
+                });
+            }
+            return Err(message);
+        }
+        let compiler=std::sync::Arc::new(compiler.with_selected_bundle(selected.cloned())
+            .with_module_activation(request.binding).map_err(|error|error.to_string())?);
         // The common parser rechecks exact explicit activation and all calls;
         // the envelope or profile itself never activates a source program.
         let program=if linked_module {
@@ -384,6 +402,7 @@ impl PublicCallableAuthoredContext {
     pub fn compiler_context(&self)->&std::sync::Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>{&self.compiler}
     pub(crate) fn consumer_source_profile(&self)->&str{&self.consumer.source_profile}
     pub fn original_module_identity(&self)->&str{self.export.original_module_identity()}
+    pub(crate) fn selected_bundle(&self) -> Option<&RecordedDdlBundle> { self.export.bundle.as_ref() }
     pub fn definition_identities(&self)->Vec<(&str,&str)>{self.export.definition_identities()}
     pub(crate) fn original_source_profile(&self) -> &str {
         &self.export.original.source_profile
@@ -472,7 +491,7 @@ impl ProjectArtifact {
         }
         let compiler=ddonirang_lang::parser::RegisteredPublicCallableContext::from_public_and_ddl(profile,bindings,ddl_source,ddl_path,next_node)
             .map_err(|error|ddl_parse_failure(error,ddl_path,&mut diagnostic))?;
-        Ok(PublicCallablePublicDdl{original:self.clone(),module_head:module.head.clone(),source_owner:std::sync::Arc::new(owned),registration:std::sync::Arc::new(registration),facts,compiler:std::sync::Arc::new(compiler)})
+        Ok(PublicCallablePublicDdl{bundle:None,original:self.clone(),module_head:module.head.clone(),source_owner:std::sync::Arc::new(owned),registration:std::sync::Arc::new(registration),facts,compiler:std::sync::Arc::new(compiler)})
     }
 }
 
@@ -491,6 +510,8 @@ pub(crate) struct PublicCallableOriginalRecordV4 {
     original_module_id:String,original_source_path:String,original_start_identity_hex:String,
     original_source_capture_catalog_json_utf8:String,
     original_registration_resources:Vec<registration::RecordedRegistrationBlob>,ddl_source:FirstCallableDdlSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bundle: Option<RecordedDdlBundle>,
 }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -499,6 +520,8 @@ pub(crate) struct PublicCallableBindingV4 {
     original_module_id:String,original_source_path:String,original_start_identity_hex:String,
     original_source_capture_catalog_json_utf8:String,
     original_registration_resources:Vec<registration::RecordedRegistrationBlob>,ddl_source:FirstCallableDdlSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bundle: Option<RecordedDdlBundle>,
     consumer_module_id:String,consumer_source_path:String,
 }
 #[derive(Serialize,Deserialize)]
@@ -508,7 +531,44 @@ pub(crate) struct PublicCallableProjectArtifactV4 {
     verified_edition:bool,
     schema:String,pub(crate) source_profile:String,pub(crate) source_snapshot:SourceSnapshot,
     pub(crate) authored_identity:AuthoredIdentity,public_callable_binding:PublicCallableBindingV4,content_sha256:String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installed_gaji_lock_sha256: Option<String>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecordedDdlBundle {
+    selection: ddonirang_lang::module_directive::DdlBundleSelection,
+    content_sha256: String,
+}
+
+impl RecordedDdlBundle {
+    fn new(supplier: &str, name: String, version: String, ddl: &str) -> Result<Self, String> {
+        let pin = Self {
+            selection: ddonirang_lang::module_directive::DdlBundleSelection {
+                supplier: supplier.to_owned(), name, version,
+            },
+            content_sha256: hex::encode(Sha256::digest(ddl.as_bytes())),
+        };
+        pin.verify(supplier, ddl)?;
+        Ok(pin)
+    }
+
+    fn verify(&self, supplier: &str, ddl: &str) -> Result<(), String> {
+        if self.selection.supplier != supplier {
+            return Err("E_DDL_BUNDLE_SUPPLIER: 묶음의 공급자와 등록된 원본 모듈이 다릅니다".into());
+        }
+        for value in [&self.selection.name, &self.selection.version] {
+            if value.is_empty() || value.len() > 256 || value.trim() != value || value.chars().any(char::is_control) {
+                return Err("E_DDL_BUNDLE_FIELD: 묶음 이름과 판본에 올바른 글이 필요합니다".into());
+            }
+        }
+        if self.content_sha256 != hex::encode(Sha256::digest(ddl.as_bytes())) {
+            return Err("E_DDL_BUNDLE_CONTENT: 선택한 DDL 묶음의 내용 해시가 다릅니다".into());
+        }
+        Ok(())
+    }
+}
+
 fn public_json<T:Serialize>(value:&T)->Result<String,String>{
     serde_json::to_string(&serde_json::to_value(value).map_err(|_|"E_DDL_V4_ENCODING")?).map_err(|_|"E_DDL_V4_ENCODING".into())
 }
@@ -535,6 +595,9 @@ impl PublicCallableOriginalRecordV4 {
         ddl_source:FirstCallableDdlSource, diagnostic:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
     )->Result<Self,String>{
         let previous=self.restore()?;
+        if self.bundle.is_some() {
+            return Err("E_DDL_BUNDLE_RESELECT: DDL 판을 편집하려면 새 묶음을 등록하고 명시적으로 다시 골라야 합니다".into());
+        }
         let mut owner=ddonirang_lang::ddl::SuccessorRegistryOwner::default();
         let profile=owner.restore_recorded_exact(&self.profile.identity,&self.profile.version,self.profile.registration_revision,
             &self.profile.content_utf8,&self.profile.content_sha256).map_err(|e|e.to_string())?;
@@ -558,10 +621,45 @@ impl PublicCallableOriginalRecordV4 {
             registration_revision:original.profile.registration_revision(),content_utf8:String::from_utf8(original.profile.content().to_vec()).map_err(|_|"E_DDL_PROFILE_UTF8")?,content_sha256:original.profile.content_sha256().into()},
             original_project_json_utf8:original.original_json,original_module_id:original.module,original_source_path:path.into(),
             original_start_identity_hex:hex::encode(original.start_identity),original_source_capture_catalog_json_utf8:original.captures,
-            original_registration_resources:original.resources,ddl_source:FirstCallableDdlSource{path:original.ddl_path,text:original.ddl}})
+            original_registration_resources:original.resources,ddl_source:FirstCallableDdlSource{path:original.ddl_path,text:original.ddl},bundle:original.bundle})
     }
     pub(crate) fn save(&self)->Result<String,String>{public_json(self)}
     pub(crate) fn open(raw:&str)->Result<Self,String>{let record:Self=public_read(raw)?;record.restore()?;Ok(record)}
+    pub(crate) fn open_installed_gaji_context(
+        raw: &str,
+        provider_source: &str,
+        selection: &ddonirang_lang::module_directive::DdlBundleSelection,
+        language: &str,
+        profile_version: &str,
+        ddl_sha256: &str,
+        binding: ddonirang_lang::module_directive::ModuleDirectiveEntry,
+    ) -> Result<std::sync::Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>, String> {
+        let record: Self = public_read(raw)?;
+        let exported = record.restore()?;
+        let actual = exported.bundle.as_ref().ok_or("E_GAJI_DDL_REGISTRATION_REQUIRED")?;
+        if actual.selection.name != selection.name || actual.selection.version != selection.version
+            || actual.content_sha256 != ddl_sha256
+            || exported.profile().canonical_name() != language || exported.profile().version() != profile_version {
+            return Err("E_GAJI_DDL_REGISTRATION_MISMATCH: 등록된 DDL 묶음·판본·내용이 잠금과 다릅니다".into());
+        }
+        let original = exported.original.authored_identity.modules.iter()
+            .find(|module| module.id.as_str() == exported.original_module_identity())
+            .ok_or("E_DDL_ORIGINAL_MODULE_REQUIRED")?;
+        if original.sources.as_slice() != std::slice::from_ref(&original.head)
+            || !exported.original.source_snapshot.files.iter()
+                .any(|file| file.path == original.head && file.text.as_bytes() == provider_source.as_bytes()) {
+            return Err("E_GAJI_DDL_REGISTRATION_SOURCE: 등록 원본과 설치 가지의 머리 원문이 다릅니다".into());
+        }
+
+        let compiler = (*exported.compiler).clone().with_selected_bundle(Some(selection.clone()))
+            .with_module_activation(binding).map_err(|error| error.to_string())?;
+        Ok(std::sync::Arc::new(compiler))
+    }
+
+    pub(crate) fn name_bundle(&mut self, name: String, version: String) -> Result<(), String> {
+        self.bundle = Some(RecordedDdlBundle::new(&self.original_module_id, name, version, &self.ddl_source.text)?);
+        Ok(())
+    }
     pub(crate) fn restore(&self)->Result<PublicCallablePublicDdl,String>{
         if self.profile.registration_revision!=1{return Err("E_DDL_EDITION_HISTORY_REQUIRED".into());}
         self.restore_edition_draft()
@@ -581,6 +679,9 @@ impl PublicCallableOriginalRecordV4 {
         if self.original_start_identity_hex.len()%2!=0||!self.original_start_identity_hex.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
             return Err("E_DDL_ORIGINAL_START_CARRIER".into());
         }
+        if let Some(bundle) = &self.bundle {
+            bundle.verify(&self.original_module_id, &self.ddl_source.text)?;
+        }
         let original=open(self.original_project_json_utf8.as_bytes())?;
         if !matches!(original.schema.as_str(),SCHEMA|SCHEMA_V2)||!original.authored_identity.modules.iter().any(|m|
             m.id.as_str()==self.original_module_id&&m.sources.iter().any(|p|p==&self.original_source_path)){
@@ -594,7 +695,7 @@ impl PublicCallableOriginalRecordV4 {
         let resources=serde_json::from_value(serde_json::to_value(&self.original_registration_resources).map_err(|_|"E_DDL_V4_ENCODING")?).map_err(|_|"E_DDL_V4_FIELDS")?;
         PublicCallablePublicDdl::restore_recorded_original_diagnostic(PublicCallableOriginalMaterial{original_json:self.original_project_json_utf8.clone(),module:self.original_module_id.clone(),
             start_identity:hex::decode(&self.original_start_identity_hex).map_err(|_|"E_DDL_ORIGINAL_START_CARRIER")?,captures:self.original_source_capture_catalog_json_utf8.clone(),resources,
-            profile,ddl:self.ddl_source.text.clone(),ddl_path:self.ddl_source.path.clone()},diagnostic)
+            profile,ddl:self.ddl_source.text.clone(),ddl_path:self.ddl_source.path.clone(),bundle:self.bundle.clone()},diagnostic)
     }
 }
 impl PublicCallableProjectArtifactV4 {
@@ -638,8 +739,76 @@ impl PublicCallableProjectArtifactV4 {
         let record=self.original_record()?;
         let export=if self.verified_edition {record.restore_edition_draft()?}else{record.restore()?};
         let consumer=self.source_view()?;
+        if let Some(expected) = &self.installed_gaji_lock_sha256 {
+            let source = snapshot_source(&self.source_snapshot)?;
+            let gaji = crate::local_project::gaji_ddl_lock::saved_source_owner(&source)
+                .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            if gaji.lock_sha256 != *expected || gaji.registration != record.save()?
+                || gaji.path != self.consumer_path() {
+                return Err("E_GAJI_DDL_SAVED_BINDING: 잠근 가지·등록 DDL·소비 원문이 저장된 결속과 다릅니다".into());
+            }
+            let consumer_module = self.public_callable_binding.consumer_module_id.clone();
+            if !consumer.authored_identity.modules.iter().any(|module| module.id.as_str() == consumer_module
+                && module.head == gaji.path && module.sources.as_slice() == std::slice::from_ref(&gaji.path)) {
+                return Err("E_DDL_CONSUMER_SOURCE_OWNER_REQUIRED".into());
+            }
+            return Ok(std::sync::Arc::new(PublicCallableAuthoredContext {
+                export: std::sync::Arc::new(export), consumer, consumer_module,
+                path: gaji.path, compiler: gaji.context,
+            }));
+        }
         Ok(std::sync::Arc::new(export.activate_for_consumer(&consumer,&self.public_callable_binding.consumer_module_id,&self.public_callable_binding.consumer_source_path)?))
     }
+    pub(crate) fn has_installed_gaji(&self) -> bool { self.installed_gaji_lock_sha256.is_some() }
+
+    pub(crate) fn installed_gaji_evidence(&self) -> Result<Option<Value>, String> {
+        self.installed_gaji_lock_sha256.as_ref().map(|expected| {
+            let source = snapshot_source(&self.source_snapshot)?;
+            let owner = crate::local_project::gaji_ddl_lock::saved_source_owner(&source)
+                .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            if owner.lock_sha256 != *expected {
+                return Err("E_GAJI_DDL_SAVED_BINDING: 저장한 가지 잠금이 다릅니다".into());
+            }
+            Ok(owner.evidence)
+        }).transpose()
+    }
+
+    pub(crate) fn create_from_locked_gaji(source: crate::local_project::VirtualProjectSource)
+        -> Result<std::sync::Arc<Self>, String>
+    {
+        let gaji = crate::local_project::gaji_ddl_lock::saved_source_owner(&source)
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        let source_profile = crate::local_project::project_source_profile(&source, None)
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        let mut files = Vec::new();
+        for file in source.files {
+            let path = crate::local_project::normalize_project_path(&file.path)
+                .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            if path != file.path { return Err("E_PROJECT_RUNTIME_SOURCE_SUPPLY: 원문 경로가 정규형이 아닙니다".into()); }
+            files.push(SourceFile { path, text: file.utf8_text });
+        }
+        let consumer = ProjectArtifact::create(source_profile.into(), SourceSnapshot {
+            root_path: Some(source.root_path), entry_path: source.entry_path, files,
+        }, String::new())?;
+        let module = consumer.authored_identity.modules.iter().find(|module| module.head == gaji.path)
+            .ok_or("E_DDL_CONSUMER_SOURCE_OWNER_REQUIRED")?;
+        let mut binding = serde_json::to_value(PublicCallableOriginalRecordV4::open(&gaji.registration)?)
+            .map_err(|_| "E_DDL_V4_ENCODING")?;
+        let fields = binding.as_object_mut().ok_or("E_DDL_V4_FIELDS")?;
+        fields.insert("consumer_module_id".into(), module.id.as_str().into());
+        fields.insert("consumer_source_path".into(), gaji.path.into());
+        let mut artifact = Self {
+            verified_edition: false, schema: PUBLIC_ARTIFACT_V4.into(),
+            source_profile: consumer.source_profile, source_snapshot: consumer.source_snapshot,
+            authored_identity: consumer.authored_identity,
+            public_callable_binding: serde_json::from_value(binding).map_err(|_| "E_DDL_V4_FIELDS")?,
+            installed_gaji_lock_sha256: Some(gaji.lock_sha256), content_sha256: String::new(),
+        };
+        artifact.content_sha256 = artifact.checksum()?;
+        artifact.restore_context()?;
+        Ok(std::sync::Arc::new(artifact))
+    }
+
     pub(crate) fn create(record:PublicCallableOriginalRecordV4,consumer:&ProjectArtifact,path:&str,
         diagnostic:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>)->Result<std::sync::Arc<Self>,String>{
         consumer.validate()?;if !matches!(consumer.schema.as_str(),SCHEMA|SCHEMA_V2)||consumer.content_sha256!=consumer.checksum()?{
@@ -652,7 +821,7 @@ impl PublicCallableProjectArtifactV4 {
         let fields=binding.as_object_mut().ok_or("E_DDL_V4_FIELDS")?;
         fields.insert("consumer_module_id".into(),modules[0].id.as_str().into());fields.insert("consumer_source_path".into(),path.into());
         let mut artifact=Self{verified_edition:false,schema:PUBLIC_ARTIFACT_V4.into(),source_profile:consumer.source_profile.clone(),source_snapshot:consumer.source_snapshot.clone(),authored_identity:consumer.authored_identity.clone(),
-            public_callable_binding:serde_json::from_value(binding).map_err(|_|"E_DDL_V4_FIELDS")?,content_sha256:String::new()};
+            public_callable_binding:serde_json::from_value(binding).map_err(|_|"E_DDL_V4_FIELDS")?,installed_gaji_lock_sha256:None,content_sha256:String::new()};
         artifact.content_sha256=artifact.checksum()?;artifact.restore_context()?;Ok(std::sync::Arc::new(artifact))
     }
     /// Replay the spelling edit from a separately verified parent. The raw
@@ -736,7 +905,7 @@ impl PublicCallableProjectArtifactV4 {
         fields.insert("consumer_source_path".into(),path.into());
         let mut draft=Self{verified_edition:false,schema:PUBLIC_ARTIFACT_V4.into(),source_profile:consumer.source_profile,
             source_snapshot:consumer.source_snapshot,authored_identity:consumer.authored_identity,
-            public_callable_binding:serde_json::from_value(binding).map_err(|_|"E_DDL_V4_FIELDS")?,content_sha256:String::new()};
+            public_callable_binding:serde_json::from_value(binding).map_err(|_|"E_DDL_V4_FIELDS")?,installed_gaji_lock_sha256:None,content_sha256:String::new()};
         draft.content_sha256=draft.checksum()?;
         Ok(draft)
     }
@@ -1684,6 +1853,23 @@ pub(crate) fn v25_authored_metadata_roles(
 
     let mut roles = v25_package_metadata_roles(root_text)
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let installed = roles.keys().filter_map(|path| path.strip_suffix("/artifact.detjson"))
+        .map(str::to_owned).collect::<Vec<_>>();
+    for prefix in installed {
+        let name = format!("{prefix}/artifact.detjson");
+        let Some(file) = snapshot.files.iter().find(|file| file.path == name) else { continue; };
+        let artifact: crate::local_project::LocalGajiArtifact =
+            serde_json::from_str(&file.text).map_err(|error| error.to_string())?;
+        for member in artifact.files.iter().filter(|file| {
+            file.path.starts_with("ddl/") && (file.path.ends_with(".ddl") || file.path.ends_with(".detjson"))
+        }) {
+            let path = format!("{prefix}/{}", member.path);
+            if normalize_project_path(&path).map_err(|error| error.message)? != path {
+                return Err("E_GAJI_DDL_CATALOG: 설치 DDL의 경로가 정규형이 아닙니다".into());
+            }
+            roles.insert(path, "metadata".into());
+        }
+    }
     let Some(manifest) = snapshot.files.iter().find(|file| file.path == "ddn.asset.json") else {
         return Ok(roles);
     };

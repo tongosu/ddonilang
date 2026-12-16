@@ -1,0 +1,22 @@
+[
+  {
+    "path": "바뀐점.md",
+    "bytes": 1362,
+    "sha256": "fdb0de03fc53a7e0f1a2cf091d3441bdc52681de93e3ab24d6fdcad6012690f7"
+  },
+  {
+    "path": "원문이관.md",
+    "bytes": 1575,
+    "sha256": "339ec3c7dea61f81ae4ade8ab71bf317cbf94e27c7354763383269adbd76d0b1"
+  },
+  {
+    "path": "README.md",
+    "bytes": 7940,
+    "sha256": "7dcdb83c27bd164a6f46a404768843458d449fb706fa9d5c4d0a0d01f71a5cd5"
+  },
+  {
+    "path": "SPEC_MANIFEST_v0.11.0.md",
+    "bytes": 457,
+    "sha256": "60675a6c4f096f9fb00b6647387fb9040b4a18cd18758c97a523147f6108085b"
+  }
+]

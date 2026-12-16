@@ -451,6 +451,7 @@ impl DdnRunner {
         let receipt = serde_json::json!({
             "input_profile": binding.source_profile,
             "input_binding": binding,
+            "numeric_profile": crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE,
             "input_snapshot": snapshot,
             "input_snapshot_sha256": crate::logical_input_tape::snapshot_digest(snapshot)?,
             "input_reads": output.input_reads,
@@ -483,6 +484,7 @@ impl DdnRunner {
             &update_name, false, None, Some(&query)).map_err(|error| error.to_string())?;
         let receipt = serde_json::json!({
             "input_profile": binding.source_profile, "input_binding": binding,
+            "numeric_profile": crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE,
             "input_snapshot": snapshot,
             "input_snapshot_sha256": crate::manipulation_input::snapshot_digest(snapshot)?,
             "input_reads": output.input_reads,
@@ -863,7 +865,7 @@ impl DdnRunner {
                 contract_condition_spans: Vec::new(),
                 result_emissions: Default::default(),
                 display_outputs: Vec::new(),
-                integer_rational_outputs: Vec::new(),
+                rational_outputs: Vec::new(),
                 bogae_projection: None,
                 table_selections: Default::default(),
                 patch: Patch {
@@ -974,8 +976,8 @@ impl DdnRunner {
             pending.previous_keys=Some(prev_keys_pressed);
             Some(pending)
         } else { None };
-        let (display_outputs, integer_rational_outputs) = ctx.display_outputs.into_iter()
-            .map(|row| (row.structured, row.integer_rational_text))
+        let (display_outputs, rational_outputs) = ctx.display_outputs.into_iter()
+            .map(|row| (row.structured, row.rational))
             .unzip();
         let output = DdnRunOutput {
             start_occurrences: ctx.start_occurrences,
@@ -983,7 +985,7 @@ impl DdnRunner {
                 .map(|spans| spans.take()).unwrap_or_default(),
             result_emissions: ctx.result_emissions,
             display_outputs,
-            integer_rational_outputs,
+            rational_outputs,
             bogae_projection,
             table_selections,
             patch,

@@ -658,6 +658,8 @@ pub struct LocalGajiLock {
     pub entry_path: String,
     pub project_graph_sha256: String,
     pub packages: Vec<LocalGajiPin>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ddl_selections: Vec<gaji_ddl_lock::LockedGajiDdl>,
     pub lock_sha256: String,
     pub diagnostics: Vec<ProjectDiagnostic>,
 }
@@ -1066,6 +1068,7 @@ pub(crate) use saved_dependencies::{
 #[cfg(test)]
 pub(crate) use saved_dependencies::verify_saved_dependency_supply;
 
+pub(crate) mod gaji_ddl_lock;
 mod gaji_lifecycle;
 use gaji_lifecycle::*;
 pub(crate) use gaji_lifecycle::v25_package_metadata_roles;
@@ -1627,6 +1630,7 @@ pub(crate) struct LinkedEntrySource {
     declarations: Vec<(String, ddonirang_lang::SeedDef)>,
     embedded_paths: BTreeSet<String>,
     j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+    gaji_ddl: Option<Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>>,
     captures: std::sync::OnceLock<Result<
         Vec<(String, crate::source_snapshot_admission::SourceCapture)>,
         crate::source_snapshot_admission::AdmissionError,
@@ -1667,6 +1671,7 @@ impl LinkedEntrySource {
     }
 
     pub(crate) fn j1_profile(&self) -> Option<ddonirang_lang::ddl::CheckedJ1Profile> { self.j1 }
+    pub(crate) fn gaji_ddl(&self) -> Option<&Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>> { self.gaji_ddl.as_ref() }
 
     pub(crate) fn original_span(&self, span: Span) -> Result<(String, Span), String> {
         original_linked_span(&self.source_map, span)
@@ -2051,6 +2056,12 @@ struct CurrentModuleDirectives {
     exports: Vec<ParsedExport>,
 }
 
+pub(crate) fn parse_installed_ddl_provider(source: &str, path: &str) -> Result<ddonirang_lang::CanonProgram, String> {
+    let body = source_resolution::mask_project_module_metadata(source, path)
+        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    parse_unlinked_work_module(&body, path).map_err(|error| error.to_string())
+}
+
 pub(crate) fn parse_unlinked_work_module(
     source: &str, path: &str,
 ) -> Result<ddonirang_lang::CanonProgram, ddonirang_lang::ParseError> {
@@ -2259,6 +2270,13 @@ fn resolve_work_project_module_directives_selected(source:&VirtualProjectSource,
             }
             failure
         })?;
+    if let Some(request) = parsed.imports.as_ref().and_then(|directive| directive.translation.as_ref()) {
+        return Err(LocalProjectError::with_path_span(
+            "E_DDL_ACTIVATION_SUPPLY_REQUIRED", head,
+            "옮김 요청에는 원본 모듬과 검증된 DDL 등록 문맥이 필요합니다",
+            (request.span.start, request.span.end),
+        ));
+    }
     Ok(ProjectModuleDirectives {
         imports: parsed.imports.into_iter().flat_map(|directive| directive.entries)
             .map(|entry| ParsedImport { alias: entry.local_name, source: entry.target }).collect(),

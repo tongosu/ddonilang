@@ -227,7 +227,7 @@ pub(crate) fn resolve_registered_result_table_call<'a>(source:impl Into<Observat
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NumericKind { Integer, Approximate, Rational, BigInteger, Factor }
+pub(crate) enum NumericKind { Integer, Approximate, Rational, BigInteger, Factor, Binary64 }
 
 // F4: call-only constraint scratch must not occupy every recursive infix frame.
 // Break preserves the original successful early return before literal/shape post-recording.
@@ -242,11 +242,11 @@ where
 impl NumericKind {
     fn bit(self) -> u8 { 1 << self as u8 }
 
-    fn all() -> [Self; 5] { [Self::Integer, Self::Approximate, Self::Rational, Self::BigInteger, Self::Factor] }
+    fn all() -> [Self; 6] { [Self::Integer, Self::Approximate, Self::Rational, Self::BigInteger, Self::Factor, Self::Binary64] }
     fn from_type(kind: &TypeRef) -> Option<Self> {
         let TypeRef::Named(name) = kind else { return None; };
         Some(match ddonirang_lang::stdlib::canonicalize_type_alias(name) {
-            "바른수" => Self::Integer, "셈수" => Self::Approximate,
+            "바른수" => Self::Integer, "셈수" => Self::Approximate, "8셈수" => Self::Binary64,
             "나눔수" => Self::Rational, "큰바른수" => Self::BigInteger, "곱수" => Self::Factor,
             // A coarse 수 label is deliberately not a canonical 셈수 supplier.
             _ => return None,
@@ -254,7 +254,7 @@ impl NumericKind {
     }
     pub(crate) fn type_ref(self) -> TypeRef {
         TypeRef::Named(match self {
-            Self::Integer => "바른수", Self::Approximate => "셈수",
+            Self::Integer => "바른수", Self::Approximate => "셈수", Self::Binary64 => "8셈수",
             Self::Rational => "나눔수", Self::BigInteger => "큰바른수", Self::Factor => "곱수",
         }.into())
     }
@@ -279,6 +279,7 @@ enum Shape {
     FormulaResult(Variable),
     Numeric(Variable),
     Unit(ddonirang_core::UnitDim),
+    Binary64Unit(ddonirang_core::UnitDim),
     // Aliases share immutable source structure. Copying a binding must not
     // recursively duplicate every nested candidate before execution starts.
     Tuple(Arc<[Shape]>),
@@ -527,6 +528,7 @@ pub(crate) struct NumericConstraintPlan {
     pub(crate) literals: BTreeMap<NodeId, NumericKind>,
     pub(crate) bindings: BTreeMap<BindingOwner, TypeRef>,
     pub(crate) position_types: BTreeMap<NodeId, RecordFieldType>,
+    pub(crate) implicit_world_hook_bindings: BTreeSet<NodeId>,
     pub(crate) equation_results: BTreeSet<NodeId>,
 }
 
@@ -589,8 +591,9 @@ struct Projection<'a> {
     issued_numeric_variables:BTreeSet<usize>,
     consumed_conditionals:Vec<(NodeId,Shape,Variable)>,
     selection_equalities:Vec<(NodeId,Shape,Shape)>,
-    scene_proofs:Vec<(NodeId,Shape,bool)>,
+    scene_proofs:Vec<(NodeId,Shape,bool,bool)>,
     root_world_hook:bool,
+    implicit_world_hook_bindings: BTreeSet<NodeId>,
 }
 
 impl NumericConstraintPlan {
@@ -635,7 +638,7 @@ impl NumericConstraintPlan {
             callable_globals:Scope::new(),analyzed_callables:BTreeSet::new(),active_callables:BTreeSet::new(),active_result_owners:BTreeSet::new(),callable_returns:BTreeMap::new(),
             source_sites:BTreeMap::new(),
             lexical_locals:BTreeSet::new(),pattern_binding_types:BTreeMap::new(),inferred_absences:BTreeSet::new(),issued_numeric_variables:BTreeSet::new(),integer_widenings:BTreeSet::new(),
-            consumed_conditionals:Vec::new(),selection_equalities:Vec::new(),scene_proofs:Vec::new(),root_world_hook:false,
+            consumed_conditionals:Vec::new(),selection_equalities:Vec::new(),scene_proofs:Vec::new(),root_world_hook:false,implicit_world_hook_bindings:BTreeSet::new(),
         };
         for signature in ddonirang_lang::stdlib::minimal_stdlib_sigs() {
             let name=ddonirang_lang::stdlib::canonicalize_stdlib_alias(signature.name);
@@ -813,12 +816,12 @@ impl NumericConstraintPlan {
             // Resolve the inputs without the conditional builtin's output
             // requirement. A self-assignment must not certify its own pins.
             let mut independent=projection.graph.clone();independent.finish()?;
-            for (site,shape,pair) in &projection.scene_proofs {
+            for (site,shape,pair,allow_binary64) in &projection.scene_proofs {
                 let resolved=Projection::finish_shape_in(shape,&independent,&projection.bags);
                 let scalar=if *pair {
                     match resolved.as_ref() {Some(TypeRef::Applied{name,args}) if name=="차림" && args.len()==1=>Some(&args[0]),_=>None}
                 }else{resolved.as_ref()};
-                if !matches!(scalar.and_then(NumericKind::from_type),Some(NumericKind::Integer|NumericKind::Approximate)) {
+                if !Projection::scene_numeric_kind(scalar.and_then(NumericKind::from_type), *allow_binary64) {
                     return Err(projection.located_type_failure(*site,"장면은 독립적으로 발급된 바른수/셈수 좌표만 받습니다; 선택·연산 결과를 암묵 변환하지 않습니다"));
                 }
             }
@@ -895,6 +898,7 @@ impl NumericConstraintPlan {
         }
         let mut result = Self::default();
         result.integer_widenings = projection.integer_widenings.clone();
+        result.implicit_world_hook_bindings = projection.implicit_world_hook_bindings.clone();
         for (site,(variable,integer_inputs)) in &projection.formula_calls {
             if projection.graph.explicit_kind(*variable)==Some(NumericKind::Rational) {
                 result.exact_formula_calls.insert(*site,integer_inputs.clone());
@@ -906,7 +910,7 @@ impl NumericConstraintPlan {
         result.function_roots=projection.function_roots.clone();result.named_function_roots=projection.named_function_roots.clone();
         result.equation_results.extend(projection.equation_result_calls.iter().copied());
         for (site, shape) in &projection.shapes {
-            if let Shape::Unit(dim) = shape { result.table_unit_dimensions.insert(*site, *dim); }
+            if let Shape::Unit(dim) | Shape::Binary64Unit(dim) = shape { result.table_unit_dimensions.insert(*site, *dim); }
             if let Shape::FormulaInjection(fields) = shape {
                 let types = fields.iter().filter_map(|(name, shape)| {
                     projection.finish_shape(shape).map(|kind| (name.clone(), kind))
@@ -1263,22 +1267,29 @@ impl Projection<'_> {
         Shape::CollectionFlow(root)
     }
 
-    fn scene_scalar(&mut self,shape:&Shape,site:NodeId)->Result<(),String> {
+    fn scene_numeric_kind(kind: Option<NumericKind>, allow_binary64: bool) -> bool {
+        matches!(kind, Some(NumericKind::Integer | NumericKind::Approximate))
+            || (allow_binary64 && kind == Some(NumericKind::Binary64))
+    }
+
+    fn scene_scalar(&mut self,shape:&Shape,site:NodeId,allow_binary64:bool)->Result<(),String> {
         match shape {
             Shape::BagElement(_)|Shape::BagOperation(_)|Shape::SelectionCandidates(_)=>{
-                self.scene_proofs.push((site,shape.clone(),false));Ok(())
+                self.scene_proofs.push((site,shape.clone(),false,allow_binary64));Ok(())
             },
             Shape::DeferredSelection{target,index}=>{
                 if let Some(values)=self.source_selections_for(target,*index,&mut BTreeSet::new(),true) {
-                    for value in values {self.scene_scalar(&value,site)?;}
-                }else{self.scene_proofs.push((site,shape.clone(),false));} Ok(())
+                    for value in values {self.scene_scalar(&value,site,allow_binary64)?;}
+                }else{self.scene_proofs.push((site,shape.clone(),false,allow_binary64));} Ok(())
             },
             Shape::Numeric(variable) if self.issued_numeric_variables.contains(&variable.0)=>{
-                if matches!(self.graph.explicit_kind(*variable),Some(NumericKind::Integer|NumericKind::Approximate)) {Ok(())}
+                if Self::scene_numeric_kind(self.graph.explicit_kind(*variable),allow_binary64) {Ok(())}
                 else {Err(self.failure(site,"장면은 이미 발급된 나눔수·큰바른수·곱수를 암묵 변환하지 않습니다"))}
             },
+            Shape::Numeric(variable)
+                if allow_binary64 && self.graph.explicit_kind(*variable) == Some(NumericKind::Binary64) => Ok(()),
             Shape::Numeric(variable)=>self.graph.require(*variable,NumericKind::Approximate,site),
-            Shape::Declared(kind) if matches!(NumericKind::from_type(kind),Some(NumericKind::Integer|NumericKind::Approximate))=>Ok(()),
+            Shape::Declared(kind) if Self::scene_numeric_kind(NumericKind::from_type(kind),allow_binary64)=>Ok(()),
             _=>Err(self.failure(site,"장면 scalar에는 독립 바른수/셈수 또는 미결 숫자 source가 필요합니다")),
         }
     }
@@ -1293,15 +1304,15 @@ impl Projection<'_> {
             Shape::DeferredSelection{target,index}=>{
                 if let Some(values)=self.source_selections_for(target,*index,&mut BTreeSet::new(),true) {
                     for value in values {self.scene_pair(&value,site)?;}
-                }else{self.scene_proofs.push((site,shape.clone(),true));} Ok(())
+                }else{self.scene_proofs.push((site,shape.clone(),true,true));} Ok(())
             },
             Shape::BagPreview(_)|Shape::BagElement(_)|Shape::SelectionCandidates(_)=>{
-                self.scene_proofs.push((site,shape.clone(),true));Ok(())
+                self.scene_proofs.push((site,shape.clone(),true,true));Ok(())
             },
             Shape::Collection(items)|Shape::CollectionSlice(items) if items.len()==2=>{
-                for scalar in items.iter() {self.scene_scalar(scalar,site)?;} Ok(())
+                for scalar in items.iter() {self.scene_scalar(scalar,site,true)?;} Ok(())
             },
-            Shape::Declared(TypeRef::Applied{name,args}) if name=="차림" && args.len()==1=>self.scene_scalar(&Shape::Declared(args[0].clone()),site),
+            Shape::Declared(TypeRef::Applied{name,args}) if name=="차림" && args.len()==1=>self.scene_scalar(&Shape::Declared(args[0].clone()),site,true),
             _=>Err(self.failure(site,"장면 좌표 쌍의 원문 위치별 source owner가 없습니다")),
         }
     }
@@ -1542,7 +1553,7 @@ impl Projection<'_> {
     fn unit_operation(&mut self,left:&Shape,right:&Shape,op:&str,site:NodeId)->Result<Option<Shape>,String> {
         use ddonirang_core::UnitDim;
         let unit_dimension = |shape: &Shape| match shape {
-            Shape::Unit(dim) => Some(*dim),
+            Shape::Unit(dim) | Shape::Binary64Unit(dim) => Some(*dim),
             Shape::Declared(TypeRef::Applied { name, args })
                 if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "수" =>
             {
@@ -1570,7 +1581,18 @@ impl Projection<'_> {
             }
             UnitDim::from_exponents(exponents)
         };
-        self.unit_result(dim,site).map(Some)
+        if matches!(left, Shape::Binary64Unit(_)) || matches!(right, Shape::Binary64Unit(_))
+            || [left, right].iter().any(|shape| matches!(shape, Shape::Numeric(v)
+                if self.graph.explicit_kind(*v) == Some(NumericKind::Binary64)))
+        {
+            if dim.is_dimensionless() {
+                self.declared(&NumericKind::Binary64.type_ref(), site).map(Some)
+            } else {
+                Ok(Some(Shape::Binary64Unit(dim)))
+            }
+        } else {
+            self.unit_result(dim,site).map(Some)
+        }
     }
 
     fn tensor_selection(&mut self,element:&TypeRef,shape:&[u64],selectors:&[ddonirang_lang::TensorAxisSelector],site:NodeId)->Result<Shape,String> {
@@ -1890,8 +1912,8 @@ impl Projection<'_> {
             // Non-numeric category/pin failures retain the existing checker
             // and runtime's structured diagnostic/atomicity contract. A
             // successful declared value must still pass that owner's gate.
-            (Shape::Numeric(_),Shape::Declared(_)|Shape::Unit(_))
-            | (Shape::Declared(_)|Shape::Unit(_),Shape::Numeric(_))=>Ok(()),
+            (Shape::Numeric(_),Shape::Declared(_)|Shape::Unit(_)|Shape::Binary64Unit(_))
+            | (Shape::Declared(_)|Shape::Unit(_)|Shape::Binary64Unit(_),Shape::Numeric(_))=>Ok(()),
             (Shape::Numeric(a), Shape::Numeric(b)) => self.graph.same(*a, *b),
             (Shape::Tuple(a), Shape::Tuple(b)) if a.len() == b.len() => {
                 for (a, b) in a.iter().zip(b.iter()) { self.same_shape(a, b, site)?; } Ok(())
@@ -2023,7 +2045,7 @@ impl Projection<'_> {
             Shape::FormulaResult(variable)=> (graph.explicit_kind(*variable)==Some(NumericKind::Rational)).then(||NumericKind::Rational.type_ref()),
             Shape::FormulaInjection(_) | Shape::EquationRelation | Shape::EquationSolution | Shape::EquationInputs=>Some(TypeRef::Named("묶음".into())),
             Shape::MathFormula | Shape::EquationAnswer=>None,
-            Shape::Unit(_) | Shape::Unknown(_) |Shape::Bag(_)|Shape::BagDraw(_) | Shape::InputEvent | Shape::RegisteredAtom => None,
+            Shape::Unit(_) | Shape::Binary64Unit(_) | Shape::Unknown(_) |Shape::Bag(_)|Shape::BagDraw(_) | Shape::InputEvent | Shape::RegisteredAtom => None,
         }
     }
 
@@ -2110,6 +2132,18 @@ impl Projection<'_> {
                 self.state_machine_bindings.insert(expression.id, bindings);
                 Shape::Unknown(expression.id)
             }
+            ExprKind::Literal(Literal::Binary64 { value, .. }) => {
+                if value.dim().is_dimensionless() {
+                    self.declared(&NumericKind::Binary64.type_ref(), expression.id)?
+                } else {
+                    Shape::Binary64Unit(value.dim())
+                }
+            }
+            ExprKind::Literal(Literal::ExactDecimal { .. }) => {
+                let variable = self.graph.variable(DefaultPreference::Decimal);
+                self.graph.require(variable, NumericKind::Rational, expression.id)?;
+                Shape::Numeric(variable)
+            }
             ExprKind::Literal(_) if expression.numeric_literal_source.is_some() => {
                 let source = expression.numeric_literal_source.as_ref().expect("source token");
                 let preference = if source.is_decimal() { DefaultPreference::Decimal } else { DefaultPreference::Integer };
@@ -2166,7 +2200,16 @@ impl Projection<'_> {
                 let child_ids = (left_expr.id, right_expr.id);
                 let left = self.expression(scope_id, scope, left_expr)?;
                 let right = self.expression(scope_id, scope, right_expr)?;
-                if matches!(op.as_str(), "+" | "-" | "*" | "/") {
+                if op == "^" {
+                    let (Shape::Numeric(base), Shape::Numeric(exponent)) = (&left, &right) else {
+                        return Err(self.failure(expression.id, "거듭제곱은 단위 없는 정확한 수와 바른수 지수가 필요합니다"));
+                    };
+                    self.graph.restrict(*base, NumericKind::Integer.bit() | NumericKind::Rational.bit(), child_ids.0)?;
+                    self.graph.require(*exponent, NumericKind::Integer, child_ids.1)?;
+                    let result = self.graph.variable(DefaultPreference::IntegerDivision);
+                    self.graph.require(result, NumericKind::Rational, expression.id)?;
+                    Shape::Numeric(result)
+                } else if matches!(op.as_str(), "+" | "-" | "*" | "/") {
                     if matches!(left,Shape::BagElement(_)|Shape::BagOperation(_)) || matches!(right,Shape::BagElement(_)|Shape::BagOperation(_))
                         || matches!(left,Shape::DeferredSelection{..}) && !self.direct_numeric_position(&left)
                         || matches!(right,Shape::DeferredSelection{..}) && !self.direct_numeric_position(&right) {
@@ -2192,10 +2235,10 @@ impl Projection<'_> {
                             // RD083's issued integer widening is not a reason
                             // to default these unissued literals to integers.
                             if self.literal_trees.contains(&child_ids.0) {
-                                if let Some(kind) = self.graph.explicit_kind(*b) { self.graph.require(*a, kind, child_ids.0)?; }
+                                if let Some(kind) = self.graph.explicit_kind(*b).filter(|kind| *kind != NumericKind::Binary64) { self.graph.require(*a, kind, child_ids.0)?; }
                             }
                             if self.literal_trees.contains(&child_ids.1) {
-                                if let Some(kind) = self.graph.explicit_kind(*a) { self.graph.require(*b, kind, child_ids.1)?; }
+                                if let Some(kind) = self.graph.explicit_kind(*a).filter(|kind| *kind != NumericKind::Binary64) { self.graph.require(*b, kind, child_ids.1)?; }
                             }
                             let result=self.graph.operation(*a,*b,op,expression.id);
                             if let Some(kind)=(self.issued_numeric_variables.contains(&a.0)||self.issued_numeric_variables.contains(&b.0))
@@ -2427,6 +2470,20 @@ impl Projection<'_> {
                 let mut inputs=BTreeMap::new();
                 for (name,value) in inject {inputs.insert(name.clone(),self.expression(scope_id,scope,value)?);}
                 self.formula_result(expression.id,&inputs)?
+            }
+            ExprKind::Call { args, func } if matches!(func.as_str(),
+                ddonirang_lang::ast::BINARY64_CONVERSION_FORM | ddonirang_lang::ast::RATIONAL_CONVERSION_FORM) => {
+                let [arg] = args.as_slice() else { return Err(self.failure(expression.id, "수 변환은 값 하나를 받습니다")); };
+                let input = self.expression(scope_id, scope, &arg.expr)?;
+                let forward = func == ddonirang_lang::ast::BINARY64_CONVERSION_FORM;
+                match input {
+                    Shape::Unit(dim) | Shape::Binary64Unit(dim) if forward => Shape::Binary64Unit(dim),
+                    Shape::Unit(dim) | Shape::Binary64Unit(dim) => Shape::Unit(dim),
+                    _ => {
+                        let kind = if forward { NumericKind::Binary64 } else { NumericKind::Rational };
+                        self.declared(&kind.type_ref(), expression.id)?
+                    }
+                }
             }
             ExprKind::Call { args, func } => {
                 match projection_call_frame(|| {
@@ -2695,10 +2752,10 @@ impl Projection<'_> {
                                     if role=="투영" && !matches!(&arg.expr.kind,ExprKind::Literal(Literal::Atom(atom)) if atom=="원근") {return Err(self.failure(arg.expr.id,"E_SPACE3_PROJECTION_UNSUPPORTED: 명시 #원근만 지원합니다"));}
                                     if matches!(role,"위"|"시야각") {
                                         let value=roles.get(role).ok_or_else(||self.failure(expression.id,"공간 숫자 역할 owner가 없습니다"))?;
-                                        if role=="시야각" {self.scene_scalar(value,expression.id)?;} else {
+                                        if role=="시야각" {self.scene_scalar(value,expression.id,false)?;} else {
                                             let Shape::Collection(items)=value else{return Err(self.failure(expression.id,"E_SPACE3_SOURCE_PROFILE: 위 벡터는 직접 무단위 차림이어야 합니다"))};
                                             if items.len()!=3{return Err(self.failure(expression.id,"E_SPACE3_COORDINATE: 위 벡터는 성분3개입니다"))}
-                                            for item in items.iter(){self.scene_scalar(item,expression.id)?;}
+                                            for item in items.iter(){self.scene_scalar(item,expression.id,false)?;}
                                         }
                                     }
                                     if matches!(role,"자리"|"바라봄"|"꼭짓점들") {
@@ -2719,7 +2776,7 @@ impl Projection<'_> {
                         },
                         "표준장면.원"=>{
                             if let Some(center)=roles.get("중심") {self.scene_pair(center,expression.id)?;}
-                            if let Some(radius)=roles.get("반지름") {self.scene_scalar(radius,expression.id)?;}
+                            if let Some(radius)=roles.get("반지름") {self.scene_scalar(radius,expression.id,true)?;}
                         },
                         "표준장면.글"=>if let Some(position)=roles.get("자리") {self.scene_pair(position,expression.id)?;},
                         "표준장면.평면"|"표준장면.그림"=>for role in ["가로범위","세로범위"] {if let Some(bounds)=roles.get(role) {self.scene_pair(bounds,expression.id)?;}},
@@ -2783,8 +2840,28 @@ impl Projection<'_> {
                     && crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule|rule.is_some()) {
                     Shape::Collection(actuals.into())
                 } else if let Some(ScalarMathCallableOwner::Builtin(builtin))=math_owner {
-                    if let [Shape::Unit(dim)]=actuals.as_slice() {
-                        use ddonirang_lang::ordinary_callable::ScalarMathBuiltin as B;
+                    use ddonirang_lang::ordinary_callable::ScalarMathBuiltin as B;
+                    if let (B::Sqrt | B::Sin | B::Cos, [Shape::Numeric(input)]) = (builtin, actuals.as_slice()) {
+                        if self.graph.explicit_kind(*input) == Some(NumericKind::Binary64) {
+                            Shape::Numeric(*input)
+                        } else {
+                            let expected = self.declared(&NumericKind::Approximate.type_ref(), expression.id)?;
+                            self.same_shape(&expected,&actuals[0],args[0].id)?;
+                            expected
+                        }
+                    } else if let (B::Sqrt, [Shape::Binary64Unit(dim)]) = (builtin, actuals.as_slice()) {
+                        match dim.sqrt() {
+                            Some(dim) if dim.is_dimensionless() => self.declared(&NumericKind::Binary64.type_ref(), expression.id)?,
+                            Some(dim) => Shape::Binary64Unit(dim),
+                            None => Shape::Unknown(expression.id),
+                        }
+                    } else if let (B::Sin | B::Cos, [Shape::Binary64Unit(dim)]) = (builtin, actuals.as_slice()) {
+                        if dim.is_dimensionless() || *dim == ddonirang_core::UnitDim::ANGLE {
+                            self.declared(&NumericKind::Binary64.type_ref(), expression.id)?
+                        } else {
+                            Shape::Unknown(expression.id)
+                        }
+                    } else if let [Shape::Unit(dim)]=actuals.as_slice() {
                         // Existing UnitDim/registered unit owner, not the
                         // dimensionless scalar pin profile or runtime bits.
                         match builtin {
@@ -3017,6 +3094,9 @@ impl Projection<'_> {
                         }
                         else {
                             let owner = BindingOwner { scope: scope_id, declaration: *id };
+                            if self.root_world_hook && callable.is_none() {
+                                self.implicit_world_hook_bindings.insert(*id);
+                            }
                             let actual=self.collection_binding(owner,actual);
                             if matches!(&actual,Shape::Declared(TypeRef::Named(name)) if name=="없음") {self.inferred_absences.insert(owner);}
                             self.bindings.insert(owner, actual.clone()); scope.insert(name.clone(), (owner, actual));
@@ -3194,7 +3274,7 @@ impl NumericConstraints {
     // F5-GA[NUMERIC-ID]: compilation-local IDs come from this append-only graph (or its index-preserving clone); only distinct roots are joined.
     pub(crate) fn variable(&mut self, preference: DefaultPreference) -> Variable {
         let index = self.components.len();
-        self.components.push(Component { parent: index, size: 1, required: None, preference, allowed: 0b1_1111 });
+        self.components.push(Component { parent: index, size: 1, required: None, preference, allowed: 0b11_1111 });
         Variable(index)
     }
 
@@ -3216,7 +3296,13 @@ impl NumericConstraints {
     }
 
     fn conflict(left: (NumericKind, NodeId), right: (NumericKind, NodeId)) -> String {
-        format!("E_TYPE_MISMATCH: 하나의 수 결속에 서로 다른 씨가 요구됩니다: {:?} (원문 노드 {}) / {:?} (원문 노드 {})",
+        let conversion = match (left.0, right.0) {
+            (NumericKind::Rational, NumericKind::Approximate | NumericKind::Binary64)
+            | (NumericKind::Approximate | NumericKind::Binary64, NumericKind::Rational) =>
+                " 근삿값이 필요한 자리에는 (값 셈수로)를 쓰세요. 정확한 수가 필요한 자리에는 같은 수 씨를 쓰거나 (값 나눔수로)로 현재 값을 명시적으로 바꾸세요.",
+            _ => "",
+        };
+        format!("E_TYPE_MISMATCH: 하나의 수 결속에 서로 다른 씨가 요구됩니다: {:?} (원문 노드 {}) / {:?} (원문 노드 {}){conversion}",
             left.0.type_ref(), left.1, right.0.type_ref(), right.1)
     }
 
@@ -3296,7 +3382,9 @@ impl NumericConstraints {
                 queued[index] = false;
                 let operation = self.operations[index].clone();
                 use NumericKind::{Approximate as A, BigInteger as B, Factor as F, Integer as I, Rational as R};
-                let mut signatures = vec![(I,I,if operation.op == "/" { R } else { I }), (A,A,A), (R,R,R), (I,R,R), (R,I,R)];
+                let binary64 = NumericKind::Binary64;
+                let mut signatures = vec![(I,I,if operation.op == "/" { R } else { I }), (A,A,A), (R,R,R), (I,R,R), (R,I,R),
+                    (binary64, binary64, binary64), (I, binary64, binary64), (binary64, I, binary64)];
                 match operation.op.as_str() {
                     "+" | "-" => signatures.extend([(B,B,B),(F,F,R)]),
                     "*" => signatures.extend([(B,B,B),(F,F,F)]),

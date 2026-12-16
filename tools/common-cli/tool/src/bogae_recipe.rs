@@ -1,4 +1,5 @@
 //! Conservative product seal for RD-135/520. No world reads or hidden captures.
+use ddonirang_lang::ast::{BINARY64_CONVERSION_FORM, RATIONAL_CONVERSION_FORM};
 use ddonirang_lang::{Expr, ExprKind, Literal, SeedDef, SeedKind, Stmt, TypeRef};
 use ddonirang_lang::runtime::{SealedViewRecipe, Value};
 use serde_json::{json, Value as Json};
@@ -57,6 +58,7 @@ fn pure_expr(expr: &Expr, locals: &HashSet<String>, functions: &HashMap<String, 
     let mut child=|expr|pure_expr(expr,locals,functions,overloaded,visiting,budget,depth-1);
     match &expr.kind {
         ExprKind::Literal(Literal::Int(_) | Literal::Fixed64(_) | Literal::String(_)
+            | Literal::Binary64 { .. } | Literal::ExactDecimal { .. }
             | Literal::Atom(_) | Literal::Bool(_) | Literal::None) => true,
         ExprKind::Var(name) => locals.contains(name) || matches!(name.as_str(),"참"|"거짓"|"없음"),
         ExprKind::FieldAccess {target,..} => child(target),
@@ -64,6 +66,9 @@ fn pure_expr(expr: &Expr, locals: &HashSet<String>, functions: &HashMap<String, 
         ExprKind::CollectionConstructor {elements} => elements.iter().all(child),
         ExprKind::Pack {fields} => fields.iter().all(|(_,expr)|child(expr)),
         ExprKind::Call {args,func} => {
+            if matches!(func.as_str(), BINARY64_CONVERSION_FORM | RATIONAL_CONVERSION_FORM) {
+                return args.len() == 1 && child(&args[0].expr);
+            }
             if overloaded.contains(func) {return false;}
             if !args.iter().all(|arg|child(&arg.expr)) {return false;}
             matches!(func.as_str(),"표준장면.선분"|"표준장면.원"|"표준장면.다각형"|"표준장면.글"|"표준장면.평면"

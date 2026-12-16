@@ -57,6 +57,12 @@ pub(super) fn prepare_public_callable_authored_execution(
         return Err(LocalProjectError::new("E_DDL_V4_SOURCE_OWNER","실제 소비 작품의 원자료와 공급이 다릅니다"));
     }
     let graph=build_project_graph_selected(source.clone(),context.compiler_context().consumer_j1())?;
+    if artifact.has_installed_gaji() {
+        let lock = build_project_gaji_lock(source.clone(), true)?;
+        let linked = super::gaji_ddl_lock::link(&source, &graph, &lock)?
+            .ok_or_else(|| LocalProjectError::new("E_GAJI_DDL_SELECTION_REQUIRED", "저장된 가지 DDL 결속이 없습니다"))?;
+        return Ok(AuthoredPreparation::from_linked_project(linked));
+    }
     let path=artifact.consumer_path();
     if graph.entry_path!=path||graph.module_sources.len()!=1||graph.module_sources.values().next().map(Vec::len)!=Some(1){
         return Err(LocalProjectError::new("E_DDL_NATIVE_SINGLE_ENTRY_SCOPE","소비 시작 원문은 실제 단일 모듈 원문을 사용합니다; 원본의 전체 공개 분모는 축소하지 않습니다"));
@@ -806,6 +812,7 @@ fn connect_modules(
         declarations: original_declarations.clone(),
         embedded_paths,
         j1,
+        gaji_ddl: None,
         captures: std::sync::OnceLock::new(),
     });
     let output_rows = if run_for_symbol_values && resolved_start_definition.is_some() {

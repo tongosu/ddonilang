@@ -1,4 +1,5 @@
 //! 실행 입력 영수증. 저장 Tape의 새 형식이 아니라 실제 전달값의 결속이다.
+use crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE;
 use ddonirang_core::InputSnapshot;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -47,6 +48,15 @@ pub fn parse_receipt_snapshot(value: &Value) -> Result<InputSnapshot, String> {
     }
     let expected = value.get("input_snapshot_sha256").and_then(Value::as_str).ok_or_else(invalid)?;
     validate_snapshot_identity(&input, expected)?;
+    match value.get("numeric_profile") {
+        Some(profile) if profile.as_str() == Some(EXECUTION_NUMERIC_PROFILE) => {}
+        Some(_) => return Err("E_INPUT_RECEIPT_NUMERIC_PROFILE_MISMATCH: 기록할 때 쓴 수치 판본에서 열어 주세요.".into()),
+        None => return Err("E_INPUT_RECEIPT_NUMERIC_PROFILE_REQUIRED: 입력 영수증에 수치 판본이 없습니다.".into()),
+    }
+    let receipt_identity = numeric_receipt_sha256(expected);
+    if value.get("numeric_receipt_sha256").and_then(Value::as_str) != Some(receipt_identity.as_str()) {
+        return Err("E_INPUT_RECEIPT_NUMERIC_IDENTITY_MISMATCH: 수치 판본과 입력 영수증의 봉인이 다릅니다.".into());
+    }
     Ok(input)
 }
 
@@ -75,10 +85,22 @@ pub fn exact_dt_text(value: ddonirang_core::Fixed64) -> String {
     value.canonical_decimal_text()
 }
 
+fn numeric_receipt_sha256(snapshot_sha256: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"ddn.input_receipt.numeric.v1\0");
+    hasher.update(EXECUTION_NUMERIC_PROFILE.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(snapshot_sha256.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
 pub fn receipt(input: &InputSnapshot, reads: &BTreeSet<String>) -> Value {
+    let snapshot_identity = snapshot_sha256(input);
     json!({
         "input_snapshot": snapshot_value(input),
-        "input_snapshot_sha256": snapshot_sha256(input),
+        "input_snapshot_sha256": snapshot_identity,
+        "numeric_profile": EXECUTION_NUMERIC_PROFILE,
+        "numeric_receipt_sha256": numeric_receipt_sha256(&snapshot_identity),
         "input_reads": reads,
         "tape_v1_recording_error": validate_tape_v1_reads(reads).err(),
     })

@@ -373,7 +373,7 @@ impl<'a> EvalContext<'a> {
         // implemented here. A caller's same-spelled local is never consulted.
         if let Some(ddonirang_core::platform::RecordFieldType::Named { ref name }) = self.comparison_operand_type(locals, expr) {
             let canonical = ddonirang_lang::stdlib::canonicalize_type_alias(name);
-            if matches!(canonical, "바른수" | "셈수" | "나눔수" | "큰바른수" | "곱수") {
+            if matches!(canonical, "바른수" | "셈수" | "8셈수" | "나눔수" | "큰바른수" | "곱수") {
                 let kind = TypeRef::Named(canonical.into());
                 if check_value_type(value, &kind).is_ok() { return kind; }
             }
@@ -406,7 +406,7 @@ impl<'a> EvalContext<'a> {
                 (R::Named { name: left }, R::Named { name: right }) => {
                     let left = ddonirang_lang::stdlib::canonicalize_type_alias(&left);
                     let right = ddonirang_lang::stdlib::canonicalize_type_alias(&right);
-                    let numeric = |name: &str| matches!(name, "바른수" | "셈수" | "나눔수" | "큰바른수" | "곱수");
+                    let numeric = |name: &str| matches!(name, "바른수" | "셈수" | "8셈수" | "나눔수" | "큰바른수" | "곱수");
                     if numeric(left) && numeric(right) && left != right {
                         return Err(format!("E_NUMERIC_COMPARISON_TYPE_MISMATCH: {op} 비교의 왼쪽은 {left}, 오른쪽은 {right}입니다. 형식이 정해진 서로 다른 수 종류는 자동 변환하여 비교하지 않습니다. 같은 수 종류로 명시적으로 맞춰 주세요").into());
                     }
@@ -1615,6 +1615,62 @@ impl<'a> EvalContext<'a> {
     }
 
     // F4: 이항식 전용 임시 값은 해당 경로에서만 스택에 둔다.
+    fn eval_binary64_infix(&self, expr: &Expr, left: &Expr, l: &Value, op: &str, right: &Expr, r: &Value) -> Result<Value, EvalError> {
+        use ddonirang_core::binary64::{Binary64ArithmeticError, Binary64Operation as Op, Binary64Value};
+        if expr.source_negated_operand().is_some() {
+            if let Value::Binary64(value) = r {
+                return Ok(Value::Binary64(value.negate()));
+            }
+        }
+        let operation = match op {
+            "+" => Some(Op::Add), "-" => Some(Op::Subtract),
+            "*" => Some(Op::Multiply), "/" => Some(Op::Divide),
+            "==" | "!=" | "<" | "<=" | ">" | ">=" => None,
+            _ => return Err("이 연산에는 8셈수 실행 규칙이 없습니다".to_owned().into()),
+        };
+        let operand = |source: &Expr, runtime: &Value| -> Result<Binary64Value, EvalError> { match runtime {
+            Value::Binary64(value) => Ok(*value),
+            Value::Fixed64(integer) if operation.is_some() && integer.frac_part() == 0
+                && self.program.numeric_constraint_plan.as_ref()
+                    .and_then(|plan| plan.expressions.get(&source.id))
+                    .is_some_and(|kind| *kind == TypeRef::Named("바른수".into())) => {
+                    let exact = BigRational::from_integer(BigInt::from(integer.int_part()));
+                    let approximated = Binary64Value::from_exact(&exact, ddonirang_core::UnitDim::NONE)
+                        .map_err(EvalError::Binary64Conversion)?;
+                    if approximated.exact_ratio() != exact {
+                        return Err("바른수를 8셈수로 정확히 넓힐 수 없습니다".to_owned().into());
+                    }
+                    Ok(approximated)
+                }
+            _ => Err("8셈수와 다른 수의 씨를 함께 쓰려면 먼저 명시 변환하세요".to_owned().into()),
+        }};
+        let left = operand(left, l)?;
+        let right = operand(right, r)?;
+        let left_ratio = left.exact_ratio();
+        let right_ratio = right.exact_ratio();
+        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+            &[left_ratio.numer(), left_ratio.denom(), right_ratio.numer(), right_ratio.denom()], &[],
+        )?;
+        if let Some(operation) = operation {
+            let value = left.arithmetic(right, operation).map_err(EvalError::Binary64Arithmetic)?;
+            let ratio = value.exact_ratio();
+            self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[], &[ratio.numer(), ratio.denom()])?;
+            return Ok(Value::Binary64(value));
+        }
+        if left.dim() != right.dim() {
+            return Err(EvalError::Binary64Arithmetic(Binary64ArithmeticError::DimensionMismatch {
+                left: left.dim(), right: right.dim(),
+            }));
+        }
+        let order = left_ratio.cmp(&right_ratio);
+        Ok(Value::Bool(match op {
+            "==" => order.is_eq(), "!=" => order.is_ne(),
+            "<" => order.is_lt(), "<=" => order.is_le(),
+            ">" => order.is_gt(), ">=" => order.is_ge(),
+            _ => unreachable!("checked 8셈수 operator"),
+        }))
+    }
+
     #[inline(never)]
     fn eval_infix_expression(
         &mut self,
@@ -1657,7 +1713,17 @@ impl<'a> EvalContext<'a> {
         }
         if l.contains_source_read_ref() || r.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
         if l.contains_transient_subject_view()||r.contains_transient_subject_view(){return Err("E_VC04_READ_SNAPSHOT_OPERATION_UNSUPPORTED: 읽기값 자체의 연산 대신 붙이를 조회하세요".to_string().into());}
+        if matches!(&l, Value::Binary64(_)) || matches!(&r, Value::Binary64(_)) {
+            return self.eval_binary64_infix(expr, left, &l, op, right, &r);
+        }
         // Source unary minus preserves the unit; the parser's zero is structural.
+        if expr.source_negated_operand().is_some() {
+            if let Value::ExactUnit(unit) = &r {
+                return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(
+                    -unit.magnitude(), unit.dim(),
+                ).map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
+            }
+        }
         if expr.source_negated_operand().is_some() {
             if let Value::Unit(unit) = &mut r {
                 let raw = unit.value.raw_i64().checked_neg()
@@ -1682,6 +1748,66 @@ impl<'a> EvalContext<'a> {
                     *value = make_rational_pack_from_big_rational(&BigRational::from_integer(BigInt::from(fixed.int_part())));
                 }
             }
+        }
+        if (matches!(&l, Value::ExactUnit(_)) || matches!(&r, Value::ExactUnit(_)))
+            && matches!(op.as_str(), "+" | "-" | "*" | "/" | "==" | "!=" | "<" | "<=" | ">" | ">=")
+        {
+            use ddonirang_core::exact_unit::ExactUnitValue;
+            use super::numeric_analysis::exact_unit_error;
+            let exact = |operand: &Expr, value: &Value| -> Result<ExactUnitValue, EvalError> {
+                match value {
+                    Value::ExactUnit(unit) => Ok(unit.clone()),
+                    Value::Rational(value) => ExactUnitValue::from_saved(value.clone(), ddonirang_core::UnitDim::NONE)
+                        .map_err(exact_unit_error),
+                    Value::Fixed64(value) if value.frac_part() == 0 && self.program.numeric_constraint_plan.as_ref()
+                        .and_then(|plan| plan.expressions.get(&operand.id))
+                        .is_some_and(|kind| *kind == TypeRef::Named("바른수".into())) =>
+                        ExactUnitValue::from_canonical(
+                            BigRational::from_integer(BigInt::from(value.int_part())), ddonirang_core::UnitDim::NONE,
+                        ).map_err(exact_unit_error),
+                    _ => Err("정확한 단위량과 근삿값은 명시 변환 없이 함께 계산할 수 없습니다".to_string().into()),
+                }
+            };
+            let left = exact(left, &l)?;
+            let right = exact(right, &r)?;
+            self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                &[left.magnitude().numer(), left.magnitude().denom(),
+                  right.magnitude().numer(), right.magnitude().denom()], &[],
+            )?;
+            let result = match op.as_str() {
+                "+" => left.add(&right),
+                "-" => left.sub(&right),
+                "*" => left.mul(&right),
+                "/" => left.div(&right),
+                comparison => {
+                    let order = left.compare(&right).map_err(exact_unit_error)?;
+                    return Ok(Value::Bool(match comparison {
+                        "==" => order.is_eq(), "!=" => order.is_ne(),
+                        "<" => order.is_lt(), "<=" => order.is_le(),
+                        ">" => order.is_gt(), ">=" => order.is_ge(),
+                        _ => unreachable!("checked exact unit operator"),
+                    }));
+                }
+            }.map_err(exact_unit_error)?;
+            self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                &[], &[result.magnitude().numer(), result.magnitude().denom()],
+            )?;
+            return Ok(if result.dim().is_dimensionless() {
+                make_rational_pack_from_big_rational(result.magnitude())
+            } else {
+                Value::ExactUnit(result)
+            });
+        }
+        if op == "^" {
+            let base = exact_numeric_from_value(&l)?.ok_or_else(||
+                EvalError::from("거듭제곱은 단위 없는 정확한 수가 필요합니다".to_string()))?;
+            let Value::Fixed64(_) = r else {
+                return Err("거듭제곱은 바른수 지수가 필요합니다".to_string().into());
+            };
+            let exponent = super::value_to_i64_strict(&r)?;
+            let power = self.eval_exact_rational_power(base.value, exponent)?;
+            self.check_v12_exact_rational_bound(&power)?;
+            return Ok(make_rational_pack_from_big_rational(&power));
         }
         let negated_rational = expr.source_negated_operand().is_some()
             && numeric_pack_kind(&r) == Some(NUMERIC_KIND_RATIONAL);
@@ -1908,6 +2034,9 @@ impl<'a> EvalContext<'a> {
                         meter.charge_canonical_utf8_bytes(&regex.pattern)?;
                         meter.charge_canonical_utf8_bytes(&regex.flags)?;
                     }
+                    Literal::ExactDecimal { spelling, .. } | Literal::Binary64 { spelling, .. } => {
+                        self.work_cost.borrow_mut().charge_canonical_utf8_bytes(spelling)?;
+                    }
                     Literal::Int(_) | Literal::Fixed64(_) | Literal::Bool(_) | Literal::None => {}
                 }
                 Ok(literal_to_value(lit))
@@ -1976,9 +2105,18 @@ impl<'a> EvalContext<'a> {
                     }
                     Value::Pack(pack) | Value::Record { fields: pack, .. } => {
                         let Some(value) = pack.get(field) else {
+                            // This hint accompanies an already missing field; it supplies no value.
+                            let message = if field == "원시값" && pack.len() == 4
+                                && matches!(pack.get("값"), Some(Value::Binary64(_)))
+                                && ["문제", "평가수", "작업수"].iter().all(|key| pack.contains_key(*key))
+                            {
+                                "적분.심프슨의 새 판에는 원시값이 없습니다. 옛 원시값은 옛 실행기와 가지 판에서 확인해 주세요.".to_owned()
+                            } else {
+                                format!("묶음에 `{field}` 필드가 없습니다")
+                            };
                             return Err(EvalError::FieldAccess {
                                 code: "E_FIELD_MISSING",
-                                message: format!("묶음에 `{field}` 필드가 없습니다"),
+                                message,
                                 span: (field_span.start, field_span.end),
                             });
                         };
@@ -2007,6 +2145,15 @@ impl<'a> EvalContext<'a> {
                     }),
                 }
             }),
+            ExprKind::Call { args, func } if matches!(func.as_str(),
+                ddonirang_lang::ast::BINARY64_CONVERSION_FORM | ddonirang_lang::ast::RATIONAL_CONVERSION_FORM) =>
+                in_expression_frame(|| {
+                    let [arg] = args.as_slice() else {
+                        return Err("수 변환은 값 하나를 받습니다".to_string().into());
+                    };
+                    let source = self.eval_expr(locals, &arg.expr)?;
+                    self.convert_number(&source, func == ddonirang_lang::ast::BINARY64_CONVERSION_FORM)
+                }),
             ExprKind::Call { args, func } => self.eval_call_expression(locals, expr, args, func),
             ExprKind::CollectionConstructor { elements } => in_expression_frame(|| {
                 let mut values = Vec::with_capacity(elements.len());
@@ -2302,7 +2449,7 @@ fn anonymous_free_names(expr:&Expr,bound:&std::collections::HashSet<String>,out:
 fn anonymous_capture_data_allowed(value:&Value)->bool{
  let mut seen_sources=std::collections::HashSet::new();
  let mut pending=vec![value];while let Some(v)=pending.pop(){match v{
-  Value::None|Value::Bool(_)|Value::Fixed64(_)|Value::Unit(_)|Value::String(_)|Value::Bytes(_)|Value::Rational(_)|Value::RegisteredAtom(_)|Value::NominalValueV1(_)|Value::Tensor(_)=>{},
+  Value::None|Value::Bool(_)|Value::Fixed64(_)|Value::Unit(_)|Value::ExactUnit(_)|Value::Binary64(_)|Value::String(_)|Value::Bytes(_)|Value::Rational(_)|Value::RegisteredAtom(_)|Value::NominalValueV1(_)|Value::Tensor(_)=>{},
   Value::List(items)|Value::Tuple(items)=>pending.extend(items),
   Value::SumBranch{payload,..}|Value::Record{fields:payload,..}|Value::Pack(payload)|Value::Set(payload)=>pending.extend(payload.values()),
   Value::Map(items)=>for item in items.values(){pending.push(&item.key);pending.push(&item.value);},

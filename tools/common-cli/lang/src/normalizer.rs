@@ -32,6 +32,7 @@ pub struct Normalizer {
     authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
     legacy_ddl_call_rendering: bool,
     source_epoch: SourceEpoch,
+    render_authored_type_names: bool,
     registered_sum_pins:Option<BTreeMap<NodeId,[u8;32]>>,
     registered_sum_seen:BTreeSet<NodeId>,
     registered_sum_failure:Option<(Span,&'static str)>,
@@ -47,6 +48,7 @@ impl Normalizer {
             authored_argument_order: HashMap::new(),
             legacy_ddl_call_rendering: false,
             source_epoch: SourceEpoch::PreV25,
+            render_authored_type_names: false,
             registered_sum_pins:None,
             registered_sum_seen:BTreeSet::new(),
             registered_sum_failure:None,
@@ -61,6 +63,13 @@ impl Normalizer {
         normalizer.source_epoch = source_epoch;
         normalizer.normalize_type(type_ref);
         normalizer.output
+    }
+
+    /// Render source for reparsing without changing execution canonical text.
+    pub fn normalize_reparseable_source(program: &CanonProgram, level: NormalizationLevel) -> String {
+        let mut normalizer = Self::new(level);
+        normalizer.render_authored_type_names = true;
+        normalizer.normalize_program(program)
     }
 
     /// 프로그램 정본화
@@ -317,6 +326,15 @@ impl Normalizer {
         self.write(s);
     }
 
+    fn normalize_tensor_element_type(&mut self, element: &TypeRef) {
+        // The tensor contract has its own fixed-point spelling.
+        if matches!(element, TypeRef::Named(name) if name == "셈수") {
+            self.write("셈수");
+        } else {
+            self.normalize_type(element);
+        }
+    }
+
     fn normalize_type(&mut self, type_ref: &TypeRef) {
         match type_ref {
             TypeRef::CardCallEquality {left,right} => self.write(&format!("{} =:= {}",left.source_text(),right.source_text())),
@@ -343,7 +361,7 @@ impl Normalizer {
             }
             TypeRef::Tensor { element, shape } => {
                 self.write("(원소씨=");
-                self.normalize_type(element);
+                self.normalize_tensor_element_type(element);
                 self.write(", 모양=(");
                 for (index, axis) in shape.iter().enumerate() {
                     if index > 0 { self.write(", "); }
@@ -351,6 +369,13 @@ impl Normalizer {
                 }
                 if shape.len() == 1 { self.write(","); }
                 self.write(")) 텐서씨");
+            }
+            TypeRef::Named(name) if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                && name == "셈수" =>
+            {
+                // Authored 셈수 now parses as binary64. This historical alias
+                // reparses as the same Q31.32 descriptor.
+                self.write("fixed64");
             }
             TypeRef::Named(name) => self.write(name),
             TypeRef::Applied { name, args } => {
@@ -992,7 +1017,7 @@ impl Normalizer {
                     self.write("(차림=");
                     self.normalize_expr(input);
                     self.write(", 원소씨=");
-                    self.normalize_type(element_type);
+                    self.normalize_tensor_element_type(element_type);
                     self.write(", 모양=(");
                     for (index, axis) in shape.iter().enumerate() {
                         if index > 0 { self.write(", "); }
@@ -1039,6 +1064,12 @@ impl Normalizer {
                 self.write("}");
             }
             ExprKind::Call { args, func } => {
+                if matches!(func.as_str(), BINARY64_CONVERSION_FORM | RATIONAL_CONVERSION_FORM) {
+                    self.write("((");
+                    self.normalize_expr(&args[0].expr);
+                    self.write(if func == BINARY64_CONVERSION_FORM { ") 셈수로)" } else { ") 나눔수로)" });
+                    return;
+                }
                 if func == PROGRESSION_RANGE_FORM {
                     self.write("((");
                     for (index, arg) in args.iter().enumerate() {
@@ -1137,17 +1168,22 @@ impl Normalizer {
                 self.write("]");
             }
             ExprKind::Infix { left, op, right } => {
-                let left_pipe = matches!(left.kind, ExprKind::Pipe { .. });
-                if left_pipe { self.write("("); }
+                let power = op == "^";
+                let parenthesize_left = matches!(left.kind, ExprKind::Pipe { .. })
+                    || (power && (matches!(left.kind, ExprKind::Infix { .. })
+                        || matches!(&left.kind, ExprKind::Literal(Literal::ExactDecimal { spelling, .. })
+                            if spelling.starts_with('-'))));
+                if parenthesize_left { self.write("("); }
                 self.normalize_expr(left);
-                if left_pipe { self.write(")"); }
+                if parenthesize_left { self.write(")"); }
                 self.write(" ");
                 self.write(op);
                 self.write(" ");
-                let right_pipe = matches!(right.kind, ExprKind::Pipe { .. });
-                if right_pipe { self.write("("); }
+                let parenthesize_right = matches!(right.kind, ExprKind::Pipe { .. })
+                    || (power && matches!(right.kind, ExprKind::Infix { .. }));
+                if parenthesize_right { self.write("("); }
                 self.normalize_expr(right);
-                if right_pipe { self.write(")"); }
+                if parenthesize_right { self.write(")"); }
             }
             ExprKind::Suffix { value, at } => {
                 self.normalize_expr(value);
@@ -1444,6 +1480,7 @@ impl Normalizer {
         match lit {
             Literal::Int(n) => self.write(&n.to_string()),
             Literal::Fixed64(f) => self.write(&f.canonical_decimal_text()),
+            Literal::ExactDecimal { spelling, .. } | Literal::Binary64 { spelling, .. } => self.write(spelling),
             Literal::Bool(b) => self.write(if *b { "참" } else { "거짓" }),
             Literal::Atom(a) => {
                 self.write("#");

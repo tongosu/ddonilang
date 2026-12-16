@@ -774,6 +774,38 @@ impl ExactNumeric {
 }
 
 impl EvalContext<'_> {
+    pub(super) fn convert_number(&self, source: &Value, to_binary64: bool) -> Result<Value, EvalError> {
+        use ddonirang_core::binary64::Binary64Value;
+        use ddonirang_core::exact_unit::ExactUnitValue;
+        let (ratio, dim) = match source {
+            Value::Binary64(value) if to_binary64 => return Ok(Value::Binary64(*value)),
+            Value::Binary64(value) => (value.exact_ratio(), value.dim()),
+            Value::ExactUnit(unit) if to_binary64 => (unit.magnitude().clone(), unit.dim()),
+            Value::Rational(value) if to_binary64 => (value.ratio().clone(), ddonirang_core::UnitDim::NONE),
+            Value::Fixed64(value) => (ExactNumeric::from_fixed64(*value).value, ddonirang_core::UnitDim::NONE),
+            Value::Unit(unit) => (ExactNumeric::from_fixed64(unit.value).value, unit.dim),
+            _ => return Err("변환할 수 크기 또는 수의 씨가 맞지 않습니다".to_string().into()),
+        };
+        self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[ratio.numer(), ratio.denom()], &[])?;
+        if to_binary64 {
+            return Binary64Value::from_exact(&ratio, dim).map(Value::Binary64).map_err(EvalError::Binary64Conversion);
+        }
+        if dim.is_dimensionless() {
+            self.check_v12_exact_rational_bound(&ratio)?;
+            Ok(make_rational_pack_from_big_rational(&ratio))
+        } else {
+            ExactUnitValue::from_canonical(ratio, dim).map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error)
+        }
+    }
+
+    pub(super) fn check_v12_exact_rational_bound(&self, value: &BigRational) -> Result<(), EvalError> {
+        use ddonirang_numeric::exact_decimal::{within_exact_component_bits, V12_EXACT_COMPONENT_BITS};
+        if !within_exact_component_bits(value, V12_EXACT_COMPONENT_BITS) {
+            return Err(EvalError::ExactRationalValueLimit);
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_exact_rational_power(
         &self,
         mut base: BigRational,
@@ -1016,3 +1048,28 @@ fn exact_numeric_to_value(value: ExactNumeric, prefer_rational: bool) -> Value {
     }
 }
 
+
+// Fixed generic software path. The lock pins the code and the numeric profile
+// distinguishes saved states and input records that use these functions.
+pub(super) fn binary64_transcendental(
+    operation: &str,
+    input: ddonirang_core::binary64::Binary64Value,
+) -> Result<ddonirang_core::binary64::Binary64Value, EvalError> {
+    use ddonirang_core::binary64::{Binary64ArithmeticError, Binary64Value};
+    use ddonirang_core::UnitDim;
+    let required = if matches!(operation, "sin" | "cos") { UnitDim::ANGLE } else { UnitDim::NONE };
+    if !input.dim().is_dimensionless() && input.dim() != required {
+        return Err(unit_error(UnitError::DimensionMismatch { left: input.dim(), right: required }));
+    }
+    // FIXED64_LINT_ALLOW: pinned software functions consume finite binary64 bits.
+    let value = f64::from_bits(input.bits());
+    let result = match operation {
+        "sin" => libm::sin(value),
+        "cos" => libm::cos(value),
+        "ln" if value > 0.0 => libm::log(value),
+        "ln" => return Err(EvalError::Binary64Arithmetic(Binary64ArithmeticError::Domain)),
+        _ => return Err("8셈수 수식에서 지원하지 않는 함수입니다".to_owned().into()),
+    };
+    Binary64Value::from_bits(result.to_bits(), UnitDim::NONE)
+        .map_err(|_| EvalError::Binary64Arithmetic(Binary64ArithmeticError::Overflow))
+}

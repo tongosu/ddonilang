@@ -48,6 +48,8 @@ enum Channel {
 #[serde(deny_unknown_fields)]
 struct Binding {
     source_profile:String,input_schema:String,channel_registry:String,source_revision:String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    numeric_profile:Option<String>,
     initial_world:String,initial_rng:u64,recording_policy:String,integrity_policy:String,
     madi_hz:u32,dt_raw:i64,channels:BTreeMap<String,Channel>,initial_held:BTreeMap<String,bool>,
 }
@@ -129,6 +131,7 @@ impl ExpectedBinding<'_> {
         macro_rules! binding {
             ($b:expr,$channels:expr)=>{{let b=$b; Binding {
                 source_profile:b.source_profile.clone(),input_schema:b.input_schema.clone(),
+                numeric_profile:Some(crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE.into()),
                 channel_registry:b.channel_registry.clone(),source_revision:b.source_revision.clone(),
                 initial_world:b.initial_world.clone(),initial_rng:b.initial_rng,
                 recording_policy:b.recording_policy.clone(),integrity_policy:b.integrity_policy.clone(),
@@ -205,6 +208,11 @@ impl Frame {
 }
 impl Tape {
     fn validate(&self,expected:&ExpectedBinding<'_>)->Result<(),String> {
+        match self.binding.numeric_profile.as_deref() {
+            Some(crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE) => {}
+            Some(_) => return Err("E_INPUT_TAPE_NUMERIC_PROFILE_MISMATCH: 기록할 때 쓴 수치 판본에서 재생해 주세요.".into()),
+            None => return Err("E_INPUT_TAPE_NUMERIC_PROFILE_REQUIRED: 수치 판본이 없는 기록입니다. 기록할 때 쓴 실행기에서 재생해 주세요.".into()),
+        }
         if self.binding!=expected.binding() {return Err(error("기대 입력 계약과 기록이 다릅니다"));}
         for frame in &self.frames {
             if frame.input.events.len()>MAX_EVENTS || frame.input_digest!=frame.input.digest()? {
@@ -271,8 +279,10 @@ pub(crate) use recovery_response::check_original_finish_response;
 fn decode_logical_archive_tape(contract:&[u8],evidence:&[u8],binding:&logical::LogicalInputBinding)->Result<Tape,String>{
     let expected=ExpectedBinding::Logical(binding);
     let wanted=logical_contract_bytes(binding)?;
-    if contract!=wanted || evidence.first()!=Some(&1){return Err(error("기록 보관 입력 계약이 다릅니다"));}
-    Tape::decode(&evidence[1..],&expected)
+    if evidence.first()!=Some(&1){return Err(error("기록 보관 입력 계약이 다릅니다"));}
+    let tape=Tape::decode(&evidence[1..],&expected)?;
+    if contract!=wanted{return Err(error("기록 보관 입력 계약이 다릅니다"));}
+    Ok(tape)
 }
 const LIVE_STOP_REASON:&str="사용자가 기록을 명시적으로 중단했습니다";
 pub(crate) fn checked_terminal_logical_archive_prefix(contract:&[u8],evidence:&[u8],binding:&logical::LogicalInputBinding,

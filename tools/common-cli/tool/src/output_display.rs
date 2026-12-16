@@ -1,6 +1,9 @@
 //! A3-P1: presentation only. Never stored in world resources or canonical tapes.
 use ddonirang_lang::runtime::Value;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use ddonirang_core::saved_rational::NormalizedRationalValueV1;
+use num_rational::BigRational;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -13,36 +16,62 @@ pub struct OutputDisplay {
 /// Captured only while a typed output is being produced. It is not a wire
 /// type and cannot be reconstructed from the formatted text of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CapturedExactNumber {
+    Scalar(Arc<NormalizedRationalValueV1>),
+    Quantity(ddonirang_core::exact_unit::ExactUnitValue),
+    Approximate(ddonirang_core::binary64::Binary64Value),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CapturedOutput {
     pub(crate) structured: OutputDisplay,
-    pub(crate) integer_rational_text: Option<String>,
+    pub(crate) rational: Option<CapturedExactNumber>,
 }
 
 impl CapturedOutput {
     pub(crate) fn from_value(madi: u64, line_no: i64, text: String, value: &Value) -> Self {
-        let integer_rational_text = match value {
-            Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
+        let rational = match value {
+            Value::Rational(value) => Some(CapturedExactNumber::Scalar(Arc::clone(value))),
+            Value::ExactUnit(value) => Some(CapturedExactNumber::Quantity(value.clone())),
+            Value::Binary64(value) => Some(CapturedExactNumber::Approximate(*value)),
             _ => None,
         };
-        Self { structured: OutputDisplay { madi, line_no, text }, integer_rational_text }
+        Self { structured: OutputDisplay { madi, line_no, text }, rational }
     }
 }
 
-pub(crate) fn record_integer_rationals(
+pub(crate) fn record_rational_overrides(
     rows: &mut BTreeMap<(u64, i64), String>,
     display_outputs: &[OutputDisplay],
-    integer_rational_outputs: &[Option<String>],
+    rational_outputs: &[Option<CapturedExactNumber>],
+    include_approximate: bool,
+    present: impl Fn(&BigRational) -> Option<String>,
 ) {
-    for (row, value) in display_outputs.iter().zip(integer_rational_outputs) {
+    for (row, value) in display_outputs.iter().zip(rational_outputs) {
         let key = (row.madi, row.line_no);
-        match value {
-            Some(text) => { rows.insert(key, text.clone()); }
+        let presentation = match value {
+            Some(CapturedExactNumber::Scalar(value)) => present(value.ratio()),
+            Some(CapturedExactNumber::Quantity(value)) => present(value.magnitude())
+                .map(|number| format!("{number}@{}", value.human_unit())),
+            Some(CapturedExactNumber::Approximate(value)) if include_approximate =>
+                Some({
+                    let number = value.number_text();
+                    let human = number.strip_suffix(".0").unwrap_or(&number);
+                    match value.canonical_unit() {
+                        Some(unit) => format!("≈{human}@{unit}"),
+                        None => format!("≈{human}"),
+                    }
+                }),
+            Some(CapturedExactNumber::Approximate(_)) | None => None,
+        };
+        match presentation {
+            Some(text) => { rows.insert(key, text); }
             None => { rows.remove(&key); }
         }
     }
 }
 
-pub(crate) fn retain_integer_rationals(
+pub(crate) fn retain_rational_overrides(
     rows: &mut BTreeMap<(u64, i64), String>,
     retained: &[OutputDisplay],
 ) {
@@ -50,7 +79,7 @@ pub(crate) fn retain_integer_rationals(
     rows.retain(|key, _| current.contains(key));
 }
 
-pub(crate) fn integer_rational_overrides(
+pub(crate) fn rational_overrides_by_line(
     rows: &BTreeMap<(u64, i64), String>,
     retained: &[OutputDisplay],
 ) -> BTreeMap<i64, String> {

@@ -1,0 +1,18 @@
+{
+  "version": "v0.11.0",
+  "status": "CANDIDATE_TRANSITION_RESEALED_DELTA_REVIEW_PENDING",
+  "internal_normative_basis": [
+    "v25.160.0",
+    "v25.161.0",
+    "v25.162.0"
+  ],
+  "manifest_sha256": "60675a6c4f096f9fb00b6647387fb9040b4a18cd18758c97a523147f6108085b",
+  "inventory_sha256": "33d3c7b0201a8a7918fda402e08a09c5d2cfdea716abe8b0dc0f419f2e04dadc",
+  "base_version": "v0.10.0",
+  "base_seal_sha256": "364c8625272ea582c05d6969408e8048c67405068d49729d5891402df880a01b",
+  "pre_transition_current_sha256": "d2068e516e585bc0a233b93198355b81bb5eec642d7c8163bb44bec6b270728d",
+  "current_sha256": "6df88c8171ac9d1768482f4a88c00d3c9a3600be0dcb6d3b6354008ece03df55",
+  "product_tests": "NOT_RUN",
+  "previous_candidate_seal_sha256": "7f5218495da4133d76557856165dce1510d697bade0a1bab324b4d8fab1cd3d0",
+  "corrections_review_sha256": "3bac9455508acac7f0862099ae433c1158aae4ae238e092ae8ed9939d8e2dc2a"
+}

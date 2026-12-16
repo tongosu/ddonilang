@@ -814,7 +814,12 @@ fn consumer(text:&str)->ProjectArtifact{
 struct PublicCallableOriginalPrepareV4 {
     original_project_json_utf8:String,original_source_path:String,ddl_source:super::FirstCallableDdlSource,
     surfaces:Vec<PublicCallableSurfaceV4>,revision_hex:String,
+    #[serde(default)]
+    bundle: Option<OriginalDdlBundleName>,
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OriginalDdlBundleName { name: String, version: String }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PublicCallableSurfaceV4 {public_name:String,surface:String,pins:Vec<(String,String,String)>}
@@ -869,7 +874,10 @@ pub(crate) fn prepare_public_callable_original_diagnostic(raw:&str,
         public_name:row.public_name,surface:row.surface,pins:row.pins}).collect();
     let export=original.produce_public_callable_ddl_diagnostic(module.id.as_str(),surfaces,
         &request.ddl_source.text,&request.ddl_source.path,diagnostic)?;
-    let record=super::PublicCallableOriginalRecordV4::from_export(&export,&request.original_source_path)?;
+    let mut record=super::PublicCallableOriginalRecordV4::from_export(&export,&request.original_source_path)?;
+    if let Some(bundle) = request.bundle {
+        record.name_bundle(bundle.name, bundle.version)?;
+    }
     // Roundtrip through the same exact recorded owner used by a future process;
     // no second producer/entropy call is used for the check.
     record.restore()?;record.save()
@@ -1073,10 +1081,23 @@ fn r28_v4_rejects_profile_owner_and_mixed_wire_tampering(){
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PublicCallablePrepareV4 {original_record_json_utf8:String,consumer_project_json_utf8:String,consumer_source_path:String,revision_hex:String}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledGajiPrepareV1 {
+    project_source: crate::local_project::VirtualProjectSource,
+    revision_hex: String,
+}
 pub(super) fn prepare_public_callable_product(raw:&str,
     mut diagnostic:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>)->Result<String,String>{
     if raw.len()>16_000_000{return Err("E_SOURCE_SAVE_REQUEST_LIMIT".into());}
     let strict:super::StrictValue=serde_json::from_str(raw).map_err(|_|"E_SOURCE_SAVE_REQUEST_FIELDS")?;
+    if strict.0.get("project_source").is_some() {
+        let request: InstalledGajiPrepareV1 = serde_json::from_value(strict.0).map_err(|_| "E_SOURCE_SAVE_REQUEST_FIELDS")?;
+        let revision = bytes(&request.revision_hex, false)?;
+        let artifact = super::PublicCallableProjectArtifactV4::create_from_locked_gaji(request.project_source)?;
+        let owned = crate::project_revision_envelope_supply::admit_fresh_public_callable_project_diagnostic(artifact, diagnostic)?;
+        return Source::prepare(&owned, &[], &revision)?.artifact();
+    }
     let request:PublicCallablePrepareV4=serde_json::from_value(strict.0).map_err(|_|"E_SOURCE_SAVE_REQUEST_FIELDS")?;
     let revision=bytes(&request.revision_hex,false)?;
     let original=super::PublicCallableOriginalRecordV4::open(&request.original_record_json_utf8)?;

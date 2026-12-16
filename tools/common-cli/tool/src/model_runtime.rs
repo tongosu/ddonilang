@@ -193,6 +193,14 @@ pub fn backend_descriptor_json() -> JsonValue {
 }
 
 pub fn runtime_build_identity_json() -> JsonValue {
+    let mut identity = legacy_runtime_build_identity_json();
+    identity["schema"] = "ddn.model_runtime_build_identity.candidate.v2".into();
+    identity["engine"] = crate::reproduction_identity::engine();
+    identity["source_profile"] = crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY.into();
+    identity
+}
+
+fn legacy_runtime_build_identity_json() -> JsonValue {
     json!({
         "schema": "ddn.model_runtime_build_identity.candidate.v1",
         "package": env!("CARGO_PKG_NAME"),
@@ -488,13 +496,25 @@ pub fn verify_execution_report(report: &JsonValue) -> JsonValue {
         .get("backend_capability_set_hash")
         .and_then(JsonValue::as_str)
         != Some(hash_json(&descriptor["capabilities"]).as_str())
-        || receipt.get("runtime_build_identity") != Some(&runtime_build_identity_json())
     {
         return verification_failure(
             "E_MODEL_RECEIPT_RUNTIME_BINDING_MISMATCH_CANDIDATE",
             "receipt의 풀이 능력 또는 runtime build 결속이 일치하지 않습니다",
         );
     }
+    let runtime_identity = receipt.get("runtime_build_identity");
+    let reproduction_status = if runtime_identity == Some(&runtime_build_identity_json()) {
+        "engine_conditions_verified"
+    } else if runtime_identity == Some(&legacy_runtime_build_identity_json()) {
+        // A historical receipt can corroborate stored results, with the exact
+        // historical engine, data tables and numeric profile still unknown.
+        "unknown_legacy"
+    } else {
+        return verification_failure(
+            "E_MODEL_RECEIPT_RUNTIME_BINDING_MISMATCH_CANDIDATE",
+            "영수증의 실행기·글판·Unicode·수치 판이 현재 실행 조건과 다릅니다",
+        );
+    };
     let bindings = &report["execution_bindings"];
     if bindings["program_source_hash"] != receipt["program_source_hash"]
         || bindings["canonical_program_hash"] != receipt["canonical_program_hash"]
@@ -655,6 +675,7 @@ pub fn verify_execution_report(report: &JsonValue) -> JsonValue {
         "receipt_hash": declared_receipt_hash,
         "post_state_hash": committed_state_hash,
         "verified_replay_capsule_hash": capsule_hash,
+        "reproduction_status": reproduction_status,
     })
 }
 
@@ -677,6 +698,10 @@ fn replay_identity_projection(report: &JsonValue) -> JsonValue {
         "public_observations": report["public_observations"],
     });
     if let Some(time)=report.get("time_execution"){value["time_execution"]=time.clone();}
+    let runtime = &report["receipt"]["runtime_build_identity"];
+    if runtime["schema"] == "ddn.model_runtime_build_identity.candidate.v2" {
+        value["runtime_build_identity"] = runtime.clone();
+    }
     value
 }
 
@@ -2104,28 +2129,12 @@ fn unit_scale(unit: Option<&str>) -> Result<BigRational, String> {
 }
 
 fn exact_unit_scale_atom(symbol: &str) -> Result<BigRational, String> {
-    let ratio = |numerator: i64, denominator: i64| {
-        BigRational::new(BigInt::from(numerator), BigInt::from(denominator))
-    };
-    match symbol {
-        "m" | "s" | "초" | "kg" | "rad" | "px" | "K" | "m/s" | "mps" | "m/s^2" | "N" | "KRW"
-        | "USD" | "mol" => Ok(BigRational::one()),
-        "mm" => Ok(ratio(1, 1_000)),
-        "cm" => Ok(ratio(1, 100)),
-        "km" => Ok(BigRational::from_integer(BigInt::from(1_000))),
-        "inch" => Ok(ratio(127, 5_000)),
-        "ft" => Ok(ratio(381, 1_250)),
-        "평" => Ok(ratio(3_305_785, 1_000_000)),
-        "us" => Ok(ratio(1, 1_000_000)),
-        "ms" | "g" => Ok(ratio(1, 1_000)),
-        "min" => Ok(BigRational::from_integer(BigInt::from(60))),
-        "h" => Ok(BigRational::from_integer(BigInt::from(3_600))),
-        "kmh" => Ok(ratio(5, 18)),
-        "C" | "F" => Err(format!("affine 단위 '{symbol}' 변환은 OPEN입니다")),
-        _ => Err(format!(
-            "단위 '{symbol}'의 정밀 환산계수는 #정밀 풀이방법에 봉인되지 않았습니다"
-        )),
-    }
+    let unit = unit_spec_from_symbol(symbol).ok_or_else(|| format!(
+        "단위 '{symbol}'의 정밀 환산계수는 #정밀 풀이방법에 봉인되지 않았습니다"
+    ))?;
+    let (numerator, denominator) = unit.linear_scale_ratio()
+        .ok_or_else(|| format!("affine 단위 '{symbol}' 변환은 OPEN입니다"))?;
+    Ok(BigRational::new(BigInt::from(numerator), BigInt::from(denominator)))
 }
 
 fn combine_units(left: Option<&str>, right: Option<&str>, operator: &str) -> Option<String> {

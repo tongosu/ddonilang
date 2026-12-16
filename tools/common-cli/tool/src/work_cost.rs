@@ -630,6 +630,7 @@ pub fn literal_registry_key(literal: &Literal) -> &'static str {
     match literal {
         Literal::Int(_) => "literal.int",
         Literal::Fixed64(_) => "literal.fixed64",
+        Literal::ExactDecimal { .. } | Literal::Binary64 { .. } => "literal.fixed64",
         Literal::String(_) => "literal.string",
         Literal::Bytes(_) => "literal.bytes",
         Literal::Bool(_) => "literal.bool",

@@ -50,7 +50,7 @@ pub fn static_types_compatible(left: &StaticType, right: &StaticType) -> bool {
 pub fn type_ref_kind(type_ref: &TypeRef) -> StaticType {
     match type_ref {
         TypeRef::Named(name) => match name.as_str() {
-            "수" | "셈수" | "바른수" | "큰바른수" | "나눔수" => StaticType::Number,
+            "수" | "셈수" | "8셈수" | "바른수" | "큰바른수" | "나눔수" => StaticType::Number,
             "글" | "이름씨" => StaticType::Text,
             "바이트열" => StaticType::Bytes,
             "참거짓" | "논" => StaticType::Bool,
@@ -66,7 +66,7 @@ pub fn type_ref_kind(type_ref: &TypeRef) -> StaticType {
 
 pub fn literal_kind(value: &Literal) -> StaticType {
     match value {
-        Literal::Int(_) | Literal::Fixed64(_) => StaticType::Number,
+        Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } | Literal::Binary64 { .. } => StaticType::Number,
         Literal::String(_) | Literal::Atom(_) => StaticType::Text,
         Literal::Bool(_) => StaticType::Bool,
         Literal::None => StaticType::None,
@@ -94,8 +94,8 @@ pub fn infix_result(left: &StaticType, op: &str, right: &StaticType) -> Result<S
         }
         "==" | "!=" | "<" | "<=" | ">" | ">=" => Ok(Bool),
         "+" if left == &Text && right == &Text => Ok(Text),
-        "+" | "-" | "*" | "/" if left == &Number && right == &Number => Ok(Number),
-        "+" | "-" | "*" | "/" if left != &Unknown && right != &Unknown => Err(Arithmetic),
+        "+" | "-" | "*" | "/" | "^" if left == &Number && right == &Number => Ok(Number),
+        "+" | "-" | "*" | "/" | "^" if left != &Unknown && right != &Unknown => Err(Arithmetic),
         _ => Ok(Unknown),
     }
 }

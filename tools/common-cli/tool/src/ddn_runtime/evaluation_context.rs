@@ -398,6 +398,11 @@ impl<'a> EvalContext<'a> {
         let result = eval_exact_numeric_infix(op, left, right)?;
         if let Some(value) = &result {
             self.charge_big_number_parts(&[value])?;
+            if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                if let Value::Rational(rational) = value {
+                    self.check_v12_exact_rational_bound(rational.ratio())?;
+                }
+            }
         }
         Ok(result)
     }
@@ -1369,6 +1374,30 @@ impl<'a> EvalContext<'a> {
             }
         }
         match &value {
+            Value::Binary64(number) => {
+                if let Some(spec) = parse_resource_unit_tag(name) {
+                    if number.dim() != spec.dim {
+                        return Err(unit_error(UnitError::DimensionMismatch { left: number.dim(), right: spec.dim }));
+                    }
+                }
+                self.patch_ops.push(PatchOp::SetResourceValue {
+                    tag: name.to_owned(), value: ResourceValue::Binary64V1(*number),
+                });
+                self.resources.insert(name.to_owned(), value);
+            }
+            Value::ExactUnit(unit) => {
+                if let Some(spec) = parse_resource_unit_tag(name) {
+                    if unit.dim() != spec.dim {
+                        return Err(unit_error(UnitError::DimensionMismatch {
+                            left: unit.dim(), right: spec.dim,
+                        }));
+                    }
+                }
+                self.patch_ops.push(PatchOp::SetResourceValue {
+                    tag: name.to_owned(), value: ResourceValue::ExactUnitV1(unit.clone()),
+                });
+                self.resources.insert(name.to_owned(), value);
+            }
             Value::SourceReadRef(_) => { return Err(super::source_snapshot_calls::reference_escape()); }
             Value::SumBranch {..} => return Err("고름씨 갈래값은 자원에 대입할 수 없습니다".to_string().into()),
             Value::FrozenSubjectViewV1(_) => return Err("E_VC04_READ_SNAPSHOT_ESCAPE".to_string().into()),

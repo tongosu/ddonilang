@@ -72,7 +72,10 @@ pub(crate) fn verify_saved_dependency_supply_with_text(
     owned: &crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,
     text: Option<&VerifiedSavedProjectText<'_>>,
 ) -> Result<VerifiedSavedDependencySupply,String> {
-    if !cfg!(feature="v2-shared-modules") { return Err(missing("이 제품은 고정 helper 저장 공급을 지원하지 않습니다")); }
+    let installed_ddl = owned.sources().public_callable_artifact().is_some_and(|artifact| artifact.has_installed_gaji());
+    if !cfg!(feature="v2-shared-modules") && !installed_ddl {
+        return Err(missing("이 제품은 고정 helper 저장 공급을 지원하지 않습니다"));
+    }
     let saved=owned.sources().saved();
     let source=saved.source();
     let profile=project_source_profile(source,Some(&owned.project().source_profile)).map_err(error)?;
@@ -82,7 +85,7 @@ pub(crate) fn verify_saved_dependency_supply_with_text(
     let lock=build_project_gaji_lock(source.clone(),true).map_err(error)?;
     if lock.packages.is_empty() { return Err(missing("외부 요구의 고정 package 목록이 없습니다")); }
     let root=source.files.iter().find(|file|file.path==source.root_path).ok_or_else(||missing("뿌리 원문이 없습니다"))?;
-    let metadata=v25_package_metadata_roles(&root.utf8_text).map_err(error)?;
+    let metadata=crate::authored_project::v25_authored_metadata_roles(&owned.project().source_snapshot,&root.utf8_text)?;
     for file in &source.files {
         match file.role.as_str() {
             "root" | "ddn_source" => {},

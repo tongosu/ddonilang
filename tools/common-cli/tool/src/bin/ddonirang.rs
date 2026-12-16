@@ -2156,7 +2156,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 return execute_control_input(&command, &source);
             }
             let prepared = prepare_host_resources_for_cli(&command.host_resources, &outputs)?;
-            let mut human_integer_overrides = std::collections::BTreeMap::new();
+            let mut human_rational_overrides = std::collections::BTreeMap::new();
             let summary = if let Some(entry) = &command.bogae_entry {
                 ddonirang_tool::runtime_surface::run_summary_with_bogae_entry(
                     &source,&path,command.requested_madi,&command.source_profile,entry,
@@ -2169,11 +2169,11 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                     Some(&command.source_profile),
                     prepared,
                 )
-            } else if !command.json_stdout && command.source_profile == "v1-core-v25-ja-base-r1" {
-                ddonirang_tool::runtime_surface::run_j1_summary_for_human_output(
-                    &source, &path, command.requested_madi,
+            } else if !command.json_stdout {
+                ddonirang_tool::runtime_surface::run_summary_for_human_output(
+                    &source, &path, command.requested_madi, &command.source_profile,
                 ).map(|(summary, overrides)| {
-                    human_integer_overrides = overrides;
+                    human_rational_overrides = overrides;
                     summary
                 })
             } else {
@@ -2190,7 +2190,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             let output = if command.json_stdout {
                 summary_json.clone()
             } else {
-                human_run_output_with_overrides(&summary, &human_integer_overrides)?
+                human_run_output_with_overrides(&summary, &human_rational_overrides)?
             };
             publish_invocation_artifacts(
                 &command.host_resources,

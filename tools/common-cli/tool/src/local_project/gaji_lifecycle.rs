@@ -328,6 +328,9 @@ pub(super) fn install_artifact_into_source(
             path,
             role: if file.path == "gaji.toml" {
                 "gaji_manifest".to_string()
+            } else if file.path == super::gaji_ddl_lock::CATALOG_PATH
+                || (file.path.starts_with("ddl/") && (file.path.ends_with(".ddl") || file.path.ends_with(".detjson"))) {
+                "metadata".to_string()
             } else {
                 "ddn_source".to_string()
             },

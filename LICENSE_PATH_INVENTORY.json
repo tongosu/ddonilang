@@ -114,24 +114,24 @@
     },
     {
       "basis": "LICENSE_SCOPE.md",
-      "bytes": 1872,
+      "bytes": 1476,
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "path": "STATUS.en.md",
-      "sha256": "579d6620e9c89d89f80122ae1bd009ef819ff91216a2aaf62d07ec379e19492a"
+      "sha256": "3b99a7376f7b646beb9e6090e6244661f625598160cf5c7553a4268aeaa1ee82"
     },
     {
       "basis": "LICENSE_SCOPE.md",
-      "bytes": 2300,
+      "bytes": 1691,
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "path": "STATUS.ja.md",
-      "sha256": "5a71d8d35ab883d5df23ccdf5cc5101a1fe520edc3824420903f49034e54d360"
+      "sha256": "1cfbf0c48385cd5a57f1ac8b2b9503996056c24ad312af48dd3e8126d7dc5ffa"
     },
     {
       "basis": "LICENSE_SCOPE.md",
-      "bytes": 16307,
+      "bytes": 16162,
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "path": "STATUS.md",
-      "sha256": "c34df8551bcd14c4e314eef4b1b14cb7f32c34502ce919658c3534670516cb65"
+      "sha256": "6fea20819d859c6a96bbdb87d6e730d257f4cdb95ebfe8a0bfa4fd958328cad1"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -345,45 +345,45 @@
     },
     {
       "basis": "LICENSE_SCOPE.md",
-      "bytes": 25485,
+      "bytes": 26084,
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "path": "docs/guide/README.md",
-      "sha256": "9e742a200ce5bc5f2dc6ee47ec909a543ad482708a474acca3b3819f28ba9fae"
+      "sha256": "c4a64799a83645f8eaddd439db0563575955e01be6a90ccb6968fa9c66b5196e"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 8450,
+      "bytes": 8663,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "gaji/distributions/ddn/exports.ddn",
-      "sha256": "2557b00d5172573287d18110f630dd53787633209c7c8170fdf340a90e321446"
+      "sha256": "a4542caa46045519c5918592c2882ebfb334b81263c06913e73d73f5466b3ef2"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 15885,
+      "bytes": 9565,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "gaji/linear_algebra/ddn/exports.ddn",
-      "sha256": "75506b6d09ea18b627b366f9cdccda4be7134c5f9ae4468ebef8115de5e17172"
+      "sha256": "1c450caef777c3ad173f5271e7d86a9da78c15c69fdf10febd362f52e52260aa"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 26163,
+      "bytes": 27431,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "gaji/numerical_integration/ddn/exports.ddn",
-      "sha256": "1fb714265a25411d85aef3f8b2d5785750f35999a18bc02b60f92c8f9c4c951d"
+      "sha256": "4e81e8abde210bc02071d2390886f51bd8fc05a29a3ed3b51f60008111656684"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 2279,
+      "bytes": 2721,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "gaji/phys/pendulum/ddn/exports.ddn",
-      "sha256": "6ba45ba10d5566d860b3930bfc0b5eb292d907428f81d72fb16887de6561c337"
+      "sha256": "a62f51c9e25e0a9236ef6deff8ba97467d57535387caff738e88f230f092d5fc"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 1571,
+      "bytes": 1486,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "gaji/physical_constants/ddn/exports.ddn",
-      "sha256": "55cedbb18c31be9e115782e90e976fc7af4d0ba8ffe25d7e29007c8a48973dbb"
+      "sha256": "519ce7368fbd2eebd5bb98d2048b65a12a29676deeb6ba419526da8ef6c8e137"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -2402,6 +2402,48 @@
       "sha256": "814f52757d6364b5d9ab60873a3988fd9871e2de292dd185610a6eedb492f81a"
     },
     {
+      "basis": "LICENSE_SCOPE.md",
+      "bytes": 7940,
+      "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
+      "path": "publish/spec/v0.11.0/README.md",
+      "sha256": "7dcdb83c27bd164a6f46a404768843458d449fb706fa9d5c4d0a0d01f71a5cd5"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md",
+      "bytes": 584,
+      "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
+      "path": "publish/spec/v0.11.0/SPEC_CONTENT_SHA256_v0.11.0.json",
+      "sha256": "33d3c7b0201a8a7918fda402e08a09c5d2cfdea716abe8b0dc0f419f2e04dadc"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md",
+      "bytes": 457,
+      "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
+      "path": "publish/spec/v0.11.0/SPEC_MANIFEST_v0.11.0.md",
+      "sha256": "60675a6c4f096f9fb00b6647387fb9040b4a18cd18758c97a523147f6108085b"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md",
+      "bytes": 920,
+      "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
+      "path": "publish/spec/v0.11.0/SPEC_SEAL_v0.11.0.json",
+      "sha256": "91a3f7ff76ccf7256a8b95f1ea6208119c1ea5bf43d5a996efe9ae67d647ea99"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md",
+      "bytes": 1362,
+      "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
+      "path": "publish/spec/v0.11.0/바뀐점.md",
+      "sha256": "fdb0de03fc53a7e0f1a2cf091d3441bdc52681de93e3ab24d6fdcad6012690f7"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md",
+      "bytes": 1575,
+      "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
+      "path": "publish/spec/v0.11.0/원문이관.md",
+      "sha256": "339ec3c7dea61f81ae4ade8ab71bf317cbf94e27c7354763383269adbd76d0b1"
+    },
+    {
       "basis": "LICENSE_PATH_INVENTORY.json: 동일 바이트",
       "bytes": 5907,
       "license_scope": "CC-BY-4.0 for project-authored general documentation",
@@ -3753,13 +3795,6 @@
       "sha256": "bb47ced4490346425502facfbd5f51cfc9cdfda34feadfc828caa569572dd0db"
     },
     {
-      "basis": "LICENSE_SCOPE.md development tooling and UI source",
-      "bytes": 2672,
-      "license_scope": "Apache-2.0",
-      "path": "solutions/seamgrim_ui_mvp/tools/rebuild_v111_workbench.py",
-      "sha256": "951c52dc05caf00824be07dbfe8acbcbb8578725292cd4755b820ead6c0ed84e"
-    },
-    {
       "basis": "publish/development/FILE_INVENTORY.json: 동일 바이트",
       "bytes": 251,
       "license_scope": "기존 프로젝트·파일별 조건 및 제3자 고지 유지",
@@ -4545,10 +4580,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 73480,
+      "bytes": 75176,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/seamgrim_runtime_state.js",
-      "sha256": "31f24137996e12389af969eaa08b5c744b786c0ce26a9ee7e5c9a145276627ac"
+      "sha256": "4a38eb41e37890fe7e5967fd731460846b77a3c57a6fa637f9a357c5a3c87111"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -4909,10 +4944,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 9302,
+      "bytes": 9610,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/wasm_ddn_wrapper.js",
-      "sha256": "12a417e1a0b61ba5602edac5190a260f16e762dd35a868cfdb71b377ddd5949a"
+      "sha256": "4e2db2d511646f6e3bed607a0595c92387ce4ef1b7f1d31a3b9f3eec4eec3591"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -5094,19 +5129,19 @@
       "bytes": 53278,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/index.html",
-      "sha256": "d201cb9317e8ebe66cc02c1db6f06960cec3f12a3e1e9eaaff99c20ebe43fc78"
+      "sha256": "da551eb6a446177b0fd96c848d5744ef4412104f0f822a73cc45b6028b01b450"
     },
     {
-      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 563,
-      "license_scope": "Apache-2.0",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/inquiry_flow.css",
       "sha256": "ac25d462b18a2bd58352ee022b54e9c378bfea4bd8a8db26cf727e3dc6a556d5"
     },
     {
-      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 5284,
-      "license_scope": "Apache-2.0",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/learning_web_flow.mjs",
       "sha256": "20c700b08bda78242bdfa288e8df2d777a741073a5c560bf58a5185904f9b116"
     },
@@ -5272,16 +5307,16 @@
       "sha256": "2054630469c5e9a9d2c775f28671180fb4ae5deabffd868e26f946f23eb693f2"
     },
     {
-      "basis": "LICENSE_SCOPE.md development tooling and UI source",
-      "bytes": 14436,
-      "license_scope": "Apache-2.0",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 14791,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/screen_r1.css",
-      "sha256": "a5c0899995e6eb890122bb3ae26492a8c7a44b6c4d865f6fa6f4617b11f10586"
+      "sha256": "0030b0316f6d823c62d04cdda9caceb1f338ed1d6c95223df123a8f61f65c2d2"
     },
     {
-      "basis": "LICENSE_SCOPE.md development tooling and UI source",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 1139,
-      "license_scope": "Apache-2.0",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/screen_r1_tokens.css",
       "sha256": "d9d720eb12195f65f3129a4d7402eccc8f8aa216ddc1b64c92f52df6d1dd2199"
     },
@@ -5336,10 +5371,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 233684,
+      "bytes": 238050,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/workbench.js",
-      "sha256": "f832b99be7be8ecb0fe093e1a135cd6984b2ea430689b8628e327f45b54e5350"
+      "sha256": "f061ee0150610cb7556b2e2a634387715dfff83c3c3fc1bdd70f24dfcc1c9317"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15661,10 +15696,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 45574,
+      "bytes": 45591,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/Cargo.lock",
-      "sha256": "637239261743e093a131734e66d3e13cbaabb8cec405b227568de96baec400af"
+      "sha256": "438c6ad22d384c71bc37b2203088cbb2e9727b86b484f18b291b8bac38be6288"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15675,10 +15710,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 396,
+      "bytes": 417,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/Cargo.toml",
-      "sha256": "6388712b54ea4506964928560ac066b8cf737dc8276608e1dc13b22af34b7f10"
+      "sha256": "9ac9686a58703e0214a0373c2fc1e24cf837d05c3319b0917891cdab13e62eb7"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15696,6 +15731,13 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 4237,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/core/src/binary64.rs",
+      "sha256": "1a917c090cc2030f6af7478ad70ae1b39b0388bdbe501b153795cf49283e56e3"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 12944,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/src/bytes.rs",
@@ -15710,10 +15752,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 33785,
+      "bytes": 34219,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/src/commit_canon.rs",
-      "sha256": "0db26c5789d8f2f29b829f40f4c25e5285e519caaf281f3162d39a353af4caad"
+      "sha256": "08b48d674c2a0fb02549809427b7879e6304485bfa01d1afe4642a999aee18d3"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15728,6 +15770,13 @@
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/src/engine.rs",
       "sha256": "b6e989c18930651852bd98b90e2af22731e34d43742d5b4c392762e814278151"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 8811,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/core/src/exact_unit.rs",
+      "sha256": "f4ef7ad467bf83cc78a22b2920e9bd57270bdc9ae981e4ea47ebb11a4f9882e0"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15759,10 +15808,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 3755,
+      "bytes": 3810,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/src/lib.rs",
-      "sha256": "228124ae2e35a30305644a98719844729160ef307c723e1b84d186884772eaf1"
+      "sha256": "372a94b6246a01f75cb2fde227725000fa9f6c541de140037015cbdeb22d52cd"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15815,10 +15864,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 115541,
+      "bytes": 117286,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/src/platform.rs",
-      "sha256": "a499df89dc375b36a55ed9cb80d9f7a724ca9b4a37fde9dca4e1ebbfc04eb0e5"
+      "sha256": "517ce35acc8cf7052c8c3b777cae09af3539931d36cb27c80b5ef9495b0badb1"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15934,10 +15983,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 28525,
+      "bytes": 29411,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/core/src/units.rs",
-      "sha256": "04d25f0466ca601c05388fb5967e7ec48f9df2aa2f4df473213419f5b5cd5ddc"
+      "sha256": "33806b55164a5c8ccde64bddb53e71aef63ab7d4ffe87bc38e9ee44a04a0331e"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -15990,10 +16039,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 37568,
+      "bytes": 37948,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/ast.rs",
-      "sha256": "a2f6817e00e89d77c058ea8f903ec325556344210c904cb6303cd66eebc350fe"
+      "sha256": "239423e9ce93a6a3e00587d9f1093d108227d67c664c515f5d24c0487fce8357"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16004,10 +16053,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 72328,
+      "bytes": 72700,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/canonicalizer.rs",
-      "sha256": "06bff7c064e0d0cbca2fbd9ae9575bdadb0191fca0d2c76da660d4b2272cd326"
+      "sha256": "e5409ebade61bc5437a28f45b93b5b1547cf501352f7cbe1616cc86b336fa222"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16074,10 +16123,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 83062,
+      "bytes": 83526,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/lexer.rs",
-      "sha256": "aa6c647189ad8252838754d7d1a7a805101f7ade43a0ea3eb170b88a085e5441"
+      "sha256": "96155fdd2249c42c45552c5fade597235e18663c3ff124a8166efbe02d106a82"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16109,24 +16158,24 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 38120,
+      "bytes": 41207,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/module_directive.rs",
-      "sha256": "356b7c44ce2ec3eba7bd36e01486e9810e0db5ea8007bfd7f5fb114c11680c0f"
+      "sha256": "def1ed329bd22312086607544d0235e8ec9a4623949c1f82e842a990a8caca70"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 32492,
+      "bytes": 35071,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/name_resolution.rs",
-      "sha256": "197191d006db570ef03f14a1d90751ff8571eca44a85ab61d1175b600a4b6308"
+      "sha256": "cc7554d7154dd00195a3fb1934f39b9cc047e0a3695751394d2fdc53b0d7d1d7"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 87482,
+      "bytes": 89481,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/normalizer.rs",
-      "sha256": "2c8f2bdcb9e357bb749b1c15d561ccabb7710599db05f8cd344ea3720951d3ce"
+      "sha256": "f687290b262de7884257973cd4ebe29820fabd3d8c5e2dfd4ecba5424a171db9"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16137,10 +16186,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 163791,
+      "bytes": 164852,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/parser.rs",
-      "sha256": "d87949fb79f6e7b29399e6686e0a2ee541353d733f56bc4080573c0615e6b219"
+      "sha256": "b4aa2bc61e67f0642c790a9650c3a7a900667f7ee23ad940f1c2a58c387708e0"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16151,10 +16200,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 49941,
+      "bytes": 50729,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/parser/callables.rs",
-      "sha256": "8965c0b42832fd20837815a9de6be1c2fc4cb9a35ff2acddad0d8c45f88a026f"
+      "sha256": "ea290dd490f350f7b663adff2466695606a5f235291b599097b8593b51202288"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16165,31 +16214,31 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 76722,
+      "bytes": 77134,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/parser/contracts_literals.rs",
-      "sha256": "c369231f48f49fe8043cef1b5806683807c8d81ca628eb72fad06679e36aaefc"
+      "sha256": "5ac2348e546ab1ffca3788e20c0a18dd5c3e5a5ac3449a240490d33dbdeba1cb"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 84191,
+      "bytes": 84307,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/parser/elaboration.rs",
-      "sha256": "52bfea3f5fe08303affcbed41bccd517145d4dcfff73de4a4188881e6f8de486"
+      "sha256": "8513046fa57ca2547163d98c7d35cc0631cfb0040683866ce156a14735267b1a"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 60689,
+      "bytes": 69612,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/parser/expressions.rs",
-      "sha256": "1b74e390dc9780800dc5f701ce57c6cad2694a1ea3f550829622a5992d875187"
+      "sha256": "d420c9ea67a9290f5d57004992bae9d26d28a5267b5036ba3043ffa470ef9742"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 17884,
+      "bytes": 18011,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/parser/logic_callable.rs",
-      "sha256": "c2f8fb0b4bbe9c82b009b0f0916151043c89bd2cf985e20cc1acd987e89f5299"
+      "sha256": "e4d64488f36926a4abf4940e81ebeb01f7947e67e4df9f3588ea3f53c257f7c4"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16235,10 +16284,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 125090,
+      "bytes": 126889,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/runtime.rs",
-      "sha256": "3ace7a66251752833a33891dde31a35c97576598c961849f63a6112508f046f4"
+      "sha256": "57f9ae88e33b5ab66ac74d4b7627eed91392d2a77c5705afdc6153ed8cc06e93"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16263,10 +16312,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 3651,
+      "bytes": 3733,
       "license_scope": "기존 MIT OR Apache-2.0 유지",
       "path": "tools/common-cli/lang/src/source_types.rs",
-      "sha256": "d781508d25b86a5427e94e15b36def7f72dbc6ee394ef625f90d0e13d5317b55"
+      "sha256": "bb426afeb73d3aefb6cd1e0b5561214a48d693b436e7e104b144d91054e3adb4"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16403,6 +16452,13 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 8894,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/numeric/src/binary64_conversion.rs",
+      "sha256": "1ad84fe2d78766221f948e229d381328ae0ea531e62d37e5c92bd4dc37c76391"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 27256,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/numeric/src/deterministic_rng.rs",
@@ -16410,10 +16466,17 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 16018,
+      "bytes": 4953,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/numeric/src/exact_decimal.rs",
+      "sha256": "c7ae0da9bf6bc8b626db32077e209ccb8c7991f58605639a0811228a4c4d4f68"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 16096,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/numeric/src/lib.rs",
-      "sha256": "f30e85f7a05df3a087cb588129fa67ab859486651a58afbf8b95f3a05d43e136"
+      "sha256": "f0135a3af586350d283e9b6641f9b111bc317af658e202dfa993db34a3d87f7e"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16421,6 +16484,13 @@
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/numeric/src/linear_interval.rs",
       "sha256": "cbbd5129289f775b94179713666daa8651470a4757d1694173f9aa914a291665"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 3429,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/numeric/src/rational_display.rs",
+      "sha256": "e38d4d0f0be23f98c8f9603895f3ee7cac4636454a867606054d687ec8a38290"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16501,10 +16571,24 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 2847,
+      "bytes": 2927,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/Cargo.toml",
-      "sha256": "04747ebf9c832ffe6a3f346964fe17ff15b25720514bd157067457adea7fe813"
+      "sha256": "bb809a095029851ceb364231553c5b71f003f1ccfe111ed57d251e8b79c3ed25"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 1639,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/tool/build.rs",
+      "sha256": "701a50dd51d2575a8eedc1bca9903aff6c17f4edd4d83b7da9cbe19f3a8d499d"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 25217,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/tool/runtime_source_inputs.txt",
+      "sha256": "33cfcdcb32d52b42df932613e7f6b64240fa35a12b883e40d2601d219332d9b1"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16543,17 +16627,17 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 23981,
+      "bytes": 25893,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/authored_bogae/bar.rs",
-      "sha256": "3a95c70a63c6848419ff06c9098d6dcdd01ea493f4e73cc92ae3a244031350a5"
+      "sha256": "8370e4aaa9f84256035104552b4db718b27e192fe23f963e95f6d01e0159f67d"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 35840,
+      "bytes": 37696,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/authored_bogae/xy.rs",
-      "sha256": "5be9f96c2c8055b1713ce504d4f5040a613f0b9056f1a8b3e82e906b0d282d93"
+      "sha256": "ffbeb56e5204a8f01b8bc67151ed2fe7e9a313b6c6b8252852923971deddd8f2"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16578,10 +16662,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 161940,
+      "bytes": 172748,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/authored_project.rs",
-      "sha256": "d98d69cab560b080a5e74ec43d78ef3b0b26074759dbcd9afb6162dcc3e4a165"
+      "sha256": "3d5d05f83c913957469eec42276228dab48d5dfe369d0afee43cabe812108e6f"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16683,10 +16767,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 28389,
+      "bytes": 28454,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/authored_project/registration/resolved_supply/typeproof.rs",
-      "sha256": "ef078f0623ca02c1294e61a445a6e23d5990df52c2c20ee3fea3f8ecb0baf857"
+      "sha256": "86f210d1a376eba3017609d32168ad7f79640220e2d534e4ddfb354b7045c8d9"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16704,10 +16788,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 106991,
+      "bytes": 108029,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/authored_project/source_save.rs",
-      "sha256": "3072174c6f1e00a7179b38a1e314d6fde29a7251b33e28ba928e5805c5f942f2"
+      "sha256": "9c4b133be63fdf376f73411ea4dc8194acac51c0fe75b7150c7beee5c92ebc77"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16746,10 +16830,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 147146,
+      "bytes": 147117,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/bin/ddonirang.rs",
-      "sha256": "954e149451265302747e1779070d432f80e174f68928b3a6ab7260f40b240f3e"
+      "sha256": "94a60ec6c0f5331c151658a8daf4701249a2b4d1d36375b1783cfab58b67255c"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16774,10 +16858,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 39047,
+      "bytes": 40096,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/bin/ddonirang/tests.rs",
-      "sha256": "e8cc22f9c510f8d47f7684f9e79283520c3c6455381c5368587edbc7920ad757"
+      "sha256": "92ccdde186c9f4f10faddf7158825437e30019f2602f7c15e8d95833d034960f"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16809,10 +16893,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 6890,
+      "bytes": 7211,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/bogae_recipe.rs",
-      "sha256": "c9e1b2ba416dd530238c502fb51772068aa75899b2b30f3611147dbeefba624d"
+      "sha256": "b84412b1a2fc578ab48a3b924185d8bdd201b2e786d8f7944f856eb7beb707e2"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16921,10 +17005,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 9431,
+      "bytes": 11780,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/currentline_workflow.rs",
-      "sha256": "ba388649923581164a3b87856edfe84dd914ee8bccea32ea543d6bac80054c20"
+      "sha256": "de91d73bd6403ceea0de8281378535cdd1dc28d9ab63c328d5a796fc12f15a0b"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16935,10 +17019,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 118450,
+      "bytes": 123417,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime.rs",
-      "sha256": "2e99f0d3b7bd90abe735cf8f9a3bc3608d003e6120168c7e4161c215820b9654"
+      "sha256": "a7822db8d4ef1216f3425ff9587105c84216842cead905ee4459d98e1b513a97"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16949,10 +17033,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 187097,
+      "bytes": 191392,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/builtin_calls.rs",
-      "sha256": "056ba699ab07e2a6ccd187d8474a7de0508c3a15daade015acdc8d3699e2cf14"
+      "sha256": "2998d7cdde43d2d2f7e90045710350c58aa694dcdcb6e185c3d0959db555e208"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -16984,24 +17068,24 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 73705,
+      "bytes": 75139,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/evaluation_context.rs",
-      "sha256": "67f188a75faf24186c4768216c234aaca015b8013c5acbeb7f7d705c28464feb"
+      "sha256": "917763bec2b2b4a5c310d128b24080793a1ffe9b6c62eabd01ceaa3d0cf70c04"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 151625,
+      "bytes": 160323,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/expression_execution.rs",
-      "sha256": "c712fe563f6025e5826bf8f3e26151e906603c3210a6fe7a0ab477c861460156"
+      "sha256": "69d09bbb1c933ea6c2ebbfcf78a586f2367224157a03045ad788812f0b347c04"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 79845,
+      "bytes": 88387,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/formula_values.rs",
-      "sha256": "ba67fd3e31c5462a34472bd71f26e389c743c304a2411f7b9407984817ac8037"
+      "sha256": "aba8b339fb82d4151961ea9dbc2b91a800c75379073f6ea4fdf710d6538ca6db"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17026,17 +17110,17 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 29714,
+      "bytes": 30705,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/numeric_analysis.rs",
-      "sha256": "d1576167371fcf84bfa88f5a1da9bc32f051a96251ce23b1992d0bd8fb98d12d"
+      "sha256": "eea709537f0c897ddc12631cb8bec08840212f212f39713c5078adc1e3b19c60"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 33452,
+      "bytes": 36706,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/numeric_values.rs",
-      "sha256": "e3e214c24731693e11ec9c40e427a3dc8b732e0d4ac60590ca821245b391cce4"
+      "sha256": "cc5a48b29743c053a7432de9b9a1f2fa55ec5497d1ec9c2894c22e57890dfe46"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17068,10 +17152,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 73768,
+      "bytes": 74877,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/program_lifecycle.rs",
-      "sha256": "cb9b63b02c4ea277b2b587cf5607ab77da9c93af19906f496df05234620d8dae"
+      "sha256": "b56aee55c3df0a66e572de14b3aa0fcdbd14d05ae8743f8248813c378bdcb812"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17082,10 +17166,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 58625,
+      "bytes": 58744,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/runner_execution.rs",
-      "sha256": "e6565429fd74b36c2b88c0454adbd3973965d8646198cb663fe26d59681241d3"
+      "sha256": "5d5874253d6d9028a10809847384fca353110e130ec91d7c5d6d5597a91c7506"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17131,10 +17215,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 96296,
+      "bytes": 96831,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/statement_execution.rs",
-      "sha256": "d50396e8ceea301865aa2ea1586c188a41cb17f3a31c6950825e130ffeaea4bb"
+      "sha256": "a597926ff4400998d5ce475626d4ceee0c33775112490515f3ec0f94d10fdc71"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17145,17 +17229,17 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 602514,
+      "bytes": 604488,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/tests.rs",
-      "sha256": "be3a54413191afe07d2b1ce283ef50302daef60bcd48fd4d772bd01e2d0c32ac"
+      "sha256": "22cd788c499bf2bc3bd4069f74ee725fc2e335237a822ff13f89d1f800260312"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 66603,
+      "bytes": 67331,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/ddn_runtime/value_bridge.rs",
-      "sha256": "7c0203dd3401d6a64b2eb225377b3afd5803c1f724dc657b56529440585343e0"
+      "sha256": "f294c135a9f6546816a3903e1ca2661730cea391f9cbf1de52837dbea7efbdb1"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17166,10 +17250,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 110429,
+      "bytes": 110774,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/deterministic_debug.rs",
-      "sha256": "d6d597c6810ae676a305b88e7d6f7932625022041e6c4fd4b39abd3b064333b8"
+      "sha256": "7f1f68c3fdcb916e2af291a35be4b2a14825797b01bf8e8b0a323428acd23cc7"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17383,10 +17467,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 20336,
+      "bytes": 21594,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/input_receipt.rs",
-      "sha256": "f7082fca4692ecb50a97ded65066bf0409338e8b77f508a5e48b979c95ee39ac"
+      "sha256": "272044603257430f229e29103438f94fb4b0633def4ced1b153322876dbe0b8e"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17397,10 +17481,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 70546,
+      "bytes": 71285,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/input_tape_v3.rs",
-      "sha256": "ba3565e12c5b943e8c117b58afca719f058708747eb97d94df1d4357c9513f9d"
+      "sha256": "809f17b3438c4cf0eed5c8ac4af74a4f44ea52e461cc4f1b1a9ce7e2eab9c6ba"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17453,10 +17537,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 8905,
+      "bytes": 8932,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/lib.rs",
-      "sha256": "03d5f2186fd1dc9476adca52259436f804e01751b2da562f8e184a46cacbe043"
+      "sha256": "35bc8757ed035b397e5158b7cee76e2ea968fa87e06d7b73f927a3b1e8f82b48"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17481,10 +17565,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 132873,
+      "bytes": 133966,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/local_project.rs",
-      "sha256": "0d91fad0d45a0d74b0836828731f3a2d9ac4b71afe7e70373b80ef2ca4b5b989"
+      "sha256": "b0bb556a014f2e6899da18f092ba3dc837748678d3024da68efb5f7d20c4e382"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17495,24 +17579,31 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 46667,
+      "bytes": 17530,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/tool/src/local_project/gaji_ddl_lock.rs",
+      "sha256": "45bf22f54d1667aafbc0ce6c1138acb80aa3830796f3ca256b3c2d23f2c472fb"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 46897,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/local_project/gaji_lifecycle.rs",
-      "sha256": "ad0d7bf8f1ce8de3546798404bccc8e93de85efb9316642ce2298594b416f594"
+      "sha256": "4f075fa4c9eb11776d098a95613bcad1c9a755dbe7cae7dceaad3e79d49af332"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 65513,
+      "bytes": 65924,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/local_project/project_linking.rs",
-      "sha256": "3ee48aef3c26cce779191074d909a96003e5ee02250ad99c894ccab6c7c2a612"
+      "sha256": "0a1b03a547654636ceae6cfd88f3aa7d59ca309edd44dd197c6be08159763aa0"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 10826,
+      "bytes": 11022,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/local_project/saved_dependencies.rs",
-      "sha256": "7b6ad73d7ba3c827d89f6a916aea300f5c97256c3263b1287fd8aac633bab558"
+      "sha256": "68f7a9bf750d97a35a666fd47b472d9f28958debd347f84e58111f4b2d407487"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17523,10 +17614,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 105855,
+      "bytes": 109514,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/local_project/source_resolution.rs",
-      "sha256": "1d826f8e5099fabb2813b22f29c0b36b68b978082a2a41823d9eefcbce80e370"
+      "sha256": "552a9057652053ecc374a78e082ec917bd50abdb7bc73e7d982995d8de678b77"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17663,10 +17754,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 124633,
+      "bytes": 125224,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/model_runtime.rs",
-      "sha256": "ef3a12c4cc7387ff76a438006ad7edc0e19ea757694a10e86f7ae283ccadf6cb"
+      "sha256": "10167b69191eb90a83b78a88aae99a45ce48631819fb7deada971d9491ee2124"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17740,10 +17831,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 232669,
+      "bytes": 238771,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/numeric_constraint_plan.rs",
-      "sha256": "3b22256e0507176be6ef7fba1dd9a0693b37f3c9607fa4dfe045c2b6b6694e93"
+      "sha256": "2cd54dee4370532d0146cd36968fbacd6d32f8f5d6d7734a6d1ef406c6f8b5b2"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17775,10 +17866,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 9527,
+      "bytes": 10915,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/output_display.rs",
-      "sha256": "23994c7e3bde1a464849294daf54f01428dc8b05a6f08387daf2fc333293e81e"
+      "sha256": "bba3fc33c9977e88b338512cd53f962dbd66a21b0168df3dddd713642d8139f0"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -17831,10 +17922,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 97459,
+      "bytes": 98123,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/project_revision_envelope_supply.rs",
-      "sha256": "10cc466c821b330365df01a90e85fdd338f8b0bee6c63787beb0488f0c8bf14d"
+      "sha256": "2ad23ea98e219b6f6c418fe0bac814768a7e90b93e05a2494672d038d4632eaf"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18062,6 +18153,13 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
+      "bytes": 6155,
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "path": "tools/common-cli/tool/src/reproduction_identity.rs",
+      "sha256": "872cd9b0a9b8f5aa2b52fbb5c4b30e32dc8e1be0edfb8e087a412ab968343e01"
+    },
+    {
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
       "bytes": 442,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/result_place.rs",
@@ -18097,10 +18195,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 181149,
+      "bytes": 182159,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/runtime_surface.rs",
-      "sha256": "2a5593fcc03cb826fbd06d39437bf70922c9fc8007dc275d5ea20235eacf40e6"
+      "sha256": "bac7061e03776864e63e9043fcb66b064e28f57693887fe28b521773bdba490e"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18111,10 +18209,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 73292,
+      "bytes": 73540,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/runtime_surface/general_execution.rs",
-      "sha256": "becda070963c84085779a14bcc6c913761f8830668b0773d11135c18db3f7fac"
+      "sha256": "a22e56a71033971eb1a970526897c6208fb77eb2d6ddf4578007bf4753352cdf"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18174,10 +18272,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 34869,
+      "bytes": 35053,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/runtime_surface/view_projection.rs",
-      "sha256": "e96003ebd2f046d9d6ba09fff17fc26d4170c5c2fb6f0864ecd8ac65ab8f3cd8"
+      "sha256": "f8bf761f0d554d13ab1772d756ef65d120126f4cad95f49ec92593c4ee45551e"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18209,10 +18307,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 13652,
+      "bytes": 14627,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/scene_value.rs",
-      "sha256": "315e7d13a56663f27d4ec35b55c56e1f45d8884956fc9fb7547cadff965f2ff6"
+      "sha256": "e53bae5cbdd7718da96a1aa49be953319d90834e7217e6bce36d66aec15dd1fd"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18468,10 +18566,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 118740,
+      "bytes": 119317,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/source_analysis.rs",
-      "sha256": "5af98960ce2ad6abd89b9c55dda0dbf27b1194a0cd50dde22d252213776b7f3e"
+      "sha256": "ae2e19afe60cbdc9f259fcc098be2d582dacfbc291f0c9cf4891906b37326aef"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18482,10 +18580,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 22464,
+      "bytes": 22522,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/source_frontdoor_workflow.rs",
-      "sha256": "a1fec22a2a21f0403148511447e7dba3f07f29c76305289293be08c7c183ee60"
+      "sha256": "a64e86ea489b288acba0a154047037c563e61264e61201f63c0b811d7ee4a9f1"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18587,24 +18685,24 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 27416,
+      "bytes": 28693,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/tuple_saved_type_plan.rs",
-      "sha256": "cbca2e4b45b32ce3fdd16c2fb0ec7b40eb00f6bdba590bbfbdd5e0edd051a864"
+      "sha256": "7a26fe3f4ee8787a6b3e98f52fc3e1c5deeaa43815a612110f563dd8be94917b"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 99367,
+      "bytes": 100134,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire.rs",
-      "sha256": "8886ec0efc62b4bdcde1d9b8a8b62eea3ec850cc19df3f0dc1833abc9946ff80"
+      "sha256": "6a32e1fb3ccc3ddd4a30a17cd944feb99ca1bffd3ffe2f85ed28b563bead7f89"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 23550,
+      "bytes": 23584,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire/bytes_value.rs",
-      "sha256": "1291b48c940a4e01c350c364ab4dfbed536a4c258b1634569c9c483445b91cbc"
+      "sha256": "62beb9e51259fda4011e6c70ba474a701cf0afc9b220948d7861ebdf742ad7cf"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18622,10 +18720,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 107545,
+      "bytes": 110666,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire/project_runtime_attachment.rs",
-      "sha256": "bf09a48b562cbeeeb3055ee59b74b99c745601a155510688a00ab90baf2b1a87"
+      "sha256": "efde54015ccf30a97240cccf475b5fc3e68d515c60a2af8a9a07348d12391552"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18650,10 +18748,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 15241,
+      "bytes": 15600,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire/project_runtime_attachment/source_only.rs",
-      "sha256": "4e89bac574353096d897a4c479e09482b277833435a8fd518ebb4e05585b9b7d"
+      "sha256": "56aafe344ba24633a49dc8025a9c4e7b95bef4a1a97c03a8aa3639121a1d8af4"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18699,17 +18797,17 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 19214,
+      "bytes": 21266,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire/runtime_checkpoint.rs",
-      "sha256": "5865c600de79968538f927031d82552cb968258b1c98594692a98c68bcfb0d6f"
+      "sha256": "fcf88a012cdc0a7a47e70cbf6072c92d51e2da46d165b927f49a465af670c04b"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 75886,
+      "bytes": 77997,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire/saved_resource_value.rs",
-      "sha256": "30d414a3f1f7a59f42d5ac1ce7bfabc9e6ef5cb588bc48dfb0291914ee874fa0"
+      "sha256": "76414b4fa46d634a786bc5217710845c6b31570d779649de3a60484b9367c1e8"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18727,10 +18825,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 12952,
+      "bytes": 13412,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/unit_wire/tuple_value.rs",
-      "sha256": "88649b093607b215b18c18c551971bf9042f6f4f6ee4b7314558823bcbf81497"
+      "sha256": "0e059f693f0e23f2bb98ba0085359eb6806abc8eee94bf224419788a99734fde"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18748,10 +18846,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 172374,
+      "bytes": 171439,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/wasm_api.rs",
-      "sha256": "45f19de8871709db78a4a3c7bb2708b09e1e46f0a10274f7a977ef1f130d1596"
+      "sha256": "6bc40cafcb75d03cd733eb58f6b1cd2cc5844d971fef0e1a4090be97edf89801"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
@@ -18783,10 +18881,10 @@
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",
-      "bytes": 65216,
+      "bytes": 65302,
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "path": "tools/common-cli/tool/src/work_cost.rs",
-      "sha256": "b7f7392819c10b69e0b8fec3f9483e9d389b6e4f1608c2402f0b82b6080d520a"
+      "sha256": "46e8c17f0a7dbedacf9d043774d67705b99dee40869ddfc6568df4a6d0914984"
     },
     {
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위",

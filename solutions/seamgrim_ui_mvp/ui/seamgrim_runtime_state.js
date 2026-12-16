@@ -142,6 +142,7 @@ export function normalizeWasmStatePayload(payload) {
     ...((obj.output_display ?? nestedState.output_display) ? {
       output_display: obj.output_display ?? nestedState.output_display,
     } : {}),
+    ...(obj.human_output_display ? { human_output_display: obj.human_output_display } : {}),
     // Preserve Rust-owned authored projection and committed observation table.
     // Neither belongs in world resources, input records or JS-derived hashes.
     ...((obj.bogae_projection ?? nestedState.bogae_projection) ? {
@@ -951,6 +952,45 @@ export function extractObservationOutputLogFromState(state) {
     text,
     kind: "output",
   }));
+}
+
+/**
+   * Apply the committed Rust presentation only to the screen copy of output.
+   * Structured observations still consume extractObservationOutputLogFromState.
+   */
+function humanOutputOverrides(state) {
+  const display = state.human_output_display;
+  if (display?.schema !== "ddn.human-output-display.v1"
+      || display.state_hash !== state.state_hash || !state.state_hash
+      || !Array.isArray(display.rows)) {
+    return null;
+  }
+  const presentation = new Map();
+  for (const row of display.rows) {
+    if (Number.isSafeInteger(row?.madi) && Number.isSafeInteger(row.line_no)
+        && typeof row.text === "string") {
+      presentation.set(row.madi + ":" + row.line_no, row.text);
+    }
+  }
+  return presentation.size ? presentation : null;
+}
+
+export function extractHumanOutputLogFromState(state) {
+  const presentation = humanOutputOverrides(normalizeWasmStatePayload(state));
+  const rows = extractObservationOutputLogFromState(state);
+  if (!presentation) return rows;
+  return rows.map(row => {
+    const text = row.kind === "output" && presentation.get(row.tick + ":" + row.line_no);
+    return typeof text === "string" ? { ...row, text } : row;
+  });
+}
+
+export function extractHumanOutputTextsFromState(state) {
+  const normalized = normalizeWasmStatePayload(state);
+  const original = normalized.output_display?.texts;
+  if (!Array.isArray(original) || !humanOutputOverrides(normalized)) return original;
+  const rows = extractHumanOutputLogFromState(state).filter(row => row.kind === "output");
+  return rows.length === original.length ? rows.map(row => row.text) : original;
 }
 
 const CANONICAL_GRAPH_SCHEMA = "seamgrim.graph.v0";

@@ -32,11 +32,20 @@ pub struct ModuleDirectiveEntry {
     pub target: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DdlBundleSelection {
+    pub supplier: String,
+    pub name: String,
+    pub version: String,
+}
+
 /// Parsed request only. A header or this tuple never grants DDL activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleTranslationRequest {
     pub target_language: String,
     pub target_version: String,
+    pub bundle: Option<DdlBundleSelection>,
     pub span: Span,
 }
 
@@ -320,7 +329,13 @@ fn canonicalize_directive(directive: &ModuleDirective) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let entries=if let Some(request)=&directive.translation {
-        format!("{entries}, 옮김=(대상말씨={}, 대상판본={})",serde_json::to_string(&request.target_language).unwrap(),serde_json::to_string(&request.target_version).unwrap())
+        let quoted = |value: &str| serde_json::to_string(value).unwrap();
+        let bundle = request.bundle.as_ref().map(|bundle| format!(
+            ", 묶음=(공급자={}, 이름={}, 판본={})",
+            quoted(&bundle.supplier), quoted(&bundle.name), quoted(&bundle.version),
+        )).unwrap_or_default();
+        format!("{entries}, 옮김=(대상말씨={}, 대상판본={}{bundle})",
+            quoted(&request.target_language), quoted(&request.target_version))
     } else {entries};
     let keyword = match directive.kind {
         ModuleDirectiveKind::Import => "쓰임",
@@ -471,13 +486,50 @@ impl<'a> DirectiveCursor<'a> {
         Ok(token)
     }
 
+    fn parse_ddl_bundle(&mut self) -> Result<DdlBundleSelection, ParseError> {
+        self.expect(|kind| matches!(kind, TokenKind::LParen), "E_DDL_BUNDLE_SHAPE", "묶음은 괄호로 묶어야 합니다")?;
+        let mut values = std::collections::BTreeMap::new();
+        loop {
+            let key = self.expect(|kind| matches!(kind, TokenKind::Ident(_)), "E_DDL_BUNDLE_FIELD", "공급자·이름·판본이 필요합니다")?;
+            let TokenKind::Ident(key) = key.kind else { unreachable!() };
+            if !matches!(key.as_str(), "공급자" | "이름" | "판본") {
+                return Err(self.error("E_DDL_BUNDLE_FIELD", "알 수 없는 묶음 필드입니다"));
+            }
+            self.expect(|kind| matches!(kind, TokenKind::Equals), "E_DDL_BUNDLE_SHAPE", "필드에는 '='가 필요합니다")?;
+            let value = self.expect(|kind| matches!(kind, TokenKind::StringLit(_)), "E_DDL_BUNDLE_FIELD", "묶음 필드는 글이어야 합니다")?;
+            let TokenKind::StringLit(value) = value.kind else { unreachable!() };
+            if value.is_empty() || value.len() > 256 || value.trim() != value || value.chars().any(char::is_control) {
+                return Err(self.error("E_DDL_BUNDLE_FIELD", "묶음 필드에 올바른 글이 필요합니다"));
+            }
+            if values.insert(key, value).is_some() {
+                return Err(self.error("E_DDL_BUNDLE_DUPLICATE", "묶음 필드가 중복됩니다"));
+            }
+            if !matches!(self.current().kind, TokenKind::Comma) { break; }
+            self.advance();
+        }
+        self.expect(|kind| matches!(kind, TokenKind::RParen), "E_DDL_BUNDLE_SHAPE", "묶음을 닫는 ')'가 필요합니다")?;
+        let missing = || self.error("E_DDL_BUNDLE_FIELD", "묶음에는 공급자·이름·판본이 모두 필요합니다");
+        Ok(DdlBundleSelection {
+            supplier: values.remove("공급자").ok_or_else(missing)?,
+            name: values.remove("이름").ok_or_else(missing)?,
+            version: values.remove("판본").ok_or_else(missing)?,
+        })
+    }
+
     fn parse_translation_request(&mut self)->Result<ModuleTranslationRequest,ParseError>{
         let start=self.current().span.start;self.advance();
-        let mut language=None;let mut version=None;
+        let mut language=None;let mut version=None;let mut bundle=None;
         loop {
             let key=self.expect(|k|matches!(k,TokenKind::Ident(_)),"E_DDL_ACTIVATION_FIELD","대상말씨·대상판본 필드가 필요합니다")?;
             let TokenKind::Ident(key)=key.kind else{unreachable!()};
             self.expect(|k|matches!(k,TokenKind::Equals),"E_DDL_ACTIVATION_EQUALS","필드에는 '='가 필요합니다")?;
+            if key == "묶음" {
+                if bundle.is_some() { return Err(self.error("E_DDL_BUNDLE_DUPLICATE", "같은 쓰임에서 묶음 하나만 고를 수 있습니다")); }
+                bundle = Some(self.parse_ddl_bundle()?);
+                if !matches!(self.current().kind, TokenKind::Comma) { break; }
+                self.advance();
+                continue;
+            }
             let value=self.expect(|k|matches!(k,TokenKind::StringLit(_)),"E_DDL_ACTIVATION_LITERAL","말씨와 정확 판본은 글 리터럴이어야 합니다")?;
             let TokenKind::StringLit(value)=value.kind else{unreachable!()};
             if value.is_empty(){return Err(self.error("E_DDL_ACTIVATION_EMPTY","빈 말씨·판본은 허용하지 않습니다"));}
@@ -494,6 +546,7 @@ impl<'a> DirectiveCursor<'a> {
         Ok(ModuleTranslationRequest {
             target_language: language.ok_or_else(|| missing_field("대상말씨가 없습니다"))?,
             target_version: version.ok_or_else(|| missing_field("대상판본이 없습니다"))?,
+            bundle,
             span,
         })
     }

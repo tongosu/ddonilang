@@ -14,35 +14,44 @@ pub(super) fn candidate_with_budget(payload: &Value, budget: &mut super::saved_r
     contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
     catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>) -> Result<ResourceValue, String> {
     let obj = payload.as_object().ok_or_else(invalid)?;
-    let rational = obj.get("type").and_then(Value::as_str) == Some("rational_v1");
+    let (kind, tag, code, error): (_, _, _, fn() -> String) = match obj.get("type").and_then(Value::as_str) {
+        Some("tuple_v1") => ("tuple_v1", "0f", 0x0f, invalid),
+        Some("rational_v1") => ("rational_v1", "10", 0x10, invalid),
+        Some("binary64_v1") => ("binary64_v1", "15",
+            ddonirang_core::binary64::Binary64Value::RESOURCE_TAG,
+            || "E_BINARY64_SNAPSHOT: 셈수의 정본 바이트를 확인할 수 없습니다".into()),
+        Some("exact_unit_v1") => ("exact_unit_v1", "14",
+            ddonirang_core::exact_unit::ExactUnitValue::RESOURCE_TAG,
+            || "E_EXACT_UNIT_SNAPSHOT: 정확한 단위량의 정본 바이트를 확인할 수 없습니다".into()),
+        _ => return Err(invalid()),
+    };
     if obj.len() != FIELDS.len() || !obj.keys().map(String::as_str).eq(FIELDS)
-        || obj["type"].as_str() != Some(if rational {"rational_v1"} else {"tuple_v1"})
-        || obj["resource_value_tag"].as_str() != Some(if rational {"10"} else {"0f"})
-        || obj["version"].as_u64() != Some(1) { return Err(invalid()); }
-    let length = obj["canonical_byte_length"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(invalid)?;
-    if !(19..=MAX_BYTES).contains(&length) { return Err(invalid()); }
-    let encoded = obj["canonical_base64url"].as_str().ok_or_else(invalid)?;
-    let expected = length.checked_mul(4).and_then(|n| n.checked_add(2)).map(|n| n / 3).ok_or_else(invalid)?;
-    if encoded.len() != expected || encoded.len() % 4 == 1 { return Err(invalid()); }
-    let hash = obj["canonical_sha256"].as_str().ok_or_else(invalid)?;
-    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(invalid()); }
+        || obj["type"].as_str() != Some(kind)
+        || obj["resource_value_tag"].as_str() != Some(tag)
+        || obj["version"].as_u64() != Some(1) { return Err(error()); }
+    let length = obj["canonical_byte_length"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(error)?;
+    if !(19..=MAX_BYTES).contains(&length) { return Err(error()); }
+    let encoded = obj["canonical_base64url"].as_str().ok_or_else(error)?;
+    let expected = length.checked_mul(4).and_then(|n| n.checked_add(2)).map(|n| n / 3).ok_or_else(error)?;
+    if encoded.len() != expected || encoded.len() % 4 == 1 { return Err(error()); }
+    let hash = obj["canonical_sha256"].as_str().ok_or_else(error)?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(error()); }
     // Validate the complete alphabet and unused bits before allocating bytes.
     fn digit(byte: u8) -> Option<u8> { match byte {
         b'A'..=b'Z' => Some(byte-b'A'), b'a'..=b'z' => Some(byte-b'a'+26), b'0'..=b'9' => Some(byte-b'0'+52), b'-' => Some(62), b'_' => Some(63), _ => None,
     } }
-    if !encoded.bytes().all(|b| digit(b).is_some()) { return Err(invalid()); }
-    let last = digit(*encoded.as_bytes().last().ok_or_else(invalid)?).ok_or_else(invalid)?;
-    if (encoded.len()%4==2 && last&15!=0) || (encoded.len()%4==3 && last&3!=0) { return Err(invalid()); }
-    let mut bytes = Vec::new(); bytes.try_reserve_exact(length).map_err(|_| invalid())?;
+    if !encoded.bytes().all(|b| digit(b).is_some()) { return Err(error()); }
+    let last = digit(*encoded.as_bytes().last().ok_or_else(error)?).ok_or_else(error)?;
+    if (encoded.len()%4==2 && last&15!=0) || (encoded.len()%4==3 && last&3!=0) { return Err(error()); }
+    let mut bytes = Vec::new(); bytes.try_reserve_exact(length).map_err(|_| error())?;
     let (mut bits, mut count) = (0u32, 0u32);
     for byte in encoded.bytes() {
-        bits = (bits << 6) | u32::from(digit(byte).ok_or_else(invalid)?); count += 6;
+        bits = (bits << 6) | u32::from(digit(byte).ok_or_else(error)?); count += 6;
         if count >= 8 { count -= 8; bytes.push((bits >> count) as u8); bits &= (1 << count) - 1; }
     }
-    if bytes.len() != length || hex::encode(Sha256::digest(&bytes)) != hash { return Err(invalid()); }
-    let value = super::saved_resource_value::decode_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map_err(|_| invalid())?;
-    if if rational {!matches!(&value, ResourceValue::RationalV1(_))} else {!matches!(&value, ResourceValue::Tuple { .. })} { return Err(invalid()); }
-    if super::resource_value_to_detjson(&value) != *payload { return Err(invalid()); }
+    if bytes.first().copied() != Some(code) || bytes.len() != length || hex::encode(Sha256::digest(&bytes)) != hash { return Err(error()); }
+    let value = super::saved_resource_value::decode_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map_err(|_| error())?;
+    if super::resource_value_to_detjson(&value) != *payload { return Err(error()); }
     Ok(value)
 }
 

@@ -106,6 +106,7 @@ pub struct NameResolutionFacts {
     uses: Vec<NameUse>,
     errors: Vec<(Span, &'static str)>,
     owned_source_calls: HashSet<NodeId>,
+    named_callable_root_value_reads: Vec<Span>,
 }
 impl NameResolutionFacts {
     pub fn is_for_source(&self, source: &str, path: &str) -> bool {
@@ -131,6 +132,9 @@ impl NameResolutionFacts {
         (offset < usage.span.end && usage.spelling.is_char_boundary(offset - usage.span.start))
             .then_some(usage)
     }
+    pub fn named_callable_root_value_reads(&self) -> &[Span] {
+        &self.named_callable_root_value_reads
+    }
     pub(crate) fn first_admission_error(&self) -> Option<(Span, &'static str)> {
         self.errors.first().copied()
     }
@@ -149,6 +153,8 @@ struct Resolver<'a> {
     self_name: Option<String>,
     setup_resources: HashMap<NodeId, DefinitionKey>,
     phase_scope: bool,
+    ordinary_root_values: HashSet<DefinitionKey>,
+    named_callable_local_writes: Option<HashSet<String>>,
 }
 impl Resolver<'_> {
     fn source_name_token(&self, token: &Token) -> bool {
@@ -349,6 +355,11 @@ impl Resolver<'_> {
                 None => BindingState::Unresolved(Issue::UnknownName),
             }
         };
+        if self.named_callable_local_writes.as_ref().is_some_and(|writes| !writes.contains(name))
+            && matches!(state, BindingState::Final(key) if self.ordinary_root_values.contains(&key))
+        {
+            self.facts.named_callable_root_value_reads.push(at);
+        }
         self.note(expr.id, at, state);
     }
     fn body(&mut self, body: &Body) {
@@ -412,9 +423,12 @@ impl Resolver<'_> {
                 }
                 self.opaque(*span);
             }
-            Stmt::Mutate { target, value, .. } => {
-                self.expr(target);
+            Stmt::Mutate { target, value, deferred, keep_on_failure, .. } => {
+                self.place(target);
                 self.expr(value);
+                if !deferred && keep_on_failure.is_none() {
+                    self.record_named_callable_local_write(target);
+                }
             }
             Stmt::ResultFlow {
                 producer,
@@ -422,7 +436,8 @@ impl Resolver<'_> {
                 ..
             } => {
                 self.expr(producer);
-                self.expr(destination);
+                self.place(destination);
+                self.record_named_callable_local_write(destination);
             }
             Stmt::Expr { expr, .. }
             | Stmt::Show { expr, .. }
@@ -512,6 +527,25 @@ impl Resolver<'_> {
             | Stmt::ContinueLoop { .. } => {}
         }
     }
+    fn record_named_callable_local_write(&mut self, expr: &Expr) {
+        if let (Some(writes), ExprKind::Var(name)) = (&mut self.named_callable_local_writes, &expr.kind) {
+            // A plain write in a pure named callable can establish an implicit
+            // local. An earlier possible local write prevents a definite claim
+            // that this spelling reads an outer executable declaration.
+            writes.insert(name.clone());
+        }
+    }
+
+    fn place(&mut self, expr: &Expr) {
+        if let ExprKind::Var(name) = &expr.kind {
+            let saved = self.named_callable_local_writes.take();
+            self.var(expr, name);
+            self.named_callable_local_writes = saved;
+        } else {
+            self.expr(expr);
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Var(name) => self.var(expr, name),
@@ -628,8 +662,14 @@ impl Resolver<'_> {
             }
             ExprKind::Eval { thunk, .. } => self.expr(thunk),
             ExprKind::FunctionBlock{statements,result}=>{
-                self.scopes.push(Scope::new());self.uncertain.push(HashSet::new());
-                self.statements(&statements.stmts);self.expr(result);self.scopes.pop();self.uncertain.pop();
+                let saved = self.named_callable_local_writes.take();
+                self.scopes.push(Scope::new());
+                self.uncertain.push(HashSet::new());
+                self.statements(&statements.stmts);
+                self.expr(result);
+                self.scopes.pop();
+                self.uncertain.pop();
+                self.named_callable_local_writes = saved;
             }
             ExprKind::Thunk(body) => self.body(body),
             ExprKind::Literal(_) => {}
@@ -667,6 +707,7 @@ fn resolve_with_call_candidates(
         uses: vec![],
         errors: vec![],
         owned_source_calls: HashSet::new(),
+        named_callable_root_value_reads: Vec::new(),
     };
     let mut r = Resolver {
         program,
@@ -693,6 +734,8 @@ fn resolve_with_call_candidates(
         self_name: None,
         setup_resources: HashMap::new(),
         phase_scope: false,
+        ordinary_root_values: HashSet::new(),
+        named_callable_local_writes: None,
     };
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
@@ -815,7 +858,16 @@ fn resolve_with_call_candidates(
             r.note(item.id, at, BindingState::Final(key));
         }
     }
-    r.statements(&program.root_stmts);
+    for statement in &program.root_stmts {
+        r.statement(statement);
+        if let Stmt::Definition { name, reaction: None, .. } = statement {
+            if crate::proof_authoring::identity_declaration_role(program, statement).is_none() {
+                if let Some(keys) = r.scopes[0].get(name) {
+                    r.ordinary_root_values.extend(keys.iter().copied());
+                }
+            }
+        }
+    }
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
         if !r.callables.contains_key(&seed.id) {
@@ -850,7 +902,10 @@ fn resolve_with_call_candidates(
             );
         }
         if let Some(body) = &seed.body {
+            r.named_callable_local_writes =
+                matches!(&seed.seed_kind, SeedKind::Semssi | SeedKind::ValueFunc).then(HashSet::new);
             r.statements(&body.stmts);
+            r.named_callable_local_writes = None;
         }
         r.self_name = None;
         r.scopes.pop();
@@ -870,5 +925,6 @@ fn resolve_with_call_candidates(
         r.note(0, span, BindingState::Unresolved(Issue::OwnerSpecificScope));
     }
     r.facts.uses.sort_by_key(|u| (u.span.start, u.span.end));
+    r.facts.named_callable_root_value_reads.sort_by_key(|span| (span.start, span.end));
     r.facts
 }

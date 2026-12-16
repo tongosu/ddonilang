@@ -174,6 +174,9 @@ impl Parser{
         let (document,mut program)=Self::logic_callable_module(source,path,syntax,next_node,true)?;
         let imports=document.imports.ok_or_else(||failure(Span::new(0,0),"E_DDL_ACTIVATION_REQUIRED"))?;
         let request=imports.translation.ok_or_else(||failure(imports.span,"E_DDL_ACTIVATION_REQUIRED"))?;
+        if request.bundle.is_some() {
+            return Err(failure(request.span, "E_DDL_BUNDLE_SUPPLY_REQUIRED"));
+        }
         if imports.entries.as_slice()!=std::slice::from_ref(activation)
             ||request.target_language!=context.profile.canonical_name()||request.target_version!=context.profile.version(){
             return Err(failure(imports.span,"E_DDL_ACTIVATION_OWNER_OR_PROFILE"));

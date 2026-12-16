@@ -40,6 +40,9 @@ name = "ddonirang-tool"
 path = "src/main.rs"
 required-features = ["internal-tools"]
 
+[build-dependencies]
+sha2 = "0.10"
+
 [dependencies]
 # 이전 설계 가이드에서 드린 의존성들을 여기에 적습니다
 blake3 = "1.5"
@@ -47,7 +50,7 @@ hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-libm = "0.2"
+libm = { version = "=0.2.16", default-features = false }
 regex = "1.11"
 getrandom = { version = "0.3", features = ["wasm_js"] }
 unicode-normalization = "0.1"

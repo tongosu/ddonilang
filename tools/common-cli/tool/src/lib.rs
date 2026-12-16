@@ -167,6 +167,7 @@ pub(crate) mod function_call_graph;
 mod state_machine_binding;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patch_workflow;
+mod reproduction_identity;
 pub mod runtime_surface;
 pub mod sealed_domain_dataset;
 #[cfg(not(target_arch = "wasm32"))]

@@ -319,6 +319,14 @@ fn resource_value(value: &ResourceValue) -> String {
                 ("kind",json_string(match value {ResourceValue::NominalValueV1(_)=>"nominal-value-v1",
                     ResourceValue::SubjectHandleV1(_)=>"subject-handle-v1",_=>"subject-payload-v1"}))])
         }
+        ResourceValue::ExactUnitV1(_) | ResourceValue::Binary64V1(_) => {
+            let mut canonical = Vec::new();
+            value.encode_canon(&mut canonical);
+            object(vec![
+                ("canonical_base64url", json_string(&carrier_base64url(&canonical))),
+                ("kind", json_string(if matches!(value, ResourceValue::Binary64V1(_)) { "binary64-v1" } else { "exact-unit-v1" })),
+            ])
+        }
         ResourceValue::Tuple { element_types, .. } => {
             use sha2::{Digest, Sha256};
             let mut canonical = Vec::new(); value.encode_canon(&mut canonical);

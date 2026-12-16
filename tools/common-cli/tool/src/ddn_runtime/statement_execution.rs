@@ -1745,12 +1745,22 @@ impl<'a> EvalContext<'a> {
         let source = expr.numeric_literal_source.as_ref().ok_or_else(|| EvalError::from(
             "E_TYPE_MISMATCH: 수 리터럴의 원 token 근거가 없습니다".to_string()))?;
         self.work_cost.borrow_mut().charge_canonical_utf8_bytes(source.raw())?;
-        let (whole, fraction) = source.raw().split_once('.').unwrap_or((source.raw(), ""));
-        let coefficient = BigInt::parse_bytes(format!("{whole}{fraction}").as_bytes(), 10)
-            .ok_or_else(|| EvalError::from("E_TYPE_MISMATCH: 정확한 수 리터럴이 아닙니다".to_string()))?;
-        let scale = u32::try_from(fraction.len())
-            .map_err(|_| EvalError::from("E_TYPE_MISMATCH: 수 리터럴 자릿수 범위 초과".to_string()))?;
-        Ok(BigRational::new(coefficient, BigInt::from(10).pow(scale)))
+        use ddonirang_numeric::exact_decimal::{parse_exact_decimal, ExactDecimalError, ExactDecimalLimits};
+        // B01 currently receives decimal tokens without an exponent. Its token
+        // length remains the work envelope until the v1.2 frontend is connected.
+        let token_bytes = source.raw().len();
+        let decimal_power = u32::try_from(token_bytes).unwrap_or(u32::MAX);
+        parse_exact_decimal(
+            source.raw(),
+            ExactDecimalLimits { token_bytes, decimal_power, component_bits: None },
+        ).map_err(|error| {
+            let message = match error {
+                ExactDecimalError::Syntax => "E_TYPE_MISMATCH: 정확한 수 리터럴이 아닙니다",
+                ExactDecimalError::ResourceLimit | ExactDecimalError::ValueLimit =>
+                    "E_TYPE_MISMATCH: 수 리터럴 자릿수 범위 초과",
+            };
+            EvalError::from(message.to_string())
+        })
     }
 
     pub(super) fn issue_planned_numeric_literal(&mut self, expr: &Expr, kind: crate::numeric_constraint_plan::NumericKind) -> Result<Value, EvalError> {
@@ -1760,6 +1770,7 @@ impl<'a> EvalContext<'a> {
         };
         match kind {
             K::Approximate => Ok(literal_to_value(literal)),
+            K::Binary64 => Err("E_TYPE_MISMATCH: 셈수 리터럴에는 명시 셈수로가 필요합니다".to_owned().into()),
             K::Rational => Ok(make_rational_pack_from_big_rational(&self.source_literal_exact(expr)?)),
             K::BigInteger => {
                 let exact = self.source_literal_exact(expr)?;

@@ -87,6 +87,9 @@ const BOGAE_DEFAULT_RECT_WIDTH: Fixed64 = Fixed64::from_raw_i64(858_993_459);
 const BOGAE_DEFAULT_RECT_HEIGHT: Fixed64 = Fixed64::from_raw_i64(515_396_075);
 const BOGAE_DEFAULT_TEXT_SIZE: Fixed64 = Fixed64::from_raw_i64(343_597_383);
 
+/// Numeric rules used by this runtime when admitting a saved execution.
+pub(crate) const EXECUTION_NUMERIC_PROFILE: &str = "ddn.runtime.numeric.v1.2.libm-0.2.16-generic-1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupportedSourceProfile {
     V1CoreV25,
@@ -667,7 +670,7 @@ pub struct DdnRunOutput {
     pub display_outputs: Vec<crate::output_display::OutputDisplay>,
     /// Indexed like display_outputs. It is for the current human presenter,
     /// never for a structured response, receipt or restored state.
-    pub(crate) integer_rational_outputs: Vec<Option<String>>,
+    pub(crate) rational_outputs: Vec<Option<crate::output_display::CapturedExactNumber>>,
     pub bogae_projection: Option<serde_json::Value>,
     pub(crate) table_selections: crate::bogae_projection::BoundTableSelections,
     pub patch: Patch,
@@ -1046,6 +1049,8 @@ fn root_binding_type_key(value: &Value) -> String {
         Value::Fixed64(_) => "수".to_string(),
         Value::Unit(unit) if unit.is_dimensionless() => "수".to_string(),
         Value::Unit(unit) => format!("수@{}", unit.dim.format()),
+        Value::ExactUnit(unit) => format!("수@{}", unit.dim().format()),
+        Value::Binary64(unit) => unit.canonical_unit().map_or_else(|| "8셈수".into(), |name| format!("8셈수@{name}")),
         _ => value_type_name(value),
     }
 }
@@ -1239,6 +1244,11 @@ pub(crate) enum EvalError {
     DivisionByZero,
     LocatedDivisionByZero { original_span: (usize, usize), authored_path: Option<String> },
     RationalZeroDenominator,
+    ExactRationalValueLimit,
+    FormulaValueTooSmall,
+    FormulaPrecisionLoss,
+    Binary64Conversion(ddonirang_core::binary64::Binary64ConversionError),
+    Binary64Arithmetic(ddonirang_core::binary64::Binary64ArithmeticError),
     FieldAccess {
         code: &'static str,
         message: String,
@@ -1265,6 +1275,9 @@ struct BogaeShapeCall {
     positional: Vec<String>,
     named: BTreeMap<String, String>,
 }
+
+const GRAVITATIONAL_CONSTANT_MIGRATION: &str =
+    " 새 판의 뉴턴중력상수는 m³/(kg·s²) 단위량입니다. 무차원 계수가 필요하면 같은 차원의 기준값 ((1@m * 1@m * 1@m) / (1@kg * 1@s * 1@s))으로 명시해 나누세요.";
 
 impl EvalError {
     fn async_candidate(
@@ -1311,17 +1324,27 @@ impl EvalError {
                 expected,
                 actual,
                 ..
-            } => format!(
-                "[E_RUNTIME_TYPE_MISMATCH] 핀={} 기대={} 실제={}",
-                pin, expected, actual
-            ),
+            } => {
+                let mut message = format!(
+                    "[E_RUNTIME_TYPE_MISMATCH] 핀={} 기대={} 실제={}",
+                    pin, expected, actual
+                );
+                if expected == "나눔수" && actual == "수@m^3/kg*s^2" {
+                    message.push_str(GRAVITATIONAL_CONSTANT_MIGRATION);
+                }
+                message
+            },
             EvalError::AsyncCandidate { code, message, .. } => format!("{code}: {message}"),
             EvalError::UnitMismatch { left, right, .. } => {
-                format!(
-                    "단위 차원이 다릅니다: {} vs {}",
-                    left.format(),
-                    right.format()
-                )
+                let left_dim = left.format();
+                let right_dim = right.format();
+                let mut message = format!("단위 차원이 다릅니다: {left_dim} vs {right_dim}");
+                if (left_dim == "m^3/kg*s^2" && right.is_dimensionless())
+                    || (right_dim == "m^3/kg*s^2" && left.is_dimensionless())
+                {
+                    message.push_str(GRAVITATIONAL_CONSTANT_MIGRATION);
+                }
+                message
             }
             EvalError::DivisionByZero | EvalError::LocatedDivisionByZero { .. } => "0으로 나눌 수 없습니다".to_string(),
             EvalError::UnitValueRange { too_small } => {
@@ -1330,6 +1353,29 @@ impl EvalError {
                 text.split_once(": ").map_or(text, |(_, message)| message).to_string()
             }
             EvalError::RationalZeroDenominator => "나눔수의 분모는 0일 수 없습니다".to_string(),
+            EvalError::ExactRationalValueLimit => "약분한 나눔수의 분자 또는 분모가 256비트를 넘습니다.".to_string(),
+            EvalError::FormulaValueTooSmall =>
+                "수식의 0이 아닌 값이 현재 수 표현에서 0이 될 만큼 작습니다. 결과 씨를 나눔수로 정하거나 입력값에 셈수로를 명시해 다시 계산해 주세요.".to_string(),
+            EvalError::FormulaPrecisionLoss =>
+                "수식의 나눗셈 결과를 현재 수 표현에 정확히 담을 수 없습니다. 결과 씨를 나눔수로 정하거나 입력값에 셈수로를 명시해 다시 계산해 주세요.".to_owned(),
+            EvalError::Binary64Arithmetic(error) => {
+                use ddonirang_core::binary64::Binary64ArithmeticError as Cause;
+                match error {
+                    Cause::Overflow => "8셈수 계산 결과가 범위를 넘었습니다.".to_string(),
+                    Cause::DivisionByZero => "0으로 나눌 수 없습니다.".to_string(),
+                    Cause::Domain => "8셈수 함수의 값 또는 단위 차원이 정의역을 벗어났습니다.".to_string(),
+                    Cause::DimensionMismatch { left, right } => format!("단위 차원이 다릅니다: {} vs {}", left.format(), right.format()),
+                    Cause::DimensionOverflow => "단위 차원 지수 범위를 넘었습니다.".to_string(),
+                }
+            }
+            EvalError::Binary64Conversion(error) => {
+                use ddonirang_core::binary64::Binary64ConversionError as Cause;
+                match error {
+                    Cause::Overflow => "셈수로 담을 수 있는 크기를 넘었습니다.",
+                    Cause::NonzeroRoundedToZero => "0이 아닌 값이 셈수 범위에서 0이 됩니다.",
+                    Cause::NonFiniteBits => "유한한 셈수 값이 필요합니다.",
+                }.into()
+            }
             EvalError::ArithmeticFault(ArithmeticFaultKind::Overflow) => {
                 "Fixed64 계산 범위를 벗어났습니다".to_string()
             }
@@ -1407,6 +1453,29 @@ impl EvalError {
             }
             EvalError::TensorConversion { failure, original_span } =>
                 (failure.code, failure.message.clone(), *original_span),
+            EvalError::ExactRationalValueLimit => ("E_EXACT_RATIONAL_VALUE_LIMIT", self.message(), None),
+            EvalError::FormulaValueTooSmall => ("E_FORMULA_VALUE_TOO_SMALL", self.message(), None),
+            EvalError::FormulaPrecisionLoss => ("E_FORMULA_PRECISION_LOSS", self.message(), None),
+            EvalError::Binary64Arithmetic(error) => {
+                use ddonirang_core::binary64::Binary64ArithmeticError as Cause;
+                let code = match error {
+                    Cause::Overflow => "E_BINARY64_ARITH_OVERFLOW",
+                    Cause::DivisionByZero => "E_BINARY64_DIVISION_BY_ZERO",
+                    Cause::Domain => "E_BINARY64_DOMAIN",
+                    Cause::DimensionMismatch { .. } => "E_UNIT_MISMATCH",
+                    Cause::DimensionOverflow => "E_UNIT_DIMENSION_OVERFLOW",
+                };
+                (code, self.message(), None)
+            }
+            EvalError::Binary64Conversion(error) => {
+                use ddonirang_core::binary64::Binary64ConversionError as Cause;
+                let code = match error {
+                    Cause::Overflow => "E_BINARY64_CONVERSION_RANGE",
+                    Cause::NonzeroRoundedToZero => "E_BINARY64_CONVERSION_ZERO",
+                    Cause::NonFiniteBits => "E_BINARY64_NONFINITE",
+                };
+                (code, self.message(), None)
+            }
             EvalError::WorkCost(failure) => (failure.code, self.message(), None),
             EvalError::RequiredCallRejected { original_span } => (
                 ddonirang_core::atomic_commit::AtomicCommitError::GuardViolation.code(),
@@ -1525,6 +1594,8 @@ fn literal_to_value(lit: &Literal) -> Value {
     match lit {
         Literal::Int(n) => Value::Fixed64(Fixed64::from_i64(*n)),
         Literal::Fixed64(n) => Value::Fixed64(*n),
+        Literal::ExactDecimal { value, .. } => Value::Rational(value.clone()),
+        Literal::Binary64 { value, .. } => Value::Binary64(*value),
         Literal::String(s) => Value::String(s.clone()),
         Literal::Bytes(bytes) => Value::Bytes(bytes.clone()),
         Literal::Bool(b) => Value::Bool(*b),
@@ -2129,7 +2200,7 @@ fn value_rank(value: &Value) -> u8 {
         Value::Tensor(_) => 21,
         Value::None => 0,
         Value::Bool(_) => 1,
-        Value::Fixed64(_) | Value::Unit(_) | Value::Rational(_) => 2,
+        Value::Fixed64(_) | Value::Unit(_) | Value::Rational(_) | Value::ExactUnit(_) | Value::Binary64(_) => 2,
         Value::String(_) => 3,
         Value::ResourceHandle(_) => 4,
         Value::Formula(_) => 5,

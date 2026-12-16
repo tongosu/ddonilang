@@ -361,9 +361,11 @@ impl DdnProgram {
             })?)
         };
         let syntax=match profile { SupportedSourceProfile::V1CoreV25=>None, SupportedSourceProfile::V1CoreV25JaBaseR1=>Some(ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE).map_err(|error|failure(error.to_string(),path,"source_profile"))?) };
+        let registered = linked_entry.as_ref().and_then(|entry| entry.gaji_ddl()).cloned();
+        let host = host.or_else(|| registered.is_some().then(crate::runtime_surface::bogae_host_numeric_supply));
         let mut actual_failure=None;
         let mut program=Self::parse_captured_source_registered_with_diagnostic(source,path,mode,true,age,capture,
-            host,None,None,syntax,Some(&mut actual_failure))
+            host,None,registered,syntax,Some(&mut actual_failure))
             .map_err(|message|actual_failure.unwrap_or_else(||failure(message,path,"execution_parse")))?;
         validate_v1_core_no_named_callable_recursion(&program.program).map_err(|message|{
             let mut error=failure(message,path,"execution_parse");error.code=E_V1_CORE_RECURSION_UNSUPPORTED;error
@@ -491,6 +493,14 @@ impl DdnProgram {
             let profile=saved.saved().j1_profile().ok_or("E_LOGIC_SOURCE_PROFILE_REQUIRED")?;
             Self::parse_captured_source_registered_contexts(&preparation.source,&preparation.target_path,mode,true,age_target,None,
                 Some(crate::runtime_surface::bogae_host_numeric_supply()),None,None,Some(profile),Some(context.clone()),saved.linked_logic_program(),None)?
+        }else if let Some(context) = saved.public_callable_context().filter(|_| {
+            saved.public_callable_artifact().is_some_and(|artifact| artifact.has_installed_gaji())
+        }) {
+            Self::parse_captured_source_registered_with_diagnostic(
+                &preparation.source, &preparation.target_path, mode, true, age_target, None,
+                Some(crate::runtime_surface::bogae_host_numeric_supply()), None,
+                Some(context.compiler_context().clone()), saved.saved().j1_profile(), diagnostic_out,
+            )?
         }else if let Some(profile)=saved.saved().j1_profile(){
             // Derived linked code reuses the admitted original captures above;
             // it is neither a new source identity nor another entropy request.
@@ -1065,10 +1075,21 @@ impl DdnProgram {
     }
 
     pub fn canonical_ddn(&self) -> String {
-        if let Some(source)=&self.public_callable_canonical_source{return source.clone();}
-        if let Some(source) = &self.first_callable_canonical_source { return source.clone(); }
-        if let Some(source) = &self.embedded_gaji_canonical_source { return source.clone(); }
-        ddonirang_lang::normalize(&self.program, ddonirang_lang::NormalizationLevel::N1)
+        self.supplied_canonical_ddn().map(str::to_owned).unwrap_or_else(|| {
+            ddonirang_lang::normalize(&self.program, ddonirang_lang::NormalizationLevel::N1)
+        })
+    }
+
+    pub(crate) fn canonical_ddn_for_reparsing(&self) -> String {
+        self.supplied_canonical_ddn().map(str::to_owned).unwrap_or_else(|| {
+            ddonirang_lang::Normalizer::normalize_reparseable_source(&self.program, ddonirang_lang::NormalizationLevel::N1)
+        })
+    }
+
+    fn supplied_canonical_ddn(&self) -> Option<&str> {
+        self.public_callable_canonical_source.as_deref()
+            .or(self.first_callable_canonical_source.as_deref())
+            .or(self.embedded_gaji_canonical_source.as_deref())
     }
 
     pub fn execution_mode_decision(&self) -> ddonirang_lang::ExecutionModeDecision {

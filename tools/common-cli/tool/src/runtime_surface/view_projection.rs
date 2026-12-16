@@ -112,7 +112,7 @@ pub(crate) fn runtime_state_snapshot(
     public_observation_frames: Vec<JsonValue>,
     next_tick_id: u64,
 ) -> JsonValue {
-    JsonValue::Object([
+    let mut snapshot = JsonValue::Object([
         ("schema".into(), "ddn.wasm_state_snapshot.v2".into()),
         ("resource_snapshot_schema".into(), RESOURCE_SNAPSHOT_SCHEMA_V2.into()),
         ("unit_wire_schema".into(), UNIT_VALUE_WIRE_SCHEMA_V2.into()),
@@ -120,7 +120,9 @@ pub(crate) fn runtime_state_snapshot(
         ("param_overrides".into(), JsonValue::Object(Map::new())),
         ("public_observation_frames".into(), JsonValue::Array(public_observation_frames)),
         ("next_tick_id".into(), next_tick_id.into()),
-    ].into_iter().collect())
+    ].into_iter().collect());
+    crate::unit_wire::runtime_checkpoint::bind_snapshot_numeric_profile(&mut snapshot);
+    snapshot
 }
 
 pub fn collect_columns_and_row(
@@ -436,7 +438,7 @@ pub(super) fn resource_value_leaf_to_json(value: &ResourceValue) -> JsonValue {
         });
     }
     match value {
-        ResourceValue::Record { .. } | ResourceValue::Tuple { .. } | ResourceValue::RationalV1(_) => crate::unit_wire::resource_value_to_detjson(value),
+        ResourceValue::Record { .. } | ResourceValue::Tuple { .. } | ResourceValue::RationalV1(_) | ResourceValue::ExactUnitV1(_) | ResourceValue::Binary64V1(_) => crate::unit_wire::resource_value_to_detjson(value),
         ResourceValue::IdentityReference(_) | ResourceValue::RegisteredAtom(_) | ResourceValue::Bytes(_) => crate::unit_wire::resource_value_to_detjson(value),
         ResourceValue::BasicTensorV1(_) => crate::unit_wire::resource_value_to_detjson(value),
         ResourceValue::NominalValueV1(_) | ResourceValue::SubjectHandleV1(_) | ResourceValue::SubjectPayloadV1(_) => crate::unit_wire::resource_value_to_detjson(value),

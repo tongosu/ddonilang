@@ -6,15 +6,31 @@ use ddonirang_lang::runtime::{
 };
 use ddonirang_lang::stdlib::builtin_registry::표준보기_막대;
 use ddonirang_lang::{Expr, ExprKind, Stmt, TopLevelItem, TypeRef};
+use num_rational::BigRational;
+use num_traits::{ToPrimitive, Zero};
 use serde_json::Value;
 
-use super::xy::{produce_joint_candidate, BranchContext, JointXyCandidate, ResolvedXyAxes};
+use super::xy::{exact_observation_unit, produce_joint_candidate, BranchContext, JointXyCandidate, ResolvedXyAxes};
 use crate::numeric_constraint_plan::{direct_observation_pair, ObservationSource, TableColumnKind};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BarHeight {
     Present(Fixed64),
+    Exact(BigRational),
     Missing(Option<String>),
+}
+
+impl BarHeight {
+    fn magnitude(&self) -> Option<BigRational> {
+        match self {
+            Self::Present(value) => Some(BigRational::new(
+                value.raw_i64().into(),
+                Fixed64::ONE_RAW.into(),
+            )),
+            Self::Exact(value) => Some(value.clone()),
+            Self::Missing(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -219,27 +235,33 @@ fn project_rows(
                     return Err(quantity_error("높이의 공급 단위와 표시 단위의 차원이 다릅니다"));
                 }
                 let invalid_quantity = || quantity_error("높이의 정확값과 공급 단위가 일치하지 않습니다");
-                let (number, suffix) = height["value_canon"]
-                    .as_str()
-                    .and_then(|text| text.rsplit_once('@'))
-                    .ok_or_else(invalid_quantity)?;
+                let canonical = height["value_canon"].as_str().ok_or_else(invalid_quantity)?;
+                let (number, suffix) = canonical.rsplit_once('@').ok_or_else(invalid_quantity)?;
                 let base_unit = base_unit_symbol_for_dim(dim)
                     .map(str::to_owned)
                     .unwrap_or_else(|| dim.format());
-                if joint.axis_columns[1]["dtype"] != "unit"
-                    || suffix != supplied_unit
-                    || suffix != base_unit
-                {
+                if suffix != supplied_unit || suffix != base_unit {
                     return Err(invalid_quantity());
                 }
-                let value = Fixed64::parse_decimal_exact(number)
-                    .filter(|value| value.canonical_decimal_text() == number)
-                    .ok_or_else(invalid_quantity)?;
-                BarHeight::Present(
-                    UnitValue { value, dim }
-                        .to_unit(target)
-                        .map_err(|_| invalid_quantity())?,
-                )
+                match joint.axis_columns[1]["dtype"].as_str() {
+                    Some("unit") => {
+                        let value = Fixed64::parse_decimal_exact(number)
+                            .filter(|value| value.canonical_decimal_text() == number)
+                            .ok_or_else(invalid_quantity)?;
+                        BarHeight::Present(
+                            UnitValue { value, dim }
+                                .to_unit(target)
+                                .map_err(|_| invalid_quantity())?,
+                        )
+                    }
+                    Some("exact_unit_v1") => BarHeight::Exact(
+                        exact_observation_unit(canonical, dim)
+                            .ok_or_else(invalid_quantity)?
+                            .to_unit(target)
+                            .map_err(|_| invalid_quantity())?,
+                    ),
+                    _ => return Err(invalid_quantity()),
+                }
             }
             _ => {
                 return Err(format!(
@@ -286,23 +308,30 @@ pub(crate) fn project_scene(
 }
 
 fn render_rows(rows: &[BarRow], unit: &str, title: &str) -> PlaneScene {
-    let (mut min, mut max) = (0_i128, 0_i128);
-    let mut has_value = false;
-    for row in rows {
-        if let BarHeight::Present(value) = row.height {
-            let raw = i128::from(value.raw_i64());
-            min = min.min(raw);
-            max = max.max(raw);
-            has_value = true;
+    let zero = BigRational::zero();
+    let (mut min, mut max) = (zero.clone(), zero.clone());
+    let magnitudes: Vec<_> = rows.iter().map(|row| row.height.magnitude()).collect();
+    for value in magnitudes.iter().flatten() {
+        if value < &min {
+            min.clone_from(value);
+        }
+        if value > &max {
+            max.clone_from(value);
         }
     }
-    let fraction = |raw: i128| {
-        if min == max {
+    let span = max - &min;
+    let screen_scale = num_bigint::BigInt::from(Fixed64::ONE_RAW);
+    let fraction = |value: &BigRational| {
+        if span.is_zero() {
             return Fixed64::ZERO;
         }
-        Fixed64::from_raw_i64((((raw - min) << Fixed64::FRAC_BITS) / (max - min)) as i64)
+        let raw = (((value - &min) / &span) * &screen_scale)
+            .to_integer()
+            .to_i64()
+            .expect("bar coordinate is normalized between zero and one");
+        Fixed64::from_raw_i64(raw)
     };
-    let baseline = fraction(0);
+    let baseline = fraction(&zero);
     let stripe = Fixed64::from_ratio(1, 250);
     let rect = |x1, x2, y1, y2| PlaneElement::Polygon {
         vertices: vec![[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
@@ -316,7 +345,7 @@ fn render_rows(rows: &[BarRow], unit: &str, title: &str) -> PlaneScene {
         Fixed64::from_ratio(11, 10),
         format!("{title} [{unit}]"),
     )];
-    if has_value {
+    if magnitudes.iter().any(Option::is_some) {
         elements.push(rect(
             Fixed64::ZERO,
             Fixed64::ONE,
@@ -328,20 +357,19 @@ fn render_rows(rows: &[BarRow], unit: &str, title: &str) -> PlaneScene {
     for (index, row) in rows.iter().enumerate() {
         let center = Fixed64::from_ratio(2 * index as i64 + 1, 2 * count);
         let half_width = Fixed64::from_ratio(1, 3 * count);
-        let (value_label, label_height) = match &row.height {
-            BarHeight::Present(value) => {
-                let end = fraction(i128::from(value.raw_i64()));
-                if end != baseline {
-                    elements.push(rect(
-                        center - half_width,
-                        center + half_width,
-                        baseline.min(end),
-                        baseline.max(end),
-                    ));
-                }
-                (format!("{}@{unit}", value.canonical_decimal_text()), end)
-            }
-            BarHeight::Missing(_) => ("없음".into(), baseline),
+        let label_height = magnitudes[index].as_ref().map_or(baseline, fraction);
+        if label_height != baseline {
+            elements.push(rect(
+                center - half_width,
+                center + half_width,
+                baseline.min(label_height),
+                baseline.max(label_height),
+            ));
+        }
+        let value_label = match &row.height {
+            BarHeight::Present(value) => format!("{}@{unit}", value.canonical_decimal_text()),
+            BarHeight::Exact(value) => format!("{}@{unit}", ddonirang_numeric::rational_display::human_text(value)),
+            BarHeight::Missing(_) => "없음".into(),
         };
         elements.push(note(
             center,
@@ -431,6 +459,20 @@ mod tests {
             table["tables"][0]["rows"][0]["cells"][1]["value_canon"],
             "2@m"
         );
+    }
+
+    #[test]
+    fn bar_exact_unit_preserves_sealed_height_when_display_unit_changes() {
+        let source = r#"(범주: "실측", 높이: 0.125@m) 내보임.
+보기 := (열들=(관찰.범주, 관찰.높이) 차림, 단위="cm", 이름="높이") 표준보기.막대."#;
+        let result = crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "bar-exact.ddn", Some(1), Some("v1-core-v25"),
+        ).unwrap();
+        let view = &result["bogae_projection"]["candidates"][0]["artifact"]["view"];
+        assert_eq!(view["table_projection"]["tables"][0]["rows"][0]["cells"][1]["value_canon"], "1/8@m");
+        assert!(view["elements"].as_array().unwrap().iter().any(|element| {
+            element["text"] == "12.5@cm" || element["content"] == "12.5@cm"
+        }));
     }
 
     #[test]
@@ -546,29 +588,19 @@ mod tests {
         let (columns, trace) = run_rows(SOURCE, 3);
         let run = trace["run_id"].as_str().unwrap();
         let rows = produce_rows(&columns, &trace, run, None, "cm").unwrap();
-        let cm = unit_spec_from_symbol("cm").unwrap();
-        let expected = |n| {
-            BarHeight::Present(
-                UnitValue {
-                    value: Fixed64::from_i64(n),
-                    dim: cm.dim,
-                }
-                .to_unit(cm)
-                .unwrap(),
-            )
-        };
+        let expected = |n: i64| BarHeight::Exact(BigRational::from_integer(n.into()));
         assert_eq!(
             rows,
             [
                 BarRow {
                     category: "양수".into(),
                     display_event_index: 0,
-                    height: expected(2)
+                    height: expected(200)
                 },
                 BarRow {
                     category: "음수".into(),
                     display_event_index: 1,
-                    height: expected(-2)
+                    height: expected(-200)
                 },
                 BarRow {
                     category: "실제 0".into(),
@@ -578,9 +610,9 @@ mod tests {
             ]
         );
         assert_eq!(trace["samples"][0]["cells"][1]["value_canon"], "2@m");
-        assert!(produce_rows(&columns, &trace, run, None, "s")
-            .unwrap_err()
-            .starts_with("E_BOGAE_BAR_UNIT_MISMATCH: 사건 0"));
+        let error = produce_rows(&columns, &trace, run, None, "s").unwrap_err();
+        assert!(error.starts_with("E_BOGAE_BAR_UNIT_MISMATCH:"));
+        assert!(error.contains("사건 0"));
     }
 
     #[test]
@@ -594,7 +626,7 @@ mod tests {
         let run = trace["run_id"].as_str().unwrap();
         let rows = produce_rows(&columns, &trace, run, None, "m").unwrap();
         assert_eq!(rows[1].height, BarHeight::Missing(Some("#원천없음".into())));
-        assert_eq!(rows[2].height, BarHeight::Present(Fixed64::ZERO));
+        assert_eq!(rows[2].height, BarHeight::Exact(BigRational::zero()));
     }
 
     #[test]

@@ -164,13 +164,28 @@ impl TupleSavedTypePlan {
                         let mut supplied=false;
                         if let Stmt::Mutate{id,target,value,deferred:false,..}=child {
                             if let ExprKind::Var(name)=&target.kind {
+                                let target_kind = expression_type(target, &bindings, &call_results);
+                                let value_kind = expression_type(value, &bindings, &call_results);
+                                if !bindings.contains_key(name) && !world_decls.contains(name)
+                                    && numeric.is_some_and(|plan| plan.implicit_world_hook_bindings.contains(id))
+                                    && target_kind == value_kind
+                                    && matches!(&target_kind, Some(RecordFieldType::Named { name })
+                                        if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "나눔수")
+                                {
+                                    // This first write introduces the world slot; the admitted
+                                    // numeric producer proves it is neither a local nor a capture.
+                                    let binding = Binding { root: *id, kind: target_kind.clone(), equation: false };
+                                    bindings.insert(name.clone(), binding);
+                                }
                                 if let Some(binding)=bindings.get(name) {
                                     let rational=matches!(&binding.kind,Some(RecordFieldType::Named{name})
                                         if ddonirang_lang::stdlib::canonicalize_type_alias(name)=="나눔수");
-                                    let root_owned=result.rows.get(name).is_some_and(|row|row.root==binding.root);
+                                    let root_owned = (binding.root == *id && numeric.is_some_and(|plan|
+                                        plan.implicit_world_hook_bindings.contains(id)))
+                                        || result.rows.get(name).is_some_and(|row| row.root == binding.root);
                                     if rational && root_owned && !binding.equation
-                                        && expression_type(target,&bindings,&call_results)==binding.kind
-                                        && expression_type(value,&bindings,&call_results)==binding.kind {
+                                        && target_kind == binding.kind
+                                        && value_kind == binding.kind {
                                         result.write(*id,name,binding);
                                         reject_nested_writes(value,&mut result.rejected);
                                         supplied=true;

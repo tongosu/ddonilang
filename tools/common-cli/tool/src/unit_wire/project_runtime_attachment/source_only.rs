@@ -64,7 +64,13 @@ impl PreparedSourceOnlyRevision {
             for (path,capture) in owned.sources().captures() {
                 if !owned.project().authored_identity.modules.iter().any(|module|module.sources.iter().any(|source|source==path)){continue;}
                 let parsed=if let Some(public)=owned.sources().public_callable_context(){
-                    ddonirang_lang::parser::Parser::parse_with_public_callable_context(capture.text(),path,public.compiler_context().clone()).map_err(|e|e.to_string())?
+                    if owned.sources().public_callable_artifact().is_some_and(|artifact| {
+                        artifact.has_installed_gaji() && path != artifact.consumer_path()
+                    }) {
+                        crate::local_project::parse_installed_ddl_provider(capture.text(), path)?
+                    } else {
+                        ddonirang_lang::parser::Parser::parse_with_public_callable_context(capture.text(),path,public.compiler_context().clone()).map_err(|e|e.to_string())?
+                    }
                 }else{match owned.sources().first_callable_context(){
                     Some(first)=>first.parse_consumer_owned_program(capture.text(),path)?,
                     None=>ddonirang_lang::parse_v25_with_mode(capture.text(),path,ddonirang_lang::ParseMode::Strict).map_err(|e|e.to_string())?,

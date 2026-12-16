@@ -473,7 +473,8 @@ impl Parser {
                 Ok(DimState::Unknown)
             }
             ExprKind::Literal(lit) => match lit {
-                Literal::Int(_) | Literal::Fixed64(_) => Ok(DimState::Known(UnitDim::NONE)),
+                Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } => Ok(DimState::Known(UnitDim::NONE)),
+                Literal::Binary64 { value, .. } => Ok(DimState::Known(value.dim())),
                 _ => Ok(DimState::Unknown),
             },
             ExprKind::Var(_) => Ok(DimState::Unknown),

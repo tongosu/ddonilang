@@ -426,7 +426,7 @@ fn parse_bounded_json_with_value_context(raw:&str,
                 }
                 None => {
                     whitespace(bytes, &mut pos);
-                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1")) {
+                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1")) {
                         let exact = serde_json::to_string(&*value).map_err(|e| e.to_string())?;
                         if raw != exact { return Err(located(raw, pos, "위치형 저장 앞뒤 공백은 허용하지 않습니다")); }
                     }
@@ -503,7 +503,7 @@ fn parse_bounded_json_with_value_context(raw:&str,
                 Frame::Array { values, .. } => SnapshotJsonOwner(JsonValue::Array(values.into_iter().map(SnapshotJsonOwner::into_parent_value).collect())),
                 Frame::Object { start, context, values, keys, .. } => {
                     let value = SnapshotJsonOwner(JsonValue::Object(values.into_iter().map(|(key, value)| (key, value.into_parent_value())).collect()));
-                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1")) {
+                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1")) {
                         if keys.iter().map(String::as_str).ne(tuple_value::FIELDS) {
                             return Err(located(raw, pos + 1, "위치형 저장 필드 순서가 다릅니다"));
                         }
@@ -951,6 +951,15 @@ pub fn resource_value_to_detjson(value: &ResourceValue) -> JsonValue {
 
 fn resource_value_leaf_to_detjson(value: &ResourceValue) -> JsonValue {
     match value {
+        ResourceValue::ExactUnitV1(_) | ResourceValue::Binary64V1(_) => {
+            use sha2::{Digest, Sha256};
+            let mut canonical = Vec::new();
+            value.encode_canon(&mut canonical);
+            json!({"canonical_base64url":ddonirang_core::commit_canon::carrier_base64url(&canonical),
+                "canonical_byte_length":canonical.len(), "canonical_sha256":hex::encode(Sha256::digest(&canonical)),
+                "resource_value_tag":format!("{:02x}", canonical[0]),
+                "type":if matches!(value, ResourceValue::Binary64V1(_)) {"binary64_v1"} else {"exact_unit_v1"}, "version":1})
+        }
         ResourceValue::Tuple { .. } | ResourceValue::RationalV1(_) => {
             use sha2::{Digest, Sha256};
             let mut canonical = Vec::new(); value.encode_canon(&mut canonical);
@@ -1167,7 +1176,7 @@ fn resource_value_leaf_from_admitted_detjson(payload: &JsonValue, budget: &mut s
         "registered_atom_v1" => registered_atom_from_detjson(payload).map(|value|ResourceValue::RegisteredAtom(value.into())),
         "identity_reference_v1"=>reference_from_detjson(payload).map(|value|ResourceValue::IdentityReference(value.into())),
         "bytes_v1" => bytes_value::parse_bytes_v1(obj),
-        "tuple_v1" | "rational_v1" => tuple_value::candidate_with_budget(payload,budget,contracts,references,catalog),
+        "tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1" => tuple_value::candidate_with_budget(payload,budget,contracts,references,catalog),
         "tensor_v1" => tensor_frame::transport_from_value(payload)
             .map(|v| ResourceValue::BasicTensorV1(v.saved_bytes()[1..].to_vec()))
             .map_err(|e| format!("Tensor 저장 투영 검증 실패: {e:?}")),
@@ -1293,7 +1302,7 @@ fn validate_record_wire_value(value: &JsonValue) -> Result<(), String> {
         "identity_reference_v1"=> &["type","profile_version","target_type_identity_hex","owner_space_identity_hex","target_identity_hex","generation_u64"],
         "registered_atom_v1" => &["type", "profile_version", "owner_registry_identity_hex", "registered_atom_identity_hex", "contract_profile", "contract_version", "contract_snapshot_identity_hex", "contract_sha256"],
         "bytes_v1" => &bytes_value::BYTES_FIELDS,
-        "tuple_v1" | "rational_v1" => &tuple_value::FIELDS,
+        "tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1" => &tuple_value::FIELDS,
         "none" => &["type"],
         "bool" | "string" | "handle" => &["type", "value"],
         "fixed64" => &["type", "raw_i64"],

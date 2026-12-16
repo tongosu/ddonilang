@@ -36,6 +36,7 @@ pub struct CurrentlineWorkflowResult {
     pub summary: JsonValue,
     pub context_json: String,
     pub stdout: String,
+    pub(crate) human_output_display: Option<JsonValue>,
 }
 
 pub fn execute_currentline_with_supported_profile(
@@ -52,17 +53,36 @@ pub fn execute_currentline_with_supported_profile(
         ).map_err(CurrentlineWorkflowError::runtime)
     };
     let previous = currentline.previous_source.as_deref().map(run).transpose()?;
-    let mut summary = run(&currentline.project_source)?;
+    let (mut summary, human_overrides) = crate::runtime_surface::run_summary_for_human_output(
+        &currentline.project_source, source_path, None, source_profile_identity,
+    ).map_err(CurrentlineWorkflowError::runtime)?;
     let previous_output = previous.as_ref().map(output_lines).unwrap_or_default();
     let new_output = output_lines(&summary).strip_prefix(previous_output).ok_or_else(|| {
         CurrentlineWorkflowError::input("E_CURRENTLINE_HISTORY_CHANGED: 이전 출력이 달라집니다. 전체 실행을 사용하세요.")
     })?.to_vec();
-    let stdout = currentline_stdout(&new_output);
+    let stdout = currentline_stdout(&new_output, previous_output.len(), &human_overrides);
+    let human_output_display = if human_overrides.is_empty() {
+        None
+    } else {
+        let rows: Vec<_> = summary["output_display"]["rows"].as_array().into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let line = row["line_no"].as_i64()?;
+                let text = human_overrides.get(&line)?;
+                Some(serde_json::json!({"madi":row["madi"], "line_no":line, "text":text}))
+            }).collect();
+        Some(serde_json::json!({
+            "schema": "ddn.human-output-display.v1",
+            "state_hash": summary["state_hash"],
+            "rows": rows,
+        }))
+    };
     summary["output_log_texts"] = JsonValue::Array(new_output);
     Ok(CurrentlineWorkflowResult {
         summary,
         context_json: currentline.context_json,
         stdout,
+        human_output_display,
     })
 }
 
@@ -74,10 +94,18 @@ fn output_lines(summary: &JsonValue) -> &[JsonValue] {
         .unwrap_or_default()
 }
 
-fn currentline_stdout(lines: &[JsonValue]) -> String {
+fn currentline_stdout(
+    lines: &[JsonValue], previous_count: usize,
+    overrides: &std::collections::BTreeMap<i64, String>,
+) -> String {
     let mut output = lines
         .iter()
-        .filter_map(JsonValue::as_str)
+        .enumerate()
+        .filter_map(|(index, value)| {
+            let text = value.as_str()?;
+            let line = i64::try_from(previous_count + index + 1).ok();
+            Some(line.and_then(|line| overrides.get(&line)).map_or(text, String::as_str))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     if !output.is_empty() {
@@ -253,6 +281,27 @@ pub fn write_currentline_outputs_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_presentation_uses_global_line_owner_without_changing_cell_output() {
+        let profile = crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY;
+        let file = "currentline-presentation.ddn";
+        let previous = execute_currentline_with_supported_profile(
+            "(1/2) 보여주기.", file, None, profile,
+        ).unwrap();
+        assert_eq!(previous.stdout, "0.5\n");
+        let next = execute_currentline_with_supported_profile(
+            r#"("1/3") 보여주기. (0.1 + 0.2) 보여주기."#,
+            file, Some(&previous.context_json), profile,
+        ).unwrap();
+        assert_eq!(next.stdout, "1/3\n0.3\n");
+        assert_eq!(next.summary["output_log_texts"], serde_json::json!(["1/3", "3/10"]));
+        assert!(next.summary.get("human_output_display").is_none());
+        let presentation = next.human_output_display.unwrap();
+        assert_eq!(presentation["state_hash"], next.summary["state_hash"]);
+        assert_eq!(presentation["rows"][1]["line_no"], 3);
+        assert_eq!(presentation["rows"][1]["text"], "0.3");
+    }
 
     #[test]
     fn supported_currentline_executes_and_unknown_profile_fails_closed() {

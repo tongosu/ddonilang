@@ -170,6 +170,7 @@ impl VerifiedSavedAuthoredProjectV1 {
     /// its historical rendering. The storage reader still checks the full seal.
     pub(crate) fn with_legacy_ddl_consumer_start(&self)->Result<Option<Self>,String>{
         if self.registration.is_some()||self.sources.saved().j1_profile().is_some()
+            ||self.sources.public_callable_artifact().is_some_and(|artifact| artifact.has_installed_gaji())
             ||!(self.sources.first_callable_context().is_some_and(|first|first.has_legacy_ddl_original())
                 ||self.sources.public_callable_context().is_some_and(|public|public.has_legacy_ddl_original())) {
             return Ok(None);
@@ -723,6 +724,13 @@ pub(crate) fn admit_fresh_authored_project(
 pub(crate) fn admit_fresh_authored_project_with_diagnostic(
     artifact_bytes:&[u8],mut diagnostic:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
 )->Result<VerifiedSavedAuthoredProjectV1,String>{
+    if serde_json::from_slice::<serde_json::Value>(artifact_bytes).ok()
+        .is_some_and(|value| value["schema"] == crate::authored_project::PUBLIC_ARTIFACT_V4) {
+        let raw = std::str::from_utf8(artifact_bytes).map_err(|_| "E_PROJECT_RUNTIME_PAYLOAD_UTF8")?;
+        let artifact = crate::authored_project::PublicCallableProjectArtifactV4::open(raw)?;
+        if !artifact.has_installed_gaji() { return Err("E_DDL_V4_RECORDED_CONTEXT_REQUIRED".into()); }
+        return admit_fresh_public_callable_project_diagnostic(artifact, diagnostic);
+    }
     let source = admit_fresh_precanon_authored_source_selected_diagnostic(
         artifact_bytes, None, None, diagnostic.as_deref_mut(),
     )?;

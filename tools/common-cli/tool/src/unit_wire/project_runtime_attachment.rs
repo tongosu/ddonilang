@@ -24,6 +24,12 @@ const RUNTIME_ARTIFACT_MAX: usize = OUTER_MAX;
 const ENVELOPE_MAX: usize = 1_000_000;
 const ENCODED_ENVELOPE_MAX: usize = 1_333_334;
 const TOP: [&str; 6] = ["schema", "project_snapshot", "runtime_attachment", "canonical_json", "content_sha256", "canonical_byte_length"];
+const CHECKPOINT_V1: &str = "seamgrim.project_snapshot_artifact.v1";
+const CHECKPOINT_V2: &str = "seamgrim.project_snapshot_artifact.v2";
+const TOP_V2: [&str; 8] = [
+    TOP[0], TOP[1], TOP[2], TOP[3], TOP[4], TOP[5],
+    "reproduction_manifest_json_utf8", "reproduction_manifest_sha256",
+];
 const ATTACHMENT: [&str; 12] = ["schema", "source_profile_identity", "project_execution_snapshot_identity_hex", "revision_envelope_base64url", "revision_envelope_byte_length", "revision_envelope_sha256", "runtime_state_json_utf8", "runtime_state_byte_length", "runtime_state_sha256", "resource_snapshot_v2_json_utf8", "resource_snapshot_v2_byte_length", "resource_snapshot_v2_sha256"];
 
 // Pair vectors preserve authored order and detect duplicates before collapse.
@@ -77,6 +83,13 @@ pub(crate) struct ByteCheckedAttachment {
     pub runtime_state: String,
     pub resource_snapshot: String,
     pub project_snapshot_json: String,
+    reproduction: Option<serde_json::Value>,
+}
+
+impl ByteCheckedAttachment {
+    pub(crate) fn reproduction_status(&self) -> &'static str {
+        if self.reproduction.is_some() { "checkpoint_conditions_verified" } else { "unknown_legacy" }
+    }
 }
 
 /// The standalone resource closure and the runtime's embedded resource bytes
@@ -111,6 +124,7 @@ fn check_runtime_resource_projection(runtime:&serde_json::Value,resources:&serde
     if !snapshot.get("resources").is_some_and(|value| super::SnapshotJsonOwner::clone_from_value(resources).equals_json(value)) {
         return Err("E_PROJECT_RUNTIME_RESOURCE_MISMATCH: 실행 상태와 자원 스냅샷이 다릅니다".into());
     }
+    super::runtime_checkpoint::check_snapshot_numeric_profile(snapshot, resources)?;
     // Native and WASM both reject incomplete/malformed resource channels
     // before publishing a saved artifact or a source-bound restore candidate.
     Ok(())
@@ -200,6 +214,7 @@ pub(crate) struct SourceBoundSavedRuntimeAttachment<'a> {
 impl<'a> SourceBoundSavedRuntimeAttachment<'a> {
     pub(crate) fn owned(&self) -> &'a crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1 { self.owned }
     pub(crate) fn runtime_state(&self) -> &str { &self.attachment.runtime_state }
+    pub(crate) fn reproduction_status(&self) -> &'static str { self.attachment.reproduction_status() }
     pub(crate) fn resource_snapshot(&self) -> &str { &self.attachment.resource_snapshot }
     pub(crate) fn revision_envelope(&self) -> &[u8] { &self.attachment.revision_envelope }
     pub(crate) fn pesi(&self) -> crate::project_snapshot_identity::Identity32 { self.pesi }
@@ -402,10 +417,15 @@ pub(crate) fn encode_saved_runtime_artifact_with_frame(owned:&crate::project_rev
         Node::Text(resources.into()),Node::UInt(resources.len() as u64),Node::Text(digest(resources.as_bytes())),
     ]).map(|(key,value)|((*key).into(),value)).collect());
     let canonical=bytes(&Node::Object(vec![("project_snapshot".into(),project.clone()),("runtime_attachment".into(),attachment.clone())]))?;
-    let result=bytes(&Node::Object(TOP.iter().zip([
-        Node::Text("seamgrim.project_snapshot_artifact.v1".into()),project,attachment,
+    let payload_hash = digest(&canonical);
+    let reproduction = crate::reproduction_identity::saved_conditions(owned, &revision_bytes, &payload_hash)?;
+    let reproduction = serde_json::to_string(&reproduction).map_err(|_| "E_REPRODUCTION_MANIFEST_ENCODING")?;
+    let reproduction_hash = digest(reproduction.as_bytes());
+    let result=bytes(&Node::Object(TOP_V2.iter().zip([
+        Node::Text(CHECKPOINT_V2.into()),project,attachment,
         Node::Text(String::from_utf8(canonical.clone()).map_err(|_|"E_PROJECT_RUNTIME_ARTIFACT_UTF8")?),
-        Node::Text(digest(&canonical)),Node::UInt(canonical.len() as u64),
+        Node::Text(payload_hash),Node::UInt(canonical.len() as u64),
+        Node::Text(reproduction),Node::Text(reproduction_hash),
     ]).map(|(key,value)|((*key).into(),value)).collect()))?;
     // Reject oversize output before the canonical readback and admission checks.
     if result.len()>RUNTIME_ARTIFACT_MAX {
@@ -545,6 +565,21 @@ pub(crate) fn check_saved_source_context<'a>(attachment:&'a ByteCheckedAttachmen
     expected_parent:&[u8],new_revision:&[u8],
 )->Result<SourceEnvelopeBoundRuntimeAttachment<'a>,String>{
     use crate::project_revision_envelope_supply::{verify_rd631_identity_projection,IdentityFamily};
+    if attachment.reproduction.is_none() && owned.sources().public_callable_artifact()
+        .is_some_and(|artifact| artifact.has_installed_gaji())
+    {
+        return Err("E_REPRODUCTION_MANIFEST_REQUIRED: 설치 DDL을 쓴 저장본에는 재현 명세가 필요합니다".into());
+    }
+    if let Some(manifest) = &attachment.reproduction {
+        let payload_hash = manifest["checkpoint_payload_sha256"].as_str()
+            .ok_or("E_REPRODUCTION_PAYLOAD")?;
+        let expected = crate::reproduction_identity::saved_conditions(
+            owned, &attachment.revision_envelope, payload_hash,
+        )?;
+        if *manifest != expected {
+            return Err("E_REPRODUCTION_CONTEXT: 저장한 말씨·의존 결속 또는 등록 DDL이 다릅니다".into());
+        }
+    }
     let recorded=if let Some(artifact)=owned.sources().public_callable_artifact(){
         let (payload,read_artifact)=read_saved_public_callable_payload(&attachment.project_snapshot_json)?;
         if payload.authored_project_json_utf8!=artifact.save()?||read_artifact.save()?!=artifact.save()?
@@ -656,10 +691,32 @@ pub(crate) fn check_bytes(raw: &[u8]) -> Result<ByteCheckedAttachment,String> {
     // Canonical re-encoding rejects whitespace, printable/surrogate escapes,
     // slash escapes, alternate integer forms, and noncanonical control escapes.
     if bytes(&node)? != raw { return Err("E_PROJECT_RUNTIME_ARTIFACT_CANONICAL".into()); }
-    let top = fields(&node,&TOP)?;
-    // F5-GA[FIXED-FIELDS]: fields가 TOP 6개와 ATTACHMENT 12개의 개수/순서를 먼저 확인한다.
-    // 이후 불변 slice의 0..5/0..11 조회 동안 길이는 바뀌지 않는다. VM 입장 허가는 별도다.
-    if text(&top[0].1)? != "seamgrim.project_snapshot_artifact.v1" { return Err("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA".into()); }
+    let Node::Object(values) = &node else { return Err("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA".into()); };
+    let schema = values.first().filter(|(key, _)| key == "schema")
+        .ok_or("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA")?;
+    let (top, reproduction) = match text(&schema.1)? {
+        CHECKPOINT_V1 => (fields(&node, &TOP)?, None),
+        CHECKPOINT_V2 => {
+            let top = fields(&node, &TOP_V2).map_err(|_| {
+                "E_REPRODUCTION_MANIFEST_REQUIRED: 이 저장판에 재현 명세가 필요합니다"
+            })?;
+            let raw = text(&top[6].1)?;
+            if raw.len() > 16_384 || digest(raw.as_bytes()) != text(&top[7].1)? {
+                return Err("E_REPRODUCTION_MANIFEST_INTEGRITY: 재현 명세의 해시가 다릅니다".into());
+            }
+            let manifest: serde_json::Value = serde_json::from_str(raw)
+                .map_err(|_| "E_REPRODUCTION_MANIFEST_ENCODING")?;
+            if serde_json::to_string(&manifest).map_err(|_| "E_REPRODUCTION_MANIFEST_ENCODING")? != raw {
+                return Err("E_REPRODUCTION_MANIFEST_ENCODING".into());
+            }
+            if manifest["checkpoint_payload_sha256"].as_str() != Some(text(&top[4].1)?) {
+                return Err("E_REPRODUCTION_PAYLOAD: 재현 명세가 이 저장 상태의 것이 아닙니다".into());
+            }
+            crate::reproduction_identity::verify_checkpoint_engine(&manifest)?;
+            (top, Some(manifest))
+        }
+        _ => return Err("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA".into()),
+    };
     let attachment = fields(&top[2].1,&ATTACHMENT)?;
     if bytes(&top[2].1)?.len() > RUNTIME_ARTIFACT_MAX { return Err("E_PROJECT_RUNTIME_ATTACHMENT_TOO_LARGE".into()); }
     if text(&attachment[0].1)? != "ddn.workbench.project_runtime_attachment.v1" { return Err("E_PROJECT_RUNTIME_ATTACHMENT_SCHEMA".into()); }
@@ -676,7 +733,7 @@ pub(crate) fn check_bytes(raw: &[u8]) -> Result<ByteCheckedAttachment,String> {
     let canonical = bytes(&payload)?;
     if text(&top[3].1)?.as_bytes() != canonical { return Err("E_PROJECT_RUNTIME_ARTIFACT_CANONICAL".into()); }
     check_digest(&canonical,&top[5].1,&top[4].1)?;
-    Ok(ByteCheckedAttachment { source_profile: text(&attachment[1].1)?.into(), pesi_hex: pesi.into(), revision_envelope: revision, runtime_state: runtime.into(), resource_snapshot: resources.into(), project_snapshot_json: String::from_utf8(bytes(&top[1].1)?).map_err(|e| e.to_string())? })
+    Ok(ByteCheckedAttachment { source_profile: text(&attachment[1].1)?.into(), pesi_hex: pesi.into(), revision_envelope: revision, runtime_state: runtime.into(), resource_snapshot: resources.into(), project_snapshot_json: String::from_utf8(bytes(&top[1].1)?).map_err(|e| e.to_string())?, reproduction })
 }
 
 #[cfg(test)]
@@ -723,7 +780,7 @@ pub(crate) mod tests {
             "source_manifest":manifest,"dependency_resolution_identity":null,"declared_resource_members":[],"revision_integrity_sha256":""});
         stamp(&mut envelope,"revision_integrity_sha256");
         let mut raw = serde_json::to_vec(&envelope).unwrap(); raw.push(b'\n');
-        let attachment = ByteCheckedAttachment { source_profile:"v1-core-v25".into(),pesi_hex:"00".repeat(32),revision_envelope:raw,runtime_state:"{}".into(),resource_snapshot:"{}".into(),project_snapshot_json:"{}".into() };
+        let attachment = ByteCheckedAttachment { reproduction:None, source_profile:"v1-core-v25".into(),pesi_hex:"00".repeat(32),revision_envelope:raw,runtime_state:"{}".into(),resource_snapshot:"{}".into(),project_snapshot_json:"{}".into() };
         let check = |project:&[u8],parent:&[u8],revision:&[u8],profile:&str,pesi:Identity32,supply:&crate::project_revision_envelope_supply::VerifiedSavedSourceV1|
             check_revision_context(&attachment,project,parent,revision,profile,pesi,supply);
         assert!(check(&[1],&[],&[2],"v1-core-v25",Identity32::from_raw([0;32]),&saved).is_ok());
@@ -897,7 +954,7 @@ pub(crate) mod tests {
         let attachment=|node:&mut serde_json::Value| {
             stamp(node,"revision_integrity_sha256");
             let mut raw=serde_json::to_vec(node).unwrap(); raw.push(b'\n');
-            ByteCheckedAttachment {source_profile:"v1-core-v25".into(),pesi_hex:issued.pesi().to_hex(),
+            ByteCheckedAttachment {reproduction:None, source_profile:"v1-core-v25".into(),pesi_hex:issued.pesi().to_hex(),
                 revision_envelope:raw,runtime_state:runtime.clone(),resource_snapshot:resources.into(),project_snapshot_json:payload.clone()}
         };
         let checked=attachment(&mut envelope);
@@ -1169,6 +1226,7 @@ pub(crate) mod tests {
             stamp(&mut next_envelope,"revision_integrity_sha256");
             let mut next_envelope_raw=serde_json::to_vec(&next_envelope).unwrap();next_envelope_raw.push(b'\n');
             let next_checked=ByteCheckedAttachment {
+                reproduction:None,
                 source_profile:current_checked.source_profile.clone(),pesi_hex:current_checked.pesi_hex.clone(),
                 revision_envelope:next_envelope_raw,runtime_state:current_checked.runtime_state.clone(),
                 resource_snapshot:current_checked.resource_snapshot.clone(),project_snapshot_json:current_checked.project_snapshot_json.clone(),

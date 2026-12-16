@@ -406,7 +406,7 @@ pub(crate) fn build_observation_trace_for_views(
     };
 
     use ddonirang_lang::runtime::ResultTableColumnType;
-    let mut heights: BTreeMap<String, Option<String>> = views.into_iter()
+    let heights: BTreeMap<String, Option<String>> = views.into_iter()
         .flat_map(|views| views.bar_selections())
         .filter(|selection| selection.source() == source_identity)
         .map(|selection| {
@@ -418,14 +418,17 @@ pub(crate) fn build_observation_trace_for_views(
             };
             (format!("{}\0{}", height.name, height.source_ref), base_unit)
         }).collect();
-    if heights.values().any(Option::is_none) {
-        // When the source does not provide a dimension, only an actually emitted
-        // quantity in this same selected column can supply its unit.
+    let mut emitted_height_bindings = BTreeMap::new();
+    if !heights.is_empty() {
+        // An absent height borrows the representation from a quantity emitted
+        // by this same field, even when the first sample is missing.
         for cell in committed.iter()
             .flat_map(|frame| frame["public_observations"].as_array().into_iter().flatten())
-            .filter(|cell| cell["dtype"] == "unit") {
-            if let Some(unit) = heights.get_mut(&observation_identity_key(cell)?) {
-                if unit.is_none() { *unit = cell["unit"].as_str().map(str::to_owned); }
+            .filter(|cell| matches!(cell["dtype"].as_str(), Some("unit" | "exact_unit_v1"))) {
+            let key = observation_identity_key(cell)?;
+            if heights.contains_key(&key) {
+                emitted_height_bindings.entry(key)
+                    .or_insert_with(|| (text(cell.get("dtype")), text(cell.get("unit"))));
             }
         }
     }
@@ -478,9 +481,13 @@ pub(crate) fn build_observation_trace_for_views(
                 && recorded_status == "present" && cell["dtype"] == "none"
                 && cell["value_canon"] == "없음"
                 && cell.get("dataset_target").is_none();
-            let (dtype, unit) = match selected_height.and_then(Option::as_deref) {
-                Some(unit) if missing_height => ("unit".into(), unit.into()),
-                _ => (text(cell.get("dtype")), text(cell.get("unit"))),
+            let (dtype, unit) = if missing_height {
+                emitted_height_bindings.get(&identity_key).cloned()
+                    .or_else(|| selected_height.and_then(Option::as_ref)
+                        .map(|unit| ("unit".into(), unit.clone())))
+                    .unwrap_or_else(|| (text(cell.get("dtype")), text(cell.get("unit"))))
+            } else {
+                (text(cell.get("dtype")), text(cell.get("unit")))
             };
             let column = json!({
                 "identity": observation_identity(cell),

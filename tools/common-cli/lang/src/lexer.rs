@@ -1180,8 +1180,17 @@ impl<'a> Lexer<'a> {
     fn read_number(&mut self) -> Result<Token, LexError> {
         let start = self.pos;
         self.pos += scan_decimal_prefix(self.source[start..].chars(), true);
+        let exponent = self.source[self.pos..].strip_prefix('e').and_then(|tail| {
+            let digits = tail.strip_prefix(['+', '-']).unwrap_or(tail);
+            let sign_bytes = tail.len() - digits.len();
+            let count = digits.bytes().take_while(u8::is_ascii_digit).count();
+            (count != 0).then_some(1 + sign_bytes + count)
+        });
+        if let Some(bytes) = exponent {
+            self.pos += bytes;
+        }
         let raw = &self.source[start..self.pos];
-        let kind = if raw.contains('.') {
+        let kind = if exponent.is_some() || raw.contains('.') {
             TokenKind::Float(raw.to_string())
         } else {
             TokenKind::Integer(raw.parse().map_err(|_| {

@@ -28,6 +28,7 @@ pub struct Parser {
     root_hide: bool,
     beat_depth: usize,
     body_depth: usize,
+    power_depth: u8,
     chaebi_forbidden_depth: usize,
     declared_scopes: Vec<DeclaredNames>,
     declared_type_scopes: Vec<HashMap<String, TypeRef>>,
@@ -162,6 +163,7 @@ pub struct RegisteredPublicCallableContext {
     pub(crate) activation:Option<crate::module_directive::ModuleDirectiveEntry>,
     pub(crate) next_node:u64,
     pub(crate) consumer_j1:Option<crate::ddl::CheckedJ1Profile>,
+    selected_bundle: Option<crate::module_directive::DdlBundleSelection>,
 }
 impl RegisteredPublicCallableContext {
     pub fn from_public_and_ddl(profile:crate::ddl::RegisteredSuccessorProfile,
@@ -197,7 +199,7 @@ impl RegisteredPublicCallableContext {
                     ||projected.josa_list.as_slice()!=[pin.particle.as_str()]{return Err(ParseError{span:projected.span,message:"E_DDL_PUBLIC_PIN_OWNER".into()});}
             }
         }
-        Ok(Self{profile,bindings,projections,ddl_source:ddl_source.into(),ddl_path:ddl_path.into(),activation:None,consumer_j1:None,next_node})
+        Ok(Self{profile,bindings,projections,ddl_source:ddl_source.into(),ddl_path:ddl_path.into(),activation:None,consumer_j1:None,selected_bundle:None,next_node})
     }
     pub fn profile(&self)->&crate::ddl::RegisteredSuccessorProfile{&self.profile}
     pub fn ddl_source(&self)->&str{&self.ddl_source}
@@ -208,6 +210,10 @@ impl RegisteredPublicCallableContext {
         self.consumer_j1=profile;self
     }
     pub fn consumer_j1(&self)->Option<crate::ddl::CheckedJ1Profile>{self.consumer_j1}
+    pub fn with_selected_bundle(mut self, bundle: Option<crate::module_directive::DdlBundleSelection>) -> Self {
+        self.selected_bundle = bundle;
+        self
+    }
     pub fn with_module_activation(mut self,binding:crate::module_directive::ModuleDirectiveEntry)->Result<Self,ParseError>{
         if binding.local_name.is_empty()||binding.target.is_empty(){return Err(ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_BINDING_REQUIRED".into()});}
         self.activation=Some(binding);Ok(self)
@@ -279,6 +285,7 @@ impl Parser {
             root_hide: false,
             beat_depth: 0,
             body_depth: 0,
+            power_depth: 0,
             chaebi_forbidden_depth: 0,
             declared_scopes: vec![DeclaredNames::default()],
             declared_type_scopes: vec![HashMap::new()],
@@ -398,6 +405,9 @@ impl Parser {
         let (document,tokens)=crate::module_directive::public_callable_module_tokens(source,path,&directive_context,&context)?;
         let imports=document.imports.as_ref().ok_or_else(||ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
         let request=imports.translation.as_ref().ok_or_else(||ParseError{span:imports.span,message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
+        if request.bundle != context.selected_bundle {
+            return Err(ParseError { span: request.span, message: "E_DDL_BUNDLE_SELECTION_MISMATCH: 지정한 DDL 묶음과 등록 공급이 다릅니다".into() });
+        }
         if imports.entries.as_slice()!=std::slice::from_ref(activation)||(!module && document.exports.is_some())
             ||request.target_language!=context.profile.canonical_name()||request.target_version!=context.profile.version(){return Err(ParseError{span:imports.span,message:"E_DDL_ACTIVATION_OWNER_OR_PROFILE".into()});}
         Ok((document, tokens))
@@ -435,6 +445,9 @@ impl Parser {
             let (document,tokens)=crate::module_directive::first_callable_module_tokens(source,path,&directive_context,&context)?;
             let imports=document.imports.as_ref().ok_or_else(||ParseError{span:Span::new(0,0),message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
             let request=imports.translation.as_ref().ok_or_else(||ParseError{span:imports.span,message:"E_DDL_ACTIVATION_REQUIRED".into()})?;
+            if request.bundle.is_some() {
+                return Err(ParseError { span: request.span, message: "E_DDL_BUNDLE_SUPPLY_REQUIRED: 이 등록에는 지정한 DDL 묶음 공급이 없습니다".into() });
+            }
             let profile=crate::ddl::resolve_first_callable_profile_name(&request.target_language,&request.target_version)
                 .map_err(|e|ParseError{span:request.span,message:e.to_string()})?;
             if imports.entries.as_slice()!=[activation.binding.clone()] || document.exports.is_some()
@@ -935,6 +948,7 @@ impl Parser {
         self.root_hide = false;
         self.beat_depth = 0;
         self.body_depth = 0;
+        self.power_depth = 0;
         self.chaebi_forbidden_depth = 0;
         self.declared_scopes.clear();
         self.declared_scopes.push(DeclaredNames::default());
@@ -2871,6 +2885,12 @@ impl ParseError {
         // remain the actual ParseError span; no rendered-message position parsing.
         for code in [
             "E_PARSE_LIFECYCLE_NAME_DUPLICATE",
+            "E_EXACT_DECIMAL_SYNTAX",
+            "E_BINARY64_CONVERSION_ZERO",
+            "E_BINARY64_CONVERSION_RANGE",
+            "E_EXACT_DECIMAL_RESOURCE_LIMIT",
+            "E_EXACT_POWER_RESOURCE_LIMIT",
+            "E_EXACT_RATIONAL_VALUE_LIMIT",
             "E_UNIT_UNKNOWN",
             "E_UNIT_MISMATCH",
             "E_UNIT_VALUE_TOO_SMALL",

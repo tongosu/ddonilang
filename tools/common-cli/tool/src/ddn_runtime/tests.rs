@@ -13496,3 +13496,32 @@
 include!("../../tests/bogae_xy/static_png_runtime_context.rs");
 
 include!("../../tests/bogae_xy/static_image_call.rs");
+
+    #[test]
+    fn v12_default_gaji_exact_and_approximate_boundaries() {
+        // Exercise the same runtime depth the CLI gives to published programs.
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                    for (source, expected) in [
+                        ("((시행들=차림[참, 거짓, 참]) 분포.참개수) 보여주기.", "2"),
+                        ("((왼쪽=(1, 2), 오른쪽=(3, 4)) 선형.더하기2) 보여주기.", "(4/1, 6/1)"),
+                        ("((분할수=2, 표본들=차림[0,1,4]) 적분.심프슨가중합) 보여주기.", "(값: 8, 문제: )"),
+                        ("((벡터=(3 셈수로, 4 셈수로)) 선형.크기2) 보여주기.", "5.0"),
+                        ("((벡터=(1 셈수로, 2 셈수로, 2 셈수로)) 선형.크기3) 보여주기.", "3.0"),
+                        ("((벡터=(1e-300 셈수로, 1e-300 셈수로)) 선형.크기2) 보여주기.", "1.4142135623730952e-300"),
+                        ("((벡터=(1e308 셈수로, 1e308 셈수로)) 선형.크기2) 보여주기.", "1.4142135623730951e308"),
+                    ] {
+                        let program = DdnProgram::from_supported_source_profile_with_mode(
+                            source, "default-gaji.ddn", ParseMode::Strict, SupportedSourceProfile::V1CoreV25,
+                        ).unwrap_or_else(|error| panic!("{source}\n{error}"));
+                        let result = DdnRunner::new(program, DEFAULT_UPDATE_NAME)
+                            .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
+                        let output = result.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
+                        assert_eq!(output, [expected], "{source}");
+                    }
+            })
+            .expect("start runtime regression thread")
+            .join()
+            .expect("runtime regression thread");
+    }

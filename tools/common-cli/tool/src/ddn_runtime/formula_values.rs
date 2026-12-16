@@ -26,6 +26,7 @@ pub(super) struct ParsedFormula {
     pub(super) vars: BTreeSet<String>,
     // Original decimal spellings in left-to-right AST leaf order.
     exact_literals: Vec<String>,
+    fixed64_literal_loses_nonzero: bool,
 }
 
 #[derive(Default)]
@@ -314,10 +315,15 @@ pub(super) fn parse_formula_value(formula: &Formula) -> Result<ParsedFormula, Ev
     if parser.pos != parser.tokens.len() {
         return Err(EvalError::Message("FATAL:FORMULA_SYNTAX".to_string()));
     }
+    let fixed64_literal_loses_nonzero = parser.tokens.iter().any(|token| {
+        matches!(token, FormulaToken::Number(value, digits)
+            if *value == Fixed64::ZERO && digits.bytes().any(|digit| matches!(digit, b'1'..=b'9')))
+    });
     Ok(ParsedFormula {
         expr,
         vars: parser.vars,
         exact_literals: parser.exact_literals,
+        fixed64_literal_loses_nonzero,
     })
 }
 
@@ -1689,6 +1695,92 @@ pub(super) fn eval_formula_expr(
     expr: &FormulaExpr,
     env: &BTreeMap<String, Value>,
 ) -> Result<UnitValue, EvalError> {
+    eval_formula_expr_with_range(expr, env, false)
+}
+
+pub(super) fn eval_formula_fixed64_call(
+    parsed: &ParsedFormula,
+    env: &BTreeMap<String, Value>,
+) -> Result<UnitValue, EvalError> {
+    if parsed.fixed64_literal_loses_nonzero {
+        return Err(EvalError::FormulaValueTooSmall);
+    }
+    let result = eval_formula_expr_with_range(&parsed.expr, env, true)?;
+    if result.dim == UnitDim::NONE && formula_division_loses_precision(parsed, env, result.value) {
+        return Err(EvalError::FormulaPrecisionLoss);
+    }
+    Ok(result)
+}
+
+fn formula_division_loses_precision(
+    parsed: &ParsedFormula,
+    env: &BTreeMap<String, Value>,
+    result: Fixed64,
+) -> bool {
+    use ddonirang_numeric::exact_decimal::{parse_exact_decimal, ExactDecimalLimits};
+    use num_bigint::BigInt;
+    use num_rational::BigRational;
+    use num_traits::Zero;
+
+    // Limit the extra proof to short expressions in rational arithmetic.
+    // If it cannot establish the exact result, keep the existing execution path.
+    let mut pending = vec![&parsed.expr];
+    let mut has_division = false;
+    for _ in 0..64 {
+        let Some(expr) = pending.pop() else { break };
+        match expr {
+            FormulaExpr::Number(_) | FormulaExpr::Var(_) => {}
+            FormulaExpr::Unary { op: FormulaOp::Add | FormulaOp::Sub, expr } => {
+                pending.push(expr);
+            }
+            FormulaExpr::Binary { op, left, right }
+                if matches!(op, FormulaOp::Add | FormulaOp::Sub | FormulaOp::Mul | FormulaOp::Div) =>
+            {
+                has_division |= matches!(op, FormulaOp::Div);
+                pending.extend([&**right, &**left]);
+            }
+            _ => return false,
+        }
+    }
+    if !has_division || !pending.is_empty()
+        || parsed.exact_literals.iter().any(|literal| literal.len() > 32)
+    {
+        return false;
+    }
+
+    let mut exact_env = env.clone();
+    let scale = 1i64 << Fixed64::FRAC_BITS;
+    for value in exact_env.values_mut() {
+        if let Value::Fixed64(number) = value {
+            if number.raw_i64() % scale != 0 {
+                return false;
+            }
+            let integer = BigRational::from_integer(BigInt::from(number.raw_i64() / scale));
+            *value = super::make_rational_pack_from_big_rational(&integer);
+        }
+    }
+
+    let Ok(proof) = eval_formula_exact(parsed, &exact_env) else { return false };
+    let Ok(Some(exact)) = exact_numeric_from_value(&proof) else { return false };
+    let raw = BigRational::new(BigInt::from(result.raw_i64()), BigInt::from(scale));
+    if exact.value == raw {
+        return false;
+    }
+    if exact.value.is_integer() || raw.is_zero() {
+        return true;
+    }
+    let display = parse_exact_decimal(
+        &result.display_rounded_six(),
+        ExactDecimalLimits { token_bytes: 32, decimal_power: 6, component_bits: None },
+    );
+    !display.is_ok_and(|display| display == exact.value)
+}
+
+fn eval_formula_expr_with_range(
+    expr: &FormulaExpr,
+    env: &BTreeMap<String, Value>,
+    reject_zero_loss: bool,
+) -> Result<UnitValue, EvalError> {
     match expr {
         FormulaExpr::Number(value) => Ok(*value),
         FormulaExpr::Var(name) => {
@@ -1715,12 +1807,18 @@ pub(super) fn eval_formula_expr(
         FormulaExpr::Func { name, args } => {
             let mut evaluated = Vec::with_capacity(args.len());
             for arg in args {
-                evaluated.push(eval_formula_expr(arg, env)?);
+                evaluated.push(eval_formula_expr_with_range(arg, env, reject_zero_loss)?);
             }
-            eval_formula_func(name, evaluated)
+            let nonzero_result = reject_zero_loss && match name.as_str() {
+                "exp" => true,
+                "pow" | "powi" => evaluated.first().is_some_and(|base| base.value != Fixed64::ZERO),
+                _ => false,
+            };
+            let result = eval_formula_func(name, evaluated)?;
+            check_formula_zero_loss(result, nonzero_result)
         }
         FormulaExpr::Unary { op, expr } => {
-            let value = eval_formula_expr(expr, env)?;
+            let value = eval_formula_expr_with_range(expr, env, reject_zero_loss)?;
             match op {
                 FormulaOp::Sub => checked_unit_sub(
                     UnitValue { value: Fixed64::ZERO, dim: value.dim },
@@ -1730,9 +1828,9 @@ pub(super) fn eval_formula_expr(
             }
         }
         FormulaExpr::Binary { op, left, right } => {
-            let l = eval_formula_expr(left, env)?;
-            let r = eval_formula_expr(right, env)?;
-            match op {
+            let l = eval_formula_expr_with_range(left, env, reject_zero_loss)?;
+            let r = eval_formula_expr_with_range(right, env, reject_zero_loss)?;
+            let result = match op {
                 FormulaOp::Add => checked_unit_add(l, r),
                 FormulaOp::Sub => checked_unit_sub(l, r),
                 FormulaOp::Mul => checked_unit_mul(l, r),
@@ -1755,9 +1853,22 @@ pub(super) fn eval_formula_expr(
                     })
                 }
                 FormulaOp::Pow => eval_formula_pow(l, r),
-            }
+            }?;
+            let nonzero_result = reject_zero_loss && l.value != Fixed64::ZERO && match op {
+                FormulaOp::Mul | FormulaOp::Div => r.value != Fixed64::ZERO,
+                FormulaOp::Pow => true,
+                _ => false,
+            };
+            check_formula_zero_loss(result, nonzero_result)
         }
     }
+}
+
+fn check_formula_zero_loss(result: UnitValue, nonzero_result: bool) -> Result<UnitValue, EvalError> {
+    if nonzero_result && result.value == Fixed64::ZERO {
+        return Err(EvalError::FormulaValueTooSmall);
+    }
+    Ok(result)
 }
 
 pub(super) fn eval_formula_func(name: &str, args: Vec<UnitValue>) -> Result<UnitValue, EvalError> {
@@ -2176,6 +2287,74 @@ mod remainder_panic_regression {
 // Called only with an admitted rational evaluation context. This does not
 // change UnitValue evaluation used by numerical analysis. The common lexer
 // and parser retain decimal spelling; no rounded Fixed64 is reverse-cast.
+pub(super) fn eval_formula_binary64(
+    parsed: &ParsedFormula,
+    env: &BTreeMap<String, Value>,
+) -> Result<Value, EvalError> {
+    use ddonirang_core::binary64::{Binary64Operation, Binary64Value};
+    use num_bigint::BigInt;
+    use num_rational::BigRational;
+    fn visit(
+        expr: &FormulaExpr,
+        env: &BTreeMap<String, Value>,
+        literals: &mut std::slice::Iter<'_, String>,
+    ) -> Result<Binary64Value, EvalError> {
+        match expr {
+            FormulaExpr::Number(_) => {
+                let raw = literals.next().ok_or_else(|| EvalError::from("8셈수 수식 상수 결속이 없습니다".to_owned()))?;
+                let (whole, fraction) = raw.split_once('.').unwrap_or((raw.as_str(), ""));
+                let numerator = BigInt::parse_bytes(format!("{whole}{fraction}").as_bytes(), 10)
+                    .ok_or_else(|| EvalError::from("8셈수 수식 상수를 읽을 수 없습니다".to_owned()))?;
+                let digits = u32::try_from(fraction.len())
+                    .map_err(|_| EvalError::from("8셈수 수식 상수가 너무 깁니다".to_owned()))?;
+                Binary64Value::from_exact(&BigRational::new(numerator, BigInt::from(10).pow(digits)), UnitDim::NONE)
+                    .map_err(EvalError::Binary64Conversion)
+            }
+            FormulaExpr::Var(name) => match env.get(name) {
+                Some(Value::Binary64(value)) => Ok(*value),
+                _ => Err("8셈수 수식의 주입 값은 명시적으로 셈수로 바꿔 주세요".to_owned().into()),
+            },
+            FormulaExpr::Unary { op, expr } => {
+                let value = visit(expr, env, literals)?;
+                match op {
+                    FormulaOp::Add => Ok(value),
+                    FormulaOp::Sub => Ok(value.negate()),
+                    _ => Err("8셈수 수식에서 지원하지 않는 단항 연산입니다".to_owned().into()),
+                }
+            }
+            FormulaExpr::Binary { op, left, right } => {
+                let left = visit(left, env, literals)?;
+                let right = visit(right, env, literals)?;
+                let operation = match op {
+                    FormulaOp::Add => Binary64Operation::Add,
+                    FormulaOp::Sub => Binary64Operation::Subtract,
+                    FormulaOp::Mul => Binary64Operation::Multiply,
+                    FormulaOp::Div => Binary64Operation::Divide,
+                    _ => return Err("8셈수 수식에서 지원하지 않는 연산입니다".to_owned().into()),
+                };
+                left.arithmetic(right, operation).map_err(EvalError::Binary64Arithmetic)
+            }
+            FormulaExpr::Func { name, args } => {
+                let [arg] = args.as_slice() else {
+                    return Err("8셈수 수식 함수에는 값 하나를 주세요".to_owned().into());
+                };
+                let input = visit(arg, env, literals)?;
+                if name == "sqrt" {
+                    input.sqrt().map_err(EvalError::Binary64Arithmetic)
+                } else {
+                    super::numeric_values::binary64_transcendental(name, input)
+                }
+            }
+        }
+    }
+    let mut literals = parsed.exact_literals.iter();
+    let result = visit(&parsed.expr, env, &mut literals)?;
+    if literals.next().is_some() {
+        return Err("8셈수 수식 상수 결속이 남았습니다".to_owned().into());
+    }
+    Ok(Value::Binary64(result))
+}
+
 pub(super) fn eval_formula_exact(
     parsed: &ParsedFormula,
     env: &BTreeMap<String, Value>,
@@ -2245,6 +2424,22 @@ mod exact_formula_regression {
             assert_eq!(exact.value.denom().to_string(),"1", "{raw}");
         }
     }
+    #[test]
+    fn legacy_division_diagnoses_proven_precision_loss() {
+        let check = |raw: &str| {
+            let parsed = parse_formula_value(&Formula {
+                raw: raw.into(), dialect: FormulaDialect::Ascii, explicit_tag: false,
+            }).unwrap();
+            eval_formula_fixed64_call(&parsed, &BTreeMap::new())
+        };
+        for raw in ["1/3", "1/3*3-1", "3*(1/3)"] {
+            assert!(matches!(check(raw), Err(EvalError::FormulaPrecisionLoss)), "{raw}");
+        }
+        for raw in ["1/4", "1/3-1/3", "0.1+0.2", "0.3/1", "sqrt(2)^2-2"] {
+            assert!(check(raw).is_ok(), "{raw}");
+        }
+    }
+
     #[test]
     fn zero_divisor_and_unsupported_operations_do_not_succeed() {
         assert!(evaluate("1/(1-1)").is_err());

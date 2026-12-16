@@ -504,7 +504,7 @@ pub fn canonicalize_shared_source_with_supported_profile(
         .map(|warning| format!("{} {}", warning.code, warning.message))
         .collect();
     Ok(CanonOutput {
-        ddn: program.canonical_ddn(),
+        ddn: program.canonical_ddn_for_reparsing(),
         guseong_flat_json: "{}\n".to_string(),
         alrim_plan_json: "{}\n".to_string(),
         block_editor_plan_json: "{}\n".to_string(),
@@ -1706,7 +1706,8 @@ fn resume_saved_project_artifact_with_general_result(
         "public_observation_frames":null,"public_observation_trace":null,
         "public_observation_trace_hash":observation_surface.trace_hash,
         "public_observation_table_projection":null,
-        "durable_receipt":null,"replay_history":"NOT_PRODUCED"}));
+        "durable_receipt":null,"replay_history":"NOT_PRODUCED",
+        "reproduction_status":context.reproduction_status()}));
     result.value_mut()["public_observation_frames"]=public_observation_frames.into_parent_value();
     result.value_mut()["public_observation_trace"]=observation_surface.trace.into_parent_value();
     result.value_mut()["public_observation_table_projection"]=observation_surface.table_projection.into_parent_value();
@@ -1744,7 +1745,7 @@ pub fn execution_envelope_from_source_with_path(
     source_path: &str,
     requested_ticks: Option<u32>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
-    execution_envelope_internal(source, source_path, requested_ticks, None)
+    execution_envelope_internal(source, source_path, requested_ticks, None, None)
 }
 
 pub fn execution_envelope_from_source_with_profile(
@@ -1753,9 +1754,19 @@ pub fn execution_envelope_from_source_with_profile(
     requested_ticks: Option<u32>,
     source_profile_identity: Option<&str>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
+    execution_envelope_from_project_source(source, source_path, requested_ticks, source_profile_identity, None)
+}
+
+pub(crate) fn execution_envelope_from_project_source(
+    source: &str,
+    source_path: &str,
+    requested_ticks: Option<u32>,
+    source_profile_identity: Option<&str>,
+    linked_entry: Option<Arc<crate::local_project::LinkedEntrySource>>,
+) -> Result<JsonValue, ExecutionDiagnostic> {
     let profile = resolve_supported_source_profile(source_profile_identity)
         .map_err(|error| run_summary_diagnostic(error.code, error.message, source_path, "source_profile"))?;
-    execution_envelope_internal(source, source_path, requested_ticks, Some(profile))
+    execution_envelope_internal(source, source_path, requested_ticks, Some(profile), linked_entry)
 }
 
 fn execution_envelope_internal(
@@ -1763,6 +1774,7 @@ fn execution_envelope_internal(
     source_path: &str,
     requested_ticks: Option<u32>,
     profile: Option<SupportedSourceProfile>,
+    linked_entry: Option<Arc<crate::local_project::LinkedEntrySource>>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
     if ddonirang_lang::has_model_surface(source) {
         validate_model_oneshot_ticks(requested_ticks).map_err(|message| ExecutionDiagnostic {
@@ -1785,8 +1797,11 @@ fn execution_envelope_internal(
             diagnostic
         });
     }
-    let program = match profile {
-        Some(profile) => DdnProgram::from_supported_source_profile_diagnostic(
+    let program = match (profile, linked_entry) {
+        (Some(profile), Some(entry)) => DdnProgram::from_linked_profile_diagnostic(
+            source, source_path, profile, crate::ddn_runtime::default_age_target(), entry,
+        )?,
+        (Some(profile), None) => DdnProgram::from_supported_source_profile_diagnostic(
             source, source_path, ParseMode::Strict, profile, crate::ddn_runtime::default_age_target(),
         )
         .map_err(|failure| {
@@ -1799,7 +1814,7 @@ fn execution_envelope_internal(
                     ))
             }
         })?,
-        None => program_from_legacy_source(source, source_path, ParseMode::Strict)
+        (None, _) => program_from_legacy_source(source, source_path, ParseMode::Strict)
             .map_err(|message| run_summary_diagnostic(
                 "E_PARSE", message, source_path, "execution_parse",
             ))?,
@@ -2281,14 +2296,18 @@ pub fn run_summary_from_supported_source_profile_diagnostic(
 
 /// Internal host adapter. The second value is never part of the JSON result.
 #[doc(hidden)]
-pub fn run_j1_summary_for_human_output(
+pub fn run_summary_for_human_output(
     source: &str,
     file_path: &str,
     requested_ticks: Option<u32>,
+    source_profile_identity: &str,
 ) -> Result<(JsonValue, BTreeMap<i64, String>), String> {
+    let profile = resolve_supported_source_profile(Some(source_profile_identity)).map_err(|error| {
+        run_summary_diagnostic(error.code, error.message, file_path, "source_profile").to_json_value().to_string()
+    })?;
     let mut display = BTreeMap::new();
     let summary = run_summary_with_general_input_supplier(
-        source, file_path, requested_ticks, None, None, None, Some(SupportedSourceProfile::V1CoreV25JaBaseR1),
+        source, file_path, requested_ticks, None, None, None, Some(profile),
         None, 0, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None, None,
         None, None, LegacyCliEvidence::None, None, None, Some(&mut display),
     ).map_err(|error| error.to_json_value().to_string())?;

@@ -448,6 +448,8 @@ pub enum Value {
     Bool(bool),
     Fixed64(Fixed64),
     Unit(UnitValue),
+    ExactUnit(ddonirang_core::exact_unit::ExactUnitValue),
+    Binary64(ddonirang_core::binary64::Binary64Value),
     String(String),
     Bytes(ddonirang_core::bytes::ByteSequence),
     ResourceHandle(ResourceHandle),
@@ -557,6 +559,8 @@ impl PartialEq for Value {
                     (Value::Fixed64(a), Value::Fixed64(b)) => if a != b { return false; },
                     (Value::Rational(a),Value::Rational(b)) => if a!=b {return false;},
                     (Value::Unit(a), Value::Unit(b)) => if a != b { return false; },
+                    (Value::ExactUnit(a), Value::ExactUnit(b)) => if a != b { return false; },
+                    (Value::Binary64(a), Value::Binary64(b)) => if a != b { return false; },
                     (Value::String(a), Value::String(b)) => if a != b { return false; },
                     (Value::SourceReadRef(a), Value::SourceReadRef(b)) =>
                         if !a.matches(&b.invocation, &b.identity) || a.range != b.range { return false; },
@@ -646,6 +650,8 @@ impl Clone for Value {
                     Value::Fixed64(value) => built.push(Value::Fixed64(*value)),
                     Value::Rational(value) => built.push(Value::Rational(value.clone())),
                     Value::Unit(value) => built.push(Value::Unit(*value)),
+                    Value::ExactUnit(value) => built.push(Value::ExactUnit(value.clone())),
+                    Value::Binary64(value) => built.push(Value::Binary64(*value)),
                     Value::String(value) => built.push(Value::String(value.clone())),
                     Value::SourceReadRef(value) => built.push(Value::SourceReadRef(value.clone())),
                     Value::Bytes(value) => built.push(Value::Bytes(value.clone())),
@@ -1347,6 +1353,8 @@ fn map_key_leaf_canon(value: &Value) -> String {
         Value::Bool(false) => "거짓".to_string(),
         Value::Fixed64(n) => n.canonical_decimal_text(),
         Value::Rational(value) => ddonirang_core::platform::ResourceValue::RationalV1(value.clone()).canon_key(),
+        Value::ExactUnit(value) => ddonirang_core::platform::ResourceValue::ExactUnitV1(value.clone()).canon_key(),
+        Value::Binary64(value) => ddonirang_core::platform::ResourceValue::Binary64V1(*value).canon_key(),
         Value::Unit(unit) => {
             let suffix = unit
                 .display_symbol()
@@ -2161,6 +2169,11 @@ fn check_named_type(value: &Value, name: &str) -> Result<(), TypeMismatchDetail>
     let canonical = canonical_type_name(name);
     match canonical.as_str() {
         "값" => Ok(()),
+        "8셈수" => match value {
+            Value::Binary64(number) if number.dim().is_dimensionless() => Ok(()),
+            _ => Err(type_mismatch_detail(&canonical, value)),
+        },
+        "수" if matches!(value, Value::Binary64(number) if number.dim().is_dimensionless()) => Ok(()),
         "수" | "셈수" => match value {
             Value::Fixed64(_) => Ok(()),
             Value::Unit(unit) if unit.is_dimensionless() => Ok(()),
@@ -2373,6 +2386,15 @@ fn check_applied_type(
 
 fn check_unit_type(value: &Value, base: &str, unit: &str) -> Result<(), TypeMismatchDetail> {
     let canonical_base = canonical_type_name(base);
+    if let Value::Binary64(number) = value {
+        return if matches!(canonical_base.as_str(), "수" | "8셈수")
+            && unit_spec_from_symbol(unit).map_or_else(|| number.dim().format() == unit, |spec| spec.dim == number.dim())
+        {
+            Ok(())
+        } else {
+            Err(type_mismatch_detail(&format!("{canonical_base}@{unit}"), value))
+        };
+    }
     if canonical_base != "수" {
         return Err(type_mismatch_detail(&canonical_base, value));
     }
@@ -2383,6 +2405,9 @@ fn check_unit_type(value: &Value, base: &str, unit: &str) -> Result<(), TypeMism
         Value::Unit(unit_value)
             if unit_spec_from_symbol(unit).map(|spec| spec.dim == unit_value.dim)
                 .unwrap_or_else(|| unit_value.dim.format() == unit) => Ok(()),
+        Value::ExactUnit(unit_value)
+            if unit_spec_from_symbol(unit).map(|spec| spec.dim == unit_value.dim())
+                .unwrap_or_else(|| unit_value.dim().format() == unit) => Ok(()),
         _ => Err(type_mismatch_detail(&format!("수@{}", unit), value)),
     }
 }
@@ -2483,6 +2508,9 @@ pub fn value_type_name(value: &Value) -> String {
         Value::SumBranch {owner,..} => owner.clone(),
         Value::Tensor(_) => "텐서씨".to_string(),
         Value::Rational(_) => "나눔수".to_string(),
+        Value::ExactUnit(value) => format!("수@{}", value.dim().format()),
+        Value::Binary64(value) => value.canonical_unit()
+            .map_or_else(|| "8셈수".to_string(), |unit| format!("8셈수@{unit}")),
         Value::Tuple(_) => "위치형 값꾸러미".to_string(),
         Value::None => "없음".to_string(),
         Value::Bool(_) => "참거짓".to_string(),

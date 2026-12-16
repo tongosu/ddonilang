@@ -366,6 +366,22 @@ impl Parser {
         if self.check(&TokenKind::Minus) {
             let op_token = self.advance();
             let number = self.current().clone();
+            if matches!(number.kind, TokenKind::Integer(_) | TokenKind::Float(_)) {
+                let checkpoint = self.pos;
+                self.advance();
+                if let Some(expr) = self.try_direct_binary64_literal(&number, Some(op_token.span))? {
+                    return self.parse_primary_tail(expr, true);
+                }
+                self.pos = checkpoint;
+            }
+            if self.uses_exact_decimal_literal(&number, self.pos + 1)
+                && !self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Caret))
+            {
+                self.advance();
+                let span = self.to_ast_span(op_token.span).merge(&self.to_ast_span(number.span));
+                let expr = self.exact_decimal_literal(format!("-{}", number.raw), span)?;
+                return self.parse_primary_tail(expr, true);
+            }
             if matches!(number.kind, TokenKind::Integer(_) | TokenKind::Float(_))
                 && Fixed64::parse_decimal_exact(&number.raw).is_none()
             {
@@ -404,11 +420,131 @@ impl Parser {
             self.advance();
             return self.parse_unary();
         }
-        self.parse_primary()
+        let left = self.parse_primary()?;
+        if self.source_epoch != SourceEpoch::V25 || !self.check(&TokenKind::Caret) {
+            return Ok(left);
+        }
+        const MAX_POWER_NESTING: u8 = 64;
+        if self.power_depth == MAX_POWER_NESTING {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "E_EXACT_POWER_RESOURCE_LIMIT: 거듭제곱 식이 너무 깊습니다".into(),
+            });
+        }
+        let op = self.advance().raw;
+        self.power_depth += 1;
+        let right = self.parse_unary();
+        self.power_depth -= 1;
+        let right = right?;
+        Ok(Expr::new(self.next_id(), left.span.merge(&right.span), ExprKind::Infix {
+            left: Box::new(left), op, right: Box::new(right),
+        }))
     }
     pub(super) fn parse_primary(&mut self) -> Result<Expr, ParseError> {
         self.parse_primary_inner(true)
     }
+    fn uses_exact_decimal_literal(&self, number: &Token, following: usize) -> bool {
+        if matches!(number.kind, TokenKind::Float(_)) {
+            return number.raw.contains('e') || self.source_epoch == SourceEpoch::V25;
+        }
+        self.source_epoch == SourceEpoch::V25 && matches!(number.kind, TokenKind::Integer(_))
+            && self.tokens.get(following..following + 2)
+                .is_some_and(|tokens| number.span.end == tokens[0].span.start
+                    && matches!(tokens[0].kind, TokenKind::At)
+                    && matches!(tokens[1].kind, TokenKind::Ident(_)))
+    }
+
+    fn at_binary64_conversion(&self) -> Option<usize> {
+        match self.current().raw.as_str() {
+            "셈수로" | "8셈수로" => Some(1),
+            "8" if self.tokens.get(self.pos + 1).is_some_and(|next|
+                next.raw == "셈수로" && self.current().span.end == next.span.start) => Some(2),
+            _ => None,
+        }
+    }
+
+    fn numeric_conversion_ahead(&self) -> Option<(&'static str, usize)> {
+        if self.source_epoch != SourceEpoch::V25 {
+            return None;
+        }
+        self.at_binary64_conversion().map(|count| (BINARY64_CONVERSION_FORM, count))
+            .or_else(|| (self.current().raw == "나눔수로").then_some((RATIONAL_CONVERSION_FORM, 1)))
+    }
+
+    fn consume_numeric_conversion(&mut self, arg: ArgBinding, first: Span, form: &str, count: usize) -> Expr {
+        for _ in 0..count { self.advance(); }
+        Expr::new(self.next_id(), first.merge(&self.previous_span()),
+            ExprKind::Call { func: form.into(), args: vec![arg] })
+    }
+
+    fn try_direct_binary64_literal(&mut self, number: &Token, minus: Option<crate::lexer::Span>) -> Result<Option<Expr>, ParseError> {
+        use ddonirang_core::binary64::{Binary64ConversionError, Binary64Value};
+        use ddonirang_core::exact_decimal::{parse_exact_decimal, ExactDecimalError, ExactDecimalLimits};
+        if self.source_epoch != SourceEpoch::V25 || !matches!(number.kind, TokenKind::Integer(_) | TokenKind::Float(_)) {
+            return Ok(None);
+        }
+        let checkpoint = self.pos;
+        let unit = if self.check(&TokenKind::At)
+            && self.current().span.start == number.span.end
+            && self.tokens.get(self.pos + 1).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_)))
+        {
+            let at = self.advance();
+            let AtSuffix::Unit(unit) = self.parse_at_payload(at.span.end)? else { unreachable!("unit token") };
+            Some(unit)
+        } else { None };
+        let Some(tokens) = self.at_binary64_conversion() else {
+            self.pos = checkpoint;
+            return Ok(None);
+        };
+        for _ in 0..tokens { self.advance(); }
+        let span = self.to_ast_span(minus.unwrap_or(number.span)).merge(&self.previous_span());
+        let number_text = if minus.is_some() { format!("-{}", number.raw) } else { number.raw.clone() };
+        let limits = ExactDecimalLimits { token_bytes: 1024, decimal_power: 1024, component_bits: None };
+        let ratio = parse_exact_decimal(&number_text, limits).map_err(|error| ParseError {
+            span,
+            message: match error {
+                ExactDecimalError::Syntax => "E_EXACT_DECIMAL_SYNTAX: 잘못된 십진 리터럴입니다",
+                _ => "E_EXACT_DECIMAL_RESOURCE_LIMIT: 십진 리터럴 처리 한도를 넘었습니다",
+            }.into(),
+        })?;
+        let (ratio, dim) = if let Some(unit) = &unit {
+            let spec = ddonirang_core::units::unit_spec_from_symbol(unit).expect("checked unit");
+            (ddonirang_core::exact_unit::ExactUnitValue::canonical_magnitude(&ratio, spec), spec.dim)
+        } else { (ratio, ddonirang_core::UnitDim::NONE) };
+        let value = Binary64Value::from_exact(&ratio, dim).map_err(|error| ParseError {
+            span,
+            message: match error {
+                Binary64ConversionError::NonzeroRoundedToZero => "E_BINARY64_CONVERSION_ZERO: 0이 아닌 값이 셈수 범위에서 0이 됩니다",
+                _ => "E_BINARY64_CONVERSION_RANGE: 셈수로 담을 수 있는 크기를 넘었습니다",
+            }.into(),
+        })?;
+        let observed = unit.map_or(number_text.clone(), |unit| format!("{number_text}@{unit}"));
+        let spelling = format!("{observed} 셈수로");
+        Ok(Some(Expr::new(self.next_id(), span, ExprKind::Literal(Literal::Binary64 { spelling, value }))))
+    }
+
+    fn exact_decimal_literal(&mut self, spelling: String, span: Span) -> Result<Expr, ParseError> {
+        use ddonirang_core::exact_decimal::{parse_exact_decimal, ExactDecimalError, ExactDecimalLimits, V12_EXACT_COMPONENT_BITS};
+        if self.source_epoch != SourceEpoch::V25 {
+            return Err(ParseError { span, message: "E_PARSE: 지수 리터럴은 현행 원문에서만 쓸 수 있습니다".into() });
+        }
+        // Validate the materialization work envelope separately from the
+        // reduced numerator and denominator limit of an ordinary value.
+        let limits = ExactDecimalLimits { token_bytes: 1024, decimal_power: 1024, component_bits: Some(V12_EXACT_COMPONENT_BITS) };
+        let ratio = parse_exact_decimal(&spelling, limits).map_err(|error| {
+            let message = match error {
+                ExactDecimalError::Syntax => "E_EXACT_DECIMAL_SYNTAX: 잘못된 십진 리터럴입니다",
+                ExactDecimalError::ResourceLimit => "E_EXACT_DECIMAL_RESOURCE_LIMIT: 십진 리터럴 처리 한도를 넘었습니다",
+                ExactDecimalError::ValueLimit => "E_EXACT_RATIONAL_VALUE_LIMIT: 기약분자 또는 분모가 256비트를 넘었습니다",
+            };
+            ParseError { span, message: message.into() }
+        })?;
+        let (numerator, denominator) = ratio.into_raw();
+        let value = ddonirang_core::saved_rational::NormalizedRationalValueV1::from_parts(numerator, denominator)
+            .map_err(|_| ParseError { span, message: "E_EXACT_DECIMAL_SYNTAX: 기약분수를 만들 수 없습니다".into() })?;
+        Ok(Expr::new(self.next_id(), span, ExprKind::Literal(Literal::ExactDecimal { spelling, value })))
+    }
+
     pub(super) fn parse_primary_inner(&mut self, allow_bare_bound_call: bool) -> Result<Expr, ParseError> {
         // EOF에서 advance()는 직전 토큰을 돌려준다. 열린 괄호를 다시
         // 읽어 재귀하지 말고 기존 표현식 오류로 끝낸다.
@@ -445,11 +581,17 @@ impl Parser {
             return self.parse_tagged_formula();
         }
         let t = self.advance();
+        if let Some(expr) = self.try_direct_binary64_literal(&t, None)? {
+            return self.parse_primary_tail(expr, allow_bare_bound_call);
+        }
         let expr = match &t.kind {
             TokenKind::Ident(_) if reserved_literal.is_some() => Expr::new(
                 self.next_id(), self.to_ast_span(t.span),
                 ExprKind::Literal(Literal::Bool(reserved_literal.expect("checked literal boundary"))),
             ),
+            TokenKind::Float(_) | TokenKind::Integer(_) if self.uses_exact_decimal_literal(&t, self.pos) => {
+                self.exact_decimal_literal(t.raw.clone(), self.to_ast_span(t.span))?
+            }
             TokenKind::Integer(_) | TokenKind::Float(_) => {
                 let value = Fixed64::parse_decimal_exact(&t.raw).ok_or_else(|| {
                     let unit = self.check(&TokenKind::At) && t.span.end == self.current().span.start
@@ -1010,6 +1152,14 @@ impl Parser {
                     }
                     return self.progression_range(span, args, &["시작", "끝앞", "간격"], Some(name_span));
                 }
+                if let Some((form, count)) = self.numeric_conversion_ahead() {
+                    if saw_pack || positional_comma || args.len() != 1
+                        || args[0].josa.is_some() || args[0].resolved_pin.is_some()
+                    {
+                        return Err(self.error("수 변환은 이름을 붙이지 않은 값 하나를 받습니다"));
+                    }
+                    return Ok(self.consume_numeric_conversion(args.remove(0), span, form, count));
+                }
                 if saw_pack {
                     let pack_expr = Expr::new(
                         self.next_id(),
@@ -1173,6 +1323,11 @@ impl Parser {
         expr = self.parse_index_suffix(expr)?;
         expr = self.parse_at_suffix(expr)?;
         expr = self.parse_not_suffix(expr)?;
+        if let Some((form, count)) = self.numeric_conversion_ahead() {
+            let start = expr.span;
+            let arg = self.new_arg_binding(expr);
+            return Ok(self.consume_numeric_conversion(arg, start, form, count));
+        }
         if allow_bare_bound_call {
             return self.try_parse_bare_bound_call(expr);
         }
