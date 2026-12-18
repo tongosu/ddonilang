@@ -139,6 +139,9 @@ pub struct OriginMap {
     /// Parsed top-level opaque Jjaim blocks, retained for consumer admission.
     /// These locations do not resolve mathematical structure or issue identity.
     pub authored_jjaim_blocks: Vec<Span>,
+    /// Configuration statements are excluded from execution, but remain source
+    /// inputs when the user asks for reparseable canonical text.
+    pub authored_metadata_blocks: Vec<Span>,
     /// Canonical presentation of a checked RD-512 island, separate from
     /// the executable observation statements it lowers to.
     pub(crate) checked_structure_source: Option<String>,

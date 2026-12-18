@@ -498,13 +498,21 @@ pub fn canonicalize_shared_source_with_supported_profile(
             error.message
         }
     })?;
-    let warnings = program
+    let mut warnings: Vec<String> = program
         .parse_warnings()
         .iter()
         .map(|warning| format!("{} {}", warning.code, warning.message))
         .collect();
+    let ddn = if profile == crate::ddn_runtime::SupportedSourceProfile::V1CoreV25JaBaseR1 {
+        // The normalized execution tree uses Korean vocabulary. Until a J1
+        // source renderer exists, retain the admitted original and its header.
+        warnings.push("E_CANON_J1_SOURCE_RETAINED: 일본어 정본 글 렌더러가 아직 없어 원문을 그대로 유지합니다".into());
+        meta.stripped.clone()
+    } else {
+        program.canonical_ddn_for_reparsing()
+    };
     Ok(CanonOutput {
-        ddn: program.canonical_ddn_for_reparsing(),
+        ddn,
         guseong_flat_json: "{}\n".to_string(),
         alrim_plan_json: "{}\n".to_string(),
         block_editor_plan_json: "{}\n".to_string(),

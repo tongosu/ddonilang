@@ -684,10 +684,10 @@ impl DdnProgram {
                 message
             })?
         } else { None };
-        let prepared = embedded.as_ref().map_or(unlinked.as_str(), |(link, _)| link.source.as_str());
+        let prepared = embedded.as_ref().map_or(unlinked.as_str(), |(link, _, _)| link.source.as_str());
         let original_location = |start: usize, end: usize| {
             let (path, span) = match &embedded {
-                Some((link, _)) => link.original_span(ddonirang_lang::Span::new(start, end)).ok()?,
+                Some((link, _, _)) => link.original_span(ddonirang_lang::Span::new(start, end)).ok()?,
                 None => (file_path.to_string(), ddonirang_lang::Span::new(start, end)),
             };
             let range = if path == file_path && v25 {
@@ -916,9 +916,10 @@ impl DdnProgram {
             source_identity,
             source_capture,
             temporary_source_profile,
-            linked_entry_source: embedded.as_ref().and_then(|(link, _)| link.linked_entry_source.clone()),
-            linked_compiler_text: embedded.as_ref().map(|(link, _)| Arc::from(link.source.as_str())),
-            embedded_gaji_canonical_source: embedded.map(|(_, canonical)| canonical),
+            linked_entry_source: embedded.as_ref().and_then(|(link, _, _)| link.linked_entry_source.clone()),
+            linked_compiler_text: embedded.as_ref().map(|(link, _, _)| Arc::from(link.source.as_str())),
+            embedded_gaji_canonical_source: embedded.as_ref().map(|(_, canonical, _)| canonical.clone()),
+            embedded_gaji_reparseable_source: embedded.map(|(_, _, reparseable)| reparseable),
             first_callable_context,
             first_callable_authored_owner: None,
             first_callable_canonical_source,
@@ -1081,7 +1082,10 @@ impl DdnProgram {
     }
 
     pub(crate) fn canonical_ddn_for_reparsing(&self) -> String {
-        self.supplied_canonical_ddn().map(str::to_owned).unwrap_or_else(|| {
+        self.public_callable_canonical_source.as_deref()
+            .or(self.first_callable_canonical_source.as_deref())
+            .or(self.embedded_gaji_reparseable_source.as_deref())
+            .map(str::to_owned).unwrap_or_else(|| {
             ddonirang_lang::Normalizer::normalize_reparseable_source(&self.program, ddonirang_lang::NormalizationLevel::N1)
         })
     }

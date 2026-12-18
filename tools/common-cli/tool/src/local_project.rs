@@ -1754,7 +1754,7 @@ pub(crate) fn prepare_authored_execution_with_first_callable(source:VirtualProje
 pub(crate) fn prepare_embedded_gaji_source(
     source: &str, path: &str, j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
 )
-    -> Result<Option<(AuthoredPreparation, String)>, LocalProjectError>
+    -> Result<Option<(AuthoredPreparation, String, String)>, LocalProjectError>
 {
     project_linking::prepare_embedded_gaji_source(source, path, j1)
 }

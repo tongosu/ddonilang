@@ -302,7 +302,7 @@ fn build_linked_project_selected(source:VirtualProjectSource,target_path_overrid
 pub(super) fn prepare_embedded_gaji_source(
     text: &str, path: &str, j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
 )
-    -> Result<Option<(AuthoredPreparation, String)>, LocalProjectError>
+    -> Result<Option<(AuthoredPreparation, String, String)>, LocalProjectError>
 {
     if !embedded_gaji::may_have_call(text) {
         return Ok(None);
@@ -334,9 +334,10 @@ pub(super) fn prepare_embedded_gaji_source(
         diagnostics: Vec::new(),
     };
     let canonical = ddonirang_lang::normalize(&program, ddonirang_lang::NormalizationLevel::N1);
+    let reparseable = ddonirang_lang::Normalizer::normalize_reparseable_source(&program, ddonirang_lang::NormalizationLevel::N1);
     let linked = connect_modules(graph, BTreeMap::from([(path.into(), text.into())]),
         None, Some(program), None, false, None, j1, None, None)?;
-    Ok(Some((AuthoredPreparation::from_linked_project(linked), canonical)))
+    Ok(Some((AuthoredPreparation::from_linked_project(linked), canonical, reparseable)))
 }
 
 fn connect_modules(

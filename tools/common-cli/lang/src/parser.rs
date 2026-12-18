@@ -996,6 +996,7 @@ impl Parser {
         let mut root_stmts = Vec::new();
         let mut top_level_decl = Vec::new();
         let mut authored_jjaim_blocks = Vec::new();
+        let mut authored_metadata_blocks = Vec::new();
         let mut checked_structure_source = None;
         while !self.is_at_end() {
             if matches!(self.current().kind, TokenKind::Pragma(_)) {
@@ -1074,6 +1075,8 @@ impl Parser {
                 // Keep configuration-only metadata out of the statement stream.
                 if matches!(&stmt, Stmt::MetaBlock { kind: MetaBlockKind::Bogae, .. }) {
                     root_stmts.push(stmt);
+                } else if let Stmt::MetaBlock { span, .. } = stmt {
+                    authored_metadata_blocks.push(span);
                 }
                 continue;
             }
@@ -1111,6 +1114,7 @@ impl Parser {
                 file_path,
                 source,
                 authored_jjaim_blocks,
+                authored_metadata_blocks,
                 checked_structure_source,
                 node_spans: std::collections::HashMap::new(),
                 registered_sum_pin_order:None,

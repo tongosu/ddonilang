@@ -522,6 +522,7 @@ pub struct DdnProgram {
     // It carries no source admission ordinal or provider read authority.
     linked_compiler_text: Option<Arc<str>>,
     embedded_gaji_canonical_source: Option<String>,
+    embedded_gaji_reparseable_source: Option<String>,
     public_callable_context: Option<Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>>,
     public_callable_authored_owner: Option<Arc<crate::authored_project::PublicCallableAuthoredContext>>,
     public_callable_canonical_source: Option<String>,

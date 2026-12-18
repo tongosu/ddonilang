@@ -81,6 +81,12 @@ impl Normalizer {
         self.source_epoch = program.source_epoch;
         self.call_signatures = collect_call_signatures(program);
         self.authored_argument_order = program.origin.authored_argument_order.clone();
+        if self.render_authored_type_names {
+            for span in &program.origin.authored_metadata_blocks {
+                self.write(&program.origin.source[span.start..span.end]);
+                self.write("\n\n");
+            }
+        }
         // Sum schemas are declarations, not executable statements (RD-349).
         // Emit root schemas before callables that construct their branches.
         if program.source_epoch == SourceEpoch::V25 {
@@ -1112,6 +1118,22 @@ impl Normalizer {
                     reordered=order.into_iter().map(|index|args[index].clone()).collect::<Vec<_>>();
                     reordered.as_slice()
                 }else{args.as_slice()};
+                if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                    && matches!(func.as_str(), "쓰임" | "드러냄")
+                    && args.iter().all(|arg| arg.resolved_pin.is_some()) {
+                    // Module header directives use the named assignment form,
+                    // not ordinary callable pin notation.
+                    self.write("(");
+                    for (index, arg) in args.iter().enumerate() {
+                        if index > 0 { self.write(", "); }
+                        self.write(arg.resolved_pin.as_deref().unwrap());
+                        self.write("=");
+                        self.normalize_expr(&arg.expr);
+                    }
+                    self.write(") ");
+                    self.write(func);
+                    return;
+                }
                 // Preserve explicit pin ownership when printing a registered phrase.
                 if self.source_epoch == SourceEpoch::V25
                     && crate::stdlib::vc17::course_export(func).is_some()
@@ -1170,6 +1192,7 @@ impl Normalizer {
             ExprKind::Infix { left, op, right } => {
                 let power = op == "^";
                 let parenthesize_left = matches!(left.kind, ExprKind::Pipe { .. })
+                    || infix_operand_needs_group(left, op, false)
                     || (power && (matches!(left.kind, ExprKind::Infix { .. })
                         || matches!(&left.kind, ExprKind::Literal(Literal::ExactDecimal { spelling, .. })
                             if spelling.starts_with('-'))));
@@ -1180,6 +1203,7 @@ impl Normalizer {
                 self.write(op);
                 self.write(" ");
                 let parenthesize_right = matches!(right.kind, ExprKind::Pipe { .. })
+                    || infix_operand_needs_group(right, op, true)
                     || (power && matches!(right.kind, ExprKind::Infix { .. }));
                 if parenthesize_right { self.write("("); }
                 self.normalize_expr(right);
@@ -1389,6 +1413,9 @@ impl Normalizer {
 
     fn render_bound_arg_text(&self, arg: &ArgBinding, func: &str) -> Option<String> {
         let mut expr = self.render_expr_inline(&arg.expr)?;
+        if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25 && expr.starts_with('-') {
+            expr = format!("({expr})");
+        }
         // `이름:핀`을 V25의 `이름:타입 := ...`와 혼동하지 않도록
         // 기존 괄호 식으로 값 경계를 보존한다. 핀 identity는 그대로다.
         let fixed_expr = if self.source_epoch == SourceEpoch::V25
@@ -1573,7 +1600,15 @@ impl Normalizer {
             self.write(") ");
         }
         self.write("글무늬{");
-        self.write(&template.raw);
+        if self.render_authored_type_names {
+            // Quoted framing keeps the placeholder close separate from the
+            // outer brace and prevents indentation or line-join rewriting.
+            self.write("\"");
+            self.write(&escape_string_literal(&template.raw));
+            self.write("\"");
+        } else {
+            self.write(&template.raw);
+        }
         self.write("}");
     }
 
@@ -1741,6 +1776,28 @@ fn escape_string_literal(value: &str) -> String {
 }
 
 /// 편리 함수
+fn infix_operand_needs_group(operand: &Expr, parent: &str, right: bool) -> bool {
+    let ExprKind::Infix { op: child, .. } = &operand.kind else { return false };
+    if operand.source_unary_minus {
+        return false;
+    }
+    // Keep this order aligned with parser/expressions.rs. Each tier below
+    // power folds left, so a same-tier right operand needs its grouping.
+    let precedence = |op: &str| match op {
+        "또는" | "||" => 1,
+        "그리고" | "이고" | "&&" => 2,
+        "==" | "!=" | "=:=" => 3,
+        "<" | "<=" | ">" | ">=" => 4,
+        "+" | "-" => 5,
+        "*" | "/" | "%" => 6,
+        "^" => 7,
+        _ => 0,
+    };
+    let (child, parent_precedence) = (precedence(child), precedence(parent));
+    child == 0 || parent_precedence == 0 || child < parent_precedence
+        || (right && child == parent_precedence && parent != "^")
+}
+
 pub fn normalize(program: &CanonProgram, level: NormalizationLevel) -> String {
     let mut normalizer = Normalizer::new(level);
     normalizer.normalize_program(program)
@@ -1904,6 +1961,20 @@ mod tests {
             .parse_program(source.to_string(), "test.ddoni".to_string())
             .unwrap();
         normalize(&program, level)
+    }
+
+    #[test]
+    fn infix_normalization_preserves_evaluation_tree() {
+        for (source, expected) in [
+            ("((1 - 2) * 3) 보여주기.", "(1 - 2) * 3 보여주기."),
+            ("(10 - (2 - 1)) 보여주기.", "10 - (2 - 1) 보여주기."),
+            ("(12 / (6 / 2)) 보여주기.", "12 / (6 / 2) 보여주기."),
+            ("(1 + (2 * 3)) 보여주기.", "1 + 2 * 3 보여주기."),
+        ] {
+            let canonical = parse_and_normalize(source, NormalizationLevel::N1);
+            assert_eq!(canonical.trim(), expected, "{source}");
+            assert_eq!(parse_and_normalize(&canonical, NormalizationLevel::N1), canonical);
+        }
     }
 
     #[test]
