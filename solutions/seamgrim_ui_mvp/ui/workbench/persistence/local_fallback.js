@@ -88,6 +88,7 @@ export function describePersistenceStatus(status = null) {
   if (!status) {
     return "project: server 저장 전";
   }
+  if (status.mode === "web_download" && status.user_label) return status.user_label;
   if (status.mode === "server_restore" && status.user_label) {
     return `project: ${status.user_label}`;
   }

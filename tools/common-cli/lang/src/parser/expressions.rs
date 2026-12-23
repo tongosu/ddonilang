@@ -2,6 +2,18 @@
 use super::*;
 
 impl Parser {
+    /// The existing Korean single-value bare call is parenthesized and has
+    /// exactly one value name followed by one callable token. Keep this lane
+    /// separate from space-native, mixed, and multi-argument syntax.
+    pub(super) fn single_bare_name_call_position(&self, value: usize, callable: usize) -> bool {
+        self.source_epoch == SourceEpoch::V25
+            && !self.j1_executable_type_roles
+            && value.checked_sub(1).and_then(|index| self.tokens.get(index))
+                .is_some_and(|token| matches!(token.kind, TokenKind::LParen))
+            && self.tokens.get(callable).is_some_and(|token| matches!(token.kind, TokenKind::Ident(_)))
+            && self.tokens.get(callable + 1).is_some_and(|token| matches!(token.kind, TokenKind::RParen))
+    }
+
     /// Split only an already-bound value in this lexical scope. In v25 the
     /// lexer may leave an incomplete suffix (`반지름으` + `로`), so recover the
     /// complete contiguous spelling before checking all possible boundaries.
@@ -32,6 +44,17 @@ impl Parser {
         let foreach_relation = self.tokens.get(following)
             .is_some_and(|next| matches!(next.kind, TokenKind::KwDaehae));
         if self.source_epoch != SourceEpoch::V25 && !foreach_relation
+            && !self.pattern_name_is_bound(&whole)
+            && self.tokens.get(following).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_)))
+        {
+            if let Some(base) = whole.strip_suffix("의").filter(|base| self.pattern_name_is_bound(base)) {
+                return Err(ParseError {
+                    span: self.to_ast_span(crate::lexer::Span::new(token.span.start + base.len(), token.span.end)),
+                    message: "E_FIELD_POSSESSIVE_SURFACE_FORBIDDEN: field 접근은 붙여 쓴 `A.B`만 허용합니다; `A의 B`와 `~의` pin 별칭은 지원하지 않습니다".into(),
+                });
+            }
+        }
+        if self.source_epoch != SourceEpoch::V25 && !foreach_relation
             && !word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
             return Ok(());
         }
@@ -49,6 +72,19 @@ impl Parser {
                 else { self.tokens.insert(self.pos + 1, suffix); }
                 return Ok(());
             }
+            // A lexer-split suffix can instead be part of the declared whole
+            // name. Actual split candidates above retain their ambiguity check.
+            if had_adjacent && self.pattern_name_is_bound(&whole)
+                && self.single_bare_name_call_position(self.pos, following)
+            {
+                let mut value = token.clone();
+                value.span.end = end;
+                value.kind = TokenKind::Ident(whole.clone());
+                value.raw = whole;
+                self.tokens[self.pos] = value;
+                self.tokens.remove(self.pos + 1);
+                return Ok(());
+            }
         }
         let candidates: Vec<_> = ["에게서", "으로", "에서", "에게", "부터", "까지",
             "한테", "를", "을", "가", "이", "은", "는", "의", "로", "와", "과", "에"]
@@ -58,7 +94,8 @@ impl Parser {
                 (!base.is_empty() && base.chars().all(|c|
                     ((self.source_epoch == SourceEpoch::V25 || foreach_relation) && c.is_alphanumeric())
                     || c.is_ascii_alphanumeric() || c == '_')
-                    && self.pattern_name_is_bound(base)).then_some((base.to_string(), particle))
+                    && (self.pattern_name_is_bound(base) || (foreach_relation && self.source_epoch != SourceEpoch::V25)))
+                    .then_some((base.to_string(), particle))
             }).collect();
         if candidates.is_empty() { return Ok(()); }
         if candidates.len() != 1 || self.pattern_name_is_bound(&whole) {
@@ -208,7 +245,9 @@ impl Parser {
     pub(super) fn parse_logical_or(&mut self) -> Result<Expr, ParseError> {
         let mut l = self.parse_logical_and()?;
         while self.is_logical_or_op() {
-            let op = self.advance().raw.clone();
+            let japanese = self.is_j1_term_at_cursor("또는");
+            let token = self.advance();
+            let op = if japanese { "또는".to_owned() } else { token.raw };
             let r = self.parse_logical_and()?;
             l = Expr::new(
                 self.next_id(),
@@ -225,7 +264,9 @@ impl Parser {
     pub(super) fn parse_logical_and(&mut self) -> Result<Expr, ParseError> {
         let mut l = self.parse_equality()?;
         while self.is_logical_and_op() {
-            let op = self.advance().raw.clone();
+            let japanese = self.is_j1_term_at_cursor("그리고");
+            let token = self.advance();
+            let op = if japanese { "그리고".to_owned() } else { token.raw };
             let r = self.parse_equality()?;
             l = Expr::new(
                 self.next_id(),
@@ -242,11 +283,13 @@ impl Parser {
     pub(super) fn is_logical_and_op(&self) -> bool {
         matches!(self.current().kind, TokenKind::And)
             || matches!(&self.current().kind, TokenKind::Ident(name) if name == "그리고")
+            || self.is_j1_term_at_cursor("그리고")
             || (self.mathematical_condition && self.current().raw == "이고")
     }
     pub(super) fn is_logical_or_op(&self) -> bool {
         matches!(self.current().kind, TokenKind::Or)
             || matches!(&self.current().kind, TokenKind::Ident(name) if name == "또는")
+            || self.is_j1_term_at_cursor("또는")
     }
     pub(super) fn parse_equality(&mut self) -> Result<Expr, ParseError> {
         let mut l = self.parse_comparison()?;
@@ -363,6 +406,32 @@ impl Parser {
     }
 
     pub(super) fn parse_unary(&mut self) -> Result<Expr, ParseError> {
+        if self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::ExactSqrt) {
+            let operator = self.advance();
+            let mut operand = self.parse_unary()?;
+            let span = self.to_ast_span(operator.span).merge(&operand.span);
+            // The conversion following a completed radicand belongs to the
+            // root expression. A conversion inside explicit parentheses stays
+            // inside the radicand.
+            let trailing_conversion = self.tokens.get(self.pos.saturating_sub(1))
+                .is_some_and(|token| matches!(token.raw.as_str(), "나눔수로" | "바른수로"))
+                && matches!(&operand.kind, ExprKind::Call {func,args}
+                    if matches!(func.as_str(), RATIONAL_CONVERSION_FORM | INTEGER_CONVERSION_FORM) && args.len() == 1);
+            if trailing_conversion {
+                let ExprKind::Call { args, .. } = &mut operand.kind else { unreachable!("checked conversion") };
+                let inner = args.remove(0);
+                let root_span = self.to_ast_span(operator.span).merge(&inner.expr.span);
+                let root = Expr::new(self.next_id(), root_span, ExprKind::Call {
+                    func: EXACT_SQRT_FORM.into(), args: vec![inner],
+                });
+                args.push(self.new_arg_binding(root));
+                operand.span = span;
+                return Ok(operand);
+            }
+            let arg = ArgBinding { id: self.next_id(), span: operand.span, expr: operand,
+                josa: None, resolved_pin: None, binding_reason: BindingReason::Positional };
+            return Ok(Expr::new(self.next_id(), span, ExprKind::Call { func: EXACT_SQRT_FORM.into(), args: vec![arg] }));
+        }
         if self.check(&TokenKind::Minus) {
             let op_token = self.advance();
             let number = self.current().clone();
@@ -391,9 +460,15 @@ impl Parser {
                     self.advance();
                     let span = self.to_ast_span(op_token.span)
                         .merge(&self.to_ast_span(number.span));
-                    let expr = Expr::new(
+                    let mut expr = Expr::new(
                         self.next_id(), span, ExprKind::Literal(Literal::Fixed64(value)),
                     );
+                    if self.source_epoch == SourceEpoch::V25 {
+                        expr.numeric_literal_source = Some(NumericLiteralSource::from_token(
+                            &format!("-{}", number.raw),
+                            matches!(number.kind, TokenKind::Float(_)),
+                        ));
+                    }
                     return self.parse_primary_tail(expr, true);
                 }
             }
@@ -469,6 +544,7 @@ impl Parser {
         }
         self.at_binary64_conversion().map(|count| (BINARY64_CONVERSION_FORM, count))
             .or_else(|| (self.current().raw == "나눔수로").then_some((RATIONAL_CONVERSION_FORM, 1)))
+            .or_else(|| (self.current().raw == "바른수로").then_some((INTEGER_CONVERSION_FORM, 1)))
     }
 
     fn consume_numeric_conversion(&mut self, arg: ArgBinding, first: Span, form: &str, count: usize) -> Expr {
@@ -499,12 +575,12 @@ impl Parser {
         for _ in 0..tokens { self.advance(); }
         let span = self.to_ast_span(minus.unwrap_or(number.span)).merge(&self.previous_span());
         let number_text = if minus.is_some() { format!("-{}", number.raw) } else { number.raw.clone() };
-        let limits = ExactDecimalLimits { token_bytes: 1024, decimal_power: 1024, component_bits: None };
+        let limits = ExactDecimalLimits { token_bytes: 1024, decimal_power: 1024, materialization_work: None };
         let ratio = parse_exact_decimal(&number_text, limits).map_err(|error| ParseError {
             span,
             message: match error {
                 ExactDecimalError::Syntax => "E_EXACT_DECIMAL_SYNTAX: 잘못된 십진 리터럴입니다",
-                _ => "E_EXACT_DECIMAL_RESOURCE_LIMIT: 십진 리터럴 처리 한도를 넘었습니다",
+                _ => "E_EXACT_DECIMAL_RESOURCE_LIMIT: 십진 리터럴 입력 분석·전개 작업 한도를 넘었습니다",
             }.into(),
         })?;
         let (ratio, dim) = if let Some(unit) = &unit {
@@ -524,25 +600,44 @@ impl Parser {
     }
 
     fn exact_decimal_literal(&mut self, spelling: String, span: Span) -> Result<Expr, ParseError> {
-        use ddonirang_core::exact_decimal::{parse_exact_decimal, ExactDecimalError, ExactDecimalLimits, V12_EXACT_COMPONENT_BITS};
+        use ddonirang_core::exact_decimal::{parse_exact_decimal, ExactDecimalError, ExactDecimalLimits};
         if self.source_epoch != SourceEpoch::V25 {
             return Err(ParseError { span, message: "E_PARSE: 지수 리터럴은 현행 원문에서만 쓸 수 있습니다".into() });
         }
-        // Validate the materialization work envelope separately from the
-        // reduced numerator and denominator limit of an ordinary value.
-        let limits = ExactDecimalLimits { token_bytes: 1024, decimal_power: 1024, component_bits: Some(V12_EXACT_COMPONENT_BITS) };
+        // Keep the source materialization envelope independent of the
+        // arbitrary-precision normalized value.
+        let limits = ExactDecimalLimits::arbitrary_precision();
         let ratio = parse_exact_decimal(&spelling, limits).map_err(|error| {
             let message = match error {
                 ExactDecimalError::Syntax => "E_EXACT_DECIMAL_SYNTAX: 잘못된 십진 리터럴입니다",
-                ExactDecimalError::ResourceLimit => "E_EXACT_DECIMAL_RESOURCE_LIMIT: 십진 리터럴 처리 한도를 넘었습니다",
-                ExactDecimalError::ValueLimit => "E_EXACT_RATIONAL_VALUE_LIMIT: 기약분자 또는 분모가 256비트를 넘었습니다",
+                ExactDecimalError::ResourceLimit => "E_EXACT_DECIMAL_RESOURCE_LIMIT: 십진 리터럴 입력 분석·전개 작업 한도를 넘었습니다",
             };
             ParseError { span, message: message.into() }
         })?;
-        let (numerator, denominator) = ratio.into_raw();
-        let value = ddonirang_core::saved_rational::NormalizedRationalValueV1::from_parts(numerator, denominator)
-            .map_err(|_| ParseError { span, message: "E_EXACT_DECIMAL_SYNTAX: 기약분수를 만들 수 없습니다".into() })?;
+        let integer_exponent = spelling.contains('e') && ratio.is_integer()
+            && !self.check(&TokenKind::At);
+        use ddonirang_core::saved_rational::{ExactDisplayIntent, NormalizedRationalValueV1};
+        let intent = if integer_exponent || !spelling.contains('.') && !spelling.contains('e') {
+            ExactDisplayIntent::Neutral
+        } else { ExactDisplayIntent::Decimal };
+        let value = NormalizedRationalValueV1::from_ratio_with_intent(ratio, intent);
+        if integer_exponent {
+            let mut expr = Expr::new(self.next_id(), span, ExprKind::Literal(Literal::ExactInteger { spelling: spelling.clone(), value }));
+            expr.numeric_literal_source = Some(NumericLiteralSource::from_token(&spelling, false));
+            return Ok(expr);
+        }
         Ok(Expr::new(self.next_id(), span, ExprKind::Literal(Literal::ExactDecimal { spelling, value })))
+    }
+
+    fn exact_integer_literal(&mut self, spelling: String, span: Span) -> Result<Expr, ParseError> {
+        let mut expr = self.exact_decimal_literal(spelling.clone(), span)?;
+        let ExprKind::Literal(Literal::ExactDecimal { value, .. }) = expr.kind else { unreachable!("exact decimal parser") };
+        if !value.ratio().is_integer() {
+            return Err(ParseError { span, message: "E_PARSE: 바른수 리터럴은 정수여야 합니다".into() });
+        }
+        expr.kind = ExprKind::Literal(Literal::ExactInteger { spelling: spelling.clone(), value });
+        expr.numeric_literal_source = Some(NumericLiteralSource::from_token(&spelling, false));
+        Ok(expr)
     }
 
     pub(super) fn parse_primary_inner(&mut self, allow_bare_bound_call: bool) -> Result<Expr, ParseError> {
@@ -592,7 +687,15 @@ impl Parser {
             TokenKind::Float(_) | TokenKind::Integer(_) if self.uses_exact_decimal_literal(&t, self.pos) => {
                 self.exact_decimal_literal(t.raw.clone(), self.to_ast_span(t.span))?
             }
+            TokenKind::Integer(_) if self.source_epoch == SourceEpoch::V25
+                && Fixed64::parse_decimal_exact(&t.raw).is_none() => {
+                self.exact_integer_literal(t.raw.clone(), self.to_ast_span(t.span))?
+            }
             TokenKind::Integer(_) | TokenKind::Float(_) => {
+                if self.source_epoch != SourceEpoch::V25 && matches!(t.kind, TokenKind::Integer(_))
+                    && t.raw.parse::<i64>().is_err() {
+                    return Err(ParseError { span: self.to_ast_span(t.span), message: "E_INTEGER_LITERAL_RANGE: 정수 리터럴 범위 초과".into() });
+                }
                 let value = Fixed64::parse_decimal_exact(&t.raw).ok_or_else(|| {
                     let unit = self.check(&TokenKind::At) && t.span.end == self.current().span.start
                         && self.tokens.get(self.pos + 1)
@@ -857,7 +960,7 @@ impl Parser {
                         let set = crate::mathematical_set::MathematicalSet::enumeration(&elements)?;
                         Expr::new(self.next_id(), span, ExprKind::MathematicalSet(set))
                     } else {
-                        self.parsed_source_call(span, args, "모음".to_owned(), name)
+                        self.parsed_source_call(span, args, "모음".to_owned(), name)?
                     };
                     return self.parse_primary_tail(literal, allow_bare_bound_call);
                 }
@@ -877,7 +980,7 @@ impl Parser {
                 let mut e = Expr::new(
                     self.next_id(),
                     self.to_ast_span(t.span),
-                    ExprKind::Var(n.to_string()),
+                    ExprKind::Var(self.j1_probe_value_name(n).to_owned()),
                 );
                 let mut end = t.span.end;
                 if n == "글무늬" && self.check(&TokenKind::LBrace) {
@@ -977,6 +1080,9 @@ impl Parser {
                         }
                         break;
                     }
+                }
+                if matches!(self.current().kind, TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::StringLit(_)) {
+                    return Err(self.error("괄호 안 값 사이에 연산자·쉼표 또는 호출 조사가 필요합니다"));
                 }
                 let close = self.expect(&TokenKind::RParen, ")")?;
                 let span = self
@@ -1177,12 +1283,12 @@ impl Parser {
                             resolved_pin: None,
                             binding_reason: BindingReason::Positional,
                         };
-                        return Ok(self.parsed_source_call(span.merge(&func_span),vec![arg],func_name,func_span));
+                        return self.parsed_source_call(span.merge(&func_span),vec![arg],func_name,func_span);
                     }
                     pack_expr
                 } else {
                     if let Some((func_name, func_span)) = self.parse_call_name()? {
-                        self.parsed_source_call(span.merge(&func_span),args,func_name,func_span)
+                        self.parsed_source_call(span.merge(&func_span),args,func_name,func_span)?
                     } else {
                         if args.len() == 1
                             && !positional_comma
@@ -1246,7 +1352,7 @@ impl Parser {
         }
         let form = crate::ast::PROGRESSION_RANGE_FORM.into();
         Ok(if let Some(tail) = tail {
-            self.parsed_source_call(span, args, form, tail)
+            self.parsed_source_call(span, args, form, tail)?
         } else {
             Expr::new(self.next_id(), span, ExprKind::Call { args, func: form })
         })

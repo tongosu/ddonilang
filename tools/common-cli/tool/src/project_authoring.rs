@@ -2149,6 +2149,7 @@ pub(crate) struct ModuleLinkOccurrence {
 pub(crate) struct ModuleLinkFacts {
     pub local_bindings: BTreeSet<String>,
     pub globals:BTreeSet<String>, pub occurrences:Vec<ModuleLinkOccurrence>, pub unsupported:bool,
+    pub free_calls: Vec<(String, Span)>,
     pub type_names:BTreeSet<String>,
     pub type_occurrences:Vec<(String,Span)>,
     pub unmapped_type_names:BTreeSet<String>,
@@ -2160,10 +2161,10 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
     }.map_err(|e|LocalProjectError::with_path("E_PROJECT_NAMESPACE_LEX",path,e.message))?;
     let tokens=lexer.tokenize().map_err(|e|LocalProjectError::with_path("E_PROJECT_NAMESPACE_LEX",path,e.message))?;
     let(mut scopes,mut definitions,mut occurrences)=(Vec::new(),Vec::new(),Vec::new());
-    let(mut labels,mut unsupported,type_names,type_occurrences,unmapped_type_names)={
+    let(mut labels,mut unsupported,type_names,type_occurrences,unmapped_type_names,call_names)={
         let mut c=DefinitionCollector::new(path,source,&tokens,0,&[],&mut scopes,&mut definitions,&mut occurrences);
-        c.link_mode=true;c.link_call_forms=forms.clone();c.collect(program,false);
-        (c.link_labels,c.link_unsupported,c.link_type_names,c.link_type_occurrences,c.link_unmapped_type_names)
+        c.link_mode=true;c.link_call_forms=forms.clone();c.link_origin=Some(&program.origin);c.collect(program,false);
+        (c.link_labels,c.link_unsupported,c.link_type_names,c.link_type_occurrences,c.link_unmapped_type_names,c.link_call_names)
     };
     let file_scope=scopes.iter().find(|s|s.parent_id.is_none()).map(|s|s.id.as_str());
     let local_bindings = definitions.iter()
@@ -2178,6 +2179,7 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
         globals.insert(name.clone());
     }}
     let mut result=Vec::new();
+    let mut free_calls = Vec::new();
     for d in definitions.iter().filter(|d|Some(d.scope_id.as_str())==file_scope){
         result.push(ModuleLinkOccurrence{name:d.normalized_name.clone(),start:d.range.start,end:d.range.end,surface:d.normalized_name.clone(),label:None});
     }
@@ -2185,7 +2187,14 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
         // A local parameter/binder/definition wins before module globals.
         let(found,resolution)=resolve_simple_reference(&o,&o.name,&scopes,&definitions);
         if resolution=="ambiguous"{unsupported=true;continue;}
-        if let Some(found)=found {if definitions.iter().any(|d|d.id==found&&Some(d.scope_id.as_str())!=file_scope){continue;}}
+        if let Some(ref found)=found {if definitions.iter().any(|d|d.id==*found&&Some(d.scope_id.as_str())!=file_scope){continue;}}
+        if found.is_none() && call_names.contains(&(o.start, o.end)) {
+            let locally_bound_qualifier = o.name.split_once('.').is_some_and(|(qualifier, _)|
+                resolve_simple_reference(&o, qualifier, &scopes, &definitions).0.is_some());
+            if !locally_bound_qualifier {
+                free_calls.push((o.name.clone(), Span::new(o.start, o.end)));
+            }
+        }
         if o.name.contains('.') {continue;}
         let surface=source.get(o.start..o.end).ok_or_else(||LocalProjectError::new("E_PROJECT_NAMESPACE_SPAN","참조 원문 범위가 다릅니다"))?;
         result.push(ModuleLinkOccurrence{name:o.name,start:o.start,end:o.end,surface:ddonirang_lang::dialect::DialectConfig::from_source(source).canonicalize_keyword(surface).unwrap_or(surface).into(),label:labels.remove(&(o.start,o.end))});
@@ -2200,7 +2209,7 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
             if token_name(t).is_some_and(|n|seed.alternate_forms.iter().any(|a|a==n)) {result.push(ModuleLinkOccurrence{name:seed.canonical_name.clone(),start:t.span.start,end:t.span.end,surface:token_name(t).unwrap().into(),label:None});}
         }
     }
-    Ok(ModuleLinkFacts{local_bindings,globals,occurrences:result,unsupported,type_names,type_occurrences,unmapped_type_names})
+    Ok(ModuleLinkFacts{local_bindings,globals,occurrences:result,unsupported,free_calls,type_names,type_occurrences,unmapped_type_names})
 }
 
 struct DefinitionCollector<'a> {
@@ -2216,6 +2225,8 @@ struct DefinitionCollector<'a> {
     scope_serial: usize,
     link_mode: bool,
     link_call_forms: BTreeMap<String,String>,
+    link_origin: Option<&'a ddonirang_lang::ast::OriginMap>,
+    link_call_names: BTreeSet<(usize, usize)>,
     link_labels: BTreeMap<(usize,usize),String>,
     link_unsupported: bool,
     link_type_names:BTreeSet<String>,
@@ -2246,7 +2257,7 @@ impl<'a> DefinitionCollector<'a> {
             occurrences,
             implicit_globals: BTreeSet::new(),
             scope_serial: 0,
-            link_mode:false, link_call_forms:BTreeMap::new(), link_labels:BTreeMap::new(), link_unsupported:false, link_type_names:BTreeSet::new(),link_type_occurrences:Vec::new(),link_unmapped_type_names:BTreeSet::new(),link_type_parameters:BTreeSet::new(),
+            link_mode:false, link_call_forms:BTreeMap::new(), link_origin:None, link_call_names:BTreeSet::new(), link_labels:BTreeMap::new(), link_unsupported:false, link_type_names:BTreeSet::new(),link_type_occurrences:Vec::new(),link_unmapped_type_names:BTreeSet::new(),link_type_parameters:BTreeSet::new(),
         }
     }
 
@@ -2791,7 +2802,16 @@ impl<'a> DefinitionCollector<'a> {
                     self.collect_expr(&arg.expr, scope_id, false);
                 }
                 let canonical=if self.link_mode {self.link_call_forms.get(func).cloned().unwrap_or_else(||func.clone())}else{func.clone()};
-                let span = if func.contains('.') {
+                let authored_span = self.link_origin.and_then(|origin| origin.authored_call_name_span(expr.id))
+                    .and_then(|span| self.map(span));
+                if let Some(span) = authored_span {
+                    if self.link_origin.is_some_and(|origin| !origin.registered_call_candidates.contains_key(&expr.id)) {
+                        self.link_call_names.insert(span);
+                    }
+                }
+                let span = if let Some(span) = authored_span {
+                    Some(span)
+                } else if func.contains('.') {
                     self.qualified_name_span(func, expr.span)
                 } else if self.link_mode {
                     self.map(expr.span).and_then(|range|self.tokens.iter().filter(|t|t.span.start>=range.0&&t.span.end<=range.1)

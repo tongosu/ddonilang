@@ -18,24 +18,39 @@ pub(super) fn reference_escape() -> EvalError {
     "E_SOURCE_SNAPSHOT_REFERENCE_ESCAPE: 원문 참조는 현재 호출에서만 쓸 수 있습니다".to_string().into()
 }
 
+/// A verified source operand belongs to the pending provider call. The live
+/// invocation reference itself never enters generic values or world storage.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum PendingSnapshotReference {
+    Snapshot([u8; 32]),
+    Invalid,
+}
+
+impl PendingSnapshotReference {
+    pub(super) fn verify(self, program: &DdnProgram) -> bool {
+        match self {
+            Self::Snapshot(identity) => program.entry_snapshot_read().is_ok_and(|read| *read.identity() == identity),
+            Self::Invalid => true,
+        }
+    }
+}
+
 impl EvalContext<'_> {
-    pub(super) fn eval_source_snapshot_call(
+    pub(super) fn prepare_source_snapshot_call(
         &mut self,
-        locals: &mut HashMap<String, Value>,
         expression: &Expr,
         args: &[ddonirang_lang::ArgBinding],
         export: &Export,
-    ) -> Result<Value, EvalError> {
+    ) -> Result<Vec<usize>, EvalError> {
         let roles = export.pins;
         if args.len() != roles.len() {
             return Err(rejection("E_CALL_ARGUMENT_COUNT", export.definition_identity));
         }
-        let mut slots = vec![None; roles.len()];
         let named = args.iter().any(|arg| arg.resolved_pin.is_some());
         let order = self.program.program.origin.argument_evaluation_order(expression.id, args)
             .map_err(EvalError::from)?;
         let mut binding = Vec::with_capacity(args.len());
-        for i in order {
+        for &i in &order {
             let slot = if named {
                 let pin = args[i].resolved_pin.as_deref().ok_or_else(|| rejection("E_CALL_PIN_MIXED", export.definition_identity))?;
                 roles.iter().position(|role| role.name == pin)
@@ -47,19 +62,30 @@ impl EvalContext<'_> {
             binding.push((i, slot));
         }
         self.work_cost.borrow_mut().charge_dispatch()?;
-        for (i, slot) in binding {
-            slots[slot] = Some(self.eval_expr(locals, &args[i].expr)?);
-        }
-        let values = slots.into_iter().collect::<Option<Vec<_>>>()
-            .ok_or_else(|| rejection("E_CALL_ARGUMENT_COUNT", export.definition_identity))?;
+        Ok(order)
+    }
+
+    pub(super) fn bind_source_snapshot_operand(&mut self, value: &Value) -> Option<PendingSnapshotReference> {
+        let Value::SourceReadRef(reference) = value else { return None; };
+        let scope = self.source_read_scope.take();
+        Some(match (scope, self.program.entry_snapshot_read()) {
+            (Some(scope), Ok(read)) if reference.is_snapshot() && reference.matches(&scope, read.identity()) =>
+                PendingSnapshotReference::Snapshot(*read.identity()),
+            _ => PendingSnapshotReference::Invalid,
+        })
+    }
+
+    pub(super) fn finish_source_snapshot_call(
+        &mut self, export: &Export, values: &[Value], supplied: Option<PendingSnapshotReference>,
+    ) -> Result<Value, EvalError> {
         let read = self.program.entry_snapshot_read().map_err(EvalError::from)?;
-        let scope = self.source_read_scope.get_or_insert_with(|| Arc::new(()));
         let identity = *read.identity();
         if export.operation == Operation::Current {
+            let scope = self.source_read_scope.get_or_insert_with(|| Arc::new(()));
             return Ok(Value::SourceReadRef(ddonirang_lang::runtime::SourceReadRef::new(scope.clone(), identity, None)));
         }
-        if !matches!(&values[0], Value::SourceReadRef(reference) if reference.is_snapshot() && reference.matches(scope, &identity)) {
-            return Err(rejection("E_SOURCE_SNAPSHOT_INVOCATION", roles[0].definition_scoped_identity));
+        if !matches!(supplied, Some(PendingSnapshotReference::Snapshot(bound)) if bound == identity) {
+            return Err(rejection("E_SOURCE_SNAPSHOT_INVOCATION", export.pins[0].definition_scoped_identity));
         }
         let reference = read.current();
         let bounds = |_| rejection("E_SOURCE_SNAPSHOT_BOUNDS", "봉인 원문의 바이트 범위를 벗어났습니다");
@@ -75,6 +101,7 @@ impl EvalContext<'_> {
             Operation::ByteRange => {
                 let range = read.byte_range(reference, index(&values[1])?, index(&values[2])?).map_err(bounds)?;
                 let range = read.range_bounds(&range).map_err(bounds)?;
+                let scope = self.source_read_scope.get_or_insert_with(|| Arc::new(()));
                 Ok(Value::SourceReadRef(ddonirang_lang::runtime::SourceReadRef::new(scope.clone(), identity, Some(range))))
             }
             Operation::Current => unreachable!("handled above"),

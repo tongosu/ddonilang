@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+
+<html lang="ko"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>넓이의 합과 덮는 영역을 구분하기</title><style>body{margin:0;color:#182b27;background:#fff;font:16px/1.8 system-ui,sans-serif;letter-spacing:0}main,nav{max-width:960px;margin:auto;padding:16px}nav{border-bottom:1px solid #c9d6d2}nav a{margin-right:16px}a{color:#08776e}h1{font-size:28px;line-height:1.35}h2{font-size:22px;line-height:1.5;margin-top:30px}p,li,td,th{overflow-wrap:anywhere}pre{background:#f2f6f4;border-left:3px solid #47876d;padding:12px;overflow:auto;font-size:14px;line-height:1.7}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border-bottom:1px solid #c9d6d2;padding:8px;text-align:left}code{font-family:Consolas,monospace}h1,h2{overflow-wrap:anywhere}*{box-sizing:border-box}@media(max-width:500px){th,td{padding:4px;font-size:14px}}</style></head><body><nav aria-label="학습서"><a href="학생용.html">학생용</a><a href="교사용.html">교사용</a><a href="../../ui/workbench/index.html">셈그림 열기</a></nav><main><h1>넓이의 합과 덮는 영역을 구분하기</h1>
+<p><a href="%ED%95%99%EC%83%9D%EC%9A%A9.html">학생용</a> · <a href="../../ui/workbench/index.html">셈그림 열기</a> · <a href="%EC%9E%90%EB%A3%8C/%EB%8F%84%ED%98%95%EB%82%98%EB%88%84%EA%B8%B0_%EB%91%90%EC%9B%90%EB%AC%B8.zip">두 원문</a></p>
+<p>기존 M12 도형분할 R1의 질문·모형·좌표·판정·여덟 조건과 원문식 한 조건, 그림과 보관 근거를 보존한다. 새 모형·독립 계산기·런타임을 만들지 않는다. 한국어 두 원문과 조사형 선띠만 현재 공통 제품에 연결한 후속이다. 원래 고정 source를 제자리 수정하지 않았다.</p>
+<h2>목표·선수·수준</h2>
+<p>체험은 초3~중등, 좌표와 내적은 고등 기하이며 선수는 M1 비율·M3 이동이다. 조각 넓이의 가법성과 배치 변화, 퇴화 조건을 나누어 말하는 것이 목표다. 공식 교육과정 대응·학생/Human 관찰은 미실시다.</p>
+<p>6×4 직사각형, P=(p,4), 가 조각은 A(0,0)·P·D(0,4)의 삼각형이다. 가의 두 배 넓이=4p, 나의 두 배 넓이=48−4p, 합계=48이다. 가를 가로로 옮겨도 개별 넓이는 보존되지만 배치가 달라져 겹침/빈틈이 생긴다. 합계24를 합집합 넓이24의 증명으로 가르치지 않는다.</p>
+<table>
+<thead>
+<tr>
+<th>조건</th>
+<th>가</th>
+<th>나</th>
+<th>합계</th>
+<th>주의</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>p3·이동0</td>
+<td>6</td>
+<td>18</td>
+<td>24</td>
+<td>기본 배치</td>
+</tr>
+<tr>
+<td>p6·이동0</td>
+<td>12</td>
+<td>12</td>
+<td>24</td>
+<td>나 조각의 삼각형 경계</td>
+</tr>
+<tr>
+<td>p0·이동0</td>
+<td>0</td>
+<td>24</td>
+<td>24</td>
+<td>퇴화로 직각 검사 안 함</td>
+</tr>
+<tr>
+<td>p3·이동1</td>
+<td>6</td>
+<td>18</td>
+<td>24</td>
+<td>넓이 합과 덮는 영역 구분</td>
+</tr>
+</tbody>
+</table>
+<p>제곱칸은 도면의 모형 단위이며 SI 단위 타입 검증이 아니다. 피타고라스 모양의 등식이나 내적0만으로 퇴화를 직각이라 하지 않는다.</p>
+<h2>원문 표면의 변경</h2>
+<p>기존 네 숫자 순서 받는자리의 선띠를 첫점~에서·끝점~까지 두 차림 받는자리로 바꾸었다. 실제 호출3개도 같은 조사형이며 인자 포장 괄호가 필요하지 않다. 선띠의 두 끝점과 폭0.002의 도형 생성식은 유지한다. 표준장면·표준보기·표준보개의 실제 이름핀과 보기법 함수값은 그대로다. 조사형이 역할을 드러내는 부분만 바꾸며, 표준 API 이름을 번역하거나 새 alias를 만들지 않는다.</p>
+<p>새 파일명은 뿌리.또니·도형나누기.또니, 시작 정의는 도형분할펼침이다. 시작 칸은 그 정의 이름을 그대로 참조한다. <code>실행</code>이라는 특별한 이름이 필수라고 가르치지 않는다. 사람이 읽는 후보 ID는 도형나누기_조사1이며 공용 카탈로그 등록을 뜻하지 않는다.</p>
+<h2>이번 실제 제품 근거</h2>
+<p>코드SOURCE8704c892·Nativeb79a9c8a·WASMb22bc2a1, 정상원문4 데이터만 교정한 ZIPd593f169 제품을 사용했다. 새924가 포함된 제품으로 부르지 않는다. 공통 Rust create/register/prepare/run 경로로 한국어 원문을 그대로 입력했다. 기존 원문의 현재 Node 기본값과 새 원문의 기본 관찰이 동일하며, 새 네 조건의 Native/Node 관찰표 전체가 일치했다. 원문·정의·위치 식별자와 전체 hash 불변을 요구하지 않는다.</p>
+<p>공용 셈그림에서 두 파일 열기·자동실행0→기본6/18/24→분할3을6으로 직접 편집→명시12/12/24를 확인했다. Native 저장 POST0·저장세대0, 소유 프로세스 정상 종료0이다. CLI/Node의 성공만으로 화면 성공을 대신하지 않았다. 과거 전체9원문·그림 정수 검산·보관cold를 재실행하거나 새 성공으로 합산하지 않는다.</p>
+<h3>한국어 두 원문의 실제 Native 재열기 후속</h3>
+<p>같은 d593f169 검수 제품에서 후속 두 원문을 새 환경으로 열고, 기본 계산은 반복하지 않은 채 분할가로3.0만6.0으로 직접 수정했다. 상단 저장의 실제 <code>native_source_saved</code> ACK와 <code>source_only</code>를 확인했다. 저장은 정확히 두 파일을 보관했다. 정상 종료 후 같은 주소·전용 검사 프로필의 새 Native·브라우저 프로세스에서 같은 작품 정체·두 파일 bytes/SHA가 복원됐고 프레임0·과거 summary 없음이었다. 명시 실행24 및 두 표의12/12/24·나머지 관찰을 완료된 분할6 생산자 raw와 대조했다. 두 프로세스 모두 정상 종료0이다.</p>
+<p>이 후속은 위의 첫 열기·계산 검사와 별도다. 첫 검사에서 저장 POST0이었다는 기록을 실제 저장 ACK로 바꿔 쓰지 않는다. 새 확인은 원문 보관·재계산이며 세계 진행/영수증/과거 결과 보존은 아니다. 다른 주소·브라우저 프로필에서 자동 재발견, 다른 PC·장애 복구·Human 검증을 뜻하지 않는다. 기존9조건·Native/Node4조건·기본 화면 계산은 반복하지 않았다.</p>
+<h2>진행과 대표 오류</h2>
+<p>처음에는 합계만 읽지 말고 표의 대상·넓이·단위와 그림의 가/나를 대응시킨다. 분할점 변화와 조각 이동을 한꺼번에 바꾸지 않는다. 이동1 실험에서는 먼저 겹침과 빈틈을 예상하고 합계가 무엇을 더한 값인지 설명하게 한다. 그림을 JS나 픽셀로 다시 계산해 관찰값을 보충하지 않는다.</p>
+<p>p0에서 가가 보이지 않는 것은0넓이 퇴화의 표현이다. 분할6에서 나가 삼각형이 되는 것도 정상 경계다. 원문 편집 뒤에는 이전 출력이 새 원문의 결과가 아니라는 것을 확인하고 명시 실행한다. 잘못된 타입·범위 진단은 실제 공급된 오류만 안내하며, JSON·ID·token 수선은 학습 절차가 아니다.</p>
+<h2>남은 연결</h2>
+<p>현재 일반 작업대에서 두 파일을 열 수 있지만 이 한국어 후속의 카탈로그·교육 경로·배포 자산은 별도 결합 대상이다. 일반 셈그림 링크를 수업 직접 열기라고 쓰지 않는다. 이번 두 원문의 Native 저장·재열기·새 계산은 위 정확 검수 제품에서 확인했다. 모바일 그림 가독성, 새 거부 전수·장애 복구·다른PC·독립검토·Human·공개는 미실행이다. 이 한정 결과를 다른 source나 제품의 저장 성공으로 승계하지 않는다.</p>
+<p>공용 UI/저장/자산 manifest/설치 ZIP은 dev가 맡는다. 기존 M2/M3/M4/E2/G3/H4의 최신 교재를 이 파일로 덮지 않는다. 다음 제품 접점은 동일 M12의 한국어 두 원문·최신 안내·내려받기 묶음을 누적 학습 경로에 결합하는 것이다. 원문/완료된 계산·보관 검사는 재사용하고 실제 진입·포장·환경 저장 차이만 확인한다.</p>
+</main></body></html>
+

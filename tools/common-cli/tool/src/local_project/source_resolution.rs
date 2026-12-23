@@ -512,7 +512,7 @@ pub fn build_project_gaji_lock(
             .map(|path| path != "ddn.lock")
             .unwrap_or(true)
     });
-    let graph = build_project_graph(graph_source)?;
+    let graph = build_project_graph_for_gaji(graph_source)?;
     let mut text_by_path = BTreeMap::new();
     for file in source.files {
         let path = normalize_project_path(&file.path)?;
@@ -568,6 +568,9 @@ pub fn build_project_gaji_lock(
     packages.sort_by(|a, b| a.id.cmp(&b.id));
 
     let ddl_selections = super::gaji_ddl_lock::resolve(&graph, &text_by_path, &packages)?;
+    if let Some(text) = text_by_path.get(&graph.entry_path) {
+        super::gaji_ddl_lock::checked_j1_consumer(&graph.entry_path, text, &ddl_selections)?;
+    }
     let mut lock_hash_input = json!({
         "schema": "ddn.local_gaji_lock.hash_input.v1",
         "project_graph_sha256": graph.project_graph_sha256,
@@ -725,7 +728,7 @@ pub fn build_project_prepare_link(
         })?
         .unwrap_or_default();
     let normalized_project = normalize_virtual_project_source(source.clone())?;
-    let graph = build_project_graph(source.clone())?;
+    let graph = build_project_graph_for_gaji(source.clone())?;
     let target = graph.start_definition.as_deref().ok_or_else(||
         LocalProjectError::new("E_PROJECT_START_REQUIRED", "시작 없는 라이브러리는 실행 준비할 수 없습니다"))?;
     if !requested_target.is_empty() && requested_target != target {
@@ -740,7 +743,7 @@ pub fn build_project_prepare_link(
     })?;
     // Lock validation is an admission gate in every build. Inspection only
     // controls the reported view, never whether stale/missing input is accepted.
-    let lock_required = !graph.gaji_aliases.is_empty();
+    let lock_required = !graph.gaji_aliases.is_empty() || super::gaji_ddl_lock::has_j1_entry(&source, &graph);
     let verified_lock = lock_required.then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
     let registered = verified_lock.as_ref().map(|lock| super::gaji_ddl_lock::link(&source, &graph, lock))
         .transpose()?.flatten();
@@ -940,7 +943,7 @@ pub(super) fn build_project_run_summary_internal(
             )
         })?
         .unwrap_or_default();
-    let graph = build_project_graph(source.clone())?;
+    let graph = build_project_graph_for_gaji(source.clone())?;
     let target = graph.start_definition.as_deref().ok_or_else(||
         LocalProjectError::new("E_PROJECT_START_REQUIRED", "시작 없는 라이브러리는 실행할 수 없습니다"))?;
     if !requested_target.is_empty() && requested_target != target {
@@ -953,7 +956,8 @@ pub(super) fn build_project_run_summary_internal(
             format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
         )
     })?;
-    let lock = (!graph.gaji_aliases.is_empty()).then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
+    let lock_required = !graph.gaji_aliases.is_empty() || super::gaji_ddl_lock::has_j1_entry(&source, &graph);
+    let lock = lock_required.then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
     let registered = lock.as_ref().map(|lock| super::gaji_ddl_lock::link(&source, &graph, lock))
         .transpose()?.flatten();
     let lock_sha256 = lock.as_ref().map(|lock| lock.lock_sha256.clone());
@@ -1027,6 +1031,13 @@ pub(super) fn build_project_run_summary_internal(
             "공통 runtime 결과에 WorkCostV1 영수증이 없습니다",
         )
     })?;
+    if work_cost_value["cost_table"] != json!(crate::work_cost::WORK_COST_TABLE) {
+        return Err(LocalProjectError::with_path(
+            "E_REPRODUCTION_WORK_COST_TABLE",
+            &target_path,
+            "공통 실행 결과의 작업량 비용표 판 또는 내용이 다릅니다",
+        ));
+    }
     let work_cost_counters: WorkCostCounters = serde_json::from_value(
         work_cost_value
             .get("counters")
@@ -1060,6 +1071,8 @@ pub(super) fn build_project_run_summary_internal(
             .get("rd206_resource_capability")
             .and_then(JsonValue::as_bool)
             .unwrap_or(false),
+        work_cost_value.get("slice_limits_enforced").and_then(JsonValue::as_bool).ok_or_else(||
+            LocalProjectError::with_path(E_WORK_COST_REGISTRY_MISSING_CANDIDATE,&target_path,"공통 실행 결과의 실행조각 집행 표시가 없습니다"))?,
     );
     let mut runtime_execution_envelope = runtime
         .get("execution_envelope")
@@ -1196,6 +1209,11 @@ pub(super) fn build_project_run_summary_internal(
         runtime_execution_envelope,
         work_cost_receipt: work_cost.receipt(),
         execution_preparation,
+        registered_ddl_call_order: if inspect_lock {
+            linked.entry_source.as_ref().and_then(|entry| entry.registered_ddl_call_order.clone())
+        } else {
+            None
+        },
         project_observation_trace,
         project_observation_trace_hash,
         project_observation_table_projection,
@@ -1356,7 +1374,10 @@ pub fn build_virtual_project_source_from_disk(
         entry_path,
         files,
     };
-    build_project_graph(source.clone())?;
+    let graph = build_project_graph_for_gaji(source.clone())?;
+    if super::gaji_ddl_lock::has_j1_entry(&source, &graph) {
+        build_project_gaji_lock(source.clone(), true)?;
+    }
     Ok(source)
 }
 

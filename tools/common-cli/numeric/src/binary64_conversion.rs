@@ -115,6 +115,55 @@ pub fn binary64_bits_to_ratio(bits: u64) -> Result<BigRational, Binary64Conversi
     }
 }
 
+/// Round a nonnegative exact rational's square root directly to binary64.
+/// No intermediate binary64 rounding or platform floating-point evaluation.
+pub fn round_sqrt_ratio_to_binary64_bits(value: &BigRational) -> Result<u64, Binary64ConversionError> {
+    use Binary64ConversionError::{NonzeroRoundedToZero, Overflow, NonFiniteBits};
+    if value.is_negative() { return Err(NonFiniteBits); }
+    if value.is_zero() { return Ok(0); }
+    let numerator = value.numer();
+    let denominator = value.denom();
+    let distance = numerator.bits().abs_diff(denominator.bits());
+    let mut exponent = if numerator.bits() >= denominator.bits() {
+        if distance > 2050 { return Err(Overflow); }
+        distance as i32
+    } else {
+        if distance > 2152 { return Err(NonzeroRoundedToZero); }
+        -(distance as i32)
+    };
+    let below_estimate = if exponent >= 0 {
+        *numerator < denominator << exponent as usize
+    } else {
+        (numerator << exponent.unsigned_abs() as usize) < *denominator
+    };
+    if below_estimate { exponent -= 1; }
+    let mut root_exponent = exponent.div_euclid(2);
+    if root_exponent > BIAS { return Err(Overflow); }
+    let subnormal = root_exponent < MIN_NORMAL_EXPONENT;
+    let shift = if subnormal { -2 * MIN_SUBNORMAL_EXPONENT } else { 2 * (FRACTION_BITS as i32 - root_exponent) };
+    let (scaled, divisor) = if shift >= 0 {
+        (numerator << shift as usize, denominator.clone())
+    } else {
+        (numerator.clone(), denominator << shift.unsigned_abs() as usize)
+    };
+    let mut root = (&scaled / &divisor).sqrt();
+    let midpoint_twice = (&root << 1usize) + BigInt::one();
+    let midpoint_squared = &midpoint_twice * &midpoint_twice * &divisor;
+    let scaled_four = scaled << 2usize;
+    if scaled_four > midpoint_squared || (scaled_four == midpoint_squared && root.is_odd()) {
+        root += 1;
+    }
+    let mut significand = root.to_u64().ok_or(Overflow)?;
+    if significand == 0 { return Err(NonzeroRoundedToZero); }
+    if subnormal { return Ok(significand); }
+    if significand == HIDDEN_BIT << 1 {
+        significand >>= 1;
+        root_exponent += 1;
+    }
+    if root_exponent > BIAS { return Err(Overflow); }
+    Ok(((root_exponent + BIAS) as u64) << FRACTION_BITS | (significand - HIDDEN_BIT))
+}
+
 /// Correctly round the square root of a finite, nonnegative encoding.
 ///
 /// A nonzero binary64 input has a normal square root. Scale its exact
@@ -152,6 +201,14 @@ pub fn sqrt_binary64_bits(bits: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_root_rounding_avoids_an_intermediate_binary64_range_loss() {
+        assert_eq!(round_sqrt_ratio_to_binary64_bits(&power_of_two(2000)), Ok(((1000 + BIAS) as u64) << FRACTION_BITS));
+        assert_eq!(round_sqrt_ratio_to_binary64_bits(&power_of_two(-2148)), Ok(1));
+        assert_eq!(round_sqrt_ratio_to_binary64_bits(&power_of_two(-2150)), Err(Binary64ConversionError::NonzeroRoundedToZero));
+        assert_eq!(round_sqrt_ratio_to_binary64_bits(&BigRational::from_integer(2.into())), Ok(0x3ff6_a09e_667f_3bcd));
+    }
 
     fn power_of_two(shift: i32) -> BigRational {
         if shift >= 0 {

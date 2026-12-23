@@ -157,6 +157,12 @@ pub(crate) struct VerifiedSavedAuthoredProjectV1 {
     registration:Option<std::sync::Arc<crate::authored_project::registration::RegistrationDraft>>,
 }
 impl VerifiedSavedAuthoredProjectV1 {
+    pub(crate) fn authored_artifact_json(&self) -> Result<String, String> {
+        match self.sources.public_callable_artifact() {
+            Some(artifact) => artifact.save(),
+            None => self.project.save(),
+        }
+    }
     pub(crate) fn precanon_view(&self)->PreCanonAuthoredSourceV1 {
         PreCanonAuthoredSourceV1{sources:self.sources.clone(),project:self.project.clone(),entry_module_index:self.entry_module_index}
     }

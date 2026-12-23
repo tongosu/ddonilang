@@ -47,3 +47,25 @@
   --sg-split-view: 2fr;
   --sg-equal: 1fr;
 }
+
+/* Shared website mark: the compact workbench only constrains its available width. */
+:root {
+  --sg-brand-size: 3.25rem;
+  --sg-brand-ink: #18201b;
+  --mark-bg: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --sg-brand-ink: #eff5ef; --mark-bg: #eef4ef; }
+}
+:is(.masthead > .brand,.sg-home-link) {
+  display: flex;
+  align-items: center;
+  gap: calc(.75rem * var(--sg-brand-scale, 1));
+  color: var(--sg-brand-ink);
+  font-family: var(--sg-ui);
+  font-size: calc(clamp(2rem, 4vw, 3rem) * var(--sg-brand-scale, 1));
+  font-weight: 750;
+  line-height: 1.15;
+  letter-spacing: -.035em;
+}
+:is(.masthead > .brand,.sg-home-link) img { inline-size: min(calc(var(--sg-brand-size) * var(--sg-brand-scale, 1)), var(--sg-brand-limit, var(--sg-brand-size))); aspect-ratio: 1; block-size: auto; border-radius: var(--sg-panel-radius); background: var(--mark-bg); }

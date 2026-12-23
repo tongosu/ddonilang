@@ -9,7 +9,7 @@ pub(super) const DOMAIN:&[u8]=b"DDN.R3.TYPEPROOF.1\0";
 const LIMIT:usize=1_000_000;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Scalar {Integer,Approximate,Binary64,Rational,Bool,Text,Bytes}
+enum Scalar {Integer,BigInteger,Approximate,Binary64,Rational,Bool,Text,Bytes}
 #[derive(Clone,Copy)]
 enum SymbolKind {Sum(DefinitionId),Nominal(u8,[u8;32]),StructuralProduct(usize)}
 struct Symbol {name:String,scope:Span,site:Site,kind:SymbolKind}
@@ -141,8 +141,10 @@ impl StaticTypeOwner {
                         },
                     }} else if ddonirang_lang::sum_owner::resolve_named_builtin_sum_owner(&name).is_some() {
                         Node::Sum{template:builtin_sum_definition(&name)?,args:Vec::new()}
+                    } else if matches!(name.as_str(), "값" | "묶음" | "정확수") {
+                        named_leaf(&name, None)
                     } else {leaf(match name.as_str() {
-                        "바른수"=>Scalar::Integer,"셈수"=>Scalar::Approximate,"8셈수"=>Scalar::Binary64,"나눔수"=>Scalar::Rational,"참거짓"=>Scalar::Bool,"글"=>Scalar::Text,"바이트열"=>Scalar::Bytes,
+                        "바른수"=>Scalar::Integer,"큰바른수"=>Scalar::BigInteger,"셈수"=>Scalar::Approximate,"8셈수"=>Scalar::Binary64,"나눔수"=>Scalar::Rational,"참거짓"=>Scalar::Bool,"글"=>Scalar::Text,"바이트열"=>Scalar::Bytes,
                         _=>return Err(format!("E_R3_TYPE_OWNER_UNRESOLVED: `{name}`의 실제 닫힌 형식 소유자가 없습니다 @{}..{}",at.start,at.end)),
                     })}
                 },
@@ -150,18 +152,25 @@ impl StaticTypeOwner {
                 Work::Type(TypeRef::Applied{name,args})=>{
                     let name=ddonirang_lang::canonicalizer::resolve_declared_type_spelling(name,true,&declared,true);
                     if self.lookup(&visible,&name)?.is_some() {return Err(fail("사용자 적용 형식은 기존 공통 resolver의 지원 결속이 필요합니다"));}
-                    if name=="맺음" {
+                    if matches!(name.as_str(), "수" | "정확수" | "8셈수") && args.len() == 1 {
+                        let TypeRef::Named(unit) = &args[0] else { return Err(fail("단위 형식의 단위 이름이 필요합니다")); };
+                        let dim = ddonirang_core::units::unit_spec_from_symbol(unit).map(|spec| spec.dim)
+                            .or_else(|| ddonirang_core::UnitDim::parse_canonical(unit))
+                            .ok_or_else(|| fail("단위 형식의 차원을 알 수 없습니다"))?;
+                        named_leaf(&format!("{name}@{}", dim.format()), None)
+                    } else if name=="맺음" {
                         // Common borrowed resolver owns arity and the default.
                         // No fake TypeRef or recursively cloned arguments.
                         let (value,error)=ddonirang_lang::sum_owner::resolve_result_type_arguments(&name,args)?;
                         work.push(Work::Result);work.push(error.map_or(Work::Text,Work::Type));work.push(Work::Type(value));continue;
-                    }
+                    } else {
                     // R3.3: the checked source owns the closed child. None is
                     // a value, never an issuer of its missing element type.
                     // The lexical lookup above keeps user homonyms separate.
                     let (constructor,arity)=match name.as_str(){"차림"=>(1,1),"모음"=>(2,1),"짝맞춤"=>(3,2),"있없"=>(4,1),_=>return Err(fail("해소된 기존 적용 형식 소유자가 없습니다"))};
                     if args.len()!=arity {return Err(fail("기존 container 형식의 인자 개수가 다릅니다"));}
-                    work.push(Work::Container(constructor,arity));work.extend(args.iter().rev().map(Work::Type));continue;
+                        work.push(Work::Container(constructor,arity));work.extend(args.iter().rev().map(Work::Type));continue;
+                    }
                 },
                 Work::Type(TypeRef::Function{params,result})=>{
                     work.push(Work::Function(params.len()));work.push(Work::Type(result));work.extend(params.iter().rev().map(Work::Type));continue;
@@ -197,8 +206,14 @@ fn take(built:&mut Vec<usize>,n:usize)->Result<Vec<usize>,String> {
     let at=built.len().checked_sub(n).ok_or_else(||fail("형식 증명의 자식 개수가 다릅니다"))?;Ok(built.split_off(at))
 }
 fn leaf(kind:Scalar)->Node {
-    let name=match kind{Scalar::Integer=>"바른수",Scalar::Approximate=>"셈수",Scalar::Binary64=>"8셈수",Scalar::Rational=>"나눔수",Scalar::Bool=>"참거짓",Scalar::Text=>"글",Scalar::Bytes=>"바이트열"};
-    let mut bytes=Vec::new();RecordFieldType::Named{name:name.into()}.encode_canon(&mut bytes);Node::Leaf{bytes,scalar:Some(kind)}
+    let name=match kind{Scalar::Integer=>"바른수",Scalar::BigInteger=>"큰바른수",Scalar::Approximate=>"셈수",Scalar::Binary64=>"8셈수",Scalar::Rational=>"나눔수",Scalar::Bool=>"참거짓",Scalar::Text=>"글",Scalar::Bytes=>"바이트열"};
+    named_leaf(name, Some(kind))
+}
+
+fn named_leaf(name: &str, scalar: Option<Scalar>) -> Node {
+    let mut bytes = Vec::new();
+    RecordFieldType::Named { name: name.into() }.encode_canon(&mut bytes);
+    Node::Leaf { bytes, scalar }
 }
 
 fn add(a:usize,b:usize)->Result<usize,String> {a.checked_add(b).filter(|n|*n<=LIMIT).ok_or_else(||fail("형식 증명 바이트 한도를 넘었습니다"))}

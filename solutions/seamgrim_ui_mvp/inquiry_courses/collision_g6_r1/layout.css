@@ -1,0 +1,12 @@
+[hidden]{display:none!important}
+#stage .side-view-instance{margin:0;padding:8px 0;border:0}
+#stage .side-view-instance-header{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:14px}
+#stage .authored-side-table dl{display:grid;grid-template-columns:minmax(0,1fr) 70px;gap:0;margin:6px 0}
+#stage dt,#stage dd{margin:0;padding:4px;border-bottom:1px solid #d6dedb;font-size:14px}
+#stage dd{text-align:right;font-variant-numeric:tabular-nums}
+#stage .authored-side-dock{min-width:0}
+#toolbar .authored-camera-actions{display:flex;gap:6px;flex-wrap:wrap}
+#storage-error{font-size:14px}#storage-diagnostic{white-space:pre-wrap;overflow-wrap:anywhere}
+#canvas{aspect-ratio:5/6}
+#stage .side-view-instance canvas{aspect-ratio:auto;height:auto}
+.inspect-raw dl{display:block;margin:6px 0}.inspect-raw dt{font-size:14px;font-weight:600;padding:4px}.inspect-raw dd{font-size:14px;margin:0;padding:4px;overflow-wrap:anywhere}.inspect-raw summary{cursor:pointer;font-size:14px;padding:8px 0}

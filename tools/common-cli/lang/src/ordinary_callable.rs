@@ -69,18 +69,24 @@ pub struct OrdinaryCallableAdmissionFailure {
     pub evidence: OrdinaryCallableAdmissionEvidence,
     pub span_start: usize,
     pub span_end: usize,
+    alias_diagnostic: Option<String>,
 }
 
 impl OrdinaryCallableAdmissionFailure {
     pub fn diagnostic_message(&self) -> String {
-        format!(
+        let mut message = format!(
             "E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT: effective_set={} left={} right={} disposition={} reason={}",
             self.evidence.effective_set,
             self.evidence.left_signature,
             self.evidence.right_signature,
             self.evidence.disposition.label(),
             self.evidence.reason,
-        )
+        );
+        if let Some(alias) = &self.alias_diagnostic {
+            message.push(' ');
+            message.push_str(alias);
+        }
+        message
     }
 }
 
@@ -129,6 +135,7 @@ pub fn validate_ordinary_callable_admission(
                         evidence: row,
                         span_start: right.span.start,
                         span_end: right.span.end,
+                        alias_diagnostic: alias_conflict_diagnostic(program, left, right, disposition),
                     });
                 }
                 evidence.push(row);
@@ -148,6 +155,51 @@ pub fn validate_ordinary_callable_admission(
             ))
     });
     Ok(evidence)
+}
+
+/// Recover spelling from the declaration token without changing callable identity.
+fn authored_definition_name<'a>(program: &'a CanonProgram, seed: &SeedDef) -> Option<&'a str> {
+    let span = program.origin.authored_definition_name_spans.get(&seed.id)?;
+    if span.start < seed.span.start || span.end > seed.span.end {
+        return None;
+    }
+    let spelling = program.origin.source.get(span.start..span.end)?;
+    let dialect = crate::dialect::DialectConfig::from_source(&program.origin.source);
+    if spelling == seed.canonical_name
+        || dialect.canonicalize_keyword(spelling) == Some(seed.canonical_name.as_str())
+    {
+        Some(spelling)
+    } else {
+        None
+    }
+}
+
+fn alias_conflict_diagnostic(
+    program: &CanonProgram,
+    left: &SeedDef,
+    right: &SeedDef,
+    disposition: OrdinaryCallablePairDisposition,
+) -> Option<String> {
+    let left_name = authored_definition_name(program, left)?;
+    let right_name = authored_definition_name(program, right)?;
+    if left_name == right_name {
+        return None;
+    }
+    let mut clauses = Vec::new();
+    for (spelling, seed) in [(left_name, left), (right_name, right)] {
+        if spelling != seed.canonical_name {
+            clauses.push(format!("'{}' 표기는 '{}'의 별칭입니다.", spelling, seed.canonical_name));
+        }
+    }
+    if clauses.is_empty() {
+        return None;
+    }
+    let reason = match disposition {
+        OrdinaryCallablePairDisposition::KnownOverlap => "서로 겹칩니다.",
+        _ => "서로 겹치지 않는지 확인할 수 없습니다.",
+    };
+    clauses.push(format!("두 정의('{}', '{}')의 받는자리가 {}", left_name, right_name, reason));
+    Some(clauses.join(" "))
 }
 
 fn compare_input_signatures(
@@ -237,6 +289,10 @@ fn type_relation(left: &TypeRef, right: &TypeRef) -> TypeRelation {
     }
 }
 
+/// Source overload resolution uses the same disjointness proof as admission.
+pub fn proven_disjoint_input_domain(left: &TypeRef, right: &TypeRef) -> bool {
+    type_relation(left, right) == TypeRelation::Disjoint
+}
 pub fn proven_same_input_domain(left: &TypeRef, right: &TypeRef) -> bool {
     matches!(type_relation(left, right), TypeRelation::Overlap)
         && runtime_shape(left) != Some("any")
@@ -258,7 +314,7 @@ fn runtime_shape(type_ref: &TypeRef) -> Option<&'static str> {
     };
     Some(match name {
         "값" => "any",
-        "수" | "셈수" | "바른수" | "큰바른수" | "나눔수" | "곱수" => "number",
+        "수" | "셈수" | "바른수" | "큰바른수" | "나눔수" | "정확수" | "곱수" => "number",
         "글" => "string",
         "바이트열" => "bytes",
         "참거짓" => "boolean",

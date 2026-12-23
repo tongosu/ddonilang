@@ -366,15 +366,14 @@ mod tests {
         ] {
             let live=DdnProgram::from_supported_source_profile_with_mode(
                 raw,"saved.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25,
-            ).err().expect("live profile rejects recursion");
+            ).expect("the live profile admits calls without running them");
             let capture=owner.capture(&epoch,raw.as_bytes()).unwrap();
             let before=owner.next.clone();
             let saved=DdnProgram::from_sealed_supported_source_profile_with_mode(
                 capture,"saved.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25,default_age_target(),
-            ).err().expect("saved profile rejects recursion before candidate VM creation");
-            assert_eq!(saved,live);
-            assert!(saved.starts_with(crate::ddn_runtime::E_V1_CORE_RECURSION_UNSUPPORTED));
-            assert_eq!(owner.next,before,"replay rejection never allocates an ordinal");
+            ).expect("a sealed capture admits the same calls as the live source");
+            assert_eq!(saved.canonical_ddn(), live.canonical_ddn());
+            assert_eq!(owner.next, before, "replay never allocates an ordinal");
         }
         let raw="값 <- 1.";
         let capture=owner.capture(&epoch,raw.as_bytes()).unwrap();

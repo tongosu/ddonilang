@@ -82,6 +82,12 @@ impl Normalizer {
         self.call_signatures = collect_call_signatures(program);
         self.authored_argument_order = program.origin.authored_argument_order.clone();
         if self.render_authored_type_names {
+            if let Ok(notes) = crate::lexer::Lexer::authoring_note_spans(&program.origin.source) {
+                for span in notes {
+                    self.write(&program.origin.source[span.start..span.end]);
+                    self.write("\n\n");
+                }
+            }
             for span in &program.origin.authored_metadata_blocks {
                 self.write(&program.origin.source[span.start..span.end]);
                 self.write("\n\n");
@@ -168,21 +174,52 @@ impl Normalizer {
     /// 씨앗 정의 정본화
     /// 표준 형식: (params) name:kind = { body }
     fn normalize_seed_def(&mut self, seed: &SeedDef) {
-        if !seed.type_params.is_empty() {
+        let proof = seed.proof_header.as_ref().filter(|header| !header.propositions.is_empty());
+        if seed.recursion_contract.is_none() {
+            if !seed.type_params.is_empty() {
+                self.write("(");
+                for (index, param) in seed.type_params.iter().enumerate() {
+                    if index > 0 { self.write(", "); }
+                    self.write(&param.name);
+                    self.write(":씨자리");
+                }
+                self.write(") 두고\n");
+            }
+            if let Some(header) = proof {
+                self.write("(");
+                for (index, (name, _)) in header.propositions.iter().enumerate() {
+                    if index > 0 { self.write(", "); }
+                    self.write(name);
+                    self.write(":세움");
+                }
+                self.write(") 두고\n");
+            }
+        } else {
             self.write("(");
             for (index, param) in seed.type_params.iter().enumerate() {
                 if index > 0 { self.write(", "); }
                 self.write(&param.name);
                 self.write(":씨자리");
             }
-            self.write(") 두고\n");
-        }
-        if let Some(header) = seed.proof_header.as_ref().filter(|header| !header.propositions.is_empty()) {
-            self.write("(");
-            for (index, (name, _)) in header.propositions.iter().enumerate() {
-                if index > 0 { self.write(", "); }
-                self.write(name);
-                self.write(":세움");
+            if let Some(header) = proof {
+                for (index, (name, _)) in header.propositions.iter().enumerate() {
+                    if index > 0 || !seed.type_params.is_empty() { self.write(", "); }
+                    self.write(name);
+                    self.write(":세움");
+                }
+            }
+            if let Some(contract) = &seed.recursion_contract {
+                if !seed.type_params.is_empty() || proof.is_some() { self.write(", "); }
+                self.write(match &contract.decrease {
+                    RecursionDecrease::StructuralChild => "되부름=$짜임(기준=",
+                    RecursionDecrease::WellFounded { .. } => "되부름=$바닥(기준=",
+                });
+                self.write(&contract.criterion_name);
+                if let RecursionDecrease::WellFounded { relation: Some(relation) } = &contract.decrease {
+                    self.write(", 관계=");
+                    self.write(relation);
+                }
+                self.write(")");
             }
             self.write(") 두고\n");
         }
@@ -758,10 +795,17 @@ impl Normalizer {
                     self.write_stmt_terminator(stmt);
                 }
             }
-            Stmt::Try { action, body, .. } => {
+            Stmt::Try { action, mode, body, .. } => {
                 self.normalize_expr(action);
-                self.write(" ???: ");
+                match mode {
+                    TryMode::Probe => self.write(" ???: "),
+                    TryMode::Recovery { cause_span } => {
+                        self.write(" 해보고 안되면 ");
+                        if cause_span.is_some() { self.write("까닭에 따라 "); }
+                    }
+                }
                 self.normalize_body(body);
+                if matches!(mode, TryMode::Recovery { .. }) { self.write_stmt_terminator(stmt); }
             }
             Stmt::Choose {
                 branches,
@@ -1070,10 +1114,16 @@ impl Normalizer {
                 self.write("}");
             }
             ExprKind::Call { args, func } => {
-                if matches!(func.as_str(), BINARY64_CONVERSION_FORM | RATIONAL_CONVERSION_FORM) {
+                if func == EXACT_SQRT_FORM {
+                    self.write("√(");
+                    self.normalize_expr(&args[0].expr);
+                    self.write(")");
+                    return;
+                }
+                if matches!(func.as_str(), BINARY64_CONVERSION_FORM | RATIONAL_CONVERSION_FORM | INTEGER_CONVERSION_FORM) {
                     self.write("((");
                     self.normalize_expr(&args[0].expr);
-                    self.write(if func == BINARY64_CONVERSION_FORM { ") 셈수로)" } else { ") 나눔수로)" });
+                    self.write(match func.as_str() { BINARY64_CONVERSION_FORM => ") 셈수로)", INTEGER_CONVERSION_FORM => ") 바른수로)", _ => ") 나눔수로)" });
                     return;
                 }
                 if func == PROGRESSION_RANGE_FORM {
@@ -1507,7 +1557,7 @@ impl Normalizer {
         match lit {
             Literal::Int(n) => self.write(&n.to_string()),
             Literal::Fixed64(f) => self.write(&f.canonical_decimal_text()),
-            Literal::ExactDecimal { spelling, .. } | Literal::Binary64 { spelling, .. } => self.write(spelling),
+            Literal::ExactDecimal { spelling, .. } | Literal::ExactInteger { spelling, .. } | Literal::Binary64 { spelling, .. } => self.write(spelling),
             Literal::Bool(b) => self.write(if *b { "참" } else { "거짓" }),
             Literal::Atom(a) => {
                 self.write("#");
@@ -1991,7 +2041,12 @@ mod tests {
             let source = format!("x <- {expression}.");
             let tokens = Lexer::new(&source).tokenize().unwrap();
             let error = Parser::new(tokens).parse_program(source, "range.ddn".into()).unwrap_err();
-            assert!(error.message.contains("E_FIXED64_LITERAL_RANGE"), "{expression}: {error:?}");
+            let expected = if expression.ends_with("@m") {
+                "E_UNIT_VALUE_TOO_LARGE"
+            } else {
+                "E_FIXED64_LITERAL_RANGE"
+            };
+            assert!(error.message.contains(expected), "{expression}: {error:?}");
         }
     }
 
@@ -2024,14 +2079,13 @@ mod tests {
 
     #[test]
     fn v25_single_return_callable_emits_current_expression_surface() {
-        let source = "(x:수) 증가:셈씨 := x + 1";
+        let source = "(x:8셈수) 증가:셈씨 := x + 1";
         let normalized =
             crate::parse_v25_and_normalize(source, "v25_single_return.ddn", NormalizationLevel::N1)
                 .expect("V25 source must normalize");
 
-        // Owner M-A/R4: a V25 declaration's 수 is the canonical 셈수 owner.
-        // Keep the authored input and roundtrip check, not the old alias output.
-        assert_eq!(normalized.trim(), "(x:셈수) 증가:셈씨 := x + 1");
+        // V25.160: roundtrip the current approximate-number declaration.
+        assert_eq!(normalized.trim(), "(x:8셈수) 증가:셈씨 := x + 1");
         assert!(!normalized.contains("되돌림"));
         assert!(!normalized.contains("돌려줘"));
 
@@ -2301,3 +2355,25 @@ fn statement_source_start(stmt: &Stmt) -> usize {
             | Stmt::Pragma { span, .. } => span.start,
         }
     }
+
+#[cfg(test)]
+mod rd251_authoring_note_tests {
+    use super::*;
+
+    #[test]
+    fn authoring_notes_preserve_canon_and_reparseable_bytes() {
+        let plain = "1 보여주기.\n\"?? 보존\" 보여주기.\n";
+        let authored = "?? 질문입니다\n1 보여주기. !!{설명 {예}}\n\"?? 보존\" 보여주기.\n";
+        let parse = |text| crate::parse_v25_with_mode(text, "note.ddn", crate::ParseMode::Strict).unwrap();
+        let baseline = parse(plain);
+        let program = parse(authored);
+        assert_eq!(normalize(&baseline, NormalizationLevel::N1), normalize(&program, NormalizationLevel::N1));
+        let formatted = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
+        assert!(formatted.contains("?? 질문입니다"));
+        assert!(formatted.contains("!!{설명 {예}}"));
+        assert!(formatted.contains("\"?? 보존\""));
+        let reparsed = parse(&formatted);
+        assert_eq!(normalize(&baseline, NormalizationLevel::N1), normalize(&reparsed, NormalizationLevel::N1));
+        assert_eq!(formatted, Normalizer::normalize_reparseable_source(&reparsed, NormalizationLevel::N1));
+    }
+}

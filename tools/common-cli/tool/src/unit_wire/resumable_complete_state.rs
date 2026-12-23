@@ -4,7 +4,13 @@
 //! before a typed capsule, storage I/O, runner or world publication is allowed.
 
 use crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1 as Failure;
-use crate::work_cost::{StandardResourceLimitsV1, WorkCostCounters, WorkCostReceipt};
+use crate::work_cost::{
+    StandardResourceLimitsV1, WorkCostCounters, WorkCostMeter, WorkCostReceipt,
+    WorkSliceBudget, WorkSlicePosition, WORK_COST_TABLE,
+};
+use sha2::{Digest, Sha256};
+use ddonirang_core::platform::ResourceValue;
+use std::collections::{BTreeMap, BTreeSet};
 use super::complete_state_frame::ResumableCompleteStateLayoutV2;
 mod replay_seed;
 mod general_readonly;
@@ -24,8 +30,11 @@ impl<'a> Cursor<'a> {
     fn u64(&mut self)->Result<u64,Failure>{
         Ok(u64::from_be_bytes(self.take(8)?.try_into().map_err(|_|Failure::InvalidInput)?))
     }
+    fn u32(&mut self)->Result<u32,Failure>{
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().map_err(|_|Failure::InvalidInput)?))
+    }
     fn bytes32(&mut self)->Result<&'a [u8],Failure>{
-        let length=u32::from_be_bytes(self.take(4)?.try_into().map_err(|_|Failure::InvalidInput)?);
+        let length=self.u32()?;
         self.take(usize::try_from(length).map_err(|_|Failure::LimitExceeded)?)
     }
     fn boolean(&mut self)->Result<bool,Failure>{match self.byte()?{
@@ -130,15 +139,10 @@ pub(crate) fn decode_general_processed_inputs(
 /// are rejected, never flattened into the typed resource hash lane.
 pub(crate) fn encode_resource_only_world_candidate(
     world: &ddonirang_core::platform::NuriWorld, pesi: &[u8;32], next_tick: u64,
+    plan:Option<&crate::ddn_runtime::SavedTupleRestorePlan>,
 ) -> Result<Vec<u8>, Failure> {
     if world.subject_world().is_some(){return Err(Failure::InvalidInput);}
-    encode_owned_world_candidate_with_catalog(world,pesi,next_tick,None)
-}
-pub(crate) fn encode_owned_world_candidate_with_catalog(
-    world:&ddonirang_core::platform::NuriWorld,pesi:&[u8;32],next_tick:u64,
-    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,
-)->Result<Vec<u8>,Failure>{
-    encode_owned_world_candidate_with_evidence(world,pesi,next_tick,catalog,&[])
+    encode_owned_world_candidate_with_evidence(world,pesi,next_tick,None,&[],plan)
 }
 pub(crate) fn recorded_source_atom_evidence(owned:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1)->Result<Vec<u8>,Failure>{
     let Some(registration)=owned.registration() else{return Ok(Vec::new())};
@@ -149,13 +153,15 @@ pub(crate) fn recorded_source_atom_evidence(owned:&crate::project_revision_envel
 }
 pub(crate) fn encode_owned_world_candidate_with_source(world:&ddonirang_core::platform::NuriWorld,
     pesi:&[u8;32],next_tick:u64,owned:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,
+    plan:Option<&crate::ddn_runtime::SavedTupleRestorePlan>,
 )->Result<Vec<u8>,Failure>{
     let catalog=owned.registration().map(|registration|registration.saved_nominal_catalog(owned)).transpose().map_err(|_|Failure::CustodyConflict)?;
     let evidence=recorded_source_atom_evidence(owned)?;
-    encode_owned_world_candidate_with_evidence(world,pesi,next_tick,catalog.as_ref(),&evidence)
+    encode_owned_world_candidate_with_evidence(world,pesi,next_tick,catalog.as_ref(),&evidence,plan)
 }
 fn encode_owned_world_candidate_with_evidence(world:&ddonirang_core::platform::NuriWorld,pesi:&[u8;32],next_tick:u64,
     catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,evidence:&[u8],
+    plan:Option<&crate::ddn_runtime::SavedTupleRestorePlan>,
 )->Result<Vec<u8>,Failure>{
     use ddonirang_core::platform::ResourceValue;
     if !world.resource_json_entries().is_empty() || !world.resource_handle_entries().is_empty()
@@ -173,9 +179,11 @@ fn encode_owned_world_candidate_with_evidence(world:&ddonirang_core::platform::N
     let custody=super::complete_state_tables::decode_saved_world_custody(custody_bytes,pesi)?;
     let references=custody.as_ref().map(crate::subject_reference_owner::SubjectReferenceContextV1::new).transpose()?;
     let contracts=super::complete_state_tables::decode_registered_atom_evidence(evidence)?;
-    let resources = super::complete_state_tables::encode_resource_table_with_context(&values,catalog,references.as_ref(),&contracts)?;
+    let small=plan.map(|plan|plan.small_integer_positions(world)).unwrap_or_default();
+    let resources = super::complete_state_tables::encode_resource_table_with_small_integers(&values,catalog,references.as_ref(),&contracts,&small)?;
+    let physical_subjects=super::complete_state_tables::encode_saved_subject_values(subjects,custody.as_ref(),&contracts,references.as_ref(),catalog)?;
     super::complete_state_frame::CompleteStateFrameV1 {pesi,resources:&resources,parameters:&empty,
-        next_tick,subjects,atom_evidence:evidence,subject_custody:custody_bytes}.encode_canonical_with_catalog(catalog)
+        next_tick,subjects:&physical_subjects,atom_evidence:evidence,subject_custody:custody_bytes}.encode_canonical_with_catalog(catalog)
 }
 
 /// R2.1 checkpoint provenance belongs to this actual run, not to a saved
@@ -242,7 +250,7 @@ pub(crate) fn encode_general_fresh_source_descriptor(
     }
     for _ in 0..2 {append_bytes32(&mut out,owned.definition_identity().as_bytes())?;}
     append_supply(&mut out,&[1])?;
-    append_bytes32(&mut out,owned.project().save().map_err(|_|Failure::InvalidInput)?.as_bytes())?;
+    append_bytes32(&mut out,owned.authored_artifact_json().map_err(|_|Failure::InvalidInput)?.as_bytes())?;
     append_bytes32(&mut out,&initial)?;append_supply(&mut out,&0u64.to_be_bytes())?;
     append_supply(&mut out,&base_seed.to_be_bytes())?;
     append_supply(&mut out,&[u8::from(successful_madi_count>0)])?;
@@ -419,6 +427,46 @@ impl CheckpointedLogicalRunV1 {
         // Accepted madi changes execution, never durable checkpoint history.
         self.session.step(input)
     }
+    /// The caller can checkpoint a paused prefix with the same world and
+    /// receipt lineage used by ordinary logical execution.
+    pub(crate) fn step_work_slice(&mut self, inputs: &[crate::logical_input_tape::LogicalSnapshot])
+        -> Result<crate::logical_input_tape::LogicalWorkSliceOutcome, String> {
+        self.session.step_work_slice(inputs)
+    }
+
+    #[cfg(not(target_arch="wasm32"))]
+    pub(crate) fn step_work_slice_with_pause(
+        &mut self, inputs: &[crate::logical_input_tape::LogicalSnapshot],
+        on_pause: &mut dyn FnMut(u64) -> Result<(), String>,
+    ) -> Result<crate::logical_input_tape::LogicalWorkSliceOutcome, String> {
+        self.session.step_work_slice_with_pause(inputs, Some(on_pause))
+    }
+
+    pub(crate) fn poll_work_madi(&mut self, input: &crate::logical_input_tape::LogicalSnapshot)
+        -> Result<crate::logical_input_tape::LogicalMadiProgress, String> {
+        self.session.poll_work_madi(input)
+    }
+
+    pub(crate) fn hand_off_madi(&mut self) -> Result<crate::logical_input_tape::LogicalMadiHandoff, String> {
+        self.session.hand_off_madi(&self.provenance.execution_instance)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn accept_native_madi_archive(
+        &mut self, handoff: crate::logical_input_tape::LogicalMadiHandoff,
+    ) -> Result<(), String> {
+        self.session.accept_madi_handoff(&self.provenance.execution_instance, &mut Some(handoff))
+    }
+
+    pub(crate) fn accept_madi_handoff(
+        &mut self, handoff: &mut Option<crate::logical_input_tape::LogicalMadiHandoff>,
+    ) -> Result<(), String> {
+        if !self.provenance.local_restored {
+            return Err("E_LOGICAL_INPUT_MADI_PARENT: 확정 체크포인트를 다시 연 실행기에서만 마디를 받을 수 있습니다".into());
+        }
+        self.session.accept_madi_handoff(&self.provenance.execution_instance, handoff)
+    }
+
     pub(crate) fn replay_v3_frame(&mut self,frame:&crate::logical_input_tape::LogicalFrame)
         -> Result<serde_json::Value,String> {
         // Same authored execution owner and pre-commit frame comparison.
@@ -434,6 +482,7 @@ impl CheckpointedLogicalRunV1 {
     /// seed, counters or checkpoint labels. The supplied world frame remains
     /// untrusted until full replay/source/resource checks succeed. No I/O.
     pub(crate) fn check_checkpoint_channels(&self)->Result<(),String> {
+        self.session.require_madi_boundary()?;
         let world=self.session.committed_world();
         let legacy=world.resource_json_entries();
         if !legacy.is_empty() {
@@ -452,7 +501,7 @@ impl CheckpointedLogicalRunV1 {
             .map_err(|_|Failure::InvalidInput)?;
         let world=self.session.committed_world();
         self.check_checkpoint_channels().map_err(|_|Failure::InvalidInput)?;
-        let bytes=encode_resource_only_world_candidate(world,&self.provenance.pesi,tick)?;
+        let bytes=encode_resource_only_world_candidate(world,&self.provenance.pesi,tick,self.session.saved_tuple_restore_plan().as_ref())?;
         let frame=super::complete_state_frame::check_complete_state_frame_v1(&bytes,&self.provenance.pesi)?;
         check_replayed_world_candidate(&frame,&self.session)?;
         Ok(bytes)
@@ -487,7 +536,7 @@ impl CheckpointedLogicalRunV1 {
         // Validate the complete world before allocating its JSON projection;
         // unsupported channels never disappear into an empty saved carrier.
         self.encode_world_frame().map_err(&map_failure)?;
-        let (runtime,resources)=self.session.saved_runtime_carrier()
+        let (runtime,resources)=self.session.saved_runtime_carrier(&self.provenance.source_owner)
             .map_err(&map_attachment)?;
         super::project_runtime_attachment::encode_saved_runtime_artifact(
             &self.provenance.source_owner,&runtime,&resources,parent,revision).map_err(map_attachment)
@@ -896,6 +945,8 @@ fn check_carrier_world(
     let resources=super::parse_snapshot_json(context.resource_snapshot()).map_err(|_|Failure::InvalidInput)?;
     super::resource_snapshot::check_resource_snapshot_matches_world(&resources,session.committed_world())
         .map_err(|_|Failure::CustodyConflict)?;
+    let runtime=super::parse_snapshot_json(context.runtime_state()).map_err(|_|Failure::InvalidInput)?;
+    session.check_saved_output_history(&runtime).map_err(|_|Failure::CustodyConflict)?;
     Ok(())
 }
 
@@ -1010,7 +1061,7 @@ pub(crate) fn rebuild_source_descriptor_candidate<'a>(
     if !matches!((phase,successful_madi_count),(0,0)|(1,1..)) {
         return Err(Failure::InvalidInput);
     }
-    if authored != owned.project().save().map_err(|_|Failure::InvalidInput)?.as_bytes()
+    if authored != owned.authored_artifact_json().map_err(|_|Failure::InvalidInput)?.as_bytes()
         || entry != owned.definition_identity().as_bytes() || resume != entry {
         return Err(Failure::CustodyConflict);
     }
@@ -1122,6 +1173,8 @@ pub(crate) fn encode_execution_contract_supply(
     // rejects unsupported explicit contracts, rather than ignoring their text.
     match syntax {
         Some(profile)=>crate::local_project::build_project_graph_with_j1_profile(sources.saved().source().clone(),profile),
+        None if sources.public_callable_artifact().is_some_and(|artifact| artifact.has_installed_gaji()) =>
+            crate::local_project::build_project_graph_for_gaji(sources.saved().source().clone()),
         None=>crate::local_project::build_project_graph(sources.saved().source().clone()),
     }.map_err(|_| Failure::InvalidInput)?;
     let receipt = runner.work_cost_receipt();
@@ -1404,6 +1457,9 @@ pub(crate) fn check_replayed_world_candidate(
         let mut a=Vec::new();let mut b=Vec::new();value.encode_canon(&mut a);expected.encode_canon(&mut b);
         if a != b { return Err(Failure::CustodyConflict); }
     }
+    let small=session.saved_tuple_restore_plan().map(|plan|plan.small_integer_positions(world)).unwrap_or_default();
+    let expected=super::complete_state_tables::reencode_resource_table_for_frame(&actual,None,None,&[],saved.resources,&small)?;
+    if expected!=saved.resources {return Err(Failure::CustodyConflict);}
     Ok(())
 }
 
@@ -1427,6 +1483,7 @@ pub(crate) struct BoundarySupplyV1 {
     pub(crate) counters: WorkCostCounters,
     pub(crate) limits: StandardResourceLimitsV1,
     pub(crate) rd206_resource_capability: bool,
+    pub(crate) slice_limits_enforced: bool,
 }
 
 // Expected profile/definitions and receipt must come from verified program
@@ -1459,8 +1516,8 @@ fn decode_boundary_sections(
         return Err(Failure::CustodyConflict);
     }
     check_execution_position_supply(position,next_tick,entry,resume)?;
-    let (counters,limits,rd206_resource_capability)=check_replayed_work_supply(work,expected)?;
-    Ok(BoundarySupplyV1{base_seed,next_tick,counters,limits,rd206_resource_capability})
+    let DecodedWorkSupply { counters,limits,rd206_resource_capability,slice_limits_enforced }=check_replayed_work_supply(work,expected)?;
+    Ok(BoundarySupplyV1{base_seed,next_tick,counters,limits,rd206_resource_capability,slice_limits_enforced})
 }
 
 pub(crate) fn check_execution_position_supply(
@@ -1477,17 +1534,46 @@ pub(crate) fn check_execution_position_supply(
     position.finish()
 }
 
+pub(crate) struct DecodedWorkSupply {
+    pub(crate) counters: WorkCostCounters,
+    pub(crate) limits: StandardResourceLimitsV1,
+    pub(crate) rd206_resource_capability: bool,
+    pub(crate) slice_limits_enforced: bool,
+}
+
+impl DecodedWorkSupply {
+    pub(crate) fn into_meter(self) -> WorkCostMeter {
+        WorkCostMeter::from_receipt_parts(self.counters,self.limits,self.rd206_resource_capability,self.slice_limits_enforced)
+    }
+}
+
 pub(crate) fn check_replayed_work_supply(
     work:&[u8],expected:&WorkCostReceipt,
-) -> Result<(WorkCostCounters,StandardResourceLimitsV1,bool),Failure> {
-    let (counters,limits,rd206_resource_capability)=decode_work_supply(work)?;
-    if counters.call_depth_current!=0||counters!=expected.counters||limits!=expected.limits
-        ||rd206_resource_capability!=expected.rd206_resource_capability{return Err(Failure::CustodyConflict);}
-    Ok((counters,limits,rd206_resource_capability))
+) -> Result<DecodedWorkSupply,Failure> {
+    if expected.cost_table != WORK_COST_TABLE {
+        return Err(Failure::CustodyConflict);
+    }
+    let supplied=decode_work_supply(work)?;
+    if supplied.counters.call_depth_current!=0||supplied.counters!=expected.counters||supplied.limits!=expected.limits
+        ||supplied.rd206_resource_capability!=expected.rd206_resource_capability
+        ||supplied.slice_limits_enforced!=expected.slice_limits_enforced{return Err(Failure::CustodyConflict);}
+    Ok(supplied)
 }
-fn decode_work_supply(work:&[u8])->Result<(WorkCostCounters,StandardResourceLimitsV1,bool),Failure>{
+const WORK_SUPPLY_VERSION: [u8; 2] = [0, 3];
+#[cfg(test)]
+const WORK_SUPPLY_COUNTER_COUNT_OFFSET: usize = WORK_SUPPLY_VERSION.len() + 4 + 64;
+
+pub(crate) fn decode_work_supply(work:&[u8])->Result<DecodedWorkSupply,Failure>{
     if work.len()>2_000_000 {return Err(Failure::LimitExceeded);}
-    let mut work=Cursor{bytes:work,offset:0};work.version()?;
+    let mut work=Cursor{bytes:work,offset:0};
+    if work.take(2)? != WORK_SUPPLY_VERSION {
+        return Err(Failure::InvalidInput);
+    }
+    if work.take(4)? != WORK_COST_TABLE.revision.to_be_bytes()
+        || work.take(64)? != WORK_COST_TABLE.content_sha256.as_bytes()
+    {
+        return Err(Failure::CustodyConflict);
+    }
     if work.byte()?!=15{return Err(Failure::InvalidInput);}
     let counters=WorkCostCounters{
         work_cost:work.u64()?,base_dispatches:work.u64()?,collection_tensor_element_visits:work.u64()?,
@@ -1504,17 +1590,19 @@ fn decode_work_supply(work:&[u8])->Result<(WorkCostCounters,StandardResourceLimi
         public_observation_samples:work.u64()?,sealed_input_bytes:work.u64()?,
         result_artifact_bytes:work.u64()?,replay_capsule_bytes:work.u64()?,
     };
-    let rd206_resource_capability=work.boolean()?;work.finish()?;
-    Ok((counters,limits,rd206_resource_capability))
+    let rd206_resource_capability=work.boolean()?;
+    let slice_limits_enforced=work.boolean()?;work.finish()?;
+    Ok(DecodedWorkSupply{counters,limits,rd206_resource_capability,slice_limits_enforced})
 }
 
 /// Only the original zero-run sealed-input count may initialize staging.
 /// No work counter, limits, consumed state or Root authority is reset here.
 fn restore_general_original_work(work:&[u8],runner:&mut crate::ddn_runtime::DdnRunner)->Result<(),Failure>{
-    let (mut counters,limits,capability)=decode_work_supply(work)?;
-    let expected=runner.work_cost_receipt();let sealed=counters.sealed_input_bytes;
-    counters.sealed_input_bytes=expected.counters.sealed_input_bytes;
-    if expected.counters.committed_madi!=0||counters!=expected.counters||limits!=expected.limits||capability!=expected.rd206_resource_capability{
+    let mut supplied=decode_work_supply(work)?;
+    let expected=runner.work_cost_receipt();let sealed=supplied.counters.sealed_input_bytes;
+    supplied.counters.sealed_input_bytes=expected.counters.sealed_input_bytes;
+    if expected.counters.committed_madi!=0||supplied.counters!=expected.counters||supplied.limits!=expected.limits
+        ||supplied.rd206_resource_capability!=expected.rd206_resource_capability||supplied.slice_limits_enforced!=expected.slice_limits_enforced{
         return Err(Failure::CustodyConflict);
     }
     runner.set_sealed_input_bytes(usize::try_from(sealed).map_err(|_|Failure::LimitExceeded)?).map_err(|_|Failure::LimitExceeded)?;
@@ -1528,12 +1616,21 @@ pub(crate) fn encode_replayed_work_supply(
     encode_work_receipt_supply(&session.reconstructed_work_cost())
 }
 
-/// General and logical executions share the existing exact field10 grammar.
+/// General and logical executions share the cost-table-bound field10 grammar.
 /// A receipt is not an execution owner: callers must retain and replay that
 /// owner before accepting these comparison bytes.
 pub(crate) fn encode_work_receipt_supply(receipt:&WorkCostReceipt)->Result<Vec<u8>,Failure> {
+    let out = encode_work_meter(receipt)?;
+    check_replayed_work_supply(&out,receipt)?;
+    Ok(out)
+}
+
+fn encode_work_meter(receipt:&WorkCostReceipt)->Result<Vec<u8>,Failure> {
     let c=&receipt.counters;let l=&receipt.limits;
-    let mut out=vec![0,1,15];
+    let mut out = WORK_SUPPLY_VERSION.to_vec();
+    append_supply(&mut out, &receipt.cost_table.revision.to_be_bytes())?;
+    append_supply(&mut out, receipt.cost_table.content_sha256.as_bytes())?;
+    append_supply(&mut out, &[15])?;
     for value in [c.work_cost,c.base_dispatches,c.collection_tensor_element_visits,c.canonical_utf8_byte_visits,
         c.bigint_rational_signed_magnitude_byte_visits,c.solver_evaluations,c.external_events,c.committed_madi,
         c.call_depth_current,c.call_depth_peak,c.created_identities,c.public_observation_samples,
@@ -1545,13 +1642,689 @@ pub(crate) fn encode_work_receipt_supply(receipt:&WorkCostReceipt)->Result<Vec<u
         l.call_depth,l.created_identities,l.public_observation_samples,l.sealed_input_bytes,l.result_artifact_bytes,l.replay_capsule_bytes] {
         append_supply(&mut out,&value.to_be_bytes())?;
     }
-    append_supply(&mut out,&[u8::from(receipt.rd206_resource_capability)])?;
-    check_replayed_work_supply(&out,receipt)?;
+    append_supply(&mut out,&[u8::from(receipt.rd206_resource_capability),u8::from(receipt.slice_limits_enforced)])?;
     Ok(out)
+}
+
+const LIVE_SLICE_WORK_DOMAIN: &[u8] = b"ddn.resume.live-slice.work.v7\0";
+const LIVE_SLICE_LOCALS_DOMAIN: &[u8] = b"ddn.resume.live-slice.locals.v2\0";
+const LIVE_SLICE_LOCALS_DISPLAY_DOMAIN: &[u8] = b"ddn.resume.live-slice.locals.v3\0";
+const LIVE_SLICE_LOCALS_COMPACT_DOMAIN: &[u8] = b"ddn.resume.live-slice.locals.v4\0";
+const LIVE_SLICE_LOCALS_COMPACT_DISPLAY_DOMAIN: &[u8] = b"ddn.resume.live-slice.locals.v5\0";
+const LIVE_SLICE_LOCALS_TYPED_DOMAIN: &[u8] = b"ddn.resume.live-slice.locals.v6\0";
+const LIVE_SLICE_LOCALS_TYPED_DISPLAY_DOMAIN: &[u8] = b"ddn.resume.live-slice.locals.v7\0";
+const LIVE_SLICE_PAYLOAD_DOMAIN: &[u8] = b"ddn.resume.live-slice.payload.v1\0";
+
+pub(crate) type FrameLocalValues = BTreeMap<String, ResourceValue>;
+pub(crate) type FrameIntegerPositions = BTreeMap<String, BTreeSet<usize>>;
+
+fn check_local_value(value: &ResourceValue) -> Result<(), Failure> {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            ResourceValue::List(items) | ResourceValue::Tuple { items, .. } => pending.extend(items),
+            ResourceValue::Set(fields) | ResourceValue::Record { fields, .. } => pending.extend(fields.values()),
+            ResourceValue::Map(entries) => pending.extend(entries.values().flat_map(|entry| [&entry.key, &entry.value])),
+            ResourceValue::None | ResourceValue::Bool(_) | ResourceValue::Fixed64(_) | ResourceValue::Unit(_)
+            | ResourceValue::ExactUnitV1(_) | ResourceValue::Binary64V1(_) | ResourceValue::RationalV1(_) | ResourceValue::IntegerV1(_) | ResourceValue::ExactNumberV1(_)
+            | ResourceValue::String(_) | ResourceValue::Bytes(_) | ResourceValue::BasicTensorV1(_) => {}
+            _ => return Err(Failure::CustodyConflict),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_paused_locals_supply(frames: &[FrameLocalValues]) -> Result<Vec<u8>, Failure> {
+    encode_paused_locals_supply_for(frames, false)
+}
+
+pub(crate) fn encode_paused_locals_supply_for(frames: &[FrameLocalValues], ordinary: bool) -> Result<Vec<u8>, Failure> {
+    encode_paused_locals_with_positions(frames, &[], ordinary)
+}
+
+pub(crate) fn encode_paused_locals_with_positions(frames: &[FrameLocalValues], positions: &[FrameIntegerPositions], ordinary: bool) -> Result<Vec<u8>, Failure> {
+    if !positions.is_empty() && (positions.len() != frames.len() || positions.iter().zip(frames).any(|(roles, values)|
+        roles.iter().any(|(name, leaves)| leaves.is_empty() || !values.contains_key(name)))) {
+        return Err(Failure::CustodyConflict);
+    }
+    let typed = positions.iter().any(|frame| !frame.is_empty());
+    let empty = BTreeSet::new();
+    let limit = live_payload_limit(ordinary);
+    let mut budget = if ordinary { super::saved_resource_value::ValueDecodeBudget::live_capsule() }
+        else { super::saved_resource_value::ValueDecodeBudget::new() };
+    // Build one bounded outer supply. Validate each encoded body with the
+    // same shared read owner before appending it. No duplicate full capsule.
+    use super::saved_resource_value::{decode_compact_live_resource_value, decode_compact_saved_resource_value_with_catalog, decode_compact_typed_local_value, COMPACT_EXACT_MATERIALIZED_LIMIT};
+    let materialized_limit = if ordinary { COMPACT_EXACT_MATERIALIZED_LIMIT } else { 16_000_000 };
+    let compact = typed || frames.iter().flat_map(|frame| frame.values()).any(super::contains_compact_exact);
+    let mut out = if typed { LIVE_SLICE_LOCALS_TYPED_DOMAIN.to_vec() }
+        else if compact { LIVE_SLICE_LOCALS_COMPACT_DOMAIN.to_vec() } else { LIVE_SLICE_LOCALS_DOMAIN.to_vec() };
+    let frame_count = u32::try_from(frames.len()).map_err(|_| Failure::LimitExceeded)?;
+    out.extend_from_slice(&frame_count.to_be_bytes());
+    for (index, frame) in frames.iter().enumerate() {
+        let count = u32::try_from(frame.len()).map_err(|_| Failure::LimitExceeded)?;
+        if out.len().checked_add(4).ok_or(Failure::LimitExceeded)? > limit { return Err(Failure::LimitExceeded); }
+        out.extend_from_slice(&count.to_be_bytes());
+        for (name, value) in frame {
+            if name.is_empty() { return Err(Failure::InvalidInput); }
+            let name_len = u32::try_from(name.len()).map_err(|_| Failure::LimitExceeded)?;
+            let overhead = 8usize.checked_add(name.len()).ok_or(Failure::LimitExceeded)?;
+            let remaining = limit.checked_sub(out.len()).and_then(|n|n.checked_sub(overhead)).ok_or(Failure::LimitExceeded)?;
+            check_local_value(value)?;
+            let roles = positions.get(index).and_then(|frame| frame.get(name)).unwrap_or(&empty);
+            let body = if compact {
+                value.encode_typed_saved_components(remaining, 2_000_000, materialized_limit as u64, roles).map_err(|error| match error {
+                    ddonirang_numeric::exact_components::ComponentError::Limit => Failure::LimitExceeded,
+                    _ => Failure::InvalidInput,
+                })?
+            } else {
+                let length = value.canonical_byte_length(remaining,2_000_000).ok_or(Failure::LimitExceeded)?;
+                let mut body = Vec::new(); body.try_reserve_exact(length).map_err(|_|Failure::LimitExceeded)?;
+                value.encode_canon(&mut body);
+                if body.len()!=length { return Err(Failure::InvalidInput); }
+                body
+            };
+            let body_len = u32::try_from(body.len()).map_err(|_| Failure::LimitExceeded)?;
+            budget.charge(name.len() + std::mem::size_of::<(String, ResourceValue)>())?;
+            let restored = if typed {
+                let (restored, actual) = decode_compact_typed_local_value(&body, &mut budget, ordinary)?;
+                if &actual != roles { return Err(Failure::CustodyConflict); }
+                restored
+            } else { match (compact,ordinary) {
+                (true,true) => decode_compact_live_resource_value(&body,&mut budget)?,
+                (true,false) => decode_compact_saved_resource_value_with_catalog(&body,&mut budget,&[],None,None,false)?,
+                (false,true) => super::saved_resource_value::decode_live_resource_value(&body,&mut budget)?,
+                (false,false) => super::saved_resource_value::decode_saved_resource_value_with_budget(&body,&mut budget)?,
+            }};
+            check_local_value(&restored)?;
+            restored.drop_stack_safe();
+            out.try_reserve(overhead.checked_add(body.len()).ok_or(Failure::LimitExceeded)?).map_err(|_|Failure::LimitExceeded)?;
+            out.extend_from_slice(&name_len.to_be_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&body_len.to_be_bytes());
+            out.extend_from_slice(&body);
+        }
+    }
+    let length=out.len();
+    // New frame record is a separate, versioned section after the old typed
+    // value framing. The outer replay capsule seals and counts all bytes.
+    let base = format!("sha256:{:x}", Sha256::digest(&out));
+    if let Some(record) = super::display_intent::capture_frame_record(&base, frames).map_err(|_| Failure::InvalidInput)? {
+        let record = serde_json::to_vec(&record).map_err(|_| Failure::InvalidInput)?;
+        let total = length.checked_add(4).and_then(|n| n.checked_add(record.len())).ok_or(Failure::LimitExceeded)?;
+        if total > limit { return Err(Failure::LimitExceeded); }
+        let size = u32::try_from(record.len()).map_err(|_| Failure::LimitExceeded)?;
+        out.try_reserve_exact(total-length).map_err(|_| Failure::LimitExceeded)?;
+        let display_domain = if typed { LIVE_SLICE_LOCALS_TYPED_DISPLAY_DOMAIN }
+            else if compact { LIVE_SLICE_LOCALS_COMPACT_DISPLAY_DOMAIN } else { LIVE_SLICE_LOCALS_DISPLAY_DOMAIN };
+        out[..display_domain.len()].copy_from_slice(display_domain);
+        out.extend_from_slice(&size.to_be_bytes());
+        out.extend_from_slice(&record);
+    }
+    Ok(out)
+}
+
+pub(crate) fn check_paused_locals_supply(
+    bytes: &[u8], sealed_sha256: &[u8; 32], expected_frames: usize,
+) -> Result<Vec<FrameLocalValues>, Failure> {
+    check_paused_locals_supply_for(bytes, sealed_sha256, expected_frames, false)
+}
+
+pub(crate) fn check_paused_locals_supply_for(bytes: &[u8], sealed_sha256: &[u8; 32], expected_frames: usize, ordinary: bool) -> Result<Vec<FrameLocalValues>, Failure> {
+    check_paused_locals_positions(bytes, sealed_sha256, expected_frames, ordinary, false).map(|(frames, _)| frames)
+}
+
+pub(crate) fn check_paused_locals_positions(bytes: &[u8], sealed_sha256: &[u8; 32], expected_frames: usize, ordinary: bool, allow_typed: bool)
+    -> Result<(Vec<FrameLocalValues>, Vec<FrameIntegerPositions>), Failure> {
+    use super::saved_resource_value::{decode_saved_resource_value_with_budget, decode_live_resource_value,
+        decode_compact_saved_resource_value_with_catalog, decode_compact_live_resource_value, decode_compact_typed_local_value, ValueDecodeBudget};
+    if bytes.len() > live_payload_limit(ordinary) { return Err(Failure::LimitExceeded); }
+    let typed = bytes.starts_with(LIVE_SLICE_LOCALS_TYPED_DOMAIN) || bytes.starts_with(LIVE_SLICE_LOCALS_TYPED_DISPLAY_DOMAIN);
+    if typed && !allow_typed { return Err(Failure::CustodyConflict); }
+    let compact = typed || bytes.starts_with(LIVE_SLICE_LOCALS_COMPACT_DOMAIN) || bytes.starts_with(LIVE_SLICE_LOCALS_COMPACT_DISPLAY_DOMAIN);
+    let display = bytes.starts_with(LIVE_SLICE_LOCALS_DISPLAY_DOMAIN) || bytes.starts_with(LIVE_SLICE_LOCALS_COMPACT_DISPLAY_DOMAIN)
+        || bytes.starts_with(LIVE_SLICE_LOCALS_TYPED_DISPLAY_DOMAIN);
+    let domain = if typed {
+        if display { LIVE_SLICE_LOCALS_TYPED_DISPLAY_DOMAIN } else { LIVE_SLICE_LOCALS_TYPED_DOMAIN }
+    } else { match (compact, display) {
+        (true, true) => LIVE_SLICE_LOCALS_COMPACT_DISPLAY_DOMAIN,
+        (true, false) => LIVE_SLICE_LOCALS_COMPACT_DOMAIN,
+        (false, true) => LIVE_SLICE_LOCALS_DISPLAY_DOMAIN,
+        (false, false) => LIVE_SLICE_LOCALS_DOMAIN,
+    }};
+    if ordinary {
+        let mut preflight = Cursor { bytes, offset: 0 };
+        if preflight.take(domain.len())? != domain { return Err(Failure::InvalidInput); }
+        let frames = preflight.u32()? as usize;
+        if frames != expected_frames { return Err(Failure::CustodyConflict); }
+        for _ in 0..frames {
+            let entries = preflight.u32()?;
+            for _ in 0..entries { preflight.bytes32()?; preflight.bytes32()?; }
+        }
+        if display { preflight.bytes32()?; }
+        preflight.finish()?;
+    }
+    let actual: [u8; 32] = Sha256::digest(bytes).into();
+    if &actual != sealed_sha256 { return Err(Failure::SnapshotHashMismatch); }
+    let mut input = Cursor { bytes, offset: 0 };
+    if input.take(domain.len())? != domain {
+        return Err(Failure::InvalidInput);
+    }
+    let frames = input.u32()? as usize;
+    if frames != expected_frames { return Err(Failure::CustodyConflict); }
+    let mut result = Vec::new();
+    let mut positions = Vec::new();
+    let mut budget = if ordinary { ValueDecodeBudget::live_capsule() } else { ValueDecodeBudget::new() };
+    for _ in 0..frames {
+        let entries = input.u32()?;
+        let mut frame = BTreeMap::<String, ResourceValue>::new();
+        let mut roles = FrameIntegerPositions::new();
+        for _ in 0..entries {
+            let name = std::str::from_utf8(input.bytes32()?).map_err(|_| Failure::InvalidInput)?;
+            if name.is_empty() || frame.last_key_value().is_some_and(|(previous, _)| previous.as_str() >= name) {
+                return Err(Failure::InvalidInput);
+            }
+            budget.charge(name.len() + std::mem::size_of::<(String, ResourceValue)>())?;
+            let raw = input.bytes32()?;
+            let value = if typed {
+                let (value, leaves) = decode_compact_typed_local_value(raw, &mut budget, ordinary)?;
+                if !leaves.is_empty() { roles.insert(name.to_owned(), leaves); }
+                value
+            } else { match (compact, ordinary) {
+                (true,true) => decode_compact_live_resource_value(raw, &mut budget)?,
+                (true,false) => decode_compact_saved_resource_value_with_catalog(raw, &mut budget, &[], None, None, false)?,
+                (false,true) => decode_live_resource_value(raw, &mut budget)?,
+                (false,false) => decode_saved_resource_value_with_budget(raw, &mut budget)?,
+            }};
+            check_local_value(&value)?;
+            frame.insert(name.to_owned(), value);
+        }
+        result.try_reserve(1).map_err(|_| Failure::LimitExceeded)?;
+        result.push(frame);
+        positions.push(roles);
+    }
+    if typed && positions.iter().all(BTreeMap::is_empty) { return Err(Failure::CustodyConflict); }
+    if display {
+        let payload_end = input.offset;
+        let raw = input.bytes32()?;
+        let record: super::display_intent::DisplayIntentRecord = serde_json::from_slice(raw).map_err(|_| Failure::InvalidInput)?;
+        let mut base = Sha256::new();
+        let base_domain = if typed { LIVE_SLICE_LOCALS_TYPED_DOMAIN }
+            else if compact { LIVE_SLICE_LOCALS_COMPACT_DOMAIN } else { LIVE_SLICE_LOCALS_DOMAIN };
+        base.update(base_domain);
+        base.update(&bytes[base_domain.len()..payload_end]);
+        let base = format!("sha256:{:x}", base.finalize());
+        super::display_intent::restore_frame_record(&base, &record, &mut result).map_err(|_| Failure::InvalidInput)?;
+    }
+    input.finish()?;
+    Ok((result, positions))
+}
+
+/// This component is bound to a verified execution and its parent receipt.
+/// The caller supplies those identities and the digest from the outer seal.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveSliceWorkBinding<'a> {
+    pub(crate) execution: &'a [u8; 32],
+    pub(crate) parent: &'a [u8; 32],
+    pub(crate) position_sha256: &'a [u8; 32],
+    pub(crate) locals_sha256: &'a [u8; 32],
+    pub(crate) outputs_sha256: &'a [u8; 32],
+    pub(crate) operands_sha256: &'a [u8; 32],
+    pub(crate) staged_sha256: &'a [u8; 32],
+    pub(crate) lexical_sha256: &'a [u8; 32],
+    pub(crate) rd206_resource_capability: bool,
+    pub(crate) slice_limits_enforced: bool,
+}
+
+/// Bytes needed by the open evaluator. These parts still require source-bound
+/// cursor reconstruction before a different evaluator can apply them.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveSliceParts<'a> {
+    pub(crate) position: &'a [u8],
+    pub(crate) locals: &'a [u8],
+    pub(crate) outputs: &'a [u8],
+    pub(crate) operands: &'a [u8],
+    pub(crate) staged: &'a [u8],
+    pub(crate) lexical: &'a [u8],
+}
+
+pub(crate) struct LiveSlicePartDigests {
+    pub(crate) position: [u8; 32],
+    pub(crate) locals: [u8; 32],
+    pub(crate) outputs: [u8; 32],
+    pub(crate) operands: [u8; 32],
+    pub(crate) staged: [u8; 32],
+    pub(crate) lexical: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiveSliceAdmission<'a> {
+    pub(crate) execution: &'a [u8; 32],
+    pub(crate) parent: &'a [u8; 32],
+    pub(crate) limits: StandardResourceLimitsV1,
+    pub(crate) depth: u64,
+    pub(crate) rd206_resource_capability: bool,
+    pub(crate) slice_limits_enforced: bool,
+}
+
+impl LiveSliceParts<'_> {
+    pub(crate) fn digests(self) -> LiveSlicePartDigests {
+        LiveSlicePartDigests {
+            position: Sha256::digest(self.position).into(),
+            locals: Sha256::digest(self.locals).into(),
+            outputs: Sha256::digest(self.outputs).into(),
+            operands: Sha256::digest(self.operands).into(),
+            staged: Sha256::digest(self.staged).into(),
+            lexical: Sha256::digest(self.lexical).into(),
+        }
+    }
+}
+
+impl LiveSlicePartDigests {
+    pub(crate) fn bind<'a>(&'a self, admission: LiveSliceAdmission<'a>) -> LiveSliceWorkBinding<'a> {
+        LiveSliceWorkBinding {
+            execution: admission.execution,
+            parent: admission.parent,
+            position_sha256: &self.position,
+            locals_sha256: &self.locals,
+            outputs_sha256: &self.outputs,
+            operands_sha256: &self.operands,
+            staged_sha256: &self.staged,
+            lexical_sha256: &self.lexical,
+            rd206_resource_capability: admission.rd206_resource_capability,
+            slice_limits_enforced: admission.slice_limits_enforced,
+        }
+    }
+}
+
+/// Count the actual compact wire serialization before allocating its output.
+pub(crate) fn encode_live_position(value: &impl serde::Serialize, ordinary: bool) -> Result<Vec<u8>, Failure> {
+    struct Counter { length: usize, limit: usize }
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.length = self.length.checked_add(bytes.len()).filter(|n| *n <= self.limit)
+                .ok_or_else(|| std::io::Error::other("실행조각 위치 크기 한도"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut counter = Counter { length: 0, limit: live_payload_limit(ordinary) };
+    serde_json::to_writer(&mut counter, value).map_err(|err| if err.is_io() { Failure::LimitExceeded } else { Failure::InvalidInput })?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(counter.length).map_err(|_| Failure::LimitExceeded)?;
+    serde_json::to_writer(&mut bytes, value).map_err(|_| Failure::InvalidInput)?;
+    if bytes.len() != counter.length { return Err(Failure::InvalidInput); }
+    Ok(bytes)
+}
+
+pub(crate) fn live_payload_limit(ordinary: bool) -> usize {
+    if ordinary { crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT } else { 2_000_000 }
+}
+
+pub(crate) fn encode_live_slice_payload(parts: LiveSliceParts<'_>, work: &[u8]) -> Result<Vec<u8>, Failure> {
+    encode_live_slice_payload_for(parts, work, false)
+}
+
+pub(crate) fn encode_live_slice_payload_for(parts: LiveSliceParts<'_>, work: &[u8], ordinary: bool) -> Result<Vec<u8>, Failure> {
+    let sections = [parts.position, parts.locals, parts.outputs, parts.operands, parts.staged, parts.lexical, work];
+    let length = checked_live_payload_size(&sections, ordinary)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(|_| Failure::LimitExceeded)?;
+    bytes.extend_from_slice(LIVE_SLICE_PAYLOAD_DOMAIN);
+    for section in sections {
+        bytes.extend_from_slice(&(section.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(section);
+    }
+    Ok(bytes)
+}
+
+fn live_payload_size(sections: &[&[u8]]) -> Result<usize, Failure> {
+    sections.iter().try_fold(LIVE_SLICE_PAYLOAD_DOMAIN.len(), |total, section| {
+        if section.is_empty() { return Err(Failure::InvalidInput); }
+        u32::try_from(section.len()).map_err(|_| Failure::LimitExceeded)?;
+        total.checked_add(4).and_then(|n| n.checked_add(section.len())).ok_or(Failure::LimitExceeded)
+    })
+}
+
+fn checked_live_payload_size(sections: &[&[u8]], ordinary: bool) -> Result<usize, Failure> {
+    let length = live_payload_size(sections)?;
+    if length > live_payload_limit(ordinary) { return Err(Failure::LimitExceeded); }
+    Ok(length)
+}
+
+pub(crate) fn ordinary_capsule_size(parts: LiveSliceParts<'_>, work: &[u8]) -> Result<usize, Failure> {
+    live_payload_size(&[parts.position, parts.locals, parts.outputs, parts.operands, parts.staged, parts.lexical, work])?
+        .checked_add(crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT - crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT)
+        .ok_or(Failure::LimitExceeded)
+}
+
+pub(crate) fn encode_ordinary_live_slice_payload(parts: LiveSliceParts<'_>, work: &[u8], admission: LiveSliceAdmission<'_>,
+    meter: &WorkCostMeter, budget: &WorkSliceBudget) -> Result<Vec<u8>, Failure> {
+    let sections = [parts.position, parts.locals, parts.outputs, parts.operands, parts.staged, parts.lexical, work];
+    let length = checked_live_payload_size(&sections, true)?;
+    let packet_bytes = length.checked_add(crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT - crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT)
+        .ok_or(Failure::LimitExceeded)?;
+    let mut sealed_meter = meter.clone();
+    sealed_meter.set_replay_capsule_bytes(packet_bytes).map_err(|_| Failure::LimitExceeded)?;
+    let sealed_work = encode_paused_work_supply(parts.digests().bind(admission), &sealed_meter, budget)?;
+    if sealed_work.len() != work.len() { return Err(Failure::InvalidInput); }
+    encode_live_slice_payload_for(parts, &sealed_work, true)
+}
+
+pub(crate) fn check_live_slice_payload<'a>(
+    bytes: &'a [u8], sealed_sha256: &[u8; 32], admission: LiveSliceAdmission<'_>,
+) -> Result<(LiveSliceParts<'a>, LiveSlicePartDigests, WorkCostMeter, WorkSliceBudget), Failure> {
+    check_live_slice_payload_for(bytes, sealed_sha256, admission, false)
+}
+
+pub(crate) fn check_live_slice_payload_for<'a>(bytes: &'a [u8], sealed_sha256: &[u8; 32], admission: LiveSliceAdmission<'_>, ordinary: bool) -> Result<(LiveSliceParts<'a>, LiveSlicePartDigests, WorkCostMeter, WorkSliceBudget), Failure> {
+    if bytes.len() > live_payload_limit(ordinary) { return Err(Failure::LimitExceeded); }
+    let actual: [u8; 32] = Sha256::digest(bytes).into();
+    if &actual != sealed_sha256 { return Err(Failure::SnapshotHashMismatch); }
+    let mut input = Cursor { bytes, offset: 0 };
+    if input.take(LIVE_SLICE_PAYLOAD_DOMAIN.len())? != LIVE_SLICE_PAYLOAD_DOMAIN {
+        return Err(Failure::InvalidInput);
+    }
+    let mut section = || {
+        let part = input.bytes32()?;
+        if part.is_empty() { return Err(Failure::InvalidInput); }
+        Ok(part)
+    };
+    let parts = LiveSliceParts {
+        position: section()?,
+        locals: section()?,
+        outputs: section()?,
+        operands: section()?,
+        staged: section()?,
+        lexical: section()?,
+    };
+    let work = section()?;
+    input.finish()?;
+    let digests = parts.digests();
+    let (mut meter, budget) = check_paused_work_supply(
+        work, &Sha256::digest(work).into(), digests.bind(admission), admission.limits, admission.depth,
+    )?;
+    if ordinary {
+        let length = bytes.len().checked_add(crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT - crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT)
+            .ok_or(Failure::LimitExceeded)?;
+        if meter.receipt().counters.replay_capsule_bytes != length as u64 { return Err(Failure::CustodyConflict); }
+        // The opened execution has consumed the capsule. The next publication
+        // will carry its own current size, not the historical transmission sum.
+        meter.set_replay_capsule_bytes(0).map_err(|_| Failure::InvalidInput)?;
+    }
+    Ok((parts, digests, meter, budget))
+}
+
+pub(crate) fn encode_paused_work_supply(
+    binding: LiveSliceWorkBinding<'_>, meter: &WorkCostMeter, budget: &WorkSliceBudget,
+) -> Result<Vec<u8>, Failure> {
+    let position = budget.paused_position(meter).ok_or(Failure::InvalidInput)?;
+    let receipt = meter.receipt();
+    if receipt.rd206_resource_capability != binding.rd206_resource_capability
+        || receipt.slice_limits_enforced != binding.slice_limits_enforced {
+        return Err(Failure::CustodyConflict);
+    }
+    let mut out = LIVE_SLICE_WORK_DOMAIN.to_vec();
+    append_supply(&mut out, binding.execution)?;
+    append_supply(&mut out, binding.parent)?;
+    append_supply(&mut out, binding.position_sha256)?;
+    append_supply(&mut out, binding.locals_sha256)?;
+    append_supply(&mut out, binding.outputs_sha256)?;
+    append_supply(&mut out, binding.operands_sha256)?;
+    append_supply(&mut out, binding.staged_sha256)?;
+    append_supply(&mut out, binding.lexical_sha256)?;
+    append_bytes32(&mut out, &encode_work_meter(&receipt)?)?;
+    for start in position.start {
+        append_supply(&mut out, &start.to_be_bytes())?;
+    }
+    append_supply(&mut out, &position.renewals.to_be_bytes())?;
+    Ok(out)
+}
+
+pub(crate) fn check_paused_work_supply(
+    bytes: &[u8], sealed_sha256: &[u8; 32], binding: LiveSliceWorkBinding<'_>,
+    admitted_limits: StandardResourceLimitsV1, admitted_depth: u64,
+) -> Result<(WorkCostMeter, WorkSliceBudget), Failure> {
+    if bytes.len() > 2_000_000 {
+        return Err(Failure::LimitExceeded);
+    }
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    if &digest != sealed_sha256 {
+        return Err(Failure::SnapshotHashMismatch);
+    }
+    let mut input = Cursor { bytes, offset: 0 };
+    if input.take(LIVE_SLICE_WORK_DOMAIN.len())? != LIVE_SLICE_WORK_DOMAIN {
+        return Err(Failure::InvalidInput);
+    }
+    if input.take(32)? != binding.execution || input.take(32)? != binding.parent
+        || input.take(32)? != binding.position_sha256
+        || input.take(32)? != binding.locals_sha256
+        || input.take(32)? != binding.outputs_sha256
+        || input.take(32)? != binding.operands_sha256
+        || input.take(32)? != binding.staged_sha256
+        || input.take(32)? != binding.lexical_sha256
+    {
+        return Err(Failure::CustodyConflict);
+    }
+    let supplied = decode_work_supply(input.bytes32()?)?;
+    let counters = &supplied.counters;
+    let limits = supplied.limits;
+    let position = WorkSlicePosition {
+        start: [input.u64()?, input.u64()?, input.u64()?, input.u64()?],
+        renewals: input.u64()?,
+    };
+    input.finish()?;
+    if supplied.rd206_resource_capability != binding.rd206_resource_capability || limits != admitted_limits
+        || supplied.slice_limits_enforced != binding.slice_limits_enforced
+        || counters.call_depth_current != admitted_depth
+        || counters.call_depth_current > counters.call_depth_peak || counters.call_depth_peak > limits.call_depth
+    {
+        return Err(Failure::CustodyConflict);
+    }
+    let meter = supplied.into_meter();
+    let budget = WorkSliceBudget::restore_paused(position, &meter).ok_or(Failure::CustodyConflict)?;
+    Ok((meter, budget))
 }
 
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn rd188_live_local_supply_above_snapshot_bound() {
+        use super::*;
+        let frames = [FrameLocalValues::from([("local".into(), ResourceValue::String("a".repeat(2_100_000)))])];
+        assert!(matches!(encode_paused_locals_supply(&frames), Err(Failure::LimitExceeded)));
+        let bytes = encode_paused_locals_supply_for(&frames, true).unwrap();
+        let digest = Sha256::digest(&bytes).into();
+        assert!(matches!(check_paused_locals_supply(&bytes, &digest, 1), Err(Failure::LimitExceeded)));
+        assert_eq!(check_paused_locals_supply_for(&bytes, &digest, 1, true).unwrap(), frames);
+        assert!(check_paused_locals_supply_for(&bytes[..bytes.len()-1], &digest, 1, true).is_err());
+    }
+
+    #[test]
+    fn work_slice_payload_admits_detached_bytes_and_rejects_substituted_sections() {
+        use super::*;
+
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 2, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut meter = WorkCostMeter::new(limits);
+        let budget = WorkSliceBudget::begin(&meter);
+        meter.admit_work_slice(&budget).unwrap();
+        for _ in 0..2 { meter.charge_dispatch().unwrap(); }
+        let admission = LiveSliceAdmission {
+            execution: &[1; 32], parent: &[2; 32], limits, depth: 0,
+            rd206_resource_capability: meter.receipt().rd206_resource_capability,
+            slice_limits_enforced: meter.receipt().slice_limits_enforced,
+        };
+        let local = |text: &str| encode_paused_locals_supply(&[FrameLocalValues::from([
+            ("가".to_owned(), ResourceValue::String(text.to_owned())),
+        ])]).unwrap();
+        let position = b"source-owned-position";
+        let locals = local("지역값");
+        let outputs = local("임시 출력");
+        let operands = local("피연산자");
+        let staged = local("임시 자원");
+        let lexical = local("범위");
+        let parts = LiveSliceParts {
+            position, locals: &locals, outputs: &outputs, operands: &operands,
+            staged: &staged, lexical: &lexical,
+        };
+        let work = encode_paused_work_supply(parts.digests().bind(admission), &meter, &budget).unwrap();
+        let encoded = encode_live_slice_payload(parts, &work).unwrap();
+        let seal = Sha256::digest(&encoded).into();
+        let detached = encoded.clone();
+        drop(encoded);
+        let (decoded, _, restored, recovered_budget) = check_live_slice_payload(&detached, &seal, admission).unwrap();
+        assert_eq!(decoded.position, position);
+        assert_eq!(check_paused_locals_supply(decoded.outputs, &Sha256::digest(&outputs).into(), 1).unwrap(),
+                   check_paused_locals_supply(&outputs, &Sha256::digest(&outputs).into(), 1).unwrap());
+        assert_eq!(restored.receipt(), meter.receipt());
+        assert_eq!(recovered_budget.paused_position(&restored), budget.paused_position(&meter));
+        for changed in [
+            LiveSliceParts { position: b"wrong-cursor", ..parts },
+            LiveSliceParts { locals: &outputs, outputs: &locals, ..parts },
+            LiveSliceParts { staged: &operands, ..parts },
+            LiveSliceParts { lexical: &outputs, ..parts },
+        ] {
+            let swapped = encode_live_slice_payload(changed, &work).unwrap();
+            let swapped_seal = Sha256::digest(&swapped).into();
+            assert!(matches!(check_live_slice_payload(&swapped, &seal, admission),
+                             Err(Failure::SnapshotHashMismatch)));
+            assert!(matches!(check_live_slice_payload(&swapped, &swapped_seal, admission),
+                             Err(Failure::CustodyConflict)));
+        }
+        for changed in [
+            LiveSliceAdmission { parent: &[3; 32], ..admission },
+            LiveSliceAdmission { execution: &[3; 32], ..admission },
+            LiveSliceAdmission { depth: 1, ..admission },
+            LiveSliceAdmission { slice_limits_enforced: false, ..admission },
+            LiveSliceAdmission { limits: StandardResourceLimitsV1 { slice_work_cost: 3, ..limits }, ..admission },
+        ] {
+            assert!(matches!(check_live_slice_payload(&detached, &seal, changed), Err(Failure::CustodyConflict)));
+        }
+        let mut trailing = detached;
+        trailing.push(0);
+        let trailing_seal = Sha256::digest(&trailing).into();
+        assert!(matches!(check_live_slice_payload(&trailing, &trailing_seal, admission), Err(Failure::InvalidInput)));
+        assert!(matches!(encode_live_slice_payload(LiveSliceParts { locals: &[], ..parts }, &work),
+                         Err(Failure::InvalidInput)));
+        assert!(matches!(encode_live_slice_payload(LiveSliceParts { locals: &vec![0; 2_000_000], ..parts }, &work),
+                         Err(Failure::LimitExceeded)));
+    }
+
+    #[test]
+    fn compact_paused_locals_preserve_exact_values_display_and_old_version_boundary() {
+        use super::*;
+        use ddonirang_core::saved_rational::{ExactDisplayIntent,NormalizedRationalValueV1};
+        use num_rational::BigRational;
+        let value = ResourceValue::RationalV1(NormalizedRationalValueV1::from_ratio_with_intent(
+            BigRational::new(1.into(),2.into()),ExactDisplayIntent::Decimal));
+        let frames = [BTreeMap::from([("값".into(),value.clone())])];
+        for ordinary in [false,true] {
+            let bytes=encode_paused_locals_supply_for(&frames,ordinary).unwrap();
+            assert!(bytes.starts_with(LIVE_SLICE_LOCALS_COMPACT_DISPLAY_DOMAIN));
+            let seal=Sha256::digest(&bytes).into();
+            let decoded=check_paused_locals_supply_for(&bytes,&seal,1,ordinary).unwrap();
+            assert_eq!(decoded,frames);
+            let ResourceValue::RationalV1(rational)=&decoded[0]["값"] else {panic!("rational kind")};
+            assert_eq!(rational.display_intent(),ExactDisplayIntent::Decimal);
+            let mut wrong = bytes;
+            wrong[..LIVE_SLICE_LOCALS_DOMAIN.len()].copy_from_slice(LIVE_SLICE_LOCALS_DISPLAY_DOMAIN);
+            let wrong_seal = Sha256::digest(&wrong).into();
+            assert!(check_paused_locals_supply_for(&wrong,&wrong_seal,1,ordinary).is_err());
+        }
+    }
+    #[test]
+    fn paused_locals_supply_preserves_frame_order_and_rejects_handles_and_duplicate_names() {
+        use super::*;
+        let frames = [
+            BTreeMap::from([("이름".into(), ResourceValue::String("바깥".into()))]),
+            BTreeMap::from([
+                ("이름".into(), ResourceValue::String("안쪽".into())),
+                ("차림".into(), ResourceValue::List(vec![ResourceValue::Bool(true)])),
+            ]),
+        ];
+        let bytes = encode_paused_locals_supply(&frames).unwrap();
+        let seal = Sha256::digest(&bytes).into();
+        assert_eq!(check_paused_locals_supply(&bytes, &seal, 2).unwrap(), frames);
+        assert!(matches!(check_paused_locals_supply(&bytes, &seal, 1), Err(Failure::CustodyConflict)));
+        let handle = ResourceValue::ResourceHandle(ddonirang_core::ResourceHandle::from_raw(1));
+        let reference = [BTreeMap::from([("권한".into(), ResourceValue::List(vec![handle]))])];
+        assert!(matches!(encode_paused_locals_supply(&reference), Err(Failure::CustodyConflict)));
+
+        let mut invalid = LIVE_SLICE_LOCALS_DOMAIN.to_vec();
+        append_supply(&mut invalid, &1u32.to_be_bytes()).unwrap();
+        append_supply(&mut invalid, &2u32.to_be_bytes()).unwrap();
+        let mut value = Vec::new();
+        ResourceValue::Bool(true).encode_canon(&mut value);
+        for name in [b"same", b"same"] {
+            append_bytes32(&mut invalid, name).unwrap();
+            append_bytes32(&mut invalid, &value).unwrap();
+        }
+        let invalid_seal = Sha256::digest(&invalid).into();
+        assert!(matches!(check_paused_locals_supply(&invalid, &invalid_seal, 1), Err(Failure::InvalidInput)));
+    }
+
+    #[test]
+    fn paused_work_supply_rejects_mismatched_custody_and_retains_open_call_depth() {
+        use super::*;
+
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 2, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut meter = WorkCostMeter::new(limits);
+        let budget = WorkSliceBudget::begin(&meter);
+        meter.admit_work_slice(&budget).unwrap();
+        let execution = [1; 32];
+        let parent = [2; 32];
+        let position_sha256 = [4; 32];
+        let locals_sha256 = [5; 32];
+        let binding = LiveSliceWorkBinding { execution: &execution, parent: &parent, position_sha256: &position_sha256, locals_sha256: &locals_sha256, outputs_sha256: &[6; 32], operands_sha256: &[7; 32], staged_sha256: &[8; 32], lexical_sha256: &[9; 32], rd206_resource_capability: false, slice_limits_enforced: true };
+        assert!(matches!(encode_paused_work_supply(binding, &meter, &budget), Err(Failure::InvalidInput)));
+        meter.note_created_identity().unwrap();
+        meter.enter_call().unwrap();
+        meter.charge_dispatch().unwrap();
+        meter.charge_dispatch().unwrap();
+        let bytes = encode_paused_work_supply(binding, &meter, &budget).unwrap();
+        let seal: [u8; 32] = Sha256::digest(&bytes).into();
+        let (restored, slice) = check_paused_work_supply(&bytes, &seal, binding, limits, 1).unwrap();
+        assert_eq!(restored.receipt(), meter.receipt());
+        assert!(slice.reached(&restored));
+        assert!(matches!(encode_work_receipt_supply(&restored.receipt()), Err(Failure::CustodyConflict)));
+        slice.renew(&restored);
+        assert!(!slice.reached(&restored));
+
+        for wrong in [
+            LiveSliceWorkBinding { execution: &[3; 32], ..binding },
+            LiveSliceWorkBinding { parent: &[3; 32], ..binding },
+            LiveSliceWorkBinding { position_sha256: &[3; 32], ..binding },
+            LiveSliceWorkBinding { locals_sha256: &[3; 32], ..binding },
+            LiveSliceWorkBinding { outputs_sha256: &[3; 32], ..binding },
+            LiveSliceWorkBinding { operands_sha256: &[3; 32], ..binding },
+            LiveSliceWorkBinding { staged_sha256: &[3; 32], ..binding },
+            LiveSliceWorkBinding { lexical_sha256: &[3; 32], ..binding },
+            LiveSliceWorkBinding { rd206_resource_capability: true, ..binding },
+            LiveSliceWorkBinding { slice_limits_enforced: false, ..binding },
+        ] {
+            assert!(matches!(check_paused_work_supply(&bytes, &seal, wrong, limits, 1), Err(Failure::CustodyConflict)));
+        }
+        let other_limits = StandardResourceLimitsV1 { slice_work_cost: 3, ..limits };
+        assert!(matches!(check_paused_work_supply(&bytes, &seal, binding, other_limits, 1), Err(Failure::CustodyConflict)));
+        assert!(matches!(check_paused_work_supply(&bytes, &seal, binding, limits, 0), Err(Failure::CustodyConflict)));
+
+        let mut tampered = bytes.clone();
+        let work_table_offset = LIVE_SLICE_WORK_DOMAIN.len() + 256 + 4 + WORK_SUPPLY_VERSION.len();
+        tampered[work_table_offset + 3] ^= 1;
+        assert!(matches!(check_paused_work_supply(&tampered, &seal, binding, limits, 1), Err(Failure::SnapshotHashMismatch)));
+        let tampered_seal: [u8; 32] = Sha256::digest(&tampered).into();
+        assert!(matches!(check_paused_work_supply(&tampered, &tampered_seal, binding, limits, 1), Err(Failure::CustodyConflict)));
+        tampered = bytes.clone();
+        tampered[work_table_offset + 4] ^= 1;
+        let wrong_cost_hash_seal: [u8; 32] = Sha256::digest(&tampered).into();
+        assert!(matches!(check_paused_work_supply(&tampered, &wrong_cost_hash_seal, binding, limits, 1), Err(Failure::CustodyConflict)));
+        let first_start = bytes.len() - 5 * 8;
+        tampered = bytes.clone();
+        tampered[first_start..first_start + 8].copy_from_slice(&1u64.to_be_bytes());
+        let future_start_seal: [u8; 32] = Sha256::digest(&tampered).into();
+        assert!(matches!(check_paused_work_supply(&tampered, &future_start_seal, binding, limits, 1), Err(Failure::CustodyConflict)));
+    }
+
     #[test]
     fn local_logical_checkpoint_replays_prefix_and_rejects_foreign_seed() {
         use super::*;
@@ -1819,13 +2592,29 @@ mod tests{
         for value in [9u64,3,9^3,0]{rng.extend(value.to_be_bytes());}
         let mut position=vec![0,1,1];position.extend(3u64.to_be_bytes());
         bytes32(&mut position,b"entry");bytes32(&mut position,b"resume");position.push(0);
-        let mut work=vec![0,1,15];work.extend([0;15*8]);work.push(10);
+        let mut work = WORK_SUPPLY_VERSION.to_vec();
+        work.extend(WORK_COST_TABLE.revision.to_be_bytes());
+        work.extend(WORK_COST_TABLE.content_sha256.as_bytes());
+        work.push(15);
+        work.extend([0;15*8]);
+        work.push(10);
         let l=expected.limits;
         for value in [l.slice_committed_madi,l.slice_work_cost,l.slice_solver_evaluations,l.slice_external_events,
             l.call_depth,l.created_identities,l.public_observation_samples,l.sealed_input_bytes,l.result_artifact_bytes,l.replay_capsule_bytes]{work.extend(value.to_be_bytes());}
-        work.push(0);
+        work.extend([0,0]);
         let check=|r:&[u8],p:&[u8],w:&[u8]|decode_boundary_sections(r,p,w,3,b"verified-profile",b"entry",b"resume",&expected);
         let result=check(&rng,&position,&work).unwrap();
+        for changed_index in [5, 6] { // Cost-table revision and hash.
+            let mut changed = work.clone();
+            changed[changed_index] ^= 1;
+            assert!(matches!(check(&rng,&position,&changed), Err(Failure::CustodyConflict)));
+        }
+        let mut unbound = vec![0, 1];
+        unbound.extend(&work[WORK_SUPPLY_COUNTER_COUNT_OFFSET..]);
+        assert!(matches!(check(&rng,&position,&unbound), Err(Failure::InvalidInput)));
+        let mut previous_version = work[..work.len() - 1].to_vec();
+        previous_version[1] = 2;
+        assert!(matches!(check(&rng,&position,&previous_version),Err(Failure::InvalidInput)));
         // R2 mode03 has identical framing but a distinct trusted strategy.
         let mut logical=vec![0,1,3];bytes32(&mut logical,LOGICAL_FIXED_SEED_PROFILE);
         for value in [7u64,3,7,0] {logical.extend(value.to_be_bytes());}
@@ -1849,6 +2638,10 @@ mod tests{
         assert_eq!(result.base_seed,9);assert_eq!(result.next_tick,3);
         assert_eq!(result.counters,expected.counters);assert_eq!(result.limits,expected.limits);
         assert!(!result.rd206_resource_capability);
+        assert!(!result.slice_limits_enforced);
+        let mut forged = work.clone();
+        *forged.last_mut().unwrap() = 1;
+        assert!(matches!(check(&rng,&position,&forged),Err(Failure::CustodyConflict)));
         let mut reset=rng.clone();let offset=reset.len()-16;reset[offset..offset+8].copy_from_slice(&9u64.to_be_bytes());
         assert!(matches!(check(&reset,&position,&work),Err(Failure::CustodyConflict)));
         let mut stream=rng.clone();stream[2]=2;
@@ -1860,7 +2653,7 @@ mod tests{
         assert!(check_execution_position_supply(&position,3,b"entry",b"foreign-resume").is_err());
         let mut position_suffix=position.clone();position_suffix.push(0);
         assert!(check_execution_position_supply(&position_suffix,3,b"entry",b"resume").is_err());
-        let mut changed=work.clone();changed[10]=1;
+        let mut changed=work.clone();changed[WORK_SUPPLY_COUNTER_COUNT_OFFSET + 8]=1;
         assert!(matches!(check(&rng,&position,&changed),Err(Failure::CustodyConflict)));
         let mut capability=work.clone();*capability.last_mut().unwrap()=1;
         assert!(check(&rng,&position,&capability).is_err());

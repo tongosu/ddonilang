@@ -1,3 +1,4 @@
+use ddonirang_lang::runtime::{StorageFunctionTarget, StorageMapEntry, StorageProducer, StorageRead, StorageSequenceEdit};
 use ddonirang_core::deterministic_mix::splitmix64_next;
 #[cfg(test)]
 use std::cell::Cell;
@@ -35,7 +36,7 @@ use crate::sealed_domain_dataset::{
 use crate::work_cost::{
     builtin_work_cost_rule, expr_registry_key, literal_registry_key, stmt_registry_key,
     verify_stdlib_registry_totality, BuiltinWorkCostRule, StandardResourceLimitsV1,
-    WorkCostFailure, WorkCostMeter, WorkCostReceipt,
+    WorkCostFailure, WorkCostMeter, WorkCostReceipt, WorkSliceBudget,
 };
 use ddonirang_core::platform::{
     EntityId, NuriWorld, Origin, Patch, PatchOp, ResourceMapEntry, ResourceValue,
@@ -75,7 +76,6 @@ static DEFAULT_AGE_TARGET: AtomicU64 = AtomicU64::new(3);
 pub const V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY: &str = "v1-core-v25";
 pub const E_SOURCE_PROFILE_REQUIRED: &str = "E_SOURCE_PROFILE_REQUIRED";
 pub const E_SOURCE_PROFILE_UNSUPPORTED: &str = "E_SOURCE_PROFILE_UNSUPPORTED";
-pub const E_V1_CORE_RECURSION_UNSUPPORTED: &str = "E_V1_CORE_RECURSION_UNSUPPORTED";
 
 // Current Bogae defaults are Q31.32 values, not host floating-point inputs.
 // These raw values preserve the former truncating values exactly while keeping
@@ -134,6 +134,7 @@ const FORMULA_RESOURCE_KIND: &str = "ddn.formula.v1";
 const NUMERIC_PACK_KIND_KEY: &str = "__수타입";
 const NUMERIC_PACK_APPROX_KEY: &str = "__근사";
 const NUMERIC_KIND_BIG_INT: &str = "큰바른수";
+const NUMERIC_KIND_INTEGER: &str = "바른수";
 const NUMERIC_KIND_RATIONAL: &str = "나눔수";
 const NUMERIC_KIND_FACTOR: &str = "곱수";
 const RELATION_KIND_FIELD: &str = "__관계종류";
@@ -422,7 +423,7 @@ fn input_map_action_pressed(
 }
 
 fn seed_keyboard_state_resources(
-    resources: &mut ResourceBindings,
+    resources: &mut ValueBindings,
     prev_mask: u64,
     next_mask: u64,
 ) {
@@ -517,6 +518,7 @@ pub struct DdnProgram {
     source_identity: String,
     source_capture: Option<crate::source_snapshot_admission::SourceCapture>,
     temporary_source_profile: [&'static str; 2],
+    source_j1_profile: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
     linked_entry_source: Option<Arc<crate::local_project::LinkedEntrySource>>,
     // Linked compiler text is used for location projection and lexical scope.
     // It carries no source admission ordinal or provider read authority.
@@ -581,7 +583,7 @@ pub(crate) use saved_program_rebuild::canonical_definition_program;
 mod source_validation;
 pub use source_validation::{extract_setting_madi};
 pub(crate) use source_validation::{authored_top_level_decl_names, first_lifecycle_hook};
-use source_validation::{validate_v1_core_no_named_callable_recursion, validate_v25_known_infix_operand_types, scan_original_public_observation_fields, token_observation_name, collect_public_observation_fields, collect_top_level_decl_names, enforce_regex_age_gate, enforce_assertion_age_gate, enforce_state_machine_age_gate, enforce_quantifier_age_gate};
+use source_validation::{validate_v25_known_infix_operand_types, scan_original_public_observation_fields, token_observation_name, collect_public_observation_fields, collect_top_level_decl_names, enforce_regex_age_gate, enforce_assertion_age_gate, enforce_state_machine_age_gate, enforce_quantifier_age_gate};
 
 mod internal_reactions;
 pub use internal_reactions::{InternalReactionProgram, InternalReactionOperation, InternalEffectIntent, ReactionProviderPatchCandidate, ReactionGroupCommitCandidate, InternalReactionFailure, InternalReactionSuccess, InternalReactionPrepared, InternalTypedReactionRuntime};
@@ -634,12 +636,17 @@ pub struct DdnRunner {
     bogae_activation_requested: bool,
     bogae_entry: Option<String>,
     authored_bogae: Option<crate::authored_bogae::Activation>,
+    authored_bogae_archive_digest: Option<[u8; 32]>,
     bogae_history: crate::bogae_time::SceneHistory,
     table_selection_history: Option<crate::bogae_time::TableSelectionTimeline>,
     prev_keys_pressed: u64,
     project_asset_registry: Option<Arc<gate0_registry::ProjectAssetRegistry>>,
     source_bound_binary_assets: Option<Arc<crate::authored_bogae::xy::binary_assets::PreparedBinaryAssets>>,
     work_cost: Rc<RefCell<WorkCostMeter>>,
+    ordinary_slice_budget: Option<Rc<WorkSliceBudget>>,
+    ordinary_pending_pause: Option<expression_execution::SealedEvaluatorPause>,
+    ordinary_pause_parent: Option<[u8; 32]>,
+    ordinary_handed_off: bool,
     async_queue_capacity: usize,
     internal_dispatch: InternalDdnRunnerDispatchState,
     lifecycle_active: (Option<usize>,Option<usize>),
@@ -703,7 +710,7 @@ struct PreparedDdnCommit {
     lifecycle: Option<PendingLifecycleCommit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublicObservationEvent {
     pub committed_madi: u64,
     /// 같은 committed 마디 안에서 새 공개 관찰문이 시작되는 경계.
@@ -728,7 +735,7 @@ pub struct PublicObservationEvent {
     pub dataset_target: Option<PublicObservationDatasetTarget>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublicObservationDatasetTarget {
     pub dataset_content_sha256: String,
     pub row_source_ordinal: u64,
@@ -791,12 +798,36 @@ fn collect_state_transition_records(ops: &[PatchOp]) -> Vec<StateTransitionRecor
 
 pub(crate) struct SavedTupleRestorePlan {
     plan: crate::tuple_saved_type_plan::TupleSavedTypePlan,
+    source_records: Vec<ddonirang_core::platform::RecordFieldType>,
 }
 
 impl SavedTupleRestorePlan {
+    pub(crate) fn small_integer_positions(&self, world: &NuriWorld) -> std::collections::BTreeMap<String,std::collections::BTreeSet<usize>> {
+        let mut positions = std::collections::BTreeMap::new();
+        for (name, value) in world.resource_fixed64_entries() {
+            if let Some(kind) = self.plan.integer_storage_kind(&name) {
+                let leaves = ResourceValue::Fixed64(value).saved_small_integer_positions(kind);
+                if !leaves.is_empty() { positions.insert(name, leaves); }
+            }
+        }
+        for (name, value) in world.resource_value_iter() {
+            // Root fixed64 resources have their own logical lane. Never
+            // move a raw value-lane scalar into it based on magnitude.
+            if !matches!(value,ResourceValue::Fixed64(_)) {
+                if let Some(kind) = self.plan.integer_storage_kind(name) {
+                    let leaves = value.saved_small_integer_layout_with_records(Some(kind), |fields| {
+                        self.source_records.iter().any(|schema| matches!(schema,
+                            ddonirang_core::platform::RecordFieldType::Record { fields: source } if source == fields))
+                    }).1;
+                    if !leaves.is_empty() { positions.insert(name.to_owned(), leaves); }
+                }
+            }
+        }
+        positions
+    }
     pub(crate) fn admit_resource(&self, tag: &str, value: &ResourceValue) -> Result<(), String> {
         if self.plan.equation_result(tag) { return equation_saved_value::validate_saved(value); }
-        let kind = self.plan.expected(tag).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 저장 원문의 유일한 자원 결속·위치씨를 확인할 수 없습니다")?;
+        let kind = self.plan.storage_expected(tag).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 저장 원문의 유일한 자원 결속·위치씨를 확인할 수 없습니다")?;
         crate::unit_wire::validate_saved_value_type(value, kind)
             .map_err(|_| "E_TUPLE_PERSISTENCE_UNBOUND: 복원 값이 원문에 결속된 위치씨와 다릅니다".to_owned())
     }
@@ -823,29 +854,48 @@ impl PatchLog {
     }
 }
 
-// Binding payloads are immutable; replacement/removal changes only this map.
-// Snapshots retain the original values without copying growing output lists.
+// Binding payloads are immutable. Snapshots share their values while
+// replacement and removal change only the owning map.
 #[derive(Clone, Debug, Default)]
-struct ResourceBindings(HashMap<String, Arc<Value>>);
+struct ValueBindings(HashMap<String, Arc<Value>>);
 
-impl ResourceBindings {
+impl ValueBindings {
     fn get(&self, name: &str) -> Option<&Value> { self.0.get(name).map(Arc::as_ref) }
     fn contains_key(&self, name: &str) -> bool { self.0.contains_key(name) }
     fn insert(&mut self, name: String, value: Value) {
         self.0.insert(name, Arc::new(value));
     }
-    fn remove(&mut self, name: &str) -> Option<Value> {
-        self.0.remove(name).map(|value| Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone()))
+    fn replace(&mut self, name: String, value: Value) -> Option<Value> {
+        self.0.insert(name, Arc::new(value)).map(Arc::unwrap_or_clone)
     }
+    fn remove(&mut self, name: &str) -> Option<Value> {
+        self.0.remove(name).map(Arc::unwrap_or_clone)
+    }
+    fn discard(&mut self, name: &str) { self.0.remove(name); }
+    fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().map(|(name, value)| (name, value.as_ref()))
+    }
+    fn keys(&self) -> impl Iterator<Item = &String> { self.0.keys() }
+    fn retain(&mut self, mut keep: impl FnMut(&String, &Value) -> bool) {
+        self.0.retain(|name, value| keep(name, value.as_ref()));
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize { self.0.len() }
     fn into_owned(self) -> HashMap<String, Value> {
         self.0.into_iter().map(|(name, value)|
             (name, Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone()))).collect()
     }
 }
 
-impl From<HashMap<String, Value>> for ResourceBindings {
+impl From<HashMap<String, Value>> for ValueBindings {
     fn from(values: HashMap<String, Value>) -> Self {
         Self(values.into_iter().map(|(name, value)| (name, Arc::new(value))).collect())
+    }
+}
+
+impl<const N: usize> From<[(String, Value); N]> for ValueBindings {
+    fn from(values: [(String, Value); N]) -> Self {
+        Self::from(HashMap::from(values))
     }
 }
 
@@ -865,7 +915,7 @@ struct EvalContext<'a> {
     world: &'a NuriWorld,
     defaults: &'a HashMap<String, Value>,
     param_overrides: Option<&'a BTreeMap<String, Value>>,
-    resources: ResourceBindings,
+    resources: ValueBindings,
     input: InputState,
     logical_input: Option<ddonirang_core::input::LogicalInputQuery<String>>,
     input_reads: Rc<RefCell<BTreeSet<String>>>,
@@ -875,6 +925,8 @@ struct EvalContext<'a> {
     guard_rejected: bool,
     aborted: bool,
     current_seed_name: Option<String>,
+    // Actual invocation owners, including pure callers hidden by nested calls.
+    pure_seed_depth: usize,
     /// Real callable invocation, distinct from synthetic periodic hook context.
     active_callable_name: Option<String>,
     project_entry_seed: Option<&'a SeedDef>,
@@ -890,9 +942,10 @@ struct EvalContext<'a> {
     rng_state: u64,
     flow_stack: Vec<Option<Value>>,
     tick_id: u64,
-    const_scopes: Vec<HashSet<String>>,
-    binding_type_scopes: Vec<HashMap<String, (TypeRef, bool)>>,
-    local_body_scopes: Vec<LocalBodyScope>,
+    const_scopes: Vec<Rc<HashSet<String>>>,
+    binding_type_scopes: Vec<Rc<BindingTypeScope>>,
+    completed_storage_producer: Option<(NodeId, StorageProducer)>,
+    local_body_scopes: Vec<Rc<LocalBodyScope>>,
     pending_top_level_decl_names: HashSet<String>,
     factor_route_counts: BTreeMap<String, u64>,
     factor_bits_total: u128,
@@ -913,7 +966,73 @@ struct EvalContext<'a> {
     project_asset_registry: Option<&'a gate0_registry::ProjectAssetRegistry>,
     source_bound_binary_assets: Option<&'a crate::authored_bogae::xy::binary_assets::PreparedBinaryAssets>,
     work_cost: Rc<RefCell<WorkCostMeter>>,
+    live_slice: Option<LiveMadiSlice<'a>>,
+    slice_source: std::cell::OnceCell<slice_source::SliceSource<'a>>,
     internal_dispatch: InternalDdnRunnerDispatchState,
+}
+
+pub(crate) struct LogicalMadiPause(expression_execution::SealedEvaluatorPause);
+
+impl LogicalMadiPause {
+    pub(crate) fn sealed_parts(&self) -> (&[u8], [u8; 32], u64) {
+        (&self.0.bytes, self.0.seal, self.0.depth)
+    }
+
+    /// Only the enclosing verified handoff admission may rebuild this owner.
+    pub(crate) fn from_verified_handoff(bytes: Vec<u8>, seal: [u8; 32], depth: u64) -> Self {
+        Self(expression_execution::SealedEvaluatorPause { bytes, seal, depth })
+    }
+}
+
+pub(crate) enum LogicalMadiPoll {
+    Complete(Box<(DdnRunOutput, serde_json::Value, InputSnapshot)>),
+    Paused(LogicalMadiPause),
+}
+
+#[derive(Clone, Copy)]
+struct RequestedWorkSlice<'a> {
+    budget: &'a WorkSliceBudget,
+    logical_digest: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Copy)]
+struct LiveMadiSlice<'a> {
+    budget: &'a WorkSliceBudget,
+    execution: [u8; 32],
+    parent: [u8; 32],
+    ordinary: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct BindingTypeScope {
+    declarations: HashMap<String, (TypeRef, bool)>,
+    storage_producers: HashMap<String, StorageProducer>,
+}
+
+impl BindingTypeScope {
+    fn new() -> Self { Self::default() }
+    fn get(&self, name: &str) -> Option<&(TypeRef, bool)> { self.declarations.get(name) }
+    fn contains_key(&self, name: &str) -> bool { self.declarations.contains_key(name) }
+    fn iter(&self) -> impl Iterator<Item = (&String, &(TypeRef, bool))> { self.declarations.iter() }
+    fn insert(&mut self, name: String, declaration: (TypeRef, bool)) {
+        self.storage_producers.remove(&name);
+        self.declarations.insert(name, declaration);
+    }
+    fn retain(&mut self, keep: impl FnMut(&String, &mut (TypeRef, bool)) -> bool) {
+        self.declarations.retain(keep);
+        self.storage_producers.retain(|name, _| self.declarations.contains_key(name));
+    }
+    fn producer(&self, name: &str) -> Option<&StorageProducer> { self.storage_producers.get(name) }
+    fn set_producer(&mut self, name: &str, producer: Option<StorageProducer>) {
+        self.storage_producers.remove(name);
+        if let Some(producer) = producer { self.storage_producers.insert(name.to_owned(), producer); }
+    }
+}
+
+impl<const N: usize> From<[(String, (TypeRef, bool)); N]> for BindingTypeScope {
+    fn from(declarations: [(String, (TypeRef, bool)); N]) -> Self {
+        Self { declarations: HashMap::from(declarations), storage_producers: HashMap::new() }
+    }
 }
 
 #[derive(Clone)]
@@ -921,14 +1040,17 @@ struct LocalBodyScope {
     // Capture at successful declaration, not block entry: earlier outer writes survive.
     previous: HashMap<String, Option<Value>>,
     type_floor: usize,
+    scope_index: usize,
 }
 
 #[derive(Clone)]
 struct CallableResultPlaceFrame {
+    definition_id: Option<NodeId>,
     canonical_name: String,
     _invocation_identity: String,
     result_type: Option<TypeRef>,
     place: ResultPlace<Value>,
+    producer: Option<StorageProducer>,
 }
 
 #[derive(Clone)]
@@ -942,23 +1064,23 @@ struct PendingAsyncSignal {
 
 enum ThunkResult {
     Value(Value),
-    Return(Option<Value>),
+    Return(Option<Value>, Option<StorageProducer>),
     ContinueLoop(ddonirang_lang::Span),
     Break(ddonirang_lang::Span),
 }
 
 enum FlowControl {
     Continue,
-    Return(Option<Value>),
+    Return(Option<Value>, Option<StorageProducer>),
     ContinueLoop(ddonirang_lang::Span),
     Break(ddonirang_lang::Span),
 }
 
-fn restore_local_binding(locals: &mut HashMap<String, Value>, name: &str, previous: Option<Value>) {
+fn restore_local_binding(locals: &mut ValueBindings, name: &str, previous: Option<Value>) {
     if let Some(value) = previous {
         locals.insert(name.to_string(), value);
     } else {
-        locals.remove(name);
+        locals.discard(name);
     }
 }
 
@@ -971,13 +1093,13 @@ struct EvalFrameSnapshot {
     derived_initialized: bool,
     subject_stage:Option<crate::unit_wire::subject_execution::SubjectExecutionStage>,
     explicit_nfc_provenance: Vec<(NodeId, ddonirang_core::bytes::NfcDecodeProvenance)>,
-    locals: Option<HashMap<String, Value>>,
-    resources: ResourceBindings,
+    locals: Option<ValueBindings>,
+    resources: ValueBindings,
     patch_ops: PatchLog,
     guard_rejected: bool,
-    const_scopes: Vec<HashSet<String>>,
-    binding_type_scopes: Vec<HashMap<String, (TypeRef, bool)>>,
-    local_body_scopes: Vec<LocalBodyScope>,
+    const_scopes: Vec<Rc<HashSet<String>>>,
+    binding_type_scopes: Vec<Rc<BindingTypeScope>>,
+    local_body_scopes: Vec<Rc<LocalBodyScope>>,
     factor_route_counts: BTreeMap<String, u64>,
     factor_bits_total: u128,
     factor_bits_min: Option<u64>,
@@ -1047,7 +1169,7 @@ fn root_binding_type_key(value: &Value) -> String {
         // Integer-valued and fractional Fixed64 values are one current numeric
         // category; `value_type_name` deliberately distinguishes their display
         // labels, which is not a rebinding-type distinction.
-        Value::Fixed64(_) => "수".to_string(),
+        Value::Fixed64(_) | Value::Integer(_) => "수".to_string(),
         Value::Unit(unit) if unit.is_dimensionless() => "수".to_string(),
         Value::Unit(unit) => format!("수@{}", unit.dim.format()),
         Value::ExactUnit(unit) => format!("수@{}", unit.dim().format()),
@@ -1133,16 +1255,6 @@ mod alpha3_chaebi_lifetime_tests {
     }
 }
 
-fn checked_optional_map_get(map: &BTreeMap<String, MapEntry>, key: &Value) -> Result<Value, EvalError> {
-    match map.get(&map_key_canon(key)) {
-        Some(entry) if matches!(entry.value, Value::None) => Err(
-            "E_RUNTIME_NESTED_OPTIONAL_UNSUPPORTED: 저장된 없음과 없는 열쇠를 구별하는 선택값은 아직 지원하지 않습니다".to_string().into(),
-        ),
-        Some(entry) => Ok(entry.value.clone()),
-        None => Ok(Value::None),
-    }
-}
-
 enum IndexedSelectionExpr<'a> {
     Single(&'a Expr),
     Axes(&'a [ddonirang_lang::ast::TensorAxisSelector]),
@@ -1185,6 +1297,7 @@ pub(crate) const RANGE_ZERO_STEP_MESSAGE: &str = "범위 간격은 0이 될 수 
 pub(crate) enum EvalError {
     RequiredCallRejected { original_span: Option<(usize, usize)> },
     Lifecycle { code: &'static str, message: String },
+    ExactNumeric { code: &'static str, message: String },
     Message(String),
     QuantileDomain {
         message: &'static str,
@@ -1245,7 +1358,6 @@ pub(crate) enum EvalError {
     DivisionByZero,
     LocatedDivisionByZero { original_span: (usize, usize), authored_path: Option<String> },
     RationalZeroDenominator,
-    ExactRationalValueLimit,
     FormulaValueTooSmall,
     FormulaPrecisionLoss,
     Binary64Conversion(ddonirang_core::binary64::Binary64ConversionError),
@@ -1302,7 +1414,7 @@ impl EvalError {
             EvalError::NumericStepDomain { label, reason, .. } =>
                 format!("E_CALC_NUMERIC_BAD_STEP: {label} {reason}"),
             EvalError::RequiredCallRejected { .. } => "지정한 호출이 안됨을 반환해 미공개 변경을 폐기했습니다".to_string(),
-            EvalError::Lifecycle {code,message} => format!("{code}: {message}"),
+            EvalError::Lifecycle {code,message} | EvalError::ExactNumeric {code,message} => format!("{code}: {message}"),
             EvalError::PiecewiseApplication { error } => error.message(),
             EvalError::NumericBracketDomain { .. } => crate::fixed_trapezoid::BISECTION_BRACKET_MESSAGE.to_owned(),
             EvalError::GridOutOfBounds { .. } => "격자 좌표가 범위를 벗어났습니다".into(),
@@ -1354,7 +1466,6 @@ impl EvalError {
                 text.split_once(": ").map_or(text, |(_, message)| message).to_string()
             }
             EvalError::RationalZeroDenominator => "나눔수의 분모는 0일 수 없습니다".to_string(),
-            EvalError::ExactRationalValueLimit => "약분한 나눔수의 분자 또는 분모가 256비트를 넘습니다.".to_string(),
             EvalError::FormulaValueTooSmall =>
                 "수식의 0이 아닌 값이 현재 수 표현에서 0이 될 만큼 작습니다. 결과 씨를 나눔수로 정하거나 입력값에 셈수로를 명시해 다시 계산해 주세요.".to_string(),
             EvalError::FormulaPrecisionLoss =>
@@ -1391,7 +1502,11 @@ impl EvalError {
             EvalError::WorkCost(failure) => {
                 let receipt = serde_json::to_string(&failure.receipt)
                     .unwrap_or_else(|_| "{\"receipt_error\":true}".to_string());
-                format!("{}; work_cost_receipt={receipt}", failure)
+                if failure.resource == "exact_rational_primitive_work" {
+                    format!("분자·분모 값이 커져 작업량 한도에 도달했습니다. {failure}; work_cost_receipt={receipt}")
+                } else {
+                    format!("{}; work_cost_receipt={receipt}", failure)
+                }
             }
         }
     }
@@ -1443,18 +1558,17 @@ impl EvalError {
                 message,
                 span,
             } => (*code, message.clone(), Some(*span)),
-            EvalError::Lifecycle {code,message} => (*code,message.clone(),None),
+            EvalError::Lifecycle {code,message} | EvalError::ExactNumeric {code,message} => (*code,message.clone(),None),
             EvalError::LocatedDivisionByZero { original_span, .. } =>
                 ("E_RUNTIME_EXECUTION", self.message(), Some(*original_span)),
-            EvalError::UnitMismatch { legacy_span: Some(span), .. } =>
-                ("E_UNIT_MISMATCH", self.message(), Some(*span)),
+            EvalError::UnitMismatch { legacy_span, .. } =>
+                ("E_UNIT_MISMATCH", self.message(), *legacy_span),
             EvalError::UnitValueRange { too_small } => {
                 let code = if *too_small { "E_UNIT_VALUE_TOO_SMALL" } else { "E_UNIT_VALUE_TOO_LARGE" };
                 (code, self.message(), None)
             }
             EvalError::TensorConversion { failure, original_span } =>
                 (failure.code, failure.message.clone(), *original_span),
-            EvalError::ExactRationalValueLimit => ("E_EXACT_RATIONAL_VALUE_LIMIT", self.message(), None),
             EvalError::FormulaValueTooSmall => ("E_FORMULA_VALUE_TOO_SMALL", self.message(), None),
             EvalError::FormulaPrecisionLoss => ("E_FORMULA_PRECISION_LOSS", self.message(), None),
             EvalError::Binary64Arithmetic(error) => {
@@ -1485,6 +1599,9 @@ impl EvalError {
             ),
             EvalError::ArithmeticFault(ArithmeticFaultKind::Overflow) => {
                 ("E_RUNTIME_ARITH_OVERFLOW", self.message(), None)
+            }
+            EvalError::ArithmeticFault(ArithmeticFaultKind::DimensionMismatch { .. }) => {
+                ("E_UNIT_MISMATCH", self.message(), None)
             }
             _ => ("E_RUNTIME_EXECUTION", self.message(), None),
         }
@@ -1596,6 +1713,7 @@ fn literal_to_value(lit: &Literal) -> Value {
         Literal::Int(n) => Value::Fixed64(Fixed64::from_i64(*n)),
         Literal::Fixed64(n) => Value::Fixed64(*n),
         Literal::ExactDecimal { value, .. } => Value::Rational(value.clone()),
+        Literal::ExactInteger { value, .. } => make_integer_value(value.ratio().numer()),
         Literal::Binary64 { value, .. } => Value::Binary64(*value),
         Literal::String(s) => Value::String(s.clone()),
         Literal::Bytes(bytes) => Value::Bytes(bytes.clone()),
@@ -2148,6 +2266,8 @@ fn contains_unresolved_bogae_relation_for_builtin<'a>(
 fn values_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Rational(a), Value::Rational(b)) => a == b,
+        (Value::Integer(a), Value::Integer(b)) => a == b,
+        (Value::ExactNumber(a), Value::ExactNumber(b)) => a == b,
         (Value::SumBranch {..},Value::SumBranch {..}) => left==right,
         (Value::Tuple(_),Value::Tuple(_)) => left == right,
         (Value::Tensor(a), Value::Tensor(b)) => a == b,
@@ -2201,7 +2321,7 @@ fn value_rank(value: &Value) -> u8 {
         Value::Tensor(_) => 21,
         Value::None => 0,
         Value::Bool(_) => 1,
-        Value::Fixed64(_) | Value::Unit(_) | Value::Rational(_) | Value::ExactUnit(_) | Value::Binary64(_) => 2,
+        Value::Fixed64(_) | Value::Unit(_) | Value::Rational(_) | Value::Integer(_) | Value::ExactUnit(_) | Value::Binary64(_) | Value::ExactNumber(_) => 2,
         Value::String(_) => 3,
         Value::ResourceHandle(_) => 4,
         Value::Formula(_) => 5,
@@ -2282,7 +2402,7 @@ use numeric_analysis::*;
 
 mod numeric_values;
 mod piecewise_calculation;
-use numeric_values::{make_numeric_pack, numeric_pack_kind, numeric_pack_approx, value_to_fixed64_coerce, value_to_i64_strict, parse_bigint_text, factor_policy_summary_text, make_big_int_value, make_rational_value, make_factor_value, eval_exact_numeric_infix, eval_exact_numeric_compare_infix, is_exact_numeric_family_value, exact_numeric_from_value, exact_cmp, make_big_int_pack_from_bigint, make_rational_pack_from_big_rational};
+use numeric_values::{make_integer_value, make_numeric_pack, numeric_pack_kind, numeric_pack_approx, value_to_fixed64_coerce, value_to_i64_strict, parse_bigint_text, factor_policy_summary_text, make_big_int_value, make_rational_value, make_factor_value, eval_exact_numeric_infix, eval_exact_numeric_compare_infix, is_exact_numeric_family_value, exact_numeric_from_value, exact_cmp, make_big_int_pack_from_bigint, make_rational_pack_from_big_rational};
 #[cfg(test)]
 use numeric_values::{swap_factor_pollard_max_iters_for_test, swap_factor_trial_fallback_limit_for_test};
 
@@ -2305,7 +2425,7 @@ fn value_to_i64(value: &Value) -> Result<i64, EvalError> {
             }
             Ok(unit.value.int_part())
         }
-        Value::Pack(_) => {
+        Value::Pack(_) | Value::Integer(_) => {
             let Some(exact) = exact_numeric_from_value(value)? else {
                 return Err("정수 값이 필요합니다".to_string().into());
             };
@@ -2566,6 +2686,7 @@ fn stream_oldest_to_newest(stream: &RuntimeStream) -> Vec<Value> {
 }
 
 mod value_bridge;
+mod paused_view;
 mod equation_saved_value;
 pub(crate) use value_bridge::{value_to_string, value_to_display_text, formula_from_resource_value, formula_summary_parts, formula_display_string, resource_value_from_typed_value, resource_value_from_typed_value_with_output, value_from_resource_value};
 use value_bridge::{format_value_text, format_value_leaf_text, state_machine_canon, resource_map_to_state_machine, runtime_value_contains_tuple, resource_value_from_value, public_observation_type, dataset_public_observation_scalar, canonical_dataset_observation_name, value_canon, render_template};
@@ -2734,10 +2855,12 @@ mod builtin_calls;
 mod data_text;
 mod deterministic_random;
 mod expression_execution;
+mod slice_source;
 mod signal_execution;
 mod bogae_projection;
 mod statement_execution;
 mod formula_values;
+pub(crate) use formula_values::closed_public_binary64_formula;
 use formula_values::{
     ParsedFormula,
     FormulaTransformOptions,
@@ -2949,7 +3072,7 @@ fn bogae_point_value(x: Value, y: Value) -> Value {
 
 fn bogae_points_from_positional(
     shape: &BogaeShapeCall,
-    locals: &mut HashMap<String, Value>,
+    locals: &mut ValueBindings,
     ctx: &mut EvalContext<'_>,
 ) -> Option<Value> {
     if shape.positional.len() < 4 || shape.positional.len() % 2 != 0 {
@@ -2968,7 +3091,7 @@ fn bogae_points_from_positional(
 
 fn bogae_read_arg(
     ctx: &mut EvalContext<'_>,
-    locals: &mut HashMap<String, Value>,
+    locals: &mut ValueBindings,
     shape: &BogaeShapeCall,
     keys: &[&str],
     idx: usize,

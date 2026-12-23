@@ -1,6 +1,6 @@
 use crate::units::UnitDim;
 use ddonirang_numeric::binary64_conversion::{
-    binary64_bits_to_ratio, round_ratio_to_binary64_bits, sqrt_binary64_bits,
+    binary64_bits_to_ratio, round_ratio_to_binary64_bits, round_sqrt_ratio_to_binary64_bits, sqrt_binary64_bits,
 };
 use num_rational::BigRational;
 pub use ddonirang_numeric::binary64_conversion::Binary64ConversionError;
@@ -39,6 +39,11 @@ impl Binary64Value {
 
     pub fn from_exact(value: &BigRational, dim: UnitDim) -> Result<Self, Binary64ConversionError> {
         Self::from_bits(round_ratio_to_binary64_bits(value)?, dim)
+    }
+
+    pub fn from_exact_root(square: &BigRational, negative: bool, dim: UnitDim) -> Result<Self, Binary64ConversionError> {
+        let bits = round_sqrt_ratio_to_binary64_bits(square)?;
+        Self::from_bits(if negative && bits != 0 { bits | (1 << 63) } else { bits }, dim)
     }
 
     pub fn from_arithmetic(value: &BigRational, dim: UnitDim) -> Result<Self, Binary64ConversionError> {

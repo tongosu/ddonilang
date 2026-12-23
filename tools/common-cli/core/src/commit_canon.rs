@@ -385,6 +385,32 @@ fn resource_value(value: &ResourceValue) -> String {
                 ("resource_value_tag", json_string("0e")),
             ])
         }
+        ResourceValue::IntegerV1(_) => {
+            use sha2::{Digest,Sha256};
+            let mut canonical=Vec::new();value.encode_canon(&mut canonical);
+            let mut kind=Vec::new();
+            crate::platform::RecordFieldType::Named { name:"바른수".into() }.encode_canon(&mut kind);
+            object(vec![
+                ("canonical_base64url",json_string(&carrier_base64url(&canonical))),
+                ("canonical_sha256",json_string(&format!("{:x}",Sha256::digest(&canonical)))),
+                ("kind",json_string("integer-v1")),
+                ("resource_value_tag",json_string("16")),
+                ("type_sha256",json_string(&format!("{:x}",Sha256::digest(&kind)))),
+            ])
+        }
+        ResourceValue::ExactNumberV1(number) => {
+            use sha2::{Digest, Sha256};
+            let mut canonical = Vec::new(); value.encode_canon(&mut canonical);
+            let mut kind = Vec::new();
+            crate::platform::RecordFieldType::Named { name: number.type_name() }.encode_canon(&mut kind);
+            object(vec![
+                ("canonical_base64url", json_string(&carrier_base64url(&canonical))),
+                ("canonical_sha256", json_string(&format!("{:x}", Sha256::digest(&canonical)))),
+                ("kind", json_string("exact-number-v1")),
+                ("resource_value_tag", json_string("17")),
+                ("type_sha256", json_string(&format!("{:x}", Sha256::digest(&kind)))),
+            ])
+        }
         ResourceValue::RationalV1(_) => {
             use sha2::{Digest,Sha256};
             let mut canonical=Vec::new();value.encode_canon(&mut canonical);

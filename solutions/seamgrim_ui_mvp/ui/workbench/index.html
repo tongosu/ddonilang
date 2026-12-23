@@ -1,14 +1,15 @@
 <!doctype html>
 <html lang="ko">
   <head>
+  <link rel="canonical" href="https://www.ddonilang.org/ui/workbench/">
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>셈그림</title>
     <script>
       (() => {
-        const path = "__SEAMGRIM_STARTER_WASM_URL__";
+        const path = "/ui/wasm/fixed/ddonirang_tool_bg.440e7ff2570987c838d7f518cdd26e0f04edc50134cae96186c0ce3fccc2b8d7.wasm";
         try {
-          if (localStorage.getItem("seamgrim.verified-engine-body.v1") === "__SEAMGRIM_STARTER_WASM_SHA256__") return;
+          if (localStorage.getItem("seamgrim.verified-engine-body.v1") === "440e7ff2570987c838d7f518cdd26e0f04edc50134cae96186c0ce3fccc2b8d7") return;
         } catch { return; }
         const response = (async () => {
           try {
@@ -25,7 +26,7 @@
         if (location.search || location.hash || typeof Worker !== 'function') return;
         try {
           const hint = localStorage.getItem('seamgrim.verified-engine-body.v1');
-          if (hint !== '__SEAMGRIM_STARTER_WASM_SHA256__') return;
+          if (hint !== '440e7ff2570987c838d7f518cdd26e0f04edc50134cae96186c0ce3fccc2b8d7') return;
         } catch { return; }
         let worker;
         try {
@@ -54,7 +55,7 @@
       void startRuntimePrefetch();
     </script>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./workbench.css" />
+    <link rel="stylesheet" href="./first-screen.8666380ec24cea0f.css" />
 
 
 
@@ -64,7 +65,7 @@
 </head>
   <body class="sg-screen">
     <aside id="seamgrim-ios-support-notice" role="status" aria-label="지원 기기 안내" hidden
-      style="box-sizing:border-box;max-width:64rem;margin:1rem auto;padding:0.75rem 1rem;border:1px solid currentColor;border-radius:0.5rem;font:inherit">
+      style="box-sizing:border-box;max-width:64rem;margin:1rem auto;padding:0.75rem 1rem;border:1px solid currentColor;border-radius:0.5rem;font:inherit" data-display-label-key="device.notice" data-display-key="device.ios">
       이 기기의 iOS 버전은 셈그림에서 지원하지 않아요. iOS 16.4 이상으로 업데이트하거나 다른 기기에서 열어 주세요.
     </aside>
     <script>
@@ -83,41 +84,42 @@
     </script>
     <section id="workbench-startup-failure" class="sg-page" hidden>
       <p role="alert"></p>
-      <button type="button" data-sg-button="primary">다시 열기</button>
+      <button type="button" data-sg-button="primary" data-display-key="reopen">다시 열기</button>
     </section>
     <div class="app-frame" data-testid="approved-workbench-root">
       <header class="topbar">
-        <div class="brand" aria-label="셈그림 작업대">
+        <div class="brand" aria-label="셈그림 작업대" data-display-label-key="app.workbench">
           <span class="brand-mark" aria-hidden="true">DDN</span>
           <span>
-            <strong>셈그림 작업대</strong>
+            <strong data-display-key="app.workbench">셈그림 작업대</strong>
           </span>
         </div>
-        <nav class="global-nav" aria-label="전역 탐색">
+        <nav class="global-nav" aria-label="전역 탐색" data-display-label-key="app.navigation">
 
           <button type="button" class="global-nav-btn" data-testid="project-rail-toggle" data-display-key="projects" aria-expanded="false" aria-controls="project-rail" title="프로젝트 목록 열기">
             프로젝트
           </button>
-          <button type="button" class="global-nav-btn active" data-global-entry="ddn-search" data-testid="global-ddn-search" data-display-key="search" title="DDN 찾기">
+          <button type="button" class="global-nav-btn active" data-global-entry="ddn-search" data-testid="global-ddn-search" data-display-key="search" title="DDN 찾기" data-display-title-key="search">
             DDN 찾기
           </button>
           <button type="button" class="global-nav-btn" data-global-entry="first-steps" data-testid="global-first-steps" data-display-key="lessons" title="정의 중심 입문과 알파2 보기·입력 첫걸음">
             첫걸음
           </button>
-          <button type="button" class="global-nav-btn" data-global-entry="official-collection" data-testid="global-official-collection" data-display-key="collection" title="공식 모음">
+          <button type="button" class="global-nav-btn" data-global-entry="official-collection" data-testid="global-official-collection" data-display-key="collection" title="공식 모음" data-display-title-key="collection">
             공식 모음
           </button>
-          <button type="button" class="global-nav-btn" data-global-entry="my-work" data-testid="global-my-work" data-display-key="myWork" title="내 작업">
+          <button type="button" class="global-nav-btn" data-global-entry="my-work" data-testid="global-my-work" data-display-key="myWork" title="내 작업" data-display-title-key="myWork">
             내 작업
           </button>
         </nav>
 
       </header>
 
-      <main class="main-shell" aria-label="결정적 프로젝트 작업대">
+      <main class="main-shell" aria-label="결정적 프로젝트 작업대" data-display-label-key="compat.app.legacyProjectTitle">
+<p role="note" data-testid="development-release-notice" data-display-key="release.developmentNotice" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;grid-column:1/-1;">v1.3</p>
         <aside id="project-rail" class="project-rail" data-testid="project-rail">
           <div class="rail-heading">
-            <strong>프로젝트</strong>
+            <strong data-display-key="projects">프로젝트</strong>
             <span id="project-count">0</span>
           </div>
 
@@ -125,9 +127,9 @@
             <span>찾기</span>
             <input id="project-search" data-testid="project-search" data-display-placeholder-key="searchPlaceholder" type="search" autocomplete="off" placeholder="DDN 이름, 태그" />
           </label>
-          <section class="my-work-panel hidden" data-testid="my-work-panel" aria-label="내 작업">
+          <section class="my-work-panel hidden" data-testid="my-work-panel" aria-label="내 작업" data-display-label-key="myWork">
             <div class="rail-heading">
-              <strong>내 작업</strong>
+              <strong data-display-key="myWork">내 작업</strong>
               <span data-testid="my-work-count">0</span>
             </div>
             <div class="my-work-list" data-testid="my-work-list"></div>
@@ -135,10 +137,13 @@
           <div id="project-list" class="project-list" data-testid="project-list" role="listbox" aria-label="DDN 프로젝트 목록"></div>
         </aside>
 
-        <section class="cleanup-browser" data-testid="cleanup-browser" aria-label="찾아보기">
-<h1 data-testid="cleanup-browser-heading">무엇을 만들어 볼까요?</h1>
+        <section class="cleanup-browser" data-testid="cleanup-browser" aria-label="찾아보기" data-display-label-key="browse.open">
+<div class="sg-browse-heading">
+<a class="sg-home-link" href="/" aria-label="또니랑 첫 화면" lang="ko" data-display-label-key="app.home"><img src="/assets/ddonirang_wordmark.png" alt="" width="192" height="192"><span aria-hidden="true">또니랑</span></a>
+<h1 data-testid="cleanup-browser-heading" data-display-key="browse.heading">무엇을 만들어 볼까요?</h1>
+</div>
 <form id="first-course-entry" action="./index.html" class="first-course-entry">
-        <button type="submit" name="first-course" value="1" data-sg-button="primary">처음이에요 → 1장 열기</button>
+        <button type="submit" name="first-course" value="1" data-sg-button="primary" data-display-key="browse.first">처음이에요 → 1장 열기</button>
       </form>
 <script>
   (() => {
@@ -163,68 +168,71 @@
     }, { once: true });
   })();
 </script>
-<p data-testid="cleanup-startup-notice">열고 ▶ 실행을 눌러 보세요.</p>
-<details class="sg-browse-more"><summary data-sg-button="secondary">더보기</summary><div><button type="button" data-testid="cleanup-return" data-sg-button="secondary">작업대로 돌아가기</button>
-<button type="button" data-testid="cleanup-open-file" data-sg-button="secondary">파일로 열기</button>
-<button type="button" data-testid="cleanup-browse-work">여러 파일로 작품 열기</button>
-<section aria-label="CLI 내려받기" data-testid="cli-download-entry">
-  <strong>CLI 내려받기</strong>
+<p data-testid="cleanup-startup-notice" data-display-key="browse.instructions">열고 ▶ 실행을 눌러 보세요.</p>
+<details class="sg-browse-more"><summary data-sg-button="secondary" data-display-key="work.more">더보기</summary><div><button type="button" data-testid="cleanup-return" data-sg-button="secondary" data-display-key="browse.return">작업대로 돌아가기</button>
+<button type="button" data-testid="cleanup-open-file" data-sg-button="secondary" data-display-key="work.openFile">파일로 열기</button>
+<button type="button" data-testid="cleanup-browse-work" data-display-key="work.openFiles">여러 파일로 작품 열기</button>
+<section aria-label="CLI 내려받기" data-testid="cli-download-entry" data-display-label-key="work.cli">
+  <strong data-display-key="work.cli">CLI 내려받기</strong>
   <p>터미널에서 또니랑 원문을 실행하는 도구예요. 내려받은 뒤 <code>ddonilang --help</code>로 시작하세요.</p>
-  <p><a data-testid="cli-download-link" href="https://github.com/tongosu/ddonilang/releases/download/v1.2.0/ddonilang-v1-windows-x64.zip">Windows x64용 CLI</a></p>
+  <p><a data-testid="cli-download-link" href="https://github.com/tongosu/ddonilang/releases/download/v1.3.0/ddonilang-v1-windows-x64.zip">Windows x64용 CLI</a></p>
 </section></div></details>
-<input type="search" data-testid="cleanup-search" placeholder="작품 찾기" aria-label="작품 찾기">
-<nav class="cleanup-browser-tabs" data-testid="cleanup-browser-tabs" aria-label="찾아보기 분류"><button type="button" aria-pressed="true">처음</button><button type="button" aria-pressed="false">배우기</button><button type="button" aria-pressed="false">교과</button><button type="button" aria-pressed="false">대표 예시</button><button type="button" aria-pressed="false">내 작품</button></nav><div class="cleanup-cards" data-testid="cleanup-cards"></div></section>
+<input type="search" data-testid="cleanup-search" placeholder="작품 찾기" aria-label="작품 찾기" data-display-label-key="browse.search" data-display-placeholder-key="browse.search">
+<nav class="cleanup-browser-tabs" data-testid="cleanup-browser-tabs" aria-label="찾아보기 분류" data-display-label-key="browse.filters"><button type="button" aria-pressed="true" data-display-key="browse.tab.first">처음</button><button type="button" aria-pressed="false" data-display-key="browse.tab.learn">배우기</button><button type="button" aria-pressed="false" data-display-key="browse.tab.subject">교과</button><button type="button" aria-pressed="false" data-display-key="browse.tab.examples">대표 예시</button><button type="button" aria-pressed="false" data-display-key="browse.tab.mine">내 작품</button></nav><div class="cleanup-cards" data-testid="cleanup-cards"></div></section>
 <section class="workbench" data-testid="project-workbench">
           <div class="workbench-toolbar">
             <div class="project-title-block">
               <span class="eyebrow" id="project-kind">DDN 프로젝트</span>
               <h1 id="project-title">프로젝트를 여는 중</h1>
             </div>
-            <div class="project-actions sg-workbench-actions" aria-label="작품"><details class="cleanup-title-menu" data-testid="cleanup-title-menu"><summary data-testid="cleanup-title">새 작품</summary><div class="cleanup-menu"><button type="button" data-testid="cleanup-new">새 작품</button><button type="button" class="panel-action" data-testid="source-file-open" title=".또니 또는 .ddn 원문 파일 열기 (호환 판 v25)">파일로 열기</button><button type="button" class="panel-action" data-testid="source-file-open-j1" title="일본어 J1 글판으로 원문 파일 하나 열기">일본어 파일로 열기</button><input type="file" class="hidden-file-input" data-testid="source-file-input" accept=".ddn,.또니" aria-label="원문 파일 하나 선택" /><button class="panel-action" data-testid="source-file-save" title="현재 원문만 저장해요. 실행 결과와 진행 상태는 담지 않아요." type="button">원문 파일로 저장</button><span data-testid="source-file-save-status" role="status"></span><button type="button" data-testid="cleanup-open-work" data-sg-button="secondary">여러 파일로 작품 열기</button><button type="button" class="panel-action" data-testid="project-files-open" data-display-key="files">작품 파일</button><details class="first-steps-guide hidden" data-testid="first-steps-guide">
+            <div class="project-actions sg-workbench-actions" aria-label="작품" data-display-label-key="work.label">
+              <a class="sg-home-link" href="/" aria-label="또니랑 첫 화면" lang="ko" data-display-label-key="app.home"><img src="/assets/ddonirang_wordmark.png" alt="" width="192" height="192"><span aria-hidden="true">또니랑</span></a>
+              <details class="cleanup-title-menu" data-testid="cleanup-title-menu"><summary data-testid="cleanup-title">새 작품</summary><div class="cleanup-menu"><button type="button" data-testid="cleanup-new" data-display-key="work.new">새 작품</button><button type="button" data-testid="project-name-edit" data-display-key="work.titleEdit">작품 이름·설명</button><button type="button" class="panel-action" data-testid="source-file-open" title=".또니 또는 .ddn 원문 파일 열기 (호환 판 v25)" data-display-title-key="work.fileOpenHelp" data-display-key="work.openFile">파일로 열기</button><button type="button" class="panel-action" data-testid="source-file-open-j1" title="일본어 J1 글판으로 원문 파일 하나 열기" data-display-title-key="work.fileOpenJaHelp" data-display-key="work.openJa">일본어 파일로 열기</button><input type="file" class="hidden-file-input" data-testid="source-file-input" accept=".ddn,.또니" aria-label="원문 파일 하나 선택"  data-display-label-key="work.filePicker"/><button class="panel-action" data-testid="source-file-save" title="현재 원문만 저장해요. 실행 결과와 진행 상태는 담지 않아요." type="button" data-display-title-key="work.saveFileHelp" data-display-key="work.saveFile">원문 파일로 저장</button><span data-testid="source-file-save-status" role="status"></span><button type="button" data-testid="cleanup-open-work" data-sg-button="secondary" data-display-key="work.openFiles">여러 파일로 작품 열기</button><button type="button" class="panel-action" data-testid="project-files-open" data-display-key="files">작품 파일</button><details class="first-steps-guide hidden" data-testid="first-steps-guide">
                 <summary class="panel-action" data-testid="first-steps-open" data-display-key="lessonGuide">학습 안내</summary>
-                <section class="first-steps-panel" data-testid="first-steps-panel" aria-label="첫걸음 활동">
+                <section class="first-steps-panel" data-testid="first-steps-panel" aria-label="첫걸음 활동" data-display-label-key="work.step.guide">
                   <div class="drawer-header">
                     <strong data-testid="first-steps-title"></strong>
                     <button type="button" class="panel-action" data-testid="first-steps-close" data-display-key="close">닫기</button>
                   </div>
-                  <p>안내 읽기 → 결과 예상 → 실행 → 값과 규칙 수정 → 해설 확인</p>
+                  <p data-display-key="work.step.sequence">안내 읽기 → 결과 예상 → 실행 → 값과 규칙 수정 → 해설 확인</p>
                   <div class="first-steps-documents">
                     <a href="../../first_steps_rc1/course_domain_r2/초급01/첫계산/학생용.html" target="_blank" rel="noopener">초급 1장 학생용 안내</a>
                     <a href="../../first_steps_rc1/course_domain_r2/초급01/첫계산/교사용.md" target="_blank" rel="noopener">초급 1장 교사용 안내</a>
                   </div>
                   <button type="button" class="panel-action" data-testid="first-steps-previous" data-display-key="previous">이전 활동</button>
                   <button type="button" class="panel-action" data-testid="first-steps-next" data-display-key="next">다음 활동</button>
-                  <button type="button" class="panel-action" data-testid="first-steps-input-contract" hidden>이 활동의 논리 입력 계약 선택</button>
+                  <button type="button" class="panel-action" data-testid="first-steps-input-contract" hidden data-display-key="compat.logic.contract.selectHelp">이 활동의 논리 입력 계약 선택</button>
                   <details data-testid="first-steps-expected">
-                    <summary>먼저 예상한 뒤 결과·해설 확인</summary>
+                    <summary data-display-key="compat.learn.predict.help">먼저 예상한 뒤 결과·해설 확인</summary>
                     <pre></pre>
                     <p data-testid="first-steps-reason"></p>
                   </details>
                 </section>
-              </details></div></details><button type="button" data-testid="cleanup-browse" data-sg-button="secondary">찾아보기</button><button type="button" class="panel-action" data-testid="project-save" data-sg-button="secondary" data-display-key="save" title="프로젝트 저장" aria-label="프로젝트 저장">저장</button><span class="sg-save-summary" aria-live="polite">저장 안 됨</span><details class="sg-save-detail" hidden><summary>자세히</summary><span data-testid="project-save-status">아직 저장하지 않음</span></details><span aria-live="polite" class="portable-status" data-testid="portable-project-export-status"></span><details class="project-more-menu" data-testid="project-more-menu"><summary data-sg-button="secondary" title="작품 도구">더보기</summary><div class="project-more-actions">
-<section aria-label="파일"><strong>파일</strong><button type="button" class="panel-action icon-label-action" data-testid="portable-project-import" data-display-key="importProject" title="작품 자료 또는 휴대형 프로젝트 가져오기" aria-label="작품 자료 가져오기">⇧ 가져오기</button><input type="file" class="hidden-file-input" data-testid="portable-project-import-input" accept=".json,.seamgrim-project.json,application/json" aria-label="휴대형 프로젝트 파일 선택" /><button type="button" class="panel-action icon-label-action" data-testid="portable-project-export" data-display-key="exportProject" title="휴대형 프로젝트 내보내기" aria-label="휴대형 프로젝트 내보내기">⇩ 내보내기</button><button type="button" class="panel-action" data-testid="project-reopen" title="마지막으로 저장한 작품 자료 다시 열기" aria-label="저장 자료 다시 열기">저장한 상태로 되돌리기</button></section>
-<section aria-label="살펴보기"><strong>살펴보기</strong><button type="button" class="panel-action" data-testid="project-verification-open">원문 검증</button><button type="button" class="panel-action" data-testid="project-history-open">저장 기록</button><button type="button" class="panel-action" data-testid="gaji-shelf-open" data-display-key="packages" title="표준·나눔·내 가지곳간 검색" aria-label="가지 선반 열기">가지 관리</button><button type="button" class="panel-action" data-testid="multilang-open" aria-controls="multilang-dialog">다국어 확인</button><button type="button" class="global-nav-btn" data-testid="math-notebook-open" aria-haspopup="dialog">탐구 노트</button></section>
+              </details></div></details><button type="button" data-testid="cleanup-browse" data-sg-button="secondary" data-display-key="browse.open">찾아보기</button><button type="button" class="panel-action" data-testid="project-save" data-sg-button="secondary" data-display-key="save" title="프로젝트 저장" aria-label="프로젝트 저장" data-display-title-key="work.save.label" data-display-label-key="work.save.label">저장</button><span class="sg-save-summary" aria-live="polite" data-display-key="work.save.notSaved">저장 안 됨</span><details class="sg-save-detail" hidden><summary data-display-key="work.save.details">자세히</summary><span data-testid="project-save-status">아직 저장하지 않음</span></details><span aria-live="polite" class="portable-status" data-testid="portable-project-export-status"></span><details class="project-more-menu" data-testid="project-more-menu"><summary data-sg-button="secondary" title="작품 도구" data-display-title-key="work.tool.name" data-display-key="work.more">더보기</summary><div class="project-more-actions">
+<section aria-label="파일" data-display-label-key="work.tool.file"><strong data-display-key="work.tool.file">파일</strong><button type="button" class="panel-action icon-label-action" data-testid="portable-project-import" data-display-key="importProject" title="작품 자료 또는 휴대형 프로젝트 가져오기" aria-label="작품 자료 가져오기" data-display-title-key="work.file.importHelp" data-display-label-key="work.file.importLabel">⇧ 가져오기</button><input type="file" class="hidden-file-input" data-testid="portable-project-import-input" accept=".json,.seamgrim-project.json,application/json" aria-label="휴대형 프로젝트 파일 선택" /><button type="button" class="panel-action icon-label-action" data-testid="portable-project-export" data-display-key="exportProject" title="휴대형 프로젝트 내보내기" aria-label="휴대형 프로젝트 내보내기">⇩ 내보내기</button><button type="button" class="panel-action" data-testid="project-reopen" title="마지막으로 저장한 작품 자료 다시 열기" aria-label="저장 자료 다시 열기" data-display-label-key="work.recovery.open" data-display-key="work.save.open">저장한 상태로 되돌리기</button></section>
+<section aria-label="살펴보기" data-display-label-key="work.tool.browse"><strong data-display-key="work.tool.browse">살펴보기</strong><button type="button" class="panel-action" data-testid="project-verification-open" data-display-key="work.tool.verify">원문 검증</button><button type="button" class="panel-action" data-testid="project-history-open" data-display-key="work.tool.log">저장 기록</button><button type="button" class="panel-action" data-testid="gaji-shelf-open" data-display-key="packages" title="표준·나눔·내 가지곳간 검색" aria-label="가지 선반 열기">가지 관리</button><button type="button" class="panel-action" data-testid="multilang-open" aria-controls="multilang-dialog" data-display-key="work.tool.multilang">다국어 확인</button><button type="button" class="global-nav-btn" data-testid="math-notebook-open" aria-haspopup="dialog" data-display-key="work.tool.notebook">탐구 노트</button></section>
 <details class="display-language-settings" data-testid="display-language-settings">
           <summary data-display-key="language">표시 언어</summary>
           <div class="display-language-panel">
-            <select data-testid="display-language" aria-label="표시 언어 / 表示言語">
+            <select data-testid="display-language" aria-label="표시 언어 / 表示言語" data-display-label-key="work.language.label">
               <option value="ko" lang="ko">한국어</option>
+              <option value="en" lang="en">English</option>
               <option value="ja" lang="ja">日本語</option>
             </select>
-            <p data-display-key="boundary">원문·실행 결과·오류 원문은 번역하지 않습니다.</p>
+            <p data-display-key="boundary">화면 말씨와 원문 실행 말씨는 다릅니다. 원문·실행 결과는 그대로 표시하고, 진단은 실행기가 제공한 표시 자료를 사용합니다.</p>
             <p data-testid="display-language-notice" role="status" hidden></p>
           </div>
         </details>
-<details data-testid="cleanup-developer-tools"><summary>개발자 보기</summary><button type="button" class="panel-action" data-testid="editor-run" title="현재 원문을 별도로 실행합니다. 세계나 실행 진행을 저장하지 않습니다.">저장 없이 실행</button><button type="button" class="panel-action" data-testid="project-storage-open" data-display-key="revisions">저장·리비전</button><button type="button" class="panel-action" data-testid="logical-record-open" data-display-key="inputRecord">입력 기록</button><button type="button" class="panel-action" data-testid="authored-project-open" data-display-key="identity">작성 정체 자료</button><button type="button" class="panel-action" data-testid="portable-project-settings" data-display-key="transferSettings">가져오기·내보내기 설정</button><button type="button" class="panel-action new-ddn-button" data-testid="new-ddn-project" data-display-key="newProject" title="새 DDN 프로젝트 만들기" aria-label="새 DDN 프로젝트 만들기">새 프로젝트</button><button type="button" class="panel-action" data-testid="spatial-trail" aria-pressed="true" title="화면이 기록한 지난 마디의 위치를 연결합니다. 세계 계산에는 영향을 주지 않습니다.">지나온 자리</button><nav class="global-nav" data-testid="cleanup-extension-tools" aria-label="확장 도구"></nav><span data-testid="playback-rate" title="화면 재생은 초당 60마디를 목표로 합니다. 계산이 오래 걸려도 마디를 건너뛰지 않으며 세계의 시간간격은 1입니다.">화면 60마디/초 · 세계 dt=1</span></details>
+<details data-testid="cleanup-developer-tools"><summary data-display-key="work.developer">개발자 보기</summary><button type="button" class="panel-action" data-testid="editor-run" title="현재 원문을 별도로 실행합니다. 세계나 실행 진행을 저장하지 않습니다.">저장 없이 실행</button><button type="button" class="panel-action" data-testid="project-storage-open" data-display-key="revisions">저장·리비전</button><button type="button" class="panel-action" data-testid="logical-record-open" data-display-key="inputRecord">입력 기록</button><button type="button" class="panel-action" data-testid="authored-project-open" data-display-key="identity">작성 정체 자료</button><button type="button" class="panel-action" data-testid="portable-project-settings" data-display-key="transferSettings">가져오기·내보내기 설정</button><button type="button" class="panel-action new-ddn-button" data-testid="new-ddn-project" data-display-key="newProject" title="새 DDN 프로젝트 만들기" aria-label="새 DDN 프로젝트 만들기">새 프로젝트</button><button type="button" class="panel-action" data-testid="spatial-trail" aria-pressed="true" title="화면이 기록한 지난 마디의 위치를 연결합니다. 세계 계산에는 영향을 주지 않습니다." data-display-key="compat.view.motionTrail">지나온 자리</button><nav class="global-nav" data-testid="cleanup-extension-tools" aria-label="확장 도구"></nav><span data-testid="playback-rate" title="화면 재생은 초당 60마디를 목표로 합니다. 계산이 오래 걸려도 마디를 건너뛰지 않으며 세계의 시간간격은 1입니다.">화면 60마디/초 · 세계 dt=1</span></details>
 </div></details></div>
-            <div class="mode-switch sg-segmented" role="tablist" aria-label="보기 모드">
-              <button type="button" role="tab" class="mode-btn active" data-mode="ddn-main" data-testid="mode-ddn-main" title="원문을 넓게 보기">
+            <div class="mode-switch sg-segmented" role="tablist" aria-label="보기 모드" data-display-label-key="work.mode.label">
+              <button type="button" role="tab" class="mode-btn active" data-mode="ddn-main" data-testid="mode-ddn-main" title="원문을 넓게 보기" data-display-title-key="work.mode.sourceHelp" data-display-key="work.mode.source">
                 원문 크게
               </button>
-              <button type="button" role="tab" class="mode-btn" data-mode="bogae-main" data-testid="mode-bogae-main" title="보개를 넓게 보기">
+              <button type="button" role="tab" class="mode-btn" data-mode="bogae-main" data-testid="mode-bogae-main" title="보개를 넓게 보기" data-display-title-key="work.mode.viewHelp" data-display-key="work.mode.both">
                 반반
               </button>
-              <button type="button" role="tab" class="mode-btn" data-mode="bogae-full" data-testid="mode-bogae-full" title="보개만 보기">
+              <button type="button" role="tab" class="mode-btn" data-mode="bogae-full" data-testid="mode-bogae-full" title="보개만 보기" data-display-title-key="work.mode.viewOnly" data-display-key="work.mode.view">
                 보개 크게
               </button>
             </div>
@@ -232,7 +240,7 @@
 
           <dialog class="workbench-drawer" data-testid="project-storage-drawer" aria-labelledby="project-storage-title">
             <div class="drawer-header">
-              <strong id="project-storage-title">저장·리비전</strong>
+              <strong id="project-storage-title" data-display-key="revisions">저장·리비전</strong>
               <button type="button" class="panel-action" data-testid="project-storage-close" data-display-key="close" title="저장 창 닫기">닫기</button>
             </div>
           <section class="project-server-panel" data-testid="project-server-panel" aria-label="서버 프로젝트 저장소">
@@ -270,8 +278,8 @@
             </div>
             <div class="drawer-records" aria-label="실행 계보와 보관 기록">
               <div>
-                <button type="button" class="panel-action" data-testid="input-tape-export">입력 기록 저장</button>
-                <button type="button" class="panel-action" data-testid="input-tape-import">입력 기록 확인</button>
+                <button type="button" class="panel-action" data-testid="input-tape-export" data-display-key="compat.inputRecording.save">입력 기록 저장</button>
+                <button type="button" class="panel-action" data-testid="input-tape-import" data-display-key="compat.inputRecording.inspect">입력 기록 확인</button>
                 <input type="file" data-testid="input-tape-file" hidden />
                 <span data-testid="input-tape-status" aria-live="polite"></span>
               </div>
@@ -287,7 +295,7 @@
 
           <dialog class="portable-project-dialog" data-testid="portable-project-dialog" aria-labelledby="portable-project-dialog-title">
             <div class="drawer-header">
-              <strong id="portable-project-dialog-title">가져오기·내보내기 설정</strong>
+              <strong id="portable-project-dialog-title" data-display-key="transferSettings">가져오기·내보내기 설정</strong>
               <button type="button" class="panel-action" data-testid="portable-project-dialog-close" data-display-key="close" title="가져오기·내보내기 창 닫기">닫기</button>
             </div>
           <section class="portable-import-panel hidden" data-testid="portable-project-import-preview" aria-label="휴대형 프로젝트 가져오기 미리보기" aria-live="polite">
@@ -298,14 +306,14 @@
             </div>
             <p data-testid="portable-project-import-details">파일을 선택하면 실행 전 미리보기를 표시합니다.</p>
             <div class="portable-import-actions">
-              <button type="button" class="panel-action" data-testid="portable-project-open" title="검증된 파일을 받은 프로젝트로 열기">열기</button>
-              <button type="button" class="panel-action" data-testid="portable-project-cancel" title="가져오기 취소">취소</button>
+              <button type="button" class="panel-action" data-testid="portable-project-open" title="검증된 파일을 받은 프로젝트로 열기" data-display-key="work.open">열기</button>
+              <button type="button" class="panel-action" data-testid="portable-project-cancel" title="가져오기 취소" data-display-title-key="compat.portable.cancel.help" data-display-key="work.cancel">취소</button>
             </div>
           </section>
 
-          <section class="portable-metadata-panel" data-testid="portable-metadata-panel" aria-label="콘텐츠 정보">
+          <section class="portable-metadata-panel" data-testid="portable-metadata-panel" aria-label="콘텐츠 정보" data-display-label-key="portable.metadata.title">
             <div class="portable-metadata-heading">
-              <strong>콘텐츠 정보</strong>
+              <strong data-display-key="portable.metadata.title">콘텐츠 정보</strong>
               <span data-testid="portable-metadata-status">제목·설명은 저장 파일에 함께 기록됩니다</span>
             </div>
             <div class="portable-metadata-grid">
@@ -351,14 +359,14 @@
             </div>
           </section>
             <div class="portable-dialog-actions">
-              <button type="button" class="panel-action primary" data-testid="portable-project-export-confirm">현재 정보로 내보내기</button>
+              <button type="button" class="panel-action primary" data-testid="portable-project-export-confirm" data-display-key="portable.export.confirm">현재 정보로 내보내기</button>
               <span aria-live="polite" class="portable-status" data-testid="portable-project-export-confirm-status"></span>
             </div>
           </dialog>
 
           <dialog class="workbench-drawer" data-testid="project-verification-drawer" aria-labelledby="project-verification-title">
             <div class="drawer-header">
-              <strong id="project-verification-title">검증·진단</strong>
+              <strong id="project-verification-title" data-display-key="verification.panel.title">검증·진단</strong>
               <button type="button" class="panel-action" data-testid="project-verification-close" data-display-key="close" title="진단 닫기">닫기</button>
             </div>
             <ul class="diagnostic-list" data-testid="diagnostic-list" aria-live="polite">
@@ -366,7 +374,7 @@
             </ul>
             <div class="control-card" data-testid="view-controls">
               <div class="control-title">
-                <strong>보기·결정성</strong>
+                <strong data-display-key="view.controls.title">보기·결정성</strong>
                 <span>state_hash 밖 설정 분리</span>
               </div>
               <p data-testid="view-status">view: 역할 전환은 state_hash 밖</p>
@@ -376,7 +384,7 @@
 
           <p class="sg-term-help"><span data-sg-term="source"></span> <span data-sg-term="view"></span></p>
           <p id="project-summary">한 DDN 파일도 프로젝트로 다룹니다.</p>
-          <div class="run-strip" aria-label="실행과 지난 마디"><div class="cleanup-run-group" data-testid="cleanup-run-group" aria-label="실행"><button type="button" class="icon-command" data-testid="lifecycle-run" data-sg-button="primary" title="실행" aria-label="실행">▶ 실행</button><button type="button" class="icon-command" data-testid="lifecycle-step" data-sg-button="secondary" title="한 마디 앞으로" aria-label="한 마디 앞으로">한 마디</button><button type="button" class="icon-command" data-testid="lifecycle-stop" data-sg-button="quiet" title="중지" aria-label="중지">멈추기</button><span class="run-status" data-testid="run-status">실행 전</span></div><div class="cleanup-history-group" data-testid="cleanup-history-group" aria-label="지난 마디"><span>지난 마디</span><button type="button" class="icon-command" data-testid="history-back" title="한 마디 뒤로 보기" aria-label="한 마디 뒤로 보기">이전 마디</button><button type="button" class="icon-command" data-testid="history-branch" title="현재 마디에서 갈라치기" aria-label="현재 마디에서 갈라치기">갈라치기</button><span class="run-hash" data-testid="current-madi">madi: -</span></div></div>
+          <div class="run-strip" aria-label="실행과 지난 마디"><div class="cleanup-run-group" data-testid="cleanup-run-group" aria-label="실행" data-display-label-key="run"><button type="button" class="icon-command" data-testid="lifecycle-run" data-sg-button="primary" title="실행" aria-label="실행" data-display-title-key="run" data-display-label-key="run">▶ 실행</button><button type="button" class="icon-command" data-testid="lifecycle-step" data-sg-button="secondary" title="한 마디 앞으로" aria-label="한 마디 앞으로" data-display-title-key="step" data-display-label-key="step">한 마디</button><button type="button" class="icon-command" data-testid="lifecycle-stop" data-sg-button="quiet" title="중지" aria-label="중지" data-display-title-key="stop" data-display-label-key="stop">멈추기</button><span class="run-status" data-testid="run-status">실행 전</span></div><div class="cleanup-history-group" data-testid="cleanup-history-group" aria-label="지난 마디"><span>지난 마디</span><button type="button" class="icon-command" data-testid="history-back" title="한 마디 뒤로 보기" aria-label="한 마디 뒤로 보기" data-display-title-key="back" data-display-label-key="back" data-display-key="work.run.back">이전 마디</button><button type="button" class="icon-command" data-testid="history-branch" title="현재 마디에서 갈라치기" aria-label="현재 마디에서 갈라치기" data-display-title-key="compat.run.branch.currentStep" data-display-label-key="compat.run.branch.currentStep" data-display-key="work.run.branch">갈라치기</button><span class="run-hash" data-testid="current-madi">madi: -</span></div></div>
 
           <div class="file-tabs" data-testid="file-tabs" role="tablist" aria-label="열린 파일"></div>
           <p data-testid="example-guide" role="note"></p>
@@ -384,15 +392,15 @@
           <p data-testid="temporary-stop-notice" role="status" hidden></p>
           <div data-testid="edit-recovery-notice" role="status" hidden>
             <span data-testid="edit-recovery-message"></span>
-            <button type="button" data-testid="edit-recovery-restore">편집 복구</button>
-            <button type="button" data-testid="edit-recovery-open" hidden>저장 자료 다시 열기</button>
-            <button type="button" data-testid="edit-recovery-dismiss">나중에</button>
+            <button type="button" data-testid="edit-recovery-restore" data-display-key="work.recovery.restore">편집 복구</button>
+            <button type="button" data-testid="edit-recovery-open" hidden data-display-key="work.recovery.open">저장 자료 다시 열기</button>
+            <button type="button" data-testid="edit-recovery-dismiss" data-display-key="work.recovery.later">나중에</button>
           </div>
 
           <div class="workbench-layout" data-testid="workbench-layout" data-mode="ddn-main">
-            <section class="panel source-panel" data-testid="source-panel" aria-label="원문">
+            <section class="panel source-panel" data-testid="source-panel" aria-label="원문" data-display-label-key="source">
               <div class="panel-header">
-                <strong>원문</strong><small id="source-panel-title"></small>
+                <strong data-display-key="source">원문</strong><small id="source-panel-title"></small>
                 <button type="button" class="panel-action" data-testid="proof-source-check" hidden data-display-key="proofCheck" title="현재 파일의 조건부 보임 원문 검사">보임 검사</button>
 
 
@@ -402,7 +410,7 @@
                 <textarea disabled id="source-editor" data-testid="source-editor" spellcheck="false" aria-label="원문" aria-controls="completion-popup" aria-autocomplete="none" aria-expanded="false" title="추천은 버튼 또는 Ctrl+Space로만 엽니다."></textarea>
                 <div id="completion-popup" data-testid="completion-popup" class="completion-popup" role="listbox" aria-label="또니랑 자동완성" hidden></div>
               </div>
-              <section class="cleanup-source-notice" data-testid="cleanup-source-notice" aria-label="원문 오류와 안내" hidden><p class="cleanup-notice-summary" data-testid="cleanup-notice-summary" role="status"></p><details class="cleanup-notice-details" data-testid="cleanup-notice-details"><summary>자세히</summary><div class="cleanup-notice-list" data-testid="cleanup-notice-list"></div></details></section>
+              <section class="cleanup-source-notice" data-testid="cleanup-source-notice" aria-label="원문 오류와 안내" hidden><p class="cleanup-notice-summary" data-testid="cleanup-notice-summary" role="status"></p><details class="cleanup-notice-details" data-testid="cleanup-notice-details"><summary data-display-key="work.save.details">자세히</summary><div class="cleanup-notice-list" data-testid="cleanup-notice-list"></div></details></section>
 <section class="proof-source-result" data-testid="proof-source-result" data-proof-status="not-checked" hidden aria-label="보임 원문 검사 결과">
                 <p data-testid="proof-source-status" role="status"></p>
                 <pre data-testid="proof-source-detail"></pre>
@@ -410,27 +418,27 @@
             </section>
 
             <div class="panel-divider" data-testid="panel-divider" role="separator" tabindex="0" aria-label="원문과 보개 너비 조절" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" aria-valuenow="60"></div>
-            <section class="panel bogae-panel" data-testid="bogae-panel" aria-label="보개">
+            <section class="panel bogae-panel" data-testid="bogae-panel" aria-label="보개" data-display-label-key="work.view">
               <div class="panel-header">
-                <strong>보개</strong>
-                <button type="button" class="sg-source-return" data-sg-button="quiet">원문으로</button>
-                <details hidden><summary>보개 선택</summary><label title="원문에 보개 후보가 여러 개일 때 표시할 이름을 지정합니다.">원문 이름 <input data-testid="bogae-entry" aria-label="표시할 보개 이름" size="12"></label></details>
+                <strong data-display-key="work.view">보개</strong>
+                <button type="button" class="sg-source-return" data-sg-button="quiet" data-display-key="work.mode.sourceBack">원문으로</button>
+                <details hidden><summary data-display-key="compat.view.select">보개 선택</summary><label title="원문에 보개 후보가 여러 개일 때 표시할 이름을 지정합니다.">원문 이름 <input data-testid="bogae-entry" aria-label="표시할 보개 이름" size="12"></label></details>
 
 
               </div>
               <p class="sg-result-placeholder">▶ 실행을 누르면 결과가 여기 나와요.</p>
               <div class="logical-manipulation-controls" data-testid="logical-manipulation-controls" aria-label="현재 작품 조작"></div>
               <div class="bogae-stage" data-testid="bogae-stage" data-side-open="false">
-                <div class="canvas-wrap" data-testid="bogae-canvas-wrap"><div class="cleanup-stage-controls" aria-label="무대 보기"><button type="button" data-testid="cleanup-reset-view" hidden>⟲ 처음 보기로</button><div class="view-roles" aria-label="보기 인스턴스 관리">
+                <div class="canvas-wrap" data-testid="bogae-canvas-wrap"><div class="cleanup-stage-controls" aria-label="무대 보기"><button type="button" data-testid="cleanup-reset-view" hidden data-display-key="compat.view.resetInitial">⟲ 처음 보기로</button><div class="view-roles" aria-label="보기 인스턴스 관리">
 
 
 
-                  <button type="button" class="view-role active" data-view-action="focus-primary" data-testid="view-role-primary" title="으뜸보기로 초점 이동">으뜸 1</button>
-                  <button type="button" class="view-role" data-view-action="add-side" data-testid="view-role-side" title="독립 곁보기 추가" hidden>+ 곁</button>
-                  <button type="button" class="view-role" data-view-action="toggle-overlay" data-testid="view-role-overlay" title="으뜸보기 좌표에 겹보기 켜기" aria-pressed="false" hidden>겹 켜기</button>
-                  <button type="button" class="view-role" data-view-action="open-magnifier" data-testid="view-role-magnifier" title="선택한 대상 돋보기 열기" disabled hidden>돋보기</button>
+                  <button type="button" class="view-role active" data-view-action="focus-primary" data-testid="view-role-primary" title="으뜸보기로 초점 이동" data-display-title-key="compat.view.primary.focus" data-display-key="view.primary.caption">으뜸 1</button>
+                  <button type="button" class="view-role" data-view-action="add-side" data-testid="view-role-side" title="독립 곁보기 추가" hidden data-display-title-key="compat.view.side.addIndependent" data-display-key="compat.view.side.addShort">+ 곁</button>
+                  <button type="button" class="view-role" data-view-action="toggle-overlay" data-testid="view-role-overlay" title="으뜸보기 좌표에 겹보기 켜기" aria-pressed="false" hidden data-display-title-key="compat.view.overlay.enablePrimary" data-display-key="view.overlay.on">겹 켜기</button>
+                  <button type="button" class="view-role" data-view-action="open-magnifier" data-testid="view-role-magnifier" title="선택한 대상 돋보기 열기" disabled hidden data-display-key="view.detail.caption">돋보기</button>
 
-                </div><div class="authored-view-toolbar" aria-label="겹·곁·돋 제어"><button type="button" data-testid="authored-side-chip" hidden aria-expanded="false">곁 0</button><div data-testid="authored-view-controls"></div></div></div>
+                </div><div class="authored-view-toolbar" aria-label="겹·곁·돋 제어"><button type="button" data-testid="authored-side-chip" hidden aria-expanded="false" data-display-key="compat.view.side.emptyShort">곁 0</button><div data-testid="authored-view-controls"></div></div></div>
                   <canvas id="canvas-bogae" data-testid="bogae-canvas" width="900" height="540" tabindex="0" aria-label="결정적 보개 미리보기"></canvas>
                 </div>
                 <aside class="side-view-panel" data-testid="side-view-panel" aria-label="곁 보기">
@@ -443,26 +451,26 @@
                 </aside>
               </div>
               <details data-testid="bogae-text-output" hidden>
-                <summary>문자 출력</summary>
+                <summary data-display-key="compat.output.text.title">문자 출력</summary>
                 <pre data-testid="bogae-text-output-lines"></pre>
               </details>
               <section class="exploration-presets" data-testid="exploration-presets" hidden>
-                <strong>상황 바꾸기</strong><span data-testid="exploration-preset-buttons"></span>
-                <details><summary>예상 → 실행 → 비교</summary><p></p></details>
+                <strong data-display-key="compat.setup.changeSituation">상황 바꾸기</strong><span data-testid="exploration-preset-buttons"></span>
+                <details><summary data-display-key="compat.learn.predictRunCompare">예상 → 실행 → 비교</summary><p></p></details>
               </section>
               <section class="control-grid" data-testid="control-grid" aria-label="현재 프로젝트 조절과 행동" hidden>
                 <div class="control-card" data-testid="setup-controls" hidden>
                   <div class="control-title">
-                    <strong>채비</strong><p class="sg-term-help" data-sg-term="setup"></p>
+                    <strong data-display-key="work.setup">채비</strong><p class="sg-term-help" data-sg-term="setup"></p>
                     <span>현재 실행은 바뀌지 않습니다</span>
                   </div>
                   <div class="setup-control-list" data-testid="setup-control-list"></div>
-                  <button type="button" data-testid="setup-apply" title="다음 실행의 초기값 저장">초기값 저장</button>
+                  <button type="button" data-testid="setup-apply" title="다음 실행의 초기값 저장" data-display-key="compat.setup.saveInitial">초기값 저장</button>
                   <button type="button" data-testid="inquiry-run">다시 실행</button>
                   <p data-testid="setup-status">저장한 초기값은 다음 실행부터 적용됩니다.</p>
                 </div>
                 <div class="control-card" data-testid="action-controls" hidden>
-                  <div class="control-title"><strong>실행 중 입력</strong><span>다음 마디에 적용</span></div>
+                  <div class="control-title"><strong data-display-key="compat.input.duringRun">실행 중 입력</strong><span>다음 마디에 적용</span></div>
                   <div class="action-buttons" data-testid="action-button-list"></div>
                   <p data-testid="action-status">대기 중인 입력이 없습니다.</p>
                 </div>
@@ -485,16 +493,16 @@
               <div class="panel-header">
                 <strong>프로젝트 파일</strong>
                 <span id="file-count">0</span>
-                <button type="button" class="panel-action" data-testid="project-files-close">닫기</button>
+                <button type="button" class="panel-action" data-testid="project-files-close" data-display-key="close">닫기</button>
               </div>
               <div class="file-actions" data-testid="file-actions" aria-label="파일 작업">
-                <button type="button" class="panel-action" data-testid="file-add" title="DDN 파일 추가">+ 파일</button>
-                <button type="button" class="panel-action" data-testid="module-add" title="모듈 시작본 추가">+ 모듈</button>
-                <button type="button" class="panel-action" data-testid="gaji-bundle-open" title="선택한 모듈을 재사용 가지로 묶기" aria-label="선택한 모듈을 가지로 묶기">가지로 묶기</button>
-                <button type="button" class="panel-action" data-testid="project-edit-undo" title="최근 구조 변경 되돌리기">↶ 되돌리기</button>
+                <button type="button" class="panel-action" data-testid="file-add" title="DDN 파일 추가" data-display-key="files.add">+ 파일</button>
+                <button type="button" class="panel-action" data-testid="module-add" title="모듈 시작본 추가" data-display-key="files.module.add">+ 모듈</button>
+                <button type="button" class="panel-action" data-testid="gaji-bundle-open" title="선택한 모듈을 재사용 가지로 묶기" aria-label="선택한 모듈을 가지로 묶기" data-display-key="files.package.bundle">가지로 묶기</button>
+                <button type="button" class="panel-action" data-testid="project-edit-undo" title="최근 구조 변경 되돌리기" data-display-key="files.structure.undo">↶ 되돌리기</button>
               </div>
               <label class="search-box compact">
-                <span>파일</span>
+                <span data-display-key="work.tool.file">파일</span>
                 <input id="file-search" data-testid="file-search" type="search" autocomplete="off" placeholder="파일 검색" />
               </label>
               <div id="file-list" class="file-list" data-testid="file-list"></div>
@@ -513,8 +521,8 @@
     <dialog class="project-create-dialog" data-testid="project-create-dialog" aria-labelledby="project-create-title">
       <form method="dialog" data-testid="project-create-form">
         <div class="panel-header">
-          <strong id="project-create-title">새 DDN 프로젝트</strong>
-          <button type="button" class="panel-action" data-testid="project-create-close" title="새 프로젝트 만들기 취소" aria-label="새 프로젝트 만들기 취소">닫기</button>
+          <strong id="project-create-title" data-display-key="work.create.title">새 DDN 프로젝트</strong>
+          <button type="button" class="panel-action" data-testid="project-create-close" title="새 프로젝트 만들기 취소" aria-label="새 프로젝트 만들기 취소" data-display-title-key="compat.work.create.cancel.help" data-display-label-key="compat.work.create.cancel.help" data-display-key="close">닫기</button>
         </div>
         <label>
           프로젝트 이름
@@ -528,22 +536,22 @@
         </fieldset>
         <p class="dialog-note">한 파일 또는 뿌리.ddn부터 시작하는 다중 파일 프로젝트를 새로 만듭니다.</p>
         <div class="dialog-actions">
-          <button type="button" class="panel-action" data-testid="project-create-cancel">취소</button>
-          <button type="submit" class="panel-action primary" data-testid="project-create-submit">프로젝트 만들기</button>
+          <button type="button" class="panel-action" data-testid="project-create-cancel" data-display-key="work.cancel">취소</button>
+          <button type="submit" class="panel-action primary" data-testid="project-create-submit" data-display-key="work.create.submit">프로젝트 만들기</button>
         </div>
       </form>
     </dialog>
     <dialog class="project-create-dialog project-edit-dialog" data-testid="project-edit-dialog" aria-labelledby="project-edit-title">
       <form method="dialog">
         <div class="panel-header">
-          <strong id="project-edit-title">프로젝트 구조 변경 미리보기</strong>
-          <button type="button" class="panel-action" data-testid="project-edit-close" title="구조 변경 취소">닫기</button>
+          <strong id="project-edit-title" data-display-key="work.edit.preview.title">프로젝트 구조 변경 미리보기</strong>
+          <button type="button" class="panel-action" data-testid="project-edit-close" title="구조 변경 취소" data-display-title-key="compat.work.edit.cancel.help" data-display-key="close">닫기</button>
         </div>
         <p data-testid="project-edit-summary">변경 계획 없음</p>
         <pre class="project-edit-preview" data-testid="project-edit-preview" tabindex="0"></pre>
         <div class="dialog-actions">
-          <button type="button" class="panel-action" data-testid="project-edit-cancel">취소</button>
-          <button type="button" class="panel-action primary" data-testid="project-edit-apply">원자적으로 적용</button>
+          <button type="button" class="panel-action" data-testid="project-edit-cancel" data-display-key="work.cancel">취소</button>
+          <button type="button" class="panel-action primary" data-testid="project-edit-apply" data-display-key="work.edit.apply">원자적으로 적용</button>
         </div>
       </form>
     </dialog>
@@ -551,12 +559,12 @@
       <form method="dialog" data-testid="gaji-bundle-form">
         <div class="panel-header">
           <strong id="gaji-bundle-title">선택한 모듈을 가지로 묶기</strong>
-          <button type="button" class="panel-action" data-testid="gaji-bundle-close" title="가지 묶기 취소" aria-label="가지 묶기 취소">닫기</button>
+          <button type="button" class="panel-action" data-testid="gaji-bundle-close" title="가지 묶기 취소" aria-label="가지 묶기 취소" data-display-title-key="compat.package.bundle.cancel.help" data-display-label-key="compat.package.bundle.cancel.help" data-display-key="close">닫기</button>
         </div>
         <label>가지 id <input data-testid="gaji-bundle-id" aria-label="가지 id" required maxlength="60" autocomplete="off" /></label>
         <label>버전 <input data-testid="gaji-bundle-version" aria-label="가지 버전" required value="1.0.0" maxlength="24" autocomplete="off" /></label>
         <label>설명 <input data-testid="gaji-bundle-description" aria-label="가지 설명" maxlength="180" autocomplete="off" /></label>
-        <label>태그 <input data-testid="gaji-bundle-tags" maxlength="120" autocomplete="off" placeholder="쉼표로 구분" /></label>
+        <label>태그 <input data-testid="gaji-bundle-tags" maxlength="120" autocomplete="off" placeholder="쉼표로 구분"  data-display-placeholder-key="compat.package.tags.help"/></label>
         <label>가지곳간
           <select data-testid="gaji-bundle-profile"><option value="내">내 가지곳간</option></select>
         </label>
@@ -564,8 +572,8 @@
         <pre class="project-edit-preview" data-testid="gaji-bundle-preview" tabindex="0">미리보기 전</pre>
         <p data-testid="gaji-bundle-status" aria-live="polite">확인 전에는 발행하지 않습니다.</p>
         <div class="dialog-actions">
-          <button type="button" class="panel-action" data-testid="gaji-bundle-cancel">취소</button>
-          <button type="submit" class="panel-action" data-testid="gaji-bundle-plan">미리보기</button>
+          <button type="button" class="panel-action" data-testid="gaji-bundle-cancel" data-display-key="work.cancel">취소</button>
+          <button type="submit" class="panel-action" data-testid="gaji-bundle-plan" data-display-key="package.bundle.preview">미리보기</button>
           <button type="button" class="panel-action primary" data-testid="gaji-bundle-publish" disabled>내 가지곳간에 발행</button>
         </div>
       </form>
@@ -573,7 +581,7 @@
     <dialog class="project-create-dialog project-edit-dialog gaji-shelf-dialog" data-testid="gaji-shelf-dialog" aria-labelledby="gaji-shelf-title">
       <form method="dialog">
         <div class="panel-header">
-          <strong id="gaji-shelf-title">가지 선반</strong>
+          <strong id="gaji-shelf-title" data-display-key="compat.package.shelf.title">가지 선반</strong>
           <button type="button" class="panel-action" data-testid="gaji-store-export">곳간 내보내기</button>
           <button type="button" class="panel-action" data-testid="gaji-store-import">곳간 가져오기</button>
           <input type="file" class="hidden-file-input" data-testid="gaji-store-import-input" aria-label="가지 artifact 파일 가져오기" accept=".json,.detjson,application/json" />
@@ -592,24 +600,38 @@
             <label>프로젝트 alias <input data-testid="gaji-install-alias" aria-label="설치할 프로젝트 alias" maxlength="40" autocomplete="off" /></label>
             <pre class="project-edit-preview" data-testid="gaji-install-preview" tabindex="0">설치할 가지를 선택하세요.</pre>
             <p data-testid="gaji-install-status" aria-live="polite">검색 준비</p>
-            <button type="button" class="panel-action primary" data-testid="gaji-install-apply" disabled>원자적으로 설치</button>
-            <button type="button" class="panel-action" data-testid="gaji-install-remove" disabled>프로젝트에서 제거</button>
-            <button type="button" class="panel-action" data-testid="gaji-remix-start" disabled>내 버전 만들기</button>
+            <button type="button" class="panel-action primary" data-testid="gaji-install-apply" disabled data-display-key="compat.package.install.legacyAtomic">원자적으로 설치</button>
+            <button type="button" class="panel-action" data-testid="gaji-install-remove" disabled data-display-key="compat.package.remove.legacy">프로젝트에서 제거</button>
+            <button type="button" class="panel-action" data-testid="gaji-remix-start" disabled data-display-key="clone">내 버전 만들기</button>
             <div data-testid="gaji-remix-editor" hidden>
               <label>새 가지 id <input data-testid="gaji-remix-id" aria-label="리믹스 가지 id" maxlength="60" autocomplete="off" /></label>
               <label>새 버전 <input data-testid="gaji-remix-version" aria-label="리믹스 버전" value="1.0.0" autocomplete="off" /></label>
               <label>주 모듈 수정 <textarea data-testid="gaji-remix-source" aria-label="리믹스 주 모듈 DDN" rows="8" spellcheck="false"></textarea></label>
-              <button type="button" class="panel-action primary" data-testid="gaji-remix-publish">리믹스 발행</button>
+              <button type="button" class="panel-action primary" data-testid="gaji-remix-publish" data-display-key="package.remix.publish">리믹스 발행</button>
             </div>
           </section>
         </div>
       </form>
     </dialog>
-    <dialog class="workbench-drawer logical-record-drawer" data-testid="logical-record-drawer" aria-label="입력 기록과 계약">
-      <div class="drawer-header"><strong>입력 기록과 계약</strong><button type="button" class="panel-action" data-testid="logical-record-close">닫기</button></div>
+    <dialog class="workbench-drawer logical-record-drawer" data-testid="logical-record-drawer" aria-label="입력 기록과 계약" data-display-label-key="compat.inputRecording.contract.title">
+      <div class="drawer-header"><strong data-display-key="compat.inputRecording.contract.title">입력 기록과 계약</strong><button type="button" class="panel-action" data-testid="logical-record-close" data-display-key="close">닫기</button></div>
       <div data-testid="logical-record-content"></div>
     </dialog>
     <script type="module">
+      const homeLinks = document.querySelectorAll('.sg-home-link');
+      const homeLocales = new Set(['en', 'eu', 'fi', 'hu', 'ja', 'kk', 'kn', 'ky', 'mn',
+        'qu', 'qu-ancash', 'qu-collao', 'ta', 'te', 'tr', 'uz']);
+      const referrer = document.referrer ? new URL(document.referrer) : null;
+      const homePath = referrer?.pathname.match(/^\/([^/]+)\/$/)?.[1];
+      const fromHome = referrer?.origin === location.origin
+        && (referrer.pathname === '/' || homeLocales.has(homePath));
+      function setHomeDestination() {
+        const locale = document.documentElement.dataset.displayHomeLocale || (fromHome ? homePath : document.documentElement.dataset.displayLocale);
+        const destination = homeLocales.has(locale) ? '/' + locale + '/' : '/';
+        for (const link of homeLinks) link.href = destination;
+      }
+      setHomeDestination();
+      document.addEventListener('ddn-display-locale-change', setHomeDestination);
       const editor = document.getElementById('source-editor');
       const notifyStartup = opened => {
         document.getElementById('first-course-entry')
@@ -628,11 +650,11 @@
         const message = notice.querySelector('p');
         const reopen = notice.querySelector('button');
         notice.hidden = false;
-        message.textContent = '화면을 불러오지 못했어요. 다시 열어 보세요.';
+        message.dataset.displayKey='work.startup.failure';import('./display_locale.js').then(x=>{message.textContent=x.uiMessage('work.startup.failure');});
         reopen.addEventListener('click', () => {
           const root = document.querySelector('[data-testid="approved-workbench-root"]');
           if (draftChanged || root?.dataset.sourceDirty === 'true') {
-            message.textContent = '바꾼 원문을 복사한 뒤 브라우저에서 새로고침해 주세요.';
+            message.dataset.displayKey='work.startup.edited';import('./display_locale.js').then(x=>{message.textContent=x.uiMessage('work.startup.edited');});
             return;
           }
           location.reload();
@@ -641,48 +663,48 @@
       });
     </script>
     <script type="module" src="./display_locale_entry.js"></script>
-    <dialog id="multilang-dialog" class="workbench-drawer multilang-dialog" data-testid="multilang-dialog" aria-label="다국어 소비 패널">
-      <div class="drawer-header"><strong aria-hidden="true">다국어 소비 패널</strong><button type="button" data-testid="multilang-close">닫기</button></div>
+    <dialog id="multilang-dialog" class="workbench-drawer multilang-dialog" data-testid="multilang-dialog" aria-label="다국어 소비 패널" data-display-label-key="compat.multilang.consumer.title">
+      <div class="drawer-header"><strong aria-hidden="true">다국어 소비 패널</strong><button type="button" data-testid="multilang-close" data-display-key="close">닫기</button></div>
       <div data-testid="multilang-root"></div>
     </dialog>
-    <dialog data-testid="authored-project-drawer" aria-label="작성 정체 자료">
-      <h2>작성 정체 자료</h2>
+    <dialog data-testid="authored-project-drawer" aria-label="작성 정체 자료" data-display-label-key="identity">
+      <h2 data-display-key="identity">작성 정체 자료</h2>
       <p>명시적으로 정체를 만들 때만 영구 ID를 만듭니다. 편집·저장·재열기는 ID를 유지하고 명시 복제는 새 ID를 만듭니다. 한 파일이나 여러 모듈의 보개짜임 정의를 소유 모듈과 원문으로 등록합니다. 여러 모듈은 명시한 얽음 뿌리와 쓰임·드러냄으로 연결합니다. 모듈 소유 변경은 아직 지원하지 않습니다.</p>
       <p>작품 ID: <code data-authored-identity>아직 없음</code></p>
       <div>
-        <button type="button" data-authored-create>현재 작품에 정체 만들기</button>
-        <button type="button" data-authored-save>이 기기에 저장</button>
-        <button type="button" data-authored-reopen>저장 자료 다시 열기</button>
-        <button type="button" data-authored-compare-saved>저장 결과 대조</button>
-        <button type="button" data-authored-runtime-save>실행 상태 저장</button>
-        <button type="button" data-authored-runtime-reopen>실행 상태 다시 열기</button>
-        <button type="button" data-authored-close>닫기</button>
+        <button type="button" data-authored-create data-display-key="compat.identity.createCurrent">현재 작품에 정체 만들기</button>
+        <button type="button" data-authored-save data-display-key="compat.storage.deviceSave">이 기기에 저장</button>
+        <button type="button" data-authored-reopen data-display-key="work.recovery.open">저장 자료 다시 열기</button>
+        <button type="button" data-authored-compare-saved data-display-key="compat.storage.compareResult">저장 결과 대조</button>
+        <button type="button" data-authored-runtime-save data-display-key="compat.storage.runState.save">실행 상태 저장</button>
+        <button type="button" data-authored-runtime-reopen data-display-key="compat.storage.runState.reopen">실행 상태 다시 열기</button>
+        <button type="button" data-authored-close data-display-key="close">닫기</button>
         <p data-authored-status role="status">한 파일 실행만으로는 영구 정체를 만들지 않습니다.</p>
-        <button type="button" data-authored-runtime-export>저장 실행 파일 내보내기</button>
-        <button type="button" data-authored-clone>새 ID로 복제</button>
-        <button type="button" data-authored-export>파일 내보내기</button>
-        <button type="button" data-authored-import>파일 가져오기</button>
+        <button type="button" data-authored-runtime-export data-display-key="compat.storage.runFile.export">저장 실행 파일 내보내기</button>
+        <button type="button" data-authored-clone data-display-key="compat.identity.cloneNewId">새 ID로 복제</button>
+        <button type="button" data-authored-export data-display-key="compat.file.export">파일 내보내기</button>
+        <button type="button" data-authored-import data-display-key="compat.file.import">파일 가져오기</button>
       </div>
       <div>
         <label>소유 모듈 <input data-authored-module value="앱" aria-label="보개 소유 모듈" /></label>
         <label>소유 원문 <input data-authored-source aria-label="보개 소유 원문 경로" placeholder="비우면 작품의 실행 원문" /></label>
         <label>보개짜임 정의 <input data-authored-composition aria-label="등록할 보개짜임 정의" placeholder="예: 일차함수짜임" /></label>
-        <button type="button" data-authored-register>이 정의를 보개 시작으로 등록</button>
+        <button type="button" data-authored-register data-display-key="compat.view.definition.registerStart">이 정의를 보개 시작으로 등록</button>
       </div>
       <details>
-        <summary>이름·경로를 바꾸고 기존 정체 유지하기</summary>
+        <summary data-display-key="compat.identity.renameMove.help">이름·경로를 바꾸고 기존 정체 유지하기</summary>
         <p>이름 변경은 원문 선언·참조를 먼저 수정하세요. 경로 변경은 아래 경로로 파일을 옮기며, 얽음의 경로 참조는 먼저 수정하세요. 맞지 않으면 저장 자료를 바꾸지 않고 거부합니다.</p>
         <label>바꿀 정의 <select data-authored-rename-target aria-label="정체를 유지할 정의"></select></label>
         <label>새 이름 <input data-authored-new-name aria-label="정의의 새 이름" /></label>
-        <button type="button" data-authored-rename>정체를 유지하여 이름 변경 적용</button>
+        <button type="button" data-authored-rename data-display-key="compat.identity.rename.apply">정체를 유지하여 이름 변경 적용</button>
         <br>
         <label>이전 경로 <input data-authored-old-path aria-label="원문의 이전 경로" /></label>
         <label>새 경로 <input data-authored-new-path aria-label="원문의 새 경로" /></label>
-        <button type="button" data-authored-relocate>정체를 유지하여 경로 변경 적용</button>
+        <button type="button" data-authored-relocate data-display-key="compat.identity.move.apply">정체를 유지하여 경로 변경 적용</button>
       </details>
       <input type="file" accept=".json,application/json" class="hidden-file-input" aria-label="작성 자료 파일" />
       <label>새 버전 저장 구간 (읽기 전용)<br><textarea data-authored-contents readonly rows="12" cols="80" aria-label="작성 정체 저장 구간"></textarea></label>
     </dialog>
-    <dialog class="notebook-dialog" data-testid="math-notebook-dialog" aria-label="탐구 노트"></dialog>
+    <dialog class="notebook-dialog" data-testid="math-notebook-dialog" aria-label="탐구 노트" data-display-label-key="work.tool.notebook"></dialog>
   </body>
 </html>

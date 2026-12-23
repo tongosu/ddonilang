@@ -22,10 +22,11 @@ pub mod seulgi;
 pub mod signals;
 pub mod units;
 pub mod exact_unit;
+pub mod exact_number;
 pub mod binary64;
 pub mod warp;
 
-pub use ddonirang_numeric::{exact_decimal, saved_rational};
+pub use ddonirang_numeric::{exact_decimal, exact_statistics, saved_rational};
 
 pub use alrim::{
     AlrimHandler, AlrimLogEntry, AlrimLogger, AlrimLoop, VecAlrimLogger, ALRIM_MAX_PASSES,

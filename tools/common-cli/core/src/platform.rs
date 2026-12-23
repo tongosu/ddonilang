@@ -1,5 +1,5 @@
 use core::cmp::Ordering;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use blake3::hash;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,10 @@ trait CanonOutput {
     fn extend_from_slice(&mut self, bytes:&[u8]);
     fn bytes_value(&mut self, value:&crate::bytes::ByteSequence);
     fn rational_value(&mut self,value:&crate::saved_rational::NormalizedRationalValueV1);
+    fn compact_exact_value(&mut self, _value: &crate::saved_rational::NormalizedRationalValueV1,
+        _kind: ddonirang_numeric::exact_components::ExactKind, _dimension: Option<crate::units::UnitDim>) -> bool { false }
+    fn compact_fixed_integer(&mut self, _value: Fixed64) -> bool { false }
+    fn compact_nominal(&mut self, _value: &crate::nominal::NominalSlotTableV1) -> bool { false }
     fn available(&self)->bool {true}
     fn children(&mut self, _count:usize)->bool {true}
 }
@@ -53,6 +57,100 @@ impl CanonOutput for CanonByteCount {
     }
 }
 
+/// Product save-only projection. The world/state/key canonical encoder above
+/// retains its existing bytes. Version 1 of tag 0x18 identifies the approved
+/// exact component wire, separately from the old rational and integer tags.
+pub const COMPACT_EXACT_RESOURCE_TAG: u8 = 0x18;
+pub const COMPACT_EXACT_RESOURCE_VERSION: u16 = 1;
+
+struct CompactSavedOutput<'a> {
+    bytes: Vec<u8>,
+    limit: usize,
+    remaining_nodes: usize,
+    materialized_limit: u64,
+    error: Option<ddonirang_numeric::exact_components::ComponentError>,
+    small_positions: &'a BTreeSet<usize>,
+    fixed_ordinal: usize,
+    matched_small: usize,
+    nominal_bodies: Option<&'a BTreeMap<[u8;32], Vec<u8>>>,
+}
+
+impl CompactSavedOutput<'_> {
+    fn append(&mut self, bytes: &[u8]) {
+        use ddonirang_numeric::exact_components::ComponentError;
+        if self.error.is_some() { return; }
+        if self.bytes.len().checked_add(bytes.len()).is_none_or(|next| next > self.limit)
+            || self.bytes.try_reserve(bytes.len()).is_err() {
+            self.error = Some(ComponentError::Limit);
+            return;
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+}
+
+impl CanonOutput for CompactSavedOutput<'_> {
+    fn push(&mut self, byte: u8) { self.append(&[byte]); }
+    fn extend_from_slice(&mut self, bytes: &[u8]) { self.append(bytes); }
+    fn bytes_value(&mut self, value: &crate::bytes::ByteSequence) {
+        if value.storage_frame_byte_length() > self.limit.saturating_sub(self.bytes.len()) {
+            self.error = Some(ddonirang_numeric::exact_components::ComponentError::Limit);
+            return;
+        }
+        self.append(&value.storage_frame());
+    }
+    fn rational_value(&mut self, value: &crate::saved_rational::NormalizedRationalValueV1) {
+        value.write_canonical_projection(|part| self.append(part));
+    }
+    fn compact_exact_value(&mut self, value: &crate::saved_rational::NormalizedRationalValueV1,
+        kind: ddonirang_numeric::exact_components::ExactKind, dimension: Option<crate::units::UnitDim>) -> bool {
+        use ddonirang_numeric::exact_components::{ComponentError, ExactComponents, ExactKind};
+        let encode = || {
+            let framing = 1 + 2 + 1 + 8 + dimension.map_or(0, |_| crate::units::UnitDim::AXIS_COUNT);
+            let remaining = self.limit.checked_sub(self.bytes.len()).and_then(|n| n.checked_sub(framing))
+                .ok_or(ComponentError::Limit)?;
+            ExactComponents::from_ratio_bounded(kind, value.ratio(), self.materialized_limit)?
+                .encode_for_storage(remaining as u64, self.materialized_limit)
+        };
+        match encode() {
+            Ok(payload) => {
+                self.push(COMPACT_EXACT_RESOURCE_TAG);
+                self.append(&COMPACT_EXACT_RESOURCE_VERSION.to_le_bytes());
+                self.push(if dimension.is_some() { 2 } else if kind == ExactKind::Integer { 0 } else { 1 });
+                if let Some(dimension) = dimension { self.append(&dimension.exponents().map(|axis| axis as u8)); }
+                push_bytes(self, &payload);
+            }
+            Err(error) => self.error = Some(error),
+        }
+        true
+    }
+    fn compact_fixed_integer(&mut self, value: Fixed64) -> bool {
+        use ddonirang_numeric::exact_components::{ComponentError, ExactKind};
+        let ordinal = self.fixed_ordinal;
+        self.fixed_ordinal += 1;
+        if !self.small_positions.contains(&ordinal) { return false; }
+        self.matched_small += 1;
+        if value.frac_part() != 0 { self.error = Some(ComponentError::NonCanonical); return true; }
+        match crate::saved_rational::NormalizedRationalValueV1::from_parts(value.int_part().into(), 1.into()) {
+            Ok(ratio) => self.compact_exact_value(&ratio, ExactKind::Integer, None),
+            Err(_) => { self.error = Some(ComponentError::NonCanonical); true }
+        }
+    }
+    fn compact_nominal(&mut self, value: &crate::nominal::NominalSlotTableV1) -> bool {
+        let Some(body) = self.nominal_bodies.and_then(|bodies| bodies.get(blake3::hash(value.canonical_body()).as_bytes())) else {
+            return false;
+        };
+        self.append(body);
+        true
+    }
+    fn available(&self) -> bool { self.error.is_none() }
+    fn children(&mut self, count: usize) -> bool {
+        match self.remaining_nodes.checked_sub(count) {
+            Some(remaining) => self.remaining_nodes = remaining,
+            None => self.error = Some(ddonirang_numeric::exact_components::ComponentError::Limit),
+        }
+        self.error.is_none()
+    }
+}
 #[cfg(test)]
 #[test]
 fn bounded_canonical_count_uses_the_existing_value_writer() {
@@ -352,6 +450,8 @@ pub enum ResourceValue {
     SubjectPayloadV1(std::sync::Arc<crate::nominal::NominalSlotTableV1>),
     /// Genuine immutable numeric owner. Raw Map/JSON shapes cannot create it.
     RationalV1(std::sync::Arc<crate::saved_rational::NormalizedRationalValueV1>),
+    IntegerV1(std::sync::Arc<crate::saved_rational::NormalizedLargeIntegerV1>),
+    ExactNumberV1(std::sync::Arc<crate::exact_number::ExactNumberValueV1>),
     /// VC13 approved saved carrier. Types are supplied by the source owner,
     /// never inferred from scalar value shapes by the persistence adapter.
     Tuple { element_types: Vec<RecordFieldType>, items: Vec<ResourceValue> },
@@ -552,6 +652,8 @@ impl Clone for ResourceValue {
                     Self::RegisteredAtom(value) => built.push(Self::RegisteredAtom(value.clone())),
                     Self::BasicTensorV1(value) => built.push(Self::BasicTensorV1(value.clone())),
                     Self::RationalV1(value) => built.push(Self::RationalV1(value.clone())),
+                    Self::IntegerV1(value) => built.push(Self::IntegerV1(value.clone())),
+                    Self::ExactNumberV1(value) => built.push(Self::ExactNumberV1(value.clone())),
                     Self::ExactUnitV1(value) => built.push(Self::ExactUnitV1(value.clone())),
                     Self::Binary64V1(value) => built.push(Self::Binary64V1(*value)),
                     Self::None => built.push(Self::None), Self::Bool(value) => built.push(Self::Bool(*value)),
@@ -606,6 +708,8 @@ impl PartialEq for ResourceValue {
                 (Self::ResourceHandle(a), Self::ResourceHandle(b)) if a == b => {}
                 (Self::BasicTensorV1(a), Self::BasicTensorV1(b)) if a == b => {}
                 (Self::RationalV1(a),Self::RationalV1(b)) if a==b => {}
+                (Self::IntegerV1(a),Self::IntegerV1(b)) if a==b => {}
+                (Self::ExactNumberV1(a),Self::ExactNumberV1(b)) if a==b => {}
                 (Self::ExactUnitV1(a), Self::ExactUnitV1(b)) if a == b => {}
                 (Self::Binary64V1(a), Self::Binary64V1(b)) if a == b => {}
                 (Self::RegisteredAtom(a), Self::RegisteredAtom(b)) if a == b => {}
@@ -850,6 +954,14 @@ impl ResourceValue {
                 let mut bytes=Vec::new();value.encode_canon(&mut bytes);
                 format!("rational-v1:{}",crate::commit_canon::carrier_base64url(&bytes))
             }
+            ResourceValue::IntegerV1(_) => {
+                let mut bytes=Vec::new();value.encode_canon(&mut bytes);
+                format!("integer-v1:{}",crate::commit_canon::carrier_base64url(&bytes))
+            }
+            ResourceValue::ExactNumberV1(_) => {
+                let mut bytes = Vec::new(); value.encode_canon(&mut bytes);
+                format!("exact-number-v1:{}", crate::commit_canon::carrier_base64url(&bytes))
+            }
             ResourceValue::None => "없음".to_string(),
             ResourceValue::Bool(true) => "참".to_string(),
             ResourceValue::Bool(false) => "거짓".to_string(),
@@ -920,6 +1032,106 @@ impl ResourceValue {
         self.canonical_measure(limit,node_budget).map(|measure|measure.0)
     }
 
+    /// Saved resource values use the compact exact wire only in the versioned
+    /// save owner. Logical state hashes and ordinary canonical carriers use
+    /// encode_canon and never infer a type from a numeric magnitude.
+    pub fn encode_saved_components(&self, limit: usize, node_budget: usize, materialized_limit: u64)
+        -> Result<Vec<u8>, ddonirang_numeric::exact_components::ComponentError> {
+        self.encode_typed_saved_components(limit,node_budget,materialized_limit,&BTreeSet::new())
+    }
+
+    /// Only source-proven Fixed64 leaves use the saved integer carrier.
+    /// Positions are ordinals among Fixed64 leaves of the canonical value traversal.
+    pub fn encode_typed_saved_components(&self, limit: usize, node_budget: usize, materialized_limit: u64,
+        small_positions: &BTreeSet<usize>) -> Result<Vec<u8>, ddonirang_numeric::exact_components::ComponentError> {
+        self.encode_typed_saved_components_with_nominals(limit,node_budget,materialized_limit,small_positions,None)
+    }
+
+    /// Save-only nominal bodies are derived and verified by the catalog owner.
+    pub fn encode_typed_saved_components_with_nominals(&self, limit: usize, node_budget: usize, materialized_limit: u64,
+        small_positions: &BTreeSet<usize>, nominal_bodies: Option<&BTreeMap<[u8;32], Vec<u8>>>)
+        -> Result<Vec<u8>, ddonirang_numeric::exact_components::ComponentError> {
+        use ddonirang_numeric::exact_components::ComponentError;
+        let mut output = CompactSavedOutput { bytes: Vec::new(), limit,
+            remaining_nodes: node_budget.checked_sub(1).ok_or(ComponentError::Limit)?,
+            materialized_limit, error: None, small_positions, fixed_ordinal: 0, matched_small: 0, nominal_bodies };
+        self.encode_into(&mut output);
+        match output.error {
+            Some(error) => Err(error),
+            None if output.matched_small != small_positions.len() => Err(ComponentError::NonCanonical),
+            None => Ok(output.bytes),
+        }
+    }
+
+    /// Find saved-integer positions from the actual source type, without
+    /// inferring integer identity from a Fixed64 magnitude or a sibling value.
+    pub fn saved_small_integer_positions(&self, kind: &RecordFieldType) -> BTreeSet<usize> {
+        self.saved_small_integer_layout(Some(kind)).1
+    }
+
+    /// Counts the physical Fixed64 leaves as well as the proven integer subset.
+    pub fn saved_small_integer_layout(&self, kind: Option<&RecordFieldType>) -> (usize, BTreeSet<usize>) {
+        self.saved_small_integer_layout_with_records(kind, |_| false)
+    }
+
+    /// A caller with the checked source may independently admit a recorded
+    /// record schema even when the enclosing slot has no concrete type.
+    pub fn saved_small_integer_layout_with_records(&self, kind: Option<&RecordFieldType>,
+        mut admits_record: impl FnMut(&BTreeMap<String, RecordFieldType>) -> bool) -> (usize, BTreeSet<usize>) {
+        fn applied<'a>(kind: Option<&'a RecordFieldType>, expected: &str, arity: usize) -> Option<&'a [RecordFieldType]> {
+            match kind {
+                Some(RecordFieldType::Applied { name, args }) if name == expected && args.len() == arity => Some(args),
+                _ => None,
+            }
+        }
+        let mut pending = vec![(self, kind)];
+        let mut positions = BTreeSet::new();
+        let mut ordinal = 0;
+        while let Some((value, kind)) = pending.pop() {
+            match value {
+                Self::Fixed64(_) => {
+                    if matches!(kind, Some(RecordFieldType::Named { name }) if name == "바른수") { positions.insert(ordinal); }
+                    ordinal += 1;
+                }
+                Self::List(items) => {
+                    let element = applied(kind, "차림", 1).map(|args| &args[0]);
+                    pending.extend(items.iter().rev().map(|item| (item, element)));
+                }
+                Self::Set(items) => {
+                    let element = applied(kind, "모음", 1).map(|args| &args[0]);
+                    pending.extend(items.values().rev().map(|item| (item, element)));
+                }
+                Self::Tuple { items, .. } => {
+                    let types = match kind { Some(RecordFieldType::Tuple { items: types }) if types.len() == items.len() => Some(types), _ => None };
+                    pending.extend(items.iter().enumerate().rev().map(|(index, item)| (item, types.map(|types| &types[index]))));
+                }
+                Self::Record { field_types, fields } => {
+                    let types = match kind {
+                        Some(RecordFieldType::Record { fields }) => Some(fields),
+                        _ if field_types.keys().eq(fields.keys()) && admits_record(field_types) => Some(field_types),
+                        _ => None,
+                    };
+                    pending.extend(fields.iter().rev().map(|(name, item)| (item, types.and_then(|types| types.get(name)))));
+                }
+                Self::Map(entries) => {
+                    if let Some((_, _, ordered)) = Self::stream_v1_oldest_to_newest(entries) {
+                        // Its canonical value traversal contains only the live stream elements.
+                        pending.extend(ordered.into_iter().rev().map(|item| (item, None)));
+                        continue;
+                    }
+                    let types = applied(kind, "짝맞춤", 2);
+                    for entry in entries.values().rev() {
+                        pending.push((&entry.value, types.map(|types| &types[1])));
+                        pending.push((&entry.key, types.map(|types| &types[0])));
+                    }
+                }
+                // Nominal slots and tensors are opaque, independently sealed carriers.
+                _ => {}
+            }
+        }
+        (ordinal, positions)
+    }
+
     pub fn canonical_measure(&self, limit:usize, node_budget:usize)->Option<(usize,usize)> {
         let mut count=CanonByteCount {length:0,limit,remaining_nodes:node_budget.checked_sub(1)?,failed:false};
         self.encode_into(&mut count);
@@ -950,11 +1162,11 @@ impl ResourceValue {
             }
             ResourceValue::NominalValueV1(value) => {
                 if !out.children(value.node_count()-1) { return; }
-                out.push(0x11); out.extend_from_slice(value.canonical_body());
+                out.push(0x11); if !out.compact_nominal(value) { out.extend_from_slice(value.canonical_body()); }
             }
             ResourceValue::SubjectPayloadV1(value) => {
                 if !out.children(value.node_count()-1) { return; }
-                out.push(0x13); out.extend_from_slice(value.canonical_body());
+                out.push(0x13); if !out.compact_nominal(value) { out.extend_from_slice(value.canonical_body()); }
             }
             ResourceValue::SubjectHandleV1(value) => {
                 out.push(0x12); out.extend_from_slice(&1u16.to_le_bytes());
@@ -983,7 +1195,26 @@ impl ResourceValue {
             }
             ResourceValue::Bytes(value) => { out.push(0x0c); out.bytes_value(value); }
             ResourceValue::BasicTensorV1(carrier) => { out.push(0x0e); out.extend_from_slice(carrier); }
-            ResourceValue::RationalV1(value) => out.rational_value(value),
+            ResourceValue::RationalV1(value) => {
+                use ddonirang_numeric::exact_components::ExactKind;
+                if !out.compact_exact_value(value, ExactKind::Rational, None) { out.rational_value(value); }
+            },
+            ResourceValue::IntegerV1(value) => {
+                use crate::saved_rational::NormalizedLargeIntegerV1 as Integer;
+                use ddonirang_numeric::exact_components::ExactKind;
+                if !out.compact_exact_value(value.saved_value(), ExactKind::Integer, None) {
+                    out.push(Integer::RESOURCE_TAG);
+                    out.extend_from_slice(&Integer::RESOURCE_VERSION.to_le_bytes());
+                    out.rational_value(value.saved_value());
+                }
+            },
+            ResourceValue::ExactNumberV1(value) => {
+                use crate::exact_number::ExactNumberValueV1 as Exact;
+                out.push(Exact::RESOURCE_TAG);
+                out.extend_from_slice(&value.resource_version().to_le_bytes());
+                if !value.dim().is_dimensionless() { out.extend_from_slice(&value.dim().exponents().map(|axis| axis as u8)); }
+                push_bytes(out, value.payload());
+            }
             ResourceValue::Binary64V1(value) => {
                 use crate::binary64::Binary64Value;
                 out.push(Binary64Value::RESOURCE_TAG);
@@ -993,10 +1224,13 @@ impl ResourceValue {
             }
             ResourceValue::ExactUnitV1(value) => {
                 use crate::exact_unit::ExactUnitValue;
-                out.push(ExactUnitValue::RESOURCE_TAG);
-                out.extend_from_slice(&ExactUnitValue::RESOURCE_VERSION.to_le_bytes());
-                out.extend_from_slice(&value.dim().exponents().map(|axis| axis as u8));
-                out.rational_value(value.saved_magnitude());
+                use ddonirang_numeric::exact_components::ExactKind;
+                if !out.compact_exact_value(value.saved_magnitude(), ExactKind::Rational, Some(value.dim())) {
+                    out.push(ExactUnitValue::RESOURCE_TAG);
+                    out.extend_from_slice(&ExactUnitValue::RESOURCE_VERSION.to_le_bytes());
+                    out.extend_from_slice(&value.dim().exponents().map(|axis| axis as u8));
+                    out.rational_value(value.saved_magnitude());
+                }
             }
             ResourceValue::Record { field_types, fields } => {
                 if !out.children(fields.len().saturating_add(field_types.len())){return;}
@@ -1021,8 +1255,10 @@ impl ResourceValue {
                 out.push(if *value { 1 } else { 0 });
             }
             ResourceValue::Fixed64(value) => {
-                out.push(0x02);
-                out.extend_from_slice(&value.raw_i64().to_le_bytes());
+                if !out.compact_fixed_integer(*value) {
+                    out.push(0x02);
+                    out.extend_from_slice(&value.raw_i64().to_le_bytes());
+                }
             }
             ResourceValue::Unit(value) => {
                 out.push(0x03);
@@ -1188,6 +1424,8 @@ impl StateHash {
 pub struct SubjectWorldStateV1 {
     pub subject_values: Vec<u8>,
     pub subject_custody: Vec<u8>,
+    // Presentation metadata is sealed independently of canonical subject bytes.
+    pub subject_display_intents: Option<Vec<u8>>,
     pub temporary_scope: Option<crate::nominal::TemporarySubjectScope>,
 }
 
@@ -1340,6 +1578,11 @@ impl NuriWorld {
             .iter()
             .map(|(k, v)| (k.clone(), *v))
             .collect()
+    }
+
+    /// Borrow the resource values for read-only structural proof traversals.
+    pub fn resource_value_iter(&self) -> impl Iterator<Item=(&str, &ResourceValue)> {
+        self.resources_value.iter().map(|(name,value)|(name.as_str(),value))
     }
 
     pub fn resource_value_entries(&self) -> Vec<(String, ResourceValue)> {

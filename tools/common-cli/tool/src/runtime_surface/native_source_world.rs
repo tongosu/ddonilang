@@ -221,7 +221,7 @@ fn save_continued_source_world_with_adapter(artifact:&str,parent:&[u8],revision:
         Some((run.execution.runner,run.age)),Some(layout.world))?;
     run.execution=execution;run.rows.extend(rows);
     let artifact=run.execution.export_continued_artifact_native_complete(&owned,revision,next)?;
-    let world=complete::encode_owned_world_candidate_with_source(run.execution.world.world(),context.pesi().as_raw(),run.execution.next_tick,&owned).map_err(reject)?;
+    let world=complete::encode_owned_world_candidate_with_source(run.execution.world.world(),context.pesi().as_raw(),run.execution.next_tick,&owned,run.execution.runner.saved_tuple_restore_plan().as_ref()).map_err(reject)?;
     let frame=crate::unit_wire::check_complete_state_frame_v1(&world,context.pesi().as_raw()).map_err(reject)?;
     let next_bytes=attachment::check_bytes(artifact.as_bytes())?;
     let next_context=attachment::check_saved_revision_context_with_frame(&next_bytes,&owned,revision,next,frame)?;
@@ -328,17 +328,18 @@ impl NativeFirstSourceWorldExecution {
             .map_err(|cause|format!("E_SOURCE_FIRST_WORLD_FRAME: {cause:?}"))?;
         let catalog=self.run.owned.registration().map(|registration|registration.saved_nominal_catalog(&self.run.owned)).transpose()?;
         let plan=self.run.execution.runner.saved_tuple_restore_plan();
-        let projection=self.run.summary.pointer("/engine_state/state/snapshot_v2/resources")
+        let artifact=self.run.export_saved_artifact_native_complete(parent,revision)?;
+        let checked=crate::unit_wire::project_runtime_attachment::check_bytes(artifact.as_bytes())?;
+        let source=crate::unit_wire::project_runtime_attachment::check_saved_revision_context_with_frame(
+            &checked,&self.run.owned,parent,revision,frame)?;
+        let runtime=source.parse_runtime()?;
+        let projection=runtime.pointer("/state/snapshot_v2/resources")
             .ok_or("E_SOURCE_FIRST_WORLD_FRAME: 자원 투영이 없습니다")?;
         let staged=crate::unit_wire::stage_resource_snapshot_with_complete_frame(
             projection,&frame,plan.as_ref(),catalog.as_ref())?;
         if staged.state_hash()!=self.run.execution.world.state_hash(){
             return Err("E_SOURCE_FIRST_WORLD_FRAME: 실행 세계와 저장 공급이 다릅니다".into());
         }
-        let artifact=self.run.export_saved_artifact_native_complete(parent,revision)?;
-        let checked=crate::unit_wire::project_runtime_attachment::check_bytes(artifact.as_bytes())?;
-        let source=crate::unit_wire::project_runtime_attachment::check_saved_revision_context_with_frame(
-            &checked,&self.run.owned,parent,revision,frame)?;
         let request=ActualPreparedRequestV1::from_general(&self.run,&source,parent,revision)?;
         self.session.permit.check_actual_world_request(&self.session.adapter,&source,&request)
             .map_err(|cause|format!("E_SOURCE_FIRST_WORLD_BINDING: {cause:?}"))?;
@@ -578,7 +579,7 @@ mod tests {
         assert!(run.execution.export_continued_artifact(&run.owned,&[2],&[3]).unwrap_err().contains("SUBJECT_RUNTIME_CONTEXT_REQUIRED"));
         let next=run.execution.export_continued_artifact_native_complete(&run.owned,&[2],&[3]).unwrap();
         let pesi=crate::project_snapshot_identity::current::issue_saved_local_project(&run.owned).unwrap();
-        let world=complete::encode_owned_world_candidate_with_source(run.execution.world.world(),pesi.pesi().as_raw(),run.execution.next_tick,&run.owned).unwrap();
+        let world=complete::encode_owned_world_candidate_with_source(run.execution.world.world(),pesi.pesi().as_raw(),run.execution.next_tick,&run.owned,run.execution.runner.saved_tuple_restore_plan().as_ref()).unwrap();
         let frame=crate::unit_wire::check_complete_state_frame_v1(&world,pesi.pesi().as_raw()).unwrap();
         let next_bytes=attachment::check_bytes(next.as_bytes()).unwrap();
         let next_context=attachment::check_saved_revision_context_with_frame(&next_bytes,&run.owned,&[2],&[3],frame).unwrap();
@@ -665,6 +666,59 @@ mod tests {
             let result=resume_first_saved_source_world_native(input[key].as_str().unwrap(),&[parent],&[revision],root,locator,0);
             let error=result.unwrap_err();assert!(error.contains("E_SOURCE_WORLD_COLD_ADMISSION"),"{error}");
             println!("M2_COLD_REJECTED {key}: {error}");
+        }
+    }
+    #[test]
+    fn vc04_compact_subject_slots_restore_the_same_protected_world(){
+        use sha2::{Digest,Sha256};
+        let cases=[
+            "병사:임자 := { 번호:바른수. 비율:나눔수. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 표적 <- (번호=-2000,비율=1/3)인 병사. 횟수 보여주기. }. }.",
+            "수치표:이름씨 := { 번호:바른수. 자료:(바른수)차림. }. 병사:임자 := { 번호:바른수. 비율:나눔수. 이름표:수치표. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 표적 <- (번호=-2000,비율=1/3,이름표=(번호=2147483648,자료=차림[-1,0,2000])인 수치표)인 병사. 횟수 보여주기. }. }.",
+        ];
+        for source in cases {
+            let (root,_,saved)=fixture(source);let locator=saved.grant_locator.as_deref().unwrap();
+            let execution=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap()
+                .execute(1,0,None,None).unwrap();
+            let owned=&execution.run.owned;
+            let world=execution.run.execution.world.world();
+            let logical=world.subject_world().unwrap();
+            let pesi=crate::project_snapshot_identity::current::issue_saved_local_project(owned).unwrap();
+            let catalog=owned.registration().unwrap().saved_nominal_catalog(owned).unwrap();
+            let frame_bytes=execution.run.encode_world_frame().unwrap();
+            let frame=crate::unit_wire::check_complete_state_frame_v1(&frame_bytes,pesi.pesi().as_raw()).unwrap();
+            let marker=b"DDN-SUBJECT-COMPONENTS\0\x01";
+            assert!(frame.subjects.starts_with(marker));
+            assert_ne!(frame.subjects,logical.subject_values);
+            assert_eq!(frame.subject_custody,logical.subject_custody);
+            let tables=frame.decode_value_tables_with_catalog(Some(&catalog)).unwrap();
+            assert_eq!(tables.subjects.len(),1);
+            assert_eq!(tables.subject_custody.as_ref().unwrap().next_subject_ordinal,1);
+            let payload=&tables.subjects.values().next().unwrap().value;
+            let logical_payload=match payload{ddonirang_core::platform::ResourceValue::SubjectPayloadV1(table)=>table.canonical_body(),_=>panic!("subject payload required")};
+            assert_eq!(&logical.subject_values[49..],logical_payload);
+            assert!(frame.decode_value_tables().is_err());
+            let mut wrong=frame.subjects.to_vec();wrong[marker.len()+8]^=1;
+            let forged=crate::unit_wire::CompleteStateFrameV1{subjects:&wrong,..frame};
+            assert!(forged.decode_value_tables_with_catalog(Some(&catalog)).is_err());
+            let wrong_version=crate::unit_wire::CompleteStateFrameV1{subjects:&frame.subjects[marker.len()..],..frame};
+            assert!(wrong_version.decode_value_tables_with_catalog(Some(&catalog)).is_err());
+            let plan=execution.run.execution.runner.saved_tuple_restore_plan();
+            let mut projection=json!({"resources":serialize_world_resources_snapshot(world)});
+            crate::unit_wire::display_intent::attach_world_record(&mut projection,world,plan.as_ref(),Some(owned)).unwrap();
+            let restored=crate::unit_wire::stage_resource_snapshot_with_complete_frame(&projection["resources"],&frame,plan.as_ref(),Some(&catalog)).unwrap();
+            assert_eq!(restored.subject_world(),world.subject_world());
+            assert_eq!(restored.state_hash(),world.state_hash());
+            println!("COMPACT_SUBJECT source_sha256={} physical_sha256={} logical_sha256={} physical={} logical={} state_hash={}",
+                hex::encode(Sha256::digest(source.as_bytes())),hex::encode(Sha256::digest(frame.subjects)),hex::encode(Sha256::digest(&logical.subject_values)),
+                ddonirang_core::commit_canon::carrier_base64url(frame.subjects),ddonirang_core::commit_canon::carrier_base64url(&logical.subject_values),world.state_hash().to_hex());
+            let baseline=run_general_input_prefix_from_owned_with_subject(owned.clone(),&owned.project().save().unwrap(),2,0,None,None,
+                crate::ddn_runtime::default_age_target(),execution.run.construction.subject_bootstrap.as_ref(),None).unwrap();
+            let retained=execution.prepare(&[2]).unwrap().write_prepared().unwrap().commit().unwrap();
+            let artifact=retained.saved_runtime_artifact().unwrap().to_owned();drop(retained);
+            let cold=resume_first_saved_source_world_native(&artifact,&[1],&[2],&root,locator,1).unwrap();
+            assert_eq!(cold["state_hash"],baseline.summary["state_hash"]);
+            assert_eq!(cold["output_display"]["texts"],baseline.summary["output_log_texts"]);
+            println!("COMPACT_SUBJECT_REOPEN source_sha256={} artifact_sha256={} state_hash={}",hex::encode(Sha256::digest(source.as_bytes())),hex::encode(Sha256::digest(artifact.as_bytes())),cold["state_hash"]);
         }
     }
     #[test]
@@ -773,7 +827,7 @@ mod tests {
         assert_eq!(guarded.world().get_resource_value("표적"),world.get_resource_value("표적"));
         // The resource-only codec must refuse, not silently erase this lane.
         let pesi=crate::project_snapshot_identity::current::issue_saved_local_project(owned).unwrap();
-        assert!(crate::unit_wire::resumable_complete_state::encode_resource_only_world_candidate(world,pesi.pesi().as_raw(),1).is_err());
+        assert!(crate::unit_wire::resumable_complete_state::encode_resource_only_world_candidate(world,pesi.pesi().as_raw(),1,None).is_err());
         let encoded=execution.run.encode_world_frame().unwrap();
         let frame=crate::unit_wire::check_complete_state_frame_v1(&encoded,pesi.pesi().as_raw()).unwrap();
         let tables=frame.decode_value_tables_with_catalog(Some(&catalog)).unwrap();
@@ -781,15 +835,19 @@ mod tests {
         assert_eq!(tables.subjects.len(),1);assert_eq!(tables.subject_custody.as_ref().unwrap().next_subject_ordinal,1);
         assert_eq!(tables.resources.get("표적"),world.get_resource_value("표적").as_ref());
         assert_eq!(tables.resources.get("복제"),tables.resources.get("표적"));
-        let projection=serialize_world_resources_snapshot(world);
+        let plan=execution.run.execution.runner.saved_tuple_restore_plan();
+        let live_projection=serialize_world_resources_snapshot(world);
+        let mut saved_projection=json!({"resources":live_projection});
+        crate::unit_wire::display_intent::attach_world_record(&mut saved_projection,world,plan.as_ref(),Some(&execution.run.owned)).unwrap();
+        let projection=&saved_projection["resources"];
         let restored=crate::unit_wire::stage_resource_snapshot_with_complete_frame(
-            &projection,&frame,None,Some(&catalog)).unwrap();
+            projection,&frame,plan.as_ref(),Some(&catalog)).unwrap();
         assert_eq!(restored.state_hash(),world.state_hash());
         assert_eq!(restored.subject_world(),world.subject_world());
         let mut missing_alias=projection.clone();
         missing_alias["value_det"].as_object_mut().unwrap().remove("복제");
         assert!(crate::unit_wire::stage_resource_snapshot_with_complete_frame(
-            &missing_alias,&frame,None,Some(&catalog)).is_err());
+            &missing_alias,&frame,plan.as_ref(),Some(&catalog)).is_err());
         assert_eq!(world.state_hash(),before_hash,"failed pair cannot mutate the actual source world");
         let descriptor=execution.run.source_rebuild_descriptor_supply().unwrap();
         let rebuilt=crate::unit_wire::resumable_complete_state::rebuild_source_descriptor_candidate(&descriptor,owned).unwrap();
@@ -1017,6 +1075,32 @@ mod tests {
     fn vc04_tuple_rational_nominal_world_actual_cold(){
         let source="명찰:이름씨 := { 이름:글. }. 쌍명찰:이름씨 := { 짝:(나눔수,명찰). }. 채비 { 이름표:쌍명찰 := (짝=(1 / 3,(이름=\"처음\")인 명찰))인 쌍명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 이름표 <- (짝=(1 / 3,(이름=\"다음마디\")인 명찰))인 쌍명찰. 이름표 보여주기. }. }.";
         assert_nominal_world_actual_cold(source);
+    }
+    #[test]
+    fn vc04_compact_nominal_slots_keep_registered_identity_and_cold_state(){
+        let source="수치표:이름씨 := { 번호:바른수. 비율:나눔수. }. 보관함:이름씨 := { 안:수치표. }. 채비 { 이름표:보관함 := (안=(번호=2000,비율=1/3)인 수치표)인 보관함. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 이름표 보여주기. }. }.";
+        let (root,_,saved)=fixture(source);let locator=saved.grant_locator.as_deref().unwrap();
+        let execution=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap()
+            .execute(1,53,None,None).unwrap();
+        let owned=execution.run.owned.clone();let authored=owned.project().save().unwrap();
+        let baseline=run_general_input_prefix_from_owned(owned.clone(),&authored,2,53,None,None,crate::ddn_runtime::default_age_target()).unwrap();
+        let retained=execution.prepare(&[2]).unwrap().write_prepared().unwrap().commit().unwrap();
+        let artifact=retained.saved_runtime_artifact().unwrap().to_owned();
+        let checked=crate::unit_wire::project_runtime_attachment::check_bytes(artifact.as_bytes()).unwrap();
+        let catalog=owned.registration().unwrap().saved_nominal_catalog(&owned).unwrap();
+        let snapshot=crate::unit_wire::parse_snapshot_json_with_catalog(&checked.resource_snapshot,Some(&catalog)).unwrap();
+        let carrier=&snapshot["value_det"]["이름표"];
+        assert_eq!(carrier["type"],"compact_nominal_v2");
+        assert_eq!(carrier["version"],2);
+        crate::unit_wire::check_compact_nominal_slot_vectors(&catalog,carrier["canonical_base64url"].as_str().unwrap());
+        assert!(crate::unit_wire::parse_snapshot_json(&checked.resource_snapshot).is_err());
+        let mut malformed=carrier.clone();malformed["canonical_sha256"]="0".repeat(64).into();
+        let mut invalid=snapshot.into_parent_value();invalid["value_det"]["이름표"]=malformed;
+        assert!(crate::unit_wire::parse_snapshot_json_with_catalog(&invalid.to_string(),Some(&catalog)).is_err());
+        drop(retained);
+        let cold=resume_first_saved_source_world_native(&artifact,&[1],&[2],&root,locator,1).unwrap();
+        assert_eq!(cold["state_hash"],baseline.summary["state_hash"]);
+        assert_eq!(cold["output_display"]["texts"],baseline.summary["output_log_texts"]);
     }
     #[test]
     fn vc04_tuple_nominal_source_rejects_wrong_arity_order_and_identity(){

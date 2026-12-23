@@ -288,7 +288,7 @@ impl<'a> SubjectReferenceContextV1<'a> {
         Self::from_lifecycle_parts(&custody.world, &custody.rows, None)
     }
 
-    fn from_lifecycle_parts(
+    pub(crate) fn from_lifecycle_parts(
         world: &'a [u8; 32],
         lifecycle: &'a [SavedSubjectRow],
         temporary_scope: Option<&'a ddonirang_core::nominal::TemporarySubjectScope>,

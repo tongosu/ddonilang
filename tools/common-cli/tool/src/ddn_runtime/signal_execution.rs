@@ -1,5 +1,6 @@
 //! Existing evaluator methods moved without changing their bodies.
 use super::{
+    ValueBindings,
     BTreeMap,
     Body,
     DdnRunner,
@@ -10,7 +11,6 @@ use super::{
     Expr,
     ExprKind,
     Fixed64,
-    HashMap,
     HashSet,
     InternalDeliveryEnvelopeSemantic,
     InternalEffectSinkObservation,
@@ -38,7 +38,7 @@ use super::{
 impl<'a> EvalContext<'a> {
     pub(super) fn dispatch_signal_send(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         sender_expr: Option<&Expr>,
         payload_expr: &Expr,
         receiver_expr: &Expr,
@@ -61,7 +61,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn dispatch_async_send(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         sender_expr: Option<&Expr>,
         payload_expr: &Expr,
         receiver_expr: &Expr,
@@ -112,7 +112,7 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    pub(super) fn drain_async_queue(&mut self, locals: &mut HashMap<String, Value>) -> Result<(), EvalError> {
+    pub(super) fn drain_async_queue(&mut self, locals: &mut ValueBindings) -> Result<(), EvalError> {
         if !self.pending_async_signals.begin_drain() {
             return Ok(());
         }
@@ -132,7 +132,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn dispatch_async_to_endpoint(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         signal: PendingAsyncSignal,
     ) -> Result<(), EvalError> {
         let Some(seed) = self.program.functions.get(&signal.receiver_name).cloned() else {
@@ -413,11 +413,16 @@ impl<'a> EvalContext<'a> {
         let input=self.logical_input.clone().ok_or_else(||EvalError::from("E_LOGICAL_INPUT_PROFILE_REQUIRED: 알림 결속에는 논리 입력 프로필이 필요합니다".to_string()))?;
         for channel in bindings.keys() {let _=input.events_for(channel).map_err(|_|EvalError::from("E_LOGICAL_REACTION_CHANNEL: 기록에 결속되지 않은 논리 채널입니다".to_string()))?;}
         self.input_reads.borrow_mut().insert("logical.reactions".into());
-        let mut locals=HashMap::new();
+        let mut locals=ValueBindings::default();
         let result = (|| -> Result<(),EvalError> {
         for (index,event) in input.events().iter().enumerate() {
+            self.work_cost.borrow_mut().charge_element_visits(1)?;
             let Some((alert,receiver,span))=bindings.get(&event.channel) else {continue};
-            self.logical_input = Some(input.at_event_prefix(index+1).map_err(|_| EvalError::from("E_LOGICAL_INPUT_STATE: 반응에는 이전 확정 눌림 상태가 필요합니다".to_string()))?);
+            let prefix = self.logical_input.as_mut().expect("active logical input");
+            let visited = prefix.advance_event_prefix(index + 1).map_err(|_| {
+                EvalError::from("E_LOGICAL_INPUT_STATE: 반응에는 이전 확정 눌림 상태가 필요합니다".to_string())
+            })?;
+            self.work_cost.borrow_mut().charge_element_visits(visited)?;
             let kind=match event.kind {
                 ddonirang_core::input::LogicalInputEventKind::Press=>"누름",
                 ddonirang_core::input::LogicalInputEventKind::Repeat=>"반복",
@@ -446,7 +451,7 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn dispatch_authored_reaction_providers(
-        &mut self,locals:&mut HashMap<String,Value>,signal:&PendingAsyncSignal,body:&Body,
+        &mut self,locals:&mut ValueBindings,signal:&PendingAsyncSignal,body:&Body,
     )->Result<(),EvalError> {
         // RD-293/445: independent candidates against one settled snapshot.
         // This is actual DDN execution, not InternalReactionProgram lowering.
@@ -583,7 +588,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn eval_receive_condition(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         binding: Option<&str>,
         condition: Option<&Expr>,
         bind_payload_direct: bool,
@@ -603,7 +608,7 @@ impl<'a> EvalContext<'a> {
         let restore = binding.map(|name| {
             (
                 name.to_string(),
-                locals.insert(name.to_string(), bound_value),
+                locals.replace(name.to_string(), bound_value),
             )
         });
         let result = condition
@@ -657,7 +662,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn build_signal_payload(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         payload_expr: &Expr,
     ) -> Result<(String, Value), EvalError> {
         let ExprKind::Call { func, args } = &payload_expr.kind else {
@@ -691,7 +696,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn dispatch_signal_to_receiver(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         receiver_name: &str,
         event_kind: &str,
         sender_name: &str,
@@ -750,7 +755,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn eval_receive_stmt(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         binding: Option<&str>,
         condition: Option<&Expr>,
         body: &Body,
@@ -771,7 +776,7 @@ impl<'a> EvalContext<'a> {
         let restore = if let Some(name) = binding {
             Some((
                 name.to_string(),
-                locals.insert(name.to_string(), bound_value),
+                locals.replace(name.to_string(), bound_value),
             ))
         } else {
             None
@@ -790,7 +795,7 @@ impl<'a> EvalContext<'a> {
             if let Some(value) = previous {
                 locals.insert(name, value);
             } else {
-                locals.remove(&name);
+                locals.discard(&name);
             }
         }
         Ok(())

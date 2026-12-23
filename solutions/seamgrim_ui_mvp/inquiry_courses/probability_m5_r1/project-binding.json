@@ -1,0 +1,14 @@
+{
+  "source_profile": "v1-core-v25-logical-alpha2",
+  "input_schema": "course.probability.no-controls@1",
+  "channel_registry": "course.probability.channels@1",
+  "source_revision": "sha256:b076dc5a99c4df40a02166e3d08190fe48bf5466c8fae543a1b0fd29d74d2666",
+  "initial_world": "blake3:352bd266dae53c6e6a29244011cfa029813d0ab8434b2a2b830a487d882832ba",
+  "initial_rng": 7,
+  "recording_policy": "course.probability.recording@1",
+  "integrity_policy": "ddn.logical_input_tape.v1",
+  "madi_hz": 60,
+  "dt_raw": 4294967296,
+  "channels": {},
+  "initial_held": {}
+}

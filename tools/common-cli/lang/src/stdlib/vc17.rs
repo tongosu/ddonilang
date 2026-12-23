@@ -936,6 +936,7 @@ mod tests {
             ),
             captured: Default::default(),
             captured_sources: Default::default(),
+            captured_storage: Default::default(),
             anonymous_target: None,
             named_target: None,
         });
@@ -982,13 +983,16 @@ mod tests {
             ),
         ] {
             let canonical = canon(left);
-            assert_eq!(canonical, canon(right));
+            // Explicit labels preserve authored evaluation order. Each spelling
+            // roundtrips in its own order; normalization must not reorder calls.
+            let reordered = canon(right);
+            assert_ne!(canonical, reordered);
+            assert_eq!(reordered, canon(&reordered));
             assert_eq!(canonical, canon(&canonical));
         }
-        assert!(crate::parse_v25(
-            "(차림=차림[10], 처음=0, 끝=1) 토막내기 보여주기.",
-            "vc17.ddn"
-        )
-        .is_err());
+        // Parsing preserves the authored label. Provider pin resolution owns aliases.
+        let alternate = canon("(차림=차림[10], 처음=0, 끝=1) 토막내기 보여주기.");
+        assert!(alternate.contains("처음="));
+        assert_eq!(alternate, canon(&alternate));
     }
 }

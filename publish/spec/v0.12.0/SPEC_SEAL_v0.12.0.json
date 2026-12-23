@@ -1,0 +1,28 @@
+{
+  "version": "v0.12.0",
+  "status": "CANDIDATE_TRANSITION_REVIEW_PENDING",
+  "internal_normative_basis": [
+    "v25.160.0",
+    "v25.161.0",
+    "v25.162.0",
+    "v25.163.0",
+    "v25.164.0",
+    "v25.165.0",
+    "v25.166.0",
+    "v25.167.0",
+    "v25.168.0",
+    "v25.169.0"
+  ],
+  "manifest_sha256": "22577f71fa6a60273d2b6f035bb9f7d53feb01eee0de5a717a4c78e355b904d6",
+  "inventory_sha256": "868621172535dc462b966e729022b46c61e8e2709712053ee483ade63dabd122",
+  "base_version": "v0.11.0",
+  "base_seal_sha256": "91a3f7ff76ccf7256a8b95f1ea6208119c1ea5bf43d5a996efe9ae67d647ea99",
+  "pre_transition_current_sha256": "6df88c8171ac9d1768482f4a88c00d3c9a3600be0dcb6d3b6354008ece03df55",
+  "current_sha256": "85550a1de47c3e834648db76501d6176e9837451c92053d072371ab9a05d8941",
+  "product_tests": "PRIOR_FIXED_PRODUCT_EVIDENCE_REUSED_NEW_DOCUMENT_TESTS_NOT_RUN",
+  "product_source_commit": "5615f0ca6ebef0b58a09ecc09e3f0cf84fe03dfb",
+  "product_cli_zip_sha256": "5861fdc42f038cd406bd4c2298ef1517ba194a25b81e0e17d2066c09506f0064",
+  "product_web_zip_sha256": "d8d4eb0212217321c1cfaecb036e74be259220501c504bed6d825a213a8046f7",
+  "prior_draft_product_content_review_sha256": "eee263d1fb0977d156559e153a3fef1c91401a8c385cb9a9ed1ec85662d7a052",
+  "public_transition": "NOT_RUN"
+}

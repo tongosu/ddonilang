@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중급 1장 | 포물선 한 번 던지기</title>
+<style>
+body { max-width: 42rem; margin: auto; padding: 1rem; color: #192722; background: #fff; font: 1rem/1.7 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; line-height: 1.3; }
+h2 { font-size: 1.15rem; }
+textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+a { color: #075455; text-underline-offset: .2em; }
+code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius: 4px; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+th,td { padding: .25rem; border: 1px solid #b9c9c1; text-align: left; }
+td input { width: 100%; box-sizing: border-box; font: inherit; }
+</style>
+<main>
+<h1>포물선 한 번 던지기</h1>
+<section id="chapter-goal">
+<h2>이 장에서 만드는 것</h2>
+<p>시각을 넣으면 공의 높이를 돌려주는 셈씨를 하나 만듭니다. 위로 던지는 속도 하나만 바꾸고 같은 시각의 가로 위치와 높이를 견줍니다.</p>
+<pre><code>채비 { 중력:셈수 := 2.0. 비교세로속도:셈수 := 4.0. }.
+(시각:셈수) 비교높이:셈수:셈씨 := { 비교높이 &lt;- 비교세로속도 * 시각 - 중력 * 시각 * 시각 / 2.0. }.
+(2.0) 비교높이 보여주기.</code></pre>
+<p>실행 결과: <samp>4</samp></p>
+<p>위쪽 속도 4m/s로 던진 공은 2초 뒤 높이 4m에 있습니다. 실습 화면의 B가 바로 이 계산을 씁니다. 실습 원문은 그림을 그리는 줄이 많지만, 이 장에서 고치는 곳은 <code>비교세로속도</code> 한 줄입니다.</p>
+</section>
+<section id="chapter-steps">
+<h2>단계별 풀이</h2>
+<h3>1단계. 셈씨로 높이 계산하기</h3>
+<p>위 원문의 둘째 줄이 셈씨입니다. <code>(시각:셈수)</code>는 셈씨가 받는 값이고, <code>비교높이:셈수:셈씨</code>는 셈씨 이름과 돌려줄 값의 씨입니다. 중괄호 안에서 셈씨 이름에 값을 담으면 그 값이 결과가 됩니다. <code>(2.0) 비교높이</code>는 시각 2.0을 넣어 부릅니다. <code>셈수</code>는 소수를 다루는 수 씨입니다. 바꿀 값은 <code>채비</code>에 모았습니다.</p>
+<h3>2단계. 위쪽 속도만 바꾸기</h3>
+<pre><code>채비 { 중력:셈수 := 2.0. 비교세로속도:셈수 := 6.0. }.
+(시각:셈수) 비교높이:셈수:셈씨 := { 비교높이 &lt;- 비교세로속도 * 시각 - 중력 * 시각 * 시각 / 2.0. }.
+(2.0) 비교높이 보여주기.
+(4.0) 비교높이 보여주기.</code></pre>
+<p>실행 결과: <samp>8, 8</samp></p>
+<p><code>4.0</code>을 <code>6.0</code>으로 바꾸면 2초 높이가 4에서 8이 됩니다. 4초 높이도 8입니다. 셈씨 안의 식은 그대로이고, 식이 읽는 값 하나만 바뀌었습니다.</p>
+<h3>3단계. 가로 위치는 왜 그대로일까</h3>
+<pre><code>채비 { 비교가로속도:셈수 := 3.0. }.
+(시각:셈수) 비교가로:셈수:셈씨 := { 비교가로 &lt;- 비교가로속도 * 시각. }.
+(2.0) 비교가로 보여주기.
+(4.0) 비교가로 보여주기.</code></pre>
+<p>실행 결과: <samp>6, 12</samp></p>
+<p>가로 위치를 계산하는 셈씨에는 <code>비교가로속도</code>와 시각만 들어갑니다. 위쪽 속도가 식에 없으므로, 위쪽 속도를 바꿔도 2초 가로 위치는 6m 그대로입니다.</p>
+<h3>4단계. 단위를 붙여 계산하기</h3>
+<pre><code>가로빠르기 := 3@m/s.
+세초 := 3@s.
+가로거리 := 가로빠르기 * 세초.
+(가로거리 == 9@m) 보여주기.
+가로거리 보여주기.</code></pre>
+<p>실행 결과: <samp>참, 9@m</samp></p>
+<p>선택 활동의 원문입니다. <code>3@m/s</code>처럼 수 뒤에 <code>@</code>와 단위를 붙입니다. m/s에 s를 곱하면 s가 지워져 m만 남습니다. 첫 줄은 거리가 9m와 같은지 묻고, 둘째 줄은 거리를 보여 줍니다.</p>
+</section>
+<section id="chapter-think">
+<h2>생각해 볼 것</h2>
+<ol>
+<li>위쪽 속도가 4m/s일 때 4초 높이는 얼마일까요? 2단계 원문에서 속도를 <code>4.0</code>으로 되돌리고 <code>(4.0) 비교높이</code>만 남겨 확인해 보세요. 그때의 가로 위치를 착지 거리라고 할 수 있을까요?</li>
+<li>위쪽 속도가 6m/s이면 4초 높이가 8입니다. 이때의 가로 위치 12m를 착지 거리라고 할 수 있을까요?</li>
+<li>4단계에서 <code>3@s</code>를 <code>2@s</code>로 바꾸면 두 줄은 어떻게 바뀔까요?</li>
+</ol>
+</section>
+<p>위로 더 빠르게 던지면, 같은 시각에 가로로도 더 멀리 갈까요? 공기저항이 없고 같은 높이에서 출발하는 모형에서 위쪽 속도 하나만 바꿉니다.</p>
+<h2>예측</h2>
+<p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>
+<label for="prediction">가로로 3m/s를 그대로 두고, 위로 4m/s에서 6m/s로 바꿉니다. 2초 뒤 가로 위치와 높이는 각각 어떻게 달라질까요?</label>
+<textarea id="prediction" rows="3"></textarea>
+<h2>같은 시각의 두 결과 비교</h2>
+<p><a id="project" href="../inquiry_courses/projectile_p2_r1/index.html?view=student" target="_blank" rel="noopener">셈그림 포물선 실습 열기</a></p>
+<ol>
+<li>실습 탭의 제목은 ‘가로로 더 빠르면 더 오래 날까?’입니다. 여기서는 그 화면을 사용하되, 가로속도는 바꾸지 않습니다. <strong>계산</strong>을 누르고 그림의 마름모 B와 표의 2초·4초 행을 봅니다.</li>
+<li>둘째 줄에서 <code>비교세로속도</code>의 <code>4.0</code>만 <code>6.0</code>으로 바꿉니다. 가로속도와 고른 시각은 그대로 두고 <strong>계산</strong>을 다시 누릅니다.</li>
+<li>이 탭으로 돌아와 표에서 본 값을 적습니다. 위치의 단위는 m입니다.</li>
+</ol>
+<table>
+<thead><tr><th scope="col">B의 처음 위쪽 속도</th><th scope="col">2초 가로 위치</th><th scope="col">2초 높이</th><th scope="col">4초 높이</th></tr></thead>
+<tbody>
+<tr><th scope="row">4m/s</th><td><input id="x1" aria-label="수정 전 2초 가로 위치"></td><td><input id="y1" aria-label="수정 전 2초 높이"></td><td><input id="end1" aria-label="수정 전 4초 높이"></td></tr>
+<tr><th scope="row">6m/s</th><td><input id="x2" aria-label="수정 뒤 2초 가로 위치"></td><td><input id="y2" aria-label="수정 뒤 2초 높이"></td><td><input id="end2" aria-label="수정 뒤 4초 높이"></td></tr>
+</tbody>
+</table>
+<h2>설명과 새 경우</h2>
+<p class="activity-guide">예측과 실제가 같았는지, 달랐다면 왜인지 자기 말로 적습니다. 이어서 조건을 하나 더 바꾼 새 경우를 풀어 봅니다.</p>
+<label for="explanation">왜 같은 시각의 가로 위치는 유지되고 높이는 달라졌나요? 4초 뒤에도 높이가 남아 있다면 그때의 가로 위치를 착지 거리라고 할 수 있을까요?</label>
+<textarea id="explanation" rows="3"></textarea>
+<p>발사 방향만 공정하게 비교하려면 두 경우의 처음 속력을 같게 맞춰야 합니다. 위 실험에서는 전체 속력도 바뀌었으므로 어느 발사각이 가장 멀리 가는지 단정할 수 없습니다.</p>
+<p>이 활동지에 쓴 예측·표·설명은 탭을 열어 둔 동안만 남습니다. 아래 활동을 하기 전에는 필요한 기록을 따로 적어 두세요.</p>
+<details>
+<summary>선택 활동: 바꾼 원문을 보관하고 다시 계산하기</summary>
+<p>설치형 셈그림에서 <strong>원문 보관</strong>을 사용할 수 있을 때만 해 봅니다. 다시 열었을 때 위쪽 속도와 방금 본 표 중 무엇이 돌아올까요? 먼저 예측해 보세요.</p>
+<ol>
+<li>실습 탭에서 B의 위쪽 속도가 <code>6.0</code>인지 확인하고 <strong>원문 보관</strong>을 누릅니다. <strong>원문 보관 완료 · Native 확인</strong>이 표시된 경우에만 다음으로 갑니다. 보관이 확인되지 않으면 원문을 닫지 말고 이 활동을 건너뜁니다.</li>
+<li>셈그림을 정상 종료한 뒤 같은 브라우저 프로필에서 다시 시작합니다. 새로 열린 작업대에서 같은 주소의 포물선 실습으로 들어갑니다. <strong>내 작품</strong>에서 방금 보관한 원문을 골라 <strong>원문 열기</strong>를 누릅니다. 목록에 원문이 없으면 이전 주소로 억지로 돌아가지 말고 여기서 멈춥니다.</li>
+<li><strong>원문만 열림 · 계산 필요</strong>가 표시되면 B의 위쪽 속도와 이전 표가 보이는지 확인합니다. 실습에 들어가는 것만으로는 보관한 원문을 불러온 것이 아닙니다.</li>
+<li><strong>계산</strong>을 눌러 B의 2초·4초 위치를 비교합니다. 돌아온 것은 원문인가요, 이전 계산 결과인가요?</li>
+</ol>
+<p>원문 보관은 이 활동지에 쓴 답이나 이전 그림·표를 저장하는 기능이 아닙니다.</p>
+</details>
+<details>
+<summary>선택 활동: 3초 동안 가로로 간 거리</summary>
+<p>B의 가로속도가 초당 3m로 일정합니다. 3초 동안 가로로 몇 m 움직일까요? 계산 전에 수와 단위를 각각 예상해 보세요.</p>
+<ol>
+<li><a href="포물선_3초가로거리.또니" download>3초 가로 이동 원문 받기</a>로 파일을 내려받습니다.</li>
+<li><a href="../ui/workbench/" target="_blank" rel="noopener">별도 작업대 열기</a>를 고릅니다. 작품 제목 메뉴에서 <strong>파일로 열기</strong>를 눌러 받은 파일을 선택하고, 직접 실행합니다.</li>
+<li>첫 줄은 거리가 <code>9@m</code>과 같은지, 둘째 줄은 실제 거리를 보여 줍니다. <code>m/s</code>에 <code>s</code>를 곱하면 왜 <code>m</code>만 남을까요?</li>
+<li>원문이 보이지 않으면 <strong>원문 중심</strong>을 고릅니다. 시간만 <code>3@s</code>에서 <code>2@s</code>로 바꾸고, 두 줄이 어떻게 바뀔지 예상한 뒤 다시 실행해 보세요.</li>
+</ol>
+<p>이 계산은 같은 시각의 가로 이동만 다룹니다. 공이 땅에 닿는 시각을 계산하거나 포물선 실습의 원문을 바꾸지는 않습니다.</p>
+</details>
+</main>

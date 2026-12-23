@@ -1,7 +1,955 @@
 //! Evaluation context, metering, diagnostics and rollback; implementations moved unchanged.
 use super::*;
 
+
+use crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1 as SliceFailure;
+use crate::unit_wire::resumable_complete_state::{
+    check_paused_locals_positions, encode_paused_locals_with_positions, FrameIntegerPositions, FrameLocalValues,
+};
+use super::value_bridge::{restore_paused_runtime_value_with_source, save_paused_runtime_value};
+use super::paused_view::PausedViewSource;
+
+pub(super) fn encode_scope_type(kind: &TypeRef) -> Result<ResourceValue, SliceFailure> {
+    enum Job<'a> { Type(&'a TypeRef), End(Vec<ResourceValue>, usize) }
+    let marker = |name: &str| ResourceValue::String(name.into());
+    let mut pending = vec![Job::Type(kind)];
+    let mut output = Vec::new();
+    while let Some(job) = pending.pop() {
+        let (header, children) = match job {
+            Job::Type(TypeRef::Named(name)) => (vec![marker("named"), marker(name)], &[][..]),
+            Job::Type(TypeRef::Infer) => (vec![marker("infer")], &[][..]),
+            Job::Type(TypeRef::Applied { name, args }) => (vec![marker("applied"), marker(name)], args.as_slice()),
+            Job::Type(TypeRef::Tuple(items)) => (vec![marker("tuple")], items.as_slice()),
+            Job::Type(TypeRef::Function { params, result }) => {
+                pending.push(Job::End(vec![marker("function")], params.len() + 1));
+                pending.push(Job::Type(result));
+                pending.extend(params.iter().rev().map(Job::Type));
+                continue;
+            }
+            Job::Type(TypeRef::Tensor { element, shape }) => {
+                let shape = ResourceValue::List(shape.iter().map(|axis| slice_index(*axis)).collect());
+                pending.push(Job::End(vec![marker("tensor"), shape], 1));
+                pending.push(Job::Type(element));
+                continue;
+            }
+            Job::Type(_) => return Err(SliceFailure::UnsupportedDurability),
+            Job::End(mut header, count) => {
+                let children = output.split_off(output.len() - count);
+                header.extend(children);
+                output.push(ResourceValue::List(header));
+                continue;
+            }
+        };
+        pending.push(Job::End(header, children.len()));
+        pending.extend(children.iter().rev().map(Job::Type));
+    }
+    output.pop().ok_or(SliceFailure::InvalidInput)
+}
+
+pub(super) fn decode_scope_type(saved: &ResourceValue) -> Result<TypeRef, SliceFailure> {
+    enum Job<'a> {
+        Type(&'a ResourceValue), Applied(String, usize), Tuple(usize), Function(usize), Tensor(Vec<u64>),
+    }
+    let mut pending = vec![Job::Type(saved)];
+    let mut output = Vec::new();
+    while let Some(job) = pending.pop() {
+        match job {
+            Job::Type(ResourceValue::List(fields)) => {
+                let [ResourceValue::String(kind), fields @ ..] = fields.as_slice() else {
+                    return Err(SliceFailure::InvalidInput);
+                };
+                match (kind.as_str(), fields) {
+                    ("named", [ResourceValue::String(name)]) => output.push(TypeRef::Named(name.clone())),
+                    ("infer", []) => output.push(TypeRef::Infer),
+                    ("applied", [ResourceValue::String(name), args @ ..]) => {
+                        pending.push(Job::Applied(name.clone(), args.len()));
+                        pending.extend(args.iter().rev().map(Job::Type));
+                    }
+                    ("tuple", args) => {
+                        pending.push(Job::Tuple(args.len()));
+                        pending.extend(args.iter().rev().map(Job::Type));
+                    }
+                    ("function", [params @ .., result]) => {
+                        pending.push(Job::Function(params.len()));
+                        pending.push(Job::Type(result));
+                        pending.extend(params.iter().rev().map(Job::Type));
+                    }
+                    ("tensor", [ResourceValue::List(shape), element]) => {
+                        let shape = shape.iter().map(read_slice_index).collect::<Result<Vec<_>, _>>()?;
+                        pending.push(Job::Tensor(shape));
+                        pending.push(Job::Type(element));
+                    }
+                    _ => return Err(SliceFailure::InvalidInput),
+                }
+            }
+            Job::Type(_) => return Err(SliceFailure::InvalidInput),
+            Job::Applied(name, len) => {
+                let args = output.split_off(output.len() - len);
+                output.push(TypeRef::Applied { name, args });
+            }
+            Job::Tuple(len) => {
+                let args = output.split_off(output.len() - len);
+                output.push(TypeRef::Tuple(args));
+            }
+            Job::Function(len) => {
+                let result = Box::new(output.pop().ok_or(SliceFailure::InvalidInput)?);
+                let params = output.split_off(output.len() - len);
+                output.push(TypeRef::Function { params, result });
+            }
+            Job::Tensor(shape) => {
+                let element = Box::new(output.pop().ok_or(SliceFailure::InvalidInput)?);
+                output.push(TypeRef::Tensor { element, shape });
+            }
+        }
+    }
+    output.pop().ok_or(SliceFailure::InvalidInput)
+}
+
+fn slice_index(value: u64) -> ResourceValue {
+    ResourceValue::Bytes(ddonirang_core::bytes::ByteSequence::new(value.to_be_bytes().to_vec()))
+}
+
+fn read_slice_index(value: &ResourceValue) -> Result<u64, SliceFailure> {
+    let ResourceValue::Bytes(value) = value else { return Err(SliceFailure::InvalidInput); };
+    Ok(u64::from_be_bytes(value.as_slice().try_into().map_err(|_| SliceFailure::InvalidInput)?))
+}
+
+fn sorted_scope_rows(rows: FrameLocalValues) -> ResourceValue {
+    ResourceValue::List(rows.into_iter().map(|(name, value)| {
+        ResourceValue::List(vec![ResourceValue::String(name), value])
+    }).collect())
+}
+
+fn read_scope_rows<T>(
+    rows: &ResourceValue, mut convert: impl FnMut(&ResourceValue) -> Result<T, SliceFailure>,
+) -> Result<HashMap<String, T>, SliceFailure> {
+    let ResourceValue::List(rows) = rows else { return Err(SliceFailure::InvalidInput); };
+    let mut previous: Option<&str> = None;
+    let mut result = HashMap::new();
+    for row in rows {
+        let ResourceValue::List(fields) = row else { return Err(SliceFailure::InvalidInput); };
+        let [ResourceValue::String(name), value] = fields.as_slice() else { return Err(SliceFailure::InvalidInput); };
+        if name.is_empty() || previous.is_some_and(|key| key >= name.as_str()) {
+            return Err(SliceFailure::InvalidInput);
+        }
+        previous = Some(name);
+        result.insert(name.clone(), convert(value)?);
+    }
+    Ok(result)
+}
+
+
+pub(super) fn encode_binding_type_scope(scope: &BindingTypeScope) -> Result<ResourceValue, SliceFailure> {
+    let rows = scope.iter().map(|(name, (kind, optional))| {
+        let mut fields = vec![encode_scope_type(kind)?, ResourceValue::Bool(*optional)];
+        if let Some(producer) = scope.producer(name) {
+            let encoded = match producer {
+                StorageProducer::Source(node) => slice_index(*node),
+                _ => ResourceValue::List(vec![ResourceValue::String("projection".into()),
+                    ResourceValue::Bytes(ddonirang_core::bytes::ByteSequence::new(
+                        serde_json::to_vec(producer).map_err(|_| SliceFailure::InvalidInput)?))]),
+            };
+            fields.push(encoded);
+        }
+        Ok((name.clone(), ResourceValue::List(fields)))
+    }).collect::<Result<FrameLocalValues, SliceFailure>>()?;
+    Ok(sorted_scope_rows(rows))
+}
+
+pub(super) fn decode_binding_type_scope(saved: &ResourceValue) -> Result<BindingTypeScope, SliceFailure> {
+    let rows = read_scope_rows(saved, |value| {
+        let ResourceValue::List(fields) = value else { return Err(SliceFailure::InvalidInput); };
+        let (kind, optional, producer) = match fields.as_slice() {
+            [kind, ResourceValue::Bool(optional)] => (kind, *optional, None),
+            [kind, ResourceValue::Bool(optional), producer] => {
+                let producer = match producer {
+                    ResourceValue::Bytes(_) => StorageProducer::Source(read_slice_index(producer)?),
+                    ResourceValue::List(fields) => {
+                        let [ResourceValue::String(tag), ResourceValue::Bytes(bytes)] = fields.as_slice()
+                            else { return Err(SliceFailure::InvalidInput); };
+                        if tag != "projection" { return Err(SliceFailure::InvalidInput); }
+                        let producer: StorageProducer = serde_json::from_slice(bytes.as_slice())
+                            .map_err(|_| SliceFailure::InvalidInput)?;
+                        if matches!(producer, StorageProducer::Source(_)) { return Err(SliceFailure::CustodyConflict); }
+                        producer
+                    }
+                    _ => return Err(SliceFailure::InvalidInput),
+                };
+                (kind, *optional, Some(producer))
+            }
+            _ => return Err(SliceFailure::InvalidInput),
+        };
+        let kind = decode_scope_type(kind)?;
+        Ok(((kind, optional), producer))
+    })?;
+    let mut scope = BindingTypeScope::new();
+    for (name, (declaration, producer)) in rows {
+        scope.insert(name.clone(), declaration);
+        scope.set_producer(&name, producer);
+    }
+    Ok(scope)
+}
+
+// The source producer is independent of the declared broad type. A proof
+// is issued only from the checked expression plan or a prior owned binding.
+pub(super) fn broad_storage_binding(program: &DdnProgram, kind: &TypeRef) -> bool {
+    let mut pending = vec![kind];
+    let mut seen = BTreeSet::new();
+    while let Some(kind) = pending.pop() {
+        match kind {
+            TypeRef::Infer => return true,
+            TypeRef::Named(name) if matches!(name.as_str(), "값" | "수" | "차림" | "모음" | "짝맞춤") => return true,
+            TypeRef::Named(name) if seen.insert(name.as_str()) => {
+                if let Some(fields) = program.record_schemas.get(name) {
+                    pending.extend(fields.values());
+                }
+                if let Some(branches) = program.program.root_stmts.iter().rev().find_map(|statement| match statement {
+                    ddonirang_lang::Stmt::SumDefinition { name: owner, branches, .. } if owner == name => Some(branches),
+                    _ => None,
+                }) {
+                    pending.extend(branches.iter().flat_map(|branch| branch.payload.iter().map(|pin| &pin.type_ref)));
+                }
+            }
+            TypeRef::Tuple(items) => pending.extend(items),
+            TypeRef::Applied { name, args } if matches!(name.as_str(), "차림" | "모음" | "짝맞춤" | "맺음") =>
+                pending.extend(args),
+            _ => {}
+        }
+    }
+    false
+}
+
+fn known_storage_producer(program: &DdnProgram, producer: NodeId) -> bool {
+    use ddonirang_core::platform::RecordFieldType as R;
+    use crate::numeric_constraint_plan::NumericKind;
+    program.numeric_constraint_plan.as_ref().is_some_and(|plan| {
+        plan.literals.get(&producer) == Some(&NumericKind::Integer)
+            || plan.position_types.get(&producer).is_some_and(|kind|
+                !matches!(kind, R::Named { name } if matches!(name.as_str(), "값" | "수" | "차림" | "모음" | "짝맞춤")))
+    })
+}
+
+fn storage_source_kind(program: &DdnProgram, producer: NodeId) -> Option<ddonirang_core::platform::RecordFieldType> {
+    use ddonirang_core::platform::RecordFieldType as R;
+    use crate::numeric_constraint_plan::NumericKind;
+    if !known_storage_producer(program, producer) { return None; }
+    let plan = program.numeric_constraint_plan.as_ref()?;
+    if plan.literals.get(&producer) == Some(&NumericKind::Integer) {
+        return Some(R::Named { name: "바른수".into() });
+    }
+    plan.position_types.get(&producer).cloned()
+}
+
+fn storage_success_kind(program: &DdnProgram, source: NodeId) -> Option<ddonirang_core::platform::RecordFieldType> {
+    let kind = program.numeric_constraint_plan.as_ref()?.expressions.get(&source)?;
+    let TypeRef::Applied { name, args } = kind else { return None; };
+    let (success, _) = ddonirang_lang::sum_owner::resolve_result_type_arguments(name, args).ok()?;
+    if broad_storage_binding(program, success) { return None; }
+    ddonirang_lang::runtime::record_type_identity(success, &program.record_schemas).ok()
+}
+
+enum StorageOwner<'a> {
+    Proof(&'a StorageProducer),
+    Source(NodeId),
+    Unproved,
+    SelectedIndex(&'a StorageProducer, usize),
+    Selected(&'a StorageProducer, &'a StorageRead),
+    EditedSequence { base: &'a StorageProducer, tuple: bool, length: usize, edits: &'a [StorageSequenceEdit], start: usize, end: usize },
+    MappedSequence {
+        call: NodeId,
+        target: StorageFunctionTarget,
+        children: &'a [Option<Arc<StorageProducer>>],
+        start: usize,
+        end: usize,
+    },
+    Sequence {
+        sequence: NodeId,
+        children: &'a [(usize, Arc<StorageProducer>)],
+        start: usize,
+        end: usize,
+    },
+}
+
+fn storage_read_matches(source: &crate::numeric_constraint_plan::StorageReadSource, selector: &StorageRead) -> bool {
+    storage_selector_matches(&source.selector, selector)
+}
+
+fn storage_selector_matches(expected: &crate::numeric_constraint_plan::StorageReadSelector, selector: &StorageRead) -> bool {
+    use crate::numeric_constraint_plan::StorageReadSelector as S;
+    match (expected, selector) {
+        (S::Field(expected), StorageRead::Field(actual)) => expected == actual,
+        (S::Index(expected, _), StorageRead::Index(actual)) => expected.is_none_or(|index| index == *actual),
+        (S::Index(_, expected) | S::MapLookup { canonical: expected, .. }, StorageRead::MapKey(actual)) => expected.as_ref().is_none_or(|key| key == actual),
+        (S::Range(expected), StorageRead::Range { start, end }) =>
+            start <= end && expected.is_none_or(|bounds| bounds == (*start, *end)),
+        _ => false,
+    }
+}
+
+// Read proofs name the evaluated receiver and the actual selected member.
+// Compose ranges without copying or re-evaluating previous operands.
+fn resolve_storage_owner<'a>(
+    plan: &crate::numeric_constraint_plan::NumericConstraintPlan,
+    mut owner: StorageOwner<'a>,
+) -> Option<StorageOwner<'a>> {
+    use crate::numeric_constraint_plan::StorageFieldCarrier;
+    enum Step<'a> { Selector(&'a StorageRead), Index(usize), Window(usize, usize) }
+    let mut selectors = Vec::new();
+    loop {
+        owner = match owner {
+            StorageOwner::SelectedIndex(target, index) => {
+                selectors.push(Step::Index(index));
+                owner = StorageOwner::Proof(target);
+                continue;
+            }
+            StorageOwner::Selected(target, selector) => {
+                selectors.push(Step::Selector(selector));
+                owner = StorageOwner::Proof(target);
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::WriteSelection { selector, target, .. }) => {
+                selectors.push(Step::Selector(selector));
+                owner = StorageOwner::Proof(target);
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::EditedSequence { base, tuple, length, edits }) =>
+                StorageOwner::EditedSequence { base, tuple: *tuple, length: *length, edits, start: 0, end: *length },
+            StorageOwner::Proof(StorageProducer::Source(sequence)) if plan.sequence_sources.contains_key(sequence) => {
+                let (_, sources) = plan.sequence_sources.get(sequence)?;
+                StorageOwner::Sequence { sequence: *sequence, children: &[], start: 0, end: sources.len() }
+            }
+            StorageOwner::Source(sequence) if plan.sequence_sources.contains_key(&sequence) => {
+                let (_, sources) = plan.sequence_sources.get(&sequence)?;
+                StorageOwner::Sequence { sequence, children: &[], start: 0, end: sources.len() }
+            }
+            StorageOwner::Proof(StorageProducer::Result { value, .. } | StorageProducer::BlockResult { value, .. }) => {
+                owner = StorageOwner::Proof(value);
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::Read { selector, target, window, .. }) => {
+                selectors.push(Step::Selector(selector));
+                if let Some((start, end)) = window { selectors.push(Step::Window(*start, *end)); }
+                owner = StorageOwner::Proof(target);
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::MappedSequence { call, target, children }) =>
+                StorageOwner::MappedSequence { call: *call, target: *target, children, start: 0, end: children.len() },
+            StorageOwner::Proof(StorageProducer::Sequence { sequence, children }) => {
+                let (_, sources) = plan.sequence_sources.get(sequence)?;
+                StorageOwner::Sequence { sequence: *sequence, children, start: 0, end: sources.len() }
+            }
+            other => other,
+        };
+        let Some(step) = selectors.pop() else { return Some(owner); };
+        let window_selector;
+        let selector = match step {
+            Step::Selector(selector) => selector,
+            Step::Index(index) => { window_selector = StorageRead::Index(index); &window_selector }
+            Step::Window(start, end) => { window_selector = StorageRead::Range { start, end }; &window_selector }
+        };
+        owner = match (owner, selector) {
+            (StorageOwner::Proof(StorageProducer::Map { entries, .. }), StorageRead::MapKey(key)) => {
+                let index = entries.binary_search_by(|entry| entry.canonical.cmp(key)).ok()?;
+                entries[index].value.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof)
+            }
+            (StorageOwner::Proof(StorageProducer::Map { entries, .. }), StorageRead::Field(name)) => {
+                let key = map_key_canon(&Value::String(name.clone()));
+                let index = entries.binary_search_by(|entry| entry.canonical.cmp(&key)).ok()?;
+                entries[index].value.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof)
+            }
+            (StorageOwner::Proof(StorageProducer::Fields { fields, children }), StorageRead::Field(name)) => {
+                let sources = plan.field_sources.get(fields)?;
+                if !matches!(sources.carrier, StorageFieldCarrier::Record { .. } | StorageFieldCarrier::Pack) {
+                    return None;
+                }
+                let (source, _) = sources.fields.get(name)?;
+                match children.binary_search_by(|(child, _)| child.cmp(name)) {
+                    Ok(index) => StorageOwner::Proof(children[index].1.as_ref()),
+                    Err(_) => StorageOwner::Source(*source),
+                }
+            }
+            (StorageOwner::EditedSequence { base, edits, start, end, .. }, StorageRead::Index(index)) => {
+                let index = start.checked_add(*index).filter(|index| *index < end)?;
+                edited_sequence_member(base, edits, index)?
+            }
+            (StorageOwner::EditedSequence { base, tuple, length, edits, start, end }, StorageRead::Range { start: first, end: last }) => {
+                let first = start.checked_add(*first)?;
+                let last = start.checked_add(*last)?;
+                if first > last || last > end { return None; }
+                StorageOwner::EditedSequence { base, tuple, length, edits, start: first, end: last }
+            }
+            (StorageOwner::Proof(StorageProducer::MappedMember { index, length, value, .. }), StorageRead::Index(actual))
+                if index == actual && index < length =>
+                value.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof),
+            (StorageOwner::MappedSequence { children, start, end, .. }, StorageRead::Index(index)) => {
+                let index = start.checked_add(*index).filter(|index| *index < end)?;
+                children.get(index)?.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof)
+            }
+            (StorageOwner::MappedSequence { call, target, children, start, end }, StorageRead::Range { start: first, end: last }) => {
+                let first = start.checked_add(*first)?;
+                let last = start.checked_add(*last)?;
+                if first > last || last > end { return None; }
+                StorageOwner::MappedSequence { call, target, children, start: first, end: last }
+            }
+            (StorageOwner::Sequence { sequence, children, start, end }, StorageRead::Index(index)) => {
+                let index = start.checked_add(*index).filter(|index| *index < end)?;
+                let (_, sources) = plan.sequence_sources.get(&sequence)?;
+                match children.binary_search_by_key(&index, |(child, _)| *child) {
+                    Ok(index) => StorageOwner::Proof(children[index].1.as_ref()),
+                    Err(_) => StorageOwner::Source(sources.get(index)?.0),
+                }
+            }
+            (StorageOwner::Sequence { sequence, children, start, end }, StorageRead::Range { start: first, end: last }) => {
+                let first = start.checked_add(*first)?;
+                let last = start.checked_add(*last)?;
+                if first > last || last > end { return None; }
+                StorageOwner::Sequence { sequence, children, start: first, end: last }
+            }
+            _ => return None,
+        };
+    }
+}
+
+fn edited_sequence_member<'a>(base: &'a StorageProducer, edits: &'a [StorageSequenceEdit], index: usize) -> Option<StorageOwner<'a>> {
+    let slot = edits.partition_point(|edit| edit.end <= index);
+    if let Some(edit) = edits.get(slot).filter(|edit| edit.start <= index) {
+        return match edit.selector {
+            StorageRead::Range { start, .. } => Some(StorageOwner::SelectedIndex(&edit.value, index.checked_sub(start)?)),
+            _ => Some(StorageOwner::Proof(&edit.value)),
+        };
+    }
+    Some(StorageOwner::SelectedIndex(base, index))
+}
+
+fn sequence_owner_shape(plan: &crate::numeric_constraint_plan::NumericConstraintPlan, owner: StorageOwner<'_>) -> Option<(bool, usize)> {
+    match resolve_storage_owner(plan, owner)? {
+        StorageOwner::Sequence { sequence, start, end, .. } => Some((plan.sequence_sources.get(&sequence)?.0, end - start)),
+        StorageOwner::MappedSequence { start, end, .. } => Some((false, end - start)),
+        StorageOwner::EditedSequence { tuple, start, end, .. } => Some((tuple, end - start)),
+        _ => None,
+    }
+}
+
+fn selection_bounds(selector: &StorageRead, length: usize) -> Option<(usize, usize)> {
+    match selector {
+        StorageRead::Index(index) if *index < length => Some((*index, index + 1)),
+        StorageRead::Range { start, end } if start <= end && *end <= length => Some((*start, *end)),
+        _ => None,
+    }
+}
+
+fn contains_storage_write(producer: &StorageProducer, write: NodeId, depth: usize) -> bool {
+    match producer {
+        StorageProducer::EditedSequence { edits, .. } => edits.iter().any(|child| child.write == write && child.depth == depth),
+        StorageProducer::Map { entries, .. } => entries.iter().any(|entry| entry.write == Some((write, depth))),
+        _ => false,
+    }
+}
+
+fn storage_result_call_matches(program: &DdnProgram, plan: &crate::numeric_constraint_plan::NumericConstraintPlan,
+    call: NodeId, definition: NodeId) -> bool {
+    if let Some(binding) = plan.source_calls.get(&call) {
+        return binding.definition().id == definition;
+    }
+    // An overloaded source call has no single static winner. Only the actual
+    // successful result owner, admitted by the original call's candidate set,
+    // may prove a returned value. Do not pick an overload from its spelling.
+    let origin = &program.program.origin;
+    origin.authored_call_candidates.get(&call).is_some_and(|owners| owners.contains(&definition))
+        && origin.registered_call_candidates.get(&call).is_none_or(|owners| owners.contains(&definition))
+}
+
+fn storage_function_map_valid(program: &DdnProgram, plan: &crate::numeric_constraint_plan::NumericConstraintPlan,
+    call: NodeId, target: StorageFunctionTarget, children: &[Option<Arc<StorageProducer>>]) -> bool {
+    let Some(expected) = plan.function_map_sources.get(&call) else { return false; };
+    match target {
+        StorageFunctionTarget::Anonymous(body) => {
+            let Some(root) = plan.function_roots.get(&body) else { return false; };
+            if &root.function_type != expected || plan.function_graphs.get(body).is_none() { return false; }
+            let result = match &root.body.kind {
+                ExprKind::FunctionBlock { result, .. } => result.as_ref(),
+                _ => &root.body,
+            };
+            children.iter().flatten().all(|proof| matches!(result.kind, ExprKind::Var(_))
+                || proof.source() == body || proof.source() == result.id)
+        }
+        StorageFunctionTarget::Named(definition) => {
+            let Some(seed) = program.program.items.iter().map(|TopLevelItem::SeedDef(seed)| seed)
+                .find(|seed| seed.id == definition) else { return false; };
+            if !ddonirang_lang::runtime::resolve_source_function_definition(&program.program, &seed.canonical_name, expected)
+                .is_ok_and(|admitted| admitted.id == definition) { return false; }
+            if seed.body.is_some() && plan.function_graphs.get(definition).is_none() { return false; }
+            children.iter().flatten().all(|proof| matches!(proof.as_ref(),
+                StorageProducer::Result { definition: owner, call: None, .. } if *owner == definition))
+        }
+    }
+}
+
+pub(super) fn storage_producer_valid(program: &DdnProgram, producer: &StorageProducer) -> bool {
+    let Some(plan) = program.numeric_constraint_plan.as_ref() else { return false; };
+    let mut pending = vec![producer];
+    let mut validated = HashSet::new();
+    while let Some(producer) = pending.pop() {
+        // A split range can retain the same immutable replacement proof.
+        // Check its node once, while validating each parent interval separately.
+        if !validated.insert(producer as *const StorageProducer) { continue; }
+        match producer {
+            StorageProducer::Source(node) if known_storage_producer(program, *node) => {},
+            StorageProducer::Success { success } if storage_success_kind(program, *success).is_some() => {},
+            StorageProducer::Sequence { sequence, children } => {
+                let Some((_, sources)) = plan.sequence_sources.get(sequence) else { return false; };
+                let mut previous = None;
+                for (index, child) in children {
+                    let Some((source, is_variable)) = sources.get(*index) else { return false; };
+                    if previous.is_some_and(|prior| prior >= *index)
+                        || (!*is_variable && child.source() != *source) { return false; }
+                    previous = Some(*index);
+                    pending.push(child.as_ref());
+                }
+            }
+            StorageProducer::MappedSequence { call, target, children } => {
+                if !storage_function_map_valid(program, plan, *call, *target, children) { return false; }
+                pending.extend(children.iter().flatten().map(Arc::as_ref));
+            }
+            StorageProducer::MappedMember { call, target, length, index, value } => {
+                if index >= length || !storage_function_map_valid(program, plan, *call, *target, std::slice::from_ref(value)) { return false; }
+                pending.extend(value.iter().map(Arc::as_ref));
+            }
+            StorageProducer::WriteSelection { write, depth, selector, target } => {
+                let Some(source) = plan.storage_writes.get(write) else { return false; };
+                if source.selectors.get(*depth).is_none_or(|expected| !storage_selector_matches(expected, selector))
+                    || resolve_storage_owner(plan, StorageOwner::Proof(producer)).is_none() { return false; }
+                pending.push(target.as_ref());
+            }
+            StorageProducer::EditedSequence { base, tuple, length, edits } => {
+                if matches!(base.as_ref(), StorageProducer::EditedSequence { .. })
+                    || sequence_owner_shape(plan, StorageOwner::Proof(base)) != Some((*tuple, *length)) || edits.is_empty() { return false; }
+                pending.push(base.as_ref());
+                let mut previous_end = 0;
+                for edit in edits {
+                    let Some(source) = plan.storage_writes.get(&edit.write) else { return false; };
+                    let Some(expected) = source.selectors.get(edit.depth) else { return false; };
+                    let Some((start, end)) = selection_bounds(&edit.selector, *length) else { return false; };
+                    if edit.start < previous_end || edit.start < start || edit.end > end || edit.start >= edit.end
+                        || !storage_selector_matches(expected, &edit.selector) { return false; }
+                    if edit.depth + 1 == source.selectors.len() {
+                        if !source.variable && edit.value.source() != source.value { return false; }
+                    } else if !contains_storage_write(&edit.value, edit.write, edit.depth + 1) { return false; }
+                    if matches!(edit.selector, StorageRead::Range { .. })
+                        && sequence_owner_shape(plan, StorageOwner::Proof(&edit.value)) != Some((*tuple, end - start)) { return false; }
+                    previous_end = edit.end;
+                    pending.push(edit.value.as_ref());
+                }
+            }
+            StorageProducer::BlockResult { block, value } => {
+                let Some((result, variable)) = plan.block_result_sources.get(block) else { return false; };
+                if !variable && value.source() != *result { return false; }
+                pending.push(value.as_ref());
+            }
+            StorageProducer::Result { definition, write, call, value } => {
+                let Some(source) = plan.result_writes.get(write) else { return false; };
+                if source.definition != *definition
+                    || (!source.variable && !source.conditional && value.source() != source.value)
+                    || call.is_some_and(|call| !storage_result_call_matches(program, plan, call, *definition)) {
+                    return false;
+                }
+                pending.push(value.as_ref());
+            }
+            StorageProducer::Read { read, selector, target, window } => {
+                let Some(source) = plan.storage_reads.get(read) else { return false; };
+                if (!source.variable && (target.source() != source.target || window.is_some()))
+                    || !storage_read_matches(source, selector)
+                    || resolve_storage_owner(plan, StorageOwner::Proof(producer)).is_none() { return false; }
+                pending.push(target.as_ref());
+            }
+            StorageProducer::Map { source, entries, selected_only } => {
+                let Some(root) = plan.map_sources.get(source) else { return false; };
+                if *selected_only && entries.len() != 1 { return false; }
+                if !selected_only && root.update && !entries.iter().any(|entry| entry.call == *source) { return false; }
+                let mut previous: Option<&str> = None;
+                let mut constructor_origins = HashSet::new();
+                for entry in entries {
+                    let Some(call) = plan.map_sources.get(&entry.call) else { return false; };
+                    let Some(pair) = call.pairs.get(entry.pair) else { return false; };
+                    if previous.is_some_and(|prior| prior >= entry.canonical.as_str())
+                        || (!root.update && entry.call != *source)
+                        || (!call.update && !constructor_origins.insert((entry.call, entry.pair)))
+                        || pair.canonical.as_ref().is_some_and(|canonical| canonical != &entry.canonical) {
+                        return false;
+                    }
+                    if let Some(key) = &entry.key {
+                        if !pair.key.1 && key.source() != pair.key.0 { return false; }
+                        pending.push(key.as_ref());
+                    }
+                    if let Some((write, depth)) = entry.write {
+                        let Some(source) = plan.storage_writes.get(&write) else { return false; };
+                        if source.selectors.get(depth).is_none_or(|selector| !storage_selector_matches(selector, &StorageRead::MapKey(entry.canonical.clone()))) { return false; }
+                        if let Some(value) = &entry.value {
+                            if depth + 1 == source.selectors.len() {
+                                if !source.variable && value.source() != source.value { return false; }
+                            } else if !contains_storage_write(value, write, depth + 1) { return false; }
+                            pending.push(value.as_ref());
+                        }
+                    } else if let Some(value) = &entry.value {
+                        if !pair.value.1 && value.source() != pair.value.0 { return false; }
+                        pending.push(value.as_ref());
+                    }
+                    previous = Some(&entry.canonical);
+                }
+            }
+            StorageProducer::Fields { fields, children } => {
+                let Some(sources) = plan.field_sources.get(fields) else { return false; };
+                let mut previous: Option<&str> = None;
+                for (name, child) in children {
+                    let Some((source, is_variable)) = sources.fields.get(name) else { return false; };
+                    if previous.is_some_and(|prior| prior >= name.as_str())
+                        || (!*is_variable && child.source() != *source) { return false; }
+                    previous = Some(name);
+                    pending.push(child.as_ref());
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub(super) struct StorageLeaf<'a> {
+    pub(super) saved: &'a ResourceValue,
+    pub(super) kind: Option<ddonirang_core::platform::RecordFieldType>,
+    pub(super) raw: bool,
+}
+
+// Visit the projected leaves in canonical value order. The paused value
+// walker also uses this path for frozen function captures, so nested captures
+// need no recursive call between the two position classifiers.
+pub(super) fn visit_storage_producer_leaves<'a>(
+    program: &DdnProgram, saved: &'a ResourceValue, producer: &StorageProducer,
+    mut visit: impl FnMut(StorageLeaf<'a>),
+) -> Result<(), SliceFailure> {
+    let conflict = SliceFailure::CustodyConflict;
+    if !storage_producer_valid(program, producer) { return Err(conflict); }
+    let plan = program.numeric_constraint_plan.as_ref().ok_or(conflict)?;
+    let mut pending = vec![(saved, StorageOwner::Proof(producer), false)];
+    while let Some((saved, owner, raw)) = pending.pop() {
+        let kind = match resolve_storage_owner(plan, owner).ok_or(conflict)? {
+            StorageOwner::Proof(StorageProducer::Source(node)) => storage_source_kind(program, *node),
+            StorageOwner::Proof(StorageProducer::Success { success }) => storage_success_kind(program, *success),
+            StorageOwner::Source(node) => storage_source_kind(program, node),
+            StorageOwner::Unproved => None,
+            StorageOwner::EditedSequence { base, tuple, edits, start, end, .. } => {
+                let items = match (raw, saved) {
+                    (true, ResourceValue::Tuple { items, .. }) if tuple => items,
+                    (true, ResourceValue::List(items)) if !tuple => items,
+                    (false, ResourceValue::List(row)) => match row.as_slice() {
+                        [ResourceValue::String(tag), ResourceValue::List(items)]
+                            if tag == if tuple { "tuple" } else { "list" } => items,
+                        _ => return Err(conflict),
+                    },
+                    _ => return Err(conflict),
+                };
+                if items.len() != end - start { return Err(conflict); }
+                for (index, item) in items.iter().enumerate().rev() {
+                    pending.push((item, edited_sequence_member(base, edits, start + index).ok_or(conflict)?, raw));
+                }
+                continue;
+            }
+            StorageOwner::MappedSequence { children, start, end, .. } => {
+                let items = match (raw, saved) {
+                    (true, ResourceValue::List(items)) => items,
+                    (false, ResourceValue::List(row)) => match row.as_slice() {
+                        [ResourceValue::String(tag), ResourceValue::List(items)] if tag == "list" => items,
+                        _ => return Err(conflict),
+                    },
+                    _ => return Err(conflict),
+                };
+                if items.len() != end - start { return Err(conflict); }
+                for (item, proof) in items.iter().zip(&children[start..end]).rev() {
+                    pending.push((item, proof.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof), raw));
+                }
+                continue;
+            }
+            StorageOwner::Sequence { sequence, children, start, end } => {
+                let (tuple, sources) = plan.sequence_sources.get(&sequence).ok_or(conflict)?;
+                let items = match (raw, saved) {
+                    (true, ResourceValue::Tuple { items, .. }) if *tuple => items,
+                    (true, ResourceValue::List(items)) if !*tuple => items,
+                    (false, ResourceValue::List(row)) => match row.as_slice() {
+                        [ResourceValue::String(tag), ResourceValue::List(items)]
+                            if tag == if *tuple { "tuple" } else { "list" } => items,
+                        _ => return Err(conflict),
+                    },
+                    _ => return Err(conflict),
+                };
+                if items.len() != end - start { return Err(conflict); }
+                let first_proof = children.partition_point(|(index, _)| *index < start);
+                let last_proof = children.partition_point(|(index, _)| *index < end);
+                let mut proofs = children[first_proof..last_proof].iter().rev().peekable();
+                for (index, item) in items.iter().enumerate().rev() {
+                    let index = start + index;
+                    let owner = if proofs.peek().is_some_and(|(child, _)| *child == index) {
+                        let (_, proof) = proofs.next().ok_or(conflict)?;
+                        StorageOwner::Proof(proof.as_ref())
+                    } else {
+                        StorageOwner::Source(sources[index].0)
+                    };
+                    pending.push((item, owner, raw));
+                }
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::Map { entries, selected_only, .. }) => {
+                if *selected_only { return Err(conflict); }
+                let pairs: Vec<(String, &ResourceValue, &ResourceValue)> = match (raw, saved) {
+                    (true, ResourceValue::Map(items)) => items.iter().map(|(key, entry)| (key.clone(), &entry.key, &entry.value)).collect(),
+                    (false, ResourceValue::List(row)) => {
+                        let [ResourceValue::String(tag), items] = row.as_slice() else { return Err(conflict); };
+                        if tag != "map" { return Err(conflict); }
+                        let (names, values) = super::value_bridge::read_paused_fields(items, |name| Ok(name.to_owned())).map_err(|_| conflict)?;
+                        names.into_iter().zip(values).map(|(name, value)| {
+                            let ResourceValue::List(pair) = value else { return Err(conflict); };
+                            let [key, value] = pair.as_slice() else { return Err(conflict); };
+                            Ok((name, key, value))
+                        }).collect::<Result<Vec<_>, _>>()?
+                    }
+                    _ => return Err(conflict),
+                };
+                if pairs.len() != entries.len() { return Err(conflict); }
+                for ((name, key, value), entry) in pairs.into_iter().zip(entries).rev() {
+                    if name != entry.canonical { return Err(conflict); }
+                    pending.push((value, entry.value.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof), raw));
+                    pending.push((key, entry.key.as_deref().map_or(StorageOwner::Unproved, StorageOwner::Proof), raw));
+                }
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::Fields { fields, children }) => {
+                use crate::numeric_constraint_plan::StorageFieldCarrier as Carrier;
+                let sources = plan.field_sources.get(fields).ok_or(conflict)?;
+                let wrapper = if raw { None } else if let ResourceValue::List(row) = saved {
+                    match row.as_slice() {
+                        [ResourceValue::String(tag), value] => Some((tag.as_str(), value)),
+                        _ => None,
+                    }
+                } else { None };
+                let named: Vec<(String, &ResourceValue, bool)> = match (&sources.carrier, wrapper) {
+                    (Carrier::Sum { owner, branch }, Some(("sum", ResourceValue::List(parts)))) => {
+                        let [ResourceValue::String(saved_owner), ResourceValue::String(saved_branch), fields] = parts.as_slice()
+                            else { return Err(conflict); };
+                        if owner != saved_owner || branch != saved_branch { return Err(conflict); }
+                        let (names, values) = super::value_bridge::read_paused_fields(fields, |name| Ok(name.to_owned())).map_err(|_| conflict)?;
+                        names.into_iter().zip(values).map(|(name, value)| (name, value, false)).collect()
+                    }
+                    (Carrier::Pack, Some(("pack", fields))) => {
+                        let (names, values) = super::value_bridge::read_paused_fields(fields, |name| Ok(name.to_owned())).map_err(|_| conflict)?;
+                        names.into_iter().zip(values).map(|(name, value)| (name, value, false)).collect()
+                    }
+                    (Carrier::Record { owner }, Some(("registered-record", ResourceValue::List(parts)))) => {
+                        use ddonirang_core::platform::RecordFieldType as R;
+                        let [ResourceValue::Bytes(bytes), fields] = parts.as_slice() else { return Err(conflict); };
+                        let schema = crate::unit_wire::decode_recorded_field_type(bytes.as_slice()).map_err(|_| conflict)?;
+                        let R::Record { fields: types } = &schema else { return Err(conflict); };
+                        let (names, values) = super::value_bridge::read_paused_fields(fields, |name| Ok(name.to_owned())).map_err(|_| conflict)?;
+                        if !types.keys().eq(names.iter()) || !super::value_bridge::record_schema_matches(program, owner, types) { return Err(conflict); }
+                        names.into_iter().zip(values).map(|(name, value)| (name, value, false)).collect()
+                    }
+                    (Carrier::Record { owner }, Some(("value", _))) | (Carrier::Record { owner }, None) if raw || wrapper.is_some() => {
+                        // The ordinary record carrier stores its children without paused wrappers.
+                        let record = if raw { saved } else { wrapper.map(|(_, value)| value).ok_or(conflict)? };
+                        let ResourceValue::Record { field_types, fields } = record else { return Err(conflict); };
+                        if !field_types.keys().eq(fields.keys()) || !super::value_bridge::record_schema_matches(program, owner, field_types) { return Err(conflict); }
+                        fields.iter().map(|(name, value)| (name.clone(), value, true)).collect()
+                    }
+                    _ => return Err(conflict),
+                };
+                if !sources.fields.keys().eq(named.iter().map(|(name, _, _)| name)) { return Err(conflict); }
+                let mut proofs = children.iter().rev().peekable();
+                for (name, value, child_raw) in named.into_iter().rev() {
+                    let owner = if proofs.peek().is_some_and(|(child, _)| *child == name) {
+                        let (_, proof) = proofs.next().ok_or(conflict)?;
+                        StorageOwner::Proof(proof.as_ref())
+                    } else { StorageOwner::Source(sources.fields[&name].0) };
+                    pending.push((value, owner, child_raw));
+                }
+                continue;
+            }
+            StorageOwner::Proof(StorageProducer::Sequence { .. } | StorageProducer::MappedSequence { .. } | StorageProducer::MappedMember { .. } | StorageProducer::Read { .. } | StorageProducer::Result { .. } | StorageProducer::BlockResult { .. } | StorageProducer::EditedSequence { .. } | StorageProducer::WriteSelection { .. })
+            | StorageOwner::Selected(..) | StorageOwner::SelectedIndex(..) => return Err(conflict),
+        };
+        visit(StorageLeaf { saved, kind, raw });
+    }
+    Ok(())
+}
+
+pub(super) fn storage_producer_positions(program: &DdnProgram, saved: &ResourceValue, producer: &StorageProducer)
+    -> Result<BTreeSet<usize>, SliceFailure> {
+    let mut positions = BTreeSet::new();
+    let mut offset = 0;
+    visit_storage_producer_leaves(program, saved, producer, |StorageLeaf { saved, kind, raw }| {
+        let (count, found) = if raw {
+            saved.saved_small_integer_layout_with_records(kind.as_ref(), |fields| super::value_bridge::record_schema_declared(program, fields))
+        } else {
+            (saved.saved_small_integer_layout(None).0, super::value_bridge::paused_integer_positions(program, saved, kind.as_ref()))
+        };
+        positions.extend(found.into_iter().map(|position| offset + position));
+        offset += count;
+        if let Some(kind) = kind { kind.drop_stack_safe(); }
+    })?;
+    Ok(positions)
+}
+
+pub(super) fn validate_binding_storage_producers(program: &DdnProgram, scope: &BindingTypeScope) -> Result<(), SliceFailure> {
+    for (name, (kind, _)) in scope.iter() {
+        if let Some(producer) = scope.producer(name) {
+            if !broad_storage_binding(program, kind) || !storage_producer_valid(program, producer) {
+                return Err(SliceFailure::CustodyConflict);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn binding_paused_integer_positions(program: &DdnProgram, value: &ResourceValue,
+    scope: &BindingTypeScope, name: &str) -> Result<BTreeSet<usize>, SliceFailure> {
+    let Some((kind, _)) = scope.get(name) else { return Ok(BTreeSet::new()); };
+    let mut positions = super::expression_execution::declared_paused_integer_positions(program, value, kind);
+    if let Some(producer) = scope.producer(name) {
+        positions.extend(storage_producer_positions(program, value, producer)?);
+    }
+    Ok(positions)
+}
+
+// This supply keeps the value that was displaced by each declaration. Resolve
+// its type in the owning frame before that declaration's scope, never in the
+// current inner scope (whose same spelling can name a different type).
+fn lexical_previous_integer_positions(
+    program: &DdnProgram,
+    types: &[Rc<BindingTypeScope>],
+    bodies: &[ResourceValue],
+) -> Result<FrameIntegerPositions, SliceFailure> {
+    let invalid = SliceFailure::InvalidInput;
+    let mut previous_scope = None;
+    let mut offset = 0;
+    let mut leaves = BTreeSet::new();
+    for body in bodies {
+        let ResourceValue::List(fields) = body else { return Err(invalid); };
+        let [floor, index, ResourceValue::List(rows)] = fields.as_slice() else { return Err(invalid); };
+        let floor = usize::try_from(read_slice_index(floor)?).map_err(|_| invalid)?;
+        let index = usize::try_from(read_slice_index(index)?).map_err(|_| invalid)?;
+        if floor > index || index >= types.len() || previous_scope.is_some_and(|(prior, prior_floor)| {
+            index <= prior || (floor != index && floor != prior_floor)
+        }) { return Err(SliceFailure::CustodyConflict); }
+        previous_scope = Some((index, floor));
+        let mut previous_name: Option<&str> = None;
+        for row in rows {
+            let ResourceValue::List(fields) = row else { return Err(invalid); };
+            let [ResourceValue::String(name), value] = fields.as_slice() else { return Err(invalid); };
+            if name.is_empty() || previous_name.is_some_and(|prior| prior >= name.as_str()) {
+                return Err(invalid);
+            }
+            previous_name = Some(name);
+            if !matches!(value, ResourceValue::None) {
+                // A prior local is displaced only by a definition in this scope.
+                if !types[index].contains_key(name) { return Err(SliceFailure::CustodyConflict); }
+                let roles = match types[floor..index].iter().rev().find(|scope| scope.contains_key(name)) {
+                    Some(scope) => binding_paused_integer_positions(program, value, scope, name)?,
+                    None => super::value_bridge::paused_integer_positions(program, value, None),
+                };
+                leaves.extend(roles.into_iter().map(|leaf| offset + leaf));
+            }
+            offset += value.saved_small_integer_layout(None).0;
+        }
+    }
+    Ok(if leaves.is_empty() { FrameIntegerPositions::new() } else { FrameIntegerPositions::from([("bodies".into(), leaves)]) })
+}
+
 impl<'a> EvalContext<'a> {
+
+    pub(super) fn encode_paused_lexical_scopes(&self) -> Result<Vec<u8>, SliceFailure> {
+        let constants = self.const_scopes.iter().map(|scope| {
+            let ordered = scope.iter().map(String::as_str).collect::<BTreeSet<_>>();
+            ResourceValue::List(ordered.into_iter().map(|name| ResourceValue::String(name.into())).collect())
+        }).collect();
+        let types = self.binding_type_scopes.iter().map(|scope| encode_binding_type_scope(scope))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bodies = self.local_body_scopes.iter().map(|scope| {
+            let previous = scope.previous.iter().map(|(name, value)| {
+                let saved = value.as_ref().map(save_paused_runtime_value).transpose()?.unwrap_or(ResourceValue::None);
+                Ok((name.clone(), saved))
+            }).collect::<Result<FrameLocalValues, SliceFailure>>()?;
+            Ok(ResourceValue::List(vec![slice_index(scope.type_floor as u64), slice_index(scope.scope_index as u64), sorted_scope_rows(previous)]))
+        }).collect::<Result<Vec<_>, SliceFailure>>()?;
+        let root = sorted_scope_rows(self.root_binding_types.iter()
+            .map(|(name, kind)| (name.clone(), ResourceValue::String(kind.clone()))).collect());
+        let patterns = self.sum_pattern_bindings.iter().cloned().map(ResourceValue::String).collect();
+        let roles = lexical_previous_integer_positions(self.program, &self.binding_type_scopes, &bodies)?;
+        encode_paused_locals_with_positions(&[FrameLocalValues::from([
+            ("constants".into(), ResourceValue::List(constants)),
+            ("types".into(), ResourceValue::List(types)),
+            ("bodies".into(), ResourceValue::List(bodies)),
+            ("root".into(), root),
+            ("patterns".into(), ResourceValue::List(patterns)),
+        ])], &[roles], self.live_slice.is_some_and(|slice| slice.ordinary))
+    }
+
+    pub(super) fn restore_paused_lexical_scopes(&mut self, bytes: &[u8], seal: &[u8; 32]) -> Result<(), SliceFailure> {
+        let invalid = SliceFailure::InvalidInput;
+        let (frames, actual_roles) = check_paused_locals_positions(bytes, seal, 1, self.live_slice.is_some_and(|slice| slice.ordinary), true)?;
+        let [frame] = <[FrameLocalValues; 1]>::try_from(frames).map_err(|_| invalid)?;
+        if frame.len() != 5 { return Err(invalid); }
+        let list = |name| match frame.get(name) {
+            Some(ResourceValue::List(values)) => Ok(values.as_slice()),
+            _ => Err(invalid),
+        };
+        let constants = list("constants")?.iter().map(|scope| {
+            let ResourceValue::List(names) = scope else { return Err(invalid); };
+            let mut result = HashSet::new();
+            let mut previous: Option<&str> = None;
+            for name in names {
+                let ResourceValue::String(name) = name else { return Err(invalid); };
+                if name.is_empty() || previous.is_some_and(|key| key >= name.as_str()) { return Err(invalid); }
+                previous = Some(name);
+                result.insert(name.clone());
+            }
+            Ok(Rc::new(result))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let types = list("types")?.iter()
+            .map(|saved| {
+                let scope = decode_binding_type_scope(saved)?;
+                validate_binding_storage_producers(self.program, &scope)?;
+                Ok(Rc::new(scope))
+            }).collect::<Result<Vec<_>, SliceFailure>>()?;
+        // The world/root type scope precedes all paired local scopes.
+        if types.len().checked_sub(1) != Some(constants.len()) { return Err(invalid); }
+        let saved_bodies = list("bodies")?;
+        let expected_roles = lexical_previous_integer_positions(self.program, &types, saved_bodies)?;
+        if actual_roles.as_slice() != [expected_roles] { return Err(SliceFailure::CustodyConflict); }
+        let bodies = saved_bodies.iter().map(|scope| {
+            let ResourceValue::List(fields) = scope else { return Err(invalid); };
+            let [floor, index, previous] = fields.as_slice() else { return Err(invalid); };
+            let type_floor = usize::try_from(read_slice_index(floor)?).map_err(|_| invalid)?;
+            let scope_index = usize::try_from(read_slice_index(index)?).map_err(|_| invalid)?;
+            let previous = read_scope_rows(previous, |value| match value {
+                ResourceValue::None => Ok(None),
+                value => restore_paused_runtime_value_with_source(value, PausedViewSource::context(self)).map(Some),
+            })?;
+            Ok(Rc::new(LocalBodyScope { previous, type_floor, scope_index }))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let root = read_scope_rows(frame.get("root").ok_or(invalid)?, |value| match value {
+            ResourceValue::String(kind) => Ok(kind.clone()),
+            _ => Err(invalid),
+        })?;
+        let patterns = list("patterns")?.iter().map(|value| match value {
+            ResourceValue::String(name) => Ok(name.clone()),
+            _ => Err(invalid),
+        }).collect::<Result<Vec<_>, _>>()?;
+        self.const_scopes = constants;
+        self.binding_type_scopes = types;
+        self.local_body_scopes = bodies;
+        self.root_binding_types = root;
+        self.sum_pattern_bindings = patterns;
+        Ok(())
+    }
+
+
     pub(super) fn new(
         program: &'a DdnProgram,
         world: &'a NuriWorld,
@@ -53,7 +1001,7 @@ impl<'a> EvalContext<'a> {
             world,
             defaults,
             param_overrides,
-            resources: ResourceBindings::default(),
+            resources: ValueBindings::default(),
             input,
             logical_input: None,
             source_read_scope: None,
@@ -64,6 +1012,7 @@ impl<'a> EvalContext<'a> {
             guard_rejected: false,
             aborted: false,
             current_seed_name: None,
+            pure_seed_depth: 0,
             active_callable_name: None,
             project_entry_seed: None,
             start_occurrences: None,
@@ -77,7 +1026,8 @@ impl<'a> EvalContext<'a> {
             flow_stack: Vec::new(),
             tick_id,
             const_scopes: Vec::new(),
-            binding_type_scopes: vec![HashMap::new()],
+            binding_type_scopes: vec![Rc::new(BindingTypeScope::new())],
+            completed_storage_producer: None,
             local_body_scopes: Vec::new(),
             pending_top_level_decl_names: program.top_level_decl_names.clone(),
             factor_route_counts: BTreeMap::new(),
@@ -99,6 +1049,8 @@ impl<'a> EvalContext<'a> {
             project_asset_registry,
             source_bound_binary_assets: None,
             work_cost,
+            live_slice: None,
+            slice_source: std::cell::OnceCell::new(),
             internal_dispatch,
         }
     }
@@ -111,8 +1063,8 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn enter_const_scope(&mut self) {
-        self.const_scopes.push(HashSet::new());
-        self.binding_type_scopes.push(HashMap::new());
+        self.const_scopes.push(Rc::new(HashSet::new()));
+        self.binding_type_scopes.push(Rc::new(BindingTypeScope::new()));
     }
 
     pub(super) fn exit_const_scope(&mut self) {
@@ -121,10 +1073,292 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn declare_binding_type(&mut self, name: &str, type_ref: &TypeRef) {
-        self.binding_type_scopes
-            .last_mut()
-            .expect("root binding scope")
+        self.current_binding_types_mut()
             .insert(name.to_string(), (type_ref.clone(), false));
+    }
+
+    pub(super) fn current_binding_types_mut(&mut self) -> &mut BindingTypeScope {
+        Rc::make_mut(self.binding_type_scopes.last_mut().expect("root binding scope"))
+    }
+
+    pub(super) fn local_storage_producer(&self, name: &str) -> Option<&StorageProducer> {
+        let floor = self.local_body_scopes.last().map(|scope| scope.type_floor)
+            .unwrap_or(self.binding_type_scopes.len().saturating_sub(1));
+        self.binding_type_scopes.get(floor..)?.iter().rev()
+            .find(|scope| scope.contains_key(name)).and_then(|scope| scope.producer(name))
+    }
+
+    // A local copy inherits the producer of the value it actually read.
+    // An assignment computes this before replacing the destination binding.
+    pub(super) fn source_storage_producer(&self, locals: &ValueBindings, expression: &ddonirang_lang::Expr) -> Option<StorageProducer> {
+        if let ddonirang_lang::ExprKind::Var(name) = &expression.kind {
+            if locals.contains_key(name) {
+                if let Some(producer) = self.local_storage_producer(name) { return Some(producer.clone()); }
+            }
+        }
+        known_storage_producer(self.program, expression.id).then_some(StorageProducer::Source(expression.id))
+    }
+
+    pub(super) fn freeze_local_storage(&self, body: NodeId, captured: &HashMap<String, Value>)
+        -> Arc<BTreeMap<String, StorageProducer>> {
+        let Some(plan) = self.program.numeric_constraint_plan.as_ref() else { return Arc::default(); };
+        let Some(bindings) = plan.lambda_capture_bindings.get(&body) else { return Arc::default(); };
+        Arc::new(captured.keys().filter_map(|name| {
+            let owner = bindings.get(name)?;
+            let kind = plan.bindings.get(owner)?;
+            if !broad_storage_binding(self.program, kind) { return None; }
+            self.local_storage_producer(name).map(|producer| (name.clone(), producer.clone()))
+        }).collect())
+    }
+
+    pub(super) fn evaluated_storage_producer(&self, locals: &ValueBindings, expression: &ddonirang_lang::Expr) -> Option<StorageProducer> {
+        self.completed_storage_producer.as_ref().filter(|(source, _)| *source == expression.id)
+            .map(|(_, producer)| producer.clone()).or_else(|| self.source_storage_producer(locals, expression))
+    }
+
+    pub(super) fn result_storage_producer(&self, locals: &ValueBindings, write: NodeId, expression: &Expr, conditional: bool) -> Option<StorageProducer> {
+        let frame = self.result_place_frames.last()?;
+        let definition = frame.definition_id?;
+        if !frame.result_type.as_ref().is_some_and(|kind| broad_storage_binding(self.program, kind)) { return None; }
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        let source = plan.result_writes.get(&write)?;
+        if source.definition != definition || source.value != expression.id || source.conditional != conditional { return None; }
+        let mut value = if conditional { self.success_storage_producer(locals, expression)? }
+            else { self.evaluated_storage_producer(locals, expression)? };
+        // Repeatedly passing a value through a broad variable retains its
+        // actual leaf producer without accumulating transparent call history.
+        if source.variable {
+            while let StorageProducer::Result { value: inner, .. } | StorageProducer::BlockResult { value: inner, .. } = &value { value = inner.as_ref().clone(); }
+        }
+        let producer = StorageProducer::Result { definition, write, call: None, value: Arc::new(value) };
+        storage_producer_valid(self.program, &producer).then_some(producer)
+    }
+
+    pub(super) fn block_result_storage_producer(&self, locals: &ValueBindings, block: NodeId, tail: &Expr) -> Option<StorageProducer> {
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        let (result, variable) = plan.block_result_sources.get(&block)?;
+        if *result != tail.id { return None; }
+        let mut producer = self.evaluated_storage_producer(locals, tail)?;
+        if *variable {
+            while let StorageProducer::Result { value, .. } | StorageProducer::BlockResult { value, .. } = &producer { producer = value.as_ref().clone(); }
+        }
+        let proof = StorageProducer::BlockResult { block, value: Arc::new(producer) };
+        storage_producer_valid(self.program, &proof).then_some(proof)
+    }
+
+    pub(super) fn call_result_storage_producer(&self, call: NodeId, result: &StorageProducer) -> Option<StorageProducer> {
+        let StorageProducer::Result { definition, write, call: None, value } = result else { return None; };
+        let producer = StorageProducer::Result { definition: *definition, write: *write, call: Some(call), value: value.clone() };
+        storage_producer_valid(self.program, &producer).then_some(producer)
+    }
+
+    fn sequence_write_selector(&self, collection: &Value, selection: &EvaluatedIndexedSelection) -> Option<StorageRead> {
+        if let (Value::Map(entries), EvaluatedIndexedSelection::Single { value, .. }) = (collection, selection) {
+            let key = map_key_canon(value);
+            return entries.contains_key(&key).then_some(StorageRead::MapKey(key));
+        }
+        let length = match collection { Value::List(items) | Value::Tuple(items) => items.len(), _ => return None };
+        let selector = match selection {
+            EvaluatedIndexedSelection::Single { value, static_index } => StorageRead::Index(if matches!(collection, Value::Tuple(_)) { (*static_index)? } else { value_to_index(value).ok()? }),
+            EvaluatedIndexedSelection::Range { start, end, .. } => StorageRead::Range { start: usize::try_from(*start).ok()?, end: usize::try_from(*end).ok()? },
+            _ => return None,
+        };
+        selection_bounds(&selector, length)?;
+        Some(selector)
+    }
+
+    // A callback argument receives the actual selected element's source rather
+    // than inferring its storage role from its value or the caller's name.
+    pub(super) fn function_map_argument_producer(&self, input: Option<&StorageProducer>, index: usize) -> Option<StorageProducer> {
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        let owner = resolve_storage_owner(plan, StorageOwner::SelectedIndex(input?, index))?;
+        let proof = match owner {
+            StorageOwner::Proof(proof) => proof.clone(),
+            StorageOwner::Source(node) => StorageProducer::Source(node),
+            StorageOwner::Sequence { sequence, children, start: 0, end } if plan.sequence_sources.get(&sequence)?.1.len() == end =>
+                StorageProducer::Sequence { sequence, children: children.to_vec() },
+            StorageOwner::EditedSequence { base, tuple, length, edits, start: 0, end } if length == end =>
+                StorageProducer::EditedSequence { base: Arc::new(base.clone()), tuple, length, edits: edits.to_vec() },
+            StorageOwner::MappedSequence { call, target, children, start: 0, end } if children.len() == end =>
+                StorageProducer::MappedSequence { call, target, children: children.to_vec() },
+            _ => return None,
+        };
+        storage_producer_valid(self.program, &proof).then_some(proof)
+    }
+
+    pub(super) fn selected_write_producer(&self, write: NodeId, depth: usize, collection: &Value,
+        selection: &EvaluatedIndexedSelection, base: Option<&StorageProducer>) -> Option<StorageProducer> {
+        let base = base?;
+        let selector = self.sequence_write_selector(collection, selection)?;
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        let source = plan.storage_writes.get(&write)?;
+        if !storage_selector_matches(source.selectors.get(depth)?, &selector) { return None; }
+        // Reuse a known child owner, avoiding a history of selected parents.
+        let owner = resolve_storage_owner(plan, StorageOwner::Selected(base, &selector))?;
+        match owner {
+            StorageOwner::Proof(proof) => Some(proof.clone()),
+            StorageOwner::Source(node) => Some(StorageProducer::Source(node)),
+            StorageOwner::Unproved => None,
+            StorageOwner::Sequence { sequence, children, start: 0, end } if plan.sequence_sources.get(&sequence)?.1.len() == end =>
+                Some(StorageProducer::Sequence { sequence, children: children.to_vec() }),
+            StorageOwner::EditedSequence { base, tuple, length, edits, start: 0, end } if length == end =>
+                Some(StorageProducer::EditedSequence { base: Arc::new(base.clone()), tuple, length, edits: edits.to_vec() }),
+            StorageOwner::MappedSequence { call, target, children, start: 0, end } if children.len() == end =>
+                Some(StorageProducer::MappedSequence { call, target, children: children.to_vec() }),
+            _ => Some(StorageProducer::WriteSelection { write, depth, selector, target: Arc::new(base.clone()) }),
+        }
+    }
+
+    pub(super) fn rebuilt_sequence_producer(&self, write: NodeId, depth: usize, collection: &Value,
+        selection: &EvaluatedIndexedSelection, base: Option<StorageProducer>, replacement: Option<StorageProducer>) -> Option<StorageProducer> {
+        let base = base?;
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        let selector = self.sequence_write_selector(collection, selection)?;
+        if let (Value::Map(actual), StorageRead::MapKey(key)) = (collection, &selector) {
+            let StorageOwner::Proof(StorageProducer::Map { source, entries, selected_only: false }) = resolve_storage_owner(plan, StorageOwner::Proof(&base))? else { return None; };
+            if !actual.keys().eq(entries.iter().map(|entry| &entry.canonical)) { return None; }
+            let index = entries.binary_search_by(|entry| entry.canonical.cmp(key)).ok()?;
+            let mut entries = entries.clone();
+            entries[index].value = replacement.map(Arc::new);
+            entries[index].write = Some((write, depth));
+            let producer = StorageProducer::Map { source: *source, entries, selected_only: false };
+            return storage_producer_valid(self.program, &producer).then_some(producer);
+        }
+        let value = replacement?;
+        let (tuple, length) = match collection { Value::Tuple(items) => (true, items.len()), Value::List(items) => (false, items.len()), _ => return None };
+        if sequence_owner_shape(plan, StorageOwner::Proof(&base)) != Some((tuple, length)) { return None; }
+        let (start, end) = selection_bounds(&selector, length)?;
+        if start == end { return Some(base); }
+        let source = plan.storage_writes.get(&write)?;
+        if depth + 1 < source.selectors.len() && self.selected_write_producer(write, depth, collection, selection, Some(&base)).as_ref() == Some(&value) {
+            return Some(base);
+        }
+        let (base, previous) = match &base {
+            StorageProducer::EditedSequence { base, edits, .. } => (base.clone(), edits.clone()),
+            _ => (Arc::new(base), Vec::new()),
+        };
+        let mut edits = Vec::new();
+        for edit in previous {
+            if edit.end <= start || edit.start >= end { edits.push(edit); continue; }
+            if edit.start < start { edits.push(StorageSequenceEdit { end: start, ..edit.clone() }); }
+            if edit.end > end { edits.push(StorageSequenceEdit { start: end, ..edit }); }
+        }
+        edits.push(StorageSequenceEdit { write, depth, selector, start, end, value: Arc::new(value) });
+        edits.sort_by_key(|edit| edit.start);
+        let producer = StorageProducer::EditedSequence { base, tuple, length, edits };
+        storage_producer_valid(self.program, &producer).then_some(producer)
+    }
+
+    pub(super) fn map_call_storage_producer(&self, call: NodeId, values: &[Option<Value>],
+        proofs: &[Option<StorageProducer>]) -> Option<StorageProducer> {
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        if let Some(source) = plan.map_sources.get(&call) {
+            let mut entries: BTreeMap<String, StorageMapEntry> = if source.update {
+                let Value::Map(actual) = values.first()?.as_ref()? else { return None; };
+                let base = proofs.first()?.as_ref()?;
+                let StorageOwner::Proof(StorageProducer::Map { entries, selected_only: false, .. }) = resolve_storage_owner(plan, StorageOwner::Proof(base))? else { return None; };
+                if !actual.keys().eq(entries.iter().map(|entry| &entry.canonical)) { return None; }
+                entries.iter().map(|entry| (entry.canonical.clone(), entry.clone())).collect()
+            } else { BTreeMap::new() };
+            let offset = usize::from(source.update);
+            for pair in 0..source.pairs.len() {
+                let key = offset + pair * 2;
+                let canonical = map_key_canon(values.get(key)?.as_ref()?);
+                let entry = StorageMapEntry {
+                    canonical: canonical.clone(), call, pair, write: None,
+                    key: proofs.get(key)?.clone().map(Arc::new),
+                    value: proofs.get(key + 1)?.clone().map(Arc::new),
+                };
+                entries.insert(canonical, entry);
+            }
+            let producer = StorageProducer::Map { source: call, entries: entries.into_values().collect(), selected_only: false };
+            return storage_producer_valid(self.program, &producer).then_some(producer);
+        }
+        if let Some(crate::numeric_constraint_plan::StorageReadSource {
+            selector: crate::numeric_constraint_plan::StorageReadSelector::MapLookup { target_slot, key_slot, .. }, ..
+        }) = plan.storage_reads.get(&call) {
+            let Value::Map(entries) = values.get(*target_slot)?.as_ref()? else { return None; };
+            let key = map_key_canon(values.get(*key_slot)?.as_ref()?);
+            if entries.contains_key(&key) {
+                return self.read_storage_producer(call, StorageRead::MapKey(key), proofs.get(*target_slot)?.clone());
+            }
+        }
+        None
+    }
+
+    pub(super) fn read_storage_producer(&self, read: NodeId, selector: StorageRead, target: Option<StorageProducer>) -> Option<StorageProducer> {
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        let target = target?;
+        let source = plan.storage_reads.get(&read)?;
+        if (!source.variable && target.source() != source.target) || !storage_read_matches(source, &selector) { return None; }
+        // A variable may hold a previously read range. Repeated selection
+        // of that range must not retain one historical proof per iteration.
+        let (target, window) = match &target {
+            StorageProducer::MappedSequence { call, target, children } if matches!(selector, StorageRead::Index(_)) => {
+                let StorageRead::Index(index) = &selector else { unreachable!() };
+                // A read followed by another map may retain this value many
+                // times. Keep one actual callback result, not the past list.
+                (Arc::new(StorageProducer::MappedMember {
+                    call: *call, target: *target, length: children.len(), index: *index,
+                    value: children.get(*index)?.clone(),
+                }), None)
+            }
+            StorageProducer::Map { source, entries, selected_only: false } => {
+                let key = match &selector {
+                    StorageRead::MapKey(key) => key.clone(),
+                    StorageRead::Field(field) => map_key_canon(&Value::String(field.clone())),
+                    _ => return None,
+                };
+                let index = entries.binary_search_by(|entry| entry.canonical.cmp(&key)).ok()?;
+                // A scalar read need not retain every other map entry. The
+                // issued entry and its source call still prove the actual
+                // selected key and value after repeated functional inserts.
+                (Arc::new(StorageProducer::Map {
+                    source: *source, entries: vec![entries[index].clone()], selected_only: true,
+                }), None)
+            }
+            StorageProducer::Read { selector: StorageRead::Range { start, end }, target: original, window, .. }
+                if source.variable && matches!(selector, StorageRead::Index(_) | StorageRead::Range { .. }) => {
+                let origin = window.map_or(0, |(start, _)| start);
+                (original.clone(), Some((origin.checked_add(*start)?, origin.checked_add(*end)?)))
+            }
+            _ => (Arc::new(target), None),
+        };
+        let producer = StorageProducer::Read { read, selector, target, window };
+        resolve_storage_owner(plan, StorageOwner::Proof(&producer))?;
+        Some(producer)
+    }
+
+    pub(super) fn success_storage_producer(&self, locals: &ValueBindings, expression: &ddonirang_lang::Expr) -> Option<StorageProducer> {
+        use crate::numeric_constraint_plan::StorageFieldCarrier;
+        let plan = self.program.numeric_constraint_plan.as_ref()?;
+        if let Some(StorageOwner::Proof(StorageProducer::Fields { fields, children })) = self.evaluated_storage_producer(locals, expression)
+            .as_ref().and_then(|producer| resolve_storage_owner(plan, StorageOwner::Proof(producer))) {
+            let sources = plan.field_sources.get(fields)?;
+            if matches!(&sources.carrier, StorageFieldCarrier::Sum { branch, .. } if branch == "잘됨") {
+                if let Some((_, producer)) = children.iter().find(|(name, _)| name == "값") {
+                    return Some(producer.as_ref().clone());
+                }
+                if let Some((node, _)) = sources.fields.get("값") {
+                    if known_storage_producer(self.program, *node) { return Some(StorageProducer::Source(*node)); }
+                }
+            }
+        }
+        storage_success_kind(self.program, expression.id).map(|kind| {
+            kind.drop_stack_safe();
+            StorageProducer::Success { success: expression.id }
+        })
+    }
+
+    pub(super) fn set_local_storage_producer(&mut self, name: &str, producer: Option<StorageProducer>) {
+        let floor = self.local_body_scopes.last().map(|scope| scope.type_floor)
+            .unwrap_or(self.binding_type_scopes.len().saturating_sub(1));
+        if let Some(scope) = self.binding_type_scopes.get_mut(floor..).and_then(|scopes|
+            scopes.iter_mut().rev().find(|scope| scope.contains_key(name))) {
+            let allowed = scope.get(name).is_some_and(|(kind, _)| broad_storage_binding(self.program, kind));
+            let producer = producer.filter(|_| allowed);
+            if scope.producer(name) != producer.as_ref() { Rc::make_mut(scope).set_producer(name, producer); }
+        }
     }
 
     pub(super) fn check_binding_type(&self, name: &str, value: &Value) -> Result<(), EvalError> {
@@ -150,7 +1384,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn declare_const(&mut self, name: &str) {
         if let Some(scope) = self.const_scopes.last_mut() {
-            scope.insert(name.to_string());
+            Rc::make_mut(scope).insert(name.to_string());
         }
     }
 
@@ -176,7 +1410,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn eval_callable(
         &mut self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         callable: &Value,
         args: Vec<Value>,
         source_span: Option<SourceSpan>,
@@ -192,9 +1426,14 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn eval_lambda(&mut self, lambda: &LambdaValue, args: &[Value]) -> Result<Value, EvalError> {
+        self.eval_lambda_with_producers(lambda, args, &[])
+    }
+
+    pub(super) fn eval_lambda_with_producers(&mut self, lambda: &LambdaValue, args: &[Value],
+        producers: &[Option<StorageProducer>]) -> Result<Value, EvalError> {
         self.work_cost.borrow_mut().charge_dispatch()?;
         self.work_cost.borrow_mut().enter_call()?;
-        let result = self.eval_lambda_after_dispatch(lambda, args);
+        let result = self.eval_lambda_after_dispatch_with_producers(lambda, args, producers);
         self.work_cost.borrow_mut().exit_call();
         result
     }
@@ -204,6 +1443,16 @@ impl<'a> EvalContext<'a> {
         lambda: &LambdaValue,
         args: &[Value],
     ) -> Result<Value, EvalError> {
+        self.eval_lambda_after_dispatch_with_producers(lambda, args, &[])
+    }
+
+    fn eval_lambda_after_dispatch_with_producers(
+        &mut self,
+        lambda: &LambdaValue,
+        args: &[Value],
+        producers: &[Option<StorageProducer>],
+    ) -> Result<Value, EvalError> {
+        self.completed_storage_producer = None;
         if args.iter().any(Value::contains_source_read_ref) || lambda.captured.values().any(Value::contains_source_read_ref) {
             return Err(super::source_snapshot_calls::reference_escape());
         }
@@ -219,7 +1468,7 @@ impl<'a> EvalContext<'a> {
             }else{None};
             let previous=std::mem::replace(&mut self.active_function_graph,graph);
             let previous_sources=self.active_function_sources.replace(lambda.captured_sources.clone());
-            let result=self.eval_seed_after_dispatch(target.definition(),args.to_vec());
+            let result=self.eval_seed_after_dispatch_with_producers(target.definition(),args.to_vec(),producers);
             self.active_function_graph=previous;self.active_function_sources=previous_sources;
             return result;
         }
@@ -236,7 +1485,7 @@ impl<'a> EvalContext<'a> {
         if args.len() != params.len() {
             return Err(format!("씨앗 인자는 {}개여야 합니다", params.len()).into());
         }
-        let mut locals = lambda.captured.clone();
+        let mut locals = ValueBindings::from(lambda.captured.clone());
         for (param, arg) in params.iter().zip(args.iter()) {
             locals.insert(param.clone(), arg.clone());
         }
@@ -249,48 +1498,39 @@ impl<'a> EvalContext<'a> {
         let previous=std::mem::replace(&mut self.active_function_graph,graph);
         let previous_sources=self.active_function_sources.replace(lambda.captured_sources.clone());
         let previous_scope = self.source_read_scope.take();
+        let scoped = self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25;
+        if scoped {
+            self.enter_const_scope();
+            let plan = self.program.numeric_constraint_plan.as_ref();
+            for name in lambda.captured.keys() {
+                let kind = plan.and_then(|plan| plan.lambda_capture_bindings.get(&lambda.body.id)
+                    .and_then(|bindings| bindings.get(name)).and_then(|owner| plan.bindings.get(owner)))
+                    .cloned().unwrap_or(TypeRef::Infer);
+                self.declare_binding_type(name, &kind);
+                self.set_local_storage_producer(name, lambda.captured_storage.get(name).cloned());
+            }
+            let parameter_types = lambda.anonymous_target.as_ref().and_then(|target| match target.function_type() {
+                TypeRef::Function { params, .. } => Some(params.as_slice()),
+                _ => None,
+            });
+            for (index, name) in params.iter().enumerate() {
+                self.declare_binding_type(name, parameter_types.and_then(|types| types.get(index)).unwrap_or(&TypeRef::Infer));
+                self.set_local_storage_producer(name, producers.get(index).cloned().flatten());
+            }
+        }
         let result=self.eval_expr(&mut locals, &lambda.body);
+        let producer = if scoped && result.is_ok() { self.evaluated_storage_producer(&locals, &lambda.body) } else { None };
+        if scoped { self.exit_const_scope(); }
         self.source_read_scope = previous_scope;
         self.active_function_graph=previous;self.active_function_sources=previous_sources;
+        self.completed_storage_producer = None;
         let value=result?;
         if value.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
         if let Some(target)=&lambda.anonymous_target {
             if let ddonirang_lang::TypeRef::Function{result,..}=target.function_type(){ddonirang_lang::runtime::check_value_type(&value,result).map_err(|_|EvalError::from("함수 결과씨가 다릅니다".to_string()))?;}
         }
+        self.completed_storage_producer = producer.map(|producer| (lambda.body.id, producer));
         Ok(value)
-    }
-
-    pub(super) fn eval_inject_fields(
-        &mut self,
-        locals: &mut HashMap<String, Value>,
-        inject: &[(String, Expr)],
-    ) -> Result<Value, EvalError> {
-        let mut map = std::collections::BTreeMap::new();
-        for (name, value) in inject {
-            if map.contains_key(name) {
-                return Err(format!("주입 키 '{}'가 중복되었습니다", name).into());
-            }
-            let v = self.eval_expr(locals, value)?;
-            map.insert(name.clone(), v);
-        }
-        Ok(Value::Pack(map))
-    }
-
-    pub(super) fn eval_pipe(
-        &mut self,
-        locals: &mut HashMap<String, Value>,
-        stages: &[Expr],
-    ) -> Result<Value, EvalError> {
-        self.flow_stack.push(None);
-        let idx = self.flow_stack.len() - 1;
-        for stage in stages {
-            let value = self.eval_expr(locals, stage)?;
-            if !matches!(value, Value::None) {
-                self.flow_stack[idx] = Some(value);
-            }
-        }
-        let out = self.flow_stack.pop().unwrap_or(None);
-        Ok(out.unwrap_or(Value::None))
     }
 
     pub(super) fn next_rng_u64(&mut self) -> u64 {
@@ -364,10 +1604,94 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    /// Meter owned values walked by a clone or a canonical comparison.
+    /// Use the same iterative traversal on both hosts, including deep values.
+    pub(super) fn charge_value_walk<'b>(
+        &self,
+        values: impl IntoIterator<Item = &'b Value>,
+    ) -> Result<(), EvalError> {
+        let mut pending: Vec<&Value> = values.into_iter().collect();
+        let mut meter = self.work_cost.borrow_mut();
+        while let Some(value) = pending.pop() {
+            meter.charge_element_visits(1)?;
+            match value {
+                Value::List(items) | Value::Tuple(items) => pending.extend(items.iter().rev()),
+                Value::Set(items) | Value::Pack(items) | Value::Record { fields: items, .. } => {
+                    for (name, item) in items.iter().rev() {
+                        meter.charge_canonical_utf8_bytes(name)?;
+                        pending.push(item);
+                    }
+                }
+                Value::Map(entries) => {
+                    for (name, entry) in entries.iter().rev() {
+                        meter.charge_canonical_utf8_bytes(name)?;
+                        pending.push(&entry.value);
+                        pending.push(&entry.key);
+                    }
+                }
+                Value::Tensor(tensor) => meter.charge_element_visits(tensor.elements().len())?,
+                Value::String(text) => meter.charge_canonical_utf8_bytes(text)?,
+                Value::Bytes(bytes) => meter.charge_element_visits(bytes.as_slice().len())?,
+                Value::Formula(formula) => meter.charge_canonical_utf8_bytes(&formula.raw)?,
+                Value::Template(template) => meter.charge_canonical_utf8_bytes(&template.raw)?,
+                Value::Regex(regex) => {
+                    meter.charge_canonical_utf8_bytes(&regex.pattern)?;
+                    meter.charge_canonical_utf8_bytes(&regex.flags)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn metered_map_key(&self, key: &Value) -> Result<String, EvalError> {
+        let canonical = map_key_canon(key);
+        self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&canonical)?;
+        Ok(canonical)
+    }
+
+    pub(super) fn charge_map_entry_copies(
+        &self,
+        entries: &BTreeMap<String, MapEntry>,
+    ) -> Result<(), EvalError> {
+        {
+            let mut meter = self.work_cost.borrow_mut();
+            for name in entries.keys() {
+                meter.charge_canonical_utf8_bytes(name)?;
+            }
+        }
+        self.charge_value_walk(entries.values().flat_map(|entry| [&entry.key, &entry.value]))
+    }
+
+    pub(super) fn checked_optional_map_get(
+        &self,
+        map: &BTreeMap<String, MapEntry>,
+        key: &Value,
+    ) -> Result<Value, EvalError> {
+        let canonical = self.metered_map_key(key)?;
+        match map.get(&canonical) {
+            Some(entry) if matches!(entry.value, Value::None) => Err(
+                "E_RUNTIME_NESTED_OPTIONAL_UNSUPPORTED: 저장된 없음과 없는 열쇠를 구별하는 선택값은 아직 지원하지 않습니다".to_string().into(),
+            ),
+            Some(entry) => {
+                self.charge_value_walk([&entry.value])?;
+                Ok(entry.value.clone())
+            }
+            None => Ok(Value::None),
+        }
+    }
+
     pub(super) fn charge_big_number_parts(&self, values: &[&Value]) -> Result<(), EvalError> {
         let mut parts = Vec::<BigInt>::new();
+        let mut refs = Vec::<&BigInt>::new();
         for value in values {
-            if let Some(exact) = exact_numeric_from_value(value)? {
+            if let Value::Integer(integer) = value {
+                refs.push(integer.integer());
+            } else if let Value::Rational(rational) = value {
+                let ratio = rational.ratio();
+                refs.push(ratio.numer());
+                if !ratio.is_integer() { refs.push(ratio.denom()); }
+            } else if let Some(exact) = exact_numeric_from_value(value)? {
                 parts.push(exact.value.numer().clone());
                 if !exact.value.is_integer() {
                     parts.push(exact.value.denom().clone());
@@ -378,7 +1702,7 @@ impl<'a> EvalContext<'a> {
                 }
             }
         }
-        let refs = parts.iter().collect::<Vec<_>>();
+        refs.extend(parts.iter());
         self.work_cost
             .borrow_mut()
             .charge_bigint_rational_primitive(&refs, &[])?;
@@ -398,11 +1722,6 @@ impl<'a> EvalContext<'a> {
         let result = eval_exact_numeric_infix(op, left, right)?;
         if let Some(value) = &result {
             self.charge_big_number_parts(&[value])?;
-            if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
-                if let Value::Rational(rational) = value {
-                    self.check_v12_exact_rational_bound(rational.ratio())?;
-                }
-            }
         }
         Ok(result)
     }
@@ -440,7 +1759,7 @@ impl<'a> EvalContext<'a> {
                         .params
                         .iter()
                         .zip(args)
-                        .all(|(param, value)| check_value_type(value, &param.type_ref).is_ok())
+                        .all(|(param, value)| self.program.check_value_type(value, &param.type_ref).is_ok())
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -473,7 +1792,7 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    pub(super) fn resource_backed_caller_names(&self, locals: &HashMap<String, Value>) -> Vec<String> {
+    pub(super) fn resource_backed_caller_names(&self, locals: &ValueBindings) -> Vec<String> {
         let caller_params = self
             .current_seed_name
             .as_ref()
@@ -496,7 +1815,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn refresh_caller_resource_bindings(
         &self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         names: &[String],
     ) {
         for name in names {
@@ -1129,13 +2448,13 @@ impl<'a> EvalContext<'a> {
         Some((summary, total, bit_min, bit_max, bit_sum))
     }
 
-    pub(super) fn capture_frame_snapshot(&self, locals: &HashMap<String, Value>) -> EvalFrameSnapshot {
+    pub(super) fn capture_frame_snapshot(&self, locals: &ValueBindings) -> EvalFrameSnapshot {
         self.capture_frame_snapshot_with_locals(locals, true)
     }
 
     pub(super) fn capture_frame_snapshot_with_locals(
         &self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         keep_locals: bool,
     ) -> EvalFrameSnapshot {
         EvalFrameSnapshot {
@@ -1150,6 +2469,8 @@ impl<'a> EvalContext<'a> {
             resources: self.resources.clone(),
             patch_ops: self.patch_ops.clone(),
             guard_rejected: self.guard_rejected,
+            // Open calls may retain these snapshots until the deepest call
+            // returns. Share untouched scope contents across rollback points.
             const_scopes: self.const_scopes.clone(),
             binding_type_scopes: self.binding_type_scopes.clone(),
             local_body_scopes: self.local_body_scopes.clone(),
@@ -1167,7 +2488,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn restore_frame_snapshot(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         snapshot: &EvalFrameSnapshot,
     ) {
         if let Some(saved_locals) = &snapshot.locals {
@@ -1199,7 +2520,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn restore_frame_snapshot_preserving_abort_contract_diag(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         snapshot: &EvalFrameSnapshot,
     ) {
         let preserved = self.abort_contract_diag_ops_since(snapshot.patch_ops.len());
@@ -1363,7 +2684,34 @@ impl<'a> EvalContext<'a> {
             _=>false,
         });
         if wrong_committed || wrong_staged {
-            return Err("E_RESOURCE_SNAPSHOT_INVALID: 같은 자원 이름이 여러 저장 통로에 있습니다".to_string().into());
+            // The small and large carriers are representations of one
+            // source-owned integer. Replace the previous lane explicitly,
+            // without admitting a change of the declared number type.
+            use ddonirang_core::platform::RecordFieldType;
+            let integer_owner = matches!(kind, Some(RecordFieldType::Named { name }) if name == "바른수");
+            let previous = self.resources.get(name).cloned().or_else(|| {
+                self.world.get_resource_value(name).map(|value| value_from_resource_value(&value))
+                    .or_else(|| self.world.get_resource_fixed64(name).map(Value::Fixed64))
+            });
+            let crosses_integer_carriers = match (&value, previous.as_ref()) {
+                (Value::Integer(_), Some(Value::Fixed64(v)))
+                | (Value::Fixed64(v), Some(Value::Integer(_))) => v.frac_part() == 0,
+                _ => false,
+            };
+            if !integer_owner || !crosses_integer_carriers || parse_resource_unit_tag(name).is_some() {
+                // The committed lane may have already been removed by a
+                // preceding integer conversion in this candidate patch.
+                let staged_integer = integer_owner && !wrong_staged
+                    && matches!((&value, previous.as_ref()),
+                        (Value::Integer(_), Some(Value::Integer(_)))
+                        | (Value::Fixed64(_), Some(Value::Fixed64(_))))
+                    && self.patch_ops.iter().any(|op| matches!(op, PatchOp::RemoveResource { tag } if tag == name));
+                if !staged_integer {
+                    return Err("E_RESOURCE_SNAPSHOT_INVALID: 같은 자원 이름이 여러 저장 통로에 있습니다".to_string().into());
+                }
+            } else {
+                self.patch_ops.push(PatchOp::RemoveResource { tag: name.to_owned() });
+            }
         }
         if let Some(Value::Tensor(old)) = self.resources.get(name) {
             let Value::Tensor(next) = &value else {
@@ -1401,7 +2749,7 @@ impl<'a> EvalContext<'a> {
             Value::SourceReadRef(_) => { return Err(super::source_snapshot_calls::reference_escape()); }
             Value::SumBranch {..} => return Err("고름씨 갈래값은 자원에 대입할 수 없습니다".to_string().into()),
             Value::FrozenSubjectViewV1(_) => return Err("E_VC04_READ_SNAPSHOT_ESCAPE".to_string().into()),
-            Value::Tuple(_) | Value::Rational(_) => {
+            Value::Tuple(_) | Value::Rational(_) | Value::Integer(_) | Value::ExactNumber(_) => {
                 let kind = kind.ok_or_else(|| EvalError::from(format!("E_TUPLE_PERSISTENCE_UNBOUND: 원문에 결속된 위치별 씨를 확인할 수 없습니다: {name}")))?;
                 let resource = resource_value_from_typed_value(&value, kind)?;
                 self.patch_ops.push(PatchOp::SetResourceValue { tag: name.to_owned(), value: resource });
@@ -1564,17 +2912,18 @@ impl<'a> EvalContext<'a> {
         if value.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
         let compatibility_none = matches!(value, Value::None)
             && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::PreV25;
-        let display_text = if compatibility_none {
-            "없음".into()
+        let (display_text, human_composite) = if compatibility_none {
+            ("없음".into(), None)
         } else {
-            super::value_bridge::format_value_display(&value, self.program.legacy_pack_display)
+            super::value_bridge::format_value_display(&value, self.program.legacy_pack_display,
+                self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25)
         };
         // Teul display was emitted separately from its stored state. Keep
         // that behavior in recorded replay without inspecting or removing keys.
         if self.program.legacy_replay_display_only {
             let line_no = self.display_outputs.len().saturating_add(1).min(i64::MAX as usize) as i64;
             self.display_outputs.push(crate::output_display::CapturedOutput::from_value(
-                self.tick_id, line_no, display_text, &value,
+                self.tick_id, line_no, display_text, &value, human_composite,
             ));
             return Ok(());
         }
@@ -1606,7 +2955,7 @@ impl<'a> EvalContext<'a> {
         // typed value and V25 presentation unchanged; do not coerce state.
         insert(&mut row, "text", Value::String(if compatibility_none{"없음".into()}else{value_to_string(&value)}));
         self.display_outputs.push(crate::output_display::CapturedOutput::from_value(
-            self.tick_id, line_no, display_text, &value,
+            self.tick_id, line_no, display_text, &value, human_composite,
         ));
         entries.push(Value::Map(row));
         self.set_resource("output_log", Value::List(entries))

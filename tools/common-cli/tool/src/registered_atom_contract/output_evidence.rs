@@ -55,7 +55,12 @@ mod tests {
         assert!(context.registered_atom(&Value::Bool(true)).is_err());
         assert!(OutputValueContextV1{source:None,contracts:owner.contracts()}.registered_atom(&value).is_err());
         assert!(OutputValueContextV1{source:Some(&proof),contracts:&[]}.registered_atom(&value).is_err());
-        let foreign=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
+        // RD-698 reissues the same registration bytes for the same logical source.
+        // The original output proof is still mandatory; an unrelated source fails.
+        let repeated=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
+        assert!(OutputValueContextV1{source:Some(&proof),contracts:repeated.contracts()}.registered_atom(&value).is_ok());
+        let foreign_program=DdnProgram::from_v25_source("표지 := #표지. 다른표지 := #다른표지. 표지 보여주기.","atom-proof.ddn").unwrap();
+        let foreign=TemporaryRegisteredSource::prepare(&foreign_program).unwrap().unwrap();
         assert!(OutputValueContextV1{source:Some(&proof),contracts:foreign.contracts()}.registered_atom(&value).is_err());
         let mut stale=atom.clone();stale.contract_sha256[0]^=1;
         assert!(context.registered_atom(&Value::RegisteredAtom(Box::new(stale))).is_err());

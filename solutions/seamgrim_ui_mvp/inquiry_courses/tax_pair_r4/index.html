@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>세금을 누가 부담할까? · 두 실험</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header><a href="/ui/workbench/index.html">셈그림</a><span>경제 탐구</span><a href="학생용.html">수업 읽기</a></header>
+  <main>
+    <h1>세금을 누가 부담할까?</h1>
+    <p class="question">세금이 같아도, 수요가 달라지면 구매자와 판매자의 부담도 달라질까?</p>
+    <p>품목당 세금 <strong>10</strong> · 공급기울기 <strong>1</strong> · 세금 전 가격·거래량 <strong>50</strong></p>
+    <div id="load-state" role="status">실험 원문을 여는 중</div>
+    <div class="experiments">
+      <section aria-labelledby="title-A" data-slot="A">
+        <h2 id="title-A">실험 A</h2>
+        <div class="controls"><label for="demand-A">수요기울기</label><select id="demand-A"><option>1</option><option>2</option><option>3</option></select><button id="run-A" disabled>▶ 계산</button><a id="source-A" download="실험A.작품.json">원문 받기</a></div>
+        <p id="status-A" class="status" role="status">아직 계산하지 않음</p>
+        <div class="canvas-scroll" tabindex="0" role="region" aria-label="실험 A 거래 그림 영역"><canvas id="scene-A" width="720" height="450" role="img" aria-label="실험 A 거래 그림. 계산 후 아래 표에서도 값을 읽을 수 있습니다."></canvas></div>
+        <div class="observations" id="table-A"></div>
+      </section>
+      <section aria-labelledby="title-B" data-slot="B">
+        <h2 id="title-B">실험 B</h2>
+        <div class="controls"><label for="demand-B">수요기울기</label><select id="demand-B"><option>1</option><option>2</option><option selected>3</option></select><button id="run-B" disabled>▶ 계산</button><a id="source-B" download="실험B.작품.json">원문 받기</a></div>
+        <p id="status-B" class="status" role="status">아직 계산하지 않음</p>
+        <div class="canvas-scroll" tabindex="0" role="region" aria-label="실험 B 거래 그림 영역"><canvas id="scene-B" width="720" height="450" role="img" aria-label="실험 B 거래 그림. 계산 후 아래 표에서도 값을 읽을 수 있습니다."></canvas></div>
+        <div class="observations" id="table-B"></div>
+      </section>
+    </div>
+    <section class="comparison" aria-labelledby="compare-heading">
+      <h2 id="compare-heading">무엇이 달라졌을까?</h2>
+      <div id="comparison" aria-live="polite">A와 B를 각각 계산하면 관찰값을 비교할 수 있습니다.</div>
+      <p>수요기울기를 하나 더 골라 보세요. 구매자부담과 판매자부담 중 어느 쪽이 커질지 먼저 예상해 보세요.</p>
+    </section>
+    <details><summary>모형의 가정과 한계</summary><p>한 품목의 직선 수요·공급을 가정합니다. 기울기가 클수록 같은 거래량 변화에 필요한 가격 변화가 큽니다. 가격·거래량은 수업용 지수이며 원화가 아닙니다. 판매자에게 걷는 세금을 가정하며 소득·생산비 변화나 현실의 정책 효과를 모두 설명하지 않습니다.</p></details>
+    <p class="storage-note">두 실험을 따로 보관하고 다시 여는 연결은 보완 중입니다. 원문 받기는 Native 저장 완료가 아닙니다.</p>
+  </main>
+  <script type="module" src="screen.mjs"></script>
+</body>
+</html>

@@ -222,7 +222,10 @@ impl PublicCallablePublicDdl {
             registration::restore_precanon_public_callables_candidate(&owned,&material.module,registration.recorded_blobs())?)?;
         if checked.definition_identity().as_bytes()!=material.start_identity.as_slice(){return Err("E_DDL_ORIGINAL_START_MISMATCH".into());}
         let module=original.authored_identity.modules.iter().find(|module|module.id.as_str()==material.module).ok_or("E_DDL_ORIGINAL_MODULE_REQUIRED")?;
-        let public_targets=original.source_owned_public_facts(&material.module)?.public_targets();
+        let source_facts=original.source_owned_public_facts(&material.module)?;
+        let public_targets=source_facts.public_targets();
+        let private=source_facts.checked_private_callables().map_err(|error|error.to_string())?;
+        let mut retained=Vec::new();
         let mut bindings=Vec::new();let mut next_node=1u64;
         for path in &module.sources {
             let file=original.source_snapshot.files.iter().find(|file|&file.path==path).ok_or("E_DDL_ORIGINAL_SOURCE_REQUIRED")?;
@@ -237,6 +240,7 @@ impl PublicCallablePublicDdl {
             if file.text.get(offset..)!=Some(front.directives.declaration_source.as_str()){return Err("E_DDL_ORIGINAL_SPAN_REQUIRED".into());}
             let (program,next)=ddonirang_lang::parser::Parser::parse_public_original_tail(&front.directives.declaration_source,path,next_node).map_err(|e|e.to_string())?;                (program,next,offset)
             };next_node=next;
+            retain_checked_private_callables(&private, path, offset, &program, &mut retained)?;
             for def in facts.definitions.iter().filter(|row|&row.source_path==path) {
                 let seeds=program.items.iter().map(|ddonirang_lang::TopLevelItem::SeedDef(seed)|seed).filter(|seed|
                     seed.canonical_name==def.internal_name&&offset.checked_add(seed.span.start)==Some(def.start as usize)
@@ -248,6 +252,7 @@ impl PublicCallablePublicDdl {
         }
         let compiler=ddonirang_lang::parser::RegisteredPublicCallableContext::from_public_and_ddl(material.profile,bindings,
             &material.ddl,&material.ddl_path,next_node)
+            .and_then(|context|context.with_checked_private_callables(retained))
             .map_err(|error|ddl_parse_failure(error,&material.ddl_path,&mut diagnostic))?;
         let export=Self{bundle:material.bundle,module_head:module.head.clone(),original,source_owner:std::sync::Arc::new(owned),
             registration:std::sync::Arc::new(registration),facts,compiler:std::sync::Arc::new(compiler)};
@@ -420,6 +425,29 @@ impl PublicCallableAuthoredContext {
             .map_err(|error|error.to_string())
     }
 }
+fn retain_checked_private_callables(
+    helpers: &[&public_surface::PublicDeclarationFacts], path: &str, offset: usize,
+    program: &ddonirang_lang::CanonProgram, retained: &mut Vec<ddonirang_lang::SeedDef>,
+) -> Result<(), String> {
+    for fact in helpers.iter().filter(|fact| fact.source_path() == path) {
+        let public_surface::DeclarationNode::Callable(owned) = fact.node() else {
+            return Err("E_DDL_PRIVATE_CALLABLE_OWNER".into());
+        };
+        let range = |seed: &ddonirang_lang::SeedDef, at: usize| {
+            Some((at.checked_add(seed.span.start)?, at.checked_add(seed.span.end)?))
+        };
+        let mut matched = program.items.iter().map(|ddonirang_lang::TopLevelItem::SeedDef(seed)| seed)
+            .filter(|seed| seed.canonical_name == fact.internal_name()
+                && range(seed, offset) == range(owned, fact.declaration_offset()));
+        let seed = matched.next().ok_or("E_DDL_PRIVATE_CALLABLE_OWNER")?;
+        if matched.next().is_some() {
+            return Err("E_DDL_PRIVATE_CALLABLE_OWNER".into());
+        }
+        retained.push(seed.clone());
+    }
+    Ok(())
+}
+
 fn checked_public_callable_surfaces(
     facts:&registration::CheckedPublicCallableExport,surfaces:&[PublicCallableSurfaceSpec],
 )->Result<Vec<ddonirang_lang::ddl::SuccessorCallableSurface>,String>{
@@ -466,7 +494,10 @@ impl ProjectArtifact {
         let mut registry=ddonirang_lang::ddl::SuccessorRegistryOwner::default();
         let (facts,profile)=registration.issue_public_callable_profile(&owned,module_id,requested,&mut registry,&mut entropy)?;
         registry.lookup(profile.identity(),profile.version(),profile.content_sha256(),profile.registration_revision()).map_err(|error|error.to_string())?;
-        let public_targets=self.source_owned_public_facts(module_id)?.public_targets();
+        let source_facts=self.source_owned_public_facts(module_id)?;
+        let public_targets=source_facts.public_targets();
+        let private=source_facts.checked_private_callables().map_err(|error|error.to_string())?;
+        let mut retained=Vec::new();
         let mut bindings=Vec::new();let mut next_node=1u64;
         for source_path in &module.sources {
             let file=self.source_snapshot.files.iter().find(|file|&file.path==source_path).ok_or("E_DDL_ORIGINAL_SOURCE_REQUIRED")?;
@@ -481,6 +512,7 @@ impl ProjectArtifact {
             if file.text.get(offset..)!=Some(front.directives.declaration_source.as_str()){return Err("E_DDL_ORIGINAL_SPAN_REQUIRED".into());}
             let (program,next)=ddonirang_lang::parser::Parser::parse_public_original_tail(&front.directives.declaration_source,source_path,next_node).map_err(|error|error.to_string())?;                (program,next,offset)
             };next_node=next;
+            retain_checked_private_callables(&private, source_path, offset, &program, &mut retained)?;
             for definition in facts.definitions.iter().filter(|row|&row.source_path==source_path){
                 let candidates=program.items.iter().map(|ddonirang_lang::TopLevelItem::SeedDef(seed)|seed).filter(|seed|
                     seed.canonical_name==definition.internal_name&&offset.checked_add(seed.span.start)==Some(definition.start as usize)&&offset.checked_add(seed.span.end)==Some(definition.end as usize)).collect::<Vec<_>>();
@@ -490,6 +522,7 @@ impl ProjectArtifact {
             }
         }
         let compiler=ddonirang_lang::parser::RegisteredPublicCallableContext::from_public_and_ddl(profile,bindings,ddl_source,ddl_path,next_node)
+            .and_then(|context|context.with_checked_private_callables(retained))
             .map_err(|error|ddl_parse_failure(error,ddl_path,&mut diagnostic))?;
         Ok(PublicCallablePublicDdl{bundle:None,original:self.clone(),module_head:module.head.clone(),source_owner:std::sync::Arc::new(owned),registration:std::sync::Arc::new(registration),facts,compiler:std::sync::Arc::new(compiler)})
     }
@@ -581,7 +614,9 @@ fn public_read<T:serde::de::DeserializeOwned>(raw:&str)->Result<T,String>{
 fn ddl_parse_failure(error:ddonirang_lang::ParseError,path:&str,
     diagnostic:&mut Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
 )->String{
-    if matches!(error.j1_source_code(),"E_MULTILANG_UNREGISTERED_SURFACE"|"E_MULTILANG_FULLWIDTH_SYNTAX"|"E_DDL_PUBLIC_PIN_OWNER"){
+    if matches!(error.j1_source_code(),
+        "E_MULTILANG_UNREGISTERED_SURFACE" | "E_MULTILANG_FULLWIDTH_SYNTAX" | "E_DDL_PUBLIC_PIN_OWNER"
+            | "E_DDL_PUBLIC_PROJECTION" | "E_DDL_PUBLIC_RESULT_TYPE") {
         registration::logic_dependency::keep_parse_failure(error,path,diagnostic)
     }else{
         error.to_string()
@@ -721,7 +756,16 @@ impl PublicCallableProjectArtifactV4 {
         };
         let mut source=ProjectArtifact{schema:schema.into(),source_profile:self.source_profile.clone(),source_snapshot:self.source_snapshot.clone(),
             authored_identity:self.authored_identity.clone(),content_sha256:String::new(),language_binding:None};
-        source.content_sha256=source.checksum()?;source.validate()?;Ok(source)
+        source.content_sha256 = source.checksum()?;
+        if self.has_installed_gaji() {
+            let installed = snapshot_installed_gaji_source(&source.source_snapshot)?;
+            crate::local_project::build_project_gaji_lock(installed.clone(), true)
+                .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            source.validate_for_source(None, Some(&installed))?;
+        } else {
+            source.validate()?;
+        }
+        Ok(source)
     }
     /// Tagged structural view for existing issuer consumers. It intentionally
     /// cannot be serialized by the legacy ProjectArtifact writer: unsupported
@@ -740,7 +784,7 @@ impl PublicCallableProjectArtifactV4 {
         let export=if self.verified_edition {record.restore_edition_draft()?}else{record.restore()?};
         let consumer=self.source_view()?;
         if let Some(expected) = &self.installed_gaji_lock_sha256 {
-            let source = snapshot_source(&self.source_snapshot)?;
+            let source = snapshot_installed_gaji_source(&self.source_snapshot)?;
             let gaji = crate::local_project::gaji_ddl_lock::saved_source_owner(&source)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
             if gaji.lock_sha256 != *expected || gaji.registration != record.save()?
@@ -763,7 +807,7 @@ impl PublicCallableProjectArtifactV4 {
 
     pub(crate) fn installed_gaji_evidence(&self) -> Result<Option<Value>, String> {
         self.installed_gaji_lock_sha256.as_ref().map(|expected| {
-            let source = snapshot_source(&self.source_snapshot)?;
+            let source = snapshot_installed_gaji_source(&self.source_snapshot)?;
             let owner = crate::local_project::gaji_ddl_lock::saved_source_owner(&source)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
             if owner.lock_sha256 != *expected {
@@ -787,9 +831,13 @@ impl PublicCallableProjectArtifactV4 {
             if path != file.path { return Err("E_PROJECT_RUNTIME_SOURCE_SUPPLY: 원문 경로가 정규형이 아닙니다".into()); }
             files.push(SourceFile { path, text: file.utf8_text });
         }
-        let consumer = ProjectArtifact::create(source_profile.into(), SourceSnapshot {
+        let snapshot = SourceSnapshot {
             root_path: Some(source.root_path), entry_path: source.entry_path, files,
-        }, String::new())?;
+        };
+        let installed = snapshot_installed_gaji_source(&snapshot)?;
+        let consumer = ProjectArtifact::create_for_source(
+            source_profile.into(), snapshot, String::new(), None, Some(&installed),
+        )?;
         let module = consumer.authored_identity.modules.iter().find(|module| module.head == gaji.path)
             .ok_or("E_DDL_CONSUMER_SOURCE_OWNER_REQUIRED")?;
         let mut binding = serde_json::to_value(PublicCallableOriginalRecordV4::open(&gaji.registration)?)
@@ -1200,6 +1248,14 @@ fn supports_authored_source_profile(profile: &str) -> bool {
 impl ProjectArtifact {
     fn validate(&self) -> Result<(), String> {self.validate_diagnostic(None)}
     fn validate_diagnostic(&self,diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>) -> Result<(), String> {
+        self.validate_for_source(diagnostic_out, None)
+    }
+
+    fn validate_for_source(
+        &self,
+        diagnostic_out: Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
+        installed: Option<&crate::local_project::VirtualProjectSource>,
+    ) -> Result<(), String> {
         if self.schema!=SCHEMA_V3 && self.language_binding.is_some(){return Err("E_DDL_BINDING_SCHEMA: 기존 판본은 언어 결속 필드를 받지 않습니다".into());}
         if !matches!(
             (self.schema.as_str(), self.authored_identity.schema.as_str()),
@@ -1277,7 +1333,11 @@ impl ProjectArtifact {
         }
         let mut expected_owned = files.clone();
         if let Some(root_path) = &self.source_snapshot.root_path {
-            let graph = snapshot_graph_diagnostic(&self.source_snapshot, &self.source_profile,diagnostic_out)?;
+            let graph = if let Some(source) = installed {
+                installed_snapshot_graph(source, &self.source_profile)?
+            } else {
+                snapshot_graph_diagnostic(&self.source_snapshot, &self.source_profile, diagnostic_out)?
+            };
             if owned.contains(root_path) {
                 return Err(fail("작품 뿌리를 모듈 원문으로 소유할 수 없습니다"));
             }
@@ -1287,7 +1347,15 @@ impl ProjectArtifact {
             let syntax=if self.source_profile==ddonirang_lang::ddl::J1_SOURCE_PROFILE{
                 Some(ddonirang_lang::ddl::CheckedJ1Profile::resolve(&self.source_profile).map_err(|e|e.to_string())?)
             }else{None};
-            for file in snapshot_source_selected(&self.source_snapshot,syntax)?.files {
+            let reconstructed;
+            let files = match installed {
+                Some(source) => &source.files,
+                None => {
+                    reconstructed = snapshot_source_selected(&self.source_snapshot, syntax)?;
+                    &reconstructed.files
+                }
+            };
+            for file in files {
                 if matches!(file.role.as_str(), "metadata" | "gaji_manifest" | "lock" | "asset_manifest") {
                     expected_owned.remove(&file.path);
                 }
@@ -1391,7 +1459,17 @@ impl ProjectArtifact {
         Self::create_diagnostic(source_profile,source_snapshot,module_name,None)
     }
     fn create_diagnostic(source_profile:String,source_snapshot:SourceSnapshot,module_name:String,
-        mut diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>) -> Result<Self,String> {
+        diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>) -> Result<Self,String> {
+        Self::create_for_source(source_profile, source_snapshot, module_name, diagnostic_out, None)
+    }
+
+    fn create_for_source(
+        source_profile: String,
+        source_snapshot: SourceSnapshot,
+        module_name: String,
+        mut diagnostic_out: Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
+        installed: Option<&crate::local_project::VirtualProjectSource>,
+    ) -> Result<Self, String> {
         if !supports_authored_source_profile(&source_profile) {
             use crate::ddn_runtime::{E_SOURCE_PROFILE_REQUIRED, E_SOURCE_PROFILE_UNSUPPORTED};
 
@@ -1421,7 +1499,11 @@ impl ProjectArtifact {
                     "여러 모듈의 이름은 얽음에 선언합니다. 별도 모듈 이름을 덮어쓸 수 없습니다",
                 ));
             }
-            let graph = snapshot_graph_diagnostic(&source_snapshot, &source_profile,diagnostic_out.as_deref_mut())?;
+            let graph = if let Some(source) = installed {
+                installed_snapshot_graph(source, &source_profile)?
+            } else {
+                snapshot_graph_diagnostic(&source_snapshot, &source_profile, diagnostic_out.as_deref_mut())?
+            };
             graph
                 .module_paths
                 .into_iter()
@@ -1464,8 +1546,55 @@ impl ProjectArtifact {
             content_sha256: String::new(),
             language_binding:None,
         };
-        project.validate_diagnostic(diagnostic_out)?;
+        project.validate_for_source(diagnostic_out, installed)?;
         Ok(project)
+    }
+
+    // A rootless authored record may be stored and reopened, but cannot
+    // supply a project's verified text asset registry. Check the actual
+    // source-owned builtin call before issuing an execution registration.
+    fn check_rootless_text_asset_dependency(&self, path: &str) -> Result<(), String> {
+        if self.source_snapshot.root_path.is_some() {
+            return Ok(());
+        }
+        let Some(file) = self.source_snapshot.files.iter().find(|file| file.path == path) else {
+            return Ok(());
+        };
+        let parsed = if self.source_profile == ddonirang_lang::ddl::J1_SOURCE_PROFILE {
+            let profile = ddonirang_lang::ddl::CheckedJ1Profile::resolve(&self.source_profile)
+                .map_err(|error| error.to_string())?;
+            ddonirang_lang::Parser::parse_j1_v25_with_mode(&file.text, path, profile, ddonirang_lang::ParseMode::Strict)
+        } else {
+            ddonirang_lang::parse_v25(&file.text, path)
+        };
+        // Preserve the existing parser/registration diagnostics for invalid
+        // source. Only a positively identified asset read needs this guard.
+        let Ok(program) = parsed else { return Ok(()) };
+        let authored_names = program.origin.authored_call_candidates.iter()
+            .chain(program.origin.registered_call_candidates.iter())
+            .filter(|(_, candidates)| !candidates.is_empty())
+            .filter_map(|(id, _)| program.origin.authored_call_name_span(*id))
+            .map(|span| (span.start, span.end))
+            .collect::<BTreeSet<_>>();
+        let asset_call = program.origin.authored_call_name_spans().filter(|span| {
+            !authored_names.contains(&(span.start, span.end)) && file.text.get(span.start..span.end).is_some_and(|name|
+                ddonirang_lang::stdlib::canonicalize_stdlib_alias(name) == ddonirang_lang::stdlib::builtin_registry::자료_열기)
+        }).min_by_key(|span| span.start);
+        if let Some(span) = asset_call {
+            let diagnostic = crate::preprocess::ExecutionDiagnostic {
+                code: "E_PROJECT_ROOT_EXPLICIT_REQUIRED",
+                message: "자료.열기로 글 자료를 읽으려면 얽음 뿌리가 있는 작품이 필요합니다. 자료 파일과 ddn.asset.json을 작품에 포함하고 그 얽음 원문을 root_path에 지정하세요.".into(),
+                source_path: path.into(),
+                span: Some((span.start, span.end)),
+                phase: "project_prepare",
+                cause: None,
+                offending_field: Some("root_path".into()),
+                expected: Some("explicit_project_root".into()),
+                actual: None,
+            };
+            return Err(diagnostic.to_json_value().to_string());
+        }
+        Ok(())
     }
 
     /// The explicit authoring operation is the only composition/binding ID supplier.
@@ -1477,6 +1606,10 @@ impl ProjectArtifact {
         make_entry: bool,
     ) -> Result<Self, String> {
         self.validate()?;
+        self.check_rootless_text_asset_dependency(&self.source_snapshot.entry_path)?;
+        if source_path != self.source_snapshot.entry_path {
+            self.check_rootless_text_asset_dependency(source_path)?;
+        }
         crate::authored_bogae::register(
             self,
             module_name,
@@ -1537,6 +1670,7 @@ impl ProjectArtifact {
             return Err("E_MULTILANG_DURABLE_CONTEXT_REQUIRED: 기존 작품 wire에는 일본어 DDL 활성 문맥 공급이 없습니다".into());
         }
         self.validate()?;
+        self.check_rootless_text_asset_dependency(&self.source_snapshot.entry_path)?;
         let mut diagnostic = None;
         let preparation = self.authored_preparation_diagnostic(Some(&mut diagnostic))
             .map_err(|message| diagnostic
@@ -1920,8 +2054,31 @@ pub(crate) fn snapshot_source_selected(snapshot:&SourceSnapshot,j1:Option<ddonir
     snapshot_source_selected_diagnostic(snapshot,j1,None)
 }
 fn snapshot_source_selected_diagnostic(snapshot:&SourceSnapshot,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>,
-    mut diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
+    diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
 )->Result<crate::local_project::VirtualProjectSource,String>{
+    snapshot_source_inner(snapshot, j1, false, diagnostic_out)
+}
+
+fn snapshot_installed_gaji_source(snapshot: &SourceSnapshot) -> Result<crate::local_project::VirtualProjectSource, String> {
+    snapshot_source_inner(snapshot, None, true, None)
+}
+
+fn installed_snapshot_graph(
+    source: &crate::local_project::VirtualProjectSource,
+    profile: &str,
+) -> Result<crate::local_project::LocalProjectGraph, String> {
+    crate::local_project::project_source_profile(source, Some(profile))
+        .map_err(|error| fail(&format!("{}: {}", error.code, error.message)))?;
+    crate::local_project::build_project_graph_for_gaji(source.clone())
+        .map_err(|error| fail(&format!("{}: {}", error.code, error.message)))
+}
+
+fn snapshot_source_inner(
+    snapshot: &SourceSnapshot,
+    j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+    installed_gaji: bool,
+    mut diagnostic_out: Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
+) -> Result<crate::local_project::VirtualProjectSource, String> {
     use crate::local_project::{self, VirtualProjectFileSource, VirtualProjectSource};
     let root = snapshot
         .root_path
@@ -1963,7 +2120,8 @@ fn snapshot_source_selected_diagnostic(snapshot:&SourceSnapshot,j1:Option<ddonir
             .collect(),
     };
     if source.files.iter().any(|file| j1.is_none() && file.role == "ddn_source"
-        && crate::ddn_runtime::first_callable_header_requires_context(&file.utf8_text)) {
+        && crate::ddn_runtime::first_callable_header_requires_context(&file.utf8_text)
+        && !(installed_gaji && file.path == source.entry_path)) {
         return Err("E_MULTILANG_DURABLE_CONTEXT_REQUIRED: DDL을 임의의 ddn_source 저장 역할로 바꿀 수 없습니다".into());
     }
     Ok(source)
@@ -2260,6 +2418,31 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn rootless_text_asset_record_can_reopen_but_not_register_or_execute() {
+        let source = r#"본문 := (@"data/물장부.csv") 자료.열기.
+        기본 := (보기=(() 표준보기.결과표)) 표준보개.으뜸.
+        짜임 := (관계들=차림[기본]) 표준보개.짜임."#;
+        let make = |text: &str| ProjectArtifact::create(
+            "v1-core-v25".into(),
+            SourceSnapshot { root_path: None, entry_path: "main.ddn".into(),
+                files: vec![SourceFile { path: "main.ddn".into(), text: text.into() }] },
+            "앱".into(),
+        ).unwrap();
+        let artifact = make(source);
+        let saved = artifact.save().unwrap();
+        let reopened = open(saved.as_bytes()).unwrap();
+        assert_eq!(reopened.save().unwrap(), saved);
+        let run_error = reopened.execution_source().unwrap_err();
+        let registration_error = reopened.register_bogae("앱", "main.ddn", "짜임", true).unwrap_err();
+        assert_eq!(run_error, registration_error);
+        let diagnostic: serde_json::Value = serde_json::from_str(&run_error).unwrap();
+        assert_eq!(diagnostic["code"], "E_PROJECT_ROOT_EXPLICIT_REQUIRED");
+        let start = source.find("자료.열기").unwrap();
+        assert_eq!(diagnostic["source_span"], serde_json::json!({"start":start,"end":start+"자료.열기".len()}));
+        assert!(make("\"자료.열기\" 보여주기.").execution_source().is_ok());
+    }
+
     #[test]
     fn update_preserves_identity_and_original_bytes() {
         let original = fixture();

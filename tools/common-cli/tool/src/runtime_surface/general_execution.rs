@@ -8,7 +8,7 @@ pub fn run_summary_from_source_with_initial_state(
     initial:&BTreeMap<String,crate::runtime_initial_state::InitialStateValue>,
 )->Result<JsonValue,String> {
     run_summary_with_general_input_supplier(source,path,ticks,None,None,None,None,tape,
-        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,Some(initial), LegacyCliEvidence::None, None, None, None)
+        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,Some(initial), LegacyCliEvidence::None, None, None, None, None)
         .map_err(|error|error.to_json_value().to_string())
 }
 
@@ -55,7 +55,7 @@ pub(super) fn run_general_input_prefix_with_evidence(
         &preparation.source,&preparation.target_path,Some(requested_ticks),project_text_registry,None,Some(age),
         Some(profile),input_tape,base_seed,owned.sources().entry_declaration().name(),
         None,true,input_snapshots,None,None,Some(artifact),Some(&mut rows),Some(&owned),Some(GeneralExecutionCollector{destination:&mut execution,source:replay_source,replay_observer:None}),subject_bootstrap,
-    None, LegacyCliEvidence::None, None, None, None).map_err(|error|error.to_json_value().to_string())?;
+    None, LegacyCliEvidence::None, None, None, None, None).map_err(|error|error.to_json_value().to_string())?;
     let result = GeneralSuccessfulInputPrefix { owned, rows, base_seed, summary:RuntimeJsonOutput::new(summary),
         execution:execution.ok_or("E_PROJECT_RUNTIME_GENERAL_BOUNDARY: 성공 실행 상태가 없습니다")?,
         construction:GeneralInputConstruction {requested_ticks,age,subject_bootstrap:subject_bootstrap.cloned(),
@@ -414,7 +414,7 @@ pub(super) fn run_summary_from_source_with_authored_bogae(
     run_summary_with_general_input_supplier(source,file_path,requested_ticks,
         project_asset_registry,standard_limits,age_target,source_profile,input_tape,
         rng_base_seed,update_name,live_input,named_entry_after_definitions,
-        input_snapshots,param_overrides,bogae_entry,authored_artifact,None,None,None,None,None, LegacyCliEvidence::None, None, None, None)
+        input_snapshots,param_overrides,bogae_entry,authored_artifact,None,None,None,None,None, LegacyCliEvidence::None, None, None, None, None)
 }
 
 /// Optional internal supplier shares the actual product loop. Public summaries
@@ -438,6 +438,7 @@ pub(super) fn run_summary_with_general_input_supplier(
     mut legacy_latency: Option<&mut LegacyInputLatency<'_>>,
     linked_entry_source: Option<Arc<crate::local_project::LinkedEntrySource>>,
     human_rational_overrides: Option<&mut BTreeMap<i64, String>>,
+    mut ordinary_archive: Option<&mut super::ordinary_madi_archive::OrdinaryArchiveControl>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
     let mut staged_inputs = Vec::new();
     let initial_state=initial_state.filter(|values|!values.is_empty());
@@ -473,7 +474,7 @@ pub(super) fn run_summary_with_general_input_supplier(
         validate_model_oneshot_ticks(requested_ticks).map_err(|message| {
             run_summary_diagnostic("E_MODEL_TICK_POLICY", message, file_path, "model_execution")
         })?;
-        return model_run_summary_from_source(source, file_path, project_asset_registry);
+        return model_run_summary_from_source(source, file_path, project_asset_registry, standard_limits);
     }
     if general_saved_owner.is_none() {
         if let Some(error) = crate::canon::unsupported_maegim_nesting(source) {
@@ -520,7 +521,7 @@ pub(super) fn run_summary_with_general_input_supplier(
                 checked_program?
             } else {
                 checked_program.map_err(|failure| {
-                if failure.span.is_some(){
+                if failure.span.is_some() || failure.code == "E_STATIC_CALL_DEPTH_LIMIT" {
                     let mut diagnostic=failure;
                     if matches!(diagnostic.code,"E_TYPE_MISMATCH"|"E_CHECK_TYPE_MISMATCH"|"E_CHECK_TUPLE_SELECTION"|"E_CHECK_UNKNOWN_NAME"|"E_CHECK_NILADIC_CALL_REQUIRED"|"E_CHECK_XY_SELECTION"|"E_NUMERIC_COMPARISON_TYPE_MISMATCH"|"E_NUMERIC_COMPARISON_TYPE_UNRESOLVED") {
                         diagnostic.phase="source_type_check";
@@ -533,9 +534,7 @@ pub(super) fn run_summary_with_general_input_supplier(
                 if let Some(diagnostic) = supported_source_parse_diagnostic(source, file_path, &message) {
                     return diagnostic;
                 }
-                let code = if message.contains(E_V1_CORE_RECURSION_UNSUPPORTED) {
-                    E_V1_CORE_RECURSION_UNSUPPORTED
-                } else if message.contains("E_V25_DEFINITION_MIGRATION_REQUIRED") {
+                let code = if message.contains("E_V25_DEFINITION_MIGRATION_REQUIRED") {
                     "E_V25_DEFINITION_MIGRATION_REQUIRED"
                 } else if message.contains("E_RUNTIME_TYPE_MISMATCH") {
                     "E_RUNTIME_TYPE_MISMATCH"
@@ -877,6 +876,7 @@ pub(super) fn run_summary_with_general_input_supplier(
     let mut last_table_selections = crate::bogae_projection::BoundTableSelections::default();
     let mut display_outputs = Vec::new();
     let mut spoken_rationals = BTreeMap::new();
+    let keep_human_history = human_rational_overrides.is_some() || completed_execution.is_some();
     let mut observation_frames = preflight_observation_frames(&runner, effective_ticks as usize)
         .map_err(|failure| {
             work_cost_failure_diagnostic(failure, file_path, "resource_preflight")
@@ -891,6 +891,10 @@ pub(super) fn run_summary_with_general_input_supplier(
             .map_err(|message|run_summary_diagnostic("E_GENERAL_REPLAY_SEED",message,file_path,"result_evidence"))?),
         None=>None,
     };
+    if let Some(control) = ordinary_archive.as_ref() {
+        control.validate_count(effective_ticks as u64).map_err(|message| run_summary_diagnostic(
+            "E_WORK_SLICE_ARCHIVE_PACKET", message, file_path, "work_slice_archive"))?;
+    }
     for tick_index in 0..effective_ticks {
         // F5-GA[GENERAL_INPUT] Explicit snapshots were checked to have exactly effective_ticks entries before this loop; the borrowed slice remains immutable.
         let tick_seed = if legacy_recording { rng_base_seed } else { rng_base_seed ^ tick_id };
@@ -953,9 +957,16 @@ pub(super) fn run_summary_with_general_input_supplier(
                 .and_then(|tape| tape.records.get(tick_index as usize))
                 .map(InputRecord::runtime_edges)
         };
-        let output = runner
-            .run_update_diagnostic_with_control_edges(world.world(), &input, &defaults, control_edges, param_overrides)
-            .map_err(|error| execution_error_diagnostic(error, file_path))?;
+        let output = if let Some(control) = ordinary_archive.as_mut() {
+            match control.step(tick_index as u64, &mut runner, world.world(), &input, &defaults,
+                &input_receipts, &observation_frames, &display_outputs, file_path)? {
+                Some(output) => output,
+                None => return Ok(control.paused.as_ref().expect("archive pause report").report.clone()),
+            }
+        } else {
+            runner.run_update_diagnostic_with_control_edges(world.world(), &input, &defaults, control_edges, param_overrides)
+                .map_err(|error| execution_error_diagnostic(error, file_path))?
+        };
         let actual_receipt=crate::input_receipt::receipt(&input,&output.input_reads);
         let prepared_result=match result_collector.as_mut(){
             Some(collector)=>Some(collector.prepare(output.result_emissions,tick_id,&actual_receipt)
@@ -1008,7 +1019,7 @@ pub(super) fn run_summary_with_general_input_supplier(
         if let Some(texts) = project_display.as_mut() {
             texts.extend(output.display_outputs.iter().map(|row| row.text.clone()));
         }
-        if human_rational_overrides.is_some() {
+        if keep_human_history {
             crate::output_display::record_rational_overrides(
                 &mut spoken_rationals, &output.display_outputs, &output.rational_outputs, true,
                     |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
@@ -1073,7 +1084,7 @@ pub(super) fn run_summary_with_general_input_supplier(
             if let Some(latency) = legacy_latency.as_deref_mut() {
                 latency.retain_committed_contract_evidence(sink.diag_events, &output.contract_condition_spans);
             }
-            if human_rational_overrides.is_some() {
+            if keep_human_history {
                 crate::output_display::record_rational_overrides(
                     &mut spoken_rationals, &output.display_outputs, &output.rational_outputs, true,
                     |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
@@ -1081,6 +1092,7 @@ pub(super) fn run_summary_with_general_input_supplier(
             }
             display_outputs.extend(output.display_outputs);
             crate::output_display::retain_current(&mut display_outputs,&serialize_world_resources(world.world()));
+            crate::output_display::retain_rational_overrides(&mut spoken_rationals, &display_outputs);
             last_input_reads.extend(output.input_reads);
             if let Some(receipt)=input_receipts.last_mut(){*receipt=crate::input_receipt::receipt(input,&last_input_reads);}
             if let Some(frame)=observation_frames.last_mut(){
@@ -1402,7 +1414,7 @@ pub(super) fn run_summary_with_general_input_supplier(
         *destination = crate::output_display::rational_overrides_by_line(&spoken_rationals, &display_outputs);
     }
     if let Some(destination) = successful_inputs { *destination = staged_inputs; }
-    if let Some(collector) = completed_execution { *collector.destination = Some(GeneralCompletedExecution { runner, world, next_tick:tick_id,result:result_collector,saved_runtime:None }); }
+    if let Some(collector) = completed_execution { *collector.destination = Some(GeneralCompletedExecution { runner, world, next_tick:tick_id,result:result_collector,saved_runtime:None,human_output_history:spoken_rationals }); }
     Ok(summary)
 }
 
@@ -1485,6 +1497,6 @@ pub(crate) fn run_observed_replay_input(
     run_summary_with_general_input_supplier(source,path,Some(ticks),None,None,None,None,None,
         inputs[0].rng_seed,DEFAULT_UPDATE_NAME,None,false,Some(inputs),None,None,None,None,None,
         Some(GeneralExecutionCollector{destination:&mut execution,source:None,
-            replay_observer:Some(ReplayFrameObserver{controls,on_commit:observe})}),None,None, LegacyCliEvidence::None, None, None, None)
+            replay_observer:Some(ReplayFrameObserver{controls,on_commit:observe})}),None,None, LegacyCliEvidence::None, None, None, None, None)
         .map_err(|e|e.to_json_value().to_string())
 }

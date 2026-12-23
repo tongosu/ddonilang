@@ -1,26 +1,37 @@
-//! Shared decoder of existing core ResourceValue canonical bytes. Table BE
-//! framing does not change this owner's LE scalars/counts or Tensor framing.
+//! Shared decoder of canonical logical values and versioned compact saved
+//! values. Table BE framing retains the existing LE scalar/count framing.
 use crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1 as Failure;
 use ddonirang_core::{Fixed64, ResourceHandle, UnitDim, UnitValue};
 use ddonirang_core::platform::{RecordFieldType,ResourceMapEntry,ResourceValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 
 const MAX_BYTES: usize = 2_000_000;
 // RD-694: host stack depth is not saved-value authority. Heap frames and the
 // existing byte/materialization budgets govern this binary consumer.
 const MAX_MATERIALIZED: usize = 16_000_000;
+pub(super) const COMPACT_EXACT_MATERIALIZED_LIMIT: usize = 64 * 1024 * 1024;
 
 pub(super) struct ValueDecodeBudget {
     remaining:usize,
+    compact_remaining: usize,
     targets:Vec<(Vec<u8>,[u8;32])>,
     rational:std::pin::Pin<Box<ddonirang_core::saved_rational::SavedRationalValidationContextV1>>,
 }
 impl ValueDecodeBudget {
-    pub(super) fn new()->Self {Self{remaining:MAX_MATERIALIZED,targets:Vec::new(),
+    pub(super) fn new()->Self {Self{remaining:MAX_MATERIALIZED,compact_remaining:MAX_MATERIALIZED,targets:Vec::new(),
         rational:ddonirang_core::saved_rational::SavedRationalValidationContextV1::new_root()}}
+    pub(super) fn live_capsule()->Self { Self { remaining:crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT,
+        compact_remaining:COMPACT_EXACT_MATERIALIZED_LIMIT,targets:Vec::new(), rational:ddonirang_core::saved_rational::SavedRationalValidationContextV1::new_root() } }
     pub(super) fn charge(&mut self,n:usize)->Result<(),Failure> {
         self.remaining=self.remaining.checked_sub(n).ok_or(Failure::LimitExceeded)?;Ok(())
     }
+    fn charge_compact(&mut self, bytes: usize) -> Result<(),Failure> {
+        let compact = self.compact_remaining.checked_sub(bytes).ok_or(Failure::LimitExceeded)?;
+        self.charge(bytes)?;
+        self.compact_remaining = compact;
+        Ok(())
+    }
+    fn compact_remaining(&self) -> usize { self.compact_remaining.min(self.remaining) }
     fn slots(&mut self,n:usize)->Result<(),Failure> {
         self.charge(n.checked_mul(std::mem::size_of::<ResourceValue>()).ok_or(Failure::LimitExceeded)?)
     }
@@ -45,9 +56,14 @@ impl ValueDecodeBudget {
             let Some(value)=frame.next() else {frames.pop();continue;};
             let exact_magnitude = match value {
                 ResourceValue::RationalV1(value) => Some(value.as_ref()),
+                ResourceValue::IntegerV1(value) => Some(value.saved_value()),
                 ResourceValue::ExactUnitV1(unit) => Some(unit.saved_magnitude()),
                 _ => None,
             };
+            if let ResourceValue::ExactNumberV1(value) = value {
+                self.charge(value.payload().len())?;
+                self.charge(usize::try_from(value.magnitude_bytes()).map_err(|_| Failure::LimitExceeded)?)?;
+            }
             if let Some(value) = exact_magnitude {
                     let remaining=&mut self.remaining;
                     encode(value,self.rational.as_mut(),&mut |n|{
@@ -66,7 +82,7 @@ impl ValueDecodeBudget {
     }
 }
 
-struct Reader<'a> { bytes: &'a [u8], at: usize, contracts: &'a [crate::registered_atom_contract::RecordedAtomContract], references:Option<&'a crate::subject_reference_owner::SubjectReferenceContextV1<'a>> }
+struct Reader<'a> { bytes: &'a [u8], at: usize, contracts: &'a [crate::registered_atom_contract::RecordedAtomContract], references:Option<&'a crate::subject_reference_owner::SubjectReferenceContextV1<'a>>, compact: bool, allow_typed_small: bool }
 
 // Each frame owns the already parsed siblings. Its cleanup is iterative even
 // when a later name, count or child is rejected. No semantic depth cap.
@@ -117,6 +133,38 @@ struct NominalFrame {
     tag:u8,identity:[u8;32],start:usize,outer_limit:usize,child_end:usize,
     slots:Vec<([u8;32],RecordFieldType,ResourceValue)>,
     next:Option<([u8;32],RecordFieldType)>,
+    physical_version:u16, child_start:usize, slot_fixed_ordinal:usize, slot_small:BTreeSet<usize>,
+    projection:Option<Vec<u8>>, changed:bool,
+}
+impl NominalFrame {
+    /// The source catalog owns the slot type. Its compact projection can be
+    /// checked independently before rebuilding the unchanged logical table.
+    fn project_slot(&mut self,value:&ResourceValue,recorded:&[u8],bodies:&BTreeMap<[u8;32],Vec<u8>>,budget:&mut ValueDecodeBudget)->Result<(),Failure>{
+        let Some(projection)=&mut self.projection else{return Ok(());};
+        let (id,kind)=self.next.as_ref().ok_or(Failure::InvalidInput)?;
+        check_saved_type(value,kind)?;
+        let small=value.saved_small_integer_positions(kind);
+        if self.physical_version==2 && small!=self.slot_small{return Err(Failure::InvalidInput);}
+        let body=value.encode_typed_saved_components_with_nominals(MAX_BYTES,2_000_000,MAX_MATERIALIZED as u64,&small,Some(bodies))
+            .map_err(|error|match error{ddonirang_numeric::exact_components::ComponentError::Limit=>Failure::LimitExceeded,_=>Failure::InvalidInput})?;
+        if self.physical_version==2 && body!=recorded{return Err(Failure::InvalidInput);}
+        let logical_changed=if self.physical_version==1 {body!=recorded} else {
+            let size=value.canonical_byte_length(MAX_BYTES,2_000_000).ok_or(Failure::LimitExceeded)?;
+            if size!=body.len(){true}else{let mut logical=Vec::new();logical.try_reserve_exact(size).map_err(|_|Failure::LimitExceeded)?;value.encode_canon(&mut logical);body!=logical}
+        };
+        self.changed|=logical_changed;
+        let kind_size=kind.canonical_measure(4096,4096).ok_or(Failure::LimitExceeded)?.0;
+        let added=48usize.checked_add(kind_size).and_then(|n|n.checked_add(body.len())).ok_or(Failure::LimitExceeded)?;
+        if projection.len().checked_add(added).is_none_or(|n|n>MAX_BYTES){return Err(Failure::LimitExceeded);}
+        budget.charge(added)?;
+        projection.try_reserve(added).map_err(|_|Failure::LimitExceeded)?;
+        projection.extend_from_slice(id);
+        projection.extend_from_slice(&(kind_size as u64).to_le_bytes());
+        kind.encode_canon(projection);
+        projection.extend_from_slice(&(body.len() as u64).to_le_bytes());
+        projection.extend_from_slice(&body);
+        Ok(())
+    }
 }
 impl ValueFrame {
     // F5-GA[SAVED_FRAME] Frames are private parser states: Map key and index are set/taken together; Record next_field is supplied before each child; only nonempty frames are pushed and accepted.
@@ -205,7 +253,7 @@ impl<'a> Reader<'a> {
         let child_len=usize::try_from(self.le64()?).map_err(|_|Failure::LimitExceeded)?;
         if child_len==0{return Err(Failure::InvalidInput);}
         let end=self.at.checked_add(child_len).filter(|end|*end<=self.bytes.len()).ok_or(Failure::InvalidInput)?;
-        nominal.child_end=end;nominal.next=Some((slot.identity,slot.kind.clone()));
+        nominal.child_end=end;nominal.child_start=self.at;nominal.slot_fixed_ordinal=0;nominal.slot_small.clear();nominal.next=Some((slot.identity,slot.kind.clone()));
         self.bytes=&self.bytes[..end];Ok(())
     }
     fn take(&mut self,n:usize)->Result<&'a [u8],Failure> {
@@ -327,14 +375,69 @@ impl<'a> Reader<'a> {
         Ok(candidate.value().clone())
     }
 
-    fn value(&mut self,_depth:usize,budget:&mut ValueDecodeBudget,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,subject_payload:bool)->Result<ResourceValue,Failure> {
+    fn compact_exact(&mut self, budget: &mut ValueDecodeBudget, allow_small: bool) -> Result<ResourceValue, Failure> {
+        use ddonirang_core::platform::COMPACT_EXACT_RESOURCE_VERSION;
+        use ddonirang_core::saved_rational::{NormalizedLargeIntegerV1, NormalizedRationalValueV1, compact_materialization_bytes};
+        use ddonirang_numeric::exact_components::{ComponentError, ExactComponents, ExactKind};
+        fn component_failure(error: ComponentError) -> Failure {
+            match error { ComponentError::Limit => Failure::LimitExceeded, _ => Failure::InvalidInput }
+        }
+        if !self.compact || self.take(2)? != COMPACT_EXACT_RESOURCE_VERSION.to_le_bytes() {
+            return Err(Failure::InvalidInput);
+        }
+        let role = self.take(1)?[0];
+        let dimension = match role {
+            0 | 1 => None,
+            2 => {
+                let mut axes = [0i8; UnitDim::AXIS_COUNT];
+                for (axis, value) in axes.iter_mut().zip(self.take(UnitDim::AXIS_COUNT)?) { *axis = *value as i8; }
+                Some(UnitDim::from_exponents(axes))
+            }
+            _ => return Err(Failure::InvalidInput),
+        };
+        let length = usize::try_from(self.le64()?).map_err(|_| Failure::LimitExceeded)?;
+        let payload = self.take(length)?;
+        budget.charge_compact(length)?;
+        let components = ExactComponents::decode_metered(payload, length as u64, budget.compact_remaining() as u64, budget.rational.as_mut())
+            .map_err(component_failure)?;
+        let expected_kind = if role == 0 { ExactKind::Integer } else { ExactKind::Rational };
+        if components.kind() != expected_kind { return Err(Failure::InvalidInput); }
+        let size = usize::try_from(components.materialized_component_bytes().map_err(component_failure)?)
+            .map_err(|_| Failure::LimitExceeded)?;
+        budget.charge_compact(size)?;
+        let (n, d) = components.ratio_magnitude_upper_bound().map_err(component_failure)?;
+        let n = usize::try_from(n).map_err(|_| Failure::LimitExceeded)?;
+        let d = usize::try_from(d).map_err(|_| Failure::LimitExceeded)?;
+        budget.charge_compact(compact_materialization_bytes(n,d,length).map_err(|_| Failure::LimitExceeded)?)?;
+        let ratio = NormalizedRationalValueV1::from_compact_components(&components,
+            n.checked_add(d).ok_or(Failure::LimitExceeded)? as u64).map_err(component_failure)?;
+        match dimension {
+            Some(dimension) => Ok(ResourceValue::ExactUnitV1(ddonirang_core::exact_unit::ExactUnitValue::from_saved(ratio, dimension)
+                .map_err(|_| Failure::InvalidInput)?)),
+            None if role == 0 => {
+                use num_traits::ToPrimitive;
+                if allow_small && ratio.ratio().is_integer() {
+                    if let Some(value) = ratio.ratio().numer().to_i32() {
+                        return Ok(ResourceValue::Fixed64(Fixed64::from_i32(value)));
+                    }
+                }
+                Ok(ResourceValue::IntegerV1(NormalizedLargeIntegerV1::from_rational(ratio)
+                    .map_err(|_| Failure::InvalidInput)?))
+            },
+            None => Ok(ResourceValue::RationalV1(ratio)),
+        }
+    }
+    fn value(&mut self,_depth:usize,budget:&mut ValueDecodeBudget,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,subject_payload:bool,small_positions:&mut BTreeSet<usize>,nominal_bodies:&mut BTreeMap<[u8;32],Vec<u8>>,produce_nominals:bool,read_nominals:bool)->Result<ResourceValue,Failure> {
         // F5-GA[SAVED_CURSOR] A tag take(1) proves start<current length; later takes keep at bounded. Rational decode_prefix returns a checked consumed prefix, and nominal outer limits were captured from this same full slice.
         let full_bytes=self.bytes;
         let mut frames: Vec<ValueFrame> = Vec::new();
+        let mut fixed_ordinal = 0;
+        let mut nominal_frames=Vec::new();
         loop {
         budget.slots(1)?;
         let start=self.at;
-        let mut value = StagedValue(match self.take(1)?[0] {
+        let tag = self.take(1)?[0];
+        let mut value = StagedValue(match tag {
             0=>ResourceValue::None,
             1=>ResourceValue::Bool(match self.take(1)?[0] {0=>false,1=>true,_=>return Err(Failure::InvalidInput)}),
             2=>ResourceValue::Fixed64(Fixed64::from_raw_i64(self.le64()? as i64)),
@@ -348,7 +451,8 @@ impl<'a> Reader<'a> {
             tag @ (0x11|0x13)=>{
                 if tag==0x13&&(!subject_payload||!frames.is_empty()||start!=0){return Err(Failure::SubjectCustodyInvalid);}
                 let catalog=catalog.ok_or(Failure::CustodyConflict)?;
-                if self.take(2)?!=[1,0]{return Err(Failure::InvalidInput);}
+                let physical_version=u16::from_le_bytes(self.take(2)?.try_into().map_err(|_|Failure::InvalidInput)?);
+                if physical_version!=1 && !(physical_version==2 && self.compact && read_nominals){return Err(Failure::InvalidInput);}
                 let identity=self.take(32)?.try_into().map_err(|_|Failure::InvalidInput)?;
                 let schema=catalog.schema(&identity).ok_or(Failure::CustodyConflict)?;
                 if schema.category!=if tag==0x11{2}else{1}{return Err(Failure::CustodyConflict);}
@@ -357,14 +461,18 @@ impl<'a> Reader<'a> {
                 budget.charge(count.checked_mul(std::mem::size_of::<([u8;32],RecordFieldType,ResourceValue)>()).ok_or(Failure::LimitExceeded)?)?;
                 let mut slots=Vec::new();slots.try_reserve_exact(count).map_err(|_|Failure::LimitExceeded)?;
                 let mut frame=ValueFrame{value:StagedValue(ResourceValue::None),remaining:count,capacity:None,key:None,index:None,next_field:None,
-                    nominal:Some(NominalFrame{tag,identity,start,outer_limit:self.bytes.len(),child_end:0,slots,next:None})};
+                    nominal:Some(NominalFrame{tag,identity,start,outer_limit:self.bytes.len(),child_end:0,slots,next:None,
+                        physical_version,child_start:0,slot_fixed_ordinal:0,slot_small:BTreeSet::new(),
+                        projection:if produce_nominals || read_nominals {let mut body=Vec::new();body.extend_from_slice(&2u16.to_le_bytes());body.extend_from_slice(&identity);body.extend_from_slice(&(count as u64).to_le_bytes());Some(body)}else{None},changed:false})};
                 if count==0 {
+                    if physical_version==2{return Err(Failure::InvalidInput);}
                     budget.charge((self.at-start).checked_mul(2).ok_or(Failure::LimitExceeded)?)?;
                     frame.finish()?
                 }else{
                     self.next_nominal_slot(&mut frame,catalog,budget)?;
                     budget.charge(std::mem::size_of::<ValueFrame>())?;
                     frames.try_reserve(1).map_err(|_|Failure::LimitExceeded)?;
+                    nominal_frames.push(frames.len());
                     frames.push(frame);continue;
                 }
             },
@@ -415,6 +523,34 @@ impl<'a> Reader<'a> {
                     .map_err(|_| Failure::LimitExceeded)?;
                 ResourceValue::ExactUnitV1(value)
             }
+            ddonirang_core::saved_rational::NormalizedLargeIntegerV1::RESOURCE_TAG => {
+                use ddonirang_core::saved_rational::NormalizedLargeIntegerV1 as Integer;
+                if self.take(2)? != Integer::RESOURCE_VERSION.to_le_bytes() { return Err(Failure::InvalidInput); }
+                ResourceValue::IntegerV1(Integer::from_rational(self.rational(budget)?)
+                    .map_err(|_| Failure::InvalidInput)?)
+            },
+            ddonirang_core::exact_number::ExactNumberValueV1::RESOURCE_TAG => {
+                use ddonirang_core::exact_number::ExactNumberValueV1;
+                let version = u16::from_le_bytes(self.take(2)?.try_into().unwrap());
+                let dimension = match version {
+                    ExactNumberValueV1::RESOURCE_VERSION => UnitDim::NONE,
+                    ExactNumberValueV1::QUANTITY_RESOURCE_VERSION => {
+                        let mut axes = [0i8; UnitDim::AXIS_COUNT];
+                        for (axis, byte) in axes.iter_mut().zip(self.take(UnitDim::AXIS_COUNT)?) { *axis = *byte as i8; }
+                        let dim = UnitDim::from_exponents(axes);
+                        if dim.is_dimensionless() { return Err(Failure::InvalidInput); }
+                        dim
+                    }
+                    _ => return Err(Failure::InvalidInput),
+                };
+                let len = usize::try_from(self.le64()?).map_err(|_| Failure::LimitExceeded)?;
+                let payload = self.take(len)?;
+                budget.charge(len)?;
+                let value = ExactNumberValueV1::decode_quantity(payload, dimension, budget.remaining as u64).map_err(|_| Failure::InvalidInput)?;
+                budget.charge(usize::try_from(value.magnitude_bytes()).map_err(|_| Failure::LimitExceeded)?)?;
+                ResourceValue::ExactNumberV1(std::sync::Arc::new(value))
+            },
+            ddonirang_core::platform::COMPACT_EXACT_RESOURCE_TAG => self.compact_exact(budget,(self.allow_typed_small && nominal_frames.is_empty()) || nominal_frames.last().and_then(|&index|frames[index].nominal.as_ref()).is_some_and(|nominal|nominal.physical_version==2))?,
             0x10=>{
                 self.at = start;
                 ResourceValue::RationalV1(self.rational(budget)?)
@@ -547,10 +683,30 @@ impl<'a> Reader<'a> {
             // Never guess them from a Map/String or grant custody here.
             _=>return Err(Failure::InvalidInput),
         });
+        // Nominal frames are opaque to the canonical saved writer. Their
+        // independently sealed children do not occupy its fixed ordinals.
+        if nominal_frames.is_empty() && matches!(&value.0,ResourceValue::Fixed64(_)) {
+            if tag == ddonirang_core::platform::COMPACT_EXACT_RESOURCE_TAG {
+                budget.charge(std::mem::size_of::<usize>() * 4)?;
+                small_positions.insert(fixed_ordinal);
+            }
+            fixed_ordinal += 1;
+        } else if matches!(&value.0,ResourceValue::Fixed64(_)) {
+            let index=*nominal_frames.last().ok_or(Failure::InvalidInput)?;
+            let nominal=frames[index].nominal.as_mut().ok_or(Failure::InvalidInput)?;
+            if nominal.physical_version==2 {
+                if tag==ddonirang_core::platform::COMPACT_EXACT_RESOURCE_TAG {
+                    budget.charge(std::mem::size_of::<usize>() * 4)?;
+                    nominal.slot_small.insert(nominal.slot_fixed_ordinal);
+                }
+                nominal.slot_fixed_ordinal+=1;
+            }
+        }
         loop {
             let Some(frame) = frames.last_mut() else { return Ok(value.take()); };
-            if let Some(nominal)=&frame.nominal {
+            if let Some(nominal)=&mut frame.nominal {
                 if self.at!=nominal.child_end{return Err(Failure::InvalidInput);}
+                nominal.project_slot(&value.0,&full_bytes[nominal.child_start..nominal.child_end],nominal_bodies,budget)?;
                 self.bytes=&full_bytes[..nominal.outer_limit];
             }
             frame.accept(&mut value, budget)?;
@@ -561,8 +717,20 @@ impl<'a> Reader<'a> {
             }
             if let Some(nominal)=&frame.nominal {
                 budget.charge((self.at-nominal.start).checked_mul(2).ok_or(Failure::LimitExceeded)?)?;
+                nominal_frames.pop();
             }
-            value.0 = frames.pop().expect("completed value frame").finish()?;
+            let mut completed=frames.pop().expect("completed value frame");
+            let physical=completed.nominal.as_mut().and_then(|nominal|nominal.projection.take().map(|body|(nominal.changed,nominal.physical_version,body)));
+            value.0 = completed.finish()?;
+            if let Some((changed,version,body))=physical {
+                if version==2 && !changed || version==1 && changed && read_nominals{return Err(Failure::InvalidInput);}
+                if changed {
+                    let table=match &value.0 {ResourceValue::NominalValueV1(table)|ResourceValue::SubjectPayloadV1(table)=>table,_=>return Err(Failure::InvalidInput)};
+                    let key=*blake3::hash(table.canonical_body()).as_bytes();
+                    if let Some(previous)=nominal_bodies.get(&key){if previous!=&body{return Err(Failure::InvalidInput);}}
+                    else {nominal_bodies.insert(key,body);}
+                }
+            }
         }
         }
     }
@@ -622,6 +790,15 @@ pub(crate) fn check_saved_type(value: &ResourceValue, kind: &RecordFieldType) ->
             }
             RecordFieldType::Named { name } => {
                 // Argument-level integer widening is not saved type authority.
+                if name == "정확수" || name.starts_with("정확수@") || matches!(value, ResourceValue::ExactNumberV1(_)) {
+                    let ResourceValue::ExactNumberV1(number) = value else { return Err(Failure::InvalidInput); };
+                    if name != &number.type_name() { return Err(Failure::InvalidInput); }
+                    continue;
+                }
+                if matches!(value, ResourceValue::IntegerV1(_)) {
+                    if name != "바른수" { return Err(Failure::InvalidInput); }
+                    continue;
+                }
                 if name == "나눔수" || matches!(value, ResourceValue::RationalV1(_)) {
                     if name != "나눔수" || !matches!(value, ResourceValue::RationalV1(_)) { return Err(Failure::InvalidInput); }
                     continue;
@@ -659,25 +836,7 @@ fn check_tuple_trees(root: &ResourceValue) -> Result<(), Failure> {
 }
 
 fn dimension(text:&str)->Result<UnitDim,Failure> {
-    let mut exponents=[0i8;UnitDim::AXIS_COUNT];
-    let mut halves=text.split('/');let numerator=halves.next().ok_or(Failure::InvalidInput)?;
-    let denominator=halves.next();if halves.next().is_some(){return Err(Failure::InvalidInput);}
-    for (part,sign) in [(Some(numerator),1i16),(denominator,-1i16)] {
-        let Some(part)=part else{continue};
-        if part=="1"&&sign==1 {continue;}
-        for factor in part.split('*') {
-            let mut pieces=factor.split('^');let symbol=pieces.next().ok_or(Failure::InvalidInput)?;
-            let power=match pieces.next(){None=>1,Some(n)=>n.parse::<i16>().map_err(|_|Failure::InvalidInput)?};
-            if pieces.next().is_some()||!(1..=128).contains(&power){return Err(Failure::InvalidInput);}
-            let axis=match symbol{"m"=>0,"s"=>1,"kg"=>2,"rad"=>3,"px"=>4,"K"=>5,"KRW"=>6,"USD"=>7,"mol"=>8,_=>return Err(Failure::InvalidInput)};
-            // F5-GA[SAVED_AXIS] The exhaustive symbol match yields 0..8 and UnitDim::AXIS_COUNT is 9; invalid symbols return before either access.
-            if exponents[axis]!=0{return Err(Failure::InvalidInput);}
-            exponents[axis]=i8::try_from(power*sign).map_err(|_|Failure::InvalidInput)?;
-        }
-    }
-    let dim=UnitDim::from_exponents(exponents);
-    if dim.format()!=text{return Err(Failure::InvalidInput);}
-    Ok(dim)
+    UnitDim::parse_canonical(text).ok_or(Failure::InvalidInput)
 }
 
 /// Captures actual resolved slots once; later snapshot access never consults
@@ -701,7 +860,7 @@ pub(super) fn decode_nominal_slots(
         return Err(Failure::SubjectCustodyInvalid);
     }
     let schema=catalog.schema(table.name_type_identity()).filter(|schema|schema.category==category).ok_or(Failure::CustodyConflict)?;
-    let mut reader=Reader{bytes:table.canonical_body(),at:0,contracts,references};
+    let mut reader=Reader{bytes:table.canonical_body(),at:0,contracts,references,compact:false,allow_typed_small:false};
     if reader.take(2)?!=1u16.to_le_bytes()||reader.take(32)?!=table.name_type_identity()
         ||reader.le64()?!=schema.slots.len() as u64{return Err(Failure::InvalidInput);}
     let mut budget=ValueDecodeBudget::new();
@@ -714,13 +873,46 @@ pub(super) fn decode_nominal_slots(
         if raw!=expected{return Err(Failure::InvalidInput);}
         let n=usize::try_from(reader.le64()?).map_err(|_|Failure::LimitExceeded)?;
         let raw=reader.take(n)?;
-        let value=decode_saved_resource_value_with_catalog(raw,&mut budget,contracts,references,Some(catalog),false)?;
-        check_saved_type(&value,&slot.kind)?;slots.insert(slot.identity,value);
+        let mut value=decode_saved_resource_value_with_catalog(raw,&mut budget,contracts,references,Some(catalog),false)?;
+        check_saved_type(&value,&slot.kind)?;
+        table.restore_slot_display(&slot.identity,&mut value).map_err(|_|Failure::InvalidInput)?;
+        slots.insert(slot.identity,value);
     }
     if reader.at!=reader.bytes.len(){return Err(Failure::InvalidInput);}
     Ok(slots)
 }
 
+/// Build save-only physical nominal bodies from the actual logical value and
+/// its registered source catalog. The heap-framed reader produces nested bodies
+/// before their parents; runtime construction and logical hashes are untouched.
+pub(super) fn project_saved_nominal_bodies(root:&ResourceValue,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,
+    references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract])->Result<BTreeMap<[u8;32],Vec<u8>>,Failure>{
+    let mut pending=vec![root];
+    let mut seen=BTreeSet::new();
+    let mut bodies=BTreeMap::new();
+    let mut budget=None;
+    while let Some(value)=pending.pop(){match value {
+        ResourceValue::NominalValueV1(table)|ResourceValue::SubjectPayloadV1(table)=>{
+            let subject_payload=matches!(value,ResourceValue::SubjectPayloadV1(_));
+            if subject_payload && !std::ptr::eq(value,root){return Err(Failure::SubjectCustodyInvalid);}
+            let key=*blake3::hash(table.canonical_body()).as_bytes();
+            if bodies.contains_key(&key) || !seen.insert(key){continue;}
+            let size=table.canonical_body().len().checked_add(1).filter(|n|*n<=MAX_BYTES).ok_or(Failure::LimitExceeded)?;
+            let mut raw=Vec::new();raw.try_reserve_exact(size).map_err(|_|Failure::LimitExceeded)?;value.encode_canon(&mut raw);
+            let mut reader=Reader{bytes:&raw,at:0,contracts,references,compact:false,allow_typed_small:false};
+            let decoded=reader.value(0,budget.get_or_insert_with(ValueDecodeBudget::new),catalog,subject_payload,&mut BTreeSet::new(),&mut bodies,true,false)?;
+            let same=reader.at==raw.len() && decoded==*value;decoded.drop_stack_safe();
+            if !same{return Err(Failure::InvalidInput);}
+        }
+        ResourceValue::List(items)|ResourceValue::Tuple{items,..}=>pending.extend(items),
+        ResourceValue::Set(items)|ResourceValue::Record{fields:items,..}=>pending.extend(items.values()),
+        ResourceValue::Map(items)=>pending.extend(items.values().flat_map(|entry|[&entry.key,&entry.value])),
+        _=>{},
+    }}
+    Ok(bodies)
+}
 pub(crate) fn decode_saved_resource_value(bytes:&[u8])->Result<ResourceValue,Failure> {
     decode_saved_resource_value_with_budget(bytes,&mut ValueDecodeBudget::new())
 }
@@ -737,7 +929,7 @@ pub(crate) fn decode_result_output_field_type(bytes:&[u8])->Result<RecordFieldTy
 }
 fn decode_field_type_context(bytes:&[u8],output_atoms:bool)->Result<RecordFieldType,Failure>{
     if bytes.is_empty() || bytes.len()>4096 {return Err(Failure::LimitExceeded);}
-    let mut reader=Reader{bytes,at:0,contracts:&[],references:None};
+    let mut reader=Reader{bytes,at:0,contracts:&[],references:None,compact:false,allow_typed_small:false};
     let value=reader.record_type_context(&mut ValueDecodeBudget::new(),output_atoms)?;
     let mut canonical=Vec::new();value.encode_canon(&mut canonical);
     if reader.at!=bytes.len() || canonical!=bytes {
@@ -761,17 +953,90 @@ pub(super) fn decode_saved_resource_value_with_custody(bytes:&[u8],budget:&mut V
 /// Catalog/category/type/custody admission of a value candidate. Complete
 /// FRAME2 still owns the joint LIVE payload bijection and target existence.
 pub(super) fn decode_saved_resource_value_with_catalog(bytes:&[u8],budget:&mut ValueDecodeBudget,contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,subject_payload:bool)->Result<ResourceValue,Failure> {
-    if bytes.len()>MAX_BYTES{return Err(Failure::LimitExceeded);}
-    crate::registered_atom_contract::verify_contract_set(contracts).map_err(|_|Failure::CustodyConflict)?;
-    let mut reader=Reader{bytes,at:0,contracts,references};let value=reader.value(0,budget,catalog,subject_payload)?;
-    if reader.at!=bytes.len(){value.drop_stack_safe();return Err(Failure::InvalidInput);}
-    check_tuple_trees(&value)?;
-    // Re-encode through the existing authority; no alternate canonical writer.
-    let mut canonical=Vec::new();value.encode_canon(&mut canonical);
-    if canonical!=bytes{value.drop_stack_safe();return Err(Failure::InvalidInput);}
-    Ok(value)
+    decode_resource_value_limited(bytes,budget,contracts,references,catalog,subject_payload,MAX_BYTES,false,false,false).map(|(value,_,_)|value)
 }
 
+pub(super) fn decode_live_resource_value(bytes:&[u8],budget:&mut ValueDecodeBudget)->Result<ResourceValue,Failure> {
+    decode_resource_value_limited(bytes,budget,&[],None,None,false,crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT,false,false,false).map(|(value,_,_)|value)
+}
+
+pub(super) fn decode_compact_saved_resource_value_with_catalog(bytes: &[u8], budget: &mut ValueDecodeBudget,
+    contracts: &[crate::registered_atom_contract::RecordedAtomContract],
+    references: Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    catalog: Option<&crate::authored_project::registration::SavedNominalCatalogV1>, subject_payload: bool) -> Result<ResourceValue, Failure> {
+    decode_resource_value_limited(bytes,budget,contracts,references,catalog,subject_payload,MAX_BYTES,true,false,false).map(|(value,_,_)|value)
+}
+
+/// Structural candidate for a versioned world table/projection. A compact
+/// small integer is read into the logical fixed lane; the caller must still
+/// require the source owner's 바른수 binding before admitting it to a world.
+pub(super) fn decode_compact_world_resource_with_catalog(bytes: &[u8], budget: &mut ValueDecodeBudget,
+    contracts: &[crate::registered_atom_contract::RecordedAtomContract],
+    references: Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    catalog: Option<&crate::authored_project::registration::SavedNominalCatalogV1>) -> Result<(ResourceValue,BTreeSet<usize>), Failure> {
+    decode_resource_value_limited(bytes,budget,contracts,references,catalog,false,MAX_BYTES,true,true,false).map(|(value,positions,_)|(value,positions))
+}
+
+/// The frame owner must compare these decoded physical roles to its sealed binding types.
+pub(super) fn decode_compact_typed_local_value(bytes: &[u8], budget: &mut ValueDecodeBudget, ordinary: bool)
+    -> Result<(ResourceValue, BTreeSet<usize>), Failure> {
+    let limit = if ordinary { crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT } else { MAX_BYTES };
+    decode_resource_value_limited(bytes,budget,&[],None,None,false,limit,true,true,false)
+        .map(|(value, positions, _)| (value, positions))
+}
+
+pub(super) fn decode_compact_live_resource_value(bytes: &[u8], budget: &mut ValueDecodeBudget) -> Result<ResourceValue, Failure> {
+    decode_resource_value_limited(bytes,budget,&[],None,None,false,crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT,true,false,false).map(|(value,_,_)|value)
+}
+pub(super) fn decode_compact_nominal_world_resource(bytes:&[u8],budget:&mut ValueDecodeBudget,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,allow_typed_small:bool)->Result<(ResourceValue,BTreeSet<usize>,bool),Failure>{
+    decode_resource_value_limited(bytes,budget,contracts,references,catalog,false,MAX_BYTES,true,allow_typed_small,true)
+}
+pub(super) fn decode_compact_subject_resource(bytes:&[u8],budget:&mut ValueDecodeBudget,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>)->Result<(ResourceValue,bool),Failure>{
+    decode_resource_value_limited(bytes,budget,contracts,references,catalog,true,MAX_BYTES,true,false,true)
+        .map(|(value,_,compact)|(value,compact))
+}
+fn decode_resource_value_limited(bytes:&[u8],budget:&mut ValueDecodeBudget,contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,subject_payload:bool,byte_limit:usize,compact:bool,allow_typed_small:bool,read_nominals:bool)->Result<(ResourceValue,BTreeSet<usize>,bool),Failure> {
+    if bytes.len()>byte_limit{return Err(Failure::LimitExceeded);}
+    crate::registered_atom_contract::verify_contract_set(contracts).map_err(|_|Failure::CustodyConflict)?;
+    let mut small_positions=BTreeSet::new();
+    let mut nominal_bodies=BTreeMap::new();
+    let mut reader=Reader{bytes,at:0,contracts,references,compact,allow_typed_small};let value=reader.value(0,budget,catalog,subject_payload,&mut small_positions,&mut nominal_bodies,false,read_nominals)?;
+    if reader.at!=bytes.len(){value.drop_stack_safe();return Err(Failure::InvalidInput);}
+    check_tuple_trees(&value)?;
+    // Re-encode using the recorded value generation. Logical keys and old
+    // carriers retain their original canonical projection.
+    let canonical = if compact {
+        let materialized_limit = if byte_limit == MAX_BYTES { MAX_MATERIALIZED } else { COMPACT_EXACT_MATERIALIZED_LIMIT };
+        let encoded = value.encode_typed_saved_components_with_nominals(byte_limit,2_000_000,materialized_limit as u64,&small_positions,Some(&nominal_bodies));
+        match encoded {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                value.drop_stack_safe();
+                return Err(match error { ddonirang_numeric::exact_components::ComponentError::Limit => Failure::LimitExceeded, _ => Failure::InvalidInput });
+            }
+        }
+    } else {
+        let mut canonical=Vec::new();value.encode_canon(&mut canonical);canonical
+    };
+    if canonical!=bytes{value.drop_stack_safe();return Err(Failure::InvalidInput);}
+    Ok((value,small_positions,!nominal_bodies.is_empty()))
+}
+
+#[cfg(test)]
+pub(crate) fn check_compact_nominal_slot_vectors(catalog:&crate::authored_project::registration::SavedNominalCatalogV1,base64:&str){
+    let bytes=super::tensor_frame::decode_base64url(base64).unwrap();
+    let decode=|raw:&[u8],catalog|decode_compact_nominal_world_resource(raw,&mut ValueDecodeBudget::new(),&[],None,catalog,false);
+    assert!(decode(&bytes,Some(catalog)).unwrap().2);
+    assert!(decode(&bytes,None).is_err());
+    for cut in [1,3,43,bytes.len()-1]{assert!(decode(&bytes[..cut],Some(catalog)).is_err());}
+    let mut wrong=bytes.clone();wrong[43]^=1;assert!(decode(&wrong,Some(catalog)).is_err());
+    let mut old=bytes.clone();old[1]=1;assert!(decode(&old,Some(catalog)).is_err());
+    assert!(decode_saved_resource_value_with_catalog(&bytes,&mut ValueDecodeBudget::new(),&[],None,Some(catalog),false).is_err());
+}
 /// Tests consume the actual protected Native source owner's catalog and raw
 /// bytes printed by the unmodified shared VM; no source lowering or ID issuer.
 /// The Subject portion is a data-owner vector, NOT a source birth/retire PASS.
@@ -838,6 +1103,67 @@ pub(crate) fn check_actual_r5_nominal_catalog_vectors(catalog:&crate::authored_p
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_quantity_v2_preserves_dimension_and_rejects_dimensionless_alias() {
+        use ddonirang_core::exact_number::ExactNumberValueV1;
+        let root = ddonirang_core::exact_statistics::exact_square_root(
+            &num_rational::BigRational::from_integer(2.into()), |_, _| Ok::<(), ()>(()),
+        ).unwrap();
+        let value = ExactNumberValueV1::from_quantity(root, UnitDim::LENGTH, 1_000_000).unwrap();
+        let resource = ResourceValue::ExactNumberV1(std::sync::Arc::new(value));
+        let mut bytes = Vec::new();resource.encode_canon(&mut bytes);
+        assert_eq!(&bytes[..3], &[0x17,2,0]);
+        assert_eq!(decode_saved_resource_value(&bytes).unwrap(), resource);
+        let mut invalid = bytes.clone();
+        invalid[3..3+UnitDim::AXIS_COUNT].fill(0);
+        assert!(decode_saved_resource_value(&invalid).is_err());
+        let det = super::super::resource_value_to_detjson(&resource);
+        assert_eq!(det["version"], 2);
+        assert_eq!(super::super::tuple_value::candidate(&det).unwrap(), resource);
+    }
+
+    #[test]
+    fn exact_number_carrier_preserves_declared_type_and_canonical_payload() {
+        use ddonirang_core::exact_number::ExactNumberValueV1;
+        use ddonirang_core::exact_statistics::{exact_square_root, ExactNumber};
+        use num_rational::BigRational;
+        use std::sync::Arc;
+        let rational = ExactNumber::from_rational(BigRational::new(13.into(), 2.into()));
+        let radical = exact_square_root(&BigRational::new(7.into(), 3.into()), |_, _| Ok::<(), ()>(())).unwrap();
+        for number in [rational, radical] {
+            let resource = ResourceValue::ExactNumberV1(Arc::new(ExactNumberValueV1::from_number(number, 16_000_000).unwrap()));
+            let mut bytes = Vec::new();
+            resource.encode_canon(&mut bytes);
+            assert_eq!(bytes[0], 0x17);
+            assert_eq!(decode_saved_resource_value(&bytes).unwrap(), resource);
+            let det = super::super::resource_value_to_detjson(&resource);
+            assert_eq!(det["type"], "exact_number_v1");
+            assert_eq!(super::super::tuple_value::candidate(&det).unwrap(), resource);
+            let runtime = crate::ddn_runtime::value_from_resource_value(&resource);
+            assert_eq!(ddonirang_lang::runtime::value_type_name(&runtime), "정확수");
+            let tuple = ResourceValue::Tuple { element_types: vec![RecordFieldType::Named { name: "정확수".into() }], items: vec![resource.clone()] };
+            let mut tuple_bytes = Vec::new();
+            tuple.encode_canon(&mut tuple_bytes);
+            assert_eq!(decode_saved_resource_value(&tuple_bytes).unwrap(), tuple);
+            let mut wrong_version = bytes.clone(); wrong_version[1] = 2;
+            assert!(decode_saved_resource_value(&wrong_version).is_err());
+            assert!(decode_saved_resource_value(&bytes[..bytes.len()-1]).is_err());
+        }
+    }
+
+    #[test]
+    fn large_integer_candidate_wire_is_distinct_and_canonical() {
+        use ddonirang_core::saved_rational::{NormalizedLargeIntegerV1, NormalizedRationalValueV1};
+        let integer = ResourceValue::IntegerV1(NormalizedLargeIntegerV1::from_integer(2147483648i64.into()).unwrap());
+        let mut bytes = Vec::new(); integer.encode_canon(&mut bytes);
+        assert_eq!(bytes[0], NormalizedLargeIntegerV1::RESOURCE_TAG);
+        assert_eq!(decode_saved_resource_value(&bytes).unwrap(), integer);
+        let mut noncanonical = vec![NormalizedLargeIntegerV1::RESOURCE_TAG, 1, 0];
+        NormalizedRationalValueV1::from_parts(1.into(),1.into()).unwrap()
+            .write_canonical_projection(|part| noncanonical.extend_from_slice(part));
+        assert!(decode_saved_resource_value(&noncanonical).is_err());
+    }
+
     #[test]
     fn n1_rational_approved_25_carrier_vectors() {
         use sha2::Digest;
@@ -1003,14 +1329,14 @@ mod tests {
         }
         for depth in [0, 1, 127, 128, 129, 20_000] {
             let bytes = applied(depth);
-            let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None };
+            let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None, compact:false,allow_typed_small:false };
             let kind = reader.record_type(0, &mut ValueDecodeBudget::new()).unwrap();
             let mut encoded = Vec::new(); kind.encode_canon(&mut encoded);
             kind.drop_stack_safe();
             assert_eq!(encoded, bytes); assert_eq!(reader.at, bytes.len());
         }
         let bytes = applied(20_000);
-        let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None };
+        let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None, compact:false,allow_typed_small:false };
         let mut budget = ValueDecodeBudget::new();
         budget.remaining = std::mem::size_of::<RecordFieldType>();
         assert!(matches!(reader.record_type(0, &mut budget), Err(Failure::LimitExceeded)));
@@ -1029,11 +1355,11 @@ mod tests {
         prefix.extend_from_slice(&1u64.to_le_bytes()); prefix.push(b'a'); prefix.extend_from_slice(&child);
         for suffix in [vec![], vec![0; 8], { let mut v = 1u64.to_le_bytes().to_vec(); v.push(b'a'); v }] {
             let mut bytes = prefix.clone(); bytes.extend_from_slice(&suffix);
-            let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None };
+            let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None, compact:false,allow_typed_small:false };
             assert!(matches!(reader.record_type(0, &mut ValueDecodeBudget::new()), Err(Failure::InvalidInput)));
         }
         let bytes = prefix;
-        let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None };
+        let mut reader = Reader { bytes: &bytes, at: 0, contracts: &[], references: None, compact:false,allow_typed_small:false };
         let mut budget = ValueDecodeBudget::new();
         budget.remaining = 1;
         assert!(matches!(reader.record_type(0, &mut budget), Err(Failure::LimitExceeded)));

@@ -11,7 +11,7 @@ pub(super) fn builtin_result_value(value_type: &str, error_type: &str, succeeded
         &applied, ddonirang_lang::Span { start: 0, end: 0 },
     ).map_err(EvalError::from)?;
     let (branch, pin) = if succeeded { ("잘됨", "값") } else { ("안됨", ddonirang_lang::sum_owner::RESULT_FAILURE_PIN) };
-    Ok(Value::SumBranch { owner: owner.key, branch: branch.into(), payload: BTreeMap::from([(pin.into(), value)]) })
+    Ok(Value::SumBranch { owner: owner.key, branch: branch.into(), payload: BTreeMap::from([(pin.into(), value)]).into() })
 }
 
 pub(super) fn data_text_result(value_type: &str, result: Result<Value, EvalError>) -> Result<Value, EvalError> {
@@ -45,6 +45,10 @@ fn integer(value: i32) -> Value {
     Value::Fixed64(Fixed64::from_raw_i64(i64::from(value) << 32))
 }
 
+fn data_text_integer(value: &Value) -> bool {
+    matches!(value, Value::Integer(_)) || matches!(value, Value::Fixed64(number) if number.frac_part() == 0)
+}
+
 fn pack<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Pack(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
 }
@@ -76,7 +80,7 @@ fn failure(branch: &str, location: Value) -> Value {
     Value::SumBranch {
         owner: DATA_TEXT_FAILURE.to_owned(),
         branch: branch.to_owned(),
-        payload: [("위치".to_owned(), location)].into_iter().collect(),
+        payload: BTreeMap::from([("위치".to_owned(), location)]).into(),
     }
 }
 
@@ -154,6 +158,7 @@ impl EvalContext<'_> {
                 self.work_cost.clone(), ddonirang_lang::DEFAULT_ASYNC_QUEUE_CAPACITY,
                 InternalDdnRunnerDispatchState::default(),
             );
+            producer.live_slice = self.live_slice;
             let value = producer.eval_seed(seed, args)?;
             if !producer.patch_ops.is_empty() || !producer.display_outputs.is_empty() {
                 return Err(protocol("자료글 원문이 세계 또는 화면 출력을 요청했습니다"));
@@ -208,7 +213,7 @@ impl EvalContext<'_> {
                 let value = match string(cell.get("종류")) {
                     Some("없음") => Value::None,
                     Some("글") => text(string(cell.get("글값")).ok_or_else(|| protocol("CSV 글값이 없습니다"))?),
-                    Some("바른수") => cell.get("수값").filter(|v| matches!(v, Value::Fixed64(_)))
+                    Some("바른수") => cell.get("수값").filter(|v| data_text_integer(v))
                         .ok_or_else(|| protocol("CSV 수값이 없습니다"))?.clone(),
                     _ => return Err(protocol("CSV 결과에 알 수 없는 칸 씨가 있습니다")),
                 };
@@ -221,7 +226,7 @@ impl EvalContext<'_> {
         Ok(Value::SumBranch {
             owner: CSV_READ_RESULT.into(),
             branch: "표".into(),
-            payload: BTreeMap::from([("열들".into(), columns.clone()), ("행들".into(), Value::List(public_rows))]),
+            payload: BTreeMap::from([("열들".into(), columns.clone()), ("행들".into(), Value::List(public_rows))]).into(),
         })
     }
 
@@ -248,7 +253,7 @@ impl EvalContext<'_> {
                 let (kind, string, number) = match &row[*name] {
                     Value::None => ("없음", "", integer(0)),
                     Value::String(value) => ("글", value.as_str(), integer(0)),
-                    Value::Fixed64(value) => ("바른수", "", Value::Fixed64(*value)),
+                    value if data_text_integer(value) => ("바른수", "", value.clone()),
                     _ => return Ok(failure("씨불일치", Value::None)),
                 };
                 cells.push(pack([("종류", text(kind)), ("글값", text(string)), ("수값", number)]));

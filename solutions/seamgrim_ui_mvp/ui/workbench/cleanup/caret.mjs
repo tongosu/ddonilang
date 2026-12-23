@@ -1,16 +1,1 @@
-import {popupPosition} from './policy.mjs';
-// Textarea coordinates only; never parses or rewrites DDN.
-export function placeCompletionAtCaret(editor,popup,offset) {
-  const style=getComputedStyle(editor),rect=editor.getBoundingClientRect(),mirror=document.createElement('div');
-  for(const name of ['font','fontSize','fontFamily','fontWeight','fontStyle','lineHeight','letterSpacing','tabSize','padding','border','boxSizing','wordSpacing','textIndent']) mirror.style[name]=style[name];
-  Object.assign(mirror.style,{position:'fixed',left:`${rect.left}px`,top:`${rect.top}px`,width:`${rect.width}px`,height:'auto',visibility:'hidden',whiteSpace:'pre-wrap',overflowWrap:'break-word',pointerEvents:'none'});
-  mirror.textContent=editor.value.slice(0,offset);
-  const caret=document.createElement('span');caret.textContent='​';mirror.append(caret);document.body.append(mirror);
-  const r=caret.getBoundingClientRect(),lineHeight=parseFloat(style.lineHeight)||parseFloat(style.fontSize)*1.6;
-  const anchor={left:r.left-editor.scrollLeft,top:r.top-editor.scrollTop,bottom:r.top-editor.scrollTop+lineHeight};mirror.remove();
-  const vv=window.visualViewport,viewport={left:vv?.offsetLeft??0,top:vv?.offsetTop??0,width:vv?.width??innerWidth,height:vv?.height??innerHeight};
-  popup.style.maxHeight=`${Math.max(44,Math.min(220,viewport.height-32))}px`;
-  popup.style.maxWidth=`${Math.max(120,Math.min(420,viewport.width-16))}px`;
-  const point=popupPosition(anchor,popup.getBoundingClientRect(),viewport);
-  popup.style.left=`${point.left}px`;popup.style.top=`${point.top}px`;
-}
+var m=Object.defineProperty;var h=(t,e)=>m(t,"name",{value:e,configurable:!0});import{popupPosition as x}from"./policy.mjs";function v(t,e,f){const i=getComputedStyle(t),l=t.getBoundingClientRect(),n=document.createElement("div");for(const c of["font","fontSize","fontFamily","fontWeight","fontStyle","lineHeight","letterSpacing","tabSize","padding","border","boxSizing","wordSpacing","textIndent"])n.style[c]=i[c];Object.assign(n.style,{position:"fixed",left:`${l.left}px`,top:`${l.top}px`,width:`${l.width}px`,height:"auto",visibility:"hidden",whiteSpace:"pre-wrap",overflowWrap:"break-word",pointerEvents:"none"}),n.textContent=t.value.slice(0,f);const a=document.createElement("span");a.textContent="\u200B",n.append(a),document.body.append(n);const p=a.getBoundingClientRect(),d=parseFloat(i.lineHeight)||parseFloat(i.fontSize)*1.6,g={left:p.left-t.scrollLeft,top:p.top-t.scrollTop,bottom:p.top-t.scrollTop+d};n.remove();const o=window.visualViewport,r={left:o?.offsetLeft??0,top:o?.offsetTop??0,width:o?.width??innerWidth,height:o?.height??innerHeight};e.style.maxHeight=`${Math.max(44,Math.min(220,r.height-32))}px`,e.style.maxWidth=`${Math.max(120,Math.min(420,r.width-16))}px`;const s=x(g,e.getBoundingClientRect(),r);e.style.left=`${s.left}px`,e.style.top=`${s.top}px`}h(v,"placeCompletionAtCaret");export{v as placeCompletionAtCaret};

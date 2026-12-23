@@ -137,3 +137,23 @@
 @media (forced-colors: active) {
   .cleanup-diagnostic-underline { display: none; }
 }
+
+/* The home mark shares the heading row in both workbench views. */
+.sg-browse-heading {display:flex;align-items:center;gap:8px;grid-column:1/-1;flex:1 0 100%;}
+/* Constrain the shared mark only on narrow workbench screens. */
+.sg-home-link {--sg-brand-scale:calc(8 / 13);flex:none;min-block-size:var(--sg-touch-height);}
+.sg-screen .sg-browse-heading .sg-home-link,
+.sg-screen [data-ui-cleanup="r1"] .sg-home-link {color:var(--sg-brand-ink);}
+.sg-home-link:focus-visible {outline:2px solid currentColor;outline-offset:-2px;}
+@media(max-width:720px){
+ .sg-home-link {--sg-brand-scale:1;--sg-brand-limit:var(--sg-touch-height);}
+ .sg-home-link span {display:none;}
+ [data-ui-cleanup="r1"] .project-actions {grid-template-columns:var(--sg-touch-height) minmax(0,1fr) auto auto auto;}
+ [data-ui-cleanup="r1"] .project-actions > .sg-home-link {grid-area:1/1;}
+ [data-ui-cleanup="r1"] .cleanup-title-menu {grid-column:2;min-width:0;}
+ [data-ui-cleanup="r1"] [data-testid="cleanup-browse"] {grid-column:3;}
+ [data-ui-cleanup="r1"] [data-testid="project-save"] {grid-column:4;}
+ [data-ui-cleanup="r1"] .project-more-menu {grid-column:5;}
+ [data-ui-cleanup="r1"] .sg-save-summary {grid-column:1/-1;}
+ [data-ui-cleanup="r1"] .cleanup-title-menu > summary {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+}

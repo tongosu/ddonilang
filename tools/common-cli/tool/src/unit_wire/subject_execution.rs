@@ -23,11 +23,76 @@ pub(crate) struct SubjectExecutionStage {
     catalog:Arc<SavedNominalCatalogV1>,
     atom_evidence:Arc<Vec<u8>>,
 }
+/// Private data for an authenticated continuation of the same execution.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SealedSubjectStage {
+    values: Vec<u8>,
+    custody: Vec<u8>,
+    temporary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_intents: Option<Vec<u8>>,
+}
+
 pub(crate) enum SubjectReadOutcome {
     Snapshot(Arc<ddonirang_lang::runtime::FrozenSubjectViewV1>),
     Broken,
 }
 impl SubjectExecutionStage {
+    pub(crate) fn seal_for_pause(&self) -> Result<SealedSubjectStage, Failure> {
+        let snapshot = self.committed_snapshot().map_err(|_| Failure::SubjectCustodyInvalid)?;
+        Ok(SealedSubjectStage {
+            values: snapshot.subject_values,
+            custody: snapshot.subject_custody,
+            temporary: snapshot.temporary_scope.is_some(),
+            display_intents: snapshot.subject_display_intents,
+        })
+    }
+
+    // The evaluator calls this only on a verified slice or its rollback frame.
+    // The new process supplies its invocation-local owner, never a serialized scope.
+    pub(crate) fn reopen_for_pause(&self, sealed: SealedSubjectStage) -> Result<Self, Failure> {
+        let scope = self.owner.temporary_scope().cloned();
+        if sealed.temporary != scope.is_some() { return Err(Failure::CustodyConflict); }
+        self.stage_committed(&SubjectWorldStateV1 {
+            subject_values: sealed.values, subject_custody: sealed.custody, temporary_scope: scope,
+            subject_display_intents: sealed.display_intents,
+        }).map_err(|_| Failure::SubjectCustodyInvalid)
+    }
+
+    fn with_paused_context<T>(&self, restore: impl FnOnce(
+        &SubjectReferenceContextV1<'_>, &[crate::registered_atom_contract::RecordedAtomContract],
+    ) -> Result<T, Failure>) -> Result<T, Failure> {
+        // A local can retain a handle or frozen snapshot after the object dies.
+        // Validate that every identity was allocated by this owner, and let
+        // ordinary read/acquire/retire operations enforce current liveness.
+        let mut allocated = self.owner.rows().to_vec();
+        for row in &mut allocated { row.live = true; }
+        let references = SubjectReferenceContextV1::from_lifecycle_parts(
+            self.owner.world(), &allocated, self.owner.temporary_scope(),
+        )?;
+        let contracts = super::complete_state_tables::decode_registered_atom_evidence(&self.atom_evidence)?;
+        restore(&references, &contracts)
+    }
+
+    pub(crate) fn restore_paused_resource(&self, bytes: &[u8]) -> Result<ResourceValue, Failure> {
+        use super::saved_resource_value::{decode_saved_resource_value_with_catalog, ValueDecodeBudget};
+        self.with_paused_context(|references, contracts| decode_saved_resource_value_with_catalog(bytes,
+            &mut ValueDecodeBudget::new(), contracts, Some(references), Some(&self.catalog), false))
+    }
+
+    pub(crate) fn restore_paused_view(&self, bytes: &[u8]) -> Result<ddonirang_lang::runtime::Value, Failure> {
+        use super::saved_resource_value::{capture_subject_view, decode_saved_resource_value_with_catalog, ValueDecodeBudget};
+        self.with_paused_context(|references, contracts| {
+            let value = super::display_intent::reopen_paused_registered_value(bytes, |canonical|
+                decode_saved_resource_value_with_catalog(canonical, &mut ValueDecodeBudget::new(),
+                    contracts, Some(references), Some(&self.catalog), true))?;
+            let ResourceValue::SubjectPayloadV1(table) = &value else { return Err(Failure::InvalidInput); };
+            Ok(ddonirang_lang::runtime::Value::FrozenSubjectViewV1(Arc::new(
+                capture_subject_view(Arc::clone(table), &self.catalog, references, contracts)?,
+            )))
+        })
+    }
+
     pub(crate) fn reference_context(&self)->Result<SubjectReferenceContextV1<'_>,String>{self.owner.references().map_err(error)}
     pub(crate) fn for_new_temporary_runner(&self) -> Self {
         let ExecutionLifecycle::Temporary(owner) = &self.owner else {
@@ -63,7 +128,8 @@ impl SubjectExecutionStage {
             let owner=previous.restage(&snapshot.subject_custody,snapshot.temporary_scope.as_ref()).map_err(error)?;
             let contracts=super::complete_state_tables::decode_registered_atom_evidence(&self.atom_evidence).map_err(error)?;
             let refs=owner.references().map_err(error)?;
-            let rows=super::complete_state_tables::decode_temporary_subject_values(&snapshot.subject_values,owner.rows(),&contracts,&refs,&self.catalog).map_err(error)?;
+            let mut rows=super::complete_state_tables::decode_temporary_subject_values(&snapshot.subject_values,owner.rows(),&contracts,&refs,&self.catalog).map_err(error)?;
+            super::display_intent::restore_subject_record(&snapshot.subject_values,&snapshot.subject_custody,snapshot.subject_display_intents.as_deref(),&mut rows)?;
             let mut values=BTreeMap::new();
             for (id,row) in rows {let ResourceValue::SubjectPayloadV1(value)=&row.value else{return Err(error(Failure::SubjectCustodyInvalid))};values.insert(id,Arc::clone(value));}
             return Ok(Self{owner:ExecutionLifecycle::Temporary(owner),values,catalog:Arc::clone(&self.catalog),atom_evidence:Arc::clone(&self.atom_evidence)})
@@ -74,7 +140,8 @@ impl SubjectExecutionStage {
         let frame=super::complete_state_frame::CompleteStateFrameV1{pesi:&previous.custody().pesi,
             resources:&empty,parameters:&empty,next_tick:0,subjects:&snapshot.subject_values,
             atom_evidence:&self.atom_evidence,subject_custody:&snapshot.subject_custody};
-        let tables=frame.decode_value_tables_with_catalog(Some(&self.catalog)).map_err(error)?;
+        let mut tables=frame.decode_value_tables_with_catalog(Some(&self.catalog)).map_err(error)?;
+        super::display_intent::restore_subject_record(&snapshot.subject_values,&snapshot.subject_custody,snapshot.subject_display_intents.as_deref(),&mut tables.subjects)?;
         let owner=LiveSubjectOwnerV1::from_recorded_candidate(tables.subject_custody.ok_or_else(||error(Failure::SubjectCustodyInvalid))?).map_err(error)?;
         if &owner.custody().world!=self.owner.world(){return Err(error(Failure::SubjectCustodyInvalid))}
         let mut values=BTreeMap::new();
@@ -193,7 +260,9 @@ impl SubjectExecutionStage {
             subjects.push(0x13);subjects.extend(value.canonical_body());
         }
         let custody=match &self.owner {ExecutionLifecycle::Saved(owner)=>super::complete_state_tables::encode_saved_world_custody(owner.custody()),ExecutionLifecycle::Temporary(owner)=>owner.encode()}.map_err(error)?;
-        let snapshot=SubjectWorldStateV1{subject_values:subjects,subject_custody:custody,
+        let roots=self.values.iter().map(|(id,value)| (hex::encode(id),ResourceValue::SubjectPayloadV1(Arc::clone(value)))).collect();
+        let subject_display_intents=super::display_intent::capture_subject_record(&subjects,&custody,&roots)?;
+        let snapshot=SubjectWorldStateV1{subject_values:subjects,subject_custody:custody,subject_display_intents,
             temporary_scope:self.owner.temporary_scope().cloned()};
         if matches!(self.owner,ExecutionLifecycle::Temporary(_)){self.stage_committed(&snapshot)?;return Ok(snapshot)}
         let ExecutionLifecycle::Saved(owner)=&self.owner else{unreachable!()};

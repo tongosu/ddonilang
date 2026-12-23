@@ -128,6 +128,7 @@ fn table_count(raw: &[u8]) -> Result<u64, Failure> {
 }
 
 fn check_subject_and_custody_bounds(subjects:&[u8],atom_evidence:&[u8],subject_custody:&[u8]) -> Result<(),Failure> {
+    let subjects=super::complete_state_tables::subject_table_body(subjects);
     let count=table_count(subjects)?;
     if count>SUBJECT_MAX {return Err(Failure::LimitExceeded);}
     if count>(subjects.len().saturating_sub(8)/40) as u64 {return Err(Failure::InvalidInput);}
@@ -161,17 +162,15 @@ fn check_world_fields<'a>(fields: [&'a [u8]; 8], admitted_pesi: &[u8;32])
     }
     // Counts cannot exceed the bytes available for at least each row's length
     // prefixes; semantic table parsing subsequently checks the exact row body.
-    for table in [fields[1], fields[2]] {
-        let count = table_count(table)?;
-        if count > (table.len().saturating_sub(8)/12) as u64 {
-            return Err(Failure::InvalidInput);
-        }
+    check_resource_table_rows(fields[1])?;
+    let parameter_count = table_count(fields[2])?;
+    if parameter_count > (fields[2].len().saturating_sub(8)/12) as u64 {
+        return Err(Failure::InvalidInput);
     }
     check_subject_and_custody_bounds(fields[4],fields[5],fields[6])?;
     super::complete_state_tables::check_subject_value_table_rows(fields[4])?;
     let pesi: &[u8;32] = fields[0].try_into().map_err(|_|Failure::InvalidInput)?;
     if pesi != admitted_pesi { return Err(Failure::ForeignPesi); }
-    check_resource_table_rows(fields[1])?;
     check_parameter_table(fields[2])?;
     Ok(CompleteStateFrameV1 { pesi, resources:fields[1], parameters:fields[2],
         next_tick:u64::from_be_bytes(fields[3].try_into().map_err(|_|Failure::InvalidInput)?),

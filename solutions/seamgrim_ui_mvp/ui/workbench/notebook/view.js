@@ -1,189 +1,36 @@
-import { buildGraphPreviewHtml } from '../../components/graph_preview.js';
-import { equationSourceSlice } from './model.js';
-
-const escape = value => String(value).replace(/[&<>"']/g, c =>
-  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-
-export function equationAuthoringHtml() {
-  return `<h3>풀이 원문</h3>
-    <div class="equation-actions"><button type="button" data-equation="load">현재 원문 읽기</button>
-    <button type="button" data-equation="apply">편집기에 적용</button>
-    <button type="button" data-equation="save">원문 저장</button>
-    <button type="button" data-equation="open">저장 원문 열기</button>
-    <button type="button" data-equation="check" disabled>일반 검사</button>
-    <button type="button" data-equation="targets" disabled>가정 대상 읽기</button>
-    <button type="button" data-equation="linear-check" disabled>일차 문제군 검사</button></div>
-    <label class="equation-source-label">초기 가정 선택 <select data-equation="target" style="width:100%;min-width:0;max-width:100%" disabled><option value="">대상을 읽고 선택하세요</option></select></label>
-    <p>Native 저장·재열기는 ‘새 프로젝트 → 빈 DDN 프로젝트’의 풀이 원문에서 시작하세요. 단일 파일 열기의 로컬 보관과는 구별됩니다. B 검사는 선택한 정의만 검사하며 작품 실행 검사를 대신하지 않습니다.</p>
-    <p role="status" data-equation="status">NOT_PRODUCED · 단계 검사 연결 대기</p>
-    <fieldset class="equation-fields"><legend>선택 범위에 넣을 조작과 등식</legend>
-      <label>조작 <select data-equation="operation"><option value="subtract">양변에서 같은 항 빼기</option><option value="divide">양변을 같은 계수로 나누기</option></select></label>
-      <label>근거 <input data-equation="reference" placeholder="근거 또는 앞 단계 이름"></label>
-      <label>항·계수 <input data-equation="term" placeholder="직접 입력"></label>
-      <label>왼쪽 식 <input data-equation="left" placeholder="직접 입력"></label>
-      <label>오른쪽 식 <input data-equation="right" placeholder="직접 입력"></label>
-      <label>조작 단계 이름 <input data-equation="operationName" placeholder="예: 빼기"></label>
-      <label>정리 단계 이름 <input data-equation="claimName" placeholder="예: 정리"></label>
-      <label>명명 결과자리 <input type="checkbox" data-equation="resultPlace"></label>
-      <button type="button" data-equation="insert">선택 범위에 두 줄 넣기</button>
+var x=Object.defineProperty;var u=(t,o)=>x(t,"name",{value:o,configurable:!0});import{buildGraphPreviewHtml as g}from"../../components/graph_preview.js";import{equationSourceSlice as h}from"./model.js";const i=u(t=>String(t).replace(/[&<>"']/g,o=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[o]),"escape");function T(){return`<h3>\uD480\uC774 \uC6D0\uBB38</h3>
+    <div class="equation-actions"><button type="button" data-equation="load">\uD604\uC7AC \uC6D0\uBB38 \uC77D\uAE30</button>
+    <button type="button" data-equation="apply">\uD3B8\uC9D1\uAE30\uC5D0 \uC801\uC6A9</button>
+    <button type="button" data-equation="save">\uC6D0\uBB38 \uC800\uC7A5</button>
+    <button type="button" data-equation="open">\uC800\uC7A5 \uC6D0\uBB38 \uC5F4\uAE30</button>
+    <button type="button" data-equation="check" disabled>\uC77C\uBC18 \uAC80\uC0AC</button>
+    <button type="button" data-equation="targets" disabled>\uAC00\uC815 \uB300\uC0C1 \uC77D\uAE30</button>
+    <button type="button" data-equation="linear-check" disabled>\uC77C\uCC28 \uBB38\uC81C\uAD70 \uAC80\uC0AC</button></div>
+    <label class="equation-source-label">\uCD08\uAE30 \uAC00\uC815 \uC120\uD0DD <select data-equation="target" style="width:100%;min-width:0;max-width:100%" disabled><option value="">\uB300\uC0C1\uC744 \uC77D\uACE0 \uC120\uD0DD\uD558\uC138\uC694</option></select></label>
+    <p>Native \uC800\uC7A5\xB7\uC7AC\uC5F4\uAE30\uB294 \u2018\uC0C8 \uD504\uB85C\uC81D\uD2B8 \u2192 \uBE48 DDN \uD504\uB85C\uC81D\uD2B8\u2019\uC758 \uD480\uC774 \uC6D0\uBB38\uC5D0\uC11C \uC2DC\uC791\uD558\uC138\uC694. \uB2E8\uC77C \uD30C\uC77C \uC5F4\uAE30\uC758 \uB85C\uCEEC \uBCF4\uAD00\uACFC\uB294 \uAD6C\uBCC4\uB429\uB2C8\uB2E4. B \uAC80\uC0AC\uB294 \uC120\uD0DD\uD55C \uC815\uC758\uB9CC \uAC80\uC0AC\uD558\uBA70 \uC791\uD488 \uC2E4\uD589 \uAC80\uC0AC\uB97C \uB300\uC2E0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>
+    <p role="status" data-equation="status">NOT_PRODUCED \xB7 \uB2E8\uACC4 \uAC80\uC0AC \uC5F0\uACB0 \uB300\uAE30</p>
+    <fieldset class="equation-fields"><legend>\uC120\uD0DD \uBC94\uC704\uC5D0 \uB123\uC744 \uC870\uC791\uACFC \uB4F1\uC2DD</legend>
+      <label>\uC870\uC791 <select data-equation="operation"><option value="subtract">\uC591\uBCC0\uC5D0\uC11C \uAC19\uC740 \uD56D \uBE7C\uAE30</option><option value="divide">\uC591\uBCC0\uC744 \uAC19\uC740 \uACC4\uC218\uB85C \uB098\uB204\uAE30</option></select></label>
+      <label>\uADFC\uAC70 <input data-equation="reference" placeholder="\uADFC\uAC70 \uB610\uB294 \uC55E \uB2E8\uACC4 \uC774\uB984"></label>
+      <label>\uD56D\xB7\uACC4\uC218 <input data-equation="term" placeholder="\uC9C1\uC811 \uC785\uB825"></label>
+      <label>\uC67C\uCABD \uC2DD <input data-equation="left" placeholder="\uC9C1\uC811 \uC785\uB825"></label>
+      <label>\uC624\uB978\uCABD \uC2DD <input data-equation="right" placeholder="\uC9C1\uC811 \uC785\uB825"></label>
+      <label>\uC870\uC791 \uB2E8\uACC4 \uC774\uB984 <input data-equation="operationName" placeholder="\uC608: \uBE7C\uAE30"></label>
+      <label>\uC815\uB9AC \uB2E8\uACC4 \uC774\uB984 <input data-equation="claimName" placeholder="\uC608: \uC815\uB9AC"></label>
+      <label>\uBA85\uBA85 \uACB0\uACFC\uC790\uB9AC <input type="checkbox" data-equation="resultPlace"></label>
+      <button type="button" data-equation="insert">\uC120\uD0DD \uBC94\uC704\uC5D0 \uB450 \uC904 \uB123\uAE30</button>
     </fieldset>
-    <label class="equation-source-label">전체 DDN 원문 <textarea data-equation="source" spellcheck="false" rows="12"></textarea></label>
-    <p>조작과 등식정리를 모두 확인한 뒤 적용하세요.</p>
-    <section data-equation="result" aria-label="풀이 단계 검사 결과"></section>`;
-}
-
-function equationTermText(term, depth = 0) {
-  if (!term || depth > 64) throw new Error('표시할 검사 항이 올바르지 않습니다.');
-  if (term.kind === 'source_bound_expression' && typeof term.display_text === 'string') return term.display_text;
-  if (term.kind === 'integer' && typeof term.value === 'string') return term.value;
-  if (term.kind === 'parameter' && typeof term.name === 'string') return term.name;
-  if (term.kind === 'divide_by_integer' && typeof term.denominator === 'string') {
-    return `(${equationTermText(term.left, depth + 1)} / ${term.denominator})`;
-  }
-  const symbol = { add: '+', subtract: '−', multiply: '×' }[term.kind];
-  if (!symbol) throw new Error('지원하지 않는 검사 항 표시입니다.');
-  return `(${equationTermText(term.left, depth + 1)} ${symbol} ${equationTermText(term.right, depth + 1)})`;
-}
-
-function equationRelationText(relation) {
-  if (relation?.relation === 'nonzero') return `${equationTermText(relation.expression)} != 0`;
-  return `${equationTermText(relation.left)} = ${equationTermText(relation.right)}`;
-}
-function conditionalDomainHtml(definition) {
-  if (definition.conditional_definedness !== true) return '';
-  const used=Array.isArray(definition.used_assumptions)
-    ? definition.used_assumptions.map(i=>Number.isSafeInteger(i)&&i>=0&&i<(definition.assumptions??[]).length?`가정 ${i+1}`:'자료 미공급').join(', ')||'없음' : '검사 수용 근거 미공급';
-  const conditions=Array.isArray(definition.retained_conditions)?definition.retained_conditions:null;
-  const legend=(definition.parameters??[]).map(p=>`${p.kernel_symbol}: ${p.name}`).join(', ');
-  return `<section class="equation-conditional-domain"><p>명시 가정 아래의 조건부 대수 검사 · 가정 자체의 참이나 무가정 증명 아님</p>
-    <p>사용 근거: ${escape(used)}</p><p>원래 분모의 비영 조건(공급 표기): ${conditions?escape(conditions.join(', ')||'없음'):'검사 수용 조건 미공급'}</p>
-    <p>공급 기호와 현재 정의의 값핀: ${escape(legend||'자료 미공급')}</p>
-    <p>약분해도 원래 제외점은 유지됩니다. 결과식의 값으로 제외점의 원식을 대신하지 않습니다.</p></section>`;
-}
-
-export function equationObservationHtml(report, source) {
-  if (!report) return '';
-  const diagnostic = item => item ? `<pre>${escape(item.formatted || item.message || item.code)}</pre>` : '';
-  const status = { checked: '검사됨', failed: '첫 거부', not_checked: '미검사' };
-  const referenceText = reference => reference && ['assumption', 'step'].includes(reference.kind)
-    && Number.isSafeInteger(reference.index) && reference.index >= 0
-    ? `${reference.kind === 'assumption' ? '가정' : '원문 단계'} ${reference.index + 1}` : null;
-  function authoredClaimHtml(definition) {
-    const goal = definition.goal;
-    const claim = goal?.left && goal?.right
-      ? `${equationTermText(goal.left)} = ${equationTermText(goal.right)}` : '주장 구조 자료 미공급';
-    const hasAssumptions = Array.isArray(definition.assumptions);
-    const assumptions = hasAssumptions ? definition.assumptions : [];
-    return `<section class="equation-authored-claim"><p><strong>작성자 주장 · 검사 결과와 구분</strong></p>
-      <p>${escape(claim)}</p>${assumptions.length ? `<ul>${assumptions.map((item,index) =>
-        `<li>가정 ${index + 1}: ${escape(equationRelationText(item))}</li>`).join('')}</ul>`
-        : `<p>${hasAssumptions ? '공급된 가정 없음' : '가정 구조 자료 미공급'}</p>`}
-      <details><summary>주장과 가정의 실제 원문</summary><pre>${escape(equationSourceSlice(source,definition.span))}</pre></details></section>`;
-  }
-  function callHtml(operand) {
-    if (operand?.kind !== 'definition_call') return '';
-    const callee = typeof operand.definition === 'string' && operand.definition.length
-      ? operand.definition : '호출 정의 자료 미공급';
-    const values = Array.isArray(operand.values)
-      ? operand.values.length ? operand.values.map(value => equationTermText(value)).join(', ') : '공급된 값 인수 없음'
-      : '값 인수 자료 미공급';
-    return `<p>호출 정의: ${escape(callee)}</p><p>값 인수: ${escape(values)}</p>`;
-  }
-  function evidenceText(step) {
-    if (step.operand?.kind !== 'definition_call') return referenceText(step.prior) ?? '근거 미공급';
-    const evidence = step.operand.evidence;
-    if (!Array.isArray(evidence)) return '호출 근거 자료 미공급';
-    if (!evidence.length) return '공급된 호출 근거 없음';
-    const references = evidence.map(referenceText);
-    return references.every(Boolean) ? `호출 근거: ${references.join(', ')}` : '호출 근거 자료 미공급';
-  }
-  return `<p>${report.phase === 'analysis' ? '원문 분석' : '조건부 단계 검사'} · ${({accepted:'이번 가정 아래 수용 · 무가정 증명 발급 아님',rejected:'거부',not_checked:'미검사'}[report.status]??'상태 미확인')}</p>
-    ${diagnostic(report.diagnostic)}${report.definitions.map(definition => `<section><h4>${escape(definition.name)} · ${escape(definition.status)}</h4>
-      ${authoredClaimHtml(definition)}${conditionalDomainHtml(definition)}${diagnostic(definition.diagnostic)}<ol>${definition.steps.map(step => {
-        const equality = step.status !== 'checked' ? '검사된 양변 없음'
-          : step.equality?.left && step.equality?.right
-            ? `검사된 양변: ${equationTermText(step.equality.left)} = ${equationTermText(step.equality.right)}` : '검사된 양변 자료 미공급';
-        return `<li><strong>${escape(step.operation)} · ${escape(status[step.status])}</strong> · ${escape(evidenceText(step))}
-          ${callHtml(step.operand)}<p>${escape(equality)}</p>${step.status === 'checked' && step.reciprocal ? `<p>검사된 역수 ${escape(equationTermText(step.reciprocal))}</p>` : ''}
-          <details><summary>실제 단계 원문</summary><pre>${escape(equationSourceSlice(source, step.span))}</pre></details></li>`;
-      }).join('')}</ol></section>`).join('')}`;
-}
-
-export function comparisonRanges(views) {
-  const graphs = views.filter(v => v?.graph);
-  if (graphs.length > 1 && graphs.some(v => v.axisLabels.x !== graphs[0].axisLabels.x
-      || v.axisLabels.y !== graphs[0].axisLabels.y)) return { incompatible: true };
-  const points = graphs.flatMap(v => v.graph.series.flatMap(s => s.points));
-  const positions = views.flatMap(v => v?.positions ?? []).map(p => p.coordinate);
-  const positionViews = views.filter(v => v.positions?.length);
-  const positionIncompatible = positionViews.some(v => v.positionAxis !== positionViews[0]?.positionAxis);
-  return {
-    positionIncompatible,
-    axis: points.length ? { x_min: Math.min(...points.map(p => p.x)), x_max: Math.max(...points.map(p => p.x)),
-      y_min: Math.min(...points.map(p => p.y)), y_max: Math.max(...points.map(p => p.y)) } : null,
-    position: positions.length ? { low: Math.min(...positions), high: Math.max(...positions) } : null,
-  };
-}
-
-export function notebookExperimentHtml(view, mode = 'table', ranges = {}) {
-  if (!view) return '';
-  return `${view.inputSummary ? `<p>${escape(view.inputSummary)}</p>` : ''}${notebookResultHtml(view, mode, ranges)}${view.solutionMessage ? `<p class="notebook-solution">${escape(view.solutionMessage)}</p>` : ''}`;
-}
-
-export function notebookErrorHtml(message) {
-  if (!message) return '';
-  const text = String(message);
-  const code = text.match(/\bE_[A-Z_]+\b/u)?.[0];
-  const descriptions = {
-    E_PROJECT_MODULE_PARSE: ['원문 분석에서 문법 또는 단위 조건을 통과하지 못했습니다.', '진단에 나온 식과 단위를 확인하고 마지막 정상 원문과 비교하세요.'],
-    E_NOTEBOOK_DIMENSION: ['입력과 단위 기준의 차원이 맞지 않습니다.', '이번 모형에 맞는 양·변화량·시간 단위를 확인하세요.'],
-    E_NOTEBOOK_UNIT_BASIS: ['현재 모형에서 지원하지 않는 단위 기준입니다.', '지원되는 기준 단위를 사용하세요. 화면의 단위 글자만 바꾸지 마세요.'],
-    E_NOTEBOOK_INPUT: ['계산에 필요한 입력 구성이 맞지 않습니다.', '원문의 탐구계수와 탐구시각을 수업 예제와 비교하세요.'],
-    E_NOTEBOOK_TIME_DOMAIN: ['표본 시각이 이번 모형의 시간 범위 밖입니다.', '표본에는 0초 이상의 시각을 넣으세요. 목표의 음수 대수해와는 다른 입력 문제입니다.'],
-    E_NOTEBOOK_BUDGET: ['원문이나 표본이 계산 한도를 넘었습니다.', '진단에서 지목한 크기·표본 수를 줄인 뒤 다시 계산하세요.'],
-    E_NOTEBOOK_EXACT_REQUIRED: ['이 입력은 정확한 유리수 계수가 필요합니다.', '예제의 나눔수 정의와 입력 값을 확인하세요.'],
-  };
-  const [reason, correction] = descriptions[code] ?? ['현재 원문으로 계산을 완료하지 못했습니다.', '아래 진단과 현재 원문을 확인한 뒤 명시적으로 다시 계산하세요.'];
-  return `<section class="notebook-error" role="alert"><dl><dt>확인할 곳</dt><dd>현재 계산 원문 · 정확한 위치는 공급된 진단을 확인하세요.</dd><dt>이유</dt><dd>${escape(reason)}</dd><dt>고치는 방법</dt><dd>${escape(correction)}</dd></dl><details><summary>진단 원문${code ? ` · ${escape(code)}` : ''}</summary><pre>${escape(text)}</pre></details></section>`;
-}
-
-export function notebookResultHtml(view, mode = 'table', ranges = {}) {
-  if (!view) return '';
-  if (mode === 'graph') {
-    if (!view.graph) return '<p>그래프 자료 없음</p>';
-    if (ranges.incompatible) return '<p>축 표시가 달라 표로 비교하세요.</p>';
-    const basis = ranges.axis ?? comparisonRanges([view]).axis;
-    const axis = notebookViewport(basis, ranges);
-    if (!axis) return '<p>좌표 표시 범위를 넘었습니다. 표의 정확값을 확인하세요.</p>';
-    return `<figure>${buildGraphPreviewHtml({ ...view.graph, axis },
-      { width: 360, height: 240, axisLabels: view.axisLabels, clipId: ranges.clipId ?? 'notebook-current-plot' })}
-      <figcaption>${escape(view.axisLabels.x)} / ${escape(view.axisLabels.y)}</figcaption></figure>`;
-  }
-  if (mode === 'position') {
-    if (!view.positions?.length) return '<p>위치 자료 없음</p>';
-    if (ranges.incompatible || ranges.positionIncompatible) return '<p>축 표시가 달라 표로 비교하세요.</p>';
-    const coordinates = view.positions.map(p => p.coordinate);
-    const low = ranges.position?.low ?? Math.min(...coordinates), high = ranges.position?.high ?? Math.max(...coordinates);
-    // Pixel mapping only. Exact values are displayed verbatim alongside it.
-    return `<p>${escape(view.positionAxis)} · ${escape(low)} ~ ${escape(high)}</p><ol class="notebook-positions">${view.positions.map(p => {
-      const offset = high === low ? 50 : 5 + 90 * (p.coordinate - low) / (high - low);
-      return `<li><span>${escape(p.label)}</span><span class="notebook-position-track"><span class="notebook-position-dot" style="left:${offset}%">●</span></span><output>${escape(p.exact)}</output></li>`;
-    }).join('')}</ol>`;
-  }
-  return `<div class="notebook-table-scroll"><table><thead><tr>${view.columns.map(c =>
-    `<th scope="col">${escape(c.label)}${c.unit ? ` (${escape(c.unit)})` : ''}</th>`).join('')}</tr></thead>
-    <tbody>${view.rows.map(row => `<tr>${row.map(cell => `<td>${escape(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-}
-
-export function notebookViewport(axis, { zoom = 1, pan = 0 } = {}) {
-  if (!axis || !Number.isFinite(zoom) || zoom < 1 || zoom > 4 || !Number.isFinite(pan) || Math.abs(pan) > 1) return null;
-  const xSpan = axis.x_max - axis.x_min, ySpan = axis.y_max - axis.y_min;
-  if (!Number.isFinite(xSpan) || !Number.isFinite(ySpan)) return null;
-  const scaledX = (xSpan || 1) / zoom, scaledY = (ySpan || 1) / zoom;
-  const centerX = axis.x_min + xSpan / 2 + pan * xSpan / 2;
-  const centerY = axis.y_min + ySpan / 2;
-  // These are display bounds only, not exact quantities or comparison inputs.
-  const displayBound = value => Number(value.toPrecision(12));
-  return { x_min: displayBound(centerX - scaledX / 2), x_max: displayBound(centerX + scaledX / 2),
-    y_min: displayBound(centerY - scaledY / 2), y_max: displayBound(centerY + scaledY / 2) };
-}
+    <label class="equation-source-label">\uC804\uCCB4 DDN \uC6D0\uBB38 <textarea data-equation="source" spellcheck="false" rows="12"></textarea></label>
+    <p>\uC870\uC791\uACFC \uB4F1\uC2DD\uC815\uB9AC\uB97C \uBAA8\uB450 \uD655\uC778\uD55C \uB4A4 \uC801\uC6A9\uD558\uC138\uC694.</p>
+    <section data-equation="result" aria-label="\uD480\uC774 \uB2E8\uACC4 \uAC80\uC0AC \uACB0\uACFC"></section>`}u(T,"equationAuthoringHtml");function p(t,o=0){if(!t||o>64)throw new Error("\uD45C\uC2DC\uD560 \uAC80\uC0AC \uD56D\uC774 \uC62C\uBC14\uB974\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");if(t.kind==="source_bound_expression"&&typeof t.display_text=="string")return t.display_text;if(t.kind==="integer"&&typeof t.value=="string")return t.value;if(t.kind==="parameter"&&typeof t.name=="string")return t.name;if(t.kind==="divide_by_integer"&&typeof t.denominator=="string")return`(${p(t.left,o+1)} / ${t.denominator})`;const a={add:"+",subtract:"\u2212",multiply:"\xD7"}[t.kind];if(!a)throw new Error("\uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uAC80\uC0AC \uD56D \uD45C\uC2DC\uC785\uB2C8\uB2E4.");return`(${p(t.left,o+1)} ${a} ${p(t.right,o+1)})`}u(p,"equationTermText");function _(t){return t?.relation==="nonzero"?`${p(t.expression)} != 0`:`${p(t.left)} = ${p(t.right)}`}u(_,"equationRelationText");function q(t){if(t.conditional_definedness!==!0)return"";const o=Array.isArray(t.used_assumptions)?t.used_assumptions.map(s=>Number.isSafeInteger(s)&&s>=0&&s<(t.assumptions??[]).length?`\uAC00\uC815 ${s+1}`:"\uC790\uB8CC \uBBF8\uACF5\uAE09").join(", ")||"\uC5C6\uC74C":"\uAC80\uC0AC \uC218\uC6A9 \uADFC\uAC70 \uBBF8\uACF5\uAE09",a=Array.isArray(t.retained_conditions)?t.retained_conditions:null,r=(t.parameters??[]).map(s=>`${s.kernel_symbol}: ${s.name}`).join(", ");return`<section class="equation-conditional-domain"><p>\uBA85\uC2DC \uAC00\uC815 \uC544\uB798\uC758 \uC870\uAC74\uBD80 \uB300\uC218 \uAC80\uC0AC \xB7 \uAC00\uC815 \uC790\uCCB4\uC758 \uCC38\uC774\uB098 \uBB34\uAC00\uC815 \uC99D\uBA85 \uC544\uB2D8</p>
+    <p>\uC0AC\uC6A9 \uADFC\uAC70: ${i(o)}</p><p>\uC6D0\uB798 \uBD84\uBAA8\uC758 \uBE44\uC601 \uC870\uAC74(\uACF5\uAE09 \uD45C\uAE30): ${a?i(a.join(", ")||"\uC5C6\uC74C"):"\uAC80\uC0AC \uC218\uC6A9 \uC870\uAC74 \uBBF8\uACF5\uAE09"}</p>
+    <p>\uACF5\uAE09 \uAE30\uD638\uC640 \uD604\uC7AC \uC815\uC758\uC758 \uAC12\uD540: ${i(r||"\uC790\uB8CC \uBBF8\uACF5\uAE09")}</p>
+    <p>\uC57D\uBD84\uD574\uB3C4 \uC6D0\uB798 \uC81C\uC678\uC810\uC740 \uC720\uC9C0\uB429\uB2C8\uB2E4. \uACB0\uACFC\uC2DD\uC758 \uAC12\uC73C\uB85C \uC81C\uC678\uC810\uC758 \uC6D0\uC2DD\uC744 \uB300\uC2E0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p></section>`}u(q,"conditionalDomainHtml");function I(t,o){if(!t)return"";const a=u(n=>n?`<pre>${i(n.formatted||n.message||n.code)}</pre>`:"","diagnostic"),r={checked:"\uAC80\uC0AC\uB428",failed:"\uCCAB \uAC70\uBD80",not_checked:"\uBBF8\uAC80\uC0AC"},s=u(n=>n&&["assumption","step"].includes(n.kind)&&Number.isSafeInteger(n.index)&&n.index>=0?`${n.kind==="assumption"?"\uAC00\uC815":"\uC6D0\uBB38 \uB2E8\uACC4"} ${n.index+1}`:null,"referenceText");function c(n){const l=n.goal,d=l?.left&&l?.right?`${p(l.left)} = ${p(l.right)}`:"\uC8FC\uC7A5 \uAD6C\uC870 \uC790\uB8CC \uBBF8\uACF5\uAE09",m=Array.isArray(n.assumptions),$=m?n.assumptions:[];return`<section class="equation-authored-claim"><p><strong>\uC791\uC131\uC790 \uC8FC\uC7A5 \xB7 \uAC80\uC0AC \uACB0\uACFC\uC640 \uAD6C\uBD84</strong></p>
+      <p>${i(d)}</p>${$.length?`<ul>${$.map((f,y)=>`<li>\uAC00\uC815 ${y+1}: ${i(_(f))}</li>`).join("")}</ul>`:`<p>${m?"\uACF5\uAE09\uB41C \uAC00\uC815 \uC5C6\uC74C":"\uAC00\uC815 \uAD6C\uC870 \uC790\uB8CC \uBBF8\uACF5\uAE09"}</p>`}
+      <details><summary>\uC8FC\uC7A5\uACFC \uAC00\uC815\uC758 \uC2E4\uC81C \uC6D0\uBB38</summary><pre>${i(h(o,n.span))}</pre></details></section>`}u(c,"authoredClaimHtml");function e(n){if(n?.kind!=="definition_call")return"";const l=typeof n.definition=="string"&&n.definition.length?n.definition:"\uD638\uCD9C \uC815\uC758 \uC790\uB8CC \uBBF8\uACF5\uAE09",d=Array.isArray(n.values)?n.values.length?n.values.map(m=>p(m)).join(", "):"\uACF5\uAE09\uB41C \uAC12 \uC778\uC218 \uC5C6\uC74C":"\uAC12 \uC778\uC218 \uC790\uB8CC \uBBF8\uACF5\uAE09";return`<p>\uD638\uCD9C \uC815\uC758: ${i(l)}</p><p>\uAC12 \uC778\uC218: ${i(d)}</p>`}u(e,"callHtml");function b(n){if(n.operand?.kind!=="definition_call")return s(n.prior)??"\uADFC\uAC70 \uBBF8\uACF5\uAE09";const l=n.operand.evidence;if(!Array.isArray(l))return"\uD638\uCD9C \uADFC\uAC70 \uC790\uB8CC \uBBF8\uACF5\uAE09";if(!l.length)return"\uACF5\uAE09\uB41C \uD638\uCD9C \uADFC\uAC70 \uC5C6\uC74C";const d=l.map(s);return d.every(Boolean)?`\uD638\uCD9C \uADFC\uAC70: ${d.join(", ")}`:"\uD638\uCD9C \uADFC\uAC70 \uC790\uB8CC \uBBF8\uACF5\uAE09"}return u(b,"evidenceText"),`<p>${t.phase==="analysis"?"\uC6D0\uBB38 \uBD84\uC11D":"\uC870\uAC74\uBD80 \uB2E8\uACC4 \uAC80\uC0AC"} \xB7 ${{accepted:"\uC774\uBC88 \uAC00\uC815 \uC544\uB798 \uC218\uC6A9 \xB7 \uBB34\uAC00\uC815 \uC99D\uBA85 \uBC1C\uAE09 \uC544\uB2D8",rejected:"\uAC70\uBD80",not_checked:"\uBBF8\uAC80\uC0AC"}[t.status]??"\uC0C1\uD0DC \uBBF8\uD655\uC778"}</p>
+    ${a(t.diagnostic)}${t.definitions.map(n=>`<section><h4>${i(n.name)} \xB7 ${i(n.status)}</h4>
+      ${c(n)}${q(n)}${a(n.diagnostic)}<ol>${n.steps.map(l=>{const d=l.status!=="checked"?"\uAC80\uC0AC\uB41C \uC591\uBCC0 \uC5C6\uC74C":l.equality?.left&&l.equality?.right?`\uAC80\uC0AC\uB41C \uC591\uBCC0: ${p(l.equality.left)} = ${p(l.equality.right)}`:"\uAC80\uC0AC\uB41C \uC591\uBCC0 \uC790\uB8CC \uBBF8\uACF5\uAE09";return`<li><strong>${i(l.operation)} \xB7 ${i(r[l.status])}</strong> \xB7 ${i(b(l))}
+          ${e(l.operand)}<p>${i(d)}</p>${l.status==="checked"&&l.reciprocal?`<p>\uAC80\uC0AC\uB41C \uC5ED\uC218 ${i(p(l.reciprocal))}</p>`:""}
+          <details><summary>\uC2E4\uC81C \uB2E8\uACC4 \uC6D0\uBB38</summary><pre>${i(h(o,l.span))}</pre></details></li>`}).join("")}</ol></section>`).join("")}`}u(I,"equationObservationHtml");function k(t){const o=t.filter(e=>e?.graph);if(o.length>1&&o.some(e=>e.axisLabels.x!==o[0].axisLabels.x||e.axisLabels.y!==o[0].axisLabels.y))return{incompatible:!0};const a=o.flatMap(e=>e.graph.series.flatMap(b=>b.points)),r=t.flatMap(e=>e?.positions??[]).map(e=>e.coordinate),s=t.filter(e=>e.positions?.length);return{positionIncompatible:s.some(e=>e.positionAxis!==s[0]?.positionAxis),axis:a.length?{x_min:Math.min(...a.map(e=>e.x)),x_max:Math.max(...a.map(e=>e.x)),y_min:Math.min(...a.map(e=>e.y)),y_max:Math.max(...a.map(e=>e.y))}:null,position:r.length?{low:Math.min(...r),high:Math.max(...r)}:null}}u(k,"comparisonRanges");function S(t,o="table",a={}){return t?`${t.inputSummary?`<p>${i(t.inputSummary)}</p>`:""}${E(t,o,a)}${t.solutionMessage?`<p class="notebook-solution">${i(t.solutionMessage)}</p>`:""}`:""}u(S,"notebookExperimentHtml");function j(t){if(!t)return"";const o=String(t),a=o.match(/\bE_[A-Z_]+\b/u)?.[0],r={E_PROJECT_MODULE_PARSE:["\uC6D0\uBB38 \uBD84\uC11D\uC5D0\uC11C \uBB38\uBC95 \uB610\uB294 \uB2E8\uC704 \uC870\uAC74\uC744 \uD1B5\uACFC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.","\uC9C4\uB2E8\uC5D0 \uB098\uC628 \uC2DD\uACFC \uB2E8\uC704\uB97C \uD655\uC778\uD558\uACE0 \uB9C8\uC9C0\uB9C9 \uC815\uC0C1 \uC6D0\uBB38\uACFC \uBE44\uAD50\uD558\uC138\uC694."],E_NOTEBOOK_DIMENSION:["\uC785\uB825\uACFC \uB2E8\uC704 \uAE30\uC900\uC758 \uCC28\uC6D0\uC774 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.","\uC774\uBC88 \uBAA8\uD615\uC5D0 \uB9DE\uB294 \uC591\xB7\uBCC0\uD654\uB7C9\xB7\uC2DC\uAC04 \uB2E8\uC704\uB97C \uD655\uC778\uD558\uC138\uC694."],E_NOTEBOOK_UNIT_BASIS:["\uD604\uC7AC \uBAA8\uD615\uC5D0\uC11C \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uB2E8\uC704 \uAE30\uC900\uC785\uB2C8\uB2E4.","\uC9C0\uC6D0\uB418\uB294 \uAE30\uC900 \uB2E8\uC704\uB97C \uC0AC\uC6A9\uD558\uC138\uC694. \uD654\uBA74\uC758 \uB2E8\uC704 \uAE00\uC790\uB9CC \uBC14\uAFB8\uC9C0 \uB9C8\uC138\uC694."],E_NOTEBOOK_INPUT:["\uACC4\uC0B0\uC5D0 \uD544\uC694\uD55C \uC785\uB825 \uAD6C\uC131\uC774 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.","\uC6D0\uBB38\uC758 \uD0D0\uAD6C\uACC4\uC218\uC640 \uD0D0\uAD6C\uC2DC\uAC01\uC744 \uC218\uC5C5 \uC608\uC81C\uC640 \uBE44\uAD50\uD558\uC138\uC694."],E_NOTEBOOK_TIME_DOMAIN:["\uD45C\uBCF8 \uC2DC\uAC01\uC774 \uC774\uBC88 \uBAA8\uD615\uC758 \uC2DC\uAC04 \uBC94\uC704 \uBC16\uC785\uB2C8\uB2E4.","\uD45C\uBCF8\uC5D0\uB294 0\uCD08 \uC774\uC0C1\uC758 \uC2DC\uAC01\uC744 \uB123\uC73C\uC138\uC694. \uBAA9\uD45C\uC758 \uC74C\uC218 \uB300\uC218\uD574\uC640\uB294 \uB2E4\uB978 \uC785\uB825 \uBB38\uC81C\uC785\uB2C8\uB2E4."],E_NOTEBOOK_BUDGET:["\uC6D0\uBB38\uC774\uB098 \uD45C\uBCF8\uC774 \uACC4\uC0B0 \uD55C\uB3C4\uB97C \uB118\uC5C8\uC2B5\uB2C8\uB2E4.","\uC9C4\uB2E8\uC5D0\uC11C \uC9C0\uBAA9\uD55C \uD06C\uAE30\xB7\uD45C\uBCF8 \uC218\uB97C \uC904\uC778 \uB4A4 \uB2E4\uC2DC \uACC4\uC0B0\uD558\uC138\uC694."],E_NOTEBOOK_EXACT_REQUIRED:["\uC774 \uC785\uB825\uC740 \uC815\uD655\uD55C \uC720\uB9AC\uC218 \uACC4\uC218\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4.","\uC608\uC81C\uC758 \uB098\uB214\uC218 \uC815\uC758\uC640 \uC785\uB825 \uAC12\uC744 \uD655\uC778\uD558\uC138\uC694."]},[s,c]=r[a]??["\uD604\uC7AC \uC6D0\uBB38\uC73C\uB85C \uACC4\uC0B0\uC744 \uC644\uB8CC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.","\uC544\uB798 \uC9C4\uB2E8\uACFC \uD604\uC7AC \uC6D0\uBB38\uC744 \uD655\uC778\uD55C \uB4A4 \uBA85\uC2DC\uC801\uC73C\uB85C \uB2E4\uC2DC \uACC4\uC0B0\uD558\uC138\uC694."];return`<section class="notebook-error" role="alert"><dl><dt>\uD655\uC778\uD560 \uACF3</dt><dd>\uD604\uC7AC \uACC4\uC0B0 \uC6D0\uBB38 \xB7 \uC815\uD655\uD55C \uC704\uCE58\uB294 \uACF5\uAE09\uB41C \uC9C4\uB2E8\uC744 \uD655\uC778\uD558\uC138\uC694.</dd><dt>\uC774\uC720</dt><dd>${i(s)}</dd><dt>\uACE0\uCE58\uB294 \uBC29\uBC95</dt><dd>${i(c)}</dd></dl><details><summary>\uC9C4\uB2E8 \uC6D0\uBB38${a?` \xB7 ${i(a)}`:""}</summary><pre>${i(o)}</pre></details></section>`}u(j,"notebookErrorHtml");function E(t,o="table",a={}){if(!t)return"";if(o==="graph"){if(!t.graph)return"<p>\uADF8\uB798\uD504 \uC790\uB8CC \uC5C6\uC74C</p>";if(a.incompatible)return"<p>\uCD95 \uD45C\uC2DC\uAC00 \uB2EC\uB77C \uD45C\uB85C \uBE44\uAD50\uD558\uC138\uC694.</p>";const r=a.axis??k([t]).axis,s=O(r,a);return s?`<figure>${g({...t.graph,axis:s},{width:360,height:240,axisLabels:t.axisLabels,clipId:a.clipId??"notebook-current-plot"})}
+      <figcaption>${i(t.axisLabels.x)} / ${i(t.axisLabels.y)}</figcaption></figure>`:"<p>\uC88C\uD45C \uD45C\uC2DC \uBC94\uC704\uB97C \uB118\uC5C8\uC2B5\uB2C8\uB2E4. \uD45C\uC758 \uC815\uD655\uAC12\uC744 \uD655\uC778\uD558\uC138\uC694.</p>"}if(o==="position"){if(!t.positions?.length)return"<p>\uC704\uCE58 \uC790\uB8CC \uC5C6\uC74C</p>";if(a.incompatible||a.positionIncompatible)return"<p>\uCD95 \uD45C\uC2DC\uAC00 \uB2EC\uB77C \uD45C\uB85C \uBE44\uAD50\uD558\uC138\uC694.</p>";const r=t.positions.map(e=>e.coordinate),s=a.position?.low??Math.min(...r),c=a.position?.high??Math.max(...r);return`<p>${i(t.positionAxis)} \xB7 ${i(s)} ~ ${i(c)}</p><ol class="notebook-positions">${t.positions.map(e=>{const b=c===s?50:5+90*(e.coordinate-s)/(c-s);return`<li><span>${i(e.label)}</span><span class="notebook-position-track"><span class="notebook-position-dot" style="left:${b}%">\u25CF</span></span><output>${i(e.exact)}</output></li>`}).join("")}</ol>`}return`<div class="notebook-table-scroll"><table><thead><tr>${t.columns.map(r=>`<th scope="col">${i(r.label)}${r.unit?` (${i(r.unit)})`:""}</th>`).join("")}</tr></thead>
+    <tbody>${t.rows.map(r=>`<tr>${r.map(s=>`<td>${i(s)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`}u(E,"notebookResultHtml");function O(t,{zoom:o=1,pan:a=0}={}){if(!t||!Number.isFinite(o)||o<1||o>4||!Number.isFinite(a)||Math.abs(a)>1)return null;const r=t.x_max-t.x_min,s=t.y_max-t.y_min;if(!Number.isFinite(r)||!Number.isFinite(s))return null;const c=(r||1)/o,e=(s||1)/o,b=t.x_min+r/2+a*r/2,n=t.y_min+s/2,l=u(d=>Number(d.toPrecision(12)),"displayBound");return{x_min:l(b-c/2),x_max:l(b+c/2),y_min:l(n-e/2),y_max:l(n+e/2)}}u(O,"notebookViewport");export{k as comparisonRanges,T as equationAuthoringHtml,I as equationObservationHtml,j as notebookErrorHtml,S as notebookExperimentHtml,E as notebookResultHtml,O as notebookViewport};

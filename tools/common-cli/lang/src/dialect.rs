@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 const DIALECT_TABLE_TSV: &str = include_str!("dialect_keywords_v8.tsv");
 
-const TAG_COLUMNS_EXCLUDED: &[&str] = &["kind", "ko_canon", "ko_alias", "notes", "sym3"];
+const TAG_COLUMNS_EXCLUDED: &[&str] = &["kind", "ko_canon", "ko_alias", "notes", "sym3", "ja_retired"];
 
 #[derive(Clone, Debug)]
 pub struct DialectConfig {
@@ -63,7 +63,21 @@ impl DialectConfig {
     }
 }
 
+/// A context-aware J1 consumer selects a role before using its approved term.
+pub(crate) fn changed_j1_term(role: &str) -> Option<(&'static str, &'static str)> {
+    let (current, retired) = j1_role_term(role)?;
+    Some((current, retired?))
+}
+
+pub(crate) fn j1_role_term(role: &str) -> Option<(&'static str, Option<&'static str>)> {
+    DialectLexicon::get()
+        .j1_role_terms
+        .get(role)
+        .map(|(current, retired)| (current.as_str(), retired.as_deref()))
+}
+
 struct DialectLexicon {
+    j1_role_terms: HashMap<String, (String, Option<String>)>,
     header_tokens: Vec<String>,
     tags: HashSet<String>,
     by_lang: HashMap<String, HashMap<String, String>>,
@@ -92,6 +106,7 @@ impl DialectLexicon {
         let mut josa_role_map: HashMap<String, String> = HashMap::new();
         let mut symbol_map: HashMap<String, String> = HashMap::new();
         let mut header_tokens: Vec<String> = Vec::new();
+        let mut j1_role_terms = HashMap::new();
 
         for header in &headers {
             if TAG_COLUMNS_EXCLUDED.contains(header) {
@@ -116,6 +131,12 @@ impl DialectLexicon {
             let ko_alias = row.get("ko_alias").copied().unwrap_or_default();
             let sym3_raw = row.get("sym3").copied().unwrap_or_default();
             let kind = row.get("kind").copied().unwrap_or_default();
+
+            if let Some(&current) = row.get("ja").filter(|term| !term.is_empty()) {
+                let retired = row.get("ja_retired").filter(|term| !term.is_empty())
+                    .map(|term| (*term).to_owned());
+                j1_role_terms.insert(ko_canon.to_owned(), (current.to_owned(), retired));
+            }
 
             if kind == "josa" {
                 let role = row.get("notes").copied().unwrap_or_default().trim();
@@ -184,6 +205,7 @@ impl DialectLexicon {
         symbol_tokens.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
 
         Self {
+            j1_role_terms,
             header_tokens,
             tags,
             by_lang,
@@ -451,9 +473,12 @@ mod tests {
         assert_eq!(en.canonicalize_keyword("caption"), Some("자막"));
 
         let ja = DialectConfig::from_source("#말씨: ja\n");
-        assert_eq!(ja.canonicalize_keyword("kouseitai"), Some("짜임"));
-        assert_eq!(ja.canonicalize_keyword("gaiiki"), Some("너머"));
-        assert_eq!(ja.canonicalize_keyword("motto"), Some("더보기"));
+        assert_eq!(ja.canonicalize_keyword("構成"), Some("짜임"));
+        assert_eq!(ja.canonicalize_keyword("外部"), Some("너머"));
+        assert_eq!(ja.canonicalize_keyword("もっと見る"), Some("더보기"));
+        for retired in ["kouseitai", "gaiiki", "motto"] {
+            assert_eq!(ja.canonicalize_keyword(retired), None);
+        }
     }
 
     #[test]

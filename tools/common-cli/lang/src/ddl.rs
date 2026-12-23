@@ -534,11 +534,49 @@ fn successor_id(text:&str)->bool {
     text.len()==64 && text.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
         && text.bytes().any(|b|b!=b'0')
 }
-fn successor_surface(text:&str)->bool {
-    if matches!(text,"合計する"|"合計"|"倍"|"金額"|"税額") {return true;}
-    let mut chars=text.bytes();
-    matches!(chars.next(),Some(b) if b.is_ascii_alphabetic()||b==b'_')
-        && chars.all(|b|b.is_ascii_alphanumeric()||b==b'_') && text.len()<=128
+pub(crate) fn public_ddl_type_name(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "有理数" | "나눔수" => "나눔수",
+        "真偽" | "참거짓" => "참거짓",
+        "수" => "수",
+        "셈수" => "셈수",
+        "바른수" => "바른수",
+        "큰바른수" => "큰바른수",
+        "값" => "값",
+        "글" => "글",
+        "차림" => "차림",
+        "맺음" => "맺음",
+        "묶음" => "묶음",
+        _ => return None,
+    })
+}
+
+/// Check the DDL's spelling against the source-owned type shape.
+pub(crate) fn public_ddl_type_matches(projected: &crate::TypeRef, original: &crate::TypeRef) -> bool {
+    use crate::TypeRef;
+
+    fn same_types(projected: &[TypeRef], original: &[TypeRef]) -> bool {
+        projected.len() == original.len()
+            && projected.iter().zip(original).all(|(left, right)| public_ddl_type_matches(left, right))
+    }
+
+    match (projected, original) {
+        (TypeRef::Named(left), TypeRef::Named(right)) => {
+            public_ddl_type_name(left).unwrap_or(left) == right
+        }
+        (TypeRef::Applied { name: left, args: left_args }, TypeRef::Applied { name: right, args: right_args }) => {
+            public_ddl_type_name(left).unwrap_or(left) == right && same_types(left_args, right_args)
+        }
+        (TypeRef::Tuple(left), TypeRef::Tuple(right)) => same_types(left, right),
+        (TypeRef::Function { params: left, result: left_result }, TypeRef::Function { params: right, result: right_result }) => {
+            same_types(left, right) && public_ddl_type_matches(left_result, right_result)
+        }
+        _ => projected == original,
+    }
+}
+
+fn successor_surface(text: &str) -> bool {
+    crate::lexer::is_registered_j1_name(text)
 }
 fn checked_successor_content(mut surfaces:Vec<SuccessorCallableSurface>,revision:u32)->Result<(Vec<SuccessorCallableSurface>,Vec<u8>,String),DdlError>{
         use std::collections::BTreeSet;
@@ -548,7 +586,7 @@ fn checked_successor_content(mut surfaces:Vec<SuccessorCallableSurface>,revision
         let mut ids=BTreeSet::new();let mut names=BTreeSet::new();let mut pin_count=0usize;
         for row in &surfaces {
             if !successor_id(&row.identity)||!ids.insert(row.identity.clone())||!successor_surface(&row.surface)
-                ||!names.insert(row.surface.clone())||row.pins.is_empty()||row.pins.len()>32 {
+                ||!names.insert(row.surface.clone())||row.pins.len()>32 {
                 return Err(successor_error("정의 정체·유한 표면·핀 분모가 잘못되거나 중복됐습니다"));
             }
             let mut pins=BTreeSet::new();
@@ -565,6 +603,8 @@ fn checked_successor_content(mut surfaces:Vec<SuccessorCallableSurface>,revision
         surfaces.sort_by(|a,b|a.identity.cmp(&b.identity));
         let rows=surfaces.iter().map(|row|serde_json::json!({"definition":row.identity,"surface":row.surface,
             "pins":row.pins.iter().map(|pin|serde_json::json!({"identity":pin.identity,"surface":pin.surface,"particle":pin.particle})).collect::<Vec<_>>() })).collect::<Vec<_>>();
+        // This is the original lexical profile carrier. The original declaration
+        // and DDL bytes, checked together, supply the actual signature.
         let content=serde_json::to_vec(&serde_json::json!({"registration_revision":revision,"canonical_name":"日本語",
             "canonical_header":"#!日本語","explicit_aliases":[],"definitions":rows,"type":"有理数","kind":"関数",
             "unicode":"UTF8-exact","syntax":"ASCII","fallback":false,"required_pins_only":true}))
@@ -642,7 +682,7 @@ impl SuccessorRegistryOwner {
         for row in rows {
             if row.as_object().map(|row|row.len())!=Some(3){return Err(successor_error("기록 정의 필드가 다릅니다"));}
             let pins=row.get("pins").and_then(serde_json::Value::as_array).ok_or_else(||successor_error("기록 핀이 없습니다"))?;
-            if pins.is_empty()||pins.len()>32{return Err(successor_error("기록 핀 한도입니다"));}
+            if pins.len()>32{return Err(successor_error("기록 핀 한도입니다"));}
             let pins=pins.iter().map(|pin|{
                 if pin.as_object().map(|row|row.len())!=Some(3){return Err(successor_error("기록 핀 필드가 다릅니다"));}
                 Ok(SuccessorPinSurface{identity:field(pin,"identity")?,surface:field(pin,"surface")?,particle:field(pin,"particle")?})
@@ -707,7 +747,7 @@ mod r25_successor_registry_tests {
     #[test]
     fn r25_registry_rejects_invalid_finite_surface_before_entropy() {
         let mut owner=SuccessorRegistryOwner::default();
-        for rows in [vec![],vec![row(1,"F","金額"),row(1,"G","税額")],vec![row(1,"F。","金額")],vec![row(1,"F","未知")]] {
+        for rows in [vec![],vec![row(1,"F","金額"),row(1,"G","税額")],vec![row(1,"F。","金額")],vec![row(1,"F","金額。")]] {
             assert!(owner.issue(rows,&mut |_|panic!("invalid manifest cannot allocate identity")).is_err());
         }
         let mut bad=row(1,"F","金額");bad.pins[0].identity=bad.identity.clone();

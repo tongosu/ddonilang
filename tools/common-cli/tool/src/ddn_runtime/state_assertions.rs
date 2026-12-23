@@ -189,7 +189,7 @@ pub(super) enum AssertionEvaluation {
 impl<'a> EvalContext<'a> {
     pub(super) fn resolve_named_assertion(
         &self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         name: &str,
     ) -> Option<Assertion> {
         if let Some(Value::Assertion(assertion)) = locals.get(name) {
@@ -206,7 +206,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn eval_state_machine_transition_checks(
         &mut self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         machine: &StateMachine,
         from: &str,
         to: &str,
@@ -237,7 +237,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn eval_state_machine_guard(
         &mut self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         guard_name: &str,
         bindings: &HashMap<String, Value>,
     ) -> Result<bool, EvalError> {
@@ -305,6 +305,7 @@ impl<'a> EvalContext<'a> {
             guard_rejected: false,
             aborted: false,
             current_seed_name: self.current_seed_name.clone(),
+            pure_seed_depth: self.pure_seed_depth,
             active_callable_name: self.active_callable_name.clone(),
             project_entry_seed: self.project_entry_seed,
             start_occurrences: None,
@@ -319,6 +320,7 @@ impl<'a> EvalContext<'a> {
             tick_id: self.tick_id,
             const_scopes: self.const_scopes.clone(),
             binding_type_scopes: self.binding_type_scopes.clone(),
+            completed_storage_producer: None,
             local_body_scopes: Vec::new(),
             pending_top_level_decl_names: self.pending_top_level_decl_names.clone(),
             factor_route_counts: self.factor_route_counts.clone(),
@@ -335,6 +337,8 @@ impl<'a> EvalContext<'a> {
             project_asset_registry: self.project_asset_registry,
             source_bound_binary_assets: self.source_bound_binary_assets,
             work_cost: Rc::clone(&self.work_cost),
+            live_slice: self.live_slice,
+            slice_source: std::cell::OnceCell::new(),
             internal_dispatch: self.internal_dispatch.clone(),
         };
         child.eval_seed(&seed, args)?;
@@ -367,7 +371,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn apply_state_machine_transition(
         &mut self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         machine: &StateMachine,
         transition: &StateTransition,
     ) -> Result<(), EvalError> {
@@ -400,6 +404,7 @@ impl<'a> EvalContext<'a> {
             guard_rejected: self.guard_rejected,
             aborted: false,
             current_seed_name: self.current_seed_name.clone(),
+            pure_seed_depth: self.pure_seed_depth,
             active_callable_name: self.active_callable_name.clone(),
             project_entry_seed: self.project_entry_seed,
             start_occurrences: None,
@@ -414,6 +419,7 @@ impl<'a> EvalContext<'a> {
             tick_id: self.tick_id,
             const_scopes: self.const_scopes.clone(),
             binding_type_scopes: self.binding_type_scopes.clone(),
+            completed_storage_producer: None,
             local_body_scopes: Vec::new(),
             pending_top_level_decl_names: self.pending_top_level_decl_names.clone(),
             factor_route_counts: self.factor_route_counts.clone(),
@@ -430,6 +436,8 @@ impl<'a> EvalContext<'a> {
             project_asset_registry: self.project_asset_registry,
             source_bound_binary_assets: self.source_bound_binary_assets,
             work_cost: Rc::clone(&self.work_cost),
+            live_slice: self.live_slice,
+            slice_source: std::cell::OnceCell::new(),
             internal_dispatch: self.internal_dispatch.clone(),
         };
         if let Some(action_name) = &transition.action_name {
@@ -593,6 +601,7 @@ impl<'a> EvalContext<'a> {
             guard_rejected: false,
             aborted: false,
             current_seed_name: self.current_seed_name.clone(),
+            pure_seed_depth: self.pure_seed_depth,
             active_callable_name: self.active_callable_name.clone(),
             project_entry_seed: self.project_entry_seed,
             start_occurrences: None,
@@ -607,6 +616,7 @@ impl<'a> EvalContext<'a> {
             tick_id: self.tick_id,
             const_scopes: self.const_scopes.clone(),
             binding_type_scopes: self.binding_type_scopes.clone(),
+            completed_storage_producer: None,
             local_body_scopes: Vec::new(),
             pending_top_level_decl_names: self.pending_top_level_decl_names.clone(),
             factor_route_counts: self.factor_route_counts.clone(),
@@ -624,9 +634,11 @@ impl<'a> EvalContext<'a> {
             project_asset_registry: self.project_asset_registry,
             source_bound_binary_assets: self.source_bound_binary_assets,
             work_cost: Rc::clone(&self.work_cost),
+            live_slice: self.live_slice,
+            slice_source: std::cell::OnceCell::new(),
             internal_dispatch: self.internal_dispatch.clone(),
         };
-        let mut locals = bindings;
+        let mut locals = ValueBindings::from(bindings);
         match child.eval_body(&mut locals, &body) {
             Ok(_) if !child.aborted => AssertionEvaluation::Passed,
             Ok(_) => AssertionEvaluation::Rejected("세움 살피기가 실패했습니다".to_string()),
@@ -706,7 +718,7 @@ mod rd448_subject_transaction_tests {
         let mut ctx = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
         let stage = Rc::new(RefCell::new(program.temporary_subject_bootstrap.clone().unwrap()));
         ctx.subject_stage = Some(Rc::clone(&stage));
-        let mut locals = HashMap::new();
+        let mut locals = ValueBindings::default();
         ctx.eval_stmt(&mut locals, &program.program.root_stmts[0]).unwrap();
         let before = stage.borrow().committed_snapshot().unwrap();
         let before_ops = ctx.patch_ops.clone().into_owned();

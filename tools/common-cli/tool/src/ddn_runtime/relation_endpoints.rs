@@ -7,7 +7,7 @@
 // 모두 확인한 뒤 같은 text의 6바이트를 자른다. 따라서 양 끝은 UTF-8 문자 경계다.
 // 이 경계 설명은 후속 계산의 산술 넘침·재귀·할당 상한을 보장하지 않는다.
 use super::{
-    value_to_string,
+    make_integer_value, value_to_string,
     BTreeMap,
     BTreeSet,
     BigInt,
@@ -38,7 +38,7 @@ use super::{
     exact_cmp,
     exact_numeric_from_value,
     fixed_value,
-    format_formula_expr,
+    formula_values::format_symbolic_formula_expr,
     make_big_int_pack_from_bigint,
     make_rational_pack_from_big_rational,
     numeric_pack_approx,
@@ -2088,9 +2088,9 @@ pub(super) fn relation_formula_text(formula: &Formula) -> Result<String, EvalErr
     Ok(match analysis.assign_name {
         Some(assign_name) => format!(
             "({assign_name}) - ({})",
-            format_formula_expr(&analysis.expr, 0)
+            format_symbolic_formula_expr(&analysis.expr)
         ),
-        None => format_formula_expr(&analysis.expr, 0),
+        None => format_symbolic_formula_expr(&analysis.expr),
     })
 }
 
@@ -2100,7 +2100,7 @@ fn relation_binding_value_from_text(
     let num = parse_bigint_text(&binding.numerator, "relation solve numerator")?;
     let den = parse_bigint_text(&binding.denominator, "relation solve denominator")?;
     Ok(if den == BigInt::from(1u8) {
-        make_big_int_pack_from_bigint(&num)
+        make_integer_value(&num)
     } else {
         make_rational_pack_from_big_rational(&BigRational::new(num, den))
     })
@@ -2110,6 +2110,7 @@ pub(super) fn eval_relation_solve_result_with_meter(
     relations: &[BTreeMap<String, Value>],
     work_cost: Option<&Rc<RefCell<WorkCostMeter>>>,
 ) -> Result<Value, EvalError> {
+    let mut equations = Vec::new();
     let outcome = ddonirang_symbolic::solve_bounded_relation_group(
         relations.len(),
         |index| {
@@ -2119,7 +2120,9 @@ pub(super) fn eval_relation_solve_result_with_meter(
             else {
                 return Err("방정식 관계가 필요합니다".to_string().into());
             };
-            Ok((relation_formula_text(left)?, relation_formula_text(right)?))
+            let equation = (relation_formula_text(left)?, relation_formula_text(right)?);
+            equations.push(equation.clone());
+            Ok(equation)
         },
         || {
             if let Some(work_cost) = work_cost {
@@ -2134,6 +2137,16 @@ pub(super) fn eval_relation_solve_result_with_meter(
     };
     Ok(match outcome {
         ddonirang_symbolic::RelationSolveOutcome::Solution(solution) => {
+            // Validate the answer against the same original, exact equations,
+            // before publishing bindings or deriving recheck input.
+            if let Some(work_cost) = work_cost {
+                work_cost.borrow_mut().charge_solver_evaluations(equations.len() as u64)?;
+            }
+            if !ddonirang_symbolic::relation_system_holds(&equations, &solution)
+                .map_err(EvalError::Message)?
+            {
+                return Err(EvalError::Message("방정식 풀이의 해가 원래 식의 재검산을 통과하지 못했습니다".to_string()));
+            }
             let mut bindings = BTreeMap::new();
             let mut exact_bindings = BTreeMap::new();
             for (variable, binding) in solution {

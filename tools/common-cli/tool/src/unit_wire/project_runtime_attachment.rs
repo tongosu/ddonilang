@@ -116,15 +116,21 @@ fn check_runtime_resource_projection(runtime:&serde_json::Value,resources:&serde
     let snapshot = runtime.pointer("/state/snapshot_v2")
         .and_then(serde_json::Value::as_object)
         .ok_or("E_PROJECT_RUNTIME_STATE_SNAPSHOT: runtime snapshot_v2가 없습니다")?;
+    let resource_schema = resources.get("schema").and_then(serde_json::Value::as_str);
     if snapshot.get("schema").and_then(serde_json::Value::as_str) != Some("ddn.wasm_state_snapshot.v2")
-        || snapshot.get("resource_snapshot_schema").and_then(serde_json::Value::as_str) != Some(super::RESOURCE_SNAPSHOT_SCHEMA_V2)
-        || resources.get("schema").and_then(serde_json::Value::as_str) != Some(super::RESOURCE_SNAPSHOT_SCHEMA_V2) {
+        || snapshot.get("resource_snapshot_schema").and_then(serde_json::Value::as_str) != resource_schema
+        || !super::display_intent::supported_resource_schema(resource_schema) {
         return Err("E_PROJECT_RUNTIME_RESOURCE_SCHEMA: 자원 스냅샷 판이 다릅니다".into());
     }
     if !snapshot.get("resources").is_some_and(|value| super::SnapshotJsonOwner::clone_from_value(resources).equals_json(value)) {
         return Err("E_PROJECT_RUNTIME_RESOURCE_MISMATCH: 실행 상태와 자원 스냅샷이 다릅니다".into());
     }
     super::runtime_checkpoint::check_snapshot_numeric_profile(snapshot, resources)?;
+    if runtime.get("saved_output_presentation_schema").is_some() || runtime.get("saved_output_presentation").is_some() {
+        let rows = crate::output_display::restore(runtime)?;
+        crate::output_display::restore_saved_history(runtime, &rows)?;
+    }
+
     // Native and WASM both reject incomplete/malformed resource channels
     // before publishing a saved artifact or a source-bound restore candidate.
     Ok(())

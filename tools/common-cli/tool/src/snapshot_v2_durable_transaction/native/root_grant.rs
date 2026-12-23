@@ -456,6 +456,9 @@ impl GrantRecord {
 }
 
 #[cfg(windows)]
+pub(crate) use windows::{transform_madi_archive, transform_ordinary_madi_archive};
+
+#[cfg(windows)]
 mod windows {
     use super::*;
     use std::ffi::c_void;

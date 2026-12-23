@@ -177,7 +177,7 @@ pub(crate) fn write_pretty_json<W: std::io::Write>(writer: &mut W, payload: &Jso
                     if index != 0 { jobs.push(Job::Text(b",\n")); }
                 }
             }
-            Job::Value(value @ JsonValue::Object(items), _) if matches!(items.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1")) => {
+            Job::Value(value @ JsonValue::Object(items), _) if matches!(items.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "integer_v1" | "exact_unit_v1" | "binary64_v1")) => {
                 // tuple_v1 is an exact ASCII JSON leaf, even in a human pretty
                 // response. Ordinary non-Tuple formatting remains unchanged.
                 serde_json::to_writer(&mut *writer, value)?;

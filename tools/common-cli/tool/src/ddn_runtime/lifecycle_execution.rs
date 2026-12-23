@@ -123,7 +123,7 @@ fn code(verb:LifecycleTransitionVerb,reason:&str)->&'static str {
 }
 
 impl EvalContext<'_> {
-    pub(super) fn eval_compatibility_lifecycle(&mut self,locals:&HashMap<String,Value>,func:&str,args:Vec<Value>)->Result<Value,EvalError> {
+    pub(super) fn eval_compatibility_lifecycle(&mut self,locals:&ValueBindings,func:&str,args:Vec<Value>)->Result<Value,EvalError> {
         let verb=match func {
             "시작하기"=>LifecycleTransitionVerb::Start,
             "넘어가기"=>LifecycleTransitionVerb::Next,

@@ -1,11 +1,16 @@
-//! RD-670 tables: framing is BE; saved ResourceValue bodies retain their own
-//! existing codec. A borrowed resource body is not typed/custody admission.
+//! RD-670 tables use BE framing. New resource tables identify the compact
+//! exact-value generation. Borrowed bodies do not grant typed/custody admission.
 use crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1 as Failure;
 use ddonirang_core::Fixed64;
 use ddonirang_core::platform::ResourceValue;
 use std::collections::BTreeMap;
 
 const TOTAL_MAX: usize = 2_000_000;
+const COMPACT_RESOURCE_TABLE: &[u8] = b"DDN-RESOURCE-COMPONENTS\0\x01";
+const TYPED_INTEGER_RESOURCE_TABLE: &[u8] = b"DDN-RESOURCE-COMPONENTS\0\x03";
+const NOMINAL_RESOURCE_TABLE: &[u8] = b"DDN-RESOURCE-COMPONENTS\0\x04";
+const TYPED_NOMINAL_RESOURCE_TABLE: &[u8] = b"DDN-RESOURCE-COMPONENTS\0\x05";
+const COMPACT_SUBJECT_TABLE: &[u8] = b"DDN-SUBJECT-COMPONENTS\0\x01";
 
 /// A decoded value plus its recorded declared type, not type admission.
 /// The resolved canonical type owner must verify this pair before publication.
@@ -80,12 +85,15 @@ pub(super) fn decode_subject_value_table_with_catalog(
     catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,
 ) -> Result<BTreeMap<[u8;32],SubjectValueCandidateV1>,Failure> {
     let count=check_subject_value_table_rows(bytes)?;
-    if count!=0&&custody.is_none() {return Err(Failure::SubjectCustodyInvalid);}
+    if count!=0&&custody.is_none() || bytes.starts_with(COMPACT_SUBJECT_TABLE)&&catalog.is_none() {return Err(Failure::SubjectCustodyInvalid);}
     decode_preflighted_subject_values(bytes,count,custody.map(|c|c.rows.as_slice()),contracts,references,budget,catalog)
 }
 
+pub(super) fn subject_table_body(bytes:&[u8])->&[u8]{bytes.strip_prefix(COMPACT_SUBJECT_TABLE).unwrap_or(bytes)}
+
 pub(super) fn check_subject_value_table_rows(bytes:&[u8])->Result<u64,Failure>{
     if bytes.len()>TOTAL_MAX {return Err(Failure::LimitExceeded);}
+    let bytes=subject_table_body(bytes);
     let mut r=Reader{bytes,at:0};let count=r.u64()?;
     if count>65_536 {return Err(Failure::LimitExceeded);}
     if count>(bytes.len().saturating_sub(8)/41) as u64 {return Err(Failure::InvalidInput);}
@@ -104,10 +112,13 @@ pub(super) fn check_subject_value_table_rows(bytes:&[u8])->Result<u64,Failure>{
 }
 
 pub(super) fn decode_temporary_subject_values(bytes:&[u8],rows:&[crate::subject_reference_owner::SavedSubjectRow],contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:&crate::subject_reference_owner::SubjectReferenceContextV1<'_>,catalog:&crate::authored_project::registration::SavedNominalCatalogV1)->Result<BTreeMap<[u8;32],SubjectValueCandidateV1>,Failure>{
+    if bytes.starts_with(COMPACT_SUBJECT_TABLE){return Err(Failure::SubjectCustodyInvalid);}
     let count=check_subject_value_table_rows(bytes)?;
     decode_preflighted_subject_values(bytes,count,Some(rows),contracts,Some(references),&mut super::saved_resource_value::ValueDecodeBudget::new(),Some(catalog))
 }
 fn decode_preflighted_subject_values(bytes:&[u8],count:u64,custody:Option<&[crate::subject_reference_owner::SavedSubjectRow]>,contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,budget:&mut super::saved_resource_value::ValueDecodeBudget,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>)->Result<BTreeMap<[u8;32],SubjectValueCandidateV1>,Failure>{
+    let compact=bytes.starts_with(COMPACT_SUBJECT_TABLE);
+    let bytes=subject_table_body(bytes);
     // Custody rows are ordinal ordered, not identity ordered. Build only a
     // bounded borrowed index after ALL row lengths/order/suffix checks.
     let live=match custody {
@@ -130,17 +141,86 @@ fn decode_preflighted_subject_values(bytes:&[u8],count:u64,custody:Option<&[crat
     r.done()?;
     let mut r=Reader{bytes,at:0};r.u64()?;
     let mut values=BTreeMap::new();
+    let mut has_compact=false;
     for _ in 0..count {
         let identity:[u8;32]=r.take(32)?.try_into().map_err(|_|Failure::InvalidInput)?;
         let length=usize::try_from(r.u64()?).map_err(|_|Failure::LimitExceeded)?;
-        let value=super::saved_resource_value::decode_saved_resource_value_with_catalog(r.take(length)?,budget,contracts,references,catalog,true)?;
+        let raw=r.take(length)?;
+        let value=if compact {
+            let (value,converted)=super::saved_resource_value::decode_compact_subject_resource(raw,budget,contracts,references,catalog)?;
+            has_compact|=converted;
+            value
+        }else{
+            super::saved_resource_value::decode_saved_resource_value_with_catalog(raw,budget,contracts,references,catalog,true)?
+        };
         let row=live.get(&identity).ok_or(Failure::SubjectCustodyInvalid)?;
         if catalog.is_some()&&!matches!(&value,ResourceValue::SubjectPayloadV1(payload) if payload.name_type_identity().as_slice()==row.target_type){return Err(Failure::SubjectCustodyInvalid);}
         values.insert(identity,SubjectValueCandidateV1{target_type:row.target_type.clone(),value});
     }
-    r.done()?;Ok(values)
+    r.done()?;
+    if compact!=has_compact{return Err(Failure::InvalidInput);}
+    Ok(values)
 }
 
+/// The committed world keeps the logical subject bytes. Only a complete
+/// checkpoint may substitute the physical table, after custody/type admission.
+pub(super) fn encode_saved_subject_values(logical:&[u8],
+    custody:Option<&crate::subject_reference_owner::SavedWorldIdentityCustodyV1>,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],
+    references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>)->Result<Vec<u8>,Failure>{
+    if logical.starts_with(COMPACT_SUBJECT_TABLE){return Err(Failure::InvalidInput);}
+    if logical==[0;8]{return Ok(logical.to_vec());}
+    let values=decode_subject_value_table_with_catalog(logical,custody,contracts,references,
+        &mut super::saved_resource_value::ValueDecodeBudget::new(),catalog)?;
+    encode_subject_rows(&values,true,catalog,references,contracts)
+}
+
+/// Restore the original logical world representation from admitted rows. The
+/// physical table or its marker must never become state-hash input.
+pub(super) fn encode_logical_subject_values(values:&BTreeMap<[u8;32],SubjectValueCandidateV1>)->Result<Vec<u8>,Failure>{
+    encode_subject_rows(values,false,None,None,&[])
+}
+
+fn encode_subject_rows(values:&BTreeMap<[u8;32],SubjectValueCandidateV1>,physical:bool,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,
+    references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract])->Result<Vec<u8>,Failure>{
+    let mut rows=Vec::new();
+    rows.try_reserve_exact(values.len()).map_err(|_|Failure::LimitExceeded)?;
+    let mut size=8usize;
+    let mut compact=false;
+    for (identity,row) in values {
+        let bodies=if physical {
+            super::saved_resource_value::project_saved_nominal_bodies(&row.value,catalog,references,contracts)?
+        }else{BTreeMap::new()};
+        size=size.checked_add(40).ok_or(Failure::LimitExceeded)?;
+        let remaining=TOTAL_MAX.checked_sub(size).ok_or(Failure::LimitExceeded)?;
+        let body=if bodies.is_empty(){
+            let length=row.value.canonical_byte_length(remaining,2_000_000).ok_or(Failure::LimitExceeded)?;
+            let mut body=Vec::new();body.try_reserve_exact(length).map_err(|_|Failure::LimitExceeded)?;
+            row.value.encode_canon(&mut body);
+            if body.len()!=length{return Err(Failure::InvalidInput);}
+            body
+        }else{
+            compact=true;
+            row.value.encode_typed_saved_components_with_nominals(remaining,2_000_000,16_000_000,&Default::default(),Some(&bodies))
+                .map_err(|error|match error {ddonirang_numeric::exact_components::ComponentError::Limit=>Failure::LimitExceeded,_=>Failure::InvalidInput})?
+        };
+        size=size.checked_add(body.len()).filter(|n|*n<=TOTAL_MAX).ok_or(Failure::LimitExceeded)?;
+        rows.push((identity,body));
+    }
+    if compact {size=size.checked_add(COMPACT_SUBJECT_TABLE.len()).filter(|n|*n<=TOTAL_MAX).ok_or(Failure::LimitExceeded)?;}
+    let mut bytes=Vec::new();bytes.try_reserve_exact(size).map_err(|_|Failure::LimitExceeded)?;
+    if compact{bytes.extend_from_slice(COMPACT_SUBJECT_TABLE);}
+    bytes.extend_from_slice(&(values.len() as u64).to_be_bytes());
+    for (identity,body) in rows{
+        bytes.extend_from_slice(identity);
+        bytes.extend_from_slice(&(body.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&body);
+    }
+    Ok(bytes)
+}
 /// Existing section-A writer. This is a codec, not a registry issuer or a
 /// trusted same-boundary capture. Omission is decided by the execution owner;
 /// an empty slice is encoded as count zero, never silently changed to EMPTY.
@@ -259,6 +339,20 @@ fn reader(bytes: &[u8]) -> Result<(Reader<'_>, u64), Failure> {
     Ok((r,count))
 }
 
+fn resource_reader(bytes: &[u8]) -> Result<(Reader<'_>, u64, u8), Failure> {
+    if bytes.len() > TOTAL_MAX { return Err(Failure::LimitExceeded); }
+    let (body, version) = if let Some(body) = bytes.strip_prefix(TYPED_NOMINAL_RESOURCE_TABLE) {
+        (body, 4)
+    } else if let Some(body) = bytes.strip_prefix(NOMINAL_RESOURCE_TABLE) {
+        (body, 3)
+    } else if let Some(body) = bytes.strip_prefix(TYPED_INTEGER_RESOURCE_TABLE) {
+        (body, 2)
+    } else if let Some(body) = bytes.strip_prefix(COMPACT_RESOURCE_TABLE) {
+        (body, 1)
+    } else { (bytes, 0) };
+    let (reader, count) = reader(body)?;
+    Ok((reader, count, version))
+}
 fn ordered<'a>(previous: &mut Option<&'a str>, name: &'a str) -> Result<(), Failure> {
     if previous.is_some_and(|p|p.as_bytes() >= name.as_bytes()) { return Err(Failure::InvalidInput); }
     *previous = Some(name);
@@ -268,7 +362,7 @@ fn ordered<'a>(previous: &mut Option<&'a str>, name: &'a str) -> Result<(), Fail
 /// No allocation or value interpretation; caller must admit every value body
 /// through the shared typed codec before publishing a restore candidate.
 pub(crate) fn check_resource_table_rows(bytes: &[u8]) -> Result<(), Failure> {
-    let (mut r,count) = reader(bytes)?;
+    let (mut r,count,_) = resource_reader(bytes)?;
     let mut previous = None;
     for _ in 0..count {
         let name = r.name()?;
@@ -293,28 +387,87 @@ pub(super) fn encode_resource_table_with_context(values:&BTreeMap<String,Resourc
     catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
     contracts:&[crate::registered_atom_contract::RecordedAtomContract],
 )->Result<Vec<u8>,Failure>{
-    let mut size=8usize;
-    let nodes=16_000_000usize/std::mem::size_of::<ResourceValue>();
-    let mut lengths=Vec::new();
-    if values.len()>nodes{return Err(Failure::LimitExceeded);}
-    lengths.try_reserve_exact(values.len()).map_err(|_|Failure::LimitExceeded)?;
-    let mut rational_save_budget=super::saved_resource_value::ValueDecodeBudget::new();
-    for (name,value) in values {
-        rational_save_budget.validate_rational_save(value)?;
-        u32::try_from(name.len()).map_err(|_|Failure::LimitExceeded)?;
-        size=size.checked_add(12).and_then(|n|n.checked_add(name.len())).ok_or(Failure::LimitExceeded)?;
-        let remaining=TOTAL_MAX.checked_sub(size).ok_or(Failure::LimitExceeded)?;
-        let length=value.canonical_byte_length(remaining,nodes).ok_or(Failure::LimitExceeded)?;
-        size=size.checked_add(length).ok_or(Failure::LimitExceeded)?;
-        lengths.push(length);
+    encode_resource_table_with_small_integers(values,catalog,references,contracts,&Default::default())
+}
+
+pub(super) fn encode_resource_table_with_small_integers(values:&BTreeMap<String,ResourceValue>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],small:&BTreeMap<String,std::collections::BTreeSet<usize>>,
+)->Result<Vec<u8>,Failure>{
+    let nominals=project_nominal_rows(values,catalog,references,contracts)?;
+    let version=if !nominals.is_empty(){if small.is_empty(){3}else{4}}else if !small.is_empty(){2}else if values.values().any(super::contains_compact_exact){1}else{0};
+    encode_resource_table_with_mode(values,catalog,references,contracts,version,small,&nominals)
+}
+
+/// Pair verification uses the recorded table generation. New writers always
+/// select the compact generation; a pinned old frame retains its own bytes.
+pub(super) fn reencode_resource_table_for_frame(values:&BTreeMap<String,ResourceValue>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],recorded:&[u8],small:&BTreeMap<String,std::collections::BTreeSet<usize>>) -> Result<Vec<u8>,Failure> {
+    let version=if recorded.starts_with(TYPED_NOMINAL_RESOURCE_TABLE){4}else if recorded.starts_with(NOMINAL_RESOURCE_TABLE){3}else if recorded.starts_with(TYPED_INTEGER_RESOURCE_TABLE){2}else if recorded.starts_with(COMPACT_RESOURCE_TABLE){1}else{0};
+    let nominals=if version>=3{project_nominal_rows(values,catalog,references,contracts)?}else{BTreeMap::new()};
+    encode_resource_table_with_mode(values,catalog,references,contracts,version,small,&nominals)
+}
+
+fn project_nominal_rows(values:&BTreeMap<String,ResourceValue>,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,
+    references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,contracts:&[crate::registered_atom_contract::RecordedAtomContract])
+    ->Result<BTreeMap<String,BTreeMap<[u8;32],Vec<u8>>>,Failure>{
+    let mut projected=BTreeMap::new();
+    let mut remaining=16_000_000usize;
+    for (name,value) in values{
+        let bodies=super::saved_resource_value::project_saved_nominal_bodies(value,catalog,references,contracts)?;
+        if !bodies.is_empty(){
+            for body in bodies.values(){remaining=remaining.checked_sub(body.len().saturating_add(64)).ok_or(Failure::LimitExceeded)?;}
+            projected.insert(name.clone(),bodies);
+        }
     }
-    let mut bytes=Vec::new();bytes.try_reserve_exact(size).map_err(|_|Failure::LimitExceeded)?;
+    Ok(projected)
+}
+fn encode_resource_table_with_mode(values:&BTreeMap<String,ResourceValue>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],version:u8,small:&BTreeMap<String,std::collections::BTreeSet<usize>>,nominals:&BTreeMap<String,BTreeMap<[u8;32],Vec<u8>>>) -> Result<Vec<u8>,Failure> {
+    let compact=version!=0;
+    if matches!(version,2|4)!=!small.is_empty() || (version>=3)!=!nominals.is_empty() || small.iter().any(|(name,positions)| !values.contains_key(name)||positions.is_empty()){return Err(Failure::InvalidInput);}
+    let mut size = if compact { COMPACT_RESOURCE_TABLE.len() + 8 } else { 8 };
+    let nodes = 16_000_000usize / std::mem::size_of::<ResourceValue>();
+    if values.len() > nodes { return Err(Failure::LimitExceeded); }
+    let mut encoded = Vec::new();
+    encoded.try_reserve_exact(values.len()).map_err(|_|Failure::LimitExceeded)?;
+    let mut rational_save_budget = super::saved_resource_value::ValueDecodeBudget::new();
+    for (name,value) in values {
+        if !compact { rational_save_budget.validate_rational_save(value)?; }
+        u32::try_from(name.len()).map_err(|_|Failure::LimitExceeded)?;
+        size = size.checked_add(12).and_then(|n|n.checked_add(name.len())).ok_or(Failure::LimitExceeded)?;
+        let remaining = TOTAL_MAX.checked_sub(size).ok_or(Failure::LimitExceeded)?;
+        let body = if compact {
+            let positions=small.get(name).cloned().unwrap_or_default();
+            let encoded=value.encode_typed_saved_components_with_nominals(remaining,nodes,16_000_000,&positions,nominals.get(name));
+            encoded.map_err(|error| match error {
+                ddonirang_numeric::exact_components::ComponentError::Limit => Failure::LimitExceeded,
+                _ => Failure::InvalidInput,
+            })?
+        } else {
+            let length = value.canonical_byte_length(remaining,nodes).ok_or(Failure::LimitExceeded)?;
+            let mut body = Vec::new(); body.try_reserve_exact(length).map_err(|_|Failure::LimitExceeded)?;
+            value.encode_canon(&mut body);
+            if body.len()!=length { return Err(Failure::InvalidInput); }
+            body
+        };
+        size = size.checked_add(body.len()).ok_or(Failure::LimitExceeded)?;
+        encoded.push(body);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_|Failure::LimitExceeded)?;
+    if version==4 { bytes.extend_from_slice(TYPED_NOMINAL_RESOURCE_TABLE); }
+    else if version==3 { bytes.extend_from_slice(NOMINAL_RESOURCE_TABLE); }
+    else if version==2 { bytes.extend_from_slice(TYPED_INTEGER_RESOURCE_TABLE); }
+    else if compact { bytes.extend_from_slice(COMPACT_RESOURCE_TABLE); }
     bytes.extend_from_slice(&(values.len() as u64).to_be_bytes());
-    for ((name,value),length) in values.iter().zip(lengths) {
-        bytes.extend_from_slice(&(name.len() as u32).to_be_bytes());bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(&(length as u64).to_be_bytes());
-        let start=bytes.len();value.encode_canon(&mut bytes);
-        if bytes.len()-start!=length{return Err(Failure::InvalidInput);}
+    for ((name,_),body) in values.iter().zip(encoded) {
+        bytes.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&(body.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&body);
     }
     // Includes the shared materialization budget. The caller must provide
     // recorded evidence; the default producer above still supplies none.
@@ -337,16 +490,30 @@ pub(super) fn decode_resource_table_with_custody(bytes:&[u8],contracts:&[crate::
 }
 pub(super) fn decode_resource_table_with_catalog(bytes:&[u8],contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,budget:&mut super::saved_resource_value::ValueDecodeBudget,catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>) -> Result<BTreeMap<String,ResourceValue>, Failure> {
     check_resource_table_rows(bytes)?;
-    let (mut r,count)=reader(bytes)?;
+    let (mut r,count,version)=resource_reader(bytes)?;
     let mut values=BTreeMap::new();
+    let mut has_small=false;
+    let mut has_nominal=false;
     for _ in 0..count {
         let name=r.name()?;budget.charge(name.len().checked_add(128).ok_or(Failure::LimitExceeded)?)?;
         let name=name.to_owned();
         let length=usize::try_from(r.u64()?).map_err(|_|Failure::LimitExceeded)?;
-        let value=super::saved_resource_value::decode_saved_resource_value_with_catalog(r.take(length)?,budget,contracts,references,catalog,false)?;
+        let raw = r.take(length)?;
+        let (value,positions) = if version>=3 {
+            let (value,positions,nominal)=super::saved_resource_value::decode_compact_nominal_world_resource(raw,budget,contracts,references,catalog,version==4)?;
+            has_nominal|=nominal;(value,positions)
+        } else if version==2 {
+            super::saved_resource_value::decode_compact_world_resource_with_catalog(raw,budget,contracts,references,catalog)?
+        } else if version==1 {
+            (super::saved_resource_value::decode_compact_saved_resource_value_with_catalog(raw,budget,contracts,references,catalog,false)?,Default::default())
+        } else {
+            (super::saved_resource_value::decode_saved_resource_value_with_catalog(raw,budget,contracts,references,catalog,false)?,Default::default())
+        };
+        has_small |= !positions.is_empty();
         values.insert(name,value);
     }
     r.done()?;
+    if matches!(version,2|4)!=has_small || (version>=3)!=has_nominal {return Err(Failure::InvalidInput);}
     Ok(values)
 }
 
@@ -455,6 +622,40 @@ mod tests {
         }).unwrap().join().unwrap();
     }
 
+    #[test]
+    fn compact_resource_table_keeps_logical_projection_and_rejects_mixed_wire() {
+        use ddonirang_core::platform::COMPACT_EXACT_RESOURCE_TAG;
+        use ddonirang_core::saved_rational::{NormalizedLargeIntegerV1,NormalizedRationalValueV1};
+        use ddonirang_core::exact_unit::ExactUnitValue;
+        use ddonirang_core::UnitDim;
+        use num_bigint::BigInt;
+        let rational = ResourceValue::RationalV1(NormalizedRationalValueV1::from_parts(1.into(),6.into()).unwrap());
+        let integer = ResourceValue::IntegerV1(NormalizedLargeIntegerV1::from_integer(BigInt::from(10u8).pow(2048)+1u8).unwrap());
+        let unit = ResourceValue::ExactUnitV1(ExactUnitValue::from_saved(
+            NormalizedRationalValueV1::from_parts(99.into(),100.into()).unwrap(),UnitDim::LENGTH).unwrap());
+        let value = ResourceValue::List(vec![rational,integer,unit]);
+        let mut legacy = Vec::new(); value.encode_canon(&mut legacy);
+        let compact = value.encode_saved_components(TOTAL_MAX,100,16_000_000).unwrap();
+        assert!(compact.contains(&COMPACT_EXACT_RESOURCE_TAG));
+        assert!(compact.len() < legacy.len());
+        let values=BTreeMap::from([("값".into(),value.clone())]);
+        let table=encode_resource_table(&values).unwrap();
+        assert!(table.starts_with(COMPACT_RESOURCE_TABLE));
+        let decoded=decode_resource_table(&table).unwrap();
+        assert_eq!(decoded,values);
+        let mut canonical = Vec::new(); decoded["값"].encode_canon(&mut canonical);
+        assert_eq!(canonical,legacy);
+        assert_eq!(decoded["값"].canon_key(),value.canon_key());
+        let make_table = |body: &[u8]| {
+            let mut table=1u64.to_be_bytes().to_vec();
+            table.extend_from_slice(&3u32.to_be_bytes()); table.extend_from_slice("값".as_bytes());
+            table.extend_from_slice(&(body.len() as u64).to_be_bytes()); table.extend_from_slice(body); table
+        };
+        assert_eq!(decode_resource_table(&make_table(&legacy)).unwrap(), values);
+        assert!(decode_resource_table(&make_table(&compact)).is_err());
+        let mut wrong = COMPACT_RESOURCE_TABLE.to_vec(); wrong.extend(make_table(&legacy));
+        assert!(decode_resource_table(&wrong).is_err());
+    }
     #[test]
     fn live_resource_table_is_bounded_and_uses_existing_saved_value_codec(){
         let values=BTreeMap::from([

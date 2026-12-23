@@ -271,7 +271,11 @@ fn dispatch_inner(text:&str,retained:&mut BTreeMap<String,crate::runtime_surface
         if project.source_profile==ddonirang_lang::ddl::J1_SOURCE_PROFILE{
             let project_id=project.authored_identity.logical_dependency_id.as_str();
             let path=root(project_id)?;let locator_path=path.join("source.locator.json");
-            if locator_path.exists(){
+            let saved_world = path.join("world.locator.json").try_exists()
+                .map_err(|error|format!("E_NATIVE_SOURCE_STORE_EXISTS_OR_UNAVAILABLE: {error}"))?;
+            // A committed world must be read through its protected world owner.
+            // The joint source-only path requires an unused first-run grant.
+            if locator_path.exists() && !saved_world {
                 let locator:SourceLocator=read(&locator_path)?;
                 if locator.project_hex!=project_id{return Err("E_NATIVE_SOURCE_SOURCE_CHANGED".into());}
                 let (_,recorded)=runtime::read_authored_source_native_recorded(&path,&identity(project_id)?,&locator.grant_locator)?;
@@ -821,6 +825,32 @@ mod tests{
         assert_eq!(resumed["saved_artifact_json_utf8"],artifact);
         assert!(call("run",Some(0)).unwrap_err().contains("MADI_LIMIT"));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&call("load",None).unwrap()).unwrap()["saved_artifact_json_utf8"],artifact);
+    }
+    #[test]
+    #[cfg(windows)]
+    fn japanese_ordinary_world_load_uses_committed_world_owner(){
+        use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
+        let raw="#!日本語\n병사:主体 := { 이름:글. }.\n채비 { 기록:병사 := (이름=\"철수\")인 병사. }.\n실행:手続き := { 첫 <- 기록 가리키기. (첫 == (기록 가리키기)) 表示. }.\n";
+        let root="#!日本語\n(版=\"v25\", モジュール群=列[(名前=앱, 見出し=\"main.ddn\", 原文=\"main.ddn\")], 開始=(モジュール=앱, 定義=실행)) 構成.";
+        let project=ProjectArtifact::create(ddonirang_lang::ddl::J1_SOURCE_PROFILE.into(),SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
+            SourceFile{path:"root.ddn".into(),text:root.into()},SourceFile{path:"main.ddn".into(),text:raw.into()}]},String::new()).unwrap().save().unwrap();
+        let controller=NativeSourceController::start();
+        let call=|controller:&NativeSourceController,operation:&str,ticks:Option<u32>|{
+            let mut request=serde_json::json!({"operation":operation,"authored_project_json_utf8":project});
+            if let Some(ticks)=ticks{request["ticks"]=ticks.into();}
+            serde_json::from_str::<serde_json::Value>(&controller.call(request.to_string()).unwrap()).unwrap()
+        };
+        call(&controller,"save_source",None);
+        assert_eq!(call(&controller,"load",None)["authored_project_json_utf8"],project);
+        let first=call(&controller,"run",Some(1));
+        assert_eq!(first["summary"]["output_log_texts"],serde_json::json!(["참"]));
+        controller.close_for_cold_test();
+        let cold=NativeSourceController::start();
+        let loaded=call(&cold,"load",None);
+        assert_eq!(loaded["summary"]["state_hash"],first["summary"]["state_hash"]);
+        assert_eq!(loaded["saved_artifact_json_utf8"],first["saved_artifact_json_utf8"]);
+        assert_eq!(call(&cold,"run",Some(1))["summary"]["output_display"]["texts"],serde_json::json!(["참","참"]));
+        cold.close_for_cold_test();
     }
     #[test]
     #[cfg(windows)]

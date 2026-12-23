@@ -3,6 +3,58 @@ use super::*;
 use ddonirang_lang::stdlib::builtin_registry as builtin;
 use ddonirang_lang::stdlib::vc17;
 
+fn sort_metered<T>(
+    items: &mut [T],
+    mut compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    mut charge: impl FnMut(&T, &T) -> Result<(), EvalError>,
+) -> Result<(), EvalError> {
+    // Fix the stable merge order so the comparison count does not depend on
+    // the standard library's choice of sorting algorithm for this target.
+    let mut order: Vec<_> = (0..items.len()).collect();
+    let mut merged = vec![0; items.len()];
+    let mut width = 1;
+    while width < items.len() {
+        let run = width.saturating_mul(2);
+        for start in (0..items.len()).step_by(run) {
+            let middle = start.saturating_add(width).min(items.len());
+            let end = start.saturating_add(run).min(items.len());
+            let (mut left, mut right) = (start, middle);
+            for destination in &mut merged[start..end] {
+                let take_left = if left == middle {
+                    false
+                } else if right == end {
+                    true
+                } else {
+                    let (a, b) = (&items[order[left]], &items[order[right]]);
+                    charge(a, b)?;
+                    !compare(a, b).is_gt()
+                };
+                if take_left {
+                    *destination = order[left];
+                    left += 1;
+                } else {
+                    *destination = order[right];
+                    right += 1;
+                }
+            }
+        }
+        std::mem::swap(&mut order, &mut merged);
+        width = run;
+    }
+    // Invert the permutation. Resolve each cycle without cloning its values.
+    for (destination, original) in order.into_iter().enumerate() {
+        merged[original] = destination;
+    }
+    for index in 0..items.len() {
+        while merged[index] != index {
+            let destination = merged[index];
+            items.swap(index, destination);
+            merged.swap(index, destination);
+        }
+    }
+    Ok(())
+}
+
 fn list_position_error(error: RuntimeError, list: &Value, position: &Value, operation: &'static str) -> EvalError {
     let (RuntimeError::IndexOutOfRange, Value::List(items)) = (&error, list) else {
         return runtime_error(error);
@@ -30,10 +82,113 @@ fn validate_vc17_collection_elements<'a>(mut values: impl Iterator<Item = &'a Va
     Ok(())
 }
 
+pub(super) enum OrdinaryBodyOwner {
+    Definition(String),
+    Overload { surface: String, definition: NodeId },
+}
+
+pub(super) struct FunctionMapExecution {
+    pub(super) call: NodeId,
+    pub(super) input: Option<StorageProducer>,
+}
+
+pub(super) enum PreparedRuntimeCall {
+    Ready(Value),
+    ReadyStorage(Value, StorageProducer),
+    Authored {
+        seed: SeedDef,
+        arguments: Vec<Value>,
+        argument_producers: Vec<Option<StorageProducer>>,
+        result_rule: Option<BuiltinWorkCostRule>,
+        ordinary_body_owner: Option<OrdinaryBodyOwner>,
+    },
+}
+
+impl PreparedRuntimeCall {
+    pub(super) fn with_argument_producers(mut self, producers: Vec<Option<StorageProducer>>) -> Self {
+        if let Self::Authored { arguments, argument_producers, .. } = &mut self {
+            if arguments.len() == producers.len() { *argument_producers = producers; }
+        }
+        self
+    }
+}
+
 impl<'a> EvalContext<'a> {
+    fn round_public_value(&self, args: &[Value]) -> Result<Value, EvalError> {
+        use ddonirang_core::saved_rational::ExactDisplayIntent;
+        let (source, places_arg, mode_arg) = match args {
+            [source] => (source, None, None),
+            [source, places, mode] => (source,
+                (!matches!(places, Value::None)).then_some(places),
+                (!matches!(mode, Value::None)).then_some(mode)),
+            _ => return Err("E_CALL_ARGUMENT_COUNT: 반올림은 수와 선택 받는자리 소수아래·방식을 받습니다. 이름을 밝혀 주세요".to_owned().into()),
+        };
+        let ties_even = match mode_arg {
+            None => false,
+            Some(Value::String(mode)) if mode == "가까운짝수" => true,
+            _ => return Err("E_ROUND_MODE: 방식은 #가까운짝수만 지정할 수 있습니다. 기본은 방식을 생략하세요".to_owned().into()),
+        };
+        let places = match places_arg {
+            None => 0,
+            Some(value @ (Value::Integer(_) | Value::Fixed64(_) | Value::Rational(_))) => {
+                let digits = value_to_i64_strict(value)?;
+                u32::try_from(digits).map_err(|_| EvalError::from(
+                    "E_ROUND_PLACES: 소수아래는 0 이상이며 계산 가능한 바른수여야 합니다".to_owned()))?
+            }
+            _ => return Err("E_ROUND_PLACES: 소수아래는 0 이상의 바른수여야 합니다".to_owned().into()),
+        };
+        if places_arg.is_none() && matches!(source, Value::Integer(_)) {
+            return Ok(source.clone());
+        }
+        let (ratio, dim) = match source {
+            Value::Integer(value) => (value.ratio().clone(), UnitDim::NONE),
+            Value::Rational(value) => (value.ratio().clone(), UnitDim::NONE),
+            Value::ExactUnit(value) => (value.magnitude().clone(), value.dim()),
+            Value::Binary64(value) => (value.exact_ratio(), value.dim()),
+            Value::ExactNumber(value) => (value.number().to_rational().map_err(|_| EvalError::ExactNumeric {
+                code:"E_EXACT_ROUND_UNDECIDABLE", message:"현재 계산으로는 이 정확식의 반올림 격자 위치를 판정할 수 없습니다".into(),
+            })?, value.dim()),
+            _ => {
+                let quantity = unit_value_from_value(source)?;
+                (super::numeric_values::ExactNumeric::from_fixed64(quantity.value).value, quantity.dim)
+            },
+        };
+        // Same conservative decimal materialization policy as the exact
+        // literal frontdoor; check before allocating the decimal scale.
+        if places_arg.is_some() && places > 0 {
+            let bytes = u64::from(places).saturating_add(ratio.numer().bits().div_ceil(8))
+                .saturating_add(ratio.denom().bits().div_ceil(8));
+            let work = bytes.saturating_mul(bytes);
+            if work > ddonirang_numeric::exact_decimal::STANDARD_EXACT_MATERIALIZATION_WORK {
+                return Err("E_WORK_COST_LIMIT: 반올림의 소수 격자를 계산할 작업량 한도를 넘었습니다".to_owned().into());
+            }
+            self.work_cost.borrow_mut().charge_exact_magnitude_visits(work)?;
+        }
+        match source {
+            Value::Fixed64(_) | Value::Unit(_) => {},
+            Value::Integer(_) | Value::Rational(_) => self.charge_big_number_parts(&[source])?,
+            _ => self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[ratio.numer(), ratio.denom()], &[])?,
+        }
+        let rounded = ddonirang_numeric::round_ratio_to_decimal_grid(&ratio, places, ties_even);
+        if !dim.is_dimensionless() || matches!(source, Value::ExactUnit(_)) {
+            if matches!(source, Value::Binary64(_)) {
+                return ddonirang_core::binary64::Binary64Value::from_arithmetic(&rounded,dim)
+                    .map(Value::Binary64).map_err(EvalError::Binary64Conversion);
+            }
+            return ddonirang_core::exact_unit::ExactUnitValue::from_canonical_with_intent(
+                rounded,dim,if places_arg.is_some(){ExactDisplayIntent::Decimal}else{ExactDisplayIntent::Neutral})
+                .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
+        }
+        if places_arg.is_some() {
+            Ok(super::numeric_values::make_rational_with_intent(&rounded,ExactDisplayIntent::Decimal))
+        } else {
+            Ok(super::numeric_values::make_integer_value(&rounded.to_integer()))
+        }
+    }
+
     pub(super) fn eval_call(
         &mut self,
-        locals: &HashMap<String, Value>,
+        locals: &ValueBindings,
         func: &str,
         args: Vec<Value>,
         source_span: Option<SourceSpan>,
@@ -42,11 +197,27 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn eval_call_with_context(
-        &mut self, locals:&HashMap<String,Value>, func:&str, args:Vec<Value>,
+        &mut self, locals:&ValueBindings, func:&str, args:Vec<Value>,
         source_span:Option<SourceSpan>, exact_formula_inputs:Option<BTreeSet<String>>,
         assertion_input_types:Option<&BTreeMap<String, TypeRef>>,
         vc17_definition: Option<ddonirang_lang::stdlib::vc17::Definition>,
     )->Result<Value,EvalError> {
+        let call = self.prepare_contextual_call(
+            locals, func, args, source_span, exact_formula_inputs,
+            assertion_input_types, vc17_definition, None, None, None,
+        )?;
+        self.complete_prepared_call(call)
+    }
+
+    pub(super) fn prepare_contextual_call(
+        &mut self, locals: &ValueBindings, func: &str, args: Vec<Value>,
+        source_span: Option<SourceSpan>, exact_formula_inputs: Option<BTreeSet<String>>,
+        assertion_input_types: Option<&BTreeMap<String, TypeRef>>,
+        vc17_definition: Option<vc17::Definition>,
+        collection_numeric_kind: Option<crate::numeric_constraint_plan::NumericKind>,
+        t24_plan: Option<&crate::numeric_constraint_plan::T24CallPlan>,
+        function_map: Option<&FunctionMapExecution>,
+    ) -> Result<PreparedRuntimeCall, EvalError> {
         if args.iter().any(Value::contains_source_read_ref) {
             return Err("E_SOURCE_SNAPSHOT_ESCAPE: 원문 참조는 원문고정본 받는자리에만 쓸 수 있습니다".to_string().into());
         }
@@ -56,9 +227,11 @@ impl<'a> EvalContext<'a> {
         use ddonirang_lang::ordinary_callable::{resolve_scalar_math_callable,ScalarMathCallableOwner};
         let math_owner=resolve_scalar_math_callable(&self.program.program,func);
         if !locals.contains_key(func) && matches!(math_owner,Some(ScalarMathCallableOwner::Declared(_))) {
-            let seed=self.resolve_ordinary_callable_overload(func,&args)?
-                .or_else(||self.program.functions.get(func).cloned())
-                .ok_or_else(||EvalError::from("E_ORDINARY_CALLABLE_NO_MATCH: 수학 함수와 동명인 원문 정의를 해소할 수 없습니다".to_string()))?;
+            let (seed, owner) = self.select_ordinary_call_body(
+                func, self.resolve_ordinary_callable_overload(func, &args)?,
+            ).ok_or_else(|| EvalError::from(
+                "E_ORDINARY_CALLABLE_NO_MATCH: 수학 함수와 동명인 원문 정의를 해소할 수 없습니다".to_string(),
+            ))?;
             if let Some(call_span)=source_span.as_ref() {
                 let origin=&self.program.program.origin;
                 for (call_id,admitted) in &origin.registered_call_candidates {
@@ -68,7 +241,7 @@ impl<'a> EvalContext<'a> {
                     }
                 }
             }
-            return self.eval_seed(&seed,args);
+            return self.prepare_owned_authored_call(seed, args, Some(owner));
         }
         let func = match math_owner {
             Some(ScalarMathCallableOwner::Builtin(builtin))=>builtin.canonical_name(),
@@ -78,7 +251,7 @@ impl<'a> EvalContext<'a> {
             self.work_cost.borrow_mut().charge_dispatch()?;
             builtin_work_cost_rule(func)?;
             use ddonirang_lang::runtime::BogaeTimePolicy;
-            if func==builtin::표준시간_공통 && args.is_empty() { return Ok(Value::TimePolicy(BogaeTimePolicy::Common)); }
+            if func==builtin::표준시간_공통 && args.is_empty() { return Ok(PreparedRuntimeCall::Ready(Value::TimePolicy(BogaeTimePolicy::Common))); }
             let [Value::Fixed64(number)]=args.as_slice() else {
                 return Err("E_BOGAE_TIME_POLICY_INVALID: 고정·상대 마디는 정수 마디 하나를 받습니다".to_string().into());
             };
@@ -90,7 +263,7 @@ impl<'a> EvalContext<'a> {
                 builtin::표준시간_상대마디=>BogaeTimePolicy::Relative(madi),
                 _=>return Err("E_BOGAE_TIME_POLICY_INVALID: 고정 마디는 음수가 될 수 없습니다".to_string().into()),
             };
-            return Ok(Value::TimePolicy(policy));
+            return Ok(PreparedRuntimeCall::Ready(Value::TimePolicy(policy)));
         }
         // A3-TIME-P1 provisional optional `시간` pin on existing constructors.
         let time_base_count=match func {builtin::표준보기_결과표=>Some(0),
@@ -110,7 +283,89 @@ impl<'a> EvalContext<'a> {
             return Err("E_LOGICAL_INPUT_PHYSICAL_UNSUPPORTED: 논리 입력 원문은 물리 키를 읽지 않습니다".to_string().into());
         }
         self.work_cost.borrow_mut().charge_dispatch()?;
-        let result = (|| {
+        self.prepare_runtime_call(
+            locals, func, args, source_span, exact_formula_inputs,
+            assertion_input_types, vc17_definition, time_override, collection_numeric_kind, t24_plan, function_map,
+        )
+    }
+
+    pub(super) fn prepare_authored_call(
+        &mut self, seed: SeedDef, arguments: Vec<Value>,
+    ) -> Result<PreparedRuntimeCall, EvalError> {
+        self.prepare_owned_authored_call(seed, arguments, None)
+    }
+
+    pub(super) fn select_ordinary_call_body(
+        &self, surface: &str, overload: Option<SeedDef>,
+    ) -> Option<(SeedDef, OrdinaryBodyOwner)> {
+        match overload {
+            Some(seed) => {
+                let owner = OrdinaryBodyOwner::Overload { surface: surface.to_owned(), definition: seed.id };
+                Some((seed, owner))
+            }
+            None => self.program.functions.get(surface).map(|seed| {
+                (seed.clone(), OrdinaryBodyOwner::Definition(surface.to_owned()))
+            }),
+        }
+    }
+
+    pub(super) fn prepare_owned_authored_call(
+        &mut self, seed: SeedDef, arguments: Vec<Value>, ordinary_body_owner: Option<OrdinaryBodyOwner>,
+    ) -> Result<PreparedRuntimeCall, EvalError> {
+        self.work_cost.borrow_mut().charge_dispatch()?;
+        Ok(PreparedRuntimeCall::Authored { seed, arguments, argument_producers: Vec::new(), result_rule: None, ordinary_body_owner })
+    }
+
+    pub(super) fn ordinary_body_for_owner(&self, owner: &OrdinaryBodyOwner) -> Option<&'a SeedDef> {
+        match owner {
+            OrdinaryBodyOwner::Definition(surface) => self.program.functions.get(surface),
+            OrdinaryBodyOwner::Overload { surface, definition } => self.program.ordinary_overloads.get(surface)?
+                .iter().find(|candidate| candidate.id == *definition),
+        }
+    }
+
+    pub(super) fn complete_prepared_call(
+        &mut self, call: PreparedRuntimeCall,
+    ) -> Result<Value, EvalError> {
+        match call {
+            PreparedRuntimeCall::Ready(value) => Ok(value),
+            PreparedRuntimeCall::ReadyStorage(value, producer) => {
+                self.completed_storage_producer = Some((producer.source(), producer));
+                Ok(value)
+            },
+            PreparedRuntimeCall::Authored { seed, arguments, argument_producers, result_rule, .. } => {
+                self.work_cost.borrow_mut().enter_call()?;
+                // Retain input values only when the builtin rule also charges
+                // their visits after a successful return.
+                let retained = result_rule.is_some().then(|| arguments.clone());
+                let result = self.eval_seed_after_dispatch_with_producers(&seed, arguments, &argument_producers);
+                self.work_cost.borrow_mut().exit_call();
+                let value = result?;
+                if let Some((arguments, rule)) = retained.zip(result_rule) {
+                    self.charge_runtime_call_result(&arguments, &value, rule)?;
+                }
+                Ok(value)
+            }
+        }
+    }
+
+    // Return authored calls before entering their bodies so dispatch scratch does not stay on the stack.
+    #[inline(never)]
+    fn prepare_runtime_call(
+        &mut self,
+        locals: &ValueBindings,
+        func: &str,
+        args: Vec<Value>,
+        source_span: Option<SourceSpan>,
+        exact_formula_inputs: Option<BTreeSet<String>>,
+        assertion_input_types: Option<&BTreeMap<String, TypeRef>>,
+        vc17_definition: Option<vc17::Definition>,
+        time_override: Option<ddonirang_lang::runtime::BogaeTimePolicy>,
+        collection_numeric_kind: Option<crate::numeric_constraint_plan::NumericKind>,
+        t24_plan: Option<&crate::numeric_constraint_plan::T24CallPlan>,
+        function_map: Option<&FunctionMapExecution>,
+    ) -> Result<PreparedRuntimeCall, EvalError> {
+            let mut mapped_storage = None;
             let rule = builtin_work_cost_rule(func)?;
             // 아직 정체를 결속하지 않은 작성 관계는 순서 있는 차림으로만 운반한다.
             // 그 외 builtin의 열쇠·집합·검색은 내용/표시를 identity로 사용할 수 없다.
@@ -122,16 +377,9 @@ impl<'a> EvalContext<'a> {
                     }
                 }
             }
-            if rule.is_none() && !self.program.functions.contains_key(func) {
-                return Err(self
-                    .work_cost
-                    .borrow()
-                    .registry_missing(format!("runtime_builtin:{func}"))
-                    .into());
-            }
             if self.program.program.source_epoch==ddonirang_lang::SourceEpoch::PreV25
                 && matches!(func,builtin::시작하기|builtin::넘어가기|builtin::불러오기) {
-                return self.eval_compatibility_lifecycle(locals,func,args);
+                return self.eval_compatibility_lifecycle(locals,func,args).map(PreparedRuntimeCall::Ready);
             }
             let ordinary_overload = if rule.is_none() {
                 self.resolve_ordinary_callable_overload(func, &args)?
@@ -327,14 +575,16 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("바른수는 인자 1개를 받습니다".to_string().into());
                     }
-                    let value = value_to_i64_strict(&args[0])?;
-                    Ok(Value::Fixed64(Fixed64::from_i64(value)))
-                }),
-                builtin::큰바른수 => in_call_arm_frame(|| {
-                    if args.len() != 1 {
-                        return Err("큰바른수는 인자 1개를 받습니다".to_string().into());
-                    }
-                    Ok(make_big_int_value(&args[0])?)
+                    let textual = if let Value::String(text) = &args[0] {
+                        let bytes = text.len() as u64;
+                        let mut work = self.work_cost.borrow_mut();
+                        work.preflight_exact_primitive_work(bytes.saturating_mul(bytes))?;
+                        work.charge_canonical_utf8_bytes(text)?;
+                        true
+                    } else { false };
+                    let value = super::numeric_values::bigint_from_value(&args[0])?;
+                    if textual { self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[], &[&value])?; }
+                    Ok(super::numeric_values::make_integer_value(&value))
                 }),
                 builtin::나눔수 => in_call_arm_frame(|| {
                     if args.len() != 2 {
@@ -365,8 +615,12 @@ impl<'a> EvalContext<'a> {
                     let mut items = BTreeMap::new();
                     for item in &args {
                         self.work_cost.borrow_mut().charge_element_visits(1)?;
-                        let key = value_canon(&item);
-                        items.entry(key).or_insert_with(|| item.clone());
+                        let key = value_canon(item);
+                        self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&key)?;
+                        if let std::collections::btree_map::Entry::Vacant(entry) = items.entry(key) {
+                            self.charge_value_walk([item])?;
+                            entry.insert(item.clone());
+                        }
                     }
                     Ok(Value::Set(items))
                 }),
@@ -377,12 +631,12 @@ impl<'a> EvalContext<'a> {
                     let mut entries = BTreeMap::new();
                     for chunk in args.chunks(2) {
                         self.work_cost.borrow_mut().charge_element_visits(2)?;
-                        let key_value = chunk[0].clone();
-                        let entry = MapEntry {
-                            key: key_value.clone(),
+                        let canonical = self.metered_map_key(&chunk[0])?;
+                        self.charge_value_walk(chunk)?;
+                        entries.insert(canonical, MapEntry {
+                            key: chunk[0].clone(),
                             value: chunk[1].clone(),
-                        };
-                        entries.insert(map_key_canon(&key_value), entry);
+                        });
                     }
                     Ok(Value::Map(entries))
                 }),
@@ -393,7 +647,18 @@ impl<'a> EvalContext<'a> {
                     let Value::Map(map) = &args[0] else {
                         return Err("짝맞춤.값은 짝맞춤 인자가 필요합니다".to_string().into());
                     };
-                    checked_optional_map_get(map, &args[1])
+                    self.checked_optional_map_get(map, &args[1])
+                }),
+                builtin::짝맞춤_필수값 => in_call_arm_frame(|| {
+                    let [Value::Map(map), key] = args.as_slice() else {
+                        return Err("짝맞춤.필수값은 짝맞춤과 열쇠를 받습니다".to_string().into());
+                    };
+                    let canonical = self.metered_map_key(key)?;
+                    let entry = map.get(&canonical).ok_or_else(|| EvalError::MapDotKeyMissing {
+                        field: value_canon(key), original_span: None,
+                    })?;
+                    self.charge_value_walk([&entry.value])?;
+                    Ok(entry.value.clone())
                 }),
                 builtin::짝맞춤_바꾼값 => in_call_arm_frame(|| {
                     if args.len() != 3 {
@@ -404,9 +669,12 @@ impl<'a> EvalContext<'a> {
                             .to_string()
                             .into());
                     };
+                    let canonical = self.metered_map_key(&args[1])?;
+                    self.charge_map_entry_copies(map)?;
+                    self.charge_value_walk([&args[1], &args[2]])?;
                     let mut entries = map.clone();
                     entries.insert(
-                        map_key_canon(&args[1]),
+                        canonical,
                         MapEntry {
                             key: args[1].clone(),
                             value: args[2].clone(),
@@ -621,7 +889,7 @@ impl<'a> EvalContext<'a> {
                     }
                     if !std_grid_inside(&args[0], value_to_i64(&args[1])?, value_to_i64(&args[2])?)?
                     {
-                        return Ok(Value::Bool(true));
+                        return Ok(PreparedRuntimeCall::Ready(Value::Bool(true)));
                     }
                     let fields = std_grid_fields(&args[0])?;
                     let idx =
@@ -1080,7 +1348,7 @@ impl<'a> EvalContext<'a> {
                         let index = value_to_tensor_index(&args[1])?;
                         self.work_cost.borrow_mut().charge_element_visits(tensor.elements().len())?;
                         return crate::unit_wire::tensor_select(tensor, &[crate::unit_wire::TensorSelector::Index(index as u64)])
-                            .map_err(Into::into);
+                            .map(PreparedRuntimeCall::Ready).map_err(Into::into);
                     }
                     let value = list_nth(&args[0], &args[1]).map_err(|error| {
                         list_position_error(error, &args[0], &args[1], "차림.값")
@@ -1096,7 +1364,7 @@ impl<'a> EvalContext<'a> {
                         let index = value_to_tensor_index(&args[1])?;
                         self.work_cost.borrow_mut().charge_element_visits(tensor.elements().len())?;
                         return crate::unit_wire::tensor_replace(tensor, &[crate::unit_wire::TensorSelector::Index(index as u64)], &args[2])
-                            .map(Value::Tensor).map_err(Into::into);
+                            .map(Value::Tensor).map(PreparedRuntimeCall::Ready).map_err(Into::into);
                     }
                     let index = value_to_index(&args[1])?;
                     let Value::List(items) = &args[0] else {
@@ -1268,7 +1536,10 @@ impl<'a> EvalContext<'a> {
                     let Value::String(text) = &args[0] else {
                         return Err("대문자로바꾸기는 글 인자를 받습니다".to_string().into());
                     };
-                    Ok(Value::String(text.to_uppercase()))
+                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(text)?;
+                    let output = text.to_uppercase();
+                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&output)?;
+                    Ok(Value::String(output))
                 }),
                 builtin::소문자로바꾸기 => in_call_arm_frame(|| {
                     if args.len() != 1 {
@@ -1277,7 +1548,10 @@ impl<'a> EvalContext<'a> {
                     let Value::String(text) = &args[0] else {
                         return Err("소문자로바꾸기는 글 인자를 받습니다".to_string().into());
                     };
-                    Ok(Value::String(text.to_lowercase()))
+                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(text)?;
+                    let output = text.to_lowercase();
+                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&output)?;
+                    Ok(Value::String(output))
                 }),
                 builtin::다듬기 => in_call_arm_frame(|| {
                     if args.len() != 1 {
@@ -1286,7 +1560,10 @@ impl<'a> EvalContext<'a> {
                     let Value::String(text) = &args[0] else {
                         return Err("다듬기는 글 인자를 받습니다".to_string().into());
                     };
-                    Ok(Value::String(text.trim().to_string()))
+                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(text)?;
+                    let output = text.trim();
+                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(output)?;
+                    Ok(Value::String(output.to_owned()))
                 }),
                 builtin::되풀이하기 => in_call_arm_frame(|| {
                     if args.len() != 2 {
@@ -1299,7 +1576,20 @@ impl<'a> EvalContext<'a> {
                     if count < 0 {
                         return Err("되풀이하기 횟수는 0 이상이어야 합니다".to_string().into());
                     }
-                    Ok(Value::String(text.repeat(count as usize)))
+                    if count == 0 || text.is_empty() {
+                        return Ok(Value::String(String::new()));
+                    }
+                    let host_capacity_error = || self.work_cost.borrow()
+                        .host_preflight_rejected("text_repeat_capacity");
+                    let count = usize::try_from(count).map_err(|_| host_capacity_error())?;
+                    let bytes = text.len().checked_mul(count).ok_or_else(host_capacity_error)?;
+                    let mut output = String::new();
+                    output.try_reserve_exact(bytes).map_err(|_| host_capacity_error())?;
+                    self.work_cost.borrow_mut().charge_utf8_byte_count(bytes)?;
+                    for _ in 0..count {
+                        output.push_str(text);
+                    }
+                    Ok(Value::String(output))
                 }),
                 builtin::글자뽑기 => in_call_arm_frame(|| {
                     if args.len() != 2 {
@@ -1309,8 +1599,10 @@ impl<'a> EvalContext<'a> {
                         return Err("글자뽑기는 글 인자를 받습니다".to_string().into());
                     };
                     let idx = value_to_index(&args[1])?;
-                    let ch = text.chars().nth(idx).map(|c| c.to_string());
-                    Ok(ch.map(Value::String).unwrap_or(Value::None))
+                    let found = text.char_indices().nth(idx);
+                    let inspected = found.map_or(text.len(), |(offset, ch)| offset + ch.len_utf8());
+                    self.work_cost.borrow_mut().charge_utf8_byte_count(inspected)?;
+                    Ok(found.map_or(Value::None, |(_, ch)| Value::String(ch.to_string())))
                 }),
                 builtin::찾기 => {
                     if args.len() != 2 {
@@ -1319,7 +1611,7 @@ impl<'a> EvalContext<'a> {
                     // RD-476: canonical safe lookup for maps; retain the existing
                     // text-pattern overload independently.
                     if let Value::Map(map) = &args[0] {
-                        return checked_optional_map_get(map, &args[1]);
+                        return self.checked_optional_map_get(map, &args[1]).map(PreparedRuntimeCall::Ready);
                     }
                     if let Value::List(items) = &args[0] {
                         let index = value_to_i64(&args[1])?;
@@ -1328,7 +1620,7 @@ impl<'a> EvalContext<'a> {
                             Some(Value::None) => Err("E_RUNTIME_NESTED_OPTIONAL_UNSUPPORTED: 없음이 저장된 차림의 조회는 아직 지원하지 않습니다".to_string().into()),
                             Some(value) => Ok(value.clone()),
                             None => Ok(Value::None),
-                        };
+                        }.map(PreparedRuntimeCall::Ready);
                     }
                     let Value::String(text) = &args[0] else {
                         return Err("찾기는 글 인자를 받습니다".to_string().into());
@@ -1339,15 +1631,17 @@ impl<'a> EvalContext<'a> {
                         }
                         let index = value_to_i64(&args[1])?;
                         let Ok(position) = usize::try_from(index) else {
-                            return Ok(Value::None);
+                            return Ok(PreparedRuntimeCall::Ready(Value::None));
                         };
                         for (ordinal, grapheme) in text.graphemes(true).enumerate() {
-                            self.work_cost.borrow_mut().charge_element_visits(1)?;
+                            let mut meter = self.work_cost.borrow_mut();
+                            meter.charge_element_visits(1)?;
+                            meter.charge_canonical_utf8_bytes(grapheme)?;
                             if ordinal == position {
-                                return Ok(Value::String(grapheme.to_string()));
+                                return Ok(PreparedRuntimeCall::Ready(Value::String(grapheme.to_string())));
                             }
                         }
-                        return Ok(Value::None);
+                        return Ok(PreparedRuntimeCall::Ready(Value::None));
                     }
                     if !matches!(&args[1], Value::String(_)) {
                         return Err("E_RUNTIME_TEXT_LOOKUP_UNSUPPORTED: 글 찾기는 아직 지원하지 않습니다. 고정된 유니코드 글자 경계 구현이 필요합니다".to_string().into());
@@ -1543,7 +1837,11 @@ impl<'a> EvalContext<'a> {
                         )?;
                         keyed.push((idx, key, item));
                     }
-                    keyed.sort_by(|a, b| value_cmp(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)));
+                    sort_metered(
+                        &mut keyed,
+                        |a, b| value_cmp(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)),
+                        |a, b| self.charge_value_walk([&a.1, &b.1]),
+                    )?;
                     let items = keyed.into_iter().map(|(_, _, item)| item).collect();
                     Ok(Value::List(items))
                 }),
@@ -1598,11 +1896,17 @@ impl<'a> EvalContext<'a> {
                         let Value::String(to) = &args[2] else {
                             return Err("바꾸기 셋째 인자는 글이어야 합니다".to_string().into());
                         };
-                        if vc17_definition == Some(ddonirang_lang::stdlib::vc17::Definition::TextReplace) {
-                            return ddonirang_lang::stdlib::vc17::replace_text(text, from, to)
-                                .map(Value::String).map_err(|error| EvalError::from(error.to_string()));
-                        }
-                        return Ok(Value::String(text.replace(from, to)));
+                        let mut meter = self.work_cost.borrow_mut();
+                        meter.charge_canonical_utf8_bytes(text)?;
+                        meter.charge_canonical_utf8_bytes(from)?;
+                        let output = if vc17_definition == Some(ddonirang_lang::stdlib::vc17::Definition::TextReplace) {
+                            ddonirang_lang::stdlib::vc17::replace_text(text, from, to)
+                                .map_err(|error| EvalError::from(error.to_string()))?
+                        } else {
+                            text.replace(from, to)
+                        };
+                        meter.charge_canonical_utf8_bytes(&output)?;
+                        return Ok(PreparedRuntimeCall::Ready(Value::String(output)));
                     }
                     if args.len() != 2 {
                         return Err("바꾸기는 인자 2개 또는 3개를 받습니다".to_string().into());
@@ -1618,12 +1922,42 @@ impl<'a> EvalContext<'a> {
                         // data value; a domain/type guard later is too late.
                         return Err("바꾸기의 함수 자리에는 봉인된 함수값이 필요합니다. 글·원자 이름은 함수 정체가 아닙니다".to_string().into());
                     }
+                    let mapped_context = function_map.and_then(|context| {
+                        let plan = self.program.numeric_constraint_plan.as_ref()?;
+                        let expected = plan.function_map_sources.get(&context.call)?;
+                        let TypeRef::Function { result, .. } = expected else { return None; };
+                        if !super::evaluation_context::broad_storage_binding(self.program, result) { return None; }
+                        let Value::Lambda(lambda) = &func else { return None; };
+                        let target = if let Some(target) = &lambda.named_target {
+                            if target.function_type() != expected || target.source_identity() != self.program.source_identity { return None; }
+                            StorageFunctionTarget::Named(target.definition().id)
+                        } else if let Some(target) = &lambda.anonymous_target {
+                            if target.function_type() != expected || target.source_identity() != self.program.source_identity
+                                || target.body_id() != lambda.body.id { return None; }
+                            StorageFunctionTarget::Anonymous(target.body_id())
+                        } else { return None; };
+                        Some((context, target, lambda))
+                    });
+                    let mut proofs = mapped_context.as_ref().map(|_| Vec::with_capacity(items.len()));
                     let mut out = Vec::with_capacity(items.len());
-                    for item in items.iter().cloned() {
+                    for (index, item) in items.iter().cloned().enumerate() {
                         self.work_cost.borrow_mut().charge_element_visits(1)?;
-                        let mapped =
-                            self.eval_callable(locals, &func, vec![item], source_span.clone())?;
+                        let mapped = if let Some((context, _, lambda)) = mapped_context {
+                            let input = self.function_map_argument_producer(context.input.as_ref(), index);
+                            let mapped = self.eval_lambda_with_producers(lambda, &[item], &[input])?;
+                            let proof = self.completed_storage_producer.take().map(|(_, producer)| Arc::new(producer));
+                            proofs.as_mut().expect("admitted function map").push(proof);
+                            mapped
+                        } else {
+                            self.eval_callable(locals, &func, vec![item], source_span.clone())?
+                        };
                         out.push(mapped);
+                    }
+                    if let (Some((context, target, _)), Some(children)) = (mapped_context, proofs) {
+                        let producer = StorageProducer::MappedSequence { call: context.call, target, children };
+                        if super::evaluation_context::storage_producer_valid(self.program, &producer) {
+                            mapped_storage = Some(producer);
+                        }
                     }
                     Ok(Value::List(out))
                 }
@@ -1688,9 +2022,7 @@ impl<'a> EvalContext<'a> {
                     let Value::List(items) = &args[0] else {
                         return Err("뒤집기는 차림 인자를 받습니다".to_string().into());
                     };
-                    self.work_cost
-                        .borrow_mut()
-                        .charge_element_visits(items.len())?;
+                    self.charge_value_walk(items)?;
                     let mut out = items.clone();
                     out.reverse();
                     Ok(Value::List(out))
@@ -1708,10 +2040,8 @@ impl<'a> EvalContext<'a> {
                         let Value::List(inner) = item else {
                             return Err("펼치기는 차림<차림> 인자를 받습니다".to_string().into());
                         };
-                        self.work_cost
-                            .borrow_mut()
-                            .charge_element_visits(inner.len())?;
-                        out.extend(inner.clone());
+                        self.charge_value_walk(inner)?;
+                        out.extend(inner.iter().cloned());
                     }
                     Ok(Value::List(out))
                 }),
@@ -1734,13 +2064,22 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 2 {
                         return Err("자르기는 인자 2개를 받습니다".to_string().into());
                     }
-                    if vc17_definition == Some(ddonirang_lang::stdlib::vc17::Definition::Jareugi) {
-                        if let [Value::String(text), Value::String(delimiter)] = args.as_slice() {
-                            return ddonirang_lang::stdlib::vc17::split_text(text, delimiter)
-                                .map(Value::List).map_err(|error| EvalError::from(error.to_string()));
-                        }
+                    let [Value::String(text), Value::String(delimiter)] = args.as_slice() else {
+                        return string_split(&args[0], &args[1]).map_err(runtime_error);
+                    };
+                    {
+                        let mut meter = self.work_cost.borrow_mut();
+                        meter.charge_canonical_utf8_bytes(text)?;
+                        meter.charge_canonical_utf8_bytes(delimiter)?;
                     }
-                    string_split(&args[0], &args[1]).map_err(runtime_error)
+                    let output = if vc17_definition == Some(ddonirang_lang::stdlib::vc17::Definition::Jareugi) {
+                        Value::List(ddonirang_lang::stdlib::vc17::split_text(text, delimiter)
+                            .map_err(|error| EvalError::from(error.to_string()))?)
+                    } else {
+                        string_split(&args[0], &args[1]).map_err(runtime_error)?
+                    };
+                    self.charge_value_walk([&output])?;
+                    Ok(output)
                 }),
                 builtin::합치기 => {
                     if args.len() == 2 {
@@ -1787,18 +2126,20 @@ impl<'a> EvalContext<'a> {
                                 string_join(&args[0], &args[1]).map_err(runtime_error)
                             }
                             (Value::Pack(left), Value::Pack(right)) => {
-                                self.work_cost
-                                    .borrow_mut()
-                                    .charge_element_visits(left.len())?;
+                                for key in left.keys() {
+                                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(key)?;
+                                }
+                                self.charge_value_walk(left.values())?;
                                 let mut merged = left.clone();
                                 for (key, value) in right {
-                                    self.work_cost.borrow_mut().charge_element_visits(1)?;
+                                    self.work_cost.borrow_mut().charge_canonical_utf8_bytes(key)?;
+                                    self.charge_value_walk([value])?;
                                     merged.insert(key.clone(), value.clone());
                                 }
                                 Ok(Value::Pack(merged))
                             }
                             _ => Err("합치기는 글/차림/묶음 조합만 지원합니다".to_string().into()),
-                        };
+                        }.map(PreparedRuntimeCall::Ready);
                     }
                     if args.len() != 3 {
                         return Err("합치기는 인자 2개 또는 3개를 받습니다".to_string().into());
@@ -1848,14 +2189,9 @@ impl<'a> EvalContext<'a> {
                                 vc17::check_concat(left, right).map_err(|error| EvalError::from(error.to_string()))?;
                                 validate_vc17_collection_elements(left.iter().chain(right))?;
                             }
-                            self.work_cost
-                                .borrow_mut()
-                                .charge_element_visits(left.len())?;
-                            self.work_cost
-                                .borrow_mut()
-                                .charge_element_visits(right.len())?;
+                            self.charge_value_walk(left.iter().chain(right))?;
                             let mut out = left.clone();
-                            out.extend(right.clone());
+                            out.extend(right.iter().cloned());
                             Ok(Value::List(out))
                         }
                         _ => Err("붙이기는 차림/글 조합 또는 차림/차림 조합만 지원합니다"
@@ -1891,29 +2227,31 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 3 {
                         return Err("글바꾸기는 인자 3개를 받습니다".to_string().into());
                     }
-                    let base = match &args[0] {
-                        Value::String(s) => s.clone(),
-                        _ => return Err("글바꾸기 첫 인자는 글이어야 합니다".to_string().into()),
+                    let Value::String(base) = &args[0] else {
+                        return Err("글바꾸기 첫 인자는 글이어야 합니다".to_string().into());
                     };
                     let idx = value_to_index(&args[1])?;
-                    let replacement = match &args[2] {
-                        Value::String(s) => s.clone(),
-                        _ => return Err("글바꾸기 새글은 글이어야 합니다".to_string().into()),
+                    let Value::String(replacement) = &args[2] else {
+                        return Err("글바꾸기 새글은 글이어야 합니다".to_string().into());
                     };
-                    let mut out = String::new();
-                    let mut replaced = false;
-                    for (i, ch) in base.chars().enumerate() {
-                        if i == idx {
-                            out.push_str(&replacement);
-                            replaced = true;
-                        } else {
-                            out.push(ch);
-                        }
-                    }
-                    if !replaced {
-                        return Ok(Value::String(base));
-                    }
-                    Ok(Value::String(out))
+                    let mut meter = self.work_cost.borrow_mut();
+                    let Some((start, ch)) = base.char_indices().nth(idx) else {
+                        meter.charge_canonical_utf8_bytes(base)?;
+                        meter.charge_canonical_utf8_bytes(base)?;
+                        return Ok(PreparedRuntimeCall::Ready(Value::String(base.clone())));
+                    };
+                    let end = start + ch.len_utf8();
+                    meter.charge_utf8_byte_count(end)?;
+                    let prefix = &base[..start];
+                    let suffix = &base[end..];
+                    meter.charge_canonical_utf8_bytes(prefix)?;
+                    meter.charge_canonical_utf8_bytes(replacement)?;
+                    meter.charge_canonical_utf8_bytes(suffix)?;
+                    let mut output = String::new();
+                    output.push_str(prefix);
+                    output.push_str(replacement);
+                    output.push_str(suffix);
+                    Ok(Value::String(output))
                 }
                 builtin::바닥 => in_call_arm_frame(|| {
                     if args.len() != 1 {
@@ -1927,11 +2265,11 @@ impl<'a> EvalContext<'a> {
                         return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(rounded, unit.dim())
                             .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
                     }
+                    if let Value::Integer(_) = &args[0] { return Ok(args[0].clone()); }
                     if let Value::Rational(value) = &args[0] {
                         self.charge_big_number_parts(&[&args[0]])?;
-                        let result = value.ratio().floor().to_integer().to_i32()
-                            .ok_or(ArithmeticFaultKind::Overflow)?;
-                        return Ok(Value::Fixed64(Fixed64::from_i32(result)));
+                        let result = value.ratio().floor().to_integer();
+                        return Ok(super::numeric_values::make_integer_value(&result));
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_floor(qty.value);
@@ -1952,11 +2290,11 @@ impl<'a> EvalContext<'a> {
                         return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(rounded, unit.dim())
                             .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
                     }
+                    if let Value::Integer(_) = &args[0] { return Ok(args[0].clone()); }
                     if let Value::Rational(value) = &args[0] {
                         self.charge_big_number_parts(&[&args[0]])?;
-                        let result = value.ratio().ceil().to_integer().to_i32()
-                            .ok_or(ArithmeticFaultKind::Overflow)?;
-                        return Ok(Value::Fixed64(Fixed64::from_i32(result)));
+                        let result = value.ratio().ceil().to_integer();
+                        return Ok(super::numeric_values::make_integer_value(&result));
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_ceil(qty.value)?;
@@ -1966,6 +2304,9 @@ impl<'a> EvalContext<'a> {
                     }))
                 }),
                 builtin::반올림 => in_call_arm_frame(|| {
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                        return self.round_public_value(&args);
+                    }
                     if args.len() != 1 {
                         return Err("반올림은 인자 1개를 받습니다".to_string().into());
                     }
@@ -1973,19 +2314,16 @@ impl<'a> EvalContext<'a> {
                         self.work_cost.borrow_mut().charge_bigint_rational_primitive(
                             &[unit.magnitude().numer(), unit.magnitude().denom()], &[],
                         )?;
-                        let rounded = BigRational::from_integer(BigInt::from(
-                            ddonirang_numeric::round_scaled_ratio_to_i64(unit.magnitude(), 1)
-                                .ok_or(ArithmeticFaultKind::Overflow)?,
-                        ));
+                        let rounded = BigRational::from_integer(
+                            ddonirang_numeric::round_scaled_ratio_to_bigint(unit.magnitude(), 1));
                         return ddonirang_core::exact_unit::ExactUnitValue::from_canonical(rounded, unit.dim())
                             .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
                     }
+                    if let Value::Integer(_) = &args[0] { return Ok(args[0].clone()); }
                     if let Value::Rational(value) = &args[0] {
                         self.charge_big_number_parts(&[&args[0]])?;
-                        let result = ddonirang_numeric::round_scaled_ratio_to_i64(value.ratio(), 1)
-                            .and_then(|rounded| i32::try_from(rounded).ok())
-                            .ok_or(ArithmeticFaultKind::Overflow)?;
-                        return Ok(Value::Fixed64(Fixed64::from_i32(result)));
+                        let result = ddonirang_numeric::round_scaled_ratio_to_bigint(value.ratio(), 1);
+                        return Ok(super::numeric_values::make_integer_value(&result));
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_round_even(qty.value)?;
@@ -2002,7 +2340,36 @@ impl<'a> EvalContext<'a> {
                         return Err("합계는 차림 인자를 받습니다".to_string().into());
                     };
                     if items.is_empty() {
-                        return Ok(Value::Fixed64(Fixed64::from_i64(0)));
+                        return Ok(PreparedRuntimeCall::Ready(Value::Fixed64(Fixed64::from_i64(0))));
+                    }
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                        use crate::numeric_constraint_plan::NumericKind;
+                        if collection_numeric_kind == Some(NumericKind::Integer) {
+                            let mut total = Value::Fixed64(Fixed64::from_i64(0));
+                            for item in items {
+                                self.work_cost.borrow_mut().charge_element_visits(1)?;
+                                total = self.eval_barunsu_infix("+", &total, item)?;
+                            }
+                            return Ok(PreparedRuntimeCall::Ready(total));
+                        }
+                        let exact = match collection_numeric_kind {
+                            Some(NumericKind::Rational) => true,
+                            Some(_) => false,
+                            None => {
+                                let mut exact = false;
+                                for item in items.iter() {
+                                    self.work_cost.borrow_mut().charge_element_visits(1)?;
+                                    if matches!(item, Value::Rational(_) | Value::ExactUnit(_)) {
+                                        exact = true;
+                                        break;
+                                    }
+                                }
+                                exact
+                            }
+                        };
+                        if exact {
+                            return self.exact_collection_sum(items).map(PreparedRuntimeCall::Ready);
+                        }
                     }
                     self.work_cost.borrow_mut().charge_element_visits(1)?;
                     let mut total = unit_value_from_value(&items[0])?;
@@ -2013,6 +2380,9 @@ impl<'a> EvalContext<'a> {
                     }
                     Ok(unit_value_to_value(total))
                 }
+                builtin::표본분산 | builtin::표준편차 | builtin::상관계수 | builtin::표준편차셈수
+                | builtin::상관계수셈수 | builtin::짝자료통계 | builtin::짝자료통계셈수 =>
+                    in_call_arm_frame(|| self.eval_t24_statistics(func, &args, t24_plan)),
                 builtin::평균 => {
                     if args.len() != 1 {
                         return Err("평균은 인자 1개를 받습니다".to_string().into());
@@ -2021,7 +2391,32 @@ impl<'a> EvalContext<'a> {
                         return Err("평균은 차림 인자를 받습니다".to_string().into());
                     };
                     if items.is_empty() {
-                        return Ok(Value::None);
+                        return Ok(PreparedRuntimeCall::Ready(Value::None));
+                    }
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                        use crate::numeric_constraint_plan::NumericKind;
+                        let exact = match collection_numeric_kind {
+                            Some(NumericKind::Approximate | NumericKind::Binary64) => false,
+                            Some(_) => true,
+                            None => {
+                                let mut exact = true;
+                                for item in items.iter() {
+                                    self.work_cost.borrow_mut().charge_element_visits(1)?;
+                                    // No source type proves that old fixed-point
+                                    // fractional values are exact measurements.
+                                    if matches!(item, Value::Fixed64(value) if value.frac_part() != 0)
+                                        || matches!(item, Value::Unit(_) | Value::Binary64(_))
+                                    {
+                                        exact = false;
+                                        break;
+                                    }
+                                }
+                                exact
+                            }
+                        };
+                        if exact {
+                            return self.exact_collection_mean(items).map(PreparedRuntimeCall::Ready);
+                        }
                     }
                     self.work_cost.borrow_mut().charge_element_visits(1)?;
                     let mut total = unit_value_from_value(&items[0])?;
@@ -2037,7 +2432,7 @@ impl<'a> EvalContext<'a> {
                 builtin::지니 | builtin::지니계수 => {
                     let values = expect_numeric_list_arg(&args, "지니", self.work_cost.as_ref())?;
                     if values.is_empty() {
-                        return Ok(Value::None);
+                        return Ok(PreparedRuntimeCall::Ready(Value::None));
                     }
                     let mut total = Fixed64::ZERO;
                     for value in &values {
@@ -2048,7 +2443,7 @@ impl<'a> EvalContext<'a> {
                         total = total.checked_add(value.value)?;
                     }
                     if total.raw_i64() == 0 {
-                        return Ok(Value::Fixed64(Fixed64::ZERO));
+                        return Ok(PreparedRuntimeCall::Ready(Value::Fixed64(Fixed64::ZERO)));
                     }
                     let mut pair_sum = Fixed64::ZERO;
                     for i in 0..values.len() {
@@ -2067,12 +2462,16 @@ impl<'a> EvalContext<'a> {
                     let (mut values, p, mode) =
                         expect_quantile_args(&args, self.work_cost.as_ref())?;
                     if values.is_empty() {
-                        return Ok(Value::None);
+                        return Ok(PreparedRuntimeCall::Ready(Value::None));
                     }
                     if values.len() == 1 {
-                        return Ok(unit_value_to_value(values[0]));
+                        return Ok(PreparedRuntimeCall::Ready(unit_value_to_value(values[0])));
                     }
-                    values.sort_by(|a, b| a.value.raw_i64().cmp(&b.value.raw_i64()));
+                    sort_metered(
+                        &mut values,
+                        |a, b| a.value.raw_i64().cmp(&b.value.raw_i64()),
+                        |_, _| self.work_cost.borrow_mut().charge_element_visits(1).map_err(Into::into),
+                    )?;
                     match mode {
                         PercentileMode::Linear => {
                             let max_index = Fixed64::from_i64((values.len() - 1) as i64);
@@ -2087,7 +2486,7 @@ impl<'a> EvalContext<'a> {
                                     .into());
                             }
                             if low_idx == high_idx {
-                                return Ok(unit_value_to_value(values[low_idx]));
+                                return Ok(PreparedRuntimeCall::Ready(unit_value_to_value(values[low_idx])));
                             }
                             let frac = pos.checked_sub(low)?;
                             let base = values[low_idx];
@@ -2384,8 +2783,9 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::MIN => in_call_arm_frame(|| {
                     if args.len() != 2 {
-                        return Err("최솟값는 인자 2개를 받습니다".to_string().into());
+                        return Err("최솟값은 인자 2개를 받습니다".to_string().into());
                     }
+                    if let Some(value) = self.ordered_number_selection(builtin::MIN, &args)? { return Ok(value); }
                     let left = unit_value_from_value(&args[0])?;
                     let right = unit_value_from_value(&args[1])?;
                     if left.dim != right.dim {
@@ -2405,6 +2805,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 2 {
                         return Err("최댓값은 인자 2개를 받습니다".to_string().into());
                     }
+                    if let Some(value) = self.ordered_number_selection(builtin::MAX, &args)? { return Ok(value); }
                     let left = unit_value_from_value(&args[0])?;
                     let right = unit_value_from_value(&args[1])?;
                     if left.dim != right.dim {
@@ -2424,6 +2825,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 3 {
                         return Err("범위에맞추기는 인자 3개를 받습니다".to_string().into());
                     }
+                    if let Some(value) = self.ordered_number_selection(builtin::CLAMP, &args)? { return Ok(value); }
                     let value = unit_value_from_value(&args[0])?;
                     let min = unit_value_from_value(&args[1])?;
                     let max = unit_value_from_value(&args[2])?;
@@ -2459,6 +2861,10 @@ impl<'a> EvalContext<'a> {
                         )?;
                         return input.sqrt().map(Value::Binary64).map_err(EvalError::Binary64Arithmetic);
                     }
+                    if matches!(&args[0], Value::ExactUnit(_) | Value::Rational(_)) {
+                        return Err(EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
+                            message: "제곱근에는 셈수가 필요합니다. 정확한 값은 (값 셈수로)로 바꿔 주세요.".into() });
+                    }
                     let qty = unit_value_from_value(&args[0])?;
                     if qty.value.raw_i64() < 0 {
                         return Err("음수의 제곱근은 지원하지 않습니다".to_string().into());
@@ -2479,9 +2885,15 @@ impl<'a> EvalContext<'a> {
                         let operation = match func {
                             builtin::SIN => "sin",
                             builtin::COS => "cos",
-                            _ => return Err("8셈수 탄젠트는 아직 지원하지 않습니다".to_owned().into()),
+                            _ => "tan",
                         };
                         return super::numeric_values::binary64_transcendental(operation, input).map(Value::Binary64);
+                    }
+                    if matches!(func, builtin::SIN | builtin::COS)
+                        && matches!(&args[0], Value::ExactUnit(_) | Value::Rational(_))
+                    {
+                        return Err(EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
+                            message: format!("{func}에는 셈수가 필요합니다. 정확한 값은 (값 셈수로)로 바꿔 주세요.") });
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     if !(qty.is_dimensionless() || qty.dim == UnitDim::ANGLE) {
@@ -2502,6 +2914,10 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err(format!("{}는 인자 1개를 받습니다", func).into());
                     }
+                    if let Value::Binary64(input) = args[0] {
+                        let operation = match func { builtin::ASIN => "asin", builtin::ACOS => "acos", _ => "atan" };
+                        return super::numeric_values::binary64_transcendental(operation, input).map(Value::Binary64);
+                    }
                     let qty = unit_value_from_value(&args[0])?;
                     if !qty.is_dimensionless() {
                         return Err(unit_error(UnitError::DimensionMismatch {
@@ -2520,6 +2936,14 @@ impl<'a> EvalContext<'a> {
                 builtin::ATAN2 => in_call_arm_frame(|| {
                     if args.len() != 2 {
                         return Err("방향각는 인자 2개를 받습니다".to_string().into());
+                    }
+                    if let [Value::Binary64(y), Value::Binary64(x)] = args.as_slice() {
+                        if y.dim() != x.dim() {
+                            return Err(unit_error(UnitError::DimensionMismatch { left:y.dim(), right:x.dim() }));
+                        }
+                        let out = libm::atan2(f64::from_bits(y.bits()), f64::from_bits(x.bits()));
+                        return ddonirang_core::binary64::Binary64Value::from_bits(out.to_bits(), UnitDim::NONE)
+                            .map(Value::Binary64).map_err(|_| EvalError::Binary64Arithmetic(ddonirang_core::binary64::Binary64ArithmeticError::Overflow));
                     }
                     let y = unit_value_from_value(&args[0])?;
                     let x = unit_value_from_value(&args[1])?;
@@ -2543,7 +2967,7 @@ impl<'a> EvalContext<'a> {
                         }
                         let exponent = value_to_i64_strict(exponent)?;
                         let result = self.eval_exact_rational_power(exact.value, exponent)?;
-                        return Ok(make_rational_pack_from_big_rational(&result));
+                        return Ok(PreparedRuntimeCall::Ready(make_rational_pack_from_big_rational(&result)));
                     }
                     if numeric_pack_kind(base) == Some(NUMERIC_KIND_FACTOR) {
                         let Some(base) = exact_numeric_from_value(base)? else {
@@ -2563,12 +2987,12 @@ impl<'a> EvalContext<'a> {
                         }
                         let raw = base.value.to_integer().pow(exp as u32);
                         let (value, status) =
-                            make_factor_value(&make_big_int_pack_from_bigint(&raw))?;
+                            make_factor_value(&make_integer_value(&raw))?;
                         self.note_factor_route_from_value(&value);
                         if status == FACTOR_DECOMP_STATUS_DEFERRED {
                             self.emit_factor_decomposition_deferred_diag(&value, source_span);
                         }
-                        return Ok(value);
+                        return Ok(PreparedRuntimeCall::Ready(value));
                     }
                     let base = unit_value_from_value(base)?;
                     let exp = unit_value_from_value(exponent)?;
@@ -2591,14 +3015,14 @@ impl<'a> EvalContext<'a> {
                         let scaled = result.numer() << Fixed64::FRAC_BITS;
                         if (&scaled % result.denom()).is_zero() {
                             if let Some(raw) = (&scaled / result.denom()).to_i64() {
-                                return Ok(Value::Fixed64(Fixed64::from_raw_i64(raw)));
+                                return Ok(PreparedRuntimeCall::Ready(Value::Fixed64(Fixed64::from_raw_i64(raw))));
                             }
                         }
-                        return Ok(if result.is_integer() {
-                            make_big_int_pack_from_bigint(&result.to_integer())
+                        return Ok(PreparedRuntimeCall::Ready(if result.is_integer() {
+                            make_integer_value(&result.to_integer())
                         } else {
                             make_rational_pack_from_big_rational(&result)
-                        });
+                        }));
                     }
                     let value = unit_powi(base, exponent)?;
                     Ok(unit_value_to_value(value))
@@ -2714,7 +3138,7 @@ impl<'a> EvalContext<'a> {
                         return Err("E_LOGICAL_INPUT_PHYSICAL_UNSUPPORTED: 키 사상은 호스트에서 결속합니다".to_string().into());
                     }
                     if args.is_empty() {
-                        return Ok(make_std_input_map(BTreeMap::new()));
+                        return Ok(PreparedRuntimeCall::Ready(make_std_input_map(BTreeMap::new())));
                     }
                     if args.len() != 1 {
                         return Err("입력사상.만들기는 인자 0개 또는 1개를 받습니다"
@@ -2755,7 +3179,7 @@ impl<'a> EvalContext<'a> {
                         }
                         self.input_reads.borrow_mut().insert(format!("logical.held:{action}"));
                         return input.is_held(&action).map(Value::Bool)
-                            .map_err(|_| "E_LOGICAL_INPUT_CHANNEL: 입력 계약에 없는 조작 채널입니다".to_string().into());
+                            .map(PreparedRuntimeCall::Ready).map_err(|_| "E_LOGICAL_INPUT_CHANNEL: 입력 계약에 없는 조작 채널입니다".to_string().into());
                     }
                     Ok(Value::Bool(input_map_action_pressed(
                         &self.input,
@@ -2837,9 +3261,10 @@ impl<'a> EvalContext<'a> {
                             .to_string()
                             .into());
                     }
-                    let range = (max - min + 1) as u64;
-                    let value = (self.next_rng_u64() % range) as i64 + min;
-                    Ok(Value::Fixed64(Fixed64::from_i64(value)))
+                    let range = (i128::from(max) - i128::from(min) + 1) as u128;
+                    let offset = (u128::from(self.next_rng_u64()) % range) as i128;
+                    let value = i128::from(min) + offset;
+                    Ok(make_integer_value(&BigInt::from(value)))
                 }),
                 builtin::무작위선택 => {
                     if args.len() != 1 {
@@ -2849,7 +3274,7 @@ impl<'a> EvalContext<'a> {
                         return Err("무작위선택은 차림 인자를 받습니다".to_string().into());
                     };
                     if items.is_empty() {
-                        return Ok(Value::None);
+                        return Ok(PreparedRuntimeCall::Ready(Value::None));
                     }
                     let idx = (self.next_rng_u64() % items.len() as u64) as usize;
                     Ok(items[idx].clone())
@@ -3007,7 +3432,7 @@ impl<'a> EvalContext<'a> {
                     let fields = std_grid_game_state_fields(&args[0])?;
                     let state = std_grid_game_state_state(fields)?;
                     if state != "멈춤" {
-                        return Ok(args[0].clone());
+                        return Ok(PreparedRuntimeCall::Ready(args[0].clone()));
                     }
                     let previous_value = std_grid_game_state_previous(fields);
                     let previous = match &previous_value {
@@ -3372,33 +3797,33 @@ impl<'a> EvalContext<'a> {
                     std_grid_game_bogae_size(&args[0], &args[1])
                 }),
 
-                _ => in_call_arm_frame(|| {
-                    let seed = match ordinary_overload {
-                        Some(seed) => seed,
-                        None => self
-                            .program
-                            .functions
-                            .get(func)
-                            .ok_or_else(|| format!("함수 '{}'를 찾을 수 없습니다", func))?
-                            .clone(),
-                    };
-                    self.work_cost.borrow_mut().enter_call()?;
-                    let result = self.eval_seed_after_dispatch(&seed, args.clone());
-                    self.work_cost.borrow_mut().exit_call();
-                    result
-                }),
+                _ => {
+                    let (seed, owner) = self.select_ordinary_call_body(func, ordinary_overload)
+                        .ok_or_else(|| format!("함수 '{}'를 찾을 수 없습니다", func))?;
+                    return Ok(PreparedRuntimeCall::Authored {
+                        seed, arguments: args, argument_producers: Vec::new(), result_rule: rule, ordinary_body_owner: Some(owner),
+                    });
+                }
             }?;
             if let Some(rule) = rule {
-                for argument in &args {
-                    self.charge_builtin_value_visits(argument, rule)?;
-                }
-                if rule.bigint_rational_operand_and_result_bytes {
-                    self.charge_big_number_parts(&[&value])?;
-                }
+                self.charge_runtime_call_result(&args, &value, rule)?;
             }
-            Ok(value)
-        })();
-        result
+            Ok(match mapped_storage {
+                Some(producer) => PreparedRuntimeCall::ReadyStorage(value, producer),
+                None => PreparedRuntimeCall::Ready(value),
+            })
+    }
+
+    fn charge_runtime_call_result(
+        &mut self, args: &[Value], value: &Value, rule: BuiltinWorkCostRule,
+    ) -> Result<(), EvalError> {
+        for argument in args {
+            self.charge_builtin_value_visits(argument, rule)?;
+        }
+        if rule.bigint_rational_operand_and_result_bytes {
+            self.charge_big_number_parts(&[value])?;
+        }
+        Ok(())
     }
 
 }

@@ -28,6 +28,8 @@ pub type NodeId = u64;
 pub const SUBJECT_FILTER_FORM: &str = ":rd446-subject-filter";
 pub const BINARY64_CONVERSION_FORM: &str = "@binary64-conversion";
 pub const RATIONAL_CONVERSION_FORM: &str = "@rational-conversion";
+pub const INTEGER_CONVERSION_FORM: &str = "@integer-conversion";
+pub const EXACT_SQRT_FORM: &str = "@exact-square-root";
 pub const PROGRESSION_RANGE_FORM: &str = ":rd618-progression-range";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,11 +128,14 @@ pub(crate) const COORDINATE_GOAL_MEMBERS: [&str; 8] = [
 pub struct OriginMap {
     pub(crate) registered_public_sites: Vec<RegisteredPublicCallSite>,
     pub(crate) authored_call_name_spans: HashMap<NodeId,Span>,
+    /// Original definition-name token locations, used only for diagnostics.
+    pub(crate) authored_definition_name_spans: HashMap<NodeId, Span>,
     /// Compilation-local ArgBinding identities before canonical pin reordering.
     pub(crate) authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
     /// Exact explicit label token per authored ArgBinding; source location only.
     /// Rebuilt by the common parser, never a saved identity or binding authority.
     pub(crate) authored_pin_label_spans: HashMap<NodeId,Span>,
+    pub(crate) authored_particle_spans: HashMap<NodeId,Span>,
     pub(crate) lexical_names: Option<crate::name_resolution::NameResolutionFacts>,
     /// RD706 source facts only; no mathematical owner, admission or proof.
     pub piecewise_definitions: HashMap<NodeId, PiecewiseDefinition>,
@@ -215,7 +220,7 @@ pub struct AtomValueOccurrence {
 /// Compilation provenance only. Standard policy roles are supplied after
 /// resolving the actual standard callable and its owned parameter position.
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum AtomValueRole {LocalValue,StandardBogaeSide{selector:&'static str},StandardSpaceProjectionR1}
+pub enum AtomValueRole {LocalValue,StandardBogaeSide{selector:&'static str},StandardSpaceProjectionR1,StandardRoundingModeR1}
 
 #[derive(Debug, Clone)]
 pub enum TopLevelItem {
@@ -230,6 +235,8 @@ pub struct SeedDef {
     /// Source declarations for the approved conditional proof surface.
     /// These are syntax facts, never issued semantic identities or evidence.
     pub proof_header: Option<ProofHeader>,
+    /// RD-439 source contract. The binder ID is local to this definition.
+    pub recursion_contract: Option<RecursionContract>,
     pub id: NodeId,
     pub span: Span,
     pub canonical_name: String,
@@ -254,6 +261,20 @@ pub struct TypeParamDef {
     pub id: NodeId,
     pub name: String,
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecursionContract {
+    pub criterion_pin: NodeId,
+    pub criterion_name: String,
+    pub span: Span,
+    pub decrease: RecursionDecrease,
+}
+
+#[derive(Debug, Clone)]
+pub enum RecursionDecrease {
+    StructuralChild,
+    WellFounded { relation: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -543,6 +564,12 @@ pub struct ReactionRegistration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleUnitKind { Pan, Madang }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryMode {
+    Probe,
+    Recovery { cause_span: Option<Span> },
+}
+
 #[derive(Debug, Clone)]
 pub enum Stmt {
     /// Existing compatibility-epoch unit declaration. It is not a callable.
@@ -698,6 +725,7 @@ pub enum Stmt {
         span: Span,
         mood: Mood,
         action: Expr,
+        mode: TryMode,
         body: Body,
     },
     Choose {
@@ -794,6 +822,48 @@ pub enum Stmt {
         condition: Expr,
         body: Body,
     },
+}
+
+impl Stmt {
+    /// Identifier assigned by the admitted AST, including synthetic statements.
+    pub fn id(&self) -> NodeId {
+        match self {
+            Self::LifecycleBlock { id, .. }
+            | Self::DerivedBinding { id, .. }
+            | Self::SumDefinition { id, .. }
+            | Self::SumMatch { id, .. }
+            | Self::DeclBlock { id, .. }
+            | Self::Definition { id, .. }
+            | Self::Mutate { id, .. }
+            | Self::ResultFlow { id, .. }
+            | Self::Expr { id, .. }
+            | Self::Receive { id, .. }
+            | Self::Send { id, .. }
+            | Self::Show { id, .. }
+            | Self::Inspect { id, .. }
+            | Self::PublicObservation { id, .. }
+            | Self::MetaBlock { id, .. }
+            | Self::Pragma { id, .. }
+            | Self::Finish { id, .. }
+            | Self::Return { id, .. }
+            | Self::If { id, .. }
+            | Self::Try { id, .. }
+            | Self::Choose { id, .. }
+            | Self::Repeat { id, .. }
+            | Self::While { id, .. }
+            | Self::ForEach { id, .. }
+            | Self::Quantifier { id, .. }
+            | Self::Break { id, .. }
+            | Self::ContinueLoop { id, .. }
+            | Self::Contract { id, .. }
+            | Self::Guard { id, .. }
+            | Self::RequiredBlock { id, .. }
+            | Self::BeatBlock { id, .. }
+            | Self::Hook { id, .. }
+            | Self::HookWhenBecomes { id, .. }
+            | Self::HookWhile { id, .. } => *id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1088,6 +1158,10 @@ pub enum Literal {
         spelling: String,
         value: std::sync::Arc<ddonirang_core::saved_rational::NormalizedRationalValueV1>,
     },
+    ExactInteger {
+        spelling: String,
+        value: std::sync::Arc<ddonirang_core::saved_rational::NormalizedRationalValueV1>,
+    },
     String(String),
     Bytes(ddonirang_core::bytes::ByteSequence),
     Bool(bool),
@@ -1192,6 +1266,24 @@ impl Expr {
 /// Compilation-local static operation binding, never a builtin definition ID.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum StaticAlgebraOperation { SubtractSame, RewriteSides, DivideSameNonzero }
+impl StaticAlgebraOperation {
+    pub(crate) fn from_surface(name: &str) -> Option<Self> {
+        match name {
+            "양변빼기" => Some(Self::SubtractSame),
+            "등식정리" => Some(Self::RewriteSides),
+            "양변나누기" => Some(Self::DivideSameNonzero),
+            _ => None,
+        }
+    }
+}
+
+/// These surfaces are checked by the linked parser's static proof/structure
+/// admission. A spelling match is not itself a successful callable binding.
+pub fn is_deferred_static_call_surface(name: &str) -> bool {
+    [StaticStructureContract::ExplicitUnaryIdentityV1, StaticStructureContract::FixedCoordinateCompositionV1]
+        .iter().any(|contract| contract.authored_surface() == name)
+        || StaticAlgebraOperation::from_surface(name).is_some()
+}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct StaticAlgebraBinding { pub definition:NodeId, pub operation:StaticAlgebraOperation }
 /// Parser-owned location for a checked DDL callable or explicit pin label.
@@ -1209,6 +1301,16 @@ impl RegisteredPublicCallSite {
 }
 
 impl OriginMap {
+    /// Exact range of an explicit receiving-place label in the source.
+    pub fn authored_pin_label_span(&self, argument: NodeId) -> Option<Span> {
+        self.authored_pin_label_spans.get(&argument).copied()
+    }
+
+    /// Exact authored name range of a call, before linking.
+    pub fn authored_call_name_span(&self, call: NodeId) -> Option<Span> {
+        self.authored_call_name_spans.get(&call).copied()
+    }
+
     /// Name ranges of call expressions in the authored source, before linking.
     pub fn authored_call_name_spans(&self) -> impl Iterator<Item = Span> + '_ {
         self.authored_call_name_spans.values().copied()

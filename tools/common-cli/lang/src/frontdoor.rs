@@ -100,7 +100,10 @@ pub fn has_right_assignment_arrow(source: &str) -> Result<bool, crate::LexError>
 /// keeps `(매마디)마다`/`(N마디)마다` hook semantics unchanged.
 pub fn has_natural_foreach_surface(source: &str) -> Result<bool, crate::LexError> {
     let tokens = Lexer::new(source).tokenize()?;
-    Ok(tokens.windows(3).any(|window| {
+    Ok(tokens.windows(2).any(|window| {
+        matches!(&window[0].kind, TokenKind::Ident(name) if name.strip_suffix("마다").is_some_and(|base| !base.is_empty()))
+            && matches!(window[1].kind, TokenKind::LBrace)
+    }) || tokens.windows(3).any(|window| {
         matches!(window[0].kind, TokenKind::Ident(_) | TokenKind::Josa(_))
             && token_text_is(&window[1].kind, "마다")
             && matches!(window[2].kind, TokenKind::LBrace)

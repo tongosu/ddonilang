@@ -20,7 +20,7 @@ fn is_range_expression(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Call { func, .. } if func == "표준.범위")
 }
 
-pub(crate) fn static_tuple_index(expr:&Expr)->Option<usize> {
+fn static_fixed_tuple_index(expr:&Expr)->Option<usize> {
     // Keep existing literal admission and use only closed arithmetic trees
     // for the additional compile-time case. No names, calls, world values or
     // input reads are evaluated here. Runtime arithmetic owns every operation.
@@ -66,11 +66,89 @@ pub(crate) fn static_tuple_index(expr:&Expr)->Option<usize> {
     usize::try_from(value.int_part()).ok()
 }
 
-fn tuple_selection_type(items:&[StaticType],selectors:&[ddonirang_lang::TensorAxisSelector],location:&Expr)->Result<StaticType,StaticDiagnostic> {
+/// A V25 closed exact expression supplies a compile-time tuple position.
+/// The fixed integer-only lane retains its existing overflow checks, and
+/// non-V25 analysis retains the original fixed-point calculation.
+pub(crate) fn static_tuple_index(expr: &Expr, epoch: ddonirang_lang::SourceEpoch) -> Option<usize> {
+    use num_bigint::BigInt;
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    if epoch != ddonirang_lang::SourceEpoch::V25 {
+        return static_fixed_tuple_index(expr);
+    }
+
+    // Exact decimals and division issue the rational family. Ordinary
+    // integer-only trees still follow the current checked integer lane.
+    let mut inspect = vec![expr];
+    let mut rational = false;
+    while let Some(node) = inspect.pop() {
+        match &node.kind {
+            ExprKind::Literal(Literal::ExactDecimal { .. } | Literal::ExactInteger { .. }) => rational = true,
+            ExprKind::Literal(Literal::Int(_)) => {}
+            ExprKind::Literal(Literal::Fixed64(value)) if value.frac_part() == 0 => {}
+            ExprKind::Infix { left, op, right } if matches!(op.as_str(), "+" | "-" | "*" | "/") => {
+                rational |= op == "/";
+                inspect.extend([left.as_ref(), right.as_ref()]);
+            }
+            _ => return None,
+        }
+    }
+    if !rational {
+        return static_fixed_tuple_index(expr);
+    }
+
+    enum Job<'a> { Evaluate(&'a Expr), Apply(&'a str) }
+    let mut pending = vec![Job::Evaluate(expr)];
+    let mut values = Vec::<BigRational>::new();
+    // Constant positions have no resumable execution slice. Limit their
+    // own materialization by the same standard exact-number work envelope.
+    let mut work = 0u64;
+    let charge = |work: &mut u64, value: &BigRational| -> Option<()> {
+        use crate::work_cost::{StandardResourceLimitsV1, WorkCostMeter};
+        *work = work.checked_add(WorkCostMeter::canonical_signed_magnitude_bytes(value.numer()))?
+            .checked_add(WorkCostMeter::canonical_signed_magnitude_bytes(value.denom()))?;
+        (*work <= StandardResourceLimitsV1::CANDIDATE.slice_work_cost).then_some(())
+    };
+    while let Some(job) = pending.pop() {
+        match job {
+            Job::Evaluate(node) => match &node.kind {
+                ExprKind::Literal(Literal::Int(value)) =>
+                    values.push(BigRational::from_integer(BigInt::from(*value))),
+                ExprKind::Literal(Literal::Fixed64(value)) if value.frac_part() == 0 =>
+                    values.push(BigRational::from_integer(BigInt::from(value.int_part()))),
+                ExprKind::Literal(Literal::ExactDecimal { value, .. } | Literal::ExactInteger { value, .. }) =>
+                    values.push(value.ratio().clone()),
+                ExprKind::Infix { left, op, right } if matches!(op.as_str(), "+" | "-" | "*" | "/") => {
+                    pending.push(Job::Apply(op));
+                    pending.push(Job::Evaluate(right));
+                    pending.push(Job::Evaluate(left));
+                }
+                _ => return None,
+            },
+            Job::Apply(op) => {
+                let right = values.pop()?;
+                let left = values.pop()?;
+                charge(&mut work, &left)?;
+                charge(&mut work, &right)?;
+                let value = ddonirang_numeric::exact_binary_ratio(op, &left, &right).ok()??;
+                charge(&mut work, &value)?;
+                values.push(value);
+            }
+        }
+    }
+    let value = values.pop()?;
+    if !values.is_empty() || !value.is_integer() {
+        return None;
+    }
+    value.to_integer().to_usize()
+}
+
+fn tuple_selection_type(items:&[StaticType],selectors:&[ddonirang_lang::TensorAxisSelector],location:&Expr,epoch:ddonirang_lang::SourceEpoch)->Result<StaticType,StaticDiagnostic> {
     let failure=||static_error("E_CHECK_TUPLE_SELECTION","위치형 값꾸러미는 범위 안의 정적 위치 또는 반열림 범위로 골라야 합니다",location);
     match selectors {
         [ddonirang_lang::TensorAxisSelector::Index(index)]=>{
-            let index=static_tuple_index(index).ok_or_else(failure)?;
+            let index=static_tuple_index(index, epoch).ok_or_else(failure)?;
             items.get(index).cloned().ok_or_else(failure)
         }
         [ddonirang_lang::TensorAxisSelector::Range{start,end}]=>{
@@ -135,7 +213,20 @@ impl std::ops::Deref for StaticCallContext<'_> {
     type Target=BTreeMap<String, StaticType>;
     fn deref(&self)->&Self::Target { &self.results }
 }
-fn contains_function_kind(kind:&StaticType)->bool {
+fn overload_input_type(kind: &StaticType) -> Option<TypeRef> {
+    let name = match kind {
+        StaticType::Number => "수",
+        StaticType::Text => "글",
+        StaticType::Bytes => "바이트열",
+        StaticType::Bool => "참거짓",
+        StaticType::None => "없음",
+        StaticType::Collection(_) => "차림",
+        StaticType::Tuple(items) => return items.iter().map(overload_input_type)
+            .collect::<Option<Vec<_>>>().map(TypeRef::Tuple),
+        StaticType::Unknown | StaticType::Function => return None,
+    };
+    Some(TypeRef::Named(name.into()))
+}fn contains_function_kind(kind:&StaticType)->bool {
     let mut pending=vec![kind];
     while let Some(kind)=pending.pop(){match kind {
         StaticType::Function=>return true,
@@ -292,7 +383,7 @@ fn infer_expr(
         ExprKind::MultiAxisSelection(selection) => {
             let target_type = infer_expr(&selection.target, symbols, call_results, unknown_names_allowed)?;
             if let StaticType::Tuple(items)=&target_type {
-                return tuple_selection_type(items,&selection.selectors,expr);
+                return tuple_selection_type(items,&selection.selectors,expr,call_results.program.map_or(ddonirang_lang::SourceEpoch::PreV25,|program|program.source_epoch));
             }
             for selector in &selection.selectors {
                 if let ddonirang_lang::TensorAxisSelector::Index(index) = selector {
@@ -370,6 +461,7 @@ fn infer_expr(
                     !program.origin.authored_call_candidates.contains_key(&expr.id)
                         && !program.origin.registered_call_candidates.contains_key(&expr.id)
                 });
+            let mut overload_inputs = vec![None; args.len()];
             for (index,arg) in args.iter().enumerate() {
                 if selected_argument==Some(index)||xy_arguments.contains(&index) {continue;}
                 if builtin_json_read && ddonirang_lang::stdlib::json_read_argument_pin(arg) == Some("씨") {
@@ -393,6 +485,9 @@ fn infer_expr(
                 let kind=if let Some(kind)=expected_types.as_ref().and_then(|types|types.get(index)).filter(|kind|matches!(kind,TypeRef::Function{..})){
                     infer_expected_function(&arg.expr,kind,symbols,call_results,unknown_names_allowed)?
                 }else{infer_expr(&arg.expr,symbols,call_results,unknown_names_allowed)?};
+                if !matches!(&arg.expr.kind, ExprKind::Literal(ddonirang_lang::Literal::Atom(_))) {
+                    overload_inputs[index] = overload_input_type(&kind);
+                }
                 let canonical=ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
                 let data_key=match canonical {"모음"=>true,"짝맞춤"=>index%2==0,
                     "짝맞춤.값"|"짝맞춤.바꾼값"=>index==1,"정렬"=>index==0,_=>false};
@@ -406,6 +501,12 @@ fn infer_expr(
             }
             if matches!(func.as_str(), "그리고" | "또는") {
                 return Ok(StaticType::Bool);
+            }
+            if let Some(binding) = call_results.program.and_then(|program| {
+                crate::function_call_graph::SourceCall::resolve_typed_overload(
+                    program, expr, &overload_inputs, symbols.contains_key(func))
+            }) {
+                return Ok(binding.definition().result_type.as_ref().map(type_ref_kind).unwrap_or(StaticType::Unknown));
             }
             Ok(call_results
                 .get(func)
@@ -434,7 +535,7 @@ fn infer_expr(
         ExprKind::SelectionPlace { target, index } => {
             let target_type = infer_expr(target, symbols, call_results, unknown_names_allowed)?;
             if let StaticType::Tuple(items)=&target_type {
-                return tuple_selection_type(items,&[ddonirang_lang::TensorAxisSelector::Index(Box::new((**index).clone()))],expr);
+                return tuple_selection_type(items,&[ddonirang_lang::TensorAxisSelector::Index(Box::new((**index).clone()))],expr,call_results.program.map_or(ddonirang_lang::SourceEpoch::PreV25,|program|program.source_epoch));
             }
             let index_type = infer_expr(index, symbols, call_results, unknown_names_allowed)?;
             // RD-351/353: only a known positional target requires a numeric
@@ -926,20 +1027,13 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
             end: span.end,
         });
     }
-    let call_results = program
-        .items
-        .iter()
-        .map(|item| {
-            let TopLevelItem::SeedDef(seed) = item;
-            (
-                seed.canonical_name.clone(),
-                seed.result_type
-                    .as_ref()
-                    .map(type_ref_kind)
-                    .unwrap_or(StaticType::Unknown),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut call_results = BTreeMap::new();
+    for TopLevelItem::SeedDef(seed) in &program.items {
+        let result = seed.result_type.as_ref().map(type_ref_kind).unwrap_or(StaticType::Unknown);
+        call_results.entry(seed.canonical_name.clone()).and_modify(|previous| {
+            if *previous != result { *previous = StaticType::Unknown; }
+        }).or_insert(result);
+    }
     let call_results=StaticCallContext {results:call_results,program:Some(program)};
     let mut symbols = BTreeMap::new();
     // The parser relocates authored top-level setup into a tick seed. The
@@ -1493,12 +1587,33 @@ fn finish_typed_source_analysis(request:SourceAnalysisRequest,revision:String,
 fn finish_source_analysis_diagnostic(request:SourceAnalysisRequest,revision:String,
     error:crate::preprocess::ExecutionDiagnostic)->SourceAnalysisSnapshot {
     if let Some((start,end))=error.span.filter(|&(start,end)|request.source_text.get(start..end).is_some()) {
+        let mut diagnostics = Vec::new();
+        // Generic unification has two competing required inputs. Its typed
+        // execution envelope represents the first as the related location.
+        // Source analysis retains the established two rows in source order.
+        if error.code == "E_GENERIC_UNIFY_CONFLICT" {
+            if let Some(related) = error.cause.as_deref().filter(|cause| {
+                cause.code == error.code && cause.source_path == request.path
+            }) {
+                if let Some((first_start, first_end)) = related.span.filter(|&(a, b)| {
+                    (a, b) != (start, end) && request.source_text.get(a..b).is_some()
+                }) {
+                    diagnostics.push(SourceAnalysisDiagnostic {
+                        code: related.code.into(), severity: "error", message: related.message.clone(),
+                        path: related.source_path.clone(), span: Some(SourceAnalysisSpan {
+                            encoding: "utf-8-byte", start: first_start, end: first_end,
+                        }), diagnostic_identity: None, repair_proposal: None,
+                    });
+                }
+            }
+        }
+        diagnostics.push(SourceAnalysisDiagnostic {code:error.code.into(),severity:"error",message:error.message,
+            path:error.source_path,span: Some(SourceAnalysisSpan{encoding:"utf-8-byte",start,end}),
+            diagnostic_identity:None,repair_proposal:None});
         SourceAnalysisSnapshot {schema:SOURCE_ANALYSIS_SNAPSHOT_SCHEMA,
             source_revision_identity:revision,analysis_generation:request.analysis_generation,
             source_profile_identity:request.source_profile_identity,outcome:"REJECTED",proof_source_present:None,
-            diagnostics:vec![SourceAnalysisDiagnostic {code:error.code.into(),severity:"error",message:error.message,
-                path:error.source_path,span: Some(SourceAnalysisSpan{encoding:"utf-8-byte",start,end}),
-                diagnostic_identity:None,repair_proposal:None}]}
+            diagnostics}
     } else {
         finish_source_analysis(request,revision,Err(error.message))
     }
@@ -1513,7 +1628,7 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
                 &request.path,
                 &revision,
                 request.analysis_generation,
-                program.parse_warnings(),
+                &program.entry_source_parse_warnings(),
             );
             let mut outcome = "ACCEPTED";
             if request.source_profile_identity == V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY {
@@ -1617,12 +1732,12 @@ mod tests {
 
     #[test]
     fn vc13_tuple_constant_arithmetic_rejects_dynamic_or_failed_numbers() {
-        for expression in ["1 + 0", "2 / 2", "1.5 - 0.5", "0.5 * 2"] {
+        for expression in ["1 + 0", "2 / 2", "1.5 - 0.5", "0.5 * 2", "1.0", "(1 / 3) * 3", "(1 / 3) * 3 + 0.0"] {
             let source=format!("묶음 := (1,\"가\"). 결과 := 묶음[({expression})] + \"나\".");
             let snapshot=analyze_source(request(&source,0,V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome,"ACCEPTED","{source}: {:?}",snapshot.diagnostics);
         }
-        for expression in ["위치 + 0", "3 / 2", "1 - 2", "4 / 2", "2 / 0", "2147483647 + 1"] {
+        for expression in ["위치 + 0", "3 / 2", "1 - 2", "4 / 2", "2 / 0", "2147483647 + 1", "0.99999999999"] {
             let source=format!("위치 := 1. 묶음 := (1,\"가\"). 결과 := 묶음[({expression})].");
             let snapshot=analyze_source(request(&source,0,V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome,"REJECTED","{source}: {:?}",snapshot.diagnostics);
@@ -1929,6 +2044,38 @@ mod tests {
         ));
         assert_eq!(snapshot.outcome, "REJECTED");
         assert_eq!(snapshot.diagnostics[0].code, "E_CHECK_UNKNOWN_NAME");
+    }
+
+    #[test]
+    fn unknown_numeric_operand_precedes_dependent_observation_and_view() {
+        let prefix = "설정 { 제목: \"여울마을 물통\". 마디수: 3. }.\n채비 { 차례:바른수 := 0. 물:바른수 := 0. 한몫:바른수 := 3. }.\n(매마디)마다 {\n    차례 <- 차례 + 1.\n    물 <- 물 + 한목.\n    물 보여주기.\n}.\n";
+        let observation = "(시각:차례,물높이:물) 내보임.\n";
+        let view = "보기 := (가로=관찰.시각,세로=관찰.물높이) 표준보기.좌표선.\n";
+        let composition = "짜임 { 형식: 점_틀. 입력 { 시작점: (수,수) <- (0.0,0.0). }. 출력 { 끝점: (수,수) <- (0.0,0.0). }. }.\n";
+        for suffix in [String::new(), observation.to_owned(), format!("{observation}{view}"), composition.to_owned(), format!("{observation}{view}{composition}")] {
+            let source = format!("{prefix}{suffix}");
+            let snapshot = analyze_source(request(&source,0,V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+            assert_eq!(snapshot.outcome,"REJECTED","{:?}",snapshot.diagnostics);
+            let diagnostic=&snapshot.diagnostics[0];
+            assert_eq!(diagnostic.code,"E_CHECK_UNKNOWN_NAME","{:?}",snapshot.diagnostics);
+            let span=diagnostic.span.as_ref().unwrap();
+            assert_eq!(&source[span.start..span.end],"한목");
+            assert_eq!(span.start,source.find("한목").unwrap());
+        }
+        let repeated=prefix.replace("물 <- 물 + 한목.","한목 보여주기.\n    물 <- 물 + 한목.");
+        let source=format!("{repeated}{observation}{view}");
+        let snapshot=analyze_source(request(&source,0,V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        assert_eq!(snapshot.outcome,"REJECTED");
+        let diagnostic=&snapshot.diagnostics[0];
+        assert_eq!(diagnostic.code,"E_CHECK_UNKNOWN_NAME");
+        assert_eq!(diagnostic.span.as_ref().unwrap().start,source.find("한목").unwrap());
+        let source = format!("{}{observation}{}",prefix.replace("한목","한몫"),view.replace("관찰.물높이","관찰.없는열"));
+        let snapshot=analyze_source(request(&source,0,V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        assert_eq!(snapshot.outcome,"REJECTED");
+        assert_eq!(snapshot.diagnostics[0].code,"E_CHECK_XY_SELECTION");
+        let source=format!("{}{observation}{view}{composition}",prefix.replace("한목","한몫"));
+        let snapshot=analyze_source(request(&source,0,V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        assert_eq!(snapshot.outcome,"ACCEPTED","{:?}",snapshot.diagnostics);
     }
 
     #[test]
@@ -2275,19 +2422,15 @@ mod tests {
     }
 
     #[test]
-    fn p1a_v1_core_profile_rejects_direct_and_mutual_recursion_deterministically() {
+    fn p1a_v1_core_profile_admits_direct_and_mutual_recursion_without_execution() {
         let direct = "첫계산:움직씨 := {\n    () 첫계산하기.\n}\n";
         let mutual = "첫계산:움직씨 := {\n    () 둘계산하기.\n}\n둘계산:움직씨 := {\n    () 첫계산하기.\n}\n";
         for source in [direct, mutual] {
             let first = analyze_source(request(source, 103, P1A_V1_CORE_PROFILE));
             let repeated = analyze_source(request(source, 103, P1A_V1_CORE_PROFILE));
             assert_eq!(first, repeated);
-            assert_eq!(first.outcome, "REJECTED");
-            assert_eq!(
-                first.diagnostics[0].code, "E_V1_CORE_RECURSION_UNSUPPORTED",
-                "diagnostic={:?}",
-                first.diagnostics
-            );
+            assert_eq!(first.outcome, "ACCEPTED");
+            assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
         }
     }
 

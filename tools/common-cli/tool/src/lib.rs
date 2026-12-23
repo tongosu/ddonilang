@@ -140,6 +140,7 @@ pub mod local_project;
 pub mod lint;
 pub mod lsp;
 pub use lsp::diagnostics;
+pub mod diagnostic_display;
 pub use lsp::hover;
 pub mod model_runtime;
 pub mod module_directive_analysis;

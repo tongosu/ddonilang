@@ -64,6 +64,56 @@ impl ForwardGrid {
         )
     }
 
+    /// Admit the complete finite grid before any callback or sample is emitted.
+    /// The returned cursor owns only the numerical boundary; the caller owns
+    /// the execution identity, samples, events, and sealed work receipt.
+    pub fn start_cursor<E>(
+        self, initial_state: &[Fixed64], evaluation_ceiling: Option<u64>,
+    ) -> Result<Outcome, Failure<E>> {
+        validate_request(self.interval, initial_state, self.count,
+            evaluation_ceiling.ok_or(Failure::ResourceCeilingRequired)?)?;
+        Ok(Outcome { time: self.start, state: initial_state.to_vec(), steps: 0, evaluations: 0 })
+    }
+
+    /// Continue from a completed, observed step. The initial observation is
+    /// the caller's responsibility. No derivative or event from the prefix
+    /// is repeated, and the callback receives absolute step numbers.
+    pub fn advance_cursor<E>(
+        self,
+        cursor: Outcome,
+        evaluation_ceiling: Option<u64>,
+        derivative: impl FnMut(Fixed64, &[Fixed64]) -> Result<Vec<Fixed64>, E>,
+        update_step: impl FnMut(u64, Fixed64, &mut [Fixed64]) -> Result<(), E>,
+        observe: impl FnMut(u64, Fixed64, &[Fixed64]),
+        should_pause: impl FnMut(u64, Fixed64, &[Fixed64]) -> bool,
+    ) -> Result<Outcome, Failure<E>> {
+        self.advance_cursor_with_component_visits(cursor,evaluation_ceiling,derivative,update_step,observe,should_pause,||Ok(()))
+    }
+
+    /// The shared model owner meters every actual state-vector arithmetic
+    /// visit, including the prefix of an operation that subsequently fails.
+    pub fn advance_cursor_with_component_visits<E>(
+        self,
+        cursor: Outcome,
+        evaluation_ceiling: Option<u64>,
+        derivative: impl FnMut(Fixed64, &[Fixed64]) -> Result<Vec<Fixed64>, E>,
+        update_step: impl FnMut(u64, Fixed64, &mut [Fixed64]) -> Result<(), E>,
+        observe: impl FnMut(u64, Fixed64, &[Fixed64]),
+        should_pause: impl FnMut(u64, Fixed64, &[Fixed64]) -> bool,
+        visit_component: impl FnMut() -> Result<(), E>,
+    ) -> Result<Outcome, Failure<E>> {
+        validate_request(self.interval, &cursor.state, self.count,
+            evaluation_ceiling.ok_or(Failure::ResourceCeilingRequired)?)?;
+        let expected_time = i128::from(self.start.raw_i64())
+            + i128::from(self.interval.raw_i64()) * i128::from(cursor.steps);
+        if cursor.steps > self.count || cursor.steps.checked_mul(4) != Some(cursor.evaluations)
+            || expected_time != i128::from(cursor.time.raw_i64()) {
+            return Err(Failure::InvalidArgument);
+        }
+        advance_from_cursor(cursor, self.interval, self.count,
+            derivative, update_step, observe, should_pause,visit_component)
+    }
+
     /// Passes a completed RK4 step to the caller before it is observed or used by
     /// the next step. The caller supplies scheduling and commits the whole run.
     pub fn integrate_with_step_update<E>(
@@ -115,21 +165,38 @@ pub fn integrate<E>(request:Request<'_>,
     integrate_with_step_update(request, derivative, |_, _, _| Ok(()), observe)
 }
 
-fn integrate_with_step_update<E>(
-    request: Request<'_>,
-    mut derivative: impl FnMut(Fixed64, &[Fixed64]) -> Result<Vec<Fixed64>, E>,
-    mut update_step: impl FnMut(u64, Fixed64, &mut [Fixed64]) -> Result<(), E>,
-    mut observe: impl FnMut(u64, Fixed64, &[Fixed64]),
-) -> Result<Outcome, Failure<E>> {
-    let Request{initial_time,initial_state,step:h,step_count,evaluation_ceiling}=request;
+fn validate_request<E>(h:Fixed64,initial_state:&[Fixed64],step_count:u64,evaluation_ceiling:u64) -> Result<(),Failure<E>> {
     if h==Fixed64::ZERO || initial_state.is_empty() {return Err(Failure::InvalidArgument);}
     let required=step_count.checked_mul(4).ok_or(Failure::InvalidArgument)?;
     if evaluation_ceiling<required {return Err(Failure::EvaluationCeiling{required,provided:evaluation_ceiling});}
-    let mut time=initial_time;let mut state=initial_state.to_vec();
+    Ok(())
+}
+
+fn integrate_with_step_update<E>(
+    request: Request<'_>,
+    derivative: impl FnMut(Fixed64, &[Fixed64]) -> Result<Vec<Fixed64>, E>,
+    update_step: impl FnMut(u64, Fixed64, &mut [Fixed64]) -> Result<(), E>,
+    mut observe: impl FnMut(u64, Fixed64, &[Fixed64]),
+) -> Result<Outcome, Failure<E>> {
+    let Request{initial_time,initial_state,step:h,step_count,evaluation_ceiling}=request;
+    validate_request(h,initial_state,step_count,evaluation_ceiling)?;
+    let cursor=Outcome{time:initial_time,state:initial_state.to_vec(),steps:0,evaluations:0};
+    observe(0,cursor.time,&cursor.state);
+    advance_from_cursor(cursor,h,step_count,derivative,update_step,observe,|_,_,_|false,||Ok(()))
+}
+
+fn advance_from_cursor<E>(
+    cursor:Outcome, h:Fixed64, step_count:u64,
+    mut derivative: impl FnMut(Fixed64, &[Fixed64]) -> Result<Vec<Fixed64>, E>,
+    mut update_step: impl FnMut(u64, Fixed64, &mut [Fixed64]) -> Result<(), E>,
+    mut observe: impl FnMut(u64, Fixed64, &[Fixed64]),
+    mut should_pause: impl FnMut(u64, Fixed64, &[Fixed64]) -> bool,
+    mut visit_component: impl FnMut() -> Result<(), E>,
+) -> Result<Outcome, Failure<E>> {
+    let Outcome{mut time,mut state,steps:mut completed,..}=cursor;
     let two=Fixed64::from_raw_i64(2*Fixed64::ONE_RAW);
     let six=Fixed64::from_raw_i64(6*Fixed64::ONE_RAW);
-    observe(0,time,&state);
-    for index in 0..step_count {
+    for index in completed..step_count {
         let check=|value:Result<Fixed64,ArithmeticFaultKind>,stage|value.map_err(|fault|Failure::Arithmetic{step:index,stage,fault});
         let mut call=|t,y:&[Fixed64],stage|{
             let result=derivative(t,y).map_err(|cause|Failure::Callback{step:index,stage,cause})?;
@@ -139,8 +206,9 @@ fn integrate_with_step_update<E>(
         let k1=call(time,&state,Stage::K1)?;
         let half=check(h.try_div(two),Stage::K2)?;
         let midpoint=check(time.checked_add(half),Stage::K2)?;
-        let shifted=|k:&[Fixed64],divide_by_two:bool,stage|->Result<Vec<Fixed64>,Failure<E>>{
+        let mut shifted=|k:&[Fixed64],divide_by_two:bool,stage|->Result<Vec<Fixed64>,Failure<E>>{
             state.iter().zip(k).map(|(y,k)|{
+                visit_component().map_err(|cause|Failure::Callback{step:index,stage,cause})?;
                 let product=check(h.checked_mul(*k),stage)?;
                 let delta=if divide_by_two{check(product.try_div(two),stage)?}else{product};
                 check(y.checked_add(delta),stage)
@@ -156,6 +224,7 @@ fn integrate_with_step_update<E>(
         // Explicit source-owner left-to-right accumulation. Never fuse/reassociate.
         let mut next=Vec::with_capacity(state.len());
         for component in 0..state.len(){
+            visit_component().map_err(|cause|Failure::Callback{step:index,stage:Stage::Update,cause})?;
             let twice2=check(two.checked_mul(k2[component]),Stage::Update)?;
             let twice3=check(two.checked_mul(k3[component]),Stage::Update)?;
             let sum=check(k1[component].checked_add(twice2),Stage::Update)?;
@@ -169,15 +238,59 @@ fn integrate_with_step_update<E>(
         update_step(index + 1, time, &mut next)
             .map_err(|cause| Failure::Callback { step: index, stage: Stage::Update, cause })?;
         state=next;
-        observe(index+1,time,&state);
+        completed=index+1;
+        observe(completed,time,&state);
+        if completed < step_count && should_pause(completed,time,&state) {break;}
     }
-    Ok(Outcome{time,state,steps:step_count,evaluations:required})
+    Ok(Outcome{time,state,steps:completed,evaluations:completed*4})
 }
 
 #[cfg(test)]mod tests{
  use super::*;
  const MATERIAL:&str="STDLIB_SOLVER_NUMERIC_PROFILE_EXACT_MATERIAL_R1_1_20260908 / sha256:5084ea9452cb14d41340d820dd617e2e64c5a4b63c186377494f14385eba3a7c";
  fn request(y:&[Fixed64],h:Fixed64,n:u64)->Request<'_>{Request{initial_time:Fixed64::ZERO,initial_state:y,step:h,step_count:n,evaluation_ceiling:n*4}}
+ #[test]
+ fn component_meter_follows_actual_vector_arithmetic_and_failure_prefix() {
+    let grid=ForwardGrid::new(Fixed64::ZERO,Fixed64::from_i64(3),Fixed64::ONE).unwrap();
+    let state=[Fixed64::ZERO,Fixed64::ZERO];
+    let mut visits=0;
+    let result=grid.advance_cursor_with_component_visits::<&str>(grid.start_cursor::<&str>(&state,Some(12)).unwrap(),Some(12),
+        |_,_|Ok(vec![Fixed64::ONE,Fixed64::ONE]),|_,_,_|Ok(()),|_,_,_|{},|_,_,_|false,
+        ||{visits+=1;Ok(())}).unwrap();
+    assert_eq!(visits,3*4*state.len());assert_eq!(result.state,vec![Fixed64::from_i64(3);2]);
+    let mut visits=0;
+    let failure=grid.advance_cursor_with_component_visits::<&str>(grid.start_cursor::<&str>(&state,Some(12)).unwrap(),Some(12),
+        |_,_|Ok(vec![Fixed64::ONE,Fixed64::ONE]),|_,_,_|Ok(()),|_,_,_|{},|_,_,_|false,
+        ||{visits+=1;if visits==3{Err("visit limit")}else{Ok(())}}).unwrap_err();
+    assert_eq!(visits,3);
+    assert!(matches!(failure,Failure::Callback{step:0,stage:Stage::K3,cause:"visit limit"}));
+ }
+ #[test]
+ fn grid_cursor_preserves_absolute_event_and_observation_order_after_pauses() {
+    let grid=ForwardGrid::new(Fixed64::ZERO,Fixed64::from_i64(5),Fixed64::ONE).unwrap();
+    let initial=[Fixed64::ZERO];
+    let mut whole_samples=Vec::new();
+    let whole=grid.integrate_with_step_update(&initial,Some(20),|_,_|Ok::<_,()>(vec![Fixed64::ONE]),
+        |step,_,state| {if step%2==0 {state[0]=Fixed64::from_i64(10);} Ok(())},
+        |step,time,state|whole_samples.push((step,time,state.to_vec()))).unwrap();
+    let mut cursor=grid.start_cursor::<()>(&initial,Some(20)).unwrap();
+    let mut samples=vec![(0,cursor.time,cursor.state.clone())];
+    let mut pauses=0;
+    while cursor.steps<grid.count() {
+        cursor=grid.advance_cursor(cursor,Some(20),|_,_|Ok::<_,()>(vec![Fixed64::ONE]),
+            |step,_,state|{if step%2==0{state[0]=Fixed64::from_i64(10);} Ok(())},
+            |step,time,state|samples.push((step,time,state.to_vec())),|_,_,_|true).unwrap();
+        if cursor.steps<grid.count(){pauses+=1;}
+    }
+    assert_eq!(pauses,4);
+    assert_eq!(cursor,whole);
+    assert_eq!(samples,whole_samples);
+    let mut wrong=cursor.clone();
+    wrong.evaluations-=1;
+    assert!(matches!(grid.advance_cursor(wrong,Some(20),|_,_|Ok::<_,()>(vec![Fixed64::ONE]),
+        |_,_,_|Ok(()),|_,_,_|{},|_,_,_|false),Err(Failure::InvalidArgument)));
+ }
+
  #[test]
  fn forward_grid_checks_direction_and_exact_endpoints_at_full_raw_width() {
     let bit = Fixed64::from_raw_i64(1);

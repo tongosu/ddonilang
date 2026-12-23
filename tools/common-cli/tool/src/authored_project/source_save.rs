@@ -778,6 +778,216 @@ fn consumer(text:&str)->ProjectArtifact{
         assert_eq!(actual,["15/1","8/1"]);println!("R27_RECORDED_ORIGINAL_ACTUAL_OUTPUT={actual:?}");
     }
     #[test]
+    fn r27_recorded_original_preserves_empty_pin_set() {
+        let provider = original();
+        let mut snapshot = provider.source_snapshot.clone();
+        let source = snapshot.files.iter_mut().find(|file| file.path == "함수.ddn").unwrap();
+        source.text = concat!(
+            "(F=F, G=G) 드러냄.\n",
+            "(p:나눔수~에, q:나눔수~을) F:나눔수:셈씨 := { F <- p + q. }.\n",
+            "G:나눔수:셈씨 := { G <- (4,1) 나눔수. }.\n",
+        ).into();
+        let main = snapshot.files.iter_mut().find(|file| file.path == "main.ddn").unwrap();
+        main.text = main.text.replace("((r=(4,1) 나눔수) 함수.G)", "(() 함수.G)");
+        let provider = ProjectArtifact::create("v1-core-v25".into(), snapshot, String::new()).unwrap();
+        let provider = authored_project::open(provider.save().unwrap().as_bytes()).unwrap();
+        let ddl = DDL.replace("(金額:有理数~を) G:", "G:");
+        let mut surfaces = specs();
+        surfaces[1].pins.clear();
+        let export = provider.produce_public_callable_ddl(
+            &module(&provider), surfaces.clone(), &ddl, "関数.ddl",
+        ).unwrap();
+        let restored = PublicCallablePublicDdl::restore_recorded_original(
+            export.recorded_original_material().unwrap(),
+        ).unwrap();
+        let surface = restored.profile().surfaces().iter().find(|row| row.surface == "G").unwrap();
+        assert!(surface.pins.is_empty());
+
+        let call = CALL.replace("((金額=(4,1) 有理数) G)", "(() G)");
+        let consumer = consumer(&call);
+        let owner = Arc::new(restored.activate_for_consumer(
+            &consumer, consumer.authored_identity.modules[0].id.as_str(), "main.ddn",
+        ).unwrap());
+        let program = DdnProgram::from_public_callable_authored_source(&call, "main.ddn", owner).unwrap();
+        let input = ddonirang_core::InputSnapshot {
+            tick_id: 0, dt: ddonirang_core::Fixed64::from_i64(1), keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![],
+            frame_source: ddonirang_core::InputSource::Person, rng_seed: 0,
+        };
+        let result = DdnRunner::new(program, "실행").run_update(
+            &ddonirang_core::NuriWorld::new(), &input, &std::collections::HashMap::new(),
+        ).unwrap();
+        let output = result.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(output, ["15/1", "4/1"]);
+
+        let extra_pin = ddl.replace("\nG:", "\n(金額:有理数~を) G:");
+        assert!(provider.produce_public_callable_ddl(
+            &module(&provider), surfaces, &extra_pin, "関数.ddl",
+        ).is_err());
+    }
+    #[test]
+    fn r27_recorded_original_preserves_source_numeric_type() {
+        let original = original();
+        let mut snapshot = original.source_snapshot.clone();
+        let source = snapshot.files.iter_mut().find(|file| file.path == "함수.ddn").unwrap();
+        source.text = source.text.replace(
+            "(p:나눔수~에, q:나눔수~을) F:나눔수:셈씨 := { F <- p + q. }.",
+            "(p:수~에, q:수~을) F:수:셈씨 := { F <- p / q. }.",
+        );
+        let main = snapshot.files.iter_mut().find(|file| file.path == "main.ddn").unwrap();
+        main.text = main.text.replace("q=(3,1) 나눔수, p=(12,1) 나눔수", "q=3, p=12");
+        let provider = ProjectArtifact::create("v1-core-v25".into(), snapshot, String::new()).unwrap();
+        let provider = authored_project::open(provider.save().unwrap().as_bytes()).unwrap();
+        let mut surfaces = specs();
+        surfaces[0].surface = "刻秒換算".into();
+        surfaces[0].pins[0].1 = "が".into();
+        let ddl = DDL.replace(
+            "(金額:有理数~に, 税額:有理数~を) F:有理数:",
+            "(が:수~に, 税額:수~を) 刻秒換算:수:",
+        );
+        let issue = |text: &str| provider.produce_public_callable_ddl(
+            &module(&provider), surfaces.clone(), text, "関数.ddl",
+        );
+        let restored = PublicCallablePublicDdl::restore_recorded_original(
+            issue(&ddl).unwrap().recorded_original_material().unwrap(),
+        ).unwrap();
+        let err = issue(&ddl.replace("刻秒換算:수:", "刻秒換算:有理数:")).err().unwrap();
+        assert!(err.contains("E_DDL_PUBLIC_RESULT_TYPE"), "{err}");
+        let err = issue(&ddl.replace("税額:수", "税額:셈수")).err().unwrap();
+        assert!(err.contains("E_DDL_PUBLIC_PIN_OWNER"), "{err}");
+
+        let call = CALL.replace(
+            "(税額=(3,1) 有理数, 金額=(12,1) 有理数) F",
+            "(税額=3, か\u{3099}=12) 刻秒換算",
+        );
+        let consumer = consumer(&call);
+        let owner = Arc::new(restored.activate_for_consumer(
+            &consumer, consumer.authored_identity.modules[0].id.as_str(), "main.ddn",
+        ).unwrap());
+        let program = DdnProgram::from_public_callable_authored_source(&call, "main.ddn", owner).unwrap();
+        let input = ddonirang_core::InputSnapshot {
+            tick_id: 0, dt: ddonirang_core::Fixed64::from_i64(1), keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![],
+            frame_source: ddonirang_core::InputSource::Person, rng_seed: 0,
+        };
+        let result = DdnRunner::new(program, "실행").run_update(
+            &ddonirang_core::NuriWorld::new(), &input, &std::collections::HashMap::new(),
+        ).unwrap();
+        let output = result.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(output, ["4", "8/1"]);
+    }
+    #[test]
+    fn r27_recorded_original_keeps_big_integer_identity() {
+        let provider = original();
+        let mut snapshot = provider.source_snapshot.clone();
+        let provider_file = snapshot.files.iter_mut().find(|file| file.path == "함수.ddn").unwrap();
+        provider_file.text = provider_file.text.replace(
+            "(p:나눔수~에, q:나눔수~을) F:나눔수:셈씨",
+            "(p:바른수~에, q:바른수~을) F:바른수:셈씨",
+        );
+        let main = snapshot.files.iter_mut().find(|file| file.path == "main.ddn").unwrap();
+        main.text = main.text.replace("q=(3,1) 나눔수, p=(12,1) 나눔수", "q=3, p=12");
+        let provider = ProjectArtifact::create("v1-core-v25".into(), snapshot, String::new()).unwrap();
+        let provider = authored_project::open(provider.save().unwrap().as_bytes()).unwrap();
+        let ddl = DDL.replace(
+            "(金額:有理数~に, 税額:有理数~を) F:有理数:",
+            "(金額:바른수~に, 税額:바른수~を) F:바른수:",
+        );
+        let issue = |text: &str| provider.produce_public_callable_ddl(
+            &module(&provider), specs(), text, "関数.ddl",
+        );
+        let registered = issue(&ddl).unwrap();
+        let restored = PublicCallablePublicDdl::restore_recorded_original(
+            registered.recorded_original_material().unwrap(),
+        ).unwrap();
+        let call = CALL.replace("税額=(3,1) 有理数, 金額=(12,1) 有理数", "税額=3, 金額=12");
+        let consumer = consumer(&call);
+        let context = Arc::new(restored.activate_for_consumer(
+            &consumer, consumer.authored_identity.modules[0].id.as_str(), "main.ddn",
+        ).unwrap());
+        let program = DdnProgram::from_public_callable_authored_source(&call, "main.ddn", context).unwrap();
+        let input = ddonirang_core::InputSnapshot {
+            tick_id: 0, dt: ddonirang_core::Fixed64::from_i64(1), keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![],
+            frame_source: ddonirang_core::InputSource::Person, rng_seed: 0,
+        };
+        let result = DdnRunner::new(program, "실행").run_update(
+            &ddonirang_core::NuriWorld::new(), &input, &std::collections::HashMap::new(),
+        ).unwrap();
+        let output = result.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(output, ["15", "8/1"]);
+        assert!(issue(&ddl.replace("税額:바른수", "税額:나눔수"))
+            .err().unwrap().contains("E_DDL_PUBLIC_PIN_OWNER"));
+        assert!(issue(&ddl.replace("F:바른수", "F:나눔수"))
+            .err().unwrap().contains("E_DDL_PUBLIC_RESULT_TYPE"));
+    }
+    #[test]
+    fn r27_recorded_original_projects_actual_physical_constants() {
+        let provider = original();
+        let mut snapshot = provider.source_snapshot.clone();
+        let original_source = include_str!("../../../../../gaji/physical_constants/ddn/exports.ddn");
+        snapshot.files.iter_mut().find(|file| file.path == "함수.ddn").unwrap().text = original_source.into();
+        snapshot.files.iter_mut().find(|file| file.path == "main.ddn").unwrap().text =
+            concat!("(함수=함수) 쓰임.\n", "실행:움직씨 := { (() 함수.표준중력) 보여주기. }.\n").into();
+        let provider = ProjectArtifact::create("v1-core-v25".into(), snapshot, String::new()).unwrap();
+        let provider = authored_project::open(provider.save().unwrap().as_bytes()).unwrap();
+        let names = [
+            ("표준중력", "標準重力", "값"),
+            ("진공빛빠르기", "真空光速", "값"),
+            ("뉴턴중력상수", "万有引力定数", "有理数"),
+            ("자료정보", "資料情報", "묶음"),
+        ];
+        let surfaces = names.iter().map(|(source, surface, _)| PublicCallableSurfaceSpec {
+            public_name: (*source).into(), surface: (*surface).into(), pins: vec![],
+        }).collect::<Vec<_>>();
+        let mut ddl = "#!日本語\n".to_owned();
+        for (_, surface, result) in names {
+            ddl.push_str(&format!("{surface}:{result}:関数 :={{...}}.\n"));
+        }
+        let mut diagnostic = None;
+        let registered = provider.produce_public_callable_ddl_diagnostic(
+            &module(&provider), surfaces.clone(), &ddl, "constants.ddl", Some(&mut diagnostic),
+        ).unwrap_or_else(|error| {
+            let token = diagnostic.and_then(|row| row.span)
+                .and_then(|(start,end)| original_source.get(start..end));
+            panic!("{error}; source: {token:?}");
+        });
+        let restored = PublicCallablePublicDdl::restore_recorded_original(
+            registered.recorded_original_material().unwrap(),
+        ).unwrap();
+        assert_eq!(restored.profile().surfaces().len(), names.len());
+        assert!(restored.profile().surfaces().iter().all(|row| row.pins.is_empty()));
+
+        let wrong = ddl.replace("標準重力:값:", "標準重力:묶음:");
+        assert!(provider.produce_public_callable_ddl(
+            &module(&provider), surfaces, &wrong, "constants.ddl",
+        ).err().unwrap().contains("E_DDL_PUBLIC_RESULT_TYPE"));
+        let source = concat!(
+            "(함수=함수, 옮김=(대상말씨=\"日本語\", 대상판본=\"2\")) 쓰임.\n",
+            "실행:움직씨 := { (() 標準重力) 보여주기. (() 真空光速) 보여주기. }.\n",
+        );
+        let consumer = consumer(source);
+        let context = Arc::new(restored.activate_for_consumer(
+            &consumer, consumer.authored_identity.modules[0].id.as_str(), "main.ddn",
+        ).unwrap());
+        let program = DdnProgram::from_public_callable_authored_source(source, "main.ddn", context).unwrap();
+        let input = ddonirang_core::InputSnapshot {
+            tick_id: 0, dt: ddonirang_core::Fixed64::from_i64(1), keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![],
+            frame_source: ddonirang_core::InputSource::Person, rng_seed: 0,
+        };
+        let result = DdnRunner::new(program, "실행").run_update(
+            &ddonirang_core::NuriWorld::new(), &input, &std::collections::HashMap::new(),
+        ).unwrap();
+        let output = result.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(output, ["196133/20000@m/s^2", "299792458@m/s"]);
+    }
+
+    #[test]
     fn r27_recorded_original_refuses_swapped_catalog_profile_and_stale_source() {
         let export=make_export();let other=make_export();
         let mut record=export.recorded_original_material().unwrap();record.profile=other.profile().clone();
@@ -840,7 +1050,7 @@ pub(crate) fn inspect_public_callable_original(
     if facts.declarations().is_empty(){return Err("E_DDL_ORIGINAL_PUBLIC_EMPTY".into());}
     let mut definitions=Vec::new();
     for row in facts.declarations(){
-        let (seed, _) = super::public_surface::check_ddl_callable_shape(row).map_err(|error| {
+        let (seed, _) = facts.check_ddl_callable_shape(row).map_err(|error| {
             if let Some(source)=project.source_snapshot.files.iter().find(|file|file.path==row.source_path()) {
                 *diagnostic_out=error.source_diagnostic(row,&source.text);
             }
@@ -866,7 +1076,7 @@ pub(crate) fn prepare_public_callable_original_diagnostic(raw:&str,
     let strict:super::StrictValue=serde_json::from_str(raw).map_err(|_|"E_SOURCE_SAVE_REQUEST_FIELDS")?;
     let request:PublicCallableOriginalPrepareV4=serde_json::from_value(strict.0).map_err(|_|"E_SOURCE_SAVE_REQUEST_FIELDS")?;
     if request.original_project_json_utf8.len()>1_048_576||request.surfaces.is_empty()||request.surfaces.len()>128
-        ||request.ddl_source.text.len()>16_384||request.surfaces.iter().any(|row|row.pins.is_empty()||row.pins.len()>32){return Err("E_SOURCE_SAVE_REQUEST_LIMIT".into());}
+        ||request.ddl_source.text.len()>16_384||request.surfaces.iter().any(|row|row.pins.len()>32){return Err("E_SOURCE_SAVE_REQUEST_LIMIT".into());}
     bytes(&request.revision_hex,false)?;
     let original=super::open(request.original_project_json_utf8.as_bytes())?;
     let module=source_module(&original,&request.original_source_path)?;

@@ -34,7 +34,7 @@ use serde_json::{json, Map, Value as JsonValue};
 use crate::canon::CanonOutput;
 use crate::ddn_runtime::{
     formula_from_resource_value, formula_summary_parts, resolve_supported_source_profile,
-    DdnProgram, DdnRunner, SupportedSourceProfile, E_V1_CORE_RECURSION_UNSUPPORTED,
+    DdnProgram, DdnRunner, SupportedSourceProfile,
     V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
 };
 use crate::deterministic_debug::{
@@ -381,21 +381,38 @@ pub(crate) fn prepare_supported_source_for_execution_with_program(
     })
 }
 
+/// The generic compiler reports its validated input spans in source order.
+/// Keep both positions at the common compiler boundary for all consumers.
+pub(crate) fn generic_source_execution_diagnostic(
+    source: &str, path: &str, message: &str,
+) -> Option<ExecutionDiagnostic> {
+    let facts = crate::numeric_constraint_plan::generic_source_diagnostic(source, message)?;
+    let mut diagnostic = run_summary_diagnostic(facts.code, message.to_owned(), path, "source_type_check");
+    if let Some(primary) = facts.spans.last() {
+        diagnostic.span = Some((primary.start, primary.end));
+    }
+    if facts.spans.len() == 2 {
+        let related = &facts.spans[0];
+        let mut cause = run_summary_diagnostic(facts.code, message.to_owned(), path, "source_type_check");
+        cause.span = Some((related.start, related.end));
+        diagnostic.cause = Some(Box::new(cause));
+    }
+    Some(diagnostic)
+}
+
 // Preserve structured parser failures at the existing string-returning
 // DdnProgram boundary. Reparse only a rejected input, with the same explicit
 // epoch; never retry execution or route it through legacy preprocessing.
-fn supported_source_parse_diagnostic(
+pub(crate) fn supported_source_parse_diagnostic(
     source: &str, path: &str, message: &str,
 ) -> Option<ExecutionDiagnostic> {
-    if let Some(facts) = crate::numeric_constraint_plan::generic_source_diagnostic(source,message) {
-        let mut diagnostic=run_summary_diagnostic(facts.code,message.to_owned(),path,"source_type_check");
-        if let Some(primary)=facts.spans.last() { diagnostic.span=Some((primary.start,primary.end)); }
-        if facts.spans.len()==2 {
-            let related=&facts.spans[0];
-            let mut cause=run_summary_diagnostic(facts.code,message.to_owned(),path,"source_type_check");
-            cause.span=Some((related.start,related.end));
-            diagnostic.cause=Some(Box::new(cause));
-        }
+    const LEGACY_HEADER: &str = "E_FRONTDOOR_LEGACY_HEADER_FORBIDDEN";
+    if message.starts_with("E_FRONTDOOR_LEGACY_HEADER_FORBIDDEN ") {
+        return Some(run_summary_diagnostic(
+            LEGACY_HEADER, message.to_owned(), path, "source_ingress",
+        ));
+    }
+    if let Some(diagnostic) = generic_source_execution_diagnostic(source, path, message) {
         return Some(diagnostic);
     }
     let code=["E_TYPE_MISMATCH","E_CHECK_TYPE_MISMATCH","E_CHECK_TUPLE_SELECTION","E_CHECK_UNKNOWN_NAME",
@@ -614,7 +631,13 @@ pub struct NativeLogicalCheckpoint {
     pub committed_receipt:Vec<u8>,
     pub transaction_digest:[u8;32],
     pub summary:JsonValue,
+    pub logical_work_pause:Option<crate::logical_input_tape::LogicalWorkSliceOutcome>,
 }
+
+#[cfg(windows)]
+mod native_madi_archive;
+#[cfg(windows)]
+pub use native_madi_archive::{record_or_reopen_native_madi_archive, NativeMadiArchiveProgress};
 
 /// Explicit fresh authored execution and Native checkpoint. This never labels
 /// a restored execution as fresh, provisions an existing store implicitly,
@@ -625,14 +648,31 @@ pub fn record_authored_logical_project_native(
     parent:&[u8],revision:&[u8],storage_root:&std::path::Path,
     initialize_store:bool,expected_project_receipt:Option<&[u8]>,
 )->Result<NativeLogicalCheckpoint,String> {
+    record_authored_logical_project_native_with_pause(
+        authored,input,parent,revision,storage_root,initialize_store,expected_project_receipt,None,
+    )
+}
+
+/// Yield a sealed, uncommitted madi to an opt-in Native host. The callback
+/// returns to resume the same input, or fails before any project save.
+#[cfg(not(target_arch="wasm32"))]
+pub fn record_authored_logical_project_native_with_pause(
+    authored:&str,input:&crate::logical_input_tape::LogicalRecordRequest,
+    parent:&[u8],revision:&[u8],storage_root:&std::path::Path,
+    initialize_store:bool,expected_project_receipt:Option<&[u8]>,
+    on_pause:Option<&mut dyn FnMut(u64) -> Result<(), String>>,
+)->Result<NativeLogicalCheckpoint,String> {
     let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes())?;
     // Source admission issues an owner once. Readmission would create a
     // different source owner even when the authored text is byte-identical.
     let mut run=crate::unit_wire::resumable_complete_state::CheckpointedLogicalRunV1::fresh(
         &owned,input.binding.clone(),crate::ddn_runtime::default_age_target())
         .map_err(|failure|format!("E_PROJECT_RUNTIME_NATIVE: 저장·복원 확인 실패 ({failure:?})"))?;
-    for snapshot in &input.snapshots {run.step(snapshot)?;}
-    checkpoint_logical_project_native(&mut run,&owned,parent,revision,storage_root,initialize_store,expected_project_receipt)
+    let progress=match on_pause {
+        Some(host)=>run.step_work_slice_with_pause(&input.snapshots,host)?,
+        None=>run.step_work_slice(&input.snapshots)?,
+    };
+    checkpoint_logical_project_native(&mut run,&owned,parent,revision,storage_root,initialize_store,expected_project_receipt,progress)
 }
 
 /// Ordinary authored execution uses its own actual InputSnapshot supplier and
@@ -651,7 +691,7 @@ pub fn record_authored_general_project_native(
     let (receipt,digest)=persist_general_checkpoint_request(&raw,context.pesi().as_raw(),parent,
         storage_root,initialize_store,expected_project_receipt)?;
     let summary=crate::unit_wire::SnapshotJsonOwner::clone_from_value(run.summary()).into_parent_value();
-    Ok(NativeLogicalCheckpoint {saved_artifact,committed_receipt:receipt,transaction_digest:digest,summary})
+    Ok(NativeLogicalCheckpoint {saved_artifact,committed_receipt:receipt,transaction_digest:digest,summary,logical_work_pause:None})
 }
 
 #[cfg(not(target_arch="wasm32"))]
@@ -731,8 +771,8 @@ impl VerifiedGeneralNativeRun {
             complete::encode_general_predecessor(&self.receipts).map_err(reject)?,
             complete::encode_general_source_descriptor_with_receipts(&self.owned,&self.execution.runner,self.age,self.base,self.execution.next_tick,&self.receipts).map_err(reject)?];
         let pesi=*context.pesi().as_raw();
-        let world_bytes=if context.world_frame().is_some(){complete::encode_owned_world_candidate_with_source(self.execution.world.world(),&pesi,self.execution.next_tick,&self.owned)}
-            else{complete::encode_resource_only_world_candidate(self.execution.world.world(),&pesi,self.execution.next_tick)}.map_err(reject)?;
+        let world_bytes=if context.world_frame().is_some(){complete::encode_owned_world_candidate_with_source(self.execution.world.world(),&pesi,self.execution.next_tick,&self.owned,self.execution.runner.saved_tuple_restore_plan().as_ref())}
+            else{complete::encode_resource_only_world_candidate(self.execution.world.world(),&pesi,self.execution.next_tick,self.execution.runner.saved_tuple_restore_plan().as_ref())}.map_err(reject)?;
         let world=crate::unit_wire::check_complete_state_frame_v1(&world_bytes,&pesi).map_err(reject)?;
         let layout=crate::unit_wire::ResumableCompleteStateLayoutV2 {world,supplies:std::array::from_fn(|i|supplies[i].as_slice())};
         complete::rebuild_general_complete_state_source_candidate(&layout,context).map_err(reject)?;
@@ -773,7 +813,7 @@ pub fn resume_and_save_general_project_native(
     let raw=run.checkpoint_request(&context,revision,next_revision)?;
     let (committed_receipt,transaction_digest)=persist_general_checkpoint_request(&raw,context.pesi().as_raw(),revision,
         storage_root,false,Some(expected_project_receipt))?;
-    Ok(NativeLogicalCheckpoint {saved_artifact,committed_receipt,transaction_digest,summary})
+    Ok(NativeLogicalCheckpoint {saved_artifact,committed_receipt,transaction_digest,summary,logical_work_pause:None})
 }
 
 #[cfg(not(target_arch="wasm32"))]
@@ -1055,7 +1095,7 @@ struct NativeCustodyCommitParts {
 #[cfg(windows)]
 impl NativeCustodyCommitParts {
     fn finish(self,saved_artifact:String,summary:JsonValue)->NativeCustodyCheckpoint {
-        NativeCustodyCheckpoint{checkpoint:NativeLogicalCheckpoint{saved_artifact,summary,committed_receipt:self.receipt,transaction_digest:self.digest},
+        NativeCustodyCheckpoint{checkpoint:NativeLogicalCheckpoint{saved_artifact,summary,committed_receipt:self.receipt,transaction_digest:self.digest,logical_work_pause:None},
             grant_locator:self.locator,recovery_request:self.request,recovery_token:self.token}
     }
 }
@@ -1469,7 +1509,7 @@ fn rebuild_general_native_history_with_evidence(
         complete::rebuild_general_complete_state_source_candidate(&request.layout,&old_context).map_err(reject)?;
         let expected_descriptor=complete::encode_general_source_descriptor_with_receipts(owned,&run.execution.runner,
             run.age,run.base,run.execution.next_tick,&run.receipts).map_err(reject)?;
-        let world=complete::encode_owned_world_candidate_with_source(run.execution.world.world(),pesi,run.execution.next_tick,owned).map_err(reject)?;
+        let world=complete::encode_owned_world_candidate_with_source(run.execution.world.world(),pesi,run.execution.next_tick,owned,run.execution.runner.saved_tuple_restore_plan().as_ref()).map_err(reject)?;
         if request.layout.supplies[9]!=expected_descriptor
             || request.layout.supplies[8]!=complete::encode_general_predecessor(&run.receipts).map_err(reject)?
             || request.layout.supplies[4]!=complete::encode_general_processed_inputs(&run.rows,0,run.base).map_err(reject)?
@@ -1492,7 +1532,9 @@ fn checkpoint_logical_project_native(
     owned:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,
     parent:&[u8],revision:&[u8],storage_root:&std::path::Path,
     initialize_store:bool,expected_project_receipt:Option<&[u8]>,
+    progress:crate::logical_input_tape::LogicalWorkSliceOutcome,
 )->Result<NativeLogicalCheckpoint,String> {
+    use crate::logical_input_tape::LogicalWorkSliceOutcome;
     use crate::unit_wire::project_runtime_attachment as attachment;
     use crate::snapshot_v2_durable_transaction::native::SqliteAdapterV1;
     let reject=|failure|format!("E_PROJECT_RUNTIME_NATIVE: 저장·복원 확인 실패 ({failure:?})");
@@ -1515,7 +1557,11 @@ fn checkpoint_logical_project_native(
     let adapter=if initialize_store {SqliteAdapterV1::provision(storage_root)}else{SqliteAdapterV1::open_admitted(storage_root)}.map_err(reject)?;
     let committed_receipt=run.save_native_checkpoint(&request,&context,&adapter,expected_head.as_ref()).map_err(|failure|
         format!("E_PROJECT_RUNTIME_NATIVE: 저장·복원 확인 실패 (state={:?}, cause={:?})",failure.state,failure.cause))?;
-    Ok(NativeLogicalCheckpoint {saved_artifact,committed_receipt,transaction_digest,summary})
+    let logical_work_pause=match progress {
+        LogicalWorkSliceOutcome::Paused {..}=>Some(progress),
+        LogicalWorkSliceOutcome::Completed {..}=>None,
+    };
+    Ok(NativeLogicalCheckpoint {saved_artifact,committed_receipt,transaction_digest,summary,logical_work_pause})
 }
 
 /// Continue the restored execution and checkpoint it without reissuing a
@@ -1535,11 +1581,11 @@ pub fn resume_and_save_logical_project_native(
     let adapter=crate::snapshot_v2_durable_transaction::native::SqliteAdapterV1::open_admitted(storage_root).map_err(reject)?;
     let mut run=CheckpointedLogicalRunV1::restore_native_checkpoint(
         &adapter,transaction_digest,revision,&context,&input.binding).map_err(reject)?;
-    for snapshot in &input.snapshots {run.step(snapshot)?;}
+    let progress=run.step_work_slice(&input.snapshots)?;
     // No two adapters overlap on the store. The common save path freshly
     // rereads and CAS-checks the independently supplied project receipt.
     drop(adapter);
-    checkpoint_logical_project_native(&mut run,&owned,revision,next_revision,storage_root,false,Some(expected_project_receipt))
+    checkpoint_logical_project_native(&mut run,&owned,revision,next_revision,storage_root,false,Some(expected_project_receipt),progress)
 }
 
 /// Resume the existing RD-686 source-bound artifact, not an input recording.
@@ -1633,6 +1679,7 @@ fn resume_saved_project_artifact_with_general_result(
     let dt=input.dt;crate::input_receipt::validate_alpha_host_dt(dt)?;
     let mut world=staged.world;
     let mut display_outputs=crate::output_display::restore(&runtime)?;
+    let mut human_output_history=crate::output_display::restore_saved_history(&runtime,&display_outputs)?;
     if runtime.get("output_display").is_some() && runtime["output_display"]["world_state_hash"]!=current_state_hash(world.world()){
         return Err("E_OUTPUT_DISPLAY_SNAPSHOT: 표시 정보가 복원한 세계와 다릅니다.".into());
     }
@@ -1686,8 +1733,12 @@ fn resume_saved_project_artifact_with_general_result(
         let mut sink=ddonirang_core::signals::VecSignalSink::default();
         world.apply_patch(&output.patch,next_tick,&mut sink);
         if let (Some(collector),Some(prepared))=(result_collector.as_mut(),prepared_result){collector.commit(prepared)?;}
+        crate::output_display::record_rational_overrides(
+            &mut human_output_history, &output.display_outputs, &output.rational_outputs, true, |_| None,
+        );
         display_outputs.extend(output.display_outputs);
         crate::output_display::retain_current(&mut display_outputs,&serialize_world_resources(world.world()));
+        crate::output_display::retain_rational_overrides(&mut human_output_history,&display_outputs);
         public_observation_frames.value_mut().as_array_mut().unwrap().push(json!({"committed_madi":next_tick,"state_hash":current_state_hash(world.world()),
             "input_snapshot":serialize_input_snapshot(&frame,Some(input.rng_seed)),"public_observations":observations,
             "input_snapshot_sha256":crate::input_receipt::snapshot_sha256(&frame),"input_reads":output.input_reads,
@@ -1721,6 +1772,11 @@ fn resume_saved_project_artifact_with_general_result(
     result.value_mut()["public_observation_table_projection"]=observation_surface.table_projection.into_parent_value();
     crate::bogae_projection::attach(result.value_mut(),bogae_projection.as_deref());
     crate::output_display::attach(result.value_mut(),&display_outputs);
+    if !human_output_history.is_empty() {
+        result.value_mut()["human_output_display"] = crate::output_display::human_history_json(
+            result["state_hash"].as_str().ok_or("E_OUTPUT_DISPLAY_SNAPSHOT")?,
+            &display_outputs, &human_output_history);
+    }
     let last_input=actual_inputs.last().map(|row|serialize_input_snapshot(&row.input,Some(input.rng_seed)))
         .unwrap_or_else(||runtime["input"].clone());
     let mut saved_runtime=crate::unit_wire::SnapshotJsonOwner::from_value(
@@ -1737,7 +1793,8 @@ fn resume_saved_project_artifact_with_general_result(
         "consumed_keys_decimal":runner.consumed_keys_pressed().to_string()});
     crate::bogae_projection::attach(saved_runtime.value_mut(),bogae_projection.as_deref());
     crate::output_display::attach(saved_runtime.value_mut(),&display_outputs);
-    Ok((result.into_parent_value(),GeneralCompletedExecution {runner,world,next_tick,result:result_collector,saved_runtime:Some(saved_runtime)},actual_inputs))
+    crate::output_display::attach_saved_history(saved_runtime.value_mut(),&human_output_history)?;
+    Ok((result.into_parent_value(),GeneralCompletedExecution {runner,world,next_tick,result:result_collector,saved_runtime:Some(saved_runtime),human_output_history},actual_inputs))
 }
 
 pub fn execution_envelope_from_source(
@@ -1813,7 +1870,7 @@ fn execution_envelope_internal(
             source, source_path, ParseMode::Strict, profile, crate::ddn_runtime::default_age_target(),
         )
         .map_err(|failure| {
-            if failure.span.is_some() {
+            if failure.span.is_some() || failure.code == "E_STATIC_CALL_DEPTH_LIMIT" {
                 failure
             } else {
                 supported_source_parse_diagnostic(source, source_path, &failure.message)
@@ -1944,7 +2001,7 @@ pub(crate) fn run_summary_with_legacy_cli_trace(
         return Err("E_LEGACY_TRACE_MODEL_UNSUPPORTED: 모형은 옛 실행 trace를 만들지 않습니다".into());
     }
     run_summary_with_general_input_supplier(source,path,ticks,None,None,None,source_profile,tape,
-        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,initial,LegacyCliEvidence::Trace, None, None, None)
+        seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,initial,LegacyCliEvidence::Trace, None, None, None, None)
         .map_err(|error|error.to_json_value().to_string())
 }
 
@@ -1972,7 +2029,7 @@ pub(crate) fn run_doc_example_state_hash(source: &str, path: &str, seed: u64, ti
     let mut hash = None;
     run_summary_with_general_input_supplier(source,path,Some(ticks),None,None,None,None,None,
         seed,DEFAULT_UPDATE_NAME,None,false,None,None,None,None,None,None,None,None,None,
-        LegacyCliEvidence::StateHash(&mut hash), None, None, None).map_err(|error|error.to_json_value().to_string())?;
+        LegacyCliEvidence::StateHash(&mut hash), None, None, None, None).map_err(|error|error.to_json_value().to_string())?;
     hash.ok_or_else(|| "E_DOCTEST_STATE_HASH_MISSING".into())
 }
 
@@ -2010,7 +2067,7 @@ pub(crate) fn run_closed_project_default_summary(
         source, path, madi, None, None, Some(age), None, tape,
         seed, DEFAULT_UPDATE_NAME, None, false, None, None, None, None,
         None, None, None, None, initial, LegacyCliEvidence::ProjectConfig { age_source, solveplan, bogae, legacy_pack_display, legacy_error_display, warnings_out },
-        tape.map(|_| &mut latency), None, None,
+        tape.map(|_| &mut latency), None, None, None,
     ).map_err(|error| error.to_json_value().to_string())?;
     Ok((summary, latency.applied))
 }
@@ -2081,7 +2138,7 @@ pub(crate) fn run_legacy_v1_tape_latency<'a>(
         source, path, ticks, None, None, age_target, None, tape,
         seed, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None,
         None, None, None,
-        if legacy_trace { LegacyCliEvidence::Trace } else { LegacyCliEvidence::None }, Some(&mut latency), None, None,
+        if legacy_trace { LegacyCliEvidence::Trace } else { LegacyCliEvidence::None }, Some(&mut latency), None, None, None,
     ).map_err(|error| error.to_json_value().to_string())?;
     Ok((summary, latency.applied))
 }
@@ -2317,7 +2374,7 @@ pub fn run_summary_for_human_output(
     let summary = run_summary_with_general_input_supplier(
         source, file_path, requested_ticks, None, None, None, Some(profile),
         None, 0, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None, None,
-        None, None, LegacyCliEvidence::None, None, None, Some(&mut display),
+        None, None, LegacyCliEvidence::None, None, None, Some(&mut display), None,
     ).map_err(|error| error.to_json_value().to_string())?;
     Ok((summary, display))
 }
@@ -2370,7 +2427,7 @@ pub(crate) fn run_summary_from_linked_project_entry(
     run_summary_with_general_input_supplier(
         source, file_path, requested_ticks, project_asset_registry, None, None, Some(profile),
         None, 0, update_name, None, true, None, None, None, None, None, None, None, None,
-        None, LegacyCliEvidence::None, None, Some(entry), None,
+        None, LegacyCliEvidence::None, None, Some(entry), None, None,
     )
 }
 
@@ -2459,7 +2516,7 @@ pub fn run_summary_with_authored_bogae(
         None, 0, project_start.as_deref().unwrap_or(DEFAULT_UPDATE_NAME), None,
         project_start.is_some(), inputs.as_deref(),
         param_overrides, None, Some(artifact_json), None, owned.as_ref(), None, None,
-    None, LegacyCliEvidence::None, None, None, None).map_err(|error| error.to_json_value().to_string())
+    None, LegacyCliEvidence::None, None, None, None, None).map_err(|error| error.to_json_value().to_string())
 }
 
 /// Actual general-run input supplier. This is an in-process source-bound
@@ -2477,6 +2534,7 @@ struct GeneralCompletedExecution {
     result:Option<GeneralResultCollectorV1>,
     /// Actual continuation projection, not a reconstructed fresh-run summary.
     saved_runtime:Option<crate::unit_wire::SnapshotJsonOwner>,
+    human_output_history: BTreeMap<(u64, i64), String>,
 }
 impl GeneralCompletedExecution {
     fn export_continued_artifact(
@@ -2513,8 +2571,13 @@ impl GeneralCompletedExecution {
         // Same complete world gate as first checkpoint: never drop legacy lanes.
         let catalog=owned.registration().map(|registration|registration.saved_nominal_catalog(owned)).transpose()?;
         let world_bytes=crate::unit_wire::resumable_complete_state::encode_owned_world_candidate_with_source(
-            self.world.world(),issued.pesi().as_raw(),self.next_tick,owned)
+            self.world.world(),issued.pesi().as_raw(),self.next_tick,owned,self.runner.saved_tuple_restore_plan().as_ref())
             .map_err(|error|format!("E_PROJECT_RUNTIME_GENERAL_CHANNEL: {error:?}"))?;
+        let mut runtime = crate::unit_wire::SnapshotJsonOwner::clone_from_value(runtime);
+        crate::unit_wire::display_intent::attach_world_record(
+            runtime.value_mut().pointer_mut("/state/snapshot_v2").ok_or("E_PROJECT_RUNTIME_RESOURCE_SCHEMA")?,
+            self.world.world(),self.runner.saved_tuple_restore_plan().as_ref(),Some(owned))?;
+        let resources=runtime.pointer("/state/snapshot_v2/resources").ok_or("E_PROJECT_RUNTIME_RESOURCE_SCHEMA")?;
         let snapshot=crate::unit_wire::serialize_resource_snapshot_json(resources);
         if native_complete {
             let frame=crate::unit_wire::check_complete_state_frame_v1(&world_bytes,issued.pesi().as_raw())
@@ -2603,7 +2666,7 @@ impl GeneralSuccessfulInputPrefix {
     /// consumed rows, complete world, lifecycle/history and all work counters.
     /// Neither replay results nor user-visible success are published here.
     pub(crate) fn check_reconstructed_prefix(&self)->Result<(),String> {
-        let artifact=self.owned.project().save()?;
+        let artifact = self.owned.authored_artifact_json()?;
         let replayed=run_general_input_prefix_from_owned_with_subject(self.owned.clone(),&artifact,self.construction.requested_ticks,
             self.base_seed,self.construction.snapshots.as_deref(),self.construction.tape.as_ref(),self.construction.age,self.construction.subject_bootstrap.as_ref(),None)?;
         let reject=|section|format!("E_PROJECT_RUNTIME_GENERAL_REPLAY: 실제 성공 이력과 원 실행 문맥이 다릅니다 ({section})");
@@ -2615,6 +2678,7 @@ impl GeneralSuccessfulInputPrefix {
             ("source",self.source_rebuild_descriptor_supply().map_err(|error|reject(format!("source:{error:?}")))?
                 ==replayed.source_rebuild_descriptor_supply().map_err(|error|reject(format!("replay source:{error:?}")))?),
             ("keys",self.execution.runner.consumed_keys_pressed()==replayed.execution.runner.consumed_keys_pressed()),
+            ("output presentation",self.execution.human_output_history == replayed.execution.human_output_history),
             ("summary",self.summary.pretty_text().map_err(|_|reject("summary".into()))?
                 ==replayed.summary.pretty_text().map_err(|_|reject("replay summary".into()))?),
             ("history",crate::unit_wire::SnapshotJsonOwner::from_value(self.execution.runner.scene_history_snapshot()).compact_text()
@@ -2638,7 +2702,7 @@ impl GeneralSuccessfulInputPrefix {
         let issued = crate::project_snapshot_identity::current::issue_saved_project(&self.owned)
             .map_err(|_|Failure::InvalidInput)?;
         crate::unit_wire::resumable_complete_state::encode_owned_world_candidate_with_source(
-            self.execution.world.world(),issued.pesi().as_raw(),self.execution.next_tick,&self.owned)
+            self.execution.world.world(),issued.pesi().as_raw(),self.execution.next_tick,&self.owned,self.execution.runner.saved_tuple_restore_plan().as_ref())
     }
     pub(crate) fn export_saved_artifact(&self,parent:&[u8],revision:&[u8])->Result<String,String> {
         if self.execution.world.world().subject_world().is_some() {
@@ -2659,6 +2723,7 @@ impl GeneralSuccessfulInputPrefix {
         self.check_reconstructed_prefix()?;
         self.encode_world_frame().map_err(|error|format!("E_PROJECT_RUNTIME_GENERAL_CHANNEL: 누락 없는 세계 저장 공급이 필요합니다 ({error:?})"))?;
         let mut runtime = crate::unit_wire::SnapshotJsonOwner::clone_from_value(&self.summary["engine_state"]);
+        crate::output_display::attach_saved_history(runtime.value_mut(), &self.execution.human_output_history)?;
         // F5-GA[RESTORED_PREFIX] This private prefix summary is created only by the shared run builder with Object/state/snapshot_v2 Object; it has no mutable summary accessor. check_reconstructed_prefix above also compares the complete freshly rebuilt summary before this clone.
         runtime.value_mut()["schema"] = "seamgrim.engine_response.v0".into();
         runtime.value_mut()["runner_input_history"] = json!({"schema":"ddn.runner_input_history.v1",
@@ -2678,6 +2743,9 @@ impl GeneralSuccessfulInputPrefix {
             }
             for key in ["run_id","source_identity","revision_identity"] { object.remove(key); }
         }
+        crate::unit_wire::display_intent::attach_world_record(
+            runtime.value_mut().pointer_mut("/state/snapshot_v2").ok_or("E_PROJECT_RUNTIME_RESOURCE_SCHEMA")?,
+            self.execution.world.world(),self.execution.runner.saved_tuple_restore_plan().as_ref(),Some(&self.owned))?;
         let resources = crate::unit_wire::serialize_resource_snapshot_json(
             runtime.pointer("/state/snapshot_v2/resources").ok_or("E_PROJECT_RUNTIME_RESOURCE_SCHEMA")?);
         crate::unit_wire::project_runtime_attachment::encode_saved_runtime_artifact_with_frame(
@@ -2695,6 +2763,12 @@ pub(crate) fn run_authored_general_input_prefix(
         crate::ddn_runtime::default_age_target())
 }
 mod execution_branch_owner;
+mod ordinary_madi_archive;
+#[cfg(windows)]
+pub use ordinary_madi_archive::{NativeOrdinaryArchiveProgress, run_ordinary_native_archive};
+#[cfg(windows)]
+pub const ORDINARY_NATIVE_ARCHIVE_INPUT_LIMIT: usize = crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT + 9 + 100_000;
+
 mod general_execution;
 pub use general_execution::run_summary_from_source_with_initial_state;
 use general_execution::*;
@@ -2742,11 +2816,44 @@ impl std::io::Write for JsonByteCounter {
     }
 }
 
-fn serialized_json_byte_count(value: &JsonValue) -> Result<usize, serde_json::Error> {
+pub(crate) fn serialized_json_byte_count(value: &JsonValue) -> Result<usize, serde_json::Error> {
     // 영수증은 같은 UTF-8 직렬화 바이트 수를 요구하지만 결과 버퍼는 필요 없다.
     let mut counter = JsonByteCounter::default();
     crate::unit_wire::write_compact_json(&mut counter, value)?;
     Ok(counter.bytes)
+}
+
+/// Count the exact UTF-8 response, including every copy of its own receipt.
+/// Only the small receipt is re-encoded as the decimal byte count converges.
+pub(crate) fn seal_result_artifact_receipt(
+    payload: &mut JsonValue,
+    meter: &mut crate::work_cost::WorkCostMeter,
+    source_path: &str,
+) -> Result<usize, String> {
+    let temporary = payload.get("temporary_committed_summary").is_some();
+    payload["work_cost_receipt"] = JsonValue::Null;
+    let copies = if temporary { 2 } else { 1 };
+    let serialize_error = |error: serde_json::Error| format!("E_RESULT_ARTIFACT_SERIALIZE: {error}");
+    let outside = serialized_json_byte_count(payload).map_err(serialize_error)?
+        .checked_sub(copies * 4).ok_or("E_RESULT_ARTIFACT_SERIALIZE: 영수증 크기")?;
+    loop {
+        let receipt = json!(meter.receipt());
+        let receipt_bytes = serialized_json_byte_count(&receipt).map_err(serialize_error)?;
+        let bytes = receipt_bytes.checked_mul(copies).and_then(|n| outside.checked_add(n))
+            .ok_or("E_RESULT_ARTIFACT_SERIALIZE: 결과 크기")?;
+        if meter.receipt().counters.result_artifact_bytes == bytes as u64 {
+            if temporary {
+                payload["temporary_committed_summary"]["work_cost_receipt"] = receipt.clone();
+            }
+            payload["work_cost_receipt"] = receipt;
+            return Ok(bytes);
+        }
+        meter.set_result_artifact_bytes(bytes).map_err(|failure| {
+            let mut diagnostic = execution_error_diagnostic(failure.into(), source_path);
+            diagnostic.phase = "resource_commit";
+            diagnostic.to_json_value().to_string()
+        })?;
+    }
 }
 
 fn validate_model_oneshot_ticks(requested_ticks: Option<u32>) -> Result<(), String> {
@@ -2873,6 +2980,29 @@ fn model_run_summary_from_source(
     source: &str,
     file_path: &str,
     project_asset_registry: Option<Arc<ProjectAssetRegistry>>,
+    standard_limits: Option<crate::work_cost::StandardResourceLimitsV1>,
+) -> Result<JsonValue, ExecutionDiagnostic> {
+    crate::model_runtime::finish_model_future(model_run_summary_async(
+        source, file_path, project_asset_registry, standard_limits,
+    ))
+}
+
+pub(crate) async fn model_run_summary_async(
+    source: &str,
+    file_path: &str,
+    project_asset_registry: Option<Arc<ProjectAssetRegistry>>,
+    standard_limits: Option<crate::work_cost::StandardResourceLimitsV1>,
+) -> Result<JsonValue, ExecutionDiagnostic> {
+    model_run_summary_controlled_async(source, file_path, project_asset_registry, standard_limits, None, None).await
+}
+
+pub(crate) async fn model_run_summary_controlled_async(
+    source: &str,
+    file_path: &str,
+    project_asset_registry: Option<Arc<ProjectAssetRegistry>>,
+    standard_limits: Option<crate::work_cost::StandardResourceLimitsV1>,
+    capture: Option<crate::model_runtime::slice_archive::ModelArchiveSlot>,
+    resume: Option<crate::model_runtime::slice_archive::ModelResumePacket>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
     if project_asset_registry.is_some() {
         return Err(run_summary_diagnostic(
@@ -2884,8 +3014,9 @@ fn model_run_summary_from_source(
     }
     let evidence_path = crate::logical_source_path::for_evidence(file_path)
         .map_err(|message| run_summary_diagnostic("E_PROJECT_SOURCE_PATH", message, file_path, "source_ingress"))?;
-    let execution = crate::model_runtime::execute_source_with_source_file(source, file_path)
-        .map_err(|err| model_execution_diagnostic(err, source))?;
+    let mut product = crate::model_runtime::execute_source_controlled_async(source, file_path, standard_limits, capture, resume)
+        .await.map_err(|err| model_execution_diagnostic(err, source))?;
+    let execution = std::mem::take(&mut product.report);
     let canonical_ddn = execution
         .get("canonical_ddn")
         .and_then(JsonValue::as_str)
@@ -3030,11 +3161,11 @@ fn model_run_summary_from_source(
         "model_execution": execution,
         "model_execution_envelope": execution_envelope,
     });
-    Ok(json!({
+    let mut summary = json!({
         "schema": "ddn.ddonirang_tool.shared_run_summary.v1",
         "runtime_schema": crate::model_runtime::MODEL_EXECUTION_SCHEMA,
         "update_name": "model-oneshot",
-        "source_path": file_path,
+        "source_path": evidence_path,
         "canonical_ddn": canonical_ddn,
         "preprocessed_source": source,
         "configured_ticks": 1,
@@ -3066,7 +3197,9 @@ fn model_run_summary_from_source(
         "meta_lines": 0,
         "model_execution": execution,
         "work_cost_receipt": work_cost_receipt,
-    }))
+    });
+    product.seal_summary(&mut summary).map_err(|err| model_execution_diagnostic(err, source))?;
+    Ok(summary)
 }
 
 fn model_execution_diagnostic(

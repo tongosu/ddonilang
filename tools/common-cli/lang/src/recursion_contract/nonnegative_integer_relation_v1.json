@@ -1,0 +1,20 @@
+{
+  "rd": "RD-439",
+  "relationId": "rd439.nonnegative_integer_strict_decrease",
+  "relationVersion": 1,
+  "domain": {
+    "kind": "integer",
+    "minimumInclusive": 0
+  },
+  "comparison": {
+    "left": "newPinValue",
+    "operator": "<",
+    "right": "previousPinValue"
+  },
+  "wellFoundedness": "0 이상 정수의 엄격한 감소 사슬은 무한히 지속할 수 없다.",
+  "omittedRelation": {
+    "binding": "thisRelationAndVersion",
+    "automaticRegistrySearch": false,
+    "rejectNonIntegerPin": true
+  }
+}

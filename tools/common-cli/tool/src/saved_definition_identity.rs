@@ -136,8 +136,8 @@ fn issue_saved_start_impl(
         let mut program=checked.canonical_program().clone();
         // Compilation-local node provenance comes from the actual checked
         // Definition/Pin bindings; a same-spelled consumer symbol is not removed.
-        let imported=public.compiler_context().bindings().iter().map(|row|row.original.id).collect::<std::collections::BTreeSet<_>>();
-        program.items.retain(|TopLevelItem::SeedDef(seed)|!imported.contains(&seed.id));
+        let provider = public.compiler_context();
+        program.items.retain(|TopLevelItem::SeedDef(seed)| !provider.is_original_callable(seed.id));
         program
     }else if sources.saved().j1_profile().is_some(){
         let mut program=sources.parse_prepared_program()?;

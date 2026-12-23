@@ -1,8 +1,10 @@
+import { currentDisplayLocale, uiMessage } from './display_locale.js';
 import { courseName } from './screen_r1_course_names.mjs';
 import { mountWebReleaseNotice } from './web_release_notice.mjs';
 import { markShelfWorkOpened, readShelfWork, shelfSnapshot, storeShelfWork } from './web_shelf_store.mjs';
 
 const query = new URLSearchParams(location.search);
+query.delete('ui');
 const practice = /^([1-4])(?:-(경제|수학|게임))?$/u.exec(query.get('fix') ?? '');
 const inquiry = query.get('inquiry') === '1';
 const courseInquiry = /^([1-4])-(물리|경제|수학|게임)$/u.exec(query.get('compare') ?? '');
@@ -20,30 +22,40 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
 
   const shelfLink = document.createElement('a');
   shelfLink.href = './web_shelf.html';
-  shelfLink.textContent = '보관함';
+  shelfLink.textContent = uiMessage('shelf.title');
+  shelfLink.dataset.displayKey = 'shelf.title';
   shelfLink.dataset.sgButton = 'secondary';
   const tools = document.createElement('div');
   tools.className = 'sg-launch';
   const buttons = document.createElement('div');
   buttons.className = 'sg-launch-buttons';
-  buttons.append(first, shelfLink);
+  buttons.append(first, document.querySelector('[data-testid=cleanup-open-file]'), shelfLink);
   const help = document.createElement('div');
   help.className = 'sg-launch-help';
   help.append(document.querySelector('[data-testid=cleanup-startup-notice]'), document.querySelector('.sg-browse-more'));
   tools.append(buttons, help);
   heading.after(tools);
   const layout = document.querySelector('[data-testid=workbench-layout]');
-  if (layout) mountWebReleaseNotice({anchor: layout, version: '__SEAMGRIM_WEB_RELEASE_SHA256__',
+  if (layout) mountWebReleaseNotice({anchor: layout, version: '234d4348aa36f9acdd2ff84727575dfd982a7836b1ee3794c69e6f74e2265ffa',
     readEditable: () => readEditable() ? readCurrent() : null});
 
   const menu = document.querySelector('.project-more-actions');
   const archive = document.createElement('button');
   archive.type = 'button';
-  archive.textContent = '보관함에 넣기';
+  archive.textContent = uiMessage('shelf.archive');
+  archive.dataset.displayKey = 'shelf.archive';
   const browseShelf = shelfLink.cloneNode(true);
   browseShelf.target = '_blank';
   browseShelf.rel = 'noopener';
   menu.append(archive, browseShelf);
+  const paintShelfLinks = () => {
+    const href = './web_shelf.html?ui=' + encodeURIComponent(currentDisplayLocale());
+    shelfLink.href = browseShelf.href = href;
+    shelfLink.textContent = browseShelf.textContent = uiMessage('shelf.title');
+    archive.textContent = uiMessage('shelf.archive');
+  };
+  document.addEventListener('ddn-display-locale-change', paintShelfLinks);
+  paintShelfLinks();
 
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
@@ -53,12 +65,16 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
     if (archive.disabled) return;
     archive.disabled = true;
     status.hidden = false;
+    let attemptedProfile = '';
     try {
       const { title, snapshot } = readCurrent();
+      attemptedProfile = snapshot.profile;
       const row = await storeShelfWork(title, snapshot);
-      status.textContent = `‘${row.name}’ 원문을 이 브라우저에 보관했습니다.`;
+      status.textContent = uiMessage('shelf.archived', {name: row.name});
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = attemptedProfile === 'v1-core-v25-ja-base-r1'
+        ? String(error.message) + ' · ' + uiMessage('shelf.saveToDevice')
+        : error.message;
     } finally {
       archive.disabled = false;
     }
@@ -83,7 +99,7 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
     await openWork(row.name, shelfSnapshot(row.snapshot));
     if (shelfId !== null) {
       try { await markShelfWorkOpened(shelfId); }
-      catch { status.hidden = false; status.textContent = '작품을 열었습니다. 최근 연 순서는 갱신하지 못했습니다.'; }
+      catch { status.hidden = false; status.textContent = uiMessage('shelf.recentFailed'); }
     }
     if (courseInquiry && shelfId === null) {
       document.querySelector('[data-temp="count"]').value = courseInquiry[1]==='3'?'3':'1';

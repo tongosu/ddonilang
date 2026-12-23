@@ -874,6 +874,8 @@ fn parse_program(
                 }
                 definitions.insert(func.clone(), ("view".into(), seed.span));
                 relation.view_definition = Some(func.clone());
+            } else if func == ddonirang_lang::stdlib::builtin_registry::표준보기_막대 {
+                bar::validate_registration(program, view)?;
             } else if !matches!(func.as_str(), "표준보기.장면" | "표준보기.결과표") {
                 return Err(fail("해소할 수 없는 typed 보기 생성자입니다"));
             }
@@ -1804,6 +1806,30 @@ mod tests {
         assert!(authored_project::operate("relocate", &request.to_string()).is_err());
         assert_eq!(original.save().unwrap(), sealed);
     }
+    #[test]
+    fn registered_bar_side_uses_checked_observation_and_unit() {
+        let source = r#"(이름: "미리", 받은양: 5@kg) 내보임.
+기본 := (보기=(() 표준보기.결과표)) 표준보개.으뜸.
+곁 := (보기=((열들=차림[관찰.이름,관찰.받은양],단위="kg",이름="받은 물") 표준보기.막대),자리=#오른쪽) 표준보개.곁.
+짜임 := (관계들=차림[기본,곁]) 표준보개.짜임."#;
+        let registered = project(source).register_bogae("앱", "main.ddn", "짜임", true).unwrap();
+        let artifact = registered.save().unwrap();
+        let reopened = authored_project::open(artifact.as_bytes()).unwrap();
+        assert_eq!(reopened.save().unwrap(), artifact);
+        let run = crate::runtime_surface::run_summary_with_authored_bogae(
+            source, "main.ddn", Some(1), "v1-core-v25", &artifact, None, None,
+        ).unwrap();
+        let projection = &run["bogae_projection"];
+        assert_eq!(projection["persistent_identity"], true);
+        let relations = projection["candidates"][0]["artifact"]["relations"].as_array().unwrap();
+        assert_eq!(relations.len(), 2);
+        assert_eq!(relations[1]["kind"], "side");
+        assert!(project(&source.replace("단위=\"kg\"", "단위=\"m\""))
+            .register_bogae("앱", "main.ddn", "짜임", true).unwrap_err().contains("E_BOGAE_BAR_UNIT_MISMATCH"));
+        assert!(project(&source.replace("관찰.받은양", "관찰.없는열"))
+            .register_bogae("앱", "main.ddn", "짜임", true).is_err());
+    }
+
     #[test]
     fn one_file_lifecycle_keeps_v2_ids_and_rejects_implicit_rename_activation() {
         let source="기본 := (보기=(() 표준보기.결과표)) 표준보개.으뜸. 짜임 := (관계들=차림[기본]) 표준보개.짜임.";

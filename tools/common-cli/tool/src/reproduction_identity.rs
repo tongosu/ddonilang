@@ -11,6 +11,7 @@ pub(crate) fn engine() -> Value {
         "schema": "ddn.reproduction.engine.v1",
         "source_sha256": env!("DDN_RUNTIME_SOURCE_SHA256"),
         "numeric_profile": crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE,
+        "work_cost_table": crate::work_cost::WORK_COST_TABLE,
         "unicode": {
             "nfc": format!("{}.{}.{}", nfc.0, nfc.1, nfc.2),
             "grapheme": format!("{}.{}.{}", grapheme.0, grapheme.1, grapheme.2),
@@ -35,8 +36,17 @@ fn checkpoint_engine() -> Value {
 }
 
 pub(crate) fn verify_checkpoint_engine(manifest: &Value) -> Result<(), String> {
-    if manifest["schema"] != CHECKPOINT_SCHEMA || manifest["engine"] != checkpoint_engine() {
+    let expected = checkpoint_engine();
+    if manifest["schema"] == CHECKPOINT_SCHEMA
+        && manifest["engine"]["work_cost_table"] != expected["work_cost_table"]
+    {
+        return Err("E_REPRODUCTION_WORK_COST_TABLE: 저장할 때 사용한 작업량 비용표 판 또는 내용이 다릅니다. 이전 판에서 저장한 작품입니다. 원본은 바뀌지 않았습니다. 저장할 때 쓴 판에서는 열 수 있습니다.".into());
+    }
+    if manifest["schema"] != CHECKPOINT_SCHEMA {
         return Err("E_REPRODUCTION_ENGINE: 저장할 때 사용한 실행기·Unicode·수치 판과 다릅니다".into());
+    }
+    if manifest["engine"] != expected {
+        return Err("E_REPRODUCTION_ENGINE: 저장할 때 사용한 실행기·Unicode·수치 판과 다릅니다. 이전 판에서 저장한 작품입니다. 원본은 바뀌지 않았습니다. 저장할 때 쓴 판에서는 열 수 있습니다.".into());
     }
     let features = manifest["required_features"].as_array()
         .ok_or("E_REPRODUCTION_FEATURES: 사용한 기능 목록을 읽을 수 없습니다")?;
@@ -119,6 +129,36 @@ fn registered(kind: &str, source: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_rejects_cost_table_change_even_when_engine_source_matches() {
+        let current = json!({
+            "schema": CHECKPOINT_SCHEMA,
+            "engine": checkpoint_engine(),
+            "required_features": [],
+        });
+        verify_checkpoint_engine(&current).unwrap();
+        for (key, value) in [("revision", json!(0)), ("content_sha256", json!("0".repeat(64)))] {
+            let mut changed = current.clone();
+            changed["engine"]["work_cost_table"][key] = value;
+            let error = verify_checkpoint_engine(&changed).unwrap_err();
+            assert!(error.starts_with("E_REPRODUCTION_WORK_COST_TABLE:"));
+            assert!(error.contains("원본은 바뀌지 않았습니다. 저장할 때 쓴 판에서는 열 수 있습니다."));
+        }
+    }
+
+    #[test]
+    fn checkpoint_engine_mismatch_explains_previous_version() {
+        let mut saved = json!({
+            "schema": CHECKPOINT_SCHEMA,
+            "engine": checkpoint_engine(),
+            "required_features": [],
+        });
+        saved["engine"]["source_sha256"] = json!("0".repeat(64));
+        let error = verify_checkpoint_engine(&saved).unwrap_err();
+        assert!(error.starts_with("E_REPRODUCTION_ENGINE:"));
+        assert!(error.contains("원본은 바뀌지 않았습니다. 저장할 때 쓴 판에서는 열 수 있습니다."));
+    }
 
     #[test]
     fn checkpoint_features_require_only_used_capabilities() {

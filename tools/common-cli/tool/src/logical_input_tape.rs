@@ -1,6 +1,7 @@
 //! Alpha2 logical input tape. One shared codec; no physical-key fallback.
 //! Channel identities must be supplied by the admitted execution contract.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use ddonirang_core::Nuri;
 
 use ddonirang_core::input::{
     LogicalChannelKind, LogicalInputEvent, LogicalInputEventKind, LogicalInputQuery,
@@ -107,6 +108,18 @@ pub fn snapshot_digest(input: &LogicalSnapshot) -> Result<String, String> {
     let bytes = serde_json::to_vec(input)
         .map_err(|_| error("E_LOGICAL_INPUT_ENCODING", "입력 정본화에 실패했습니다"))?;
     Ok(hex::encode(digest(SNAPSHOT_DOMAIN, &bytes)))
+}
+
+/// Bind the channel contract, accepted event order and previous held input
+/// supplied by the owner of this logical query.
+pub(crate) fn slice_input_digest(
+    binding: &LogicalInputBinding,
+    snapshot_digest: &str,
+    initial_held: Option<&BTreeMap<String, bool>>,
+) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(&(binding, snapshot_digest, initial_held))
+        .map_err(|_| error("E_LOGICAL_INPUT_ENCODING", "실행조각의 논리 입력을 봉인할 수 없습니다"))?;
+    Ok(digest(b"ddn.logical_input_slice.v1\0", &bytes))
 }
 
 pub fn query(
@@ -342,6 +355,39 @@ pub struct LogicalRecordRequest {
     pub snapshots: Vec<LogicalSnapshot>,
 }
 
+/// Local return at an accepted-madi boundary. No uncommitted result or next
+/// input is admitted when this outcome reports a pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LogicalWorkSliceOutcome {
+    Completed { consumed: usize },
+    Paused { consumed: usize, next_madi: u64 },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum LogicalMadiProgress {
+    Paused { next_madi: u64 },
+    Completed { result: serde_json::Value },
+}
+
+struct PendingLogicalMadi {
+    input_digest: String,
+    pause: crate::ddn_runtime::LogicalMadiPause,
+}
+
+/// Single-use continuation owned by the issuing host. A detached encoding
+/// needs its independently retained seal and a reconstructed committed prefix.
+mod madi_handoff;
+
+pub(crate) use madi_handoff::{LogicalMadiSeal, MadiPacket, MadiPacketKind, ORDINARY_CAPSULE_LIMIT, ORDINARY_PAYLOAD_LIMIT, ORDINARY_DOMAIN};
+
+pub(crate) struct LogicalMadiHandoff {
+    parent: [u8; 32],
+    instance: Vec<u8>,
+    pending: PendingLogicalMadi,
+}
+
 /// One incremental execution path for live hosts, file recording and replay.
 /// A rejected madi leaves the preceding accepted world intact and permanently
 /// aborts this session; it cannot subsequently mint a complete success seal.
@@ -358,8 +404,11 @@ pub struct LogicalInputSession {
     core_inputs: Vec<ddonirang_core::InputSnapshot>,
     receipts: Vec<serde_json::Value>,
     failure: Option<String>,
+    pending_madi: Option<PendingLogicalMadi>,
+    handed_off_madi: bool,
     last_bogae_projection: Option<serde_json::Value>,
     display_outputs: Vec<crate::output_display::OutputDisplay>,
+    human_output_history: BTreeMap<(u64, i64), String>,
     last_observation_table: Option<serde_json::Value>,
     observation_frames: Vec<serde_json::Value>,
 }
@@ -466,15 +515,153 @@ impl LogicalInputSession {
             result_emissions:Default::default(),
             result_evidence_required:false,
             runner: crate::ddn_runtime::DdnRunner::new(program, "매마디").with_bogae_activation(),
-            world, frames: Vec::new(), core_inputs: Vec::new(), receipts: Vec::new(), failure: None,
+            world, frames: Vec::new(), core_inputs: Vec::new(), receipts: Vec::new(), failure: None, pending_madi: None, handed_off_madi: false,
             last_bogae_projection: None, last_observation_table: None,
             display_outputs: Vec::new(),
+            human_output_history: BTreeMap::new(),
             observation_frames: Vec::new(),
         })
     }
 
     pub fn step(&mut self, input: &LogicalSnapshot) -> Result<serde_json::Value, String> {
         self.step_expected(input, None)
+    }
+
+    pub(crate) fn poll_work_madi(&mut self, input: &LogicalSnapshot) -> Result<LogicalMadiProgress, String> {
+        use crate::ddn_runtime::LogicalMadiPoll;
+        if self.failure.is_some() {
+            return Err(error("E_LOGICAL_INPUT_SESSION_ABORTED", "중단된 실행은 다시 시작해야 합니다"));
+        }
+        self.require_madi_owner()?;
+        let input_digest = snapshot_digest(input)?;
+        if self.pending_madi.as_ref().is_some_and(|pending| pending.input_digest != input_digest) {
+            return Err(error("E_LOGICAL_INPUT_PENDING_MADI", "일시정지한 마디와 같은 입력을 다시 넣어 주세요"));
+        }
+        let settled = self.validate_madi_input(input)?;
+        let pause = self.pending_madi.take().map(|pending| pending.pause);
+        let progress = self.runner.poll_logical_madi(
+            self.world.world(), &self.binding, input, &HashMap::new(), Some(&self.settled),
+            pause.as_ref(),
+        );
+        match progress {
+            Ok(LogicalMadiPoll::Paused(pause)) => {
+                self.pending_madi = Some(PendingLogicalMadi { input_digest, pause });
+                Ok(LogicalMadiProgress::Paused { next_madi: input.madi })
+            }
+            Ok(LogicalMadiPoll::Complete(completed)) => {
+                let (output, receipt, core_input) = *completed;
+                let result = self.commit_logical_output(input, None, settled, output, receipt, core_input);
+                if let Err(reason) = &result { self.failure = Some(reason.clone()); }
+                result.map(|result| LogicalMadiProgress::Completed { result })
+            }
+            Err(reason) => {
+                self.failure = Some(reason.clone());
+                Err(reason)
+            }
+        }
+    }
+
+    fn has_pending_madi(&self) -> bool { self.pending_madi.is_some() }
+
+    fn require_madi_owner(&self) -> Result<(), String> {
+        if self.handed_off_madi {
+            return Err(error("E_LOGICAL_INPUT_MADI_HANDED_OFF", "진행 중인 마디를 다른 실행기에 넘겼습니다"));
+        }
+        Ok(())
+    }
+
+    fn madi_parent_digest(&self) -> Result<[u8; 32], String> {
+        use sha2::{Digest, Sha256};
+        let parent = (
+            "ddn.logical-madi-parent.v1",
+            &self.binding,
+            &self.frames,
+            self.world.world().state_hash().as_bytes().to_owned(),
+            self.reconstructed_work_cost(),
+        );
+        let mut digest = Sha256::new();
+        serde_json::to_writer(&mut digest, &parent)
+            .map_err(|_| error("E_LOGICAL_INPUT_MADI_PARENT", "마디의 확정 상태를 묶을 수 없습니다"))?;
+        Ok(digest.finalize().into())
+    }
+
+    pub(crate) fn hand_off_madi(&mut self, instance: &[u8]) -> Result<LogicalMadiHandoff, String> {
+        self.require_madi_owner()?;
+        let parent = self.madi_parent_digest()?;
+        let pending = self.pending_madi.take().ok_or_else(||
+            error("E_LOGICAL_INPUT_PENDING_MADI", "넘길 일시정지 마디가 없습니다"))?;
+        self.handed_off_madi = true;
+        Ok(LogicalMadiHandoff { parent, instance: instance.to_vec(), pending })
+    }
+
+    pub(crate) fn accept_madi_handoff(
+        &mut self, instance: &[u8], supply: &mut Option<LogicalMadiHandoff>,
+    ) -> Result<(), String> {
+        self.require_madi_boundary()?;
+        let incoming = supply.as_ref().ok_or_else(||
+            error("E_LOGICAL_INPUT_MADI_HANDED_OFF", "이미 사용한 마디 이어가기입니다"))?;
+        if self.failure.is_some() || incoming.instance != instance || incoming.parent != self.madi_parent_digest()? {
+            return Err(error("E_LOGICAL_INPUT_MADI_PARENT", "봉인한 마디와 재열기한 실행 상태가 다릅니다"));
+        }
+        self.pending_madi = supply.take().map(|incoming| incoming.pending);
+        Ok(())
+    }
+
+    pub(crate) fn require_madi_boundary(&self) -> Result<(), String> {
+        self.require_madi_owner()?;
+        if self.has_pending_madi() {
+            return Err(error("E_LOGICAL_INPUT_PENDING_MADI", "일시정지한 마디를 먼저 이어가야 합니다"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn step_work_slice(
+        &mut self, inputs: &[LogicalSnapshot],
+    ) -> Result<LogicalWorkSliceOutcome, String> {
+        self.step_work_slice_with_pause(inputs, None)
+    }
+
+    // At a committed boundary the next madi may renew an exhausted slice.
+    // Count only renewals after entering that madi as internal pauses.
+    pub(crate) fn work_slice_before_madi(&self) -> u64 {
+        self.runner.ordinary_slice_renewals()
+            .saturating_add(u64::from(self.work_slice_boundary_reached()))
+    }
+
+    pub(crate) fn work_slice_boundary_reached(&self) -> bool {
+        self.runner.ordinary_slice_boundary_reached()
+    }
+
+    pub(crate) fn work_slice_finished_after_madi(&self, before: u64) -> bool {
+        self.work_slice_boundary_reached() || self.runner.ordinary_slice_renewals() > before
+    }
+
+    pub(crate) fn step_work_slice_with_pause(
+        &mut self, inputs: &[LogicalSnapshot], mut on_pause: Option<&mut dyn FnMut(u64) -> Result<(), String>>,
+    ) -> Result<LogicalWorkSliceOutcome, String> {
+        if self.failure.is_some() {
+            return Err(error("E_LOGICAL_INPUT_SESSION_ABORTED", "중단된 실행은 다시 시작해야 합니다"));
+        }
+        self.require_madi_boundary()?;
+        for (index, input) in inputs.iter().enumerate() {
+            let before = self.work_slice_before_madi();
+            let result = if let Some(host) = on_pause.as_deref_mut() {
+                loop {
+                    match self.poll_work_madi(input)? {
+                        LogicalMadiProgress::Paused { next_madi } => host(next_madi)?,
+                        LogicalMadiProgress::Completed { result } => break result,
+                    }
+                }
+            } else {
+                self.step_expected(input, None)?
+            };
+            drop(crate::unit_wire::SnapshotJsonOwner::from_value(result));
+            let consumed = index + 1;
+            if consumed < inputs.len() && self.work_slice_finished_after_madi(before) {
+                return Ok(LogicalWorkSliceOutcome::Paused { consumed, next_madi: self.frames.len() as u64 });
+            }
+        }
+        Ok(LogicalWorkSliceOutcome::Completed { consumed: inputs.len() })
     }
 
     /// Private reconstruction ingress: retain the saved-source runner and its
@@ -508,8 +695,9 @@ impl LogicalInputSession {
             result_emissions:Default::default(),
             result_evidence_required:false,
             result_original_start:None,
-            frames:Vec::new(),core_inputs:Vec::new(),receipts:Vec::new(),failure:None,
-            last_bogae_projection:None,display_outputs:Vec::new(),last_observation_table:None,observation_frames:Vec::new()})
+            frames:Vec::new(),core_inputs:Vec::new(),receipts:Vec::new(),failure:None,pending_madi:None,handed_off_madi:false,
+            last_bogae_projection:None,display_outputs:Vec::new(),human_output_history:BTreeMap::new(),
+            last_observation_table:None,observation_frames:Vec::new()})
     }
 
     /// Replay in this private staging session, using the same commit path and
@@ -528,7 +716,10 @@ impl LogicalInputSession {
     }
 
     pub(crate) fn reject_input(&mut self, reason: String) {
-        if self.failure.is_none() { self.failure = Some(reason); }
+        if self.failure.is_none() {
+            self.pending_madi = None;
+            self.failure = Some(reason);
+        }
     }
 
     fn step_expected(&mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>)
@@ -537,6 +728,7 @@ impl LogicalInputSession {
         if self.failure.is_some() {
             return Err(error("E_LOGICAL_INPUT_SESSION_ABORTED", "중단된 실행은 다시 시작해야 합니다"));
         }
+        self.require_madi_boundary()?;
         let result = self.prepare_and_commit(input, expected);
         if let Err(reason) = &result {
             self.failure = Some(reason.clone());
@@ -544,10 +736,17 @@ impl LogicalInputSession {
         result
     }
 
-    fn prepare_and_commit(&mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>)
-        -> Result<serde_json::Value, String>
-    {
-        use ddonirang_core::{Nuri, VecSignalSink};
+    fn prepare_and_commit(
+        &mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>,
+    ) -> Result<serde_json::Value, String> {
+        let settled = self.validate_madi_input(input)?;
+        let (output, receipt, core_input) = self.runner.run_update_logical_retaining_input(
+            self.world.world(), &self.binding, input, &HashMap::new(), Some(&self.settled),
+        )?;
+        self.commit_logical_output(input, expected, settled, output, receipt, core_input)
+    }
+
+    fn validate_madi_input(&self, input: &LogicalSnapshot) -> Result<BTreeMap<String, bool>, String> {
         if input.madi != self.frames.len() as u64 {
             return Err(error(
                 "E_LOGICAL_INPUT_ORDER",
@@ -578,8 +777,14 @@ impl LogicalInputSession {
                 "사건과 눌린 상태가 다릅니다",
             ));
         }
-        let (output, receipt, core_input) =
-            self.runner.run_update_logical_retaining_input(self.world.world(), &self.binding, input, &std::collections::HashMap::new(), Some(&self.settled))?;
+        Ok(settled)
+    }
+
+    fn commit_logical_output(
+        &mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>, settled: BTreeMap<String, bool>,
+        output: crate::ddn_runtime::DdnRunOutput, receipt: serde_json::Value, core_input: ddonirang_core::InputSnapshot,
+    ) -> Result<serde_json::Value, String> {
+        use ddonirang_core::VecSignalSink;
         self.world.world().validate_typed_resource_patch(&output.patch)
             .map_err(|reason|format!("E_RESULT_WORLD_PATCH_REJECTED: {reason}"))?;
         let pending_outputs=self.result_emissions.prepare_madi(output.result_emissions,input.madi)?;
@@ -627,9 +832,14 @@ impl LogicalInputSession {
         });
         crate::bogae_projection::attach(&mut result, bogae_projection.as_ref());
         self.result_emissions.commit_madi(pending_outputs)?;
+        crate::output_display::record_rational_overrides(
+            &mut self.human_output_history, &output.display_outputs, &output.rational_outputs, true, |_| None,
+        );
         self.display_outputs.extend(output.display_outputs);
         crate::output_display::retain_current(&mut self.display_outputs, &result["resources"]);
+        crate::output_display::retain_rational_overrides(&mut self.human_output_history, &self.display_outputs);
         crate::output_display::attach(&mut result, &self.display_outputs);
+        self.attach_human_output_history(&mut result);
         crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_projection);
         self.last_bogae_projection = bogae_projection;
         crate::unit_wire::clear_retained_json_option(&mut self.last_observation_table);
@@ -721,6 +931,7 @@ impl LogicalInputSession {
         });
         crate::bogae_projection::attach(&mut summary, self.last_bogae_projection.as_ref());
         crate::output_display::attach(&mut summary, &self.display_outputs);
+        self.attach_human_output_history(&mut summary);
         if let Some(table) = &self.last_observation_table { summary["public_observation_table_projection"] = table.clone(); }
         if let Some(failure) = &self.failure {
             summary["outcome"] = serde_json::json!("ABORTED");
@@ -729,9 +940,36 @@ impl LogicalInputSession {
         summary
     }
 
+    fn attach_human_output_history(&self, payload: &mut serde_json::Value) {
+        if !self.human_output_history.is_empty() {
+            let state_hash = payload["state_hash"].as_str().expect("logical output state hash");
+            payload["human_output_display"] = crate::output_display::human_history_json(
+                state_hash, &self.display_outputs, &self.human_output_history);
+        }
+    }
+
+    pub(crate) fn check_saved_output_history(&self, payload: &serde_json::Value) -> Result<(), String> {
+        // Old checkpoints can recreate presentations from the independently
+        // checked source/input prefix. A new saved record must match that replay.
+        if payload.get("saved_output_presentation_schema").is_none()
+            && payload.get("saved_output_presentation").is_none() {
+            return Ok(());
+        }
+        let rows = crate::output_display::restore(payload)?;
+        let human = crate::output_display::restore_saved_history(payload, &rows)?;
+        if rows != self.display_outputs || human != self.human_output_history {
+            return Err(error("E_OUTPUT_DISPLAY_SNAPSHOT", "저장한 출력 표시 이력과 재실행한 이력이 다릅니다"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn committed_world(&self) -> &ddonirang_core::platform::NuriWorld {
         use ddonirang_core::Nuri;
         self.world.world()
+    }
+
+    pub(crate) fn saved_tuple_restore_plan(&self) -> Option<crate::ddn_runtime::SavedTupleRestorePlan> {
+        self.runner.saved_tuple_restore_plan()
     }
 
     pub(crate) fn check_durable_view_history(&self) -> Result<(), &'static str> {
@@ -741,7 +979,7 @@ impl LogicalInputSession {
     /// The same existing runtime/resource carrier used by ordinary product
     /// exports. Continuation authority still comes from the complete-state
     /// prefix/checkpoint gates, not this display/JSON projection.
-    pub(crate) fn saved_runtime_carrier(&self)->Result<(String,String),String> {
+    pub(crate) fn saved_runtime_carrier(&self,owner:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1)->Result<(String,String),String> {
         let start=self.runner.configured_saved_start().ok_or("E_RESUME_EXECUTION_STATE_UNSUPPORTED")?;
         let next=self.resume_boundary_next_tick(start)?;
         self.check_durable_view_history()?;
@@ -749,10 +987,15 @@ impl LogicalInputSession {
             crate::unit_wire::SnapshotJsonOwner::clone_from_value(row).into_parent_value()).collect();
         let mut snapshot=crate::runtime_surface::runtime_state_snapshot(&self.world,frames,next);
         snapshot["scene_history"]=self.runner.scene_history_snapshot();
+        crate::unit_wire::display_intent::attach_world_record(&mut snapshot, self.world.world(),self.runner.saved_tuple_restore_plan().as_ref(),Some(owner))?;
         let resources=crate::unit_wire::SnapshotJsonOwner::clone_from_value(&snapshot["resources"]).compact_text();
         let mut runtime=crate::unit_wire::SnapshotJsonOwner::from_value(self.summary());
         runtime.value_mut()["schema"]="seamgrim.engine_response.v0".into();
         runtime.value_mut()["state"]=serde_json::json!({"snapshot_v2":snapshot});
+        // The private record is separately bound to the actual output log.
+        // Do not store a second copy of the human-only read projection.
+        runtime.value_mut().as_object_mut().expect("logical runtime object").remove("human_output_display");
+        crate::output_display::attach_saved_history(runtime.value_mut(), &self.human_output_history)?;
         Ok((runtime.compact_text(),resources))
     }
 
@@ -775,6 +1018,7 @@ impl LogicalInputSession {
             || self.reconstructed_work_cost()!=other.reconstructed_work_cost()
             || self.committed_world().state_hash()!=other.committed_world().state_hash()
             || self.display_outputs!=other.display_outputs
+            || self.human_output_history!=other.human_output_history
             || !same_rows(&self.receipts,&other.receipts)
             || !same_rows(&self.observation_frames,&other.observation_frames)
             || !same_optional(&self.last_bogae_projection,&other.last_bogae_projection)
@@ -805,6 +1049,7 @@ impl LogicalInputSession {
     }
 
     pub fn seal(&self) -> Result<Vec<u8>, String> {
+        self.require_madi_boundary()?;
         if self.failure.is_some() {
             return Err(error("E_LOGICAL_INPUT_SESSION_ABORTED", "중단된 실행은 성공 기록을 저장할 수 없습니다"));
         }
@@ -878,18 +1123,25 @@ mod tests {
     #[test]
     fn b3_result_identity_is_not_a_state_hash_alias() {
         use crate::replay_evidence::ResultPreimageV1;
-        let capture=|source:&str|{
-            let input=request(source,false);
-            let mut session=LogicalInputSession::new(source,input.binding).unwrap();
+        let capture = |initial_rng| {
+            let source = "(매마디)마다 { 1 보여주기. }.";
+            let mut input = request(source, false);
+            input.binding.initial_rng = initial_rng;
+            let mut session = LogicalInputSession::new(source, input.binding).unwrap();
             session.step(&input.snapshots[0]).unwrap();
-            let result=ResultPreimageV1::capture(session.borrow_result_boundary().unwrap()).unwrap();
+            let result = ResultPreimageV1::capture(session.borrow_result_boundary().unwrap()).unwrap();
             assert!(result.canonical_bytes().starts_with(b"DDN-WO23-RESULT-V1\0\0\x01\x04"));
-            (crate::runtime_surface::current_state_hash(session.committed_world()),result.digest_label())
+            (
+                crate::runtime_surface::current_state_hash(session.committed_world()),
+                session.accepted_output_content().unwrap(),
+                result.digest_label(),
+            )
         };
-        let integer=capture("(매마디)마다 { 1 보여주기. }.");
-        let approximate=capture("(매마디)마다 { 1.0 보여주기. }.");
-        assert_eq!(integer.0,approximate.0,"same legacy output/world content");
-        assert_ne!(integer.1,approximate.1,"the original result types differ");
+        let first = capture(7);
+        let second = capture(8);
+        assert_eq!(first.0, second.0, "same committed world");
+        assert_eq!(first.1, second.1, "same canonical output");
+        assert_ne!(first.2, second.2, "the original RNG evidence differs");
     }
 
     #[test]
@@ -951,6 +1203,37 @@ mod tests {
         assert_eq!(session.accepted_output_content().unwrap(),0u64.to_be_bytes());
         assert_eq!(crate::runtime_surface::current_state_hash(session.committed_world()),world);
         assert!(session.frames.is_empty());
+    }
+
+    #[test]
+    fn logical_output_presentation_is_bound_to_actual_replay_and_commit() {
+        let source="(매마디)마다 { 차림[0.5, 1/2] 보여주기. 9 보여주기. }.";
+        let input=request(source,false);
+        let mut run=LogicalInputSession::new(source,input.binding.clone()).unwrap();
+        let first=run.step(&input.snapshots[0]).unwrap();
+        assert_eq!(first["human_output_display"]["rows"][0]["text"],"차림[0.5, 1/2]");
+        let before=run.summary();
+        let mut saved=before.clone();
+        crate::output_display::attach_saved_history(&mut saved,&run.human_output_history).unwrap();
+        run.check_saved_output_history(&saved).unwrap();
+        let mut forged=before.clone();
+        let mut wrong=run.human_output_history.clone();
+        wrong.insert((0,1),"차림[1/2, 1/2]".into());
+        // The record has a newly computed valid hash and the same world.
+        // Replaying the admitted source still rejects its changed display.
+        crate::output_display::attach_saved_history(&mut forged,&wrong).unwrap();
+        assert!(run.check_saved_output_history(&forged).is_err());
+        let mut missing=saved.clone();
+        missing.as_object_mut().unwrap().remove("saved_output_presentation");
+        assert!(run.check_saved_output_history(&missing).is_err());
+        assert_eq!(run.summary(),before);
+        let mut replayed=LogicalInputSession::new(source,input.binding).unwrap();
+        replayed.step(&input.snapshots[0]).unwrap();
+        replayed.check_saved_output_history(&saved).unwrap();
+        let next=LogicalSnapshot{madi:1,held:run.settled.clone(),events:vec![]};
+        assert_eq!(run.step(&next).unwrap(),replayed.step(&next).unwrap());
+        assert_eq!(run.summary()["human_output_display"]["rows"].as_array().unwrap().len(),2);
+        assert_eq!(run.summary(),replayed.summary());
     }
 
     #[test]
@@ -1461,6 +1744,195 @@ mod tests {
     }
 
     #[test]
+    fn polled_logical_madi_never_publishes_pending_input_or_output() {
+        use crate::work_cost::StandardResourceLimitsV1;
+        let source = "매마디:움직씨 := { 2 보여주기. 3 보여주기. (4 + 5) 보여주기. }.";
+        let request = request(source, false);
+        let input = &request.snapshots[0];
+        let create = || {
+            let mut session = LogicalInputSession::new(source, request.binding.clone()).unwrap();
+            let mut program = crate::ddn_runtime::DdnProgram::from_v25_source(source, "logical-input.ddn").unwrap();
+            program.prepare_temporary_logical_execution().unwrap();
+            session.runner = crate::ddn_runtime::DdnRunner::new(program, "매마디").with_bogae_activation()
+                .with_standard_resource_limits(StandardResourceLimitsV1 {
+                    slice_work_cost: 2, ..StandardResourceLimitsV1::CANDIDATE
+                });
+            session
+        };
+        let mut direct = create();
+        let expected = direct.step(input).unwrap();
+        let mut polled = create();
+        let initial = polled.summary();
+        let initial_cost = polled.reconstructed_work_cost();
+        assert!(matches!(polled.poll_work_madi(input).unwrap(), LogicalMadiProgress::Paused { next_madi: 0 }));
+        assert!(polled.has_pending_madi());
+        assert_eq!(polled.summary(), initial);
+        assert_eq!(polled.reconstructed_work_cost(), initial_cost);
+        assert!(polled.committed_input_receipts().is_empty());
+        assert!(polled.seal().err().unwrap().contains("E_LOGICAL_INPUT_PENDING_MADI"));
+
+        let mut wrong = input.clone();
+        wrong.events.clear();
+        assert!(polled.poll_work_madi(&wrong).err().unwrap().contains("E_LOGICAL_INPUT_PENDING_MADI"));
+        assert!(polled.step(input).err().unwrap().contains("E_LOGICAL_INPUT_PENDING_MADI"));
+        assert!(polled.has_pending_madi());
+
+        let mut handoff = Some(polled.hand_off_madi(b"original instance").unwrap());
+        assert!(polled.poll_work_madi(input).err().unwrap().contains("E_LOGICAL_INPUT_MADI_HANDED_OFF"));
+        assert!(polled.step_work_slice(&[]).err().unwrap().contains("E_LOGICAL_INPUT_MADI_HANDED_OFF"));
+        let mut reopened = create();
+        assert!(reopened.accept_madi_handoff(b"another instance", &mut handoff).is_err());
+        assert_eq!(reopened.summary(), initial);
+        reopened.accept_madi_handoff(b"original instance", &mut handoff).unwrap();
+        assert!(handoff.is_none());
+        drop(polled);
+        let mut polled = reopened;
+        let mut finished = None;
+        for _ in 0..40 {
+            match polled.poll_work_madi(input).unwrap() {
+                LogicalMadiProgress::Paused { next_madi } => {
+                    assert_eq!(next_madi, 0);
+                    assert_eq!(polled.summary(), initial);
+                    assert!(polled.committed_input_receipts().is_empty());
+                }
+                LogicalMadiProgress::Completed { result } => { finished = Some(result); break; }
+            }
+        }
+        assert_eq!(finished.unwrap(), expected);
+        assert!(!polled.has_pending_madi());
+        assert_eq!(polled.summary(), direct.summary());
+        assert_eq!(polled.reconstructed_work_cost(), direct.reconstructed_work_cost());
+        assert_eq!(polled.committed_input_receipts().len(), 1);
+    }
+
+    #[test]
+    fn logical_work_slice_stops_before_next_input_and_reopens_the_accepted_prefix() {
+        use crate::ddn_runtime::{DdnProgram, DdnRunner};
+        use crate::work_cost::StandardResourceLimitsV1;
+
+        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. (사건들) 길이 보여주기. }.";
+        let mut request = request(source, false);
+        assert_eq!(request.snapshots.len(), 1);
+        for madi in 1..3 {
+            request.snapshots.push(LogicalSnapshot {
+                madi, events: vec![], held: request.snapshots[0].held.clone(),
+            });
+        }
+        for (limits, expected_consumed) in [
+            (StandardResourceLimitsV1 { slice_committed_madi: 2, ..StandardResourceLimitsV1::CANDIDATE }, 2),
+            (StandardResourceLimitsV1 { slice_work_cost: 1, ..StandardResourceLimitsV1::CANDIDATE }, 1),
+            (StandardResourceLimitsV1 { slice_external_events: 1, ..StandardResourceLimitsV1::CANDIDATE }, 1),
+        ] {
+            let new_session = || {
+                let mut session = LogicalInputSession::new(source, request.binding.clone()).unwrap();
+                let mut program = DdnProgram::from_v25_source(source, "logical-input.ddn").unwrap();
+                program.prepare_temporary_logical_execution().unwrap();
+                session.runner = DdnRunner::new(program, "매마디").with_bogae_activation().with_standard_resource_limits(limits);
+                session
+            };
+            let mut whole = new_session();
+            for input in &request.snapshots { whole.step(input).unwrap(); }
+            let mut sliced = new_session();
+            assert_eq!(sliced.step_work_slice(&request.snapshots).unwrap(), LogicalWorkSliceOutcome::Paused {
+                consumed: expected_consumed, next_madi: expected_consumed as u64,
+            });
+            assert_eq!(sliced.reconstructed_work_cost().counters.committed_madi, expected_consumed as u64);
+            assert_eq!(sliced.reconstructed_work_cost().counters.external_events, 2);
+            let prefix = sliced.seal().unwrap();
+            let mut restored = new_session();
+            restored.replay_sealed_prefix(&prefix).unwrap();
+            assert_eq!(restored.reconstructed_work_cost(), sliced.reconstructed_work_cost());
+            for input in &request.snapshots[expected_consumed..] {
+                assert_eq!(restored.step_work_slice(std::slice::from_ref(input)).unwrap(),
+                    LogicalWorkSliceOutcome::Completed { consumed: 1 });
+            }
+            assert_eq!(restored.seal().unwrap(), whole.seal().unwrap());
+            assert_eq!(restored.summary(), whole.summary());
+            assert_eq!(restored.reconstructed_work_cost(), whole.reconstructed_work_cost());
+        }
+    }
+
+    #[test]
+    fn logical_madi_reuses_budget_across_commits_and_protected_handoffs() {
+        use crate::ddn_runtime::{DdnProgram, DdnRunner};
+        use crate::work_cost::StandardResourceLimitsV1;
+        let source=format!("(매마디)마다 {{ {} }}.","(2 + 3) 보여주기. ".repeat(24));
+        let mut request=request(&source,false);
+        for madi in 1..3 {
+            request.snapshots.push(LogicalSnapshot {madi,events:vec![],held:request.snapshots[0].held.clone()});
+        }
+        let inputs=&request.snapshots;
+        let mut measured=LogicalInputSession::new(&source,request.binding.clone()).unwrap();
+        measured.step(&inputs[0]).unwrap();
+        let first=measured.reconstructed_work_cost().counters.work_cost;
+        measured.step(&inputs[1]).unwrap();
+        let second=measured.reconstructed_work_cost().counters.work_cost-first;
+        let bound=first.max(second)+first.min(second)/2;
+        assert!(first<bound&&second<bound&&first+second>bound);
+        let limits=StandardResourceLimitsV1 {slice_work_cost:bound,..StandardResourceLimitsV1::CANDIDATE};
+        let fresh=||{
+            let mut session=LogicalInputSession::new(&source,request.binding.clone()).unwrap();
+            let mut program=DdnProgram::from_v25_source(&source,"logical-input.ddn").unwrap();
+            program.prepare_temporary_logical_execution().unwrap();
+            session.runner=DdnRunner::new(program,"매마디").with_bogae_activation().with_standard_resource_limits(limits);
+            session
+        };
+        let mut direct=fresh();
+        direct.step(&inputs[0]).unwrap();
+        assert_eq!(direct.runner.ordinary_slice_renewals(),0);
+        direct.step(&inputs[1]).unwrap();
+        assert_eq!(direct.runner.ordinary_slice_renewals(),1);
+        direct.step(&inputs[2]).unwrap();
+        let mut polled=fresh();
+        assert!(matches!(polled.poll_work_madi(&inputs[0]).unwrap(),LogicalMadiProgress::Completed{..}));
+        let prefix=polled.seal().unwrap();
+        let parent=polled.summary();
+        let parent_cost=polled.reconstructed_work_cost();
+        assert!(matches!(polled.poll_work_madi(&inputs[1]).unwrap(),LogicalMadiProgress::Paused{next_madi:1}));
+        assert_eq!(polled.summary(),parent);
+        assert_eq!(polled.reconstructed_work_cost(),parent_cost);
+        let mut handoff=Some(polled.hand_off_madi(b"logical-combined").unwrap());
+        let mut restored=fresh();
+        restored.replay_sealed_prefix(&prefix).unwrap();
+        restored.accept_madi_handoff(b"logical-combined",&mut handoff).unwrap();
+        assert!(matches!(restored.poll_work_madi(&inputs[1]).unwrap(),LogicalMadiProgress::Completed{..}));
+        assert_eq!(restored.runner.ordinary_slice_renewals(),1);
+        restored.step(&inputs[2]).unwrap();
+        let mut batch=fresh();
+        assert_eq!(batch.step_work_slice(inputs).unwrap(),LogicalWorkSliceOutcome::Paused{consumed:2,next_madi:2});
+        assert_eq!(batch.runner.ordinary_slice_renewals(),1);
+        assert_eq!(batch.step_work_slice(&inputs[2..]).unwrap(),LogicalWorkSliceOutcome::Completed{consumed:1});
+        for candidate in [&restored,&batch] {
+            assert_eq!(candidate.summary(),direct.summary());
+            assert_eq!(candidate.seal().unwrap(),direct.seal().unwrap());
+            assert_eq!(candidate.reconstructed_work_cost(),direct.reconstructed_work_cost());
+        }
+    }
+
+    #[test]
+    fn logical_external_events_count_once_across_reads_and_replay() {
+        let source = r#"(매마디)마다 {
+            순서 <- () 입력사상.사건들.
+            다시 <- () 입력사상.사건들.
+        }."#;
+        let input = request(source, false);
+        let mut direct = LogicalInputSession::new(source, input.binding.clone()).unwrap();
+        assert_eq!(direct.reconstructed_work_cost().counters.external_events, 0);
+        for snapshot in &input.snapshots {
+            direct.step(snapshot).unwrap();
+        }
+        let count = input.snapshots.iter().map(|snapshot| snapshot.events.len() as u64).sum::<u64>();
+        assert_eq!(count, 2);
+        let receipt = direct.reconstructed_work_cost();
+        assert_eq!(receipt.counters.external_events, count);
+        let sealed = direct.seal().unwrap();
+        let mut reopened = LogicalInputSession::new(source, input.binding).unwrap();
+        reopened.replay_sealed_prefix(&sealed).unwrap();
+        assert_eq!(reopened.reconstructed_work_cost(), receipt);
+        assert_eq!(reopened.summary(), direct.summary());
+    }
+
+    #[test]
     fn authored_query_executes_ordered_events_and_replays_real_bytes() {
         let source = r#"(매마디)마다 {
             계산값 <- 2.
@@ -1657,9 +2129,17 @@ mod tests {
 
     #[test]
     fn live_failed_madi_preserves_accepted_prefix_but_cannot_continue_or_seal() {
-        // Keep both branches in the same explicit numeric family so the
-        // intended second-madi division failure reaches the runtime owner.
-        let source = "(매마디)마다 { 값 <- 6.0. 사건들 <- () 입력사상.사건들. 사건들마다 { { 사건들.채널 == \"곱함\" }이면 { 값 <- 1.0 / 0.0. }. }. }. 짜임 := (관계들=차림[(보기=(() 표준보기.결과표)) 표준보개.으뜸]) 표준보개.짜임. (값:값) 내보임.";
+        let source = r#"
+            채비 { 값:바른수 := 6. }.
+            (매마디)마다 {
+                사건들 <- () 입력사상.사건들.
+                사건들마다 {
+                    { 사건들.채널 == "곱함" }이면 { 값 <- 1 % 0. }.
+                }.
+            }.
+            짜임 := (관계들=차림[(보기=(() 표준보기.결과표)) 표준보개.으뜸]) 표준보개.짜임.
+            (값:값) 내보임.
+        "#;
         let mut request = request(source, false);
         request.snapshots[0].events.truncate(1);
         request.snapshots[0].held.insert("곱함".into(), false);
@@ -1671,7 +2151,8 @@ mod tests {
                 ordinal: 0, channel: "곱함".into(), event: EventKind::Press,
             }], held: BTreeMap::from([("더함".into(), true), ("곱함".into(), true)]),
         };
-        assert!(live.step(&failing).is_err());
+        let error = live.step(&failing).unwrap_err();
+        assert!(error.contains("0으로 나눌 수 없습니다"), "{error}");
         let after = live.summary();
         assert_eq!(before["bogae_projection"]["status"], "ready");
         for key in ["state_hash", "resources", "frames", "input_receipts", "madi_count", "bogae_projection", "public_observation_table_projection"] {

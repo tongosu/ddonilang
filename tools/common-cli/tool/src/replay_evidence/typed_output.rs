@@ -6,7 +6,7 @@ use ddonirang_lang::runtime::Value;
 
 pub(super) const MAX_STAGED_BYTES: usize = 134_217_728;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct StagedOutputV1 {
     pub(super) madi: u64,
     pub(super) type_bytes: Vec<u8>,
@@ -50,6 +50,24 @@ impl StagedResultEmissionsV1 {
     }
 
     pub(crate) fn len(&self)->usize { self.rows.len() }
+
+    pub(crate) fn encode_paused(&self) -> Option<Vec<u8>> {
+        const MAX_BYTES: usize = 2_000_000;
+        let raw_bytes = self.rows.iter().try_fold(0usize, |size, row| {
+            let length = match row {
+                Ok(row) => row.type_bytes.len().checked_add(row.value_bytes.len())?,
+                Err(message) => message.len(),
+            };
+            size.checked_add(length)?.checked_add(64).filter(|total| *total <= MAX_BYTES)
+        })?;
+        let bytes = serde_json::to_vec(&self.rows).ok()?;
+        (bytes.len() <= MAX_BYTES && raw_bytes <= MAX_BYTES).then_some(bytes)
+    }
+
+    pub(crate) fn decode_paused(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 2_000_000 { return None; }
+        serde_json::from_slice(bytes).ok().map(|rows| Self { rows })
+    }
 
     /// Parallel branches merge in the evaluator's existing provider order,
     /// not callback order, display line numbers or map iteration at the host.

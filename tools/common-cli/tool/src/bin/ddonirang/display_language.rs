@@ -72,7 +72,7 @@ fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Opti
  let row=rows.iter().find(|r|r.codes.iter().any(|c|c==code)&&r.contains.iter().all(|s|message.contains(s)))?;
  let mut what=row.what.clone();let mut facts:Vec<(&str,String)>=Vec::new();let m=message.lines().next().unwrap_or("");
  let mut expected=named(expected);let mut actual=named(actual);let mut pin=pin.map(str::to_owned);
- if row.id=="17"{expected=expected.or_else(||capture(r#"기대=Named\("([^"]+)"\)"#,m));actual=actual.or_else(||capture(r#"실제=Named\("([^"]+)"\)"#,m));pin=pin.or_else(||capture(r"핀=([^\s]+)",m));}
+ if row.id=="17"{expected=expected.or_else(||capture(r#"기대=Named\("([^"]+)"\)"#,m)).or_else(||capture(r"기대=([^ ]+) 실제=",m));actual=actual.or_else(||capture(r#"실제=Named\("([^"]+)"\)"#,m)).or_else(||capture(r"실제=([^ ]+)(?: |$)",m));pin=pin.or_else(||capture(r"핀=([^\s]+)",m));}
  if row.id=="30"{
   if let Some(pair)=regex::Regex::new(r"\(기대: ([^,]+), 실제: ([^)]+)\)").ok()?.captures(m){expected=expected.or_else(||Some(pair[1].into()));actual=actual.or_else(||Some(pair[2].into()));}
   if let Some(name)=capture(r"'([^']+)'의 재결속",m){facts.push(("이름",name));}
@@ -158,16 +158,8 @@ pub(super) fn analysis_guidance(language: Language, terminal: bool,
     }
     let mut lines = Vec::new();
     for diagnostic in snapshot.diagnostics.iter().filter(|item| item.severity == "error") {
-        let reason = match diagnostic.code.as_str() {
-            "E_PARSE" => "構文を解析できません。括弧・演算子・文末の書き方を、元の診断の位置で確認してください。",
-            "E_SOURCE_PROFILE_REQUIRED" => "ソースのプロファイルを明示してください。表示言語の設定とは別です。",
-            "E_SOURCE_PROFILE_UNSUPPORTED" => "指定されたソースのプロファイルには対応していません。表示言語を変更しても有効にはなりません。",
-            "E_CALL_REQUIRED_PIN_MISSING" => "必須の引数が不足しています。呼び出した関数の引数名と値を確認してください。",
-            "E_CALL_TAIL_MISSING_STMT" => "呼び出し文の末尾を、現在の構文例と照合してください。",
-            "E_BOIM_LEGACY_REMOVED" => "この旧式の書き方には対応していません。現在の例題の書式を確認してください。",
-            code => registered_source_guidance(code)
-                .unwrap_or("[ko] この診断の理由は未翻訳です。下にある元の診断を確認してください。"),
-        };
+        let reason = ddonirang_tool::diagnostic_display::japanese_message(&diagnostic.code, &diagnostic.message)
+            .unwrap_or("[ko] この診断の理由は未翻訳です。下にある元の診断を確認してください。");
         let position = match diagnostic.span.as_ref() {
             Some(span) if span.encoding == "utf-8-byte" =>
                 format!("（開始位置 {}、UTF-8バイト範囲 {}..{}）", span.start, span.start, span.end),
@@ -186,32 +178,13 @@ pub(super) fn error_text_with_analysis(language: Language, terminal: bool, phase
     } else { error_text(language, terminal, phase, original) }
 }
 
-fn registered_source_guidance(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "E_MULTILANG_CALL_UNREGISTERED" => "翻訳宣言のモジュール別名と、その版に登録された関数名を確認してください。",
-        "E_MULTILANG_PIN_UNREGISTERED" => "呼び出した関数の登録内容で引数名を確認してください。別の関数で使える名前が、この関数でも使えるとは限りません。",
-        "E_LOGIC_CALL_PIN_OWNER" => "呼び出した論理関数で使える引数名を確認してください。",
-        "E_J1_UNREGISTERED_SURFACE" => "指定したソースのプロファイルに登録された表記を使ってください。",
-        "E_J1_ROLE_AMBIGUOUS" => "この位置で表記の役割を一つに決められません。宣言や参照が区別できるように修正してください。",
-        _ => return None,
-    })
-}
-
 /// The producer's same-attempt code/span selects presentation only. Unknown
 /// custody errors get no invented source range or function-specific advice.
 pub(super) fn error_text_with_diagnostic(language: Language, terminal: bool, original: &str,
     diagnostic: &ddonirang_tool::preprocess::ExecutionDiagnostic) -> String {
     if language != Language::Ja || !terminal { return original.into(); }
-    let reason = match diagnostic.code {
-        "E_MULTILANG_FULLWIDTH_SYNTAX" => "全角の構文記号・数字は使えません。示された位置の記号を半角に直してください。",
-        "E_CALL_REQUIRED_PIN_MISSING" => "必須の引数が不足しています。呼び出した関数の引数名と値を確認してください。",
-        "E_LOGIC_CALL_ARITY" => "引数の数が一致しません。登録された引数の不足・余分を確認してください。",
-        "E_DDL_ACTIVATION_REQUIRED" => "ソースに明示的な翻訳の結束が必要です。表示言語を変えても有効にはなりません。",
-        "E_DDL_PUBLIC_BODY_SCOPE" => "公開関数の本体では、必須の有理数引数・加算・乗算・正確な有理数定数を使えます。",
-        code => match registered_source_guidance(code) {
-            Some(reason) => reason,
-            None => return error_text(language, terminal, ErrorPhase::Operation, original),
-        },
+    let Some(reason) = ddonirang_tool::diagnostic_display::japanese_message(diagnostic.code, &diagnostic.message) else {
+        return error_text(language, terminal, ErrorPhase::Operation, original);
     };
     let location = match diagnostic.span {
         Some((start, end)) if !diagnostic.source_path.is_empty() =>
@@ -219,6 +192,24 @@ pub(super) fn error_text_with_diagnostic(language: Language, terminal: bool, ori
         _ => String::new(),
     };
     format!("{}: {reason}{location}\n{original}", diagnostic.code)
+}
+
+/// Single-source execution reports JSON from its own diagnostic producer.
+pub(super) fn runtime_summary_error_text_ja(original: &str) -> String {
+    let display = || {
+        let diagnostic: serde_json::Value = serde_json::from_str(original).ok()?;
+        let code = diagnostic.get("code")?.as_str()?;
+        let message = diagnostic.get("message")?.as_str()?;
+        let reason = ddonirang_tool::diagnostic_display::japanese_message(code, message)?;
+        let location = diagnostic.get("source_span").and_then(|span| {
+            let start = span.get("start")?.as_u64()?;
+            let end = span.get("end")?.as_u64()?;
+            let path = diagnostic.get("source_path")?.as_str()?;
+            (start <= end && !path.is_empty()).then(|| format!("（{path}、開始位置 {start}、UTF-8バイト範囲 {start}..{end}）"))
+        }).unwrap_or_default();
+        Some(format!("{code}: {reason}{location}\n{original}"))
+    };
+    display().unwrap_or_else(|| error_text(Language::Ja, true, ErrorPhase::Operation, original))
 }
 
 pub(super) fn help_text(language: Language, original: &str) -> String {
@@ -335,12 +326,14 @@ mod typed_analysis_tests {
         let error = validate_supported_source_for_execution("합 := (2 + ).", Path::new("한글.ddn"), "v1-core-v25").unwrap_err();
         let analysis = error.analysis().unwrap();
         let shown = error_text_with_analysis(Language::Ja, true, ErrorPhase::Operation, error.message(), Some(analysis));
-        assert!(shown.contains("E_PARSE: 構文を解析できません"));
+        assert!(shown.contains("E_PARSE: この位置には値か式が必要です。"));
         assert!(shown.contains(&format!("開始位置 {}", analysis.diagnostics[0].span.as_ref().unwrap().start)));
         assert!(shown.contains(&format!("{}..{}", analysis.diagnostics[0].span.as_ref().unwrap().start, analysis.diagnostics[0].span.as_ref().unwrap().end)));
         assert!(shown.ends_with(error.message()));
         assert_eq!(error_text_with_analysis(Language::Ja, false, ErrorPhase::Operation, error.message(), Some(analysis)), error.message());
-        assert_eq!(error_text_with_analysis(Language::Ko, true, ErrorPhase::Operation, error.message(), Some(analysis)), error.message());
+        let korean = error_text_with_analysis(Language::Ko, true, ErrorPhase::Operation, error.message(), Some(analysis));
+        assert!(korean.contains("값이나 계산식이 필요합니다."));
+        assert_eq!(error_text_with_analysis(Language::Ko, false, ErrorPhase::Operation, error.message(), Some(analysis)), error.message());
     }
 
     #[test]

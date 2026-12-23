@@ -2,6 +2,17 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Signed, Zero};
 
+use crate::saved_rational::ExactDisplayIntent;
+
+/// The human projection alone may use the occurrence's recorded intention.
+/// The legacy presentation still owns exact decimal and size boundaries.
+pub fn human_text_with_intent(value: &BigRational, intent: ExactDisplayIntent) -> String {
+    if intent == ExactDisplayIntent::Fraction && !value.is_integer() {
+        return format!("{}/{}", value.numer(), value.denom());
+    }
+    human_text(value)
+}
+
 /// RD-726 presentation. The ratio itself remains the structured value.
 pub fn human_text(value: &BigRational) -> String {
     if value.is_zero() {

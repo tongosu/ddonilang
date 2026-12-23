@@ -12,14 +12,50 @@ const WORK_LIMIT:u64=8_000_000;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum SavedRationalError { Invalid, NonCanonical, LimitExceeded }
 
-#[derive(Debug,PartialEq,Eq)]
-pub struct NormalizedRationalValueV1 { ratio:BigRational }
+/// Presentation information is separate from the mathematical value. A
+/// legacy value has no recorded intention; no intention is inferred from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum ExactDisplayIntent { Legacy, Neutral, Decimal, Fraction }
+
+impl ExactDisplayIntent {
+    pub fn combine(self, other: Self, division: bool) -> Self {
+        if division && self == Self::Neutral && other == Self::Neutral { Self::Fraction }
+        else { self.max(other) }
+    }
+}
+
+#[derive(Debug)]
+pub struct NormalizedRationalValueV1 { ratio:BigRational, intent:ExactDisplayIntent }
+impl PartialEq for NormalizedRationalValueV1 {
+    fn eq(&self, other: &Self) -> bool { self.ratio == other.ratio }
+}
+impl Eq for NormalizedRationalValueV1 {}
 impl NormalizedRationalValueV1 {
     /// Actual exact-number factory. Execution normalization has its existing
     /// arithmetic cost owner; saved admission never calls this unmetered GCD.
     pub fn from_parts(numerator:BigInt,denominator:BigInt)->Result<Arc<Self>,SavedRationalError> {
         if denominator.is_zero() {return Err(SavedRationalError::NonCanonical);}
-        Ok(Arc::new(Self{ratio:BigRational::new(numerator,denominator)}))
+        Ok(Arc::new(Self { ratio: BigRational::new(numerator,denominator), intent: ExactDisplayIntent::Neutral }))
+    }
+    pub fn from_ratio_with_intent(ratio: BigRational, intent: ExactDisplayIntent) -> Arc<Self> {
+        let (numerator, denominator) = ratio.into_raw();
+        Arc::new(Self { ratio: BigRational::new(numerator, denominator), intent })
+    }
+    /// The exact execution cursor has already computed the common divisor
+    /// and both exact quotients. Adopt that result without an unmetered GCD.
+    pub fn from_reduced_ratio(ratio: crate::exact_work::ReducedRatio, intent: ExactDisplayIntent) -> Arc<Self> {
+        Arc::new(Self { ratio: ratio.into_ratio(), intent })
+    }
+    /// Components already passed the exact wire's canonicality checks. The
+    /// exponent expansion preserves a reduced ratio without a second GCD.
+    pub fn from_compact_components(components: &crate::exact_components::ExactComponents, max_bytes: u64)
+        -> Result<Arc<Self>, crate::exact_components::ComponentError> {
+        Ok(Arc::new(Self { ratio: components.to_ratio(max_bytes)?, intent: ExactDisplayIntent::Legacy }))
+    }
+    pub fn display_intent(&self) -> ExactDisplayIntent { self.intent }
+    /// Restore an already validated ratio's presentation metadata without normalizing it again.
+    pub fn with_display_intent(&self, intent: ExactDisplayIntent) -> Arc<Self> {
+        Arc::new(Self { ratio: self.ratio.clone(), intent })
     }
     pub fn ratio(&self)->&BigRational {&self.ratio}
     /// Intrinsic canonical projection, NOT saved admission. Saved producers
@@ -36,6 +72,29 @@ impl NormalizedRationalValueV1 {
         let sign=match sign {Sign::NoSign=>0,Sign::Plus=>1,Sign::Minus=>2};
         write_frame(sign,&n,&d,write);
     }
+}
+
+/// Large representation of the same mathematical integer type. Values in
+/// the signed Q31 integer range have the existing small canonical carrier.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NormalizedLargeIntegerV1 { value: Arc<NormalizedRationalValueV1> }
+impl NormalizedLargeIntegerV1 {
+    pub const RESOURCE_TAG: u8 = 0x16;
+    pub const RESOURCE_VERSION: u16 = 1;
+
+    pub fn from_integer(integer: BigInt) -> Result<Arc<Self>, SavedRationalError> {
+        Self::from_rational(NormalizedRationalValueV1::from_parts(integer, 1.into())?)
+    }
+    pub fn from_rational(value: Arc<NormalizedRationalValueV1>) -> Result<Arc<Self>, SavedRationalError> {
+        use num_traits::ToPrimitive;
+        if !value.ratio().is_integer() || value.ratio().numer().to_i32().is_some() {
+            return Err(SavedRationalError::NonCanonical);
+        }
+        Ok(Arc::new(Self { value }))
+    }
+    pub fn integer(&self) -> &BigInt { self.value.ratio().numer() }
+    pub fn ratio(&self) -> &BigRational { self.value.ratio() }
+    pub fn saved_value(&self) -> &NormalizedRationalValueV1 { &self.value }
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -88,6 +147,11 @@ fn materialization(n:usize,d:usize,frame:usize)->Result<usize,SavedRationalError
     // sides, so save cannot admit a value that restore cannot materialize.
     align(n)?.checked_add(align(d)?).and_then(|n|n.checked_mul(3)).and_then(|n|n.checked_add(frame))
         .and_then(|n|n.checked_add(opaque_shell)).ok_or(SavedRationalError::LimitExceeded)
+}
+/// Reserve the expanded ratio and its validation scratch using the same
+/// accounting owner as the legacy saved-rational carrier.
+pub fn compact_materialization_bytes(numerator: usize, denominator: usize, frame: usize) -> Result<usize,SavedRationalError> {
+    materialization(numerator, denominator, frame)
 }
 fn copy_bytes(bytes:&[u8])->Result<Vec<u8>,SavedRationalError> {
     let mut value=Vec::new();value.try_reserve_exact(bytes.len()).map_err(|_|SavedRationalError::LimitExceeded)?;
@@ -158,6 +222,18 @@ fn coprime(n:&[u8],d:&[u8],mut work:Pin<&mut SavedRationalValidationContextV1>)-
         strip_twos(&mut a,work.as_mut())?;
     }
 }
+/// New component storage shares the existing root validation owner. The
+/// caller has already checked sign, canonical zero and materialization limits.
+pub(crate) fn validate_component_coprimality(numerator: &BigInt, denominator: &BigInt,
+    mut work: Pin<&mut SavedRationalValidationContextV1>) -> Result<(), SavedRationalError> {
+    let bytes = numerator.bits().div_ceil(8).checked_add(denominator.bits().div_ceil(8))
+        .and_then(|n| usize::try_from(n).ok()).ok_or(SavedRationalError::LimitExceeded)?;
+    work.as_mut().charge(Primitive::Inspect, bytes)?;
+    let (sign, mut n) = numerator.to_bytes_be();
+    if sign == Sign::NoSign { n.clear(); }
+    let (_, d) = denominator.to_bytes_be();
+    coprime(&n, &d, work)
+}
 fn frame(sign:u8,n:&[u8],d:&[u8])->Result<Vec<u8>,SavedRationalError> {
     let length=42usize.checked_add(n.len()).and_then(|n|n.checked_add(d.len())).ok_or(SavedRationalError::LimitExceeded)?;
     if length>FRAME_LIMIT {return Err(SavedRationalError::LimitExceeded);}
@@ -202,7 +278,7 @@ pub fn decode_prefix(bytes:&[u8],work:Pin<&mut SavedRationalValidationContextV1>
     let sign=match parts.sign {0=>Sign::NoSign,1=>Sign::Plus,2=>Sign::Minus,_=>return Err(SavedRationalError::Invalid)};
     // Strict metered coprimality was established; no hidden BigInt GCD here.
     let ratio=BigRational::new_raw(BigInt::from_bytes_be(sign,parts.n),BigInt::from_bytes_be(Sign::Plus,parts.d));
-    Ok(DecodedRationalCandidateV1{value:Arc::new(NormalizedRationalValueV1{ratio}),consumed:parts.length})
+    Ok(DecodedRationalCandidateV1{value:Arc::new(NormalizedRationalValueV1{ratio,intent:ExactDisplayIntent::Legacy}),consumed:parts.length})
 }
 pub fn encode(value:&NormalizedRationalValueV1,work:Pin<&mut SavedRationalValidationContextV1>,
     reserve:&mut impl FnMut(usize)->Result<(),SavedRationalError>,
@@ -289,5 +365,20 @@ mod tests {
         let mut work=SavedRationalValidationContextV1::new_root();
         assert!(matches!(decode_prefix(&bytes,work.as_mut(),&mut reserve),Err(SavedRationalError::LimitExceeded)));
         assert_eq!(work.as_ref().credits_spent(),5_999_923);
+    }
+}
+
+#[cfg(test)]
+mod large_integer_tests {
+    use super::*;
+    #[test]
+    fn large_integer_representation_has_no_overlap_with_small_or_fractional_values() {
+        assert_eq!(NormalizedLargeIntegerV1::from_integer(i32::MAX.into()).unwrap_err(), SavedRationalError::NonCanonical);
+        assert_eq!(NormalizedLargeIntegerV1::from_integer(i32::MIN.into()).unwrap_err(), SavedRationalError::NonCanonical);
+        let big = BigInt::from(i32::MAX) + 1i32;
+        let value = NormalizedLargeIntegerV1::from_integer(big.clone()).unwrap();
+        assert_eq!(value.integer(), &big);
+        let fraction = NormalizedRationalValueV1::from_parts(3.into(), 2.into()).unwrap();
+        assert_eq!(NormalizedLargeIntegerV1::from_rational(fraction).unwrap_err(), SavedRationalError::NonCanonical);
     }
 }

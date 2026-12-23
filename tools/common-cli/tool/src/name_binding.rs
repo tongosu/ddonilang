@@ -509,8 +509,11 @@ impl Facts {
                     self.body(body);
                 }
             }
-            Stmt::Try { action, body, .. } => {
+            Stmt::Try { action, mode, body, .. } => {
                 self.expr(action);
+                if let ddonirang_lang::TryMode::Recovery { cause_span: Some(span) } = mode {
+                    self.binders.push(("까닭".into(), *span));
+                }
                 self.body(body);
             }
             Stmt::Choose { branches, else_body, .. } => {

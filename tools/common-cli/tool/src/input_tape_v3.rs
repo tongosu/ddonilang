@@ -381,6 +381,7 @@ impl LiveRecording {
     pub(crate) fn preview_logical_finish(&self,session:&mut logical::LogicalInputSession,packet:&str)
         ->Result<(Vec<u8>,serde_json::Value),String>{
         self.ensure_running()?;
+        session.require_madi_boundary()?;
         let controller=self.completion.as_ref().ok_or_else(||error("MissingReplayProgress: 원 기록의 진행 증거가 없습니다"))?;
         let candidate=controller.prepare_frontend_finish(session,packet)?;
         let (bytes,summary)=candidate.planned_artifact_parts();
@@ -388,6 +389,7 @@ impl LiveRecording {
     }
     pub(crate) fn finish_logical(&mut self,session:&mut logical::LogicalInputSession,pending:Option<&str>)
         ->Result<(Vec<u8>,serde_json::Value),String> {
+        session.require_madi_boundary()?;
         if self.stopped{return Err(error("중단 기록을 정상 마치기로 바꿀 수 없습니다"));}
         let controller=self.completion.as_mut().ok_or_else(||error("MissingReplayProgress: 원 기록의 진행 증거가 없습니다"))?;
         controller.check_owner(session)?;
@@ -438,7 +440,8 @@ impl LiveRecording {
     pub(crate) fn stop_manipulation(&mut self,session:&manipulation::ManipulationSession)->Result<(Vec<u8>,serde_json::Value),String> {
         let (binding,frames,failure)=session.accepted_prefix_v3();
         let frames=frames.iter().map(|frame|Frame::from_input(Snapshot::from(&frame.input),&frame.accepted_world_digest)).collect::<Result<_,_>>()?;
-        Ok((self.stop(ExpectedBinding::Manipulation(binding),frames,failure)?,session.summary()))
+        let summary=session.checked_summary()?;
+        Ok((self.stop(ExpectedBinding::Manipulation(binding),frames,failure)?,summary))
     }
 }
 /// Failure evidence is borrowed from the actual owner, never reconstructed
@@ -453,7 +456,7 @@ pub fn failed_prefix_manipulation(session:&manipulation::ManipulationSession)->R
     let (binding,frames,failure)=session.accepted_prefix_v3();
     let expected=ExpectedBinding::Manipulation(binding);
     let tape=aborted_tape(expected.binding(),frames.iter().map(|frame|Frame::from_input(Snapshot::from(&frame.input),&frame.accepted_world_digest)).collect::<Result<_,_>>()?,failure)?;
-    Ok((tape.encode(&expected)?,session.summary()))
+    Ok((tape.encode(&expected)?,session.checked_summary()?))
 }
 /// Finite controller owns the original request, not a host 'complete' Boolean.
 pub fn record_logical(source:&str,request:&logical::LogicalRecordRequest)->Result<(Vec<u8>,serde_json::Value),String> {
@@ -540,7 +543,7 @@ pub fn record_manipulation(source:&str,request:&manipulation::RecordRequest)->Re
     for input in &request.snapshots {session.step(input)?;}
     let (binding,frames,failure)=session.accepted_prefix_v3();
     let tape=finite_tape(ExpectedBinding::Manipulation(binding).binding(),frames.iter().map(|frame|Frame::from_input(Snapshot::from(&frame.input),&frame.accepted_world_digest)).collect::<Result<_,_>>()?,request.snapshots.len(),failure)?;
-    Ok((tape.encode(&ExpectedBinding::Manipulation(&request.binding))?,session.summary()))
+    Ok((tape.encode(&ExpectedBinding::Manipulation(&request.binding))?,session.checked_summary()?))
 }
 pub fn replay(source:&str,bytes:&[u8],expected:ExpectedBinding<'_>)->Result<serde_json::Value,String> {
     replay_with_mode(source,bytes,expected,ReplayMode::CompleteOnly)
@@ -557,7 +560,7 @@ pub fn replay_with_mode(source:&str,bytes:&[u8],expected:ExpectedBinding<'_>,mod
         ExpectedBinding::Manipulation(binding)=>{
             let mut session=manipulation::ManipulationSession::new(source,binding.clone())?;
             for frame in &tape.frames {session.replay_v3_frame(&frame.manipulation()?)?;}
-            session.summary()
+            return session.cost_bound_summary(replay_summary(session.summary(),&tape,partial)?);
         }
     };
     replay_summary(summary,&tape,partial)

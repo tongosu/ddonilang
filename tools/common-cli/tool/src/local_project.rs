@@ -699,6 +699,8 @@ pub struct LocalProjectRunSummary {
     pub runtime_execution_envelope: JsonValue,
     pub work_cost_receipt: WorkCostReceipt,
     pub execution_preparation: JsonValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registered_ddl_call_order: Option<JsonValue>,
     pub project_observation_trace: JsonValue,
     pub project_observation_trace_hash: String,
     pub project_observation_table_projection: JsonValue,
@@ -945,10 +947,10 @@ pub fn export_project_text_to_disk_json(
     project_file: &Path,
 ) -> Result<String, LocalProjectError> {
     let request = parse_project_edit_plan_request(input_json)?;
-    let plan = build_project_text_export_plan(request)?;
-    let patch = &plan.patches[0];
+    let mut plan = build_project_text_export_plan(request.clone())?;
+    let export_path = plan.patches[0].path.clone();
     let output_error = |message: String|
-        LocalProjectError::with_path("E_PROJECT_TEXT_EXPORT_WRITE", &patch.path, message);
+        LocalProjectError::with_path("E_PROJECT_TEXT_EXPORT_WRITE", &export_path, message);
     let root_dir = project_file.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
@@ -958,12 +960,22 @@ pub fn export_project_text_to_disk_json(
     let root_file = root_dir.join(root_name);
     ensure_no_symlink_escape(&root_file, &root_dir)?;
     let disk_source = build_virtual_project_source_from_disk(&root_file, None)?;
-    if virtual_project_source_sha256(&disk_source)? != plan.before_source_sha256 {
-        return Err(LocalProjectError::with_path(
-            "E_PROJECT_EDIT_SOURCE_CONFLICT", &patch.path,
-            "현재 디스크 작품이 내보내기 요청의 판본과 달라 파일을 쓰지 않았습니다",
-        ));
+    let disk_sha256 = virtual_project_source_sha256(&disk_source)?;
+    if disk_sha256 != plan.before_source_sha256 {
+        let requested = export_newline_comparison_hash(&request.source);
+        if requested.is_none() || requested != export_newline_comparison_hash(&disk_source) {
+            return Err(LocalProjectError::with_path(
+                "E_PROJECT_EDIT_SOURCE_CONFLICT", &export_path,
+                "현재 디스크 작품이 내보내기 요청의 판본과 달라 파일을 쓰지 않았습니다",
+            ));
+        }
+        plan = build_project_text_export_plan(ProjectEditPlanRequest {
+            source: disk_source,
+            expected_source_sha256: disk_sha256,
+            ..request
+        })?;
     }
+    let patch = &plan.patches[0];
     let relative = Path::new(&patch.path);
     let target_parent = fs::canonicalize(root_dir.join(relative.parent().unwrap_or(Path::new(""))))
         .map_err(|error| output_error(error.to_string()))?;
@@ -978,6 +990,25 @@ pub fn export_project_text_to_disk_json(
     crate::artifact_output::write_new_text_artifact_atomic(&output, &patch.after)
         .map_err(output_error)?;
     Ok(to_canonical_json_line(&plan))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn export_newline_comparison_hash(source: &VirtualProjectSource) -> Option<String> {
+    let mut comparable = source.clone();
+    for file in &mut comparable.files {
+        if !matches!(file.role.as_str(), "root" | "ddn_source") || !file.utf8_text.contains("\r\n") {
+            continue;
+        }
+        let normalized = canonicalize_disk_text(file.utf8_text.clone());
+        let authored = ddonirang_lang::Lexer::new(&file.utf8_text).tokenize().ok()?;
+        let candidate = ddonirang_lang::Lexer::new(&normalized).tokenize().ok()?;
+        // Raw line breaks inside a text-bearing token can be part of its value.
+        if !authored.iter().map(|token| &token.kind).eq(candidate.iter().map(|token| &token.kind)) {
+            return None;
+        }
+        file.utf8_text = normalized;
+    }
+    virtual_project_source_sha256(&comparable).ok()
 }
 
 fn parse_project_edit_plan_request(
@@ -1427,14 +1458,30 @@ pub fn build_disk_project_run_summary_for_outputs(
 pub fn build_project_graph(
     source: VirtualProjectSource,
 ) -> Result<LocalProjectGraph, LocalProjectError> {
-    build_project_graph_selected(source,None)
+    build_project_graph_inner(source, None, false)
 }
 pub(crate) fn build_project_graph_with_j1_profile(source:VirtualProjectSource,profile:ddonirang_lang::ddl::CheckedJ1Profile)->Result<LocalProjectGraph,LocalProjectError>{
-    build_project_graph_selected(source,Some(profile))
+    build_project_graph_inner(source, Some(profile), false)
 }
 fn build_project_graph_selected(source:VirtualProjectSource,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<LocalProjectGraph,LocalProjectError>{
-    if let Some(file) = source.files.iter().find(|file| j1.is_none() && normalize_role(&file.role) == "ddn_source"
-        && crate::ddn_runtime::first_callable_header_requires_context(&file.utf8_text)) {
+    build_project_graph_inner(source, j1, false)
+}
+
+pub(crate) fn build_project_graph_for_gaji(source: VirtualProjectSource) -> Result<LocalProjectGraph, LocalProjectError> {
+    build_project_graph_inner(source, None, true)
+}
+
+fn build_project_graph_inner(
+    source: VirtualProjectSource,
+    j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+    permit_pending_gaji_ddl: bool,
+) -> Result<LocalProjectGraph, LocalProjectError> {
+    let entry = normalize_project_path(&source.entry_path)?;
+    if let Some(file) = source.files.iter().find(|file| {
+        j1.is_none() && normalize_role(&file.role) == "ddn_source"
+            && crate::ddn_runtime::first_callable_header_requires_context(&file.utf8_text)
+            && !(permit_pending_gaji_ddl && normalize_project_path(&file.path).ok().as_ref() == Some(&entry))
+    }) {
         return Err(LocalProjectError::with_path("E_MULTILANG_PROJECT_CONTEXT_REQUIRED", &file.path,
             "日本語のDDL・原本・版を既存のモジュール結束に渡す実際の契約が必要です"));
     }
@@ -1631,6 +1678,7 @@ pub(crate) struct LinkedEntrySource {
     embedded_paths: BTreeSet<String>,
     j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
     gaji_ddl: Option<Arc<ddonirang_lang::parser::RegisteredPublicCallableContext>>,
+    registered_ddl_call_order: Option<JsonValue>,
     captures: std::sync::OnceLock<Result<
         Vec<(String, crate::source_snapshot_admission::SourceCapture)>,
         crate::source_snapshot_admission::AdmissionError,
@@ -2158,6 +2206,15 @@ fn module_schema_headers(source:&VirtualProjectSource,graph:&LocalProjectGraph,m
 }
 fn resolve_work_project_module_directives_selected(source:&VirtualProjectSource,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ProjectModuleDirectives,LocalProjectError>{
     let graph = build_project_graph_selected(source.clone(),j1)?;
+    resolve_work_project_module_directives_in_graph(source, path, j1, &graph)
+}
+
+fn resolve_work_project_module_directives_in_graph(
+    source: &VirtualProjectSource,
+    path: &str,
+    j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+    graph: &LocalProjectGraph,
+) -> Result<ProjectModuleDirectives, LocalProjectError> {
     let path = normalize_project_path(path)?;
     let (module, closure) = graph.module_sources.iter().find(|(_, paths)| paths.contains(&path))
         .ok_or_else(|| LocalProjectError::with_path("E_PROJECT_UNDECLARED_SOURCE", &path,

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>학생용 · 길이 단위 바꾸기</title><link rel="icon" href="data:,"><link rel="stylesheet" href="화면.css"><style>article{max-width:860px;margin:auto;padding:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere}table{table-layout:fixed;width:100%}td,th{overflow-wrap:anywhere}h1{font-size:26px}h2{font-size:20px}a{overflow-wrap:anywhere}</style></head><body><article><nav><a href="../../ui/workbench/index.html">셈그림 작업대</a></nav><h1>12. 단위가 있는 수</h1>
+<p>기존 RC1의 역사 기록은 CLI·WASM 계산 / Native 결과 거부 <code>E_UNSUPPORTED_RESULT_EVIDENCE</code>입니다. 현재 기준 제품의 같은 원문은 Native CLI·Node WASM 계산이 확인됐습니다. 이는 Native 작업대의 세계 저장·결과 보관 성공과 다르며 과거 거부 기록을 없애지 않습니다.</p>
+<h2>배울 것</h2>
+<p>단위가 붙은 수를 읽고 같은 길이를 서로 다른 단위로 표현할 수 있음을 설명한다.</p>
+<h2>선행</h2>
+<p>7차시 다시 놓기와 수의 출력. m와cm의 길이 관계.</p>
+<h2>원문</h2>
+<pre><code class="language-ddn">거리 &lt;- 2@m.
+거리 &lt;- 150@cm.
+거리 보여주기.
+</code></pre>
+<p><code>2@m</code>는 미터 단위를 붙인 수입니다. 이름거리만 보고 프로그램이 단위를 추측하는 것이 아니라 원문의 <code>@m</code>이 단위를 적습니다. 다음 줄에서는150센티미터를 같은 자리에 다시 놓습니다.</p>
+<p>이 프로그램은2미터와150센티미터를 더하지 않습니다. 두 번째 대입이 새 값을 놓으므로 최종 값은150센티미터입니다. 기본 출력은 이를1.5미터로 정본 표시한 <code>1.5@m</code>입니다. 원문에서 쓴 단위 표기와 결과의 정본 표시가 꼭 같은 철자일 필요는 없습니다.</p>
+<p>단위를 바꾸는 일과 숫자만 바꾸는 일을 구별해야 합니다.150cm와150m는 크기가100배 다릅니다. 원문에 없는 면적·속도·온도 변환 규칙을 이 길이 예제로 추측하지 않습니다.</p>
+<h2>손으로 따라가기</h2>
+<table>
+<thead>
+<tr>
+<th>문장</th>
+<th>뜻</th>
+<th>그 뒤의 값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>거리 &lt;- 2@m.</td>
+<td>2미터 놓기</td>
+<td>2미터</td>
+</tr>
+<tr>
+<td>거리 &lt;- 150@cm.</td>
+<td>150센티미터로 다시 놓기</td>
+<td>1.5미터</td>
+</tr>
+<tr>
+<td>거리 보여주기.</td>
+<td>현재 값을 출력</td>
+<td>1.5@m</td>
+</tr>
+</tbody>
+</table>
+<h2>기본 예상 출력</h2>
+<table>
+<thead>
+<tr>
+<th>출력</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1.5@m</td>
+</tr>
+</tbody>
+</table>
+<h2>수정 과제</h2>
+<p>150의 첫 숫자1만2로 고쳐250센티미터를 놓습니다. 단위는cm로 유지합니다.</p>
+<pre><code class="language-ddn">거리 &lt;- 150@cm.
+</code></pre>
+<p>다음으로 고칩니다.</p>
+<pre><code class="language-ddn">거리 &lt;- 250@cm.
+</code></pre>
+<p>예상 출력: 2.5@m</p>
+<p>250cm는2.5m이므로 예상 출력은2.5@m입니다. 처음2@m을 더한4.5@m이 아닙니다.</p>
+<h2>추가 과제</h2>
+<ul>
+<li>두 번째 대입을200@cm으로 / 정수 미터로 환산 / 2@m</li>
+<li>cm만m로 바꾸기 / 숫자가 같아도 크기가 달라짐 / 150@m</li>
+</ul>
+<h2>흔한 실수</h2>
+<p>출력에서cm가m로 바뀌었다고 단위가 사라졌다고 생각하지 않습니다. 합을 구하려면 원문에 덧셈이 있어야 합니다. 서로 다른 차원의 값을 섞는 사례의 진단 코드는 별도 실제 거부 근거 없이 지어내지 않습니다.</p>
+<h2>셈그림에서 이어 하기</h2>
+<p>찾아보기 → 또니랑 배우기에서 ‘한국어 입문 · 길이 단위 바꾸기’ 항목을 선택합니다. 같은 작업대의 길이단위바꾸기.또니 원문을 읽습니다. 열기만으로 자동 실행하지 않고 실행을 명시합니다.</p>
+<p>기본 예상 출력은 1.5@m, 위 수정 과제의 예상 출력은 2.5@m입니다. 원문 한 곳을 직접 고치고 다시 명시 실행합니다. 편집 직후의 옛 결과를 새 결과로 읽지 않습니다. 이 예상값은 교재 설명이며 제품이 계산한 현재 결과를 대신하지 않습니다.</p>
+<p>현재 연결본의 실제 화면 조작·파일 내려받기·재열기 확인은 아직 미실행입니다. 기존 전용 실습의 화면과 검사 근거를 이번 공용 제품의 성공으로 승계하지 않습니다.</p>
+<p>원문 파일을 따로 보관하려면 작업대의 ‘DDN 원문 저장’을 사용합니다. 실제 파일 생성 완료를 확인한 뒤 정상 종료하고 새 프로세스에서 그 .또니 파일을 열어 원문을 대조합니다. 열기만으로 옛 계산 결과를 복원하지 않으며 명시 재실행으로 새 결과를 확인합니다. 파일 저장은 세계 진행·학습 기록·과거 결과 보관과 다릅니다. 이 항목은 기존 Native 원문 보관 경로에도 연결했습니다. 원문·조건의 저장 ACK와 정상 종료·새 프로세스 재열기·명시 재실행을 확인했으며, 결과·세계 진행은 보관하지 않습니다. 실제 브라우저 화면 검증은 별도입니다. 기존 다른 차시의 Native 성공으로 이 항목의 저장 성공을 대신하지 않습니다. 저장 실패 때 편집을 보존하며 JSON·ID·토큰을 고치지 않습니다.</p>
+<p><a href="%EA%B8%B8%EC%9D%B4%EB%8B%A8%EC%9C%84%EB%B0%94%EA%BE%B8%EA%B8%B0.%EB%98%90%EB%8B%88">원문</a> · <a href="%ED%95%99%EC%83%9D%EC%9A%A9.html">학생용</a> · <a href="%EA%B5%90%EC%82%AC%EC%9A%A9.html">교사용</a></p>
+</article></body></html>

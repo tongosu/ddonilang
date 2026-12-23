@@ -413,7 +413,20 @@ fn parse_work_root_checked(source:&str,j1_profile:Option<crate::ddl::CheckedJ1Pr
         }
     }
     pos += 1;
-    if name(&tokens[pos]) != Some(if j1_profile.is_some(){"構成"}else{"얽음"}) {
+    let root_word = if j1_profile.is_some() {
+        let (current, retired) = crate::dialect::changed_j1_term("짜임")
+            .expect("the J1 work root term is registered in the dialect table");
+        if name(&tokens[pos]) == Some(retired) {
+            return Err(error(
+                &tokens[pos],
+                &format!("E_J1_RETIRED_TERM: 「{retired}」は「{current}」に変わりました"),
+            ));
+        }
+        current
+    } else {
+        "얽음"
+    };
+    if name(&tokens[pos]) != Some(root_word) {
         return Err(error(
             &tokens[pos],
             "E_WORK_ROOT_SURFACE: 현재 뿌리 지시어는 '얽음'입니다. 얼개는 이관용 옛 표면입니다",
@@ -622,5 +635,21 @@ mod r31_j1_root_tests{
         for raw in [ROOT.replace("#!日本語", "#!한국어"),ROOT.replace("版=", "글판="),ROOT.replace("v25", "v24"),ROOT.replace("構成", "얽음"),ROOT.replace("開始=", "版=\"v25\", 開始=")]{assert!(parse(&raw).is_err(),"{raw}");}
         let bad=ROOT.replace("定義=実行","名前=実行");assert!(parse(&bad).is_err());
         let bad=ROOT.replace("見出し=\"main.ddn\"","見出し=\"main.ddn\", 見出し=\"main.ddn\"");assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn r31_j1_root_retired_term_diagnostic_is_limited_to_the_directive() {
+        let original = ROOT.replace("構成.", "kouseitai.");
+        let diagnostic = parse(&original).unwrap_err();
+        assert_eq!(&original[diagnostic.span.start..diagnostic.span.end], "kouseitai");
+        assert!(diagnostic.message.contains("E_J1_RETIRED_TERM"));
+        assert!(diagnostic.message.contains("構成"));
+
+        for spelling in ["構成", "kouseitai"] {
+            let source = ROOT.replace("アプリ", spelling);
+            let root = parse(&source).unwrap();
+            assert_eq!(root.typed_modules().unwrap()[0].name, spelling);
+            assert_eq!(root.typed_start().unwrap().unwrap().module, spelling);
+        }
     }
 }

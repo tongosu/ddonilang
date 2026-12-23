@@ -12,22 +12,37 @@ pub mod saved_rational;
 pub mod exact_decimal;
 pub mod binary64_conversion;
 pub mod rational_display;
+pub mod exact_statistics;
+pub mod exact_components;
+pub mod exact_work;
 
 /// Scale an exact ratio and round once to the nearest signed integer, ties to even.
 pub fn round_scaled_ratio_to_i64(value: &BigRational, scale: u64) -> Option<i64> {
-    let magnitude = value.numer().abs() * BigInt::from(scale);
+    round_scaled_ratio_to_bigint(value, scale).to_i64()
+}
+
+pub fn round_scaled_ratio_to_bigint(value: &BigRational, scale: u64) -> BigInt {
+    round_scaled_ratio(value, &BigInt::from(scale), true)
+}
+
+fn round_scaled_ratio(value: &BigRational, scale: &BigInt, ties_even: bool) -> BigInt {
+    let magnitude = value.numer().abs() * scale;
     let denominator = value.denom();
     let (mut rounded, remainder) = magnitude.div_rem(denominator);
     let doubled_remainder = remainder << 1usize;
     if doubled_remainder > *denominator
-        || (doubled_remainder == *denominator && rounded.is_odd())
+        || (doubled_remainder == *denominator && (!ties_even || rounded.is_odd()))
     {
         rounded += 1;
     }
-    if value.is_negative() {
-        rounded = -rounded;
-    }
-    rounded.to_i64()
+    if value.is_negative() { -rounded } else { rounded }
+}
+
+/// The public rounding function chooses an exact decimal grid. This leaves
+/// fixed arithmetic's existing nearest-even conversion helpers unchanged.
+pub fn round_ratio_to_decimal_grid(value: &BigRational, places: u32, ties_even: bool) -> BigRational {
+    let scale = BigInt::from(10).pow(places);
+    BigRational::new(round_scaled_ratio(value, &scale, ties_even), scale)
 }
 
 pub const FACTOR_JOB_SCHEMA: &str = "ddn.numeric.factor_job.v1";

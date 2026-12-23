@@ -30,6 +30,32 @@ impl SourceCall {
         Self::bind(program,expr,seed.id).map(Some)
     }
 
+    /// Select only when independent source input types prove one admitted
+    /// candidate and exclude all others. Missing evidence stays unresolved.
+    pub(crate) fn resolve_typed_overload(
+        program: &CanonProgram, expr: &Expr, actuals: &[Option<TypeRef>], shadowed: bool,
+    ) -> Option<Self> {
+        use ddonirang_lang::ordinary_callable::{is_v1_ordinary_callable, proven_disjoint_input_domain, proven_same_input_domain};
+        if shadowed || program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return None; }
+        let ExprKind::Call { func, args } = &expr.kind else { return None; };
+        if args.len() != actuals.len() { return None; }
+        let source_owners = program.origin.authored_call_candidates.get(&expr.id)?;
+        let family = program.items.iter().map(|TopLevelItem::SeedDef(seed)| seed)
+            .filter(|seed| is_v1_ordinary_callable(seed) && seed.callable_surface_names().iter().any(|surface| surface == func))
+            .collect::<Vec<_>>();
+        if family.len() < 2 { return None; }
+        let mut selected = None;
+        for seed in family.into_iter().filter(|seed| source_owners.contains(&seed.id)) {
+            let Ok(binding) = Self::bind(program, expr, seed.id) else { continue; };
+            let Ok(expected) = binding.authored_types() else { return None; };
+            if expected.iter().zip(actuals).any(|(pin, actual)| actual.as_ref()
+                .is_some_and(|actual| proven_disjoint_input_domain(pin, actual))) { continue; }
+            if selected.is_some() || !expected.iter().zip(actuals).all(|(pin, actual)| actual.as_ref()
+                .is_some_and(|actual| proven_same_input_domain(pin, actual))) { return None; }
+            selected = Some(binding);
+        }
+        selected
+    }
     /// Select the actual parsed owner once; spelling is not used at execution.
     pub(crate) fn bind(program:&CanonProgram,expr:&Expr,definition:NodeId)->Result<Self,String>{
         let ExprKind::Call{args,func}=&expr.kind else{return Err("E_FUNCTION_CALL_SOURCE: 실제 호출 노드가 필요합니다".into())};
@@ -116,7 +142,9 @@ impl FunctionGraphs {
     fn call_error(program:&CanonProgram,id:NodeId,error:String)->String{
         program.origin.node_spans.get(&id).copied().map_or(error.clone(),|span|Self::located(error,span))
     }
-    fn close(program:&CanonProgram,root:NodeId,mut pending:BTreeSet<NodeId>,initial:Option<(NodeId,Vec<SourceCaptureBinding>)>,plan:&crate::numeric_constraint_plan::NumericConstraintPlan)->Result<Arc<CheckedGraph>,String>{
+    fn close(program:&CanonProgram,root:NodeId,mut pending:BTreeSet<NodeId>,initial:Option<(NodeId,Vec<SourceCaptureBinding>)>,plan:&crate::numeric_constraint_plan::NumericConstraintPlan,
+        proof_termination: Option<&[ddonirang_lang::StructuralRecursionEvidence]>,
+    )->Result<Arc<CheckedGraph>,String>{
         let mut calls=BTreeMap::new();let mut visited=BTreeSet::new();
         let mut globals=BTreeMap::new();let mut callee_globals=BTreeMap::new();
         if let Some((owner,bindings))=initial{
@@ -127,6 +155,9 @@ impl FunctionGraphs {
             if let Some(reason)=plan.source_call_rejections.get(&call){return Err(Self::call_error(program,call,reason.clone()));}
             let target=plan.source_calls.get(&call).ok_or_else(||
                 Self::call_error(program,call,"E_FUNCTION_CALL_GRAPH_UNSUPPORTED: 실제 정의·받는자리·효과가 해소된 원문 호출 공급이 필요합니다".to_string()))?;
+            if let Some(evidence) = proof_termination {
+                require_kernel_recursion_lowering(evidence, target.definition().id)?;
+            }
             calls.insert(call,target.clone());
             if visited.insert(target.definition().id){
                 let (edges,bindings)=Self::seed_edges(target.definition(),plan).map_err(|e|Self::located(e,target.definition().span))?;
@@ -142,12 +173,35 @@ impl FunctionGraphs {
         seed: &SeedDef,
         plan: &crate::numeric_constraint_plan::NumericConstraintPlan,
     ) -> Result<BTreeSet<NodeId>, String> {
+        let checked = ddonirang_lang::checked_structural_recursion(program)
+            .map_err(|error| Self::located(error.message, error.span))?;
+        require_kernel_recursion_lowering(&checked, seed.id)?;
         let (edges, captures) = Self::seed_edges(seed, plan)?;
-        let graph = Self::close(program, seed.id, edges, Some((seed.id, captures)), plan)?;
+        let graph = Self::close(program, seed.id, edges, Some((seed.id, captures)), plan, Some(&checked))?;
         if !graph.globals.is_empty() {
             return Err("E_ASSERTION_CALL_CAPTURE: 세움에 연결할 함수는 바깥 값을 갈무리할 수 없습니다".to_owned());
         }
-        Ok(graph.callee_globals.keys().copied().collect())
+        let definitions: BTreeMap<_, _> = program.items.iter()
+            .map(|TopLevelItem::SeedDef(definition)| (definition.id, definition))
+            .filter(|(id, _)| graph.callee_globals.contains_key(id))
+            .collect();
+        let mut termination_edges = BTreeMap::new();
+        for (&id, definition) in &definitions {
+            let (calls, _) = Self::seed_edges(definition, plan)?;
+            let targets = calls.into_iter().map(|call| {
+                graph.calls.get(&call).map(|binding| binding.definition().id).ok_or_else(|| {
+                    Self::call_error(program, call, "E_PROOF_CALL_BINDING: 검사한 호출의 정의 결속이 없습니다".into())
+                })
+            }).collect::<Result<BTreeSet<_>, _>>()?;
+            termination_edges.insert(id, targets);
+        }
+        if has_recursive_source_calls(&termination_edges) {
+            return Err(Self::located(
+                "E_PROOF_CALL_TERMINATION: 세움과 정적 조건에는 유한 호출 한도만으로 재귀 종료를 보장할 수 없습니다".into(),
+                seed.span,
+            ));
+        }
+        Ok(definitions.keys().copied().collect())
     }
 
     pub(crate) fn compile(program:&CanonProgram,plan:&crate::numeric_constraint_plan::NumericConstraintPlan)->Result<Self,String>{
@@ -158,12 +212,12 @@ impl FunctionGraphs {
             }
             let bound=root.parameter_names.iter().cloned().collect();
             let (_,pending)=crate::source_analysis::function_expression_inventory(&root.body,&bound).map_err(|e|Self::located(e,root.body.span))?;
-            graphs.insert(*id,Self::close(program,*id,pending,None,plan)?);
+            graphs.insert(*id,Self::close(program,*id,pending,None,plan,None)?);
         }
         for (id,seed) in &plan.named_function_roots{
             if seed.id!=*id{return Err("E_FUNCTION_CALL_OWNER: 함수 원문 정의가 다릅니다".into());}
             let (edges,bindings)=Self::seed_edges(seed,plan).map_err(|e|Self::located(e,seed.span))?;
-            graphs.insert(*id,Self::close(program,*id,edges,Some((*id,bindings)),plan)?);
+            graphs.insert(*id,Self::close(program,*id,edges,Some((*id,bindings)),plan,None)?);
         }
         Ok(Self(graphs))
     }
@@ -173,4 +227,63 @@ impl CheckedGraph {
     pub(crate) fn globals(&self)->impl Iterator<Item=&SourceCaptureBinding>{self.globals.values()}
     pub(crate) fn callee_globals(&self,definition:NodeId)->Option<&[SourceCaptureBinding]>{self.callee_globals.get(&definition).map(Vec::as_slice)}
     pub(crate) fn call(&self,id:NodeId)->Option<SourceCall>{self.calls.get(&id).cloned()}
+}
+
+fn require_kernel_recursion_lowering(
+    evidence: &[ddonirang_lang::StructuralRecursionEvidence], definition: NodeId,
+) -> Result<(), String> {
+    if let Some(edge) = evidence.iter().find(|edge| edge.caller() == definition) {
+        return Err(FunctionGraphs::located(
+            "E_PROOF_RECURSOR_REQUIRED: 구조 감소를 확인한 재귀도 세움이나 정적 조건에 넣으려면 원시 재귀자로 바꾸고 커널에서 검사해야 합니다".into(),
+            edge.span(),
+        ));
+    }
+    Ok(())
+}
+
+/// A bounded runtime call can be cyclic; a proof caller needs its own
+/// termination evidence before it can use such a graph.
+fn has_recursive_source_calls(edges: &BTreeMap<NodeId, BTreeSet<NodeId>>) -> bool {
+    let mut indegree: BTreeMap<_, _> = edges.keys().map(|&node| (node, 0usize)).collect();
+    for target in edges.values().flatten() {
+        let Some(count) = indegree.get_mut(target) else { return true; };
+        *count += 1;
+    }
+    let mut ready: BTreeSet<_> = indegree.iter()
+        .filter_map(|(&node, &count)| (count == 0).then_some(node))
+        .collect();
+    let mut visited = 0;
+    while let Some(node) = ready.pop_first() {
+        visited += 1;
+        for target in &edges[&node] {
+            let count = indegree.get_mut(target).expect("target was checked before sorting");
+            *count -= 1;
+            if *count == 0 { ready.insert(*target); }
+        }
+    }
+    visited != edges.len()
+}
+
+#[cfg(test)]
+mod termination_tests {
+    use super::*;
+
+    #[test]
+    fn proof_termination_rejects_direct_and_mutual_cycles() {
+        let direct = BTreeMap::from([(1, BTreeSet::from([1]))]);
+        let mutual = BTreeMap::from([
+            (1, BTreeSet::from([2])),
+            (2, BTreeSet::from([3])),
+            (3, BTreeSet::from([2])),
+        ]);
+        let shared = BTreeMap::from([
+            (1, BTreeSet::from([2, 3])),
+            (2, BTreeSet::from([4])),
+            (3, BTreeSet::from([4])),
+            (4, BTreeSet::new()),
+        ]);
+        assert!(has_recursive_source_calls(&direct));
+        assert!(has_recursive_source_calls(&mutual));
+        assert!(!has_recursive_source_calls(&shared));
+    }
 }

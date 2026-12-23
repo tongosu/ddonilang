@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>물탱크가 목표 양에 도달하는 때</title>
+<style>body{font:17px/1.7 system-ui,sans-serif;max-width:780px;margin:32px auto;padding:0 20px;color:#242424}pre{overflow:auto;background:#f1f3f4;padding:16px}table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:8px;text-align:left}a{color:#075e86}</style>
+<main><h1>유량이 달라지면 언제 채워질까?</h1>
+<p>처음 물이 2L 있고 1분마다 3L가 들어온다. 물이 새거나 넘치지 않고 유량이 일정하다면 8L가 되는 때는 언제일까?</p>
+<p>1m³는 1,000L다. 이 작품은 리터 철자를 새 단위로 쓰지 않고 기존 길이 단위를 곱한 부피와 정확한 분수를 사용한다. 화면의 시각은 초, 물의 양은 m³다.</p>
+<h2>실험 A</h2>
+<p>실행하기 전에 60초 뒤의 물의 양과 목표 8L에 닿을 때를 적어 봅니다.</p><p>학습 목록의 ‘물탱크 · 유량과 도달 시간’을 열고 내 버전으로 복제한다. 원문을 저장한 뒤 탐구 노트의 모형을 <strong>물탱크</strong>로 선택하고 계산한다.</p>
+<details><summary>실행 후 A 결과 확인</summary>
+<table><thead><tr><th>시각(s)</th><th>물의 양(m³)</th><th>리터로 읽으면</th></tr></thead><tbody><tr><td>0</td><td>1/500</td><td>2L</td></tr><tr><td>60</td><td>1/200</td><td>5L</td></tr><tr><td>120</td><td>1/125</td><td>8L</td></tr></tbody></table>
+<p>목표까지 120초다. 표·그래프·눈금 그림은 같은 계산 결과의 서로 다른 표현이다. 확대해도 표의 정확한 분수는 바뀌지 않는다.</p></details>
+<p>예측과 결과를 견준 뒤 ‘비교에 담기’를 누른다.</p>
+<h2>실험 B</h2><p>유입 한 줄만 다음처럼 고친다. 나머지 처음 양·목표 양·표본 시각은 그대로 둔다.</p>
+<p>재계산하기 전에 A와 같은 시각(0초·60초·120초)에 물이 얼마나 있을지, 8L에 더 일찍 닿을지 예측하고 이유를 적어 봅니다.</p>
+<pre>유입:나눔수 := 3 / 20000.</pre>
+<p>원문을 저장한 뒤 명시적으로 계산한다.</p>
+<details><summary>실행 후 B 결과 확인</summary>
+<p>유량은 9L/분이며 같은 시각의 물의 양은 2·11·20L, 즉 1/500·11/1000·1/50m³다. 목표 8L의 도달 시간은 40초다.</p></details>
+<p>A와 B에서 같은 시각의 양과 8L 도달 시간을 비교하고, 예측이 맞았는지 자기 말로 설명합니다. B도 비교에 담는다.</p>
+<h2>두 실험 보관과 다시 계산</h2><p>‘비교한 두 원문 저장’의 완료를 기다린다. 실패했다면 두 개 모두 저장됐다고 여기지 않는다. 저장하는 것은 재현할 원문과 조건이며 과거 결과 자체는 아니다.</p>
+<p>정상 종료한 뒤 새로 실행하고 탐구 노트에서 물탱크를 선택한다. 저장 실험 A/B를 골라 두 원문을 연다. 처음에는 둘 다 NOT_PRODUCED다. A와 B를 각각 명시 재계산한 뒤 새 결과를 비교한다.</p>
+<h2>직접 고르고 설명하기</h2><p>유량을 0으로 바꾸면 목표가 8L일 때는 해가 없다. 처음 양과 목표 양이 둘 다 2L이면 모든 0초 이상 시각이 해다. 이 두 경우를 ‘0초가 답’으로 묶으면 안 되는 이유를 설명해 보자.</p>
+<h2>잘못된 단위 고치기</h2><p><code>양기준</code>을 <code>1@s</code>로 바꾸면 차원 거부다. 마지막 정상 부피 식으로 복원하고 저장한 뒤 다시 계산한다. 단위 글자만 바꿔 물의 양을 위치로 취급하지 않는다.</p>
+<p><a href="main.ddn">계산 원문</a> · <a href="root.ddn">작품 뿌리</a> · <a href="교사용.md">교사용 해설</a> · <a href="../index.html">등속운동</a></p>
+<p><a href="../language_bridge/학생.md">값과 단위를 묶어 모형에 전달하기</a> — 원문을 읽고 표본 시각을 추가하는 후속 실습</p></main></html>

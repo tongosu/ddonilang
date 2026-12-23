@@ -29,6 +29,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang 일차문제 <원문.ddn> <선택.json|--대상목록>\n\
   ddonilang 수학노트 <원문.ddn> --글판 v1-core-v25 | 수학노트 --작품자료 <작품.json>\n\
   ddonilang 실행 <파일.ddn> --글판 <프로필> [--마디수 <N>] [--구조출력] [--요약파일 <요약.detjson>] [--외부접근 거부|기록|재생 --외부기록 <기록.json> --외부자원 <목록.json>]\n\
+  ddonilang 실행 <파일.ddn> --글판 <프로필> --구조출력 [--마디수 <N>] [--마디중간-보관 <봉인본>] [--마디중간-재열기 <봉인본>]: 일반 실행조각 보호 저장·재열기(Windows).\n\
   ddonilang 검사 <파일.ddn> --글판 <프로필> [--조건부대수]\n\
   ddonilang 시험 <적합성_사례_폴더>  (Node.js 필요)\n\
   ddonilang 짓기 <파일.ddn> --글판 <프로필>\n\
@@ -70,7 +71,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   Native 논리 이어실행: 위 명령 뒤 --저장소 <폴더> --거래 <sha256hex> --입력 <논리입력요청.json>\n\
   Native 일반 이어실행: 위 명령 뒤 --저장소 <폴더> --거래 <sha256hex> --일반 [--저장-판 <정체hex> --이전-영수증 <영수증.hex>]\n\
   Native 이어 저장: 위 명령 뒤 --저장-판 <정체hex> --이전-영수증 <영수증.hex>: 복원 실행의 계보를 유지해 다음 판에 저장\n\
-  ddonilang 작품자료 논리기록 <작품.json> --입력 <요청.json> --부모 <처음|정체hex> --판 <정체hex> --저장소 <폴더> [--저장소-초기화] [--이전-영수증 <영수증.hex>]: 새 논리 실행을 Native에 저장\n\
+  ddonilang 작품자료 논리기록 <작품.json> --입력 <요청.json> --부모 <처음|정체hex> --판 <정체hex> --저장소 <폴더> [--저장소-초기화] [--이전-영수증 <영수증.hex>] [--마디중간-대기] [--마디중간-보관 <봉인본>] [--마디중간-재열기 <봉인본>]: 새 논리 실행을 Native에 저장. 대기 모드에서는 표준 오류로 일시정지를 알리고 표준 입력의 '계속' 한 줄을 기다립니다.\n\
   ddonilang 도움\n\
   ddonilang 판본\n\n\
 제어입력 옵션 (괄호 안은 영어 호환 별칭):\n\
@@ -161,6 +162,9 @@ struct NativeResumeSave {revision:Vec<u8>,receipt:PathBuf}
 struct NativeLogicalRecord {
     authored:PathBuf,input:PathBuf,root:PathBuf,parent:Vec<u8>,revision:Vec<u8>,
     initialize:bool,expected_receipt:Option<PathBuf>,
+    wait_at_madi_pause:bool,
+    save_madi_archive:Option<PathBuf>,
+    reopen_madi_archive:Option<PathBuf>,
 }
 
 fn parse_storage_identity(text:&str)->Result<Vec<u8>,String> {
@@ -188,6 +192,8 @@ struct SourceCommand {
     host_resources: HostResourceOptions,
     control_input: ControlInputOptions,
     bogae_entry: Option<String>,
+    save_madi_archive: Option<PathBuf>,
+    reopen_madi_archive: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -319,6 +325,7 @@ struct ExecutionError {
     exit_code: i32,
     analysis: Option<Box<ddonirang_tool::source_analysis::SourceAnalysisSnapshot>>,
     diagnostic: Option<Box<ddonirang_tool::preprocess::ExecutionDiagnostic>>,
+    runtime_summary_diagnostic: bool,
 }
 impl PartialEq for ExecutionError {
     fn eq(&self, other: &Self) -> bool { self.message == other.message && self.exit_code == other.exit_code }
@@ -338,6 +345,7 @@ impl ExecutionError {
             exit_code: 1,
             analysis: None,
             diagnostic: None,
+            runtime_summary_diagnostic: false,
         }
     }
 
@@ -347,6 +355,7 @@ impl ExecutionError {
             exit_code: 2,
             analysis: None,
             diagnostic: None,
+            runtime_summary_diagnostic: false,
         }
     }
 }
@@ -360,6 +369,7 @@ impl From<ddonirang_tool::source_frontdoor_workflow::SourceFrontdoorError>
             exit_code: error.exit_code(),
             analysis: error.analysis().cloned().map(Box::new),
             diagnostic: None,
+            runtime_summary_diagnostic: false,
         }
     }
 }
@@ -557,6 +567,8 @@ fn parse_source_command(
     let mut host_resources = HostResourceOptions::default();
     let mut control_input = ControlInputOptions::default();
     let mut bogae_entry = None;
+    let mut save_madi_archive = None;
+    let mut reopen_madi_archive = None;
     let mut index = 0usize;
 
     while index < args.len() {
@@ -620,6 +632,12 @@ fn parse_source_command(
                 if requested_madi == Some(0) {
                     return Err(format!("E_CLI_OPTION_VALUE_INVALID --마디수(--madi)=0: 양의 정수를 지정하세요\n{}", usage()));
                 }
+            }
+            "--마디중간-보관" if allow_madi => {
+                set_host_resource_path(&mut save_madi_archive, next_cli_value(&args, &mut index, "--마디중간-보관")?, "--마디중간-보관")?;
+            }
+            "--마디중간-재열기" if allow_madi => {
+                set_host_resource_path(&mut reopen_madi_archive, next_cli_value(&args, &mut index, "--마디중간-재열기")?, "--마디중간-재열기")?;
             }
             "--json" if allow_madi => {
                 if json_stdout {
@@ -729,6 +747,11 @@ fn parse_source_command(
     if bogae_entry.is_some() && (control_input.active() || !matches!(host_resources.mode.as_deref(), None|Some("deny"))) {
         return Err("E_CLI_OPTION_CONFLICT: 보개 시작과 제어입력·외부 자원 결합은 아직 지원하지 않습니다".into());
     }
+    if save_madi_archive.is_some() || reopen_madi_archive.is_some() {
+        if !json_stdout || control_input.active() || bogae_entry.is_some() || !matches!(host_resources.mode.as_deref(), None | Some("deny")) {
+            return Err("E_WORK_SLICE_ARCHIVE_OPTIONS: 일반 원문 봉인·재열기는 --구조출력과 기본 실행 입력을 사용하세요".into());
+        }
+    }
     Ok(SourceCommand {
         canon_emit,
         path,
@@ -739,6 +762,8 @@ fn parse_source_command(
         host_resources,
         control_input,
         bogae_entry,
+        save_madi_archive,
+        reopen_madi_archive,
     })
 }
 
@@ -1396,8 +1421,18 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
                 let parent=if rest[5]=="처음"{Vec::new()}else{parse_storage_identity(&rest[5])?};
                 let revision=parse_storage_identity(&rest[7])?;
                 let mut initialize=false;let mut expected_receipt=None;let mut index=10;
+                let mut wait_at_madi_pause=false;
+                let mut save_madi_archive=None;
+                let mut reopen_madi_archive=None;
                 while index<rest.len() {
                     match rest[index].as_str() {
+                        "--마디중간-대기" if !wait_at_madi_pause=>{wait_at_madi_pause=true;index+=1;},
+                        "--마디중간-보관" if save_madi_archive.is_none() && index+1<rest.len()=>{
+                            save_madi_archive=Some(PathBuf::from(&rest[index+1]));index+=2;
+                        },
+                        "--마디중간-재열기" if reopen_madi_archive.is_none() && index+1<rest.len()=>{
+                            reopen_madi_archive=Some(PathBuf::from(&rest[index+1]));index+=2;
+                        },
                         "--저장소-초기화" if !initialize=>{initialize=true;index+=1;},
                         "--이전-영수증" if expected_receipt.is_none()&&index+1<rest.len()=>{
                             expected_receipt=Some(PathBuf::from(&rest[index+1]));index+=2;
@@ -1405,9 +1440,12 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
                         _=>return Err("Native 저장 옵션이 빠졌거나 중복되거나 지원되지 않습니다".into()),
                     }
                 }
+                if wait_at_madi_pause && (save_madi_archive.is_some() || reopen_madi_archive.is_some()) {
+                    return Err("마디중간 대기와 봉인본 보관·재열기를 함께 쓸 수 없습니다".into());
+                }
                 return Ok(Command::AuthoredLogicalRecord(NativeLogicalRecord {
                     authored:PathBuf::from(&rest[1]),input:PathBuf::from(&rest[3]),root:PathBuf::from(&rest[9]),
-                    parent,revision,initialize,expected_receipt,
+                    parent,revision,initialize,expected_receipt,wait_at_madi_pause,save_madi_archive,reopen_madi_archive,
                 }));
             }
             if matches!(rest.first().map(String::as_str),Some("이어실행"|"resume")) {
@@ -1961,14 +1999,24 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 }
                 hex::decode(text).map_err(|_|ExecutionError::input("E_PROJECT_RUNTIME_NATIVE: 영수증 hex 길이가 다릅니다"))
             }).transpose()?;
-            let saved=ddonirang_tool::runtime_surface::record_authored_logical_project_native(
+            if options.save_madi_archive.is_some() || options.reopen_madi_archive.is_some() {
+                #[cfg(windows)]
+                return run_native_madi_archive(&options, &authored, &request, expected.as_deref());
+                #[cfg(not(windows))]
+                return Err(ExecutionError::input("E_LOGICAL_INPUT_MADI_PLATFORM: 봉인본 보관·재열기는 Windows에서 지원합니다"));
+            }
+            let mut pause_host = wait_for_madi_continue;
+            let on_pause = if options.wait_at_madi_pause {
+                Some(&mut pause_host as &mut dyn FnMut(u64) -> Result<(), String>)
+            } else {
+                None
+            };
+            let saved=ddonirang_tool::runtime_surface::record_authored_logical_project_native_with_pause(
                 &authored,&request,&options.parent,&options.revision,&options.root,
-                options.initialize,expected.as_deref()).map_err(ExecutionError::runtime)?;
+                options.initialize,expected.as_deref(),on_pause).map_err(ExecutionError::runtime)?;
             // This is an operation report, not an alternate snapshot format.
             // The artifact and receipt bytes come from their common owners.
-            let report=serde_json::json!({"summary":saved.summary,"saved_artifact_json_utf8":saved.saved_artifact,
-                "committed_receipt_hex":hex::encode(saved.committed_receipt),
-                "transaction_digest_sha256":hex::encode(saved.transaction_digest)});
+            let report=logical_checkpoint_report(saved);
             Ok((pretty_json(&ddonirang_tool::runtime_surface::RuntimeJsonOutput::new(report))?+"\n",0))
         }
         Command::AuthoredResume {input,parent,revision,madi,native}=>{
@@ -1992,9 +2040,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                     let saved=ddonirang_tool::runtime_surface::resume_and_save_logical_project_native(
                         &text,&parent,&revision,&native.root,&native.digest,&request,&save.revision,&receipt)
                         .map_err(ExecutionError::runtime)?;
-                    serde_json::json!({"summary":saved.summary,"saved_artifact_json_utf8":saved.saved_artifact,
-                        "committed_receipt_hex":hex::encode(saved.committed_receipt),
-                        "transaction_digest_sha256":hex::encode(saved.transaction_digest)})
+                    logical_checkpoint_report(saved)
                 } else {
                     ddonirang_tool::runtime_surface::resume_saved_project_artifact_native(
                         &text,&parent,&revision,&native.root,&native.digest,&request)
@@ -2029,8 +2075,6 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
         Command::AuthoredRun { input, madi, native } => {
             let text = String::from_utf8(read_logical_input(&input)?)
                 .map_err(|_| ExecutionError::input("E_SOURCE_UTF8_INVALID: 작품자료가 UTF-8이 아닙니다"))?;
-            let artifact = ddonirang_tool::authored_project::open(text.as_bytes())
-                .map_err(ExecutionError::input)?;
             if let Some(native)=native {
                 let receipt=native.expected_receipt.map(|path| {
                     let raw=read_logical_input(&path)?;
@@ -2049,6 +2093,8 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                     "transaction_digest_sha256":hex::encode(saved.transaction_digest)});
                 return Ok((pretty_json(&ddonirang_tool::runtime_surface::RuntimeJsonOutput::new(output))?+"\n",0));
             }
+            let artifact = ddonirang_tool::authored_project::open(text.as_bytes())
+                .map_err(ExecutionError::input)?;
             let (source, source_path, _) = artifact.execution_source()
                 .map_err(ExecutionError::input)?;
             let summary = ddonirang_tool::runtime_surface::run_summary_with_authored_bogae(
@@ -2061,10 +2107,10 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 .map_err(|_| ExecutionError::input("E_SOURCE_UTF8_INVALID: 작품자료가 UTF-8이 아닙니다"))?;
             let result = if operation=="first_callable_source_prepare" {
                 ddonirang_tool::authored_project::prepare_first_callable_source_with_analysis(&text).map_err(|error|ExecutionError{
-                    message:error.message().into(),exit_code:2,analysis:error.analysis().cloned().map(Box::new), diagnostic:None,
+                    analysis:error.analysis().cloned().map(Box::new), ..ExecutionError::input(error.message())
                 })?
             }else{ddonirang_tool::authored_project::operate_for_cli(&operation, &text).map_err(|(message, diagnostic)| ExecutionError {
-                    message, exit_code: 2, analysis: None, diagnostic: diagnostic.map(Box::new),
+                    diagnostic: diagnostic.map(Box::new), ..ExecutionError::input(message)
                 })?};
             Ok((result + "\n", 0))
         }
@@ -2152,6 +2198,9 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 &command.source_profile,
             )
             .map_err(ExecutionError::from)?;
+            if command.save_madi_archive.is_some() || command.reopen_madi_archive.is_some() {
+                return execute_ordinary_archive(&command, &source, &path);
+            }
             if command.control_input.active() {
                 return execute_control_input(&command, &source);
             }
@@ -2184,7 +2233,9 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                     Some(&command.source_profile),
                 )
             }
-            .map_err(ExecutionError::runtime)?;
+            .map_err(|message| ExecutionError {
+                runtime_summary_diagnostic: true, ..ExecutionError::runtime(message)
+            })?;
             let summary = ddonirang_tool::runtime_surface::RuntimeJsonOutput::new(summary);
             let summary_json = pretty_json(&summary)?;
             let output = if command.json_stdout {
@@ -2500,15 +2551,18 @@ fn write_stdout(text: &str) -> Result<(), String> {
 }
 
 fn read_native_recovery_request(path:&Path)->Result<Vec<u8>,ExecutionError> {
+    read_native_recovery_request_with_limit(path, 3_016_737)
+}
+
+fn read_native_recovery_request_with_limit(path:&Path,max:u64)->Result<Vec<u8>,ExecutionError> {
     use std::io::Read;
-    const MAX:u64=3_016_737;
     let file=fs::File::open(path).map_err(|error|ExecutionError::input(format!("E_NATIVE_CUSTODY_READ: {error}")))?;
-    if file.metadata().map_err(|error|ExecutionError::input(error.to_string()))?.len()>MAX {
+    if file.metadata().map_err(|error|ExecutionError::input(error.to_string()))?.len()>max {
         return Err(ExecutionError::input("E_NATIVE_CUSTODY_SIZE: 원요청 크기 한도를 넘었습니다"));
     }
     let mut raw=Vec::new();
-    file.take(MAX+1).read_to_end(&mut raw).map_err(|error|ExecutionError::input(error.to_string()))?;
-    if raw.is_empty() || raw.len() as u64>MAX {return Err(ExecutionError::input("E_NATIVE_CUSTODY_SIZE: 원요청 크기가 올바르지 않습니다"));}
+    file.take(max+1).read_to_end(&mut raw).map_err(|error|ExecutionError::input(error.to_string()))?;
+    if raw.is_empty() || raw.len() as u64>max {return Err(ExecutionError::input("E_NATIVE_CUSTODY_SIZE: 원요청 크기가 올바르지 않습니다"));}
     Ok(raw)
 }
 
@@ -2549,6 +2603,104 @@ mod wo22_restore_file_tests {
     }
 }
 
+#[cfg(windows)]
+fn execute_ordinary_archive(command: &SourceCommand, source: &str, path: &str) -> Result<(String, i32), ExecutionError> {
+    use ddonirang_tool::runtime_surface::{run_ordinary_native_archive, NativeOrdinaryArchiveProgress, RuntimeJsonOutput};
+    if let Some(target) = command.save_madi_archive.as_deref() {
+        if target.exists() || existing_input_output_alias(&command.path, target)
+            || command.reopen_madi_archive.as_deref().is_some_and(|input| existing_input_output_alias(input, target))
+            || command.summary_json.as_deref().is_some_and(|summary| existing_input_output_alias(summary, target)) {
+            return Err(ExecutionError::input("E_WORK_SLICE_ARCHIVE_OUTPUT: 기존 파일과 겹치지 않는 보관 경로를 지정하세요"));
+        }
+        ddonirang_tool::artifact_output::preflight_artifact_targets(&[target]).map_err(ExecutionError::runtime)?;
+    }
+    let reopen = command.reopen_madi_archive.as_deref().map(|path| {
+        if ddonirang_lang::has_model_surface(source) { read_native_recovery_request(path) }
+        else { read_native_recovery_request_with_limit(path, ddonirang_tool::runtime_surface::ORDINARY_NATIVE_ARCHIVE_INPUT_LIMIT as u64) }
+    }).transpose()?;
+    let result = run_ordinary_native_archive(source, path, command.requested_madi, &command.source_profile,
+        reopen.as_deref(), command.save_madi_archive.is_some()).map_err(|message| ExecutionError {
+            runtime_summary_diagnostic: true, ..ExecutionError::runtime(message)
+        })?;
+    match result {
+        NativeOrdinaryArchiveProgress::Paused { mut report, archive } => {
+            let target = command.save_madi_archive.as_ref().ok_or_else(|| ExecutionError::runtime("E_WORK_SLICE_ARCHIVE_OUTPUT: 보관 경로가 없습니다"))?;
+            stage_native_source_artifact(target, &archive).map_err(ExecutionError::runtime)?;
+            use sha2::{Digest, Sha256};
+            report["madi_archive_sha256"] = hex::encode(Sha256::digest(&archive)).into();
+            report["madi_archive_bytes"] = archive.len().into();
+            Ok((pretty_json(&RuntimeJsonOutput::new(report))? + "\n", 0))
+        }
+        NativeOrdinaryArchiveProgress::Completed(summary) => {
+            let text = pretty_json(&RuntimeJsonOutput::new(summary))?;
+            publish_invocation_artifacts(&command.host_resources, None,
+                command.summary_json.as_deref().map(|path| (path, text.as_str())))?;
+            Ok((text, 0))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn execute_ordinary_archive(_: &SourceCommand, _: &str, _: &str) -> Result<(String, i32), ExecutionError> {
+    Err(ExecutionError::input("E_WORK_SLICE_ARCHIVE_PLATFORM: Windows 보호 저장을 지원하는 실행기가 필요합니다"))
+}
+
+#[cfg(windows)]
+fn run_native_madi_archive(
+    options: &NativeLogicalRecord, authored: &str,
+    request: &ddonirang_tool::logical_input_tape::LogicalRecordRequest, previous_receipt: Option<&[u8]>,
+) -> Result<(String,i32),ExecutionError> {
+    use ddonirang_tool::runtime_surface::{
+        record_or_reopen_native_madi_archive, NativeMadiArchiveProgress, RuntimeJsonOutput,
+    };
+    let reopen = options.reopen_madi_archive.as_deref().map(read_native_recovery_request).transpose()?;
+    let result = record_or_reopen_native_madi_archive(
+        authored,request,&options.parent,&options.revision,&options.root,options.initialize,
+        previous_receipt,reopen.as_deref(),options.save_madi_archive.is_some(),
+    ).map_err(ExecutionError::runtime)?;
+    let report = match result {
+        NativeMadiArchiveProgress::Paused { next_madi, archive } => {
+            let file = options.save_madi_archive.as_ref().ok_or_else(||
+                ExecutionError::runtime("E_LOGICAL_INPUT_MADI_PACKET: 봉인본 보관 경로가 필요합니다"))?;
+            stage_native_source_artifact(file, &archive).map_err(ExecutionError::runtime)?;
+            use sha2::{Digest,Sha256};
+            let archive_sha256 = hex::encode(Sha256::digest(&archive));
+            serde_json::json!({"work_slice":{"status":"paused","next_madi":next_madi},
+                "madi_archive_sha256":archive_sha256})
+        }
+        NativeMadiArchiveProgress::Saved(saved) => logical_checkpoint_report(saved),
+    };
+    Ok((pretty_json(&RuntimeJsonOutput::new(report))?+"\n",0))
+}
+
+fn wait_for_madi_continue(next_madi: u64) -> Result<(), String> {
+    use std::io::{BufRead, Read};
+    const CONTROL_ERROR: &str = "E_LOGICAL_INPUT_MADI_CONTROL";
+    {
+        let mut notice = io::stderr().lock();
+        let status = serde_json::json!({"status":"paused","next_madi":next_madi});
+        writeln!(notice, "{status}").and_then(|()| notice.flush())
+            .map_err(|error| format!("{CONTROL_ERROR}: 일시정지 알림을 쓸 수 없습니다 ({error})"))?;
+    }
+    let mut command = Vec::new();
+    io::stdin().lock().take(32).read_until(b'\n', &mut command)
+        .map_err(|error| format!("{CONTROL_ERROR}: 재개 입력을 읽을 수 없습니다 ({error})"))?;
+    if command != "계속\n".as_bytes() && command != "계속\r\n".as_bytes() {
+        return Err(format!("{CONTROL_ERROR}: 마디를 이어가려면 '계속' 한 줄을 입력해 주세요"));
+    }
+    Ok(())
+}
+
+fn logical_checkpoint_report(saved: ddonirang_tool::runtime_surface::NativeLogicalCheckpoint) -> serde_json::Value {
+    let mut report=serde_json::json!({"summary":saved.summary,"saved_artifact_json_utf8":saved.saved_artifact,
+        "committed_receipt_hex":hex::encode(saved.committed_receipt),
+        "transaction_digest_sha256":hex::encode(saved.transaction_digest)});
+    if let Some(pause)=saved.logical_work_pause {
+        report["work_slice"]=serde_json::json!(pause);
+    }
+    report
+}
+
 fn read_logical_input(path: &Path) -> Result<Vec<u8>, ExecutionError> {
     let size = fs::metadata(path).map_err(|error| ExecutionError::input(format!("E_LOGICAL_INPUT_READ: {error}")))?.len();
     if size > 67_108_864 + 64 {
@@ -2581,7 +2733,19 @@ fn display_execution_error(language: display_language::Language, error: &Executi
     use std::io::IsTerminal;
     let terminal = io::stderr().is_terminal();
     let shown = if let Some(diagnostic) = error.diagnostic.as_deref() {
-        if let Some(words) = (terminal && language == display_language::Language::Ko)
+        if terminal && language == display_language::Language::Ja
+            && ddonirang_tool::diagnostic_display::japanese_message(diagnostic.code, &diagnostic.message).is_some()
+        {
+            display_language::error_text_with_diagnostic(
+                language, terminal, &diagnostic.to_json_value().to_string(), diagnostic,
+            )
+        } else if let Some((start, end)) = diagnostic.span.filter(|_| diagnostic.phase == "project_root") {
+            if terminal {
+                format!("{} · UTF-8 {start}..{end}\n{}", diagnostic.source_path, diagnostic.message)
+            } else {
+                diagnostic.to_json_value().to_string()
+            }
+        } else if let Some(words) = (terminal && language == display_language::Language::Ko)
             .then(|| display_language::korean_diagnostic(diagnostic)).flatten() {
             words
         } else if let Some((start,end)) = diagnostic.span.filter(|_| {
@@ -2601,14 +2765,17 @@ fn display_execution_error(language: display_language::Language, error: &Executi
         } else if matches!(diagnostic.code,
             "E_ALIAS_UNKNOWN" | "E_SYMBOL_NOT_EXPORTED" | "E_EXPORT_DUPLICATE" | "E_CALL_PIN_UNKNOWN" | "E_CALL_POSITIONAL_ARGUMENT_EXCESS"
                 | "E_RUNTIME_EXECUTION" | "E_MODULE_MISSING" | "E_MULTILANG_LINKED_DEFINITION_COLLISION" | "E_BYTES_ARGUMENT_BINDING" | "E_BYTES_UTF8_INVALID"
-                | "E_DDL_ACTIVATION_PARSE" | "E_DDL_ACTIVATION_OWNER_OR_PROFILE" | "E_DDL_ORIGINAL_MODULE_MISMATCH" | "E_MULTILANG_SUCCESSOR_HEADER_SCOPE" | "E_LOGIC_DEPENDENCY"
-                | "E_MULTILANG_PUBLIC_CALLER_SCOPE")
+                | "E_DDL_ACTIVATION_PARSE" | "E_DDL_ACTIVATION_REQUIRED" | "E_DDL_ACTIVATION_OWNER_OR_PROFILE" | "E_DDL_ORIGINAL_MODULE_MISMATCH" | "E_MULTILANG_SUCCESSOR_HEADER_SCOPE" | "E_LOGIC_DEPENDENCY"
+                | "E_MULTILANG_PUBLIC_CALLER_SCOPE" | "E_DDL_PUBLIC_PROJECTION"
+                | "E_DDL_PUBLIC_PIN_OWNER" | "E_DDL_PUBLIC_RESULT_TYPE")
             && diagnostic.span.is_some()
         {
             diagnostic.to_json_value().to_string()
         } else {
             display_language::error_text_with_diagnostic(language, terminal, &error.message, diagnostic)
         }
+    } else if terminal && language == display_language::Language::Ja && error.runtime_summary_diagnostic {
+        display_language::runtime_summary_error_text_ja(&error.message)
     } else {
         display_language::error_text_with_analysis(language, terminal,
             display_language::ErrorPhase::Operation, &error.message, error.analysis.as_deref())

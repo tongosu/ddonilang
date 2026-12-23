@@ -1,3 +1,11 @@
+// Windows debug Value::clone can exceed 128 KiB even with shallow input.
+#[cfg(test)]
+const DEEP_VALUE_TEST_STACK_BYTES: usize = if cfg!(all(windows, debug_assertions)) {
+    512 * 1024
+} else {
+    128 * 1024
+};
+
 use crate::ast::{Assertion, Expr, Formula, RegexLiteral, StateMachine, Template, TypeRef};
 use ddonirang_core::{
     is_key_just_pressed, is_key_pressed, unit_spec_from_symbol, Fixed64, ResourceHandle, UnitDim,
@@ -40,7 +48,7 @@ mod canonical_decimal_tests {
     }
     #[test]
     fn runtime_collection_keys_preserve_text_and_support_deep_lookup() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             let pack = Value::Pack([("a".into(), Value::Bool(true)), ("b".into(), Value::String("한글\n".into()))].into());
             assert_eq!(map_key_canon(&pack), "묶음{a=참, b=\"한글\\n\"}");
             let set = Value::Set([("a".into(), Value::Bool(true)), ("b".into(), Value::Bool(false))].into());
@@ -66,7 +74,7 @@ mod canonical_decimal_tests {
 
     #[test]
     fn runtime_clone_preserves_deep_values_and_real_list_lookup_on_small_stack() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             fn same(left: &Value, right: &Value) {
                 let mut pending = vec![(left, right)];
                 while let Some((left, right)) = pending.pop() {
@@ -127,7 +135,7 @@ mod canonical_decimal_tests {
 
     #[test]
     fn runtime_clone_preserves_deep_captures_and_magnifier_identity() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             let recipe = SealedViewRecipe { source_identity: "source".into(), definition_name: "recipe".into(),
                 definition_span: [3, 7], parameter_type: "글".into(), seal: "seal".into(), validation_visits: 9 };
             let mut value = Value::String("같은물체".into());
@@ -138,7 +146,7 @@ mod canonical_decimal_tests {
                         source_location: Some([5,6,7,8]), time_override: Some(BogaeTimePolicy::Relative(-1)) },
                 ] });
             }
-            let lambda = Value::Lambda(LambdaValue { captured_sources:Default::default(), anonymous_target:None, named_target: None, id: 123, param: "물체".into(),
+            let lambda = Value::Lambda(LambdaValue { captured_sources:Default::default(), captured_storage:Default::default(), anonymous_target:None, named_target: None, id: 123, param: "물체".into(),
                 body: Expr::new(0, crate::ast::Span::new(0, 0), crate::ast::ExprKind::Literal(crate::ast::Literal::None)),
                 captured: [("물체".into(), value)].into() });
             let cloned = lambda.clone();
@@ -162,7 +170,7 @@ mod canonical_decimal_tests {
 
     #[test]
     fn runtime_equality_keeps_lambda_identity_indexes_and_relation_metadata() {
-        let lambda = |id, param: &str| Value::Lambda(LambdaValue { captured_sources:Default::default(), anonymous_target:None, named_target: None, id, param: param.into(),
+        let lambda = |id, param: &str| Value::Lambda(LambdaValue { captured_sources:Default::default(), captured_storage:Default::default(), anonymous_target:None, named_target: None, id, param: param.into(),
             body: Expr::new(0, crate::ast::Span::new(0, 0), crate::ast::ExprKind::Literal(crate::ast::Literal::None)),
             captured: [(param.into(), Value::Bool(id == 1))].into() });
         assert!(lambda(1, "a") == lambda(1, "b"));
@@ -184,7 +192,7 @@ mod canonical_decimal_tests {
     }
     #[test]
     fn automatic_value_drop_covers_containers_captures_and_magnifier_targets() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             fn deep() -> Value {
                 let mut value = Value::None;
                 for _ in 0..20_000 { value = Value::List(vec![value]); }
@@ -194,7 +202,7 @@ mod canonical_decimal_tests {
             drop(Value::Set([("key".into(), deep())].into()));
             drop(Value::Pack([("key".into(), deep())].into()));
             drop(Value::Record { field_types: BTreeMap::new(), fields: [("key".into(), deep())].into() });
-            drop(Value::Lambda(LambdaValue { captured_sources:Default::default(), anonymous_target:None,
+            drop(Value::Lambda(LambdaValue { captured_sources:Default::default(), captured_storage:Default::default(), anonymous_target:None,
                 named_target: None, id: 1, param: "x".into(),
                 body: Expr::new(0, crate::ast::Span::new(0, 0), crate::ast::ExprKind::Literal(crate::ast::Literal::None)),
                 captured: [("key".into(), deep())].into(),
@@ -215,7 +223,7 @@ mod canonical_decimal_tests {
     }
     #[test]
     fn saved_record_tree_walk_is_iterative_and_keeps_first_error() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             let mut value = Value::None;
             for _ in 0..20_000 { value = Value::List(vec![value]); }
             let result = validate_record_tree(&value);
@@ -346,11 +354,16 @@ impl AnonymousFunctionTarget {
     pub fn function_type(&self)->&TypeRef{&self.function_type}
     pub fn body_id(&self)->crate::ast::NodeId{self.body_id}
 }
+mod storage_producer;
+pub use storage_producer::{StorageFunctionTarget, StorageMapEntry, StorageProducer, StorageRead, StorageSequenceEdit};
+
 #[derive(Debug, Clone)]
 pub struct LambdaValue {
     /// Immutable values indexed by actual declarations in this source identity.
     /// Execution-only; no saved identity, world handle or string-key channel.
     pub captured_sources: std::sync::Arc<BTreeMap<crate::ast::NodeId,Value>>,
+    /// Proofs of the actual compact-number producers when local values were frozen.
+    pub captured_storage: std::sync::Arc<BTreeMap<String, StorageProducer>>,
     pub anonymous_target: Option<std::sync::Arc<AnonymousFunctionTarget>>,
     pub named_target: Option<std::sync::Arc<NamedFunctionTarget>>,
     pub id: u64,
@@ -373,6 +386,7 @@ pub struct FrozenSubjectViewV1 {
 impl FrozenSubjectViewV1 {
     pub fn from_resolved_slots(table:std::sync::Arc<ddonirang_core::nominal::NominalSlotTableV1>,slots:BTreeMap<[u8;32],ddonirang_core::platform::ResourceValue>)->Self {Self{table,slots}}
     pub fn canonical_body(&self)->&[u8]{self.table.canonical_body()}
+    pub fn subject_table(&self)->&std::sync::Arc<ddonirang_core::nominal::NominalSlotTableV1>{&self.table}
     pub fn name_type_identity(&self)->&[u8;32]{self.table.name_type_identity()}
     pub fn slot(&self,id:&[u8;32])->Option<&ddonirang_core::platform::ResourceValue>{self.slots.get(id)}
 }
@@ -401,6 +415,10 @@ impl ProgressionRange {
 
     pub fn canonical_text(self) -> String {
         format!("(시작={}, 끝앞={}, 간격={}) 범위짓기", self.start, self.end_exclusive, self.step)
+    }
+
+    pub fn bounds(self) -> (i32, i32, i32) {
+        (self.start, self.end_exclusive, self.step)
     }
 
     fn identity_key(self) -> String {
@@ -441,6 +459,8 @@ pub enum Value {
     NominalValueV1(std::sync::Arc<ddonirang_core::nominal::NominalSlotTableV1>),
     SubjectHandleV1(Box<ddonirang_core::nominal::SubjectHandleV1>),
     Rational(std::sync::Arc<ddonirang_core::saved_rational::NormalizedRationalValueV1>),
+    Integer(std::sync::Arc<ddonirang_core::saved_rational::NormalizedLargeIntegerV1>),
+    ExactNumber(std::sync::Arc<ddonirang_core::exact_number::RuntimeExactNumber>),
     IdentityReference(Box<ddonirang_core::platform::IdentityReferenceValueV1>),
     RegisteredAtom(Box<ddonirang_core::platform::RegisteredAtomValueV1>),
     Tensor(TensorValue),
@@ -458,7 +478,7 @@ pub enum Value {
     SumBranch {
         owner: String,
         branch: String,
-        payload: BTreeMap<String,Value>,
+        payload: std::sync::Arc<BTreeMap<String, Value>>,
     },
     Set(BTreeMap<String, Value>),
     Map(BTreeMap<String, MapEntry>),
@@ -558,6 +578,8 @@ impl PartialEq for Value {
                     (Value::Bool(a), Value::Bool(b)) => if a != b { return false; },
                     (Value::Fixed64(a), Value::Fixed64(b)) => if a != b { return false; },
                     (Value::Rational(a),Value::Rational(b)) => if a!=b {return false;},
+                    (Value::Integer(a),Value::Integer(b)) => if a!=b {return false;},
+                    (Value::ExactNumber(a),Value::ExactNumber(b)) => if a!=b {return false;},
                     (Value::Unit(a), Value::Unit(b)) => if a != b { return false; },
                     (Value::ExactUnit(a), Value::ExactUnit(b)) => if a != b { return false; },
                     (Value::Binary64(a), Value::Binary64(b)) => if a != b { return false; },
@@ -589,7 +611,6 @@ impl Clone for Value {
     fn clone(&self) -> Self {
         enum Job<'a> {
             Value(&'a Value), List(usize), Tuple(usize),
-            Sum(&'a str, &'a str, &'a BTreeMap<String,Value>),
             Indexed(&'a BTreeMap<String, Value>, bool),
             Map(&'a BTreeMap<String, MapEntry>),
             Record(&'a BTreeMap<String, ddonirang_core::platform::RecordFieldType>, &'a BTreeMap<String, Value>),
@@ -612,8 +633,11 @@ impl Clone for Value {
                         jobs.extend(values.iter().rev().map(Job::Value));
                     }
                     Value::SumBranch { owner, branch, payload } => {
-                        jobs.push(Job::Sum(owner,branch,payload));
-                        jobs.extend(payload.values().rev().map(Job::Value));
+                        built.push(Value::SumBranch {
+                            owner: owner.clone(),
+                            branch: branch.clone(),
+                            payload: std::sync::Arc::clone(payload),
+                        });
                     }
                     Value::Set(values) | Value::Pack(values) => {
                         jobs.push(Job::Indexed(values, matches!(value, Value::Set(_))));
@@ -649,6 +673,8 @@ impl Clone for Value {
                     Value::Bool(value) => built.push(Value::Bool(*value)),
                     Value::Fixed64(value) => built.push(Value::Fixed64(*value)),
                     Value::Rational(value) => built.push(Value::Rational(value.clone())),
+                    Value::Integer(value) => built.push(Value::Integer(value.clone())),
+                    Value::ExactNumber(value) => built.push(Value::ExactNumber(value.clone())),
                     Value::Unit(value) => built.push(Value::Unit(*value)),
                     Value::ExactUnit(value) => built.push(Value::ExactUnit(value.clone())),
                     Value::Binary64(value) => built.push(Value::Binary64(*value)),
@@ -676,11 +702,6 @@ impl Clone for Value {
                     let values = built.split_off(built.len() - count);
                     built.push(Value::Tuple(values));
                 }
-                Job::Sum(owner,branch,source) => {
-                    let values=built.split_off(built.len()-source.len());
-                    let payload=source.keys().cloned().zip(values).collect();
-                    built.push(Value::SumBranch {owner:owner.into(),branch:branch.into(),payload});
-                }
                 Job::Indexed(source, set) => {
                     let values = built.split_off(built.len() - source.len());
                     let values = source.keys().cloned().zip(values).collect();
@@ -700,7 +721,7 @@ impl Clone for Value {
                 }
                 Job::Lambda(source, names) => {
                     let values = built.split_off(built.len() - names.len());
-                    built.push(Value::Lambda(LambdaValue { captured_sources:source.captured_sources.clone(), anonymous_target:source.anonymous_target.clone(), named_target: source.named_target.clone(), id: source.id, param: source.param.clone(), body: source.body.clone(),
+                    built.push(Value::Lambda(LambdaValue { captured_sources:source.captured_sources.clone(), captured_storage:source.captured_storage.clone(), anonymous_target:source.anonymous_target.clone(), named_target: source.named_target.clone(), id: source.id, param: source.param.clone(), body: source.body.clone(),
                         captured: names.into_iter().map(str::to_owned).zip(values).collect() }));
                 }
                 Job::Relation(source) => {
@@ -755,7 +776,8 @@ impl Value {
         while let Some(value)=pending.pop(){match value {
             value if predicate(value) => return true,
             Value::List(items)|Value::Tuple(items)=>pending.extend(items),
-            Value::SumBranch{payload,..}|Value::Record{fields:payload,..}|Value::Pack(payload)|Value::Set(payload)=>pending.extend(payload.values()),
+            Value::SumBranch{payload,..}=>pending.extend(payload.values()),
+            Value::Record{fields:payload,..}|Value::Pack(payload)|Value::Set(payload)=>pending.extend(payload.values()),
             Value::Map(items)=>for item in items.values(){pending.push(&item.key);pending.push(&item.value);},
             Value::Lambda(lambda)=>{pending.extend(lambda.captured.values());if seen_sources.insert(std::sync::Arc::as_ptr(&lambda.captured_sources)){pending.extend(lambda.captured_sources.values());}},
             Value::BogaeRelation(BogaeRelationValue::Magnifier{target,..})=>pending.push(target),
@@ -778,7 +800,12 @@ impl Drop for Value {
         fn detach(value: &mut Value, pending: &mut Vec<Value>) {
             match value {
                 Value::List(items) | Value::Tuple(items) => pending.extend(std::mem::take(items)),
-                Value::SumBranch { payload, .. } => pending.extend(std::mem::take(payload).into_values()),
+                Value::SumBranch { payload, .. } if !payload.is_empty() => {
+                    // The last structural owner drains children via the same heap stack.
+                    if let Some(fields) = std::sync::Arc::into_inner(std::mem::take(payload)) {
+                        pending.extend(fields.into_values());
+                    }
+                }
                 Value::Set(items) | Value::Pack(items) => pending.extend(std::mem::take(items).into_values()),
                 Value::Map(items) => for entry in std::mem::take(items).into_values() {
                     pending.push(entry.key); pending.push(entry.value);
@@ -926,6 +953,9 @@ impl XySelection {
         }
         self.display_units=Some(units);
         Ok(self)
+    }
+    pub fn registered_mode(&self) -> Option<crate::stdlib::xy_registration_r1::XyMode> {
+        match self.kind { XySelectionKind::Registered { mode, .. } => Some(mode), XySelectionKind::Timeline => None }
     }
     pub fn connects_points(&self)->bool {
         matches!(self.kind,XySelectionKind::Timeline |
@@ -1353,6 +1383,8 @@ fn map_key_leaf_canon(value: &Value) -> String {
         Value::Bool(false) => "거짓".to_string(),
         Value::Fixed64(n) => n.canonical_decimal_text(),
         Value::Rational(value) => ddonirang_core::platform::ResourceValue::RationalV1(value.clone()).canon_key(),
+        Value::Integer(value) => ddonirang_core::platform::ResourceValue::IntegerV1(value.clone()).canon_key(),
+        Value::ExactNumber(value) => value.canon_key(),
         Value::ExactUnit(value) => ddonirang_core::platform::ResourceValue::ExactUnitV1(value.clone()).canon_key(),
         Value::Binary64(value) => ddonirang_core::platform::ResourceValue::Binary64V1(*value).canon_key(),
         Value::Unit(unit) => {
@@ -1592,7 +1624,7 @@ mod tests {
 
     #[test]
     fn persisted_record_projection_check_and_rejection_cleanup_are_iterative() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             use ddonirang_core::platform::RecordFieldType as R;
             let mut kind = R::Named { name: "셈수".into() };
             let mut item = Value::Fixed64(Fixed64::ZERO);
@@ -1678,7 +1710,7 @@ mod tests {
 
     #[test]
     fn type_identity_and_diagnostics_use_heap_traversal() {
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+        std::thread::Builder::new().stack_size(DEEP_VALUE_TEST_STACK_BYTES).spawn(|| {
             let mut kind = TypeRef::Named("셈수".into());
             for _ in 0..20_000 {
                 kind = TypeRef::Applied { name: "차림".into(), args: vec![kind] };
@@ -1902,6 +1934,13 @@ pub fn record_type_identity(
                 pending.extend(fields.values().rev().map(Job::Type));
             }
             TypeRef::Named(name) => built.0.push(R::Named { name: canonical_type_name(name) }),
+            TypeRef::Applied { name, args } if name == "정확수" && args.len() == 1 => {
+                let TypeRef::Named(unit) = &args[0] else { return Err("E_PRODUCT_TYPE_IDENTITY: 정확수 단위가 필요합니다".into()); };
+                let dim = unit_spec_from_symbol(unit).map(|spec| spec.dim)
+                    .or_else(|| ddonirang_core::UnitDim::parse_canonical(unit))
+                    .ok_or_else(|| "E_PRODUCT_TYPE_IDENTITY: 정확수 단위를 알 수 없습니다".to_string())?;
+                built.0.push(R::Named { name: ddonirang_core::exact_number::exact_number_type_name(dim) });
+            }
             TypeRef::Applied { name, args } => {
                 pending.push(Job::Applied(canonical_type_name(name), args.len()));
                 pending.extend(args.iter().rev().map(Job::Type));
@@ -2092,9 +2131,9 @@ pub fn check_value_type_with_records(
                     else {check_named_type(child,"글")?;}
                     Ok(())
                 }
-                "수" if args.len() == 1 => {
-                    if let TypeRef::Named(unit) = &args[0] { check_unit_type(value, "수", unit) }
-                    else { Err(type_mismatch_detail("수", value)) }
+                "수" | "정확수" | "8셈수" if args.len() == 1 => {
+                    if let TypeRef::Named(unit) = &args[0] { check_unit_type(value, &canonical, unit) }
+                    else { Err(type_mismatch_detail(&canonical, value)) }
                 }
                 "차림" | "모음" | "짝맞춤" => {
                     let required = if canonical == "짝맞춤" { 2 } else { 1 };
@@ -2179,7 +2218,14 @@ fn check_named_type(value: &Value, name: &str) -> Result<(), TypeMismatchDetail>
             Value::Unit(unit) if unit.is_dimensionless() => Ok(()),
             _ => Err(type_mismatch_detail(&canonical, value)),
         },
+        "정확수" => match value {
+            Value::ExactNumber(number) if number.dim().is_dimensionless() => Ok(()),
+            Value::Integer(_) | Value::Rational(_) => Ok(()),
+            Value::Fixed64(number) if number.frac_part() == 0 => Ok(()),
+            _ => Err(type_mismatch_detail(&canonical, value)),
+        },
         "바른수" => match value {
+            Value::Integer(_) => Ok(()),
             Value::Fixed64(n) if n.frac_part() == 0 => Ok(()),
             Value::Unit(unit) if unit.is_dimensionless() && unit.value.frac_part() == 0 => Ok(()),
             _ => Err(type_mismatch_detail(&canonical, value)),
@@ -2386,6 +2432,11 @@ fn check_applied_type(
 
 fn check_unit_type(value: &Value, base: &str, unit: &str) -> Result<(), TypeMismatchDetail> {
     let canonical_base = canonical_type_name(base);
+    if let Value::ExactNumber(number) = value {
+        return if canonical_base == "정확수"
+            && unit_spec_from_symbol(unit).map_or_else(|| number.dim().format() == unit, |spec| spec.dim == number.dim()) { Ok(()) }
+        else { Err(type_mismatch_detail(&format!("{canonical_base}@{unit}"), value)) };
+    }
     if let Value::Binary64(number) = value {
         return if matches!(canonical_base.as_str(), "수" | "8셈수")
             && unit_spec_from_symbol(unit).map_or_else(|| number.dim().format() == unit, |spec| spec.dim == number.dim())
@@ -2416,7 +2467,7 @@ pub fn canonical_type_name(name: &str) -> String {
     crate::stdlib::canonicalize_type_alias(name).to_string()
 }
 
-pub(crate) fn format_type_ref(type_ref: &TypeRef) -> String {
+pub fn format_type_ref(type_ref: &TypeRef) -> String {
     enum Job<'a> { Type(&'a TypeRef), Text(String) }
     let mut pending = vec![Job::Type(type_ref)];
     let mut output = String::new();
@@ -2444,9 +2495,12 @@ pub(crate) fn format_type_ref(type_ref: &TypeRef) -> String {
         TypeRef::Named(name) => output.push_str(&canonical_type_name(name)),
         TypeRef::Applied { name, args } => {
             let name = canonical_type_name(name);
-            if name == "수" && args.len() == 1 {
+            if matches!(name.as_str(), "수" | "정확수" | "8셈수") && args.len() == 1 {
                 if let TypeRef::Named(unit) = &args[0] {
-                    output.push_str(&format!("수@{}", unit));
+                    let unit = if name == "수" { unit.clone() } else {
+                        unit_spec_from_symbol(unit).map(|spec| spec.dim.format()).unwrap_or_else(|| unit.clone())
+                    };
+                    output.push_str(&format!("{name}@{unit}"));
                     continue;
                 }
             }
@@ -2508,6 +2562,8 @@ pub fn value_type_name(value: &Value) -> String {
         Value::SumBranch {owner,..} => owner.clone(),
         Value::Tensor(_) => "텐서씨".to_string(),
         Value::Rational(_) => "나눔수".to_string(),
+        Value::Integer(_) => "바른수".to_string(),
+        Value::ExactNumber(number) => number.type_name(),
         Value::ExactUnit(value) => format!("수@{}", value.dim().format()),
         Value::Binary64(value) => value.canonical_unit()
             .map_or_else(|| "8셈수".to_string(), |unit| format!("8셈수@{unit}")),
@@ -2574,7 +2630,7 @@ mod source_capture_structure_tests {
  #[test]fn source_owned_capture_chain_clone_and_drop_are_stack_safe(){
   let body=Expr::new(0,crate::ast::Span::new(0,0),crate::ast::ExprKind::Literal(crate::ast::Literal::Bool(true)));
   let mut value=Value::Bool(true);
-  for id in 0..20000{value=Value::Lambda(LambdaValue{captured_sources:std::sync::Arc::new(BTreeMap::from([(id,value)])),anonymous_target:None,named_target:None,id,param:"값".into(),body:body.clone(),captured:HashMap::new()});}
+  for id in 0..20000{value=Value::Lambda(LambdaValue{captured_sources:std::sync::Arc::new(BTreeMap::from([(id,value)])),captured_storage:Default::default(),anonymous_target:None,named_target:None,id,param:"값".into(),body:body.clone(),captured:HashMap::new()});}
   let copied=value.clone();assert!(!copied.contains_transient_subject_view());drop(value);drop(copied);
  }
 }

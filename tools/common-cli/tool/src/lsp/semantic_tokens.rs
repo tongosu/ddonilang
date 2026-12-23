@@ -304,7 +304,7 @@ fn token_type(
         | TokenKind::Star
         | TokenKind::Slash
         | TokenKind::Percent
-        | TokenKind::Caret
+        | TokenKind::ExactSqrt | TokenKind::Caret
         | TokenKind::RelationEq
         | TokenKind::EqEq
         | TokenKind::NotEq

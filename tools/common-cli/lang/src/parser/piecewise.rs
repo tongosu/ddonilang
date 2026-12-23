@@ -37,7 +37,7 @@ impl Parser {
         let id=self.next_id();let span=start.merge(&self.previous_span());
         let raw=self.source.get(span.start..span.end).ok_or_else(||self.error("조건별 선언의 원문 범위"))?.to_owned();
         self.piecewise_definitions.insert(id,PiecewiseDefinition{domain,rows,span,source_declaration:raw});
-        Ok(SeedDef{type_params,proof_header,id,span,canonical_name:name,alternate_forms,
+        Ok(SeedDef{type_params,proof_header,recursion_contract:None,id,span,canonical_name:name,alternate_forms,
             seed_kind:kind,params,result_type,body:None,modifiers:Vec::new()})
     }
     fn parse_piecewise_or(&mut self)->Result<PiecewiseCondition,ParseError>{

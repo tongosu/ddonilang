@@ -160,6 +160,32 @@ pub(crate) fn resolve_call<'a>(
     }))
 }
 
+// Registration uses the same checked constructor as runtime evaluation.
+// Require the new direct authored form to fix the display inputs at registration;
+// a deferred expression may still be evaluated in the ordinary runtime view.
+pub(super) fn validate_registration(program: &ddonirang_lang::CanonProgram, view: &Expr) -> Result<(), String> {
+    let admitted = resolve_call(program, view, false)?
+        .ok_or("E_AUTHORED_BOGAE: 표준 막대의 실제 공급자를 해소할 수 없습니다")?;
+    let ExprKind::Call { args, .. } = &view.kind else {
+        return Err("E_AUTHORED_BOGAE: 실제 막대 호출이 필요합니다".into());
+    };
+    let text_pin = |index: usize, pin: &str| match &args[index].expr.kind {
+        ExprKind::Literal(ddonirang_lang::Literal::String(text)) => Ok(text.clone()),
+        _ => Err(format!("E_AUTHORED_BOGAE: 등록할 막대의 {pin} 받는자리에 명시한 글 값을 써 주세요")),
+    };
+    let unit = text_pin(admitted.unit_index, "단위")?;
+    let title = text_pin(admitted.title_index, "이름")?;
+    let selection = admitted.bind(unit, title)?;
+    let target = unit_spec_from_symbol(selection.unit())
+        .ok_or("E_BOGAE_BAR_UNIT_MISMATCH: 알 수 없는 축 단위")?;
+    match &selection.columns()[1].kind {
+        ResultTableColumnType::Unit(dim) if *dim == target.dim => Ok(()),
+        ResultTableColumnType::Unit(_) => Err("E_BOGAE_BAR_UNIT_MISMATCH: 높이의 공급 단위와 표시 단위의 차원이 다릅니다".into()),
+        ResultTableColumnType::Existing(TypeRef::Named(name)) if name == "없음" => Ok(()),
+        _ => Err("E_BOGAE_BAR_UNIT_MISMATCH: 높이는 단위가 확인된 공개 관찰값이나 없음이어야 합니다".into()),
+    }
+}
+
 /// Read only the rows of the actual shared emission. Heights are in the
 /// requested display unit, while the observation trace keeps the base values.
 #[cfg(test)]

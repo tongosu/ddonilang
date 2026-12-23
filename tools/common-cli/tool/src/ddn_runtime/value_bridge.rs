@@ -47,6 +47,7 @@ use super::{
     STD_RANDOM_BAG_KIND,
     StateMachine,
     StateTransition,
+    StorageProducer,
     TemplateFormat,
     TemplatePart,
     TokenKind,
@@ -70,22 +71,51 @@ pub(crate) fn value_to_display_text(value: &Value) -> String {
     format_value_text(value, true)
 }
 
-pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool) -> String {
-    format_value(value, true, legacy_pack_display)
+pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
+    let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
+        | Value::SumBranch { .. } | Value::Pack(_));
+    format_value(value, true, legacy_pack_display, capture_intents && composite)
 }
 
 pub(super) fn format_value_text(value: &Value, display_only: bool) -> String {
-    format_value(value, display_only, false)
+    format_value(value, display_only, false, false).0
 }
 
-fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool) -> String {
+#[derive(Default)]
+struct ValueText {
+    structured: String,
+    human: Option<String>,
+}
+
+impl ValueText {
+    fn push_str(&mut self, text: &str) {
+        self.structured.push_str(text);
+        if let Some(human) = &mut self.human { human.push_str(text); }
+    }
+
+    fn push(&mut self, ch: char) {
+        self.structured.push(ch);
+        if let Some(human) = &mut self.human { human.push(ch); }
+    }
+
+    fn push_leaf(&mut self, structured: &str, human: Option<String>) {
+        if let Some(human) = human.filter(|text| text != structured) {
+            self.human.get_or_insert_with(|| self.structured.clone()).push_str(&human);
+            self.structured.push_str(structured);
+        } else {
+            self.push_str(structured);
+        }
+    }
+}
+
+fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
     // Restored saved values can be much deeper than the host call stack.
     // Preserve existing display spelling/rounding, but traverse containers
     // and the existing equation/solver carriers through heap jobs.
     use std::borrow::Cow;
     enum Job<'a> { Value(&'a Value, bool), Text(Cow<'a, str>) }
     let mut jobs = vec![Job::Value(value, display_only)];
-    let mut out = String::new();
+    let mut out = ValueText::default();
     fn fields<'a>(jobs: &mut Vec<Job<'a>>, items: &'a BTreeMap<String, Value>, display: bool, separator: &'static str, close: &'static str) {
         jobs.push(Job::Text(Cow::Borrowed(close)));
         for (index, (name, value)) in items.iter().enumerate().rev() {
@@ -163,16 +193,36 @@ fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool) ->
                     fields(&mut jobs, items, display, ": ", ")");
                 }
             }
-            Job::Value(value, display) => out.push_str(&format_value_leaf_text(value, display)),
+            Job::Value(value, display) => {
+                let structured = format_value_leaf_text(value, display);
+                let human = capture_intents.then(|| exact_leaf_intention(value)).flatten();
+                out.push_leaf(&structured, human);
+            }
         }
     }
-    out
+    (out.structured, out.human)
+}
+
+// This projection reads the actual typed occurrence, never its printed text.
+// Legacy leaves retain their existing compound representation.
+fn exact_leaf_intention(value: &Value) -> Option<String> {
+    use ddonirang_core::saved_rational::ExactDisplayIntent;
+    use ddonirang_numeric::rational_display::human_text_with_intent;
+    match value {
+        Value::Rational(value) if value.display_intent() != ExactDisplayIntent::Legacy =>
+            Some(human_text_with_intent(value.ratio(), value.display_intent())),
+        Value::ExactUnit(value) if value.saved_magnitude().display_intent() != ExactDisplayIntent::Legacy =>
+            Some(format!("{}@{}", human_text_with_intent(value.magnitude(), value.saved_magnitude().display_intent()), value.human_unit())),
+        _ => None,
+    }
 }
 
 pub(super) fn format_value_leaf_text(value: &Value, display_only: bool) -> String {
     match value {
         Value::SourceReadRef(_) => "<호출 한정 원문 참조>".to_string(),
         Value::Rational(value) => format!("{}/{}", value.ratio().numer(), value.ratio().denom()),
+        Value::Integer(value) => value.integer().to_string(),
+        Value::ExactNumber(value) => value.canonical_text(),
         Value::Binary64(value) => value.display_text(),
         Value::ExactUnit(value) => value.canonical_text(),
         Value::SumBranch {..} => unreachable!("Sum payloads use the heap formatter"),
@@ -736,7 +786,7 @@ pub(super) fn runtime_value_contains_tuple(root: &Value) -> bool {
     let mut pending = vec![root];
     while let Some(value) = pending.pop() {
         match value {
-            Value::Tuple(_) | Value::Rational(_) => return true,
+            Value::Tuple(_) | Value::Rational(_) | Value::Integer(_) | Value::ExactNumber(_) => return true,
             Value::List(items) => pending.extend(items.iter()),
             Value::Pack(fields) | Value::Set(fields) | Value::Record { fields, .. } => pending.extend(fields.values()),
             Value::Map(items) => for item in items.values() { pending.push(&item.key); pending.push(&item.value); },
@@ -777,6 +827,15 @@ pub(crate) fn resource_value_from_typed_value_with_output(value:&Value,kind:&ddo
                 }
                 built.push(resource_value_from_value(value)?);
             }
+            Job::Pair(Value::ExactNumber(value), R::Named { name }) if name == &value.type_name() => {
+                let saved = value.saved().ok_or_else(|| EvalError::from("E_EXACT_STORAGE_UNSUPPORTED: 현재 저장 형식에는 이 복합 정확식을 담을 수 없습니다".to_string()))?;
+                built.push(ResourceValue::ExactNumberV1(saved.clone()));
+            }
+            Job::Pair(Value::ExactNumber(_), _) => return Err(unbound()),
+            Job::Pair(Value::Integer(value), R::Named { name }) if name == "바른수" => {
+                built.push(ResourceValue::IntegerV1(value.clone()));
+            }
+            Job::Pair(Value::Integer(_), _) => return Err(unbound()),
             Job::Pair(Value::Rational(value), R::Named { name }) if name == "나눔수" => {
                 built.push(ResourceValue::RationalV1(value.clone()));
             }
@@ -816,6 +875,776 @@ pub(crate) fn resource_value_from_typed_value_with_output(value:&Value,kind:&ddo
 }
 
 pub(super) fn resource_value_from_value(value: &Value) -> Result<ResourceValue, EvalError> {
+    resource_value_from_value_inner(value, false)
+}
+
+pub(super) fn resource_value_from_frame_value(value: &Value) -> Result<ResourceValue, EvalError> {
+    resource_value_from_value_inner(value, true)
+}
+
+use crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1 as ResumeFailure;
+
+// Continuations keep the runtime representation where a world projection
+// would erase it. The tags below live only inside the admitted slice payload.
+pub(super) fn paused_resource_requires_registration(value: &ResourceValue) -> bool {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            ResourceValue::NominalValueV1(_) | ResourceValue::SubjectHandleV1(_)
+            | ResourceValue::IdentityReference(_) | ResourceValue::RegisteredAtom(_)
+            | ResourceValue::SubjectPayloadV1(_) => return true,
+            ResourceValue::List(items) | ResourceValue::Tuple { items, .. } => pending.extend(items),
+            ResourceValue::Set(fields) | ResourceValue::Record { fields, .. } => pending.extend(fields.values()),
+            ResourceValue::Map(entries) => pending.extend(entries.values().flat_map(|entry| [&entry.key, &entry.value])),
+            _ => {},
+        }
+    }
+    false
+}
+
+pub(super) fn encode_paused_registered_resource(value: &ResourceValue) -> Result<ResourceValue, ResumeFailure> {
+    let length = value.canonical_byte_length(2_000_000, 1_000_000).ok_or(ResumeFailure::LimitExceeded)?;
+    let mut bytes = Vec::with_capacity(length);
+    value.encode_canon(&mut bytes);
+    let bytes=crate::unit_wire::display_intent::seal_paused_registered_value(value,bytes)?;
+    Ok(ResourceValue::Bytes(ddonirang_core::bytes::ByteSequence::new(bytes)))
+}
+
+fn paused_text(value: impl Into<String>) -> ResourceValue { ResourceValue::String(value.into()) }
+fn paused_row(kind: &str, content: ResourceValue) -> ResourceValue {
+    ResourceValue::List(vec![paused_text(kind), content])
+}
+fn paused_fields<K: ToString>(keys: Vec<K>, values: Vec<ResourceValue>) -> ResourceValue {
+    ResourceValue::List(keys.into_iter().zip(values).map(|(key, value)|
+        ResourceValue::List(vec![paused_text(key.to_string()), value])).collect())
+}
+pub(super) fn read_paused_fields<K: Ord>(value: &ResourceValue, read_key: impl Fn(&str) -> Result<K, ResumeFailure>)
+    -> Result<(Vec<K>, Vec<&ResourceValue>), ResumeFailure>
+{
+    let ResourceValue::List(fields) = value else { return Err(ResumeFailure::InvalidInput); };
+    let mut keys = Vec::with_capacity(fields.len());
+    let mut values = Vec::with_capacity(fields.len());
+    for field in fields {
+        let ResourceValue::List(pair) = field else { return Err(ResumeFailure::InvalidInput); };
+        let [ResourceValue::String(key), value] = pair.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+        let key = read_key(key)?;
+        if keys.last().is_some_and(|previous| previous >= &key) { return Err(ResumeFailure::InvalidInput); }
+        keys.push(key);
+        values.push(value);
+    }
+    Ok((keys, values))
+}
+fn paused_number(value: &str) -> Result<u64, ResumeFailure> {
+    value.parse::<u64>().ok().filter(|n| n.to_string() == value).ok_or(ResumeFailure::InvalidInput)
+}
+
+fn save_lambda_target(lambda: &ddonirang_lang::runtime::LambdaValue) -> Result<ResourceValue, ResumeFailure> {
+    use super::evaluation_context::encode_scope_type;
+    Ok(match (&lambda.anonymous_target, &lambda.named_target) {
+        (Some(target), None) => ResourceValue::List(vec![paused_text("anonymous"),
+            paused_text(target.source_identity()), encode_scope_type(target.function_type())?]),
+        (None, Some(target)) => ResourceValue::List(vec![paused_text("named"), paused_text(target.source_identity()),
+            encode_scope_type(target.function_type())?, paused_text(target.definition().id.to_string())]),
+        (None, None) => ResourceValue::None,
+        _ => return Err(ResumeFailure::InvalidInput),
+    })
+}
+
+fn lambda_paused_parts(parts: &[ResourceValue])
+    -> Result<(&[ResourceValue], &ResourceValue, &ResourceValue, Option<&ResourceValue>), ResumeFailure> {
+    match parts {
+        [_, _, _, _, captured, sources] => Ok((&parts[..4], captured, sources, None)),
+        [_, _, _, _, captured, sources, storage] => Ok((&parts[..4], captured, sources, Some(storage))),
+        _ => Err(ResumeFailure::InvalidInput),
+    }
+}
+
+fn decode_captured_storage(
+    program: &super::DdnProgram, body: u64, named: bool, storage: Option<&ResourceValue>, names: &[String],
+) -> Result<BTreeMap<String, StorageProducer>, ResumeFailure> {
+    use super::evaluation_context::{broad_storage_binding, storage_producer_valid};
+    let Some(storage) = storage else { return Ok(BTreeMap::new()); };
+    if named { return Err(ResumeFailure::CustodyConflict); }
+    let plan = program.numeric_constraint_plan.as_ref().ok_or(ResumeFailure::CustodyConflict)?;
+    let bindings = plan.lambda_capture_bindings.get(&body).ok_or(ResumeFailure::CustodyConflict)?;
+    let (keys, values) = read_paused_fields(storage, |name| Ok(name.to_owned()))?;
+    if keys.is_empty() { return Err(ResumeFailure::InvalidInput); }
+    let mut producers = BTreeMap::new();
+    for (name, encoded) in keys.into_iter().zip(values) {
+        let kind = bindings.get(&name).and_then(|owner| plan.bindings.get(owner))
+            .ok_or(ResumeFailure::CustodyConflict)?;
+        if names.binary_search(&name).is_err() || !broad_storage_binding(program, kind) {
+            return Err(ResumeFailure::CustodyConflict);
+        }
+        let ResourceValue::Bytes(bytes) = encoded else { return Err(ResumeFailure::InvalidInput); };
+        let producer = serde_json::from_slice(bytes.as_slice()).map_err(|_| ResumeFailure::InvalidInput)?;
+        if !storage_producer_valid(program, &producer) { return Err(ResumeFailure::CustodyConflict); }
+        producers.insert(name, producer);
+    }
+    Ok(producers)
+}
+
+fn save_captured_storage(lambda: &ddonirang_lang::runtime::LambdaValue) -> Result<Option<ResourceValue>, ResumeFailure> {
+    if lambda.captured_storage.is_empty() { return Ok(None); }
+    let mut keys = Vec::with_capacity(lambda.captured_storage.len());
+    let mut bytes = Vec::with_capacity(lambda.captured_storage.len());
+    for (name, producer) in lambda.captured_storage.iter() {
+        if !lambda.captured.contains_key(name) { return Err(ResumeFailure::CustodyConflict); }
+        keys.push(name.clone());
+        let encoded = serde_json::to_vec(producer).map_err(|_| ResumeFailure::InvalidInput)?;
+        bytes.push(ResourceValue::Bytes(ddonirang_core::bytes::ByteSequence::new(encoded)));
+    }
+    Ok(Some(paused_fields(keys, bytes)))
+}
+
+/// Match source types and source-bound function captures to the paused
+/// wrapper. Both the declared role and the actual capture proof contribute;
+/// the explicit jobs keep nested capture traversal off the language stack.
+pub(super) fn paused_integer_positions<'a>(program: &'a super::DdnProgram, saved: &'a ResourceValue,
+    kind: Option<&'a ddonirang_core::platform::RecordFieldType>) -> BTreeSet<usize> {
+    paused_integer_positions_impl(program, saved, kind, true)
+}
+
+fn paused_integer_positions_impl<'a>(program: &'a super::DdnProgram, saved: &'a ResourceValue,
+    kind: Option<&'a ddonirang_core::platform::RecordFieldType>, include_capture_storage: bool) -> BTreeSet<usize> {
+    use ddonirang_core::platform::RecordFieldType as Type;
+    use super::evaluation_context::{StorageLeaf, visit_storage_producer_leaves};
+    use std::sync::Arc;
+    enum Job<'a> {
+        Value(&'a ResourceValue, Option<Arc<Type>>, bool),
+        Captured(&'a ResourceValue, Option<Arc<Type>>, Vec<StorageLeaf<'a>>),
+    }
+    let plan = program.numeric_constraint_plan.as_ref();
+    let share = |kind: &Type| Arc::new(kind.clone());
+    let mut pending = vec![Job::Value(saved, kind.map(share), false)];
+    let mut offset = 0;
+    let mut positions = BTreeSet::new();
+    while let Some(job) = pending.pop() {
+        let (saved, kind, raw) = match job {
+            Job::Value(saved, kind, raw) => (saved, kind, raw),
+            Job::Captured(saved, kind, leaves) => {
+                // Static fields still own their original roles. This inner
+                // pass runs without dynamic proofs, keeping call depth fixed.
+                positions.extend(paused_integer_positions_impl(program, saved, kind.as_deref(), false)
+                    .into_iter().map(|position| offset + position));
+                pending.extend(leaves.into_iter().rev().map(|leaf|
+                    Job::Value(leaf.saved, leaf.kind.map(Arc::new), leaf.raw)));
+                continue;
+            }
+        };
+        if raw {
+            let (count, found) = saved.saved_small_integer_layout_with_records(kind.as_deref(), |fields| record_schema_declared(program, fields));
+            positions.extend(found.into_iter().map(|position| offset + position));
+            offset += count;
+            continue;
+        }
+        let wrapper = match saved {
+            ResourceValue::List(row) => match row.as_slice() {
+                [ResourceValue::String(tag), content] => Some((tag.as_str(), content)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match wrapper {
+            Some(("value", content)) => {
+                let (count, found) = content.saved_small_integer_layout_with_records(kind.as_deref(), |fields| record_schema_declared(program, fields));
+                positions.extend(found.into_iter().map(|position| offset + position));
+                offset += count;
+            }
+            Some(("list", ResourceValue::List(items))) => {
+                let element = match kind.as_deref() { Some(Type::Applied { name, args }) if name == "차림" && args.len() == 1 => Some(share(&args[0])), _ => None };
+                pending.extend(items.iter().rev().map(|item| Job::Value(item, element.clone(), false)));
+            }
+            Some(("tuple", ResourceValue::List(items))) => {
+                let types = match kind.as_deref() { Some(Type::Tuple { items: types }) if items.len() == types.len() => Some(types), _ => None };
+                pending.extend(items.iter().enumerate().rev().map(|(index, item)| Job::Value(item, types.map(|types| share(&types[index])), false)));
+            }
+            Some(("set", items)) => {
+                let element = match kind.as_deref() { Some(Type::Applied { name, args }) if name == "모음" && args.len() == 1 => Some(share(&args[0])), _ => None };
+                if let Ok((_, values)) = read_paused_fields(items, |name| Ok(name.to_owned())) {
+                    pending.extend(values.into_iter().rev().map(|item| Job::Value(item, element.clone(), false)));
+                } else { offset += saved.saved_small_integer_layout(None).0; }
+            }
+            Some(("map", items)) => {
+                let types = match kind.as_deref() { Some(Type::Applied { name, args }) if name == "짝맞춤" && args.len() == 2 => Some(args), _ => None };
+                let entries = read_paused_fields(items, |name| Ok(name.to_owned())).ok().and_then(|(_, values)| {
+                    values.into_iter().map(|pair| match pair {
+                        ResourceValue::List(pair) => match pair.as_slice() { [key, value] => Some((key, value)), _ => None },
+                        _ => None,
+                    }).collect::<Option<Vec<_>>>()
+                });
+                if let Some(entries) = entries {
+                    let key_kind = types.map(|types| share(&types[0]));
+                    let value_kind = types.map(|types| share(&types[1]));
+                    for (key, value) in entries.into_iter().rev() {
+                        pending.push(Job::Value(value, value_kind.clone(), false));
+                        pending.push(Job::Value(key, key_kind.clone(), false));
+                    }
+                } else { offset += saved.saved_small_integer_layout(None).0; }
+            }
+            Some(("pack", fields)) => {
+                let types = match kind.as_deref() { Some(Type::Record { fields }) => Some(fields), _ => None };
+                if let Ok((names, values)) = read_paused_fields(fields, |name| Ok(name.to_owned())) {
+                    pending.extend(names.into_iter().zip(values).rev().map(|(name, value)| Job::Value(value, types.and_then(|types| types.get(&name)).map(share), false)));
+                } else { offset += saved.saved_small_integer_layout(None).0; }
+            }
+            Some(("sum", ResourceValue::List(parts))) => {
+                if let [ResourceValue::String(owner), ResourceValue::String(branch), fields] = parts.as_slice() {
+                    if let Ok((names, values)) = read_paused_fields(fields, |name| Ok(name.to_owned())) {
+                        let schema = paused_sum_schema(program, owner, branch).ok().flatten().filter(|pins| pins.len() == names.len() && pins.iter().all(|pin| names.contains(&pin.binder)));
+                        for (name, value) in names.into_iter().zip(values).rev() {
+                            let kind = schema.as_ref().and_then(|pins| pins.iter().find(|pin| pin.binder == name))
+                                .and_then(|pin| ddonirang_lang::runtime::record_type_identity(&pin.type_ref, &program.record_schemas).ok());
+                            pending.push(Job::Value(value, kind.map(Arc::new), false));
+                        }
+                        continue;
+                    }
+                }
+                offset += saved.saved_small_integer_layout(None).0;
+            }
+            Some(("registered-record", ResourceValue::List(parts))) => {
+                if let [ResourceValue::Bytes(bytes), fields] = parts.as_slice() {
+                    if let Ok((names, values)) = read_paused_fields(fields, |name| Ok(name.to_owned())) {
+                        let schema = crate::unit_wire::decode_recorded_field_type(bytes.as_slice()).ok();
+                        let types = match schema.as_ref() {
+                            Some(Type::Record { fields }) if fields.keys().eq(names.iter()) && record_schema_declared(program, fields) => Some(fields),
+                            _ => None,
+                        };
+                        pending.extend(names.into_iter().zip(values).rev().map(|(name, value)|
+                            Job::Value(value, types.and_then(|types| types.get(&name)).map(share), false)));
+                        continue;
+                    }
+                }
+                offset += saved.saved_small_integer_layout(None).0;
+            }
+            Some(("lambda", ResourceValue::List(parts))) => {
+                if let Ok((metadata, captures, sources, storage)) = lambda_paused_parts(parts) {
+                    let [ResourceValue::String(_), ResourceValue::String(_), ResourceValue::String(body), target] = metadata
+                        else { offset += saved.saved_small_integer_layout(None).0; continue; };
+                    let root = match target {
+                        ResourceValue::None => paused_number(body).ok().map(|id| (id, false)),
+                        ResourceValue::List(parts) => match parts.as_slice() {
+                            [ResourceValue::String(tag), ResourceValue::String(identity), _] if tag == "anonymous" && identity == &program.source_identity => paused_number(body).ok().map(|id| (id, false)),
+                            [ResourceValue::String(tag), ResourceValue::String(identity), _, ResourceValue::String(id)] if tag == "named" && identity == &program.source_identity => paused_number(id).ok().map(|id| (id, true)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let (Some((root, named)), Ok((names, values)), Ok((ids, source_values))) = (root,
+                        read_paused_fields(captures, |name| Ok(name.to_owned())), read_paused_fields(sources, paused_number)) {
+                        // Source captures are sealed by the checked graph as
+                        // exact declaration IDs, direct captures by this body.
+                        let direct = plan.filter(|_| !named).and_then(|plan| plan.lambda_capture_types.get(&root));
+                        let allowed = plan.and_then(|plan| plan.function_graphs.get(root)).map(|graph| graph.globals().map(|binding| binding.declaration).collect::<BTreeSet<_>>());
+                        let captured_storage = if include_capture_storage {
+                            match decode_captured_storage(program, root, named, storage, &names) {
+                                Ok(producers) => producers,
+                                Err(_) => { offset += saved.saved_small_integer_layout(None).0; continue; }
+                            }
+                        } else { BTreeMap::new() };
+                        let mut capture_jobs = Vec::with_capacity(names.len());
+                        let mut invalid = false;
+                        for (name, value) in names.into_iter().zip(values) {
+                            let kind = direct.and_then(|types| types.get(&name)).map(share);
+                            if let Some(producer) = captured_storage.get(&name) {
+                                let mut leaves = Vec::new();
+                                if visit_storage_producer_leaves(program, value, producer, |leaf| leaves.push(leaf)).is_err() {
+                                    invalid = true;
+                                    break;
+                                }
+                                capture_jobs.push(Job::Captured(value, kind, leaves));
+                            } else {
+                                capture_jobs.push(Job::Value(value, kind, false));
+                            }
+                        }
+                        if invalid { offset += saved.saved_small_integer_layout(None).0; continue; }
+                        for (id, value) in ids.into_iter().zip(source_values).rev() {
+                            let kind = plan.filter(|_| allowed.as_ref().is_some_and(|allowed| allowed.contains(&id))).and_then(|plan| plan.lambda_source_types.get(&id));
+                            pending.push(Job::Value(value, kind.map(share), false));
+                        }
+                        pending.extend(capture_jobs.into_iter().rev());
+                        offset += target.saved_small_integer_layout(None).0;
+                        continue;
+                    }
+                }
+                offset += saved.saved_small_integer_layout(None).0;
+            }
+            // Other unproven wrappers still contribute their physical ordinals.
+            _ => offset += saved.saved_small_integer_layout(None).0,
+        }
+    }
+    positions
+}
+
+pub(super) fn save_paused_runtime_value(value: &Value) -> Result<ResourceValue, ResumeFailure> {
+    enum Job<'a> {
+        Value(&'a Value),
+        Sequence(&'static str, usize),
+        Pack(Vec<String>),
+        Set(Vec<String>),
+        Map(Vec<String>),
+        Sum(&'a str, &'a str, Vec<String>),
+        Lambda(&'a ddonirang_lang::runtime::LambdaValue, Vec<String>, Vec<u64>),
+        RegisteredRecord(&'a BTreeMap<String, ddonirang_core::platform::RecordFieldType>, Vec<String>),
+    }
+    let mut pending = vec![Job::Value(value)];
+    let mut built = Vec::new();
+    while let Some(job) = pending.pop() {
+        match job {
+            Job::Value(Value::List(items)) => {
+                pending.push(Job::Sequence("list", items.len()));
+                pending.extend(items.iter().rev().map(Job::Value));
+            }
+            Job::Value(Value::Tuple(items)) => {
+                pending.push(Job::Sequence("tuple", items.len()));
+                pending.extend(items.iter().rev().map(Job::Value));
+            }
+            Job::Value(Value::Pack(fields)) => {
+                pending.push(Job::Pack(fields.keys().cloned().collect()));
+                pending.extend(fields.values().rev().map(Job::Value));
+            }
+            Job::Value(Value::Set(fields)) => {
+                pending.push(Job::Set(fields.keys().cloned().collect()));
+                pending.extend(fields.values().rev().map(Job::Value));
+            }
+            Job::Value(Value::Map(fields)) => {
+                pending.push(Job::Map(fields.keys().cloned().collect()));
+                for entry in fields.values().rev() {
+                    pending.push(Job::Value(&entry.value));
+                    pending.push(Job::Value(&entry.key));
+                }
+            }
+            Job::Value(Value::SumBranch { owner, branch, payload }) => {
+                pending.push(Job::Sum(owner, branch, payload.keys().cloned().collect()));
+                pending.extend(payload.values().rev().map(Job::Value));
+            }
+            Job::Value(Value::Template(template)) => {
+                built.push(paused_row("template", ResourceValue::List(vec![paused_text(&template.raw),
+                    template.tag.as_ref().map_or(ResourceValue::None, paused_text)])));
+            }
+            Job::Value(Value::ProgressionRange(range)) => {
+                let (start, end, step) = range.bounds();
+                built.push(paused_row("range", ResourceValue::List(vec![
+                    paused_text(start.to_string()), paused_text(end.to_string()), paused_text(step.to_string()),
+                ])));
+            }
+            Job::Value(Value::Assertion(assertion)) => {
+                // A committed assertion stores canonical text. A live source
+                // assertion must also retain its authored body for evaluation.
+                if extract_assertion_body_source(&assertion.canon).as_ref() == Some(&assertion.body_source) {
+                    built.push(paused_row("value", assertion_resource_value(assertion)));
+                } else {
+                    built.push(paused_row("assertion", ResourceValue::List(vec![
+                        paused_text(&assertion.body_source), paused_text(&assertion.canon),
+                    ])));
+                }
+            }
+            Job::Value(Value::Lambda(lambda)) => {
+                let mut keys = lambda.captured.keys().cloned().collect::<Vec<_>>();
+                keys.sort();
+                let ids = lambda.captured_sources.keys().copied().collect();
+                pending.push(Job::Lambda(lambda, keys.clone(), ids));
+                pending.extend(lambda.captured_sources.values().rev().map(Job::Value));
+                pending.extend(keys.iter().rev().map(|key| Job::Value(&lambda.captured[key])));
+            }
+            Job::Value(Value::FrozenSubjectViewV1(view)) => {
+                let payload = ResourceValue::SubjectPayloadV1(view.subject_table().clone());
+                built.push(paused_row("subject-view", encode_paused_registered_resource(&payload)?));
+            }
+            Job::Value(value) => {
+                if let Some(saved) = super::paused_view::save(value)? {
+                    built.push(paused_row("bogae", saved));
+                    continue;
+                }
+                let saved = resource_value_from_frame_value(value).or_else(|error| {
+                    if let Value::Record { field_types, .. } = value {
+                        // A record owns its field types even in a local frame.
+                        // The existing typed value codec can preserve its tuples.
+                        let kind = ddonirang_core::platform::RecordFieldType::Record { fields: field_types.clone() };
+                        resource_value_from_typed_value(value, &kind)
+                    } else {
+                        Err(error)
+                    }
+                });
+                if let Value::Record { field_types, fields } = value {
+                    if saved.as_ref().map_or(true, paused_resource_requires_registration) {
+                        if !field_types.keys().eq(fields.keys()) { return Err(ResumeFailure::InvalidInput); }
+                        pending.push(Job::RegisteredRecord(field_types, fields.keys().cloned().collect()));
+                        pending.extend(fields.values().rev().map(Job::Value));
+                        continue;
+                    }
+                }
+                let saved = saved.map_err(|_| ResumeFailure::InvalidInput)?;
+                let restored = try_value_from_resource_value(&saved).map_err(|_| ResumeFailure::InvalidInput)?;
+                if &restored != value { return Err(ResumeFailure::InvalidInput); }
+                if paused_resource_requires_registration(&saved) {
+                    built.push(paused_row("registered-value", encode_paused_registered_resource(&saved)?));
+                } else {
+                    built.push(paused_row("value", saved));
+                }
+            }
+            Job::Sequence(kind, len) => {
+                let values = built.split_off(built.len() - len);
+                built.push(paused_row(kind, ResourceValue::List(values)));
+            }
+            Job::Pack(keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                built.push(paused_row("pack", paused_fields(keys, values)));
+            }
+            Job::Set(keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                built.push(paused_row("set", paused_fields(keys, values)));
+            }
+            Job::Map(keys) => {
+                let values = built.split_off(built.len() - keys.len() * 2);
+                let mut values = values.into_iter();
+                let entries = keys.into_iter().map(|key| {
+                    ResourceValue::List(vec![paused_text(key), ResourceValue::List(vec![
+                        values.next().expect("saved map key"), values.next().expect("saved map value")])])
+                }).collect();
+                built.push(paused_row("map", ResourceValue::List(entries)));
+            }
+            Job::Sum(owner, branch, keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                built.push(paused_row("sum", ResourceValue::List(vec![paused_text(owner), paused_text(branch), paused_fields(keys, values)])));
+            }
+            Job::RegisteredRecord(types, keys) => {
+                let schema = ddonirang_core::platform::RecordFieldType::Record { fields: types.clone() };
+                let (length, _) = schema.canonical_measure(4096, 1_000_000).ok_or(ResumeFailure::LimitExceeded)?;
+                let mut bytes = Vec::with_capacity(length);
+                schema.encode_canon(&mut bytes);
+                let values = built.split_off(built.len() - keys.len());
+                built.push(paused_row("registered-record", ResourceValue::List(vec![
+                    ResourceValue::Bytes(ddonirang_core::bytes::ByteSequence::new(bytes)), paused_fields(keys, values),
+                ])));
+            }
+            Job::Lambda(lambda, keys, ids) => {
+                let sources = built.split_off(built.len() - ids.len());
+                let captured = built.split_off(built.len() - keys.len());
+                let mut parts = vec![paused_text(lambda.id.to_string()),
+                    paused_text(&lambda.param), paused_text(lambda.body.id.to_string()), save_lambda_target(lambda)?,
+                    paused_fields(keys, captured), paused_fields(ids, sources)];
+                if let Some(storage) = save_captured_storage(lambda)? { parts.push(storage); }
+                built.push(paused_row("lambda", ResourceValue::List(parts)));
+            }
+        }
+    }
+    built.pop().ok_or(ResumeFailure::InvalidInput)
+}
+
+// Resolve the sum payload once by the exact source owner and branch. Both role
+// counting and reopening use this contract, including applied builtin owners.
+fn paused_sum_schema(program: &super::DdnProgram, owner: &str, branch: &str)
+    -> Result<Option<Vec<ddonirang_lang::SumBranchPayload>>, ResumeFailure>
+{
+    use ddonirang_lang::sum_owner::{resolve_applied_sum_owner, resolve_named_builtin_sum_owner, RNG_STATE};
+    let mut declarations = program.program.root_stmts.iter().filter_map(|stmt| match stmt {
+        ddonirang_lang::Stmt::SumDefinition { name, branches, .. } if name == owner => Some(branches),
+        _ => None,
+    });
+    let schema = if let Some(branches) = declarations.next() {
+        if declarations.next().is_some() { return Err(ResumeFailure::CustodyConflict); }
+        branches.iter().find(|decl| decl.name == branch).map(|decl| decl.payload.clone())
+    } else {
+        if owner == RNG_STATE { return Ok(None); }
+        let resolved = if let Some(builtin) = resolve_named_builtin_sum_owner(owner) { builtin } else {
+            let tokens = Lexer::new(owner).tokenize().map_err(|_| ResumeFailure::InvalidInput)?;
+            let (kind, _) = ddonirang_lang::Parser::parse_type_reference_prefix(owner, tokens).map_err(|_| ResumeFailure::InvalidInput)?;
+            resolve_applied_sum_owner(&kind, ddonirang_lang::Span::new(0, 0)).map_err(|_| ResumeFailure::InvalidInput)?
+        };
+        if resolved.key != owner { return Err(ResumeFailure::CustodyConflict); }
+        resolved.branches.into_iter().find(|decl| decl.name == branch).map(|decl| decl.payload)
+    }.ok_or(ResumeFailure::CustodyConflict)?;
+    Ok(Some(schema))
+}
+
+fn restore_sum(owner: &str, branch: &str, payload: BTreeMap<String, Value>, program: &super::DdnProgram)
+    -> Result<Value, ResumeFailure>
+{
+    let value = Value::SumBranch { owner: owner.into(), branch: branch.into(), payload: payload.into() };
+    let Value::SumBranch { payload, .. } = &value else { unreachable!() };
+    let Some(schema) = paused_sum_schema(program, owner, branch)? else {
+        return super::deterministic_random::validate_paused_state(&value).then_some(value).ok_or(ResumeFailure::InvalidInput);
+    };
+    if schema.len() != payload.len() || schema.iter().any(|pin| payload.get(&pin.binder)
+        .is_none_or(|value| program.check_value_type(value, &pin.type_ref).is_err())) {
+        return Err(ResumeFailure::CustodyConflict);
+    }
+    Ok(value)
+}
+
+fn restore_lambda(metadata: &[ResourceValue], captured: std::collections::HashMap<String, Value>,
+    captured_sources: BTreeMap<u64, Value>, captured_storage: BTreeMap<String, StorageProducer>,
+    program: &super::DdnProgram, index: &super::slice_source::SliceSource<'_>,
+) -> Result<Value, ResumeFailure> {
+    use ddonirang_lang::{ExprKind, SourceEpoch};
+    use ddonirang_lang::runtime::{AnonymousFunctionTarget, LambdaValue, NamedFunctionTarget};
+    use super::evaluation_context::decode_scope_type;
+    use super::expression_execution::anonymous_capture_data_allowed;
+    use std::sync::Arc;
+    let [ResourceValue::String(id), ResourceValue::String(param), ResourceValue::String(body_id), target] = metadata else {
+        return Err(ResumeFailure::InvalidInput);
+    };
+    if program.program.source_epoch != SourceEpoch::V25 { return Err(ResumeFailure::UnsupportedDurability); }
+    let id = paused_number(id)?;
+    if id == 0 || id == u64::MAX { return Err(ResumeFailure::InvalidInput); }
+    let body_id = paused_number(body_id)?;
+    let body = index.expression(body_id).ok_or(ResumeFailure::CustodyConflict)?;
+    let (anonymous_target, named_target, root) = match target {
+        ResourceValue::List(parts) if matches!(parts.first(), Some(ResourceValue::String(kind)) if kind == "named") => {
+            let [_, ResourceValue::String(identity), kind, ResourceValue::String(definition_id)] = parts.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+            let ExprKind::Var(name) = &body.kind else { return Err(ResumeFailure::CustodyConflict); };
+            if identity != &program.source_identity || !captured.is_empty() { return Err(ResumeFailure::CustodyConflict); }
+            let kind = decode_scope_type(kind)?;
+            let target = NamedFunctionTarget::from_expected(&program.program, identity, name, &kind).map_err(|_| ResumeFailure::CustodyConflict)?;
+            let definition = target.definition();
+            let root = paused_number(definition_id)?;
+            if definition.id != root || definition.params.iter().map(|pin| pin.pin_name.as_str()).collect::<Vec<_>>().join(",") != *param {
+                return Err(ResumeFailure::CustodyConflict);
+            }
+            if definition.body.is_some() && program.numeric_constraint_plan.as_ref().and_then(|plan| plan.function_graphs.get(root)).is_none() {
+                return Err(ResumeFailure::CustodyConflict);
+            }
+            (None, Some(Arc::new(target)), root)
+        }
+        ResourceValue::None | ResourceValue::List(_) => {
+            let literal = index.anonymous_literal(body_id, param).ok_or(ResumeFailure::CustodyConflict)?;
+            let bound = param.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+            let mut free = std::collections::HashSet::new();
+            crate::source_analysis::anonymous_capture_free_names(body, &bound, &mut free).map_err(|_| ResumeFailure::CustodyConflict)?;
+            if free.len() != captured.len() || free.iter().any(|name| !captured.contains_key(name)) {
+                return Err(ResumeFailure::CustodyConflict);
+            }
+            let (_, calls) = crate::source_analysis::function_expression_inventory(body, &bound).map_err(|_| ResumeFailure::CustodyConflict)?;
+            if !calls.is_empty() && program.numeric_constraint_plan.as_ref().and_then(|plan| plan.function_graphs.get(body_id)).is_none() {
+                return Err(ResumeFailure::CustodyConflict);
+            }
+            let typed = match target {
+                ResourceValue::None => None,
+                ResourceValue::List(parts) => {
+                    let [ResourceValue::String(kind), ResourceValue::String(identity), expected] = parts.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+                    if kind != "anonymous" || identity != &program.source_identity { return Err(ResumeFailure::CustodyConflict); }
+                    let expected = decode_scope_type(expected)?;
+                    Some(Arc::new(AnonymousFunctionTarget::from_expected(identity, literal, &expected).map_err(|_| ResumeFailure::CustodyConflict)?))
+                }
+                _ => unreachable!(),
+            };
+            (typed, None, body_id)
+        }
+        _ => return Err(ResumeFailure::InvalidInput),
+    };
+    let graph = program.numeric_constraint_plan.as_ref().and_then(|plan| plan.function_graphs.get(root));
+    let valid_sources = match graph {
+        Some(graph) => {
+            graph.globals().count() == captured_sources.len() && graph.globals().all(|binding|
+                captured_sources.get(&binding.declaration).is_some_and(|value|
+                    ddonirang_lang::runtime::check_value_type(value, &binding.kind).is_ok()))
+        }
+        None => captured_sources.is_empty(),
+    };
+    if !valid_sources || !captured.values().chain(captured_sources.values()).all(anonymous_capture_data_allowed) {
+        return Err(ResumeFailure::CustodyConflict);
+    }
+    Ok(Value::Lambda(LambdaValue { id, param: param.clone(), body: body.clone(), captured,
+        captured_sources: Arc::new(captured_sources), captured_storage:Arc::new(captured_storage), anonymous_target, named_target }))
+}
+
+pub(super) fn record_schema_matches(program: &super::DdnProgram, name: &str,
+    expected: &BTreeMap<String, ddonirang_core::platform::RecordFieldType>) -> bool {
+    use ddonirang_core::platform::RecordFieldType as R;
+    ddonirang_lang::runtime::record_type_identity(&ddonirang_lang::ast::TypeRef::Named(name.to_owned()), &program.record_schemas)
+        .is_ok_and(|identity| matches!(&identity, R::Record { fields } if fields == expected))
+}
+
+pub(super) fn record_schema_declared(program: &super::DdnProgram, expected: &BTreeMap<String, ddonirang_core::platform::RecordFieldType>) -> bool {
+    program.record_schemas.keys().any(|name| record_schema_matches(program, name, expected))
+}
+
+fn restore_registered_record(
+    fields: BTreeMap<String, Value>, field_types: BTreeMap<String, ddonirang_core::platform::RecordFieldType>,
+    program: &super::DdnProgram,
+) -> Result<Value, ResumeFailure> {
+    if !field_types.keys().eq(fields.keys()) { return Err(ResumeFailure::InvalidInput); }
+    let admitted = program.record_schemas.iter().any(|(name, types)| {
+        record_schema_matches(program, name, &field_types)
+            && types.keys().eq(fields.keys())
+            && fields.iter().all(|(name, value)| program.check_value_type(value, &types[name]).is_ok())
+    });
+    if !admitted { return Err(ResumeFailure::CustodyConflict); }
+    Ok(Value::Record { field_types, fields })
+}
+
+pub(super) fn restore_paused_runtime_value_with_source(
+    value: &ResourceValue, source: super::paused_view::PausedViewSource<'_>,
+) -> Result<Value, ResumeFailure> {
+    enum Job<'a> {
+        Value(&'a ResourceValue),
+        Sequence(bool, usize),
+        Pack(Vec<String>),
+        Set(Vec<String>),
+        Map(Vec<String>),
+        Sum(&'a str, &'a str, Vec<String>),
+        Lambda(&'a [ResourceValue], Vec<String>, Vec<u64>, BTreeMap<String, StorageProducer>),
+        RegisteredRecord(BTreeMap<String, ddonirang_core::platform::RecordFieldType>, Vec<String>),
+    }
+    let mut pending = vec![Job::Value(value)];
+    let mut built = Vec::new();
+    let mut index = None;
+    while let Some(job) = pending.pop() {
+        match job {
+            Job::Value(ResourceValue::List(fields)) => {
+                let [ResourceValue::String(kind), content] = fields.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+                match (kind.as_str(), content) {
+                    ("list" | "tuple", ResourceValue::List(items)) => {
+                        pending.push(Job::Sequence(kind == "tuple", items.len()));
+                        pending.extend(items.iter().rev().map(Job::Value));
+                    }
+                    ("pack" | "set", value) => {
+                        let (keys, values) = read_paused_fields(value, |key| Ok(key.to_owned()))?;
+                        pending.push(if kind == "pack" { Job::Pack(keys) } else { Job::Set(keys) });
+                        pending.extend(values.into_iter().rev().map(Job::Value));
+                    }
+                    ("map", value) => {
+                        let (keys, entries) = read_paused_fields(value, |key| Ok(key.to_owned()))?;
+                        pending.push(Job::Map(keys));
+                        for entry in entries.into_iter().rev() {
+                            let ResourceValue::List(pair) = entry else { return Err(ResumeFailure::InvalidInput); };
+                            let [key,value] = pair.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+                            pending.push(Job::Value(value));
+                            pending.push(Job::Value(key));
+                        }
+                    }
+                    ("sum", ResourceValue::List(parts)) => {
+                        let [ResourceValue::String(owner), ResourceValue::String(branch), payload] = parts.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+                        let (keys, values) = read_paused_fields(payload, |key| Ok(key.to_owned()))?;
+                        pending.push(Job::Sum(owner, branch, keys));
+                        pending.extend(values.into_iter().rev().map(Job::Value));
+                    }
+                    ("template", ResourceValue::List(parts)) => {
+                        let [ResourceValue::String(raw), tag] = parts.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+                        let tag = match tag { ResourceValue::None => None, ResourceValue::String(tag) => Some(tag.as_str()), _ => return Err(ResumeFailure::InvalidInput) };
+                        let program = source.program.ok_or(ResumeFailure::UnsupportedDurability)?;
+                        let index = index.get_or_insert_with(|| super::slice_source::SliceSource::new(&program.program));
+                        let template = index.template(raw, tag).ok_or(ResumeFailure::CustodyConflict)?;
+                        built.push(Value::Template(template.clone()));
+                    }
+                    ("range", ResourceValue::List(parts)) => {
+                        let [ResourceValue::String(start), ResourceValue::String(end), ResourceValue::String(step)] = parts.as_slice() else {
+                            return Err(ResumeFailure::InvalidInput);
+                        };
+                        let read = |text: &str| {
+                            let number = text.parse::<i32>().map_err(|_| ResumeFailure::InvalidInput)?;
+                            if number.to_string() != text { return Err(ResumeFailure::InvalidInput); }
+                            Ok(number)
+                        };
+                        let range = ddonirang_lang::runtime::ProgressionRange::barunsu(read(start)?, read(end)?, read(step)?)
+                            .map_err(|_| ResumeFailure::InvalidInput)?;
+                        built.push(Value::ProgressionRange(range));
+                    }
+                    ("assertion", ResourceValue::List(parts)) => {
+                        let [ResourceValue::String(body), ResourceValue::String(canon)] = parts.as_slice() else {
+                            return Err(ResumeFailure::InvalidInput);
+                        };
+                        let program = source.program.ok_or(ResumeFailure::UnsupportedDurability)?;
+                        let index = index.get_or_insert_with(|| super::slice_source::SliceSource::new(&program.program));
+                        let assertion = index.assertion(body, canon).ok_or(ResumeFailure::CustodyConflict)?;
+                        built.push(Value::Assertion(assertion.clone()));
+                    }
+                    ("lambda", ResourceValue::List(parts)) => {
+                        let (metadata, captured, sources, storage) = lambda_paused_parts(parts)?;
+                        let (keys, values) = read_paused_fields(captured, |key| Ok(key.to_owned()))?;
+                        let (ids, source_values) = read_paused_fields(sources, paused_number)?;
+                        let [_, _, ResourceValue::String(body), target] = metadata else { return Err(ResumeFailure::InvalidInput); };
+                        let program = source.program.ok_or(ResumeFailure::UnsupportedDurability)?;
+                        let named = matches!(target, ResourceValue::List(parts)
+                            if matches!(parts.first(), Some(ResourceValue::String(tag)) if tag == "named"));
+                        let producers = decode_captured_storage(program, paused_number(body)?, named, storage, &keys)?;
+                        for (name, value) in keys.iter().zip(&values) {
+                            if let Some(producer) = producers.get(name) {
+                                super::evaluation_context::visit_storage_producer_leaves(program, value, producer, |_| {})?;
+                            }
+                        }
+                        pending.push(Job::Lambda(metadata, keys, ids, producers));
+                        pending.extend(source_values.into_iter().rev().map(Job::Value));
+                        pending.extend(values.into_iter().rev().map(Job::Value));
+                    }
+                    ("registered-record", ResourceValue::List(parts)) => {
+                        let [ResourceValue::Bytes(bytes), values] = parts.as_slice() else { return Err(ResumeFailure::InvalidInput); };
+                        let mut schema = crate::unit_wire::decode_recorded_field_type(bytes.as_slice())?;
+                        let ddonirang_core::platform::RecordFieldType::Record { fields } = &mut schema else { return Err(ResumeFailure::InvalidInput); };
+                        let (keys, values) = read_paused_fields(values, |key| Ok(key.to_owned()))?;
+                        pending.push(Job::RegisteredRecord(std::mem::take(fields), keys));
+                        pending.extend(values.into_iter().rev().map(Job::Value));
+                    }
+                    ("subject-view", ResourceValue::Bytes(bytes)) => {
+                        let stage = source.subject.ok_or(ResumeFailure::UnsupportedDurability)?;
+                        built.push(stage.borrow().restore_paused_view(bytes.as_slice())?);
+                    }
+                    ("registered-value", ResourceValue::Bytes(bytes)) => {
+                        let value = source.restore_registered_resource(bytes.as_slice())?;
+                        if !paused_resource_requires_registration(&value) { return Err(ResumeFailure::InvalidInput); }
+                        built.push(try_value_from_resource_value(&value).map_err(|_| ResumeFailure::InvalidInput)?);
+                    }
+                    ("bogae", value) => built.push(super::paused_view::restore(value, source)?),
+                    ("value", value) => {
+                        // Encoding always tags these execution containers explicitly.
+                        let value = try_value_from_resource_value(value).map_err(|_| ResumeFailure::InvalidInput)?;
+                        if matches!(value, Value::List(_) | Value::Tuple(_) | Value::Pack(_) | Value::Set(_) | Value::Map(_)) { return Err(ResumeFailure::InvalidInput); }
+                        built.push(value);
+                    }
+                    _ => return Err(ResumeFailure::InvalidInput),
+                }
+            }
+            Job::Value(_) => return Err(ResumeFailure::InvalidInput),
+            Job::Sequence(tuple, len) => {
+                let values = built.split_off(built.len() - len);
+                built.push(if tuple { Value::Tuple(values) } else { Value::List(values) });
+            }
+            Job::Pack(keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                built.push(Value::Pack(keys.into_iter().zip(values).collect()));
+            }
+            Job::Set(keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                let fields: BTreeMap<_,_> = keys.into_iter().zip(values).collect();
+                if fields.iter().any(|(key, value)| *key != value_canon(value)) { return Err(ResumeFailure::CustodyConflict); }
+                built.push(Value::Set(fields));
+            }
+            Job::Map(keys) => {
+                let values = built.split_off(built.len() - keys.len() * 2);
+                let mut values = values.into_iter();
+                let mut fields = BTreeMap::new();
+                for key in keys {
+                    let entry = MapEntry { key: values.next().ok_or(ResumeFailure::InvalidInput)?, value: values.next().ok_or(ResumeFailure::InvalidInput)? };
+                    if key != map_key_canon(&entry.key) { return Err(ResumeFailure::CustodyConflict); }
+                    fields.insert(key, entry);
+                }
+                built.push(Value::Map(fields));
+            }
+            Job::RegisteredRecord(types, keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                let program = source.program.ok_or(ResumeFailure::UnsupportedDurability)?;
+                built.push(restore_registered_record(keys.into_iter().zip(values).collect(), types, program)?);
+            }
+            Job::Sum(owner, branch, keys) => {
+                let values = built.split_off(built.len() - keys.len());
+                let program = source.program.ok_or(ResumeFailure::UnsupportedDurability)?;
+                built.push(restore_sum(owner, branch, keys.into_iter().zip(values).collect(), program)?);
+            }
+            Job::Lambda(metadata, keys, ids, producers) => {
+                let sources = built.split_off(built.len() - ids.len());
+                let captured = built.split_off(built.len() - keys.len());
+                let program = source.program.ok_or(ResumeFailure::UnsupportedDurability)?;
+                let index = index.get_or_insert_with(|| super::slice_source::SliceSource::new(&program.program));
+                built.push(restore_lambda(metadata, keys.into_iter().zip(captured).collect(),
+                    ids.into_iter().zip(sources).collect(), producers, program, index)?);
+            }
+        }
+    }
+    built.pop().ok_or(ResumeFailure::InvalidInput)
+}
+
+fn resource_value_from_value_inner(value: &Value, frame_value: bool) -> Result<ResourceValue, EvalError> {
     enum Job<'a> {
         Value(&'a Value), List(usize), Set(Vec<String>), Map(Vec<String>), Pack(Vec<String>),
         Record(&'a BTreeMap<String, ddonirang_core::platform::RecordFieldType>, Vec<String>),
@@ -870,6 +1699,12 @@ pub(super) fn resource_value_from_value(value: &Value) -> Result<ResourceValue, 
             continue;
         }
         Value::Tensor(value) => crate::unit_wire::tensor_to_resource(value).map_err(EvalError::from),
+        Value::Rational(value) if frame_value => Ok(ResourceValue::RationalV1(value.clone())),
+        Value::Integer(value) if frame_value => Ok(ResourceValue::IntegerV1(value.clone())),
+        Value::ExactNumber(value) if frame_value => value.saved().cloned().map(ResourceValue::ExactNumberV1)
+            .ok_or_else(|| "E_EXACT_STORAGE_UNSUPPORTED: 복합 정확식의 이어가기 저장 형식은 아직 공급되지 않았습니다".to_string().into()),
+        Value::ExactNumber(_) => Err("E_EXACT_NUMBER_SOURCE_TYPE_REQUIRED: 정확수 저장에는 원문에 결속된 씨가 필요합니다".to_string().into()),
+        Value::Integer(_) => Err("E_INTEGER_SOURCE_TYPE_REQUIRED: 바른수 저장에는 원문에 결속된 씨가 필요합니다".to_string().into()),
         Value::Rational(_) => Err("E_RATIONAL_SOURCE_TYPE_REQUIRED: 나눔수 저장에는 원문에 결속된 씨가 필요합니다".to_string().into()),
         Value::None => Ok(ResourceValue::None),
         Value::Bool(value) => Ok(ResourceValue::Bool(*value)),
@@ -931,6 +1766,8 @@ pub(super) fn public_observation_type(value: &Value) -> (&'static str, String) {
         Value::SourceReadRef(_) => ("transient_source_read_ref", String::new()),
         Value::FrozenSubjectViewV1(_) => ("transient_subject_view",String::new()),
         Value::Rational(_) => ("rational_v1", String::new()),
+        Value::Integer(_) => ("integer_v1", String::new()),
+        Value::ExactNumber(value) => ("exact_number_v1", if value.dim().is_dimensionless() { String::new() } else { value.dim().format() }),
         Value::ExactUnit(value) => ("exact_unit_v1", value.dim().format()),
         Value::Binary64(value) => ("binary64_v1", value.canonical_unit().unwrap_or_default()),
         Value::SumBranch {..} => ("sum_branch",String::new()),
@@ -1117,6 +1954,9 @@ pub(super) fn try_value_from_resource_value(value: &ResourceValue) -> Result<Val
         };
         let converted = match value {
         ResourceValue::RationalV1(value) => Value::Rational(value.clone()),
+        ResourceValue::IntegerV1(value) => Value::Integer(value.clone()),
+        ResourceValue::ExactNumberV1(value) => Value::ExactNumber(std::sync::Arc::new(
+            ddonirang_core::exact_number::RuntimeExactNumber::Stored(value.clone()))),
         ResourceValue::ExactUnitV1(value) => Value::ExactUnit(value.clone()),
         ResourceValue::Binary64V1(value) => Value::Binary64(*value),
         ResourceValue::NominalValueV1(value) => Value::NominalValueV1(value.clone()),
@@ -1222,6 +2062,8 @@ pub(super) fn value_canon(value: &Value) -> String {
         Value::SourceReadRef(_) => "<호출 한정 원문 참조>".to_string(),
         Value::FrozenSubjectViewV1(value) => format!("transient-subject-view:{:?}",value.canonical_body()),
         Value::Rational(value) => format!("나눔수{{{}/{}}}", value.ratio().numer(), value.ratio().denom()),
+        Value::Integer(value) => value.integer().to_string(),
+        Value::ExactNumber(value) => value.canonical_text(),
         Value::Binary64(value) => ResourceValue::Binary64V1(*value).canon_key(),
         Value::ExactUnit(value) => value.canonical_text(),
         Value::SumBranch {..} => map_key_canon(value),

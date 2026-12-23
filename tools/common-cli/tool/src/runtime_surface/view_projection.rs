@@ -438,7 +438,7 @@ pub(super) fn resource_value_leaf_to_json(value: &ResourceValue) -> JsonValue {
         });
     }
     match value {
-        ResourceValue::Record { .. } | ResourceValue::Tuple { .. } | ResourceValue::RationalV1(_) | ResourceValue::ExactUnitV1(_) | ResourceValue::Binary64V1(_) => crate::unit_wire::resource_value_to_detjson(value),
+        ResourceValue::Record { .. } | ResourceValue::Tuple { .. } | ResourceValue::RationalV1(_) | ResourceValue::IntegerV1(_) | ResourceValue::ExactNumberV1(_) | ResourceValue::ExactUnitV1(_) | ResourceValue::Binary64V1(_) => crate::unit_wire::resource_value_to_detjson(value),
         ResourceValue::IdentityReference(_) | ResourceValue::RegisteredAtom(_) | ResourceValue::Bytes(_) => crate::unit_wire::resource_value_to_detjson(value),
         ResourceValue::BasicTensorV1(_) => crate::unit_wire::resource_value_to_detjson(value),
         ResourceValue::NominalValueV1(_) | ResourceValue::SubjectHandleV1(_) | ResourceValue::SubjectPayloadV1(_) => crate::unit_wire::resource_value_to_detjson(value),

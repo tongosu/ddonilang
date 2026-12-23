@@ -123,7 +123,58 @@ impl ProtectedReplayReadyV1 {
 // Same audited DPAPI mechanics, but a distinct explicit entropy profile. Do
 // not route old RootGrant/token protection through this child function.
 fn replay_domain_transform(bytes:&[u8],protect:bool,machine:bool,entropy:&[u8])->Result<Vec<u8>,Failure> {
-    if bytes.is_empty() || bytes.len()>MAX_CIPHERTEXT_BYTES || entropy.is_empty() || entropy.len()>256 {return Err(Failure::LimitExceeded);}
+    dpapi_domain_transform(bytes,protect,machine,entropy,MAX_CIPHERTEXT_BYTES)
+}
+
+pub(crate) fn transform_madi_archive(bytes: &[u8], protect: bool, binding: &[u8; 32]) -> Result<Vec<u8>, Failure> {
+    let mut entropy = b"DDN-NATIVE-LOGICAL-MADI-ARCHIVE-V1\0".to_vec();
+    entropy.extend_from_slice(binding);
+    dpapi_domain_transform(bytes,protect,false,&entropy,2_100_000)
+}
+
+pub(crate) fn transform_ordinary_madi_archive(bytes: &[u8], protect: bool, binding: &[u8; 32]) -> Result<Vec<u8>, Failure> {
+    // Preserve the existing archive entropy and protection format. The nine
+    // Native transport bytes are the madi index and tag, outside the packet.
+    let plain_limit = crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT + 9;
+    let host_limit = crate::runtime_surface::ORDINARY_NATIVE_ARCHIVE_INPUT_LIMIT;
+    if protect && bytes.len() > plain_limit { return Err(Failure::LimitExceeded); }
+    let mut entropy = b"DDN-NATIVE-LOGICAL-MADI-ARCHIVE-V1\0".to_vec();
+    entropy.extend_from_slice(binding);
+    // DPAPI's output is a DATA_BLOB with a DWORD byte count. There is no
+    // smaller independently authenticated output length available before
+    // decryption. Reserve the conservative API maximum in the host admission
+    // calculation, plus the caller's input and bounded Rust output copy.
+    if bytes.len() > 2_100_000 {
+        let required = u64::from(u32::MAX).checked_add(bytes.len() as u64)
+            .and_then(|n| n.checked_add(host_limit as u64)).ok_or(Failure::LimitExceeded)?;
+        let mut memory = OrdinaryMemoryStatus { length: std::mem::size_of::<OrdinaryMemoryStatus>() as u32,
+            load: 0, total_physical: 0, available_physical: 0, total_page_file: 0, available_page_file: 0,
+            total_virtual: 0, available_virtual: 0, available_extended_virtual: 0 };
+        // SAFETY: the initialized structure uses the MEMORYSTATUSEX ABI.
+        if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0
+            || memory.available_physical < required || memory.available_page_file < required || memory.available_virtual < required {
+            return Err(Failure::UnsupportedDurability);
+        }
+    }
+    dpapi_domain_transform_with_copy_limit(bytes,protect,false,&entropy,host_limit,
+        if protect { host_limit } else { plain_limit })
+}
+
+#[repr(C)]
+struct OrdinaryMemoryStatus {
+    length: u32, load: u32, total_physical: u64, available_physical: u64,
+    total_page_file: u64, available_page_file: u64, total_virtual: u64,
+    available_virtual: u64, available_extended_virtual: u64,
+}
+#[link(name = "kernel32")]
+unsafe extern "system" { fn GlobalMemoryStatusEx(status: *mut OrdinaryMemoryStatus) -> i32; }
+
+fn dpapi_domain_transform(bytes:&[u8],protect:bool,machine:bool,entropy:&[u8],limit:usize)->Result<Vec<u8>,Failure> {
+    dpapi_domain_transform_with_copy_limit(bytes,protect,machine,entropy,limit,limit)
+}
+
+fn dpapi_domain_transform_with_copy_limit(bytes:&[u8],protect:bool,machine:bool,entropy:&[u8],limit:usize,copy_limit:usize)->Result<Vec<u8>,Failure> {
+    if bytes.is_empty() || bytes.len()>limit || entropy.is_empty() || entropy.len()>256 {return Err(Failure::LimitExceeded);}
     let input=Blob{length:bytes.len() as u32,data:bytes.as_ptr() as *mut u8};
     let entropy=Blob{length:entropy.len() as u32,data:entropy.as_ptr() as *mut u8};
     let mut output=ProtectedOutput(Blob{length:0,data:std::ptr::null_mut()});
@@ -135,7 +186,7 @@ fn replay_domain_transform(bytes:&[u8],protect:bool,machine:bool,entropy:&[u8])-
     };
     if result==0{return Err(Failure::CustodyConflict);}
     let length=output.0.length as usize;
-    if output.0.data.is_null() || length==0 || length>MAX_CIPHERTEXT_BYTES{return Err(Failure::LimitExceeded);}
+    if output.0.data.is_null() || length==0 || length>copy_limit{return Err(Failure::LimitExceeded);}
     let mut out=Vec::new();out.try_reserve_exact(length).map_err(|_|Failure::LimitExceeded)?;
     // SAFETY: DPAPI's allocation remains owned until after the bounded copy.
     out.extend_from_slice(unsafe{std::slice::from_raw_parts(output.0.data,length)});Ok(out)

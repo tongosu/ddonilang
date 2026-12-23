@@ -135,7 +135,9 @@ pub fn scan_raw_template_body(
     let mut bytes = 0;
     let mut scalars = 0;
     while let Some(ch) = chars.next() {
-        if matches!(ch, '{' | '}') && chars.next_if_eq(&ch).is_some() {
+        // Doubled braces escape literal text only. A slot owns its closing brace,
+        // even when the outer block's close is immediately adjacent.
+        if depth == 1 && matches!(ch, '{' | '}') && chars.next_if_eq(&ch).is_some() {
             body.push(ch);
             body.push(ch);
             bytes += 2;
@@ -270,7 +272,7 @@ fn original_line_ending_offset(raw: &str, normalized_offset: usize) -> usize {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Ident(String),
-    Integer(i64),
+    Integer(String),
     Float(String),
     StringLit(String),
     BytesLit(Vec<u8>),
@@ -351,6 +353,7 @@ pub enum TokenKind {
     RBrace,
     LBracket,
     RBracket,
+    ExactSqrt,
     Plus,
     PlusArrow,
     PlusEqual,
@@ -448,6 +451,7 @@ pub struct Lexer<'a> {
     local_state_names: bool,
     j1_profile: Option<crate::ddl::CheckedJ1Profile>,
     rejected_j1_word_end: Option<usize>,
+    authoring_notes: Vec<Span>,
 }
 
 impl<'a> Lexer<'a> {
@@ -457,7 +461,7 @@ impl<'a> Lexer<'a> {
         let mut lexer=Self::new(source);lexer.j1_profile=Some(profile);lexer
     }
     pub fn with_j1_profile(source:&'a str,profile:crate::ddl::CheckedJ1Profile)->Result<Self,LexError>{
-        if source.lines().next()!=Some("#!日本語"){return Err(LexError::new(0,"E_J1_HEADER_PROFILE_MISMATCH"));}
+        if source.lines().next()!=Some("#!日本語"){return Err(LexError::new(0,"E_J1_HEADER_PROFILE_MISMATCH: 일본어 글판 원문 첫 줄에 #!日本語를 적어 주세요"));}
         let mut lexer=Self::new(source);lexer.j1_profile=Some(profile);
         lexer.pos=source.find('\n').map_or(source.len(),|at|at+1);Ok(lexer)
     }
@@ -481,6 +485,7 @@ impl<'a> Lexer<'a> {
             local_state_names: false,
             j1_profile: None,
             rejected_j1_word_end: None,
+            authoring_notes: Vec::new(),
         }
     }
     /// Existing Korean source selection, not a new profile or execution grant.
@@ -587,7 +592,7 @@ impl<'a> Lexer<'a> {
     // can assign a position; failed lookahead leaves the real cursor intact.
     pub(crate) fn prefix_checkpoint(&self)->Self {
         Self{source:self.source,pos:self.pos,pending:self.pending.clone(),korean_header_aware:self.korean_header_aware,j1_profile:self.j1_profile,
-            rejected_j1_word_end:None,local_state_names:self.local_state_names,
+            rejected_j1_word_end:None,authoring_notes:self.authoring_notes.clone(),local_state_names:self.local_state_names,
             public_callable_projection:self.public_callable_projection.clone(),public_callable_declaration:self.public_callable_declaration,
             dialect:self.dialect.clone(),first_callable_registered:self.first_callable_registered,first_callable_projection:self.first_callable_projection.clone()}
     }
@@ -643,15 +648,24 @@ impl<'a> Lexer<'a> {
             if foreign||self.public_callable_declaration&&(ch.is_alphabetic()||ch=='_'){
                 while let Some(next)=self.peek_char(){
                     if is_fullwidth_syntax(next){return Err(LexError::new(self.pos,"E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 숫자·구문 기호를 사용하세요"));}
-                    if next.is_whitespace()||next.is_ascii()&&!(self.public_callable_declaration&&(next.is_alphanumeric()||next=='_')){break;}
+                    // Declaration and use must check the same complete registered word.
+                    if next.is_whitespace()||next.is_ascii()&&!(next.is_alphanumeric()||next=='_'){break;}
                     self.advance();
                 }
-                let raw=&self.source[start..self.pos];
-                let registered=profile.surfaces().iter().any(|row|row.surface==raw||row.pins.iter().any(|pin|pin.surface==raw));
-                let kind=if raw=="関数"&&self.public_callable_declaration{TokenKind::KwSemssi}
-                    else if matches!(raw,"に"|"を"){TokenKind::Josa(raw.into())}
-                    else if raw=="有理数"||registered{TokenKind::Ident(raw.into())}
-                    else{return Err(LexError::new(start,"E_MULTILANG_UNREGISTERED_SURFACE"));};
+                let raw = &self.source[start..self.pos];
+                let name: String = raw.nfc().collect();
+                let registered = profile.surfaces().iter().any(|row|
+                    row.surface == name || row.pins.iter().any(|pin| pin.surface == name));
+                let kind = match (self.public_callable_declaration, name.as_str()) {
+                    (true, "関数") => TokenKind::KwSemssi,
+                    (_, "に" | "を") => TokenKind::Josa(name),
+                    (true, word) if crate::ddl::public_ddl_type_name(word).is_some() => {
+                        TokenKind::Ident(name)
+                    }
+                    (_, "有理数") => TokenKind::Ident(name),
+                    _ if registered => TokenKind::Ident(name),
+                    _ => return Err(LexError::new(start, "E_MULTILANG_UNREGISTERED_SURFACE")),
+                };
                 return Ok(Token{kind,span:Span::new(start,self.pos),raw:raw.into()});
             }
         }
@@ -742,6 +756,9 @@ impl<'a> Lexer<'a> {
             'a'..='z' | 'A'..='Z' | '_' => return self.read_ascii(),
             ch if is_japanese_name_start(ch) => {
                 let raw = self.read_identifier_body();
+                if let Some(block) = self.read_j1_madang_if_block(start, raw) {
+                    return block;
+                }
                 return Ok(self.japanese_name_token(start, raw));
             }
             ':' => {
@@ -928,6 +945,10 @@ impl<'a> Lexer<'a> {
                     TokenKind::Minus
                 }
             }
+            '√' => {
+                self.advance();
+                TokenKind::ExactSqrt
+            }
             '*' => {
                 self.advance();
                 TokenKind::Star
@@ -959,6 +980,9 @@ impl<'a> Lexer<'a> {
     fn read_hangul(&mut self) -> Result<Token, LexError> {
         let start = self.pos;
         let text = self.read_identifier_body();
+        if let Some(block) = self.read_j1_madang_if_block(start, text) {
+            return block;
+        }
         if text.chars().any(is_japanese_name_start) {
             return Ok(self.japanese_name_token(start, text));
         }
@@ -1088,52 +1112,6 @@ impl<'a> Lexer<'a> {
                 raw: lexeme,
             });
         }
-        let no_split = ["길이", "처음으로", "다음으로"];
-        let has_underscore = lexeme.contains('_');
-        let next_sig = self.peek_non_ws_char();
-        let next_is_postfix_keyword = self.next_non_ws_starts_with("보여주기")
-            || self.next_non_ws_starts_with("돌아보기")
-            || self.next_non_ws_starts_with("돌려줘");
-        if !has_underscore && !lexeme.contains('\'') && self.peek_char() != Some(':') {
-            if matches!(
-                next_sig,
-                Some('<')
-                    | Some('>')
-                    | Some('=')
-                    | Some(':')
-                    | Some('.')
-                    | Some('+')
-                    | Some('-')
-                    | Some('*')
-                    | Some('/')
-                    | Some('%')
-                    | Some(')')
-                    | Some(']')
-                    | Some('}')
-                    | Some(',')
-                    | Some('|')
-            ) || self.next_non_ws_starts_with("!=") || next_is_postfix_keyword
-                || no_split.iter().any(|w| *w == lexeme.as_str())
-            {
-                return Ok(Token {
-                    kind: TokenKind::Ident(lexeme.clone()),
-                    span: Span::new(start, self.pos),
-                    raw: lexeme,
-                });
-            }
-            for j in josa_list {
-                if lexeme.ends_with(j) && lexeme.chars().count() > 2 {
-                    let sl = lexeme.len() - j.len();
-                    self.pos = start + sl;
-                    let n = lexeme[..sl].to_string();
-                    return Ok(Token {
-                        kind: TokenKind::Ident(n.clone()),
-                        span: Span::new(start, self.pos),
-                        raw: n,
-                    });
-                }
-            }
-        }
         Ok(Token {
             kind: TokenKind::Ident(lexeme.clone()),
             span: Span::new(start, self.pos),
@@ -1193,9 +1171,8 @@ impl<'a> Lexer<'a> {
         let kind = if exponent.is_some() || raw.contains('.') {
             TokenKind::Float(raw.to_string())
         } else {
-            TokenKind::Integer(raw.parse().map_err(|_| {
-                LexError::new(start, "E_INTEGER_LITERAL_RANGE: 정수 리터럴 범위 초과")
-            })?)
+            let digits = raw.trim_start_matches('0');
+            TokenKind::Integer(if digits.is_empty() { "0".into() } else { digits.into() })
         };
         Ok(Token {
             kind,
@@ -1294,25 +1271,32 @@ impl<'a> Lexer<'a> {
 
     fn read_nuance(&mut self) -> Result<Token, LexError> {
         let start = self.pos;
-        self.advance();
-        let mut saw = false;
-        while let Some(ch) = self.peek_char() {
-            if matches!(ch, '가'..='힣' | 'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | 'ㄱ'..='ㅎ' | 'ㅏ'..='ㅣ')
-            {
-                self.advance();
-                saw = true;
-            } else {
-                break;
-            }
-        }
-        if !saw {
+        self.advance(); // '$'
+        if self.peek_char() == Some('!') {
             return Err(LexError::new(
                 start,
-                "Gate0: '$' 뒤에는 뉘앙스 토큰이 필요합니다",
+                "E_V1_MOOD_UNSUPPORTED: `$!` 말결은 언어 사양에 있으나 아직 실행할 수 없습니다",
             ));
         }
-        let branch = self.source[start + 1..self.pos].to_string();
-        if let Some(name) = branch.strip_suffix("이면").filter(|name| !self.local_state_names && !name.is_empty()) {
+        // An owner-scoped branch uses the same admitted name characters as
+        // its declaring source. The sigil still denotes a branch, not a word
+        // in the surrounding language vocabulary.
+        let raw = self.read_identifier_body();
+        if raw.is_empty() {
+            return Err(LexError::new(start, "Gate0: '$' 뒤에는 갈래 이름이 필요합니다"));
+        }
+        let canonical = |name: &str| {
+            if name.chars().any(is_japanese_name_start) {
+                name.nfc().collect()
+            } else {
+                name.to_owned()
+            }
+        };
+        if let Some(name) = raw
+            .strip_suffix("이면")
+            .filter(|name| !self.local_state_names && !name.is_empty())
+        {
+            // Compute the tail's offset before NFC, using the original bytes.
             let tail_start = start + 1 + name.len();
             self.pending = Some(Token {
                 kind: TokenKind::KwMajeumyeon,
@@ -1320,13 +1304,13 @@ impl<'a> Lexer<'a> {
                 raw: "이면".to_string(),
             });
             return Ok(Token {
-                kind: TokenKind::BranchRole(name.to_string()),
+                kind: TokenKind::BranchRole(canonical(name)),
                 span: Span::new(start, tail_start),
                 raw: self.source[start..tail_start].to_string(),
             });
         }
         Ok(Token {
-            kind: TokenKind::BranchRole(branch),
+            kind: TokenKind::BranchRole(canonical(raw)),
             span: Span::new(start, self.pos),
             raw: self.source[start..self.pos].to_string(),
         })
@@ -1381,6 +1365,41 @@ impl<'a> Lexer<'a> {
             self.advance();
         }
         Err(LexError::new(start, "보개마당 블록이 닫히지 않았습니다"))
+    }
+
+    // The view-stage body is an opaque, view-only block in the existing
+    // grammar. Resolve its registered J1 header only in the block position;
+    // the same spelling remains an ordinary name elsewhere.
+    fn read_j1_madang_if_block(&mut self, start: usize, word: &str) -> Option<Result<Token, LexError>> {
+        self.j1_profile.as_ref()?;
+        let (current, retired) = crate::dialect::j1_role_term("보개마당")
+            .expect("the J1 view-stage header is registered");
+        if word != current && retired != Some(word) && !matches!(word, "보개마당" | "보개장면") {
+            return None;
+        }
+        let name_end = self.pos;
+        self.skip_inline_whitespace();
+        if self.peek_char() != Some('{') {
+            self.pos = name_end;
+            return None;
+        }
+        let block = self.read_bogae_madang_block(start, false);
+        // A brace immediately after a user name can declare callable stems.
+        // A following colon belongs to that declaration, not a view stage.
+        if block.is_ok() && self.peek_non_ws_char() == Some(':') {
+            self.pos = name_end;
+            return None;
+        }
+        if word == current {
+            return Some(block);
+        }
+        self.rejected_j1_word_end = Some(name_end);
+        let message = if retired == Some(word) {
+            format!("E_J1_RETIRED_TERM: 「{word}」は「{current}」に変わりました")
+        } else {
+            format!("E_J1_UNREGISTERED_SURFACE: 「{word}」は日本語の基本語として登録されていません。「{current}」を使ってください（보개마당）")
+        };
+        Some(Err(LexError::new(start, &message)))
     }
 
     fn read_formula_block(&mut self, start: usize) -> Result<Token, LexError> {
@@ -1531,6 +1550,9 @@ impl<'a> Lexer<'a> {
     fn read_ascii(&mut self) -> Result<Token, LexError> {
         let start = self.pos;
         let text = self.read_identifier_body();
+        if let Some(block) = self.read_j1_madang_if_block(start, text) {
+            return block;
+        }
         if text.chars().any(is_japanese_name_start) {
             return Ok(self.japanese_name_token(start, text));
         }
@@ -1628,6 +1650,40 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// RD-251 authoring records share the source custody of comments but
+    /// retain their exact authored bytes for the reparseable formatter.
+    pub(crate) fn authoring_note_spans(source: &'a str) -> Result<Vec<Span>, LexError> {
+        let mut lexer = if source.lines().next() == Some("#!日本語") {
+            let profile = crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE)
+                .expect("registered J1 source profile");
+            Self::with_j1_profile(source, profile)?
+        } else { Self::new(source) };
+        lexer.tokenize()?;
+        Ok(lexer.authoring_notes)
+    }
+
+    fn authored_note_end(&self) -> Option<usize> {
+        let rest = self.source.get(self.pos..)?;
+        if !(rest.starts_with("??") || rest.starts_with("!!")) { return None; }
+        let content = &rest[2..];
+        if content.starts_with('{') {
+            let mut depth = 0usize;
+            for (offset, ch) in content.char_indices() {
+                if ch == '{' { depth += 1; }
+                if ch == '}' {
+                    depth -= 1;
+                    if depth == 0 { return Some(self.pos + 2 + offset + ch.len_utf8()); }
+                }
+            }
+            // An incomplete delimiter remains a source-syntax diagnostic.
+            None
+        } else if content.starts_with([' ', '\t']) {
+            Some(self.pos + 2 + content.find(['\r', '\n']).unwrap_or(content.len()))
+        } else {
+            None
+        }
+    }
+
     fn skip_whitespace(&mut self) {
         loop {
             while let Some(ch) = self.peek_char() {
@@ -1636,6 +1692,11 @@ impl<'a> Lexer<'a> {
                 } else {
                     break;
                 }
+            }
+            if let Some(end) = self.authored_note_end() {
+                self.authoring_notes.push(Span::new(self.pos, end));
+                self.pos = end;
+                continue;
             }
             if self.peek_char() == Some('/') && self.peek_ahead(1) == Some('/') {
                 while let Some(ch) = self.peek_char() {
@@ -1689,19 +1750,7 @@ impl<'a> Lexer<'a> {
         }
         None
     }
-    fn next_non_ws_starts_with(&self, s: &str) -> bool {
-        let mut idx = self.pos;
-        while idx < self.source.len() {
-            let Some(ch) = self.source[idx..].chars().next() else {
-                return false;
-            };
-            if !ch.is_whitespace() {
-                return self.source[idx..].starts_with(s);
-            }
-            idx += ch.len_utf8();
-        }
-        false
-    }
+
     fn advance(&mut self) {
         if let Some(ch) = self.peek_char() {
             self.pos += ch.len_utf8();
@@ -1718,11 +1767,27 @@ fn is_josa_tail_char(ch: char) -> bool {
 
 // RD-482 B⑤. Use only the kana and unified Han ranges, intersected with the
 // Unicode 17 XID table. Compatibility normalization is not name admission.
-fn is_japanese_name_start(ch: char) -> bool {
+pub(crate) fn is_japanese_name_start(ch: char) -> bool {
     is_kana_letter(ch)
         || (matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
             | '\u{20000}'..='\u{2ee5f}' | '\u{30000}'..='\u{3347f}')
             && unicode_ident::is_xid_start(ch))
+}
+
+pub(crate) fn is_registered_j1_name(text: &str) -> bool {
+    if text.len() > 128 || !unicode_normalization::is_nfc(text)
+        || matches!(text, "関数" | "に" | "を" | "から" | "表示" | "真" | "偽")
+        || crate::ddl::public_ddl_type_name(text).is_some()
+    {
+        return false;
+    }
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else { return false };
+    if !(first.is_ascii_alphabetic() || first == '_' || is_japanese_name_start(first)) {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || is_japanese_name_start(c)
+        || matches!(c, 'ー' | '々' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ'))
 }
 
 fn is_kana_letter(ch: char) -> bool {
@@ -1812,6 +1877,35 @@ impl std::error::Error for LexError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_slots_close_before_text_brace_escapes() {
+        for (tail, expected) in [
+            ("안녕 {이름}}.", "안녕 {이름}"),
+            ("{{이름}}}.", "{{이름}}"),
+            ("{{{이름}}}}.", "{{{이름}}}"),
+            ("{이름}}}}.", "{이름}}}"),
+            ("{이름}{이름}}.", "{이름}{이름}"),
+        ] {
+            let (body, bytes, scalars) = scan_raw_template_body(tail.chars()).unwrap();
+            assert_eq!(body, expected);
+            assert_eq!(bytes, expected.len());
+            assert_eq!(scalars, expected.chars().count());
+            assert_eq!(&tail[bytes..], "}.");
+        }
+        assert!(scan_raw_template_body("안녕 {이름}".chars()).is_none());
+        assert!(scan_raw_template_body("안녕 {이름".chars()).is_none());
+    }
+
+    #[test]
+    fn attached_names_remain_whole_until_parser_resolution() {
+        for (source, name) in [("살림마다 { }", "살림마다"), ("살림에 대해 { }", "살림에"),
+            ("물차이 (값:바른수 --> 바른수) := 값.", "물차이"), ("철수에게서 (수:수)를 받으면 { }.", "철수에게서")] {
+            let tokens = Lexer::new(source).tokenize().unwrap();
+            assert_eq!(tokens[0].kind, TokenKind::Ident(name.to_owned()));
+            assert_eq!(tokens[0].span.end, name.len());
+        }
+    }
 
     #[test]
     fn line_start_hash_becomes_pragma_token() {
@@ -1960,15 +2054,14 @@ mod tests {
             .tokenize()
             .expect("tokenize");
         let kinds: Vec<_> = tokens.iter().map(|token| &token.kind).collect();
-        assert!(matches!(&kinds[0], TokenKind::Ident(name) if name == "철수"));
-        assert!(matches!(&kinds[1], TokenKind::Josa(josa) if josa == "에게서"));
-        assert!(matches!(&kinds[2], TokenKind::LParen));
-        assert!(matches!(&kinds[3], TokenKind::Ident(name) if name == "받은수"));
-        assert!(matches!(&kinds[4], TokenKind::Colon));
-        assert!(matches!(&kinds[5], TokenKind::Ident(name) if name == "수"));
-        assert!(matches!(&kinds[6], TokenKind::RParen));
-        assert!(matches!(&kinds[7], TokenKind::Josa(josa) if josa == "를"));
-        assert!(matches!(&kinds[8], TokenKind::Ident(name) if name == "받으면"));
+        assert!(matches!(&kinds[0], TokenKind::Ident(name) if name == "철수에게서"));
+        assert!(matches!(&kinds[1], TokenKind::LParen));
+        assert!(matches!(&kinds[2], TokenKind::Ident(name) if name == "받은수"));
+        assert!(matches!(&kinds[3], TokenKind::Colon));
+        assert!(matches!(&kinds[4], TokenKind::Ident(name) if name == "수"));
+        assert!(matches!(&kinds[5], TokenKind::RParen));
+        assert!(matches!(&kinds[6], TokenKind::Josa(josa) if josa == "를"));
+        assert!(matches!(&kinds[7], TokenKind::Ident(name) if name == "받으면"));
     }
 
     #[test]

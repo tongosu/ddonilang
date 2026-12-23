@@ -706,7 +706,9 @@ fn ctx()->ModuleDirectiveContext{ModuleDirectiveContext::default().with_known_im
  let request=doc.imports.as_ref().unwrap().translation.as_ref().unwrap();assert_eq!(&raw[request.span.start..request.span.end],"(대상말씨=\"日本語\", 대상판본=\"first-callable-ja-r1\")");
  let canon=canonicalize_module_directive_document(&doc);assert_eq!(canon,raw);
  assert_eq!(parse_module_directive_prefix_with_first_callable_context(&canon,"正本.ddn",&ctx(),&first).unwrap(),doc);
- assert!(Lexer::new(&raw).tokenize().is_err());let reg=crate::ddl::FIRST_CALLABLE_JA_REGISTRATION;let binding=crate::ddl::bind_first_callable_ja_declaration(first.original_public(),reg.language_profile_identity,reg.registration_revision).unwrap();
+ let unregistered = crate::parse_v25(&raw, "利用.ddn").unwrap_err();
+ assert!(unregistered.message.contains("E_MULTILANG_HEADER_UNSUPPORTED"));
+ let reg=crate::ddl::FIRST_CALLABLE_JA_REGISTRATION;let binding=crate::ddl::bind_first_callable_ja_declaration(first.original_public(),reg.language_profile_identity,reg.registration_revision).unwrap();
  assert!(Lexer::with_first_callable_registration(&raw,&binding).unwrap().tokenize().is_err());
 }
 #[test] fn r13_comments_crlf_and_utf8_positions_stay_in_original_source(){

@@ -6,7 +6,7 @@ use std::collections::{HashMap,HashSet,VecDeque};
 
 fn reject(span:Span,code:&str,reason:&str)->ParseError {ParseError{span,message:format!("{code}: {reason}")}}
 #[derive(Default)]
-struct Effects {write:Option<Span>,read:Option<Span>,calls:Vec<(String,Span)>,policy_sides:HashMap<NodeId,&'static str>,policy_space:HashSet<NodeId>}
+struct Effects {write:Option<Span>,read:Option<Span>,output:Option<Span>,calls:Vec<(String,Span,Option<NodeId>)>,policy_sides:HashMap<NodeId,&'static str>,policy_space:HashSet<NodeId>,policy_rounding:HashSet<NodeId>}
 
 // A conservative execution-only qualifier, separate from public TypeRef T.
 // A field projection is checked by the resolved runtime slot owner. General
@@ -90,7 +90,8 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
                 if let ExprKind::Var(name)=&target.kind {jobs.push(Job::BindLocal(name,value));}else{jobs.push(Job::Expr(target,false));}jobs.push(Job::Expr(value,false));},
             Stmt::ResultFlow{producer,destination,..}=>{jobs.push(Job::Expr(producer,false));jobs.push(Job::Expr(destination,false));},
             Stmt::Expr{expr,..}=>jobs.push(Job::Expr(expr,true)),
-            Stmt::Show{expr,..}|Stmt::Inspect{expr,..}=>jobs.push(Job::Expr(expr,false)),
+            Stmt::Show{expr,span,..}=>{effects.output.get_or_insert(*span);jobs.push(Job::Expr(expr,false));},
+            Stmt::Inspect{expr,..}=>jobs.push(Job::Expr(expr,false)),
             Stmt::Receive{sender,condition,body,..}=>{jobs.push(Job::Body(body));if let Some(e)=sender {jobs.push(Job::Expr(e,false));}if let Some(e)=condition {jobs.push(Job::Expr(e,false));}},
             Stmt::Send{sender,payload,receiver,..}=>{if let Some(e)=sender {jobs.push(Job::Expr(e,false));}jobs.push(Job::Expr(payload,false));jobs.push(Job::Expr(receiver,false));},
             Stmt::If{condition,then_body,else_body,..}=>{jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(then_body));if let Some(body)=else_body {jobs.push(Job::Body(body));}},
@@ -136,6 +137,15 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
                         return Err(reject(projection.span,"E_SPACE3_PROJECTION_UNSUPPORTED","첫 공간 R1에는 명시 #원근이 필요합니다"));
                     }
                     effects.policy_space.insert(projection.id);
+                }
+                if canonical=="반올림"&&!locals.contains(func.as_str())&&!locals.contains(canonical)
+                    &&!program.items.iter().any(|TopLevelItem::SeedDef(seed)|seed.callable_surface_names().iter().any(|name|name==func||name==canonical)) {
+                    if let Some(mode)=args.iter().find(|arg|arg.resolved_pin.as_deref()==Some("방식")) {
+                        if !matches!(&mode.expr.kind,ExprKind::Literal(Literal::Atom(label)) if label=="가까운짝수") {
+                            return Err(reject(mode.expr.span,"E_ROUND_MODE","방식에는 #가까운짝수를 명시하세요"));
+                        }
+                        effects.policy_rounding.insert(mode.expr.id);
+                    }
                 }
                 if canonical=="표준보개.곁"&&!locals.contains(func.as_str())&&!locals.contains(canonical)
                     &&!program.items.iter().any(|TopLevelItem::SeedDef(seed)|seed.callable_surface_names().iter().any(|name|name==func||name==canonical)) {
@@ -189,7 +199,7 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
             match &expr.kind {
                 ExprKind::MathematicalSet(_) => {},
                 ExprKind::ProductConstruction{category,fields,..}=>{if *category==Some(SchemaCategory::Subject){effects.write=Some(expr.span);}jobs.extend(fields.iter().map(|arg|Job::Expr(&arg.expr,false)));},
-                ExprKind::Call{func,args}=>{effects.calls.push((func.clone(),expr.span));jobs.extend(args.iter().map(|arg|Job::Expr(&arg.expr,false)));},
+                ExprKind::Call{func,args}=>{if !locals.contains(func.as_str()){effects.calls.push((func.clone(),expr.span,Some(expr.id)));}jobs.extend(args.iter().map(|arg|Job::Expr(&arg.expr,false)));},
                 ExprKind::SumBranchValue{payload,..}=>jobs.extend(payload.iter().map(|arg|Job::Expr(&arg.value,false))),
                 ExprKind::Tensor(value)=>jobs.push(Job::Expr(value.input(),false)),
                 ExprKind::MultiAxisSelection(value)=>jobs.extend(value.children().map(|e|Job::Expr(e,false))),
@@ -213,7 +223,7 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
                     // A bare name can be the existing niladic call surface;
                     // a parameter/local value with that name is not that call.
                     if !locals.contains(name.as_str())&&program.items.iter().any(|TopLevelItem::SeedDef(seed)|!seed.seed_kind.is_schema()&&seed.params.is_empty()&&seed.callable_surface_names().contains(name)) {
-                        effects.calls.push((name.clone(),expr.span));
+                        effects.calls.push((name.clone(),expr.span,None));
                     }
                 },
                 ExprKind::Literal(_)|ExprKind::FlowValue|ExprKind::Assertion(_)|ExprKind::StateMachineSpec(_) | ExprKind::StateMachine(_)|ExprKind::Formula(_)|ExprKind::Template(_)=>{},
@@ -225,22 +235,55 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
 pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
     if program.source_epoch!=SourceEpoch::V25{return Ok(());}
     let mut summaries=HashMap::new();let mut pure=Vec::new();let mut aliases=HashMap::new();
+    let mut output_sites=HashMap::new();
+    let mut output_calls=HashMap::new();
     for TopLevelItem::SeedDef(seed) in &program.items {
         if seed.seed_kind.is_schema(){continue;}
         for surface in seed.callable_surface_names(){aliases.insert(surface,seed.canonical_name.clone());}
         if matches!(seed.seed_kind,SeedKind::Semssi|SeedKind::ValueFunc) {pure.push(seed);}
-        summaries.insert(seed.canonical_name.clone(),scan(program,seed.body.as_ref(),&[],&seed.params)?);
+        let effect=scan(program,seed.body.as_ref(),&[],&seed.params)?;
+        if seed.proof_header.is_none() {
+            if let Some(span)=effect.output {output_sites.insert(seed.id,span);}
+            let targets=effect.calls.iter().filter_map(|(name,span,node)| {
+                let candidates=match node {
+                    Some(node)=>program.origin.authored_call_candidates.get(node).cloned().unwrap_or_default(),
+                    None=>program.items.iter().filter_map(|TopLevelItem::SeedDef(target)|
+                        (target.params.is_empty() && target.callable_surface_names().contains(name)).then_some(target.id)).collect(),
+                };
+                (!candidates.is_empty()).then_some((*span,candidates))
+            }).collect::<Vec<_>>();
+            output_calls.insert(seed.id,targets);
+        }
+        summaries.insert(seed.canonical_name.clone(),effect);
+    }
+    // Only propagate actual authored call owners. An overloaded family is
+    // known to output at this stage when every remaining candidate does.
+    loop {
+        let mut discovered=Vec::new();
+        for (owner,calls) in &output_calls {
+            if output_sites.contains_key(owner){continue;}
+            if let Some((span,_))=calls.iter().find(|(_,targets)|targets.iter().all(|target|output_sites.contains_key(target))){
+                discovered.push((*owner,*span));
+            }
+        }
+        if discovered.is_empty(){break;}
+        output_sites.extend(discovered);
+    }
+    for seed in &pure {
+        if let Some(span)=output_sites.get(&seed.id) {
+            return Err(reject(*span,"E_SEMSSI_OUTPUT_EFFECT","셈씨 안에서는 보여주기를 직접 또는 다른 호출을 통해 실행할 수 없습니다. 계산한 값을 결과자리에 쓰고 호출한 곳에서 보여주세요"));
+        }
     }
     let root=scan(program,None,&program.root_stmts,&[])?;
     let mut reverse:HashMap<&str,Vec<&str>>=HashMap::new();let mut writes=HashSet::new();let mut ready=VecDeque::new();
     for (owner,effect) in &summaries {
         if effect.write.is_some(){writes.insert(owner.as_str());ready.push_back(owner.as_str());}
-        for (call,_) in &effect.calls {if let Some(target)=aliases.get(call){reverse.entry(target).or_default().push(owner);}}
+        for (call,_,_) in &effect.calls {if let Some(target)=aliases.get(call){reverse.entry(target).or_default().push(owner);}}
     }
     while let Some(target)=ready.pop_front(){if let Some(callers)=reverse.get(target){for caller in callers {if writes.insert(*caller){ready.push_back(*caller);}}}}
     for seed in &pure {if writes.contains(seed.canonical_name.as_str()){
         let effect=&summaries[&seed.canonical_name];
-        let span=effect.write.or_else(||effect.calls.iter().find_map(|(call,span)|aliases.get(call).filter(|owner|writes.contains(owner.as_str())).map(|_|*span))).unwrap_or(seed.span);
+        let span=effect.write.or_else(||effect.calls.iter().find_map(|(call,span,_)|aliases.get(call).filter(|owner|writes.contains(owner.as_str())).map(|_|*span))).unwrap_or(seed.span);
         return Err(reject(span,"E_VC04_PURE_WORLD_WRITE","셈씨에서는 임자 생성·폐기를 직접 또는 간접으로 실행할 수 없습니다"));
     }}
     let mut reads=HashSet::new();let mut ready=VecDeque::new();
@@ -248,7 +291,7 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
     while let Some(target)=ready.pop_front(){if let Some(callers)=reverse.get(target){for caller in callers {if reads.insert(*caller){ready.push_back(*caller);}}}}
     for seed in pure {if reads.contains(seed.canonical_name.as_str()){
         let effect=&summaries[&seed.canonical_name];
-        let span=effect.read.or_else(||effect.calls.iter().find_map(|(call,span)|aliases.get(call).filter(|owner|reads.contains(owner.as_str())).map(|_|*span))).unwrap_or(seed.span);
+        let span=effect.read.or_else(||effect.calls.iter().find_map(|(call,span,_)|aliases.get(call).filter(|owner|reads.contains(owner.as_str())).map(|_|*span))).unwrap_or(seed.span);
         return Err(reject(span,"E_VC04_PURE_SUBJECT_READ","셈씨에는 가리키기·읽기의 읽기·권한 효과가 배정되지 않았습니다"));
     }}
     for (node,selector) in root.policy_sides.iter().chain(summaries.values().flat_map(|effect|effect.policy_sides.iter())) {
@@ -260,6 +303,11 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
         let occurrence=program.origin.atom_value_occurrences.get_mut(node)
             .ok_or_else(||reject(Span{start:0,end:0},"E_ATOM_POLICY_OWNER_REQUIRED","원근 policy의 실제 원문 발생이 없습니다"))?;
         occurrence.role=AtomValueRole::StandardSpaceProjectionR1;
+    }
+    for node in root.policy_rounding.iter().chain(summaries.values().flat_map(|effect|effect.policy_rounding.iter())) {
+        let occurrence=program.origin.atom_value_occurrences.get_mut(node)
+            .ok_or_else(||reject(Span{start:0,end:0},"E_ATOM_POLICY_OWNER_REQUIRED","반올림 방식의 원문 발생이 없습니다"))?;
+        occurrence.role=AtomValueRole::StandardRoundingModeR1;
     }
     Ok(())
 }

@@ -5,6 +5,10 @@
 //! execution, general equations, ODE/DAE, or backend fallback.
 
 mod event_batch;
+mod exact_slice;
+mod exact_projection;
+mod preparation;
+pub(crate) mod slice_archive;
 pub(crate) mod source_session;
 mod time_model;
 
@@ -12,7 +16,10 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::{Future, poll_fn};
 use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+use slice_archive::{ModelArchiveBinding, ModelArchiveSlot, ModelPassArchive, ModelResumePacket};
 
 use crate::work_cost::{
     model_expr_registry_key, verify_stdlib_registry_totality, WorkCostFailure, WorkCostMeter,
@@ -93,7 +100,7 @@ impl fmt::Display for ModelExecutionError {
 
 impl std::error::Error for ModelExecutionError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum NumericKind {
     Exact,
     FixedQ32,
@@ -347,20 +354,62 @@ pub fn execute_source_with_source_file(
     source: &str,
     source_file: &str,
 ) -> Result<JsonValue, ModelExecutionError> {
+    finish_model_future(execute_source_with_limits_async(source, source_file, None))?.seal_report()
+}
+
+/// The synchronous product entry and the external host poll both drive the
+/// same suspended model execution. Only explicit, checked slice boundaries
+/// return Pending; this driver has no external asynchronous dependency.
+pub(crate) fn finish_model_future<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(result) = future.as_mut().poll(&mut context) {
+            return result;
+        }
+    }
+}
+
+async fn yield_model_slice() {
+    let mut suspended = false;
+    poll_fn(|context| {
+        if suspended {
+            Poll::Ready(())
+        } else {
+            suspended = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }).await;
+}
+
+pub(crate) async fn execute_source_with_limits_async(
+    source: &str,
+    source_file: &str,
+    limits: Option<crate::work_cost::StandardResourceLimitsV1>,
+) -> Result<ModelExecutionProduct, ModelExecutionError> {
+    execute_source_controlled_async(source, source_file, limits, None, None).await
+}
+
+pub(crate) async fn execute_source_controlled_async(
+    source: &str,
+    source_file: &str,
+    limits: Option<crate::work_cost::StandardResourceLimitsV1>,
+    capture: Option<ModelArchiveSlot>,
+    resume: Option<ModelResumePacket>,
+) -> Result<ModelExecutionProduct, ModelExecutionError> {
+    let work_cost = Rc::new(RefCell::new(WorkCostMeter::new(
+        limits.unwrap_or(crate::work_cost::StandardResourceLimitsV1::CANDIDATE),
+    )));
     let context = ReceiptContext {
         source_path: source_file.to_string(),
+        work_cost,
         ..ReceiptContext::default()
     };
-    context
-        .work_cost
-        .borrow_mut()
-        .set_sealed_input_bytes(source.len())
-        .map_err(|error| work_cost_failure(error, ModelSpan { start: 0, end: 0 }, &context))?;
-    context
-        .work_cost
-        .borrow_mut()
-        .set_replay_capsule_bytes(0)
-        .map_err(|error| work_cost_failure(error, ModelSpan { start: 0, end: 0 }, &context))?;
+    let charged = context.work_cost.borrow_mut().set_sealed_input_bytes(source.len());
+    charged.map_err(|error| work_cost_failure(error, ModelSpan { start: 0, end: 0 }, &context))?;
+    let charged = context.work_cost.borrow_mut().set_replay_capsule_bytes(0);
+    charged.map_err(|error| work_cost_failure(error, ModelSpan { start: 0, end: 0 }, &context))?;
     verify_stdlib_registry_totality()
         .map_err(|error| work_cost_failure(error, ModelSpan { start: 0, end: 0 }, &context))?;
     let logical_path = crate::logical_source_path::for_evidence(source_file).map_err(|message| {
@@ -376,7 +425,78 @@ pub fn execute_source_with_source_file(
                 &context,
             )
         })?;
-    execute_program(&program, context.work_cost, source_file)
+    let binding = if capture.is_some() || resume.is_some() {
+        Some(ModelArchiveBinding::new(source, source_file, context.work_cost.borrow().receipt().limits)
+            .map_err(|message| failure("E_MODEL_WORK_SLICE_ARCHIVE", "model_work_slice", message,
+                ModelSpan { start: 0, end: 0 }, &context))?)
+    } else { None };
+    execute_program_async(&program, context.work_cost, source_file, binding.as_ref(), capture.as_ref(), resume).await
+}
+
+/// The report and its meter remain private until the actual result artifact
+/// has been admitted, including the final receipt bytes.
+pub(crate) struct ModelExecutionProduct {
+    pub(crate) report: JsonValue,
+    context: ReceiptContext,
+}
+
+impl ModelExecutionProduct {
+    fn seal_report(mut self) -> Result<JsonValue, ModelExecutionError> {
+        seal_model_result_artifact(&mut self.report, &self.context, false)?;
+        Ok(self.report)
+    }
+
+    pub(crate) fn seal_summary(&self, summary: &mut JsonValue) -> Result<(), ModelExecutionError> {
+        seal_model_result_artifact(summary, &self.context, true)
+    }
+}
+
+fn replace_model_report_work_cost(report: &mut JsonValue, work_cost: &JsonValue) {
+    let mut receipt = report["receipt"].take();
+    receipt.as_object_mut().expect("owned model receipt").remove("receipt_hash");
+    receipt["work_cost"] = work_cost.clone();
+    report["receipt"] = seal_receipt(receipt);
+    report["work_cost_receipt"] = work_cost.clone();
+}
+
+fn seal_model_result_artifact(
+    artifact: &mut JsonValue,
+    context: &ReceiptContext,
+    summary: bool,
+) -> Result<(), ModelExecutionError> {
+    let span = ModelSpan { start: 0, end: 0 };
+    let serialize_error = |reason: String| failure(
+        "E_RESULT_ARTIFACT_SERIALIZE", "resource_commit", reason, span, context,
+    );
+    let count = |value: &JsonValue| crate::runtime_surface::serialized_json_byte_count(value)
+        .map_err(|error| serialize_error(error.to_string()));
+    let copies = if summary { 5usize } else { 2usize };
+    let initial_receipt = json!(context.work_cost.borrow().receipt());
+    let receipt_bytes = count(&initial_receipt)?.checked_mul(copies)
+        .ok_or_else(|| serialize_error("모형 결과의 영수증 크기가 범위를 넘었습니다".into()))?;
+    let outside = count(artifact)?.checked_sub(receipt_bytes)
+        .ok_or_else(|| serialize_error("모형 결과의 영수증 크기가 맞지 않습니다".into()))?;
+    // All receipt copies have equal bytes. Resealing changes a fixed-width
+    // hexadecimal hash, so only the byte count's decimal length can grow.
+    for _ in 0..16 {
+        let receipt = json!(context.work_cost.borrow().receipt());
+        let bytes = count(&receipt)?.checked_mul(copies).and_then(|n| outside.checked_add(n))
+            .ok_or_else(|| serialize_error("모형 결과의 바이트 크기가 범위를 넘었습니다".into()))?;
+        if context.work_cost.borrow().receipt().counters.result_artifact_bytes == bytes as u64 {
+            if summary {
+                replace_model_report_work_cost(&mut artifact["model_execution"], &receipt);
+                replace_model_report_work_cost(&mut artifact["engine_state"]["model_execution"], &receipt);
+                artifact["work_cost_receipt"] = receipt;
+            } else {
+                replace_model_report_work_cost(artifact, &receipt);
+            }
+            return Ok(());
+        }
+        let charged = context.work_cost.borrow_mut().set_result_artifact_bytes(bytes);
+        charged.map_err(|error| work_cost_failure(error, span, context))?;
+    }
+    Err(failure("E_RESULT_ARTIFACT_SIZE_FIXED_POINT", "resource_commit",
+        "모형 결과 크기와 작업량 영수증이 수렴하지 않았습니다", span, context))
 }
 
 pub fn execute_source_pretty_json(source: &str) -> Result<String, ModelExecutionError> {
@@ -504,6 +624,12 @@ pub fn verify_execution_report(report: &JsonValue) -> JsonValue {
     }
     let runtime_identity = receipt.get("runtime_build_identity");
     let reproduction_status = if runtime_identity == Some(&runtime_build_identity_json()) {
+        if work_cost["cost_table"] != json!(crate::work_cost::WORK_COST_TABLE) {
+            return verification_failure(
+                "E_MODEL_WORK_COST_BINDING_MISMATCH_CANDIDATE",
+                "영수증의 작업량 비용표 판 또는 내용이 실행 조건과 다릅니다",
+            );
+        }
         "engine_conditions_verified"
     } else if runtime_identity == Some(&legacy_runtime_build_identity_json()) {
         // A historical receipt can corroborate stored results, with the exact
@@ -705,13 +831,45 @@ fn replay_identity_projection(report: &JsonValue) -> JsonValue {
     value
 }
 
+#[cfg(test)]
 fn execute_program(
     program: &ModelProgram,
     work_cost: Rc<RefCell<WorkCostMeter>>,
     source_file: &str,
 ) -> Result<JsonValue, ModelExecutionError> {
-    let mut first = execute_program_once(program, work_cost.clone(), source_file)?;
-    let second = execute_program_once(program, work_cost.clone(), source_file)?;
+    finish_model_future(execute_program_async(program, work_cost, source_file, None, None, None)).map(|product| product.report)
+}
+
+async fn execute_program_async(
+    program: &ModelProgram,
+    work_cost: Rc<RefCell<WorkCostMeter>>,
+    source_file: &str,
+    binding: Option<&ModelArchiveBinding>,
+    capture: Option<&ModelArchiveSlot>,
+    mut resume: Option<ModelResumePacket>,
+) -> Result<ModelExecutionProduct, ModelExecutionError> {
+    let replaying = resume.as_ref().is_some_and(|packet| packet.pass == 1);
+    // Both verification passes consume the same execution slice. Only a verified
+    // pause may renew it; protected reopen restores the sealed position.
+    let budget = crate::work_cost::WorkSliceBudget::begin(&work_cost.borrow());
+    let (mut first, first_context, budget) = if replaying {
+        // Authentication and source/engine binding were checked by the host
+        // archive admission. The second verification pass still compares this
+        // retained first result against its own completed identity and result.
+        (resume.as_mut().and_then(|packet| packet.first_report.take()).expect("admitted first report"), None, budget)
+    } else {
+        let archive = binding.map(|binding| ModelPassArchive {
+            binding, slot: capture, pass: 0, first_report: None, resume: resume.as_ref(),
+        });
+        let (report, context, budget) = execute_program_once(program, work_cost.clone(), source_file, budget, archive.as_ref()).await?;
+        (report, Some(context), budget)
+    };
+    let archive = binding.map(|binding| ModelPassArchive {
+        binding, slot: capture, pass: 1, first_report: Some(&first),
+        resume: if replaying { resume.as_ref() } else { None },
+    });
+    let (second, second_context, _) = execute_program_once(program, work_cost.clone(), source_file, budget, archive.as_ref()).await?;
+    let context = first_context.unwrap_or(second_context);
     let first_projection = replay_identity_projection(&first);
     let second_projection = replay_identity_projection(&second);
     if first_projection != second_projection {
@@ -763,22 +921,8 @@ fn execute_program(
             },
         )
     })?;
-    work_cost
-        .borrow_mut()
-        .set_replay_capsule_bytes(capsule_bytes.len())
-        .map_err(|error| {
-            work_cost_failure(
-                error,
-                ModelSpan { start: 0, end: 0 },
-                &ReceiptContext {
-                    work_cost: work_cost.clone(),
-                    program_source_hash: Some(program.source_hash.clone()),
-                    canonical_program_hash: Some(hash_bytes(program.canonical_ddn.as_bytes())),
-                    source_path: source_file.to_string(),
-                ..ReceiptContext::default()
-                },
-            )
-        })?;
+    let charged = work_cost.borrow_mut().set_replay_capsule_bytes(capsule_bytes.len());
+    charged.map_err(|error| work_cost_failure(error, ModelSpan { start: 0, end: 0 }, &context))?;
     let capsule_hash = hash_json(&capsule_body);
     // F5-GA[model-replay-object]: first와 receipt는 private execute_program_once의 성공 객체이며 외부 JSON을 직접 받지 않는다.
     first["verified_replay"] = json!({
@@ -800,14 +944,16 @@ fn execute_program(
         );
     }
     first["receipt"] = seal_receipt(updated_receipt);
-    Ok(first)
+    Ok(ModelExecutionProduct { report: first, context })
 }
 
-fn execute_program_once(
+async fn execute_program_once(
     program: &ModelProgram,
     work_cost: Rc<RefCell<WorkCostMeter>>,
     source_file: &str,
-) -> Result<JsonValue, ModelExecutionError> {
+    pass_budget: crate::work_cost::WorkSliceBudget,
+    archive: Option<&ModelPassArchive<'_>>,
+) -> Result<(JsonValue, ReceiptContext, crate::work_cost::WorkSliceBudget), ModelExecutionError> {
     let empty_state = empty_state_hash();
     let mut context = ReceiptContext {
         work_cost,
@@ -816,6 +962,8 @@ fn execute_program_once(
         source_path: source_file.to_string(),
         ..ReceiptContext::default()
     };
+    let admitted=context.work_cost.borrow_mut().admit_work_slice(&pass_budget);
+    admitted.map_err(|error|work_cost_failure(error,ModelSpan{start:0,end:0},&context))?;
     if program.ir.requests.len() != 1 {
         return Err(failure(
             "E_MODEL_RUN_COUNT_UNSUPPORTED_CANDIDATE",
@@ -889,7 +1037,7 @@ fn execute_program_once(
         if selected.method_value == Some(ddonirang_lang::model::SolveMethodValue::FixedStepRk4) {
             context.backend=ModelBackendKind::FixedRk4;
             context.execution_contract_capability_matrix=Some(time_model::capability_matrix_json(&request.execution_contract));
-            return time_model::execute(program, request, &selected, context);
+            return time_model::execute_async(program, request, &selected, context, pass_budget, archive).await;
         }
     }
     validate_backend_eligibility(definition, request, &context)?;
@@ -946,11 +1094,15 @@ fn execute_program_once(
     context.input_snapshot_hash = Some(input_snapshot_hash(request));
     context.unit_registry_hash = Some(unit_registry_hash(definition)?);
 
-    let mut environment = prepare_environment(program, definition, request, &context)?;
-    let dependency_order = solve_relations(definition, &mut environment, &context)?;
-    context.dependency_order_hash = Some(hash_json(&json!(dependency_order)));
-
-    let result_pack = build_result_pack(definition, request, &environment, &context)?;
+    let prepared = preparation::prepare_exact(program,definition,request,&context,pass_budget,archive).await?;
+    let mut environment = prepared.values;
+    let mut solved = solve_relations_async(definition, &mut environment, &context, prepared.budget, archive).await?;
+    context.dependency_order_hash = Some(hash_json(&json!(solved.order)));
+    let mut projection = solved.projection.take().unwrap_or_default();
+    projection.validate(program, request, &context)?;
+    projection.project(program, definition, request, &environment, &solved, &context, archive).await?;
+    let dependency_order = solved.order;
+    let (result_pack, public_observations) = projection.finish();
     let result_pack_hash = hash_json(&result_pack);
     let committed_state = json!({
         "schema": "ddn.model_committed_state.candidate.v1",
@@ -960,7 +1112,6 @@ fn execute_program_once(
         }]
     });
     let post_state_hash = hash_json(&committed_state);
-    let public_observations = build_public_observations(program, request, &result_pack, &context)?;
     context
         .work_cost
         .borrow_mut()
@@ -993,7 +1144,7 @@ fn execute_program_once(
         .cloned()
         .unwrap_or(JsonValue::Null);
 
-    Ok(json!({
+    let report = json!({
         "schema": MODEL_EXECUTION_SCHEMA,
         "wire_status": "candidate_non_public",
         "status": "completed",
@@ -1021,7 +1172,8 @@ fn execute_program_once(
         },
         "receipt": receipt,
         "committed_state": committed_state,
-    }))
+    });
+    Ok((report, context, solved.budget))
 }
 
 fn validate_execution_contract_runtime_capability(
@@ -1198,141 +1350,88 @@ fn validate_recipe(
     Ok(())
 }
 
+#[cfg(test)]
 fn prepare_environment(
-    program: &ModelProgram,
-    definition: &ModelDefinition,
-    request: &RunRequest,
-    context: &ReceiptContext,
+    program: &ModelProgram, definition: &ModelDefinition, request: &RunRequest, context: &ReceiptContext,
 ) -> Result<BTreeMap<String, ExactQuantity>, ModelExecutionError> {
-    let declarations = definition
-        .declarations
-        .iter()
-        .map(|declaration| (declaration.name.as_str(), declaration))
-        .collect::<BTreeMap<_, _>>();
-    let mut environment = BTreeMap::new();
-
-    for binding in &program.ir.exact_prelude_bindings {
-        if environment.contains_key(&binding.name) {
-            return Err(failure(
-                "E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE",
-                "model_binding_candidate",
-                format!("자료 바인딩 '{}'이 중복되었습니다", binding.name),
-                binding.span,
-                context,
-            ));
-        }
-        let node = binding.value.node.as_ref().ok_or_else(|| {
-            failure(
-                "E_MODEL_EXACT_PRELUDE_VALUE_CANDIDATE",
-                "model_binding_candidate",
-                "자료 바인딩은 exact 산술 값이어야 합니다",
-                binding.span,
-                context,
-            )
-        })?;
-        let quantity = eval_node(
-            node,
-            &environment,
-            Some(NumericKind::Exact),
-            binding.span,
-            context,
-        )?;
-        environment.insert(binding.name.clone(), quantity);
-    }
-
-    for declaration in &definition.declarations {
-        if declaration.unknown {
-            continue;
-        }
-        if let Initialization::Fixed(value) = &declaration.initialization {
-            let quantity = evaluate_for_declaration(value, declaration, &environment, context)?;
-            environment.insert(declaration.name.clone(), quantity);
-        } else if matches!(
-            declaration.initialization,
-            Initialization::Guess(_) | Initialization::Computed
-        ) {
-            return Err(failure(
-                "E_MODEL_INITIALIZATION_UNSUPPORTED_CANDIDATE",
-                "model_capability_candidate",
-                format!(
-                    "선언 '{}'의 어림/계산 초기화는 #정밀 풀이방법 범위 밖입니다",
-                    declaration.name
-                ),
-                declaration.identity.span,
-                context,
-            ));
-        }
-    }
-
-    for field in &request.input_bindings {
-        let declaration = declarations.get(field.name.as_str()).ok_or_else(|| {
-            failure(
-                "E_MODEL_INPUT_EXTRA_CANDIDATE",
-                "model_binding_candidate",
-                format!("들임 '{}' 선언이 없습니다", field.name),
-                field.span,
-                context,
-            )
-        })?;
-        if declaration.role != PrimaryRole::Input || declaration.unknown {
-            return Err(failure(
-                "E_MODEL_INPUT_AUTHORITY_CANDIDATE",
-                "model_binding_candidate",
-                format!("'{}'은 들임으로 공급할 수 없습니다", field.name),
-                field.span,
-                context,
-            ));
-        }
-        let quantity = evaluate_for_declaration(&field.value, declaration, &environment, context)?;
-        environment.insert(field.name.clone(), quantity);
-    }
-
-    for declaration in definition
-        .declarations
-        .iter()
-        .filter(|declaration| declaration.role == PrimaryRole::Input)
-    {
-        if !environment.contains_key(&declaration.name) {
-            return Err(failure(
-                "E_MODEL_INPUT_MISSING_CANDIDATE",
-                "model_binding_candidate",
-                format!("들임 '{}' 값이 없습니다", declaration.name),
-                declaration.identity.span,
-                context,
-            ));
-        }
-    }
-
-    for field in &request.initial_overrides {
-        let declaration = declarations.get(field.name.as_str()).ok_or_else(|| {
-            failure(
-                "E_MODEL_INITIAL_OVERRIDE_TARGET_CANDIDATE",
-                "model_binding_candidate",
-                format!("처음 대상 '{}' 선언이 없습니다", field.name),
-                field.span,
-                context,
-            )
-        })?;
-        if !declaration.accepts_initial_override || declaration.unknown {
-            return Err(failure(
-                "E_MODEL_INITIAL_OVERRIDE_UNAUTHORIZED_CANDIDATE",
-                "model_binding_candidate",
-                format!("선언 '{}'에는 처음받음 권한이 없습니다", field.name),
-                field.span,
-                context,
-            ));
-        }
-        let quantity = evaluate_for_declaration(&field.value, declaration, &environment, context)?;
-        environment.insert(field.name.clone(), quantity);
-    }
-    Ok(environment)
+    let budget=crate::work_cost::WorkSliceBudget::begin(&context.work_cost.borrow());
+    finish_model_future(preparation::prepare_exact(program,definition,request,context,budget,None)).map(|prepared|prepared.values)
 }
 
+/// Ordered missing-dependency index shared by exact and time-model algebraic
+/// plans. Ready targets retain the former lexicographic selection order.
+struct ReadyRelationGraph<'a> {
+    remaining: BTreeMap<&'a str, &'a ddonirang_lang::model::LoweredRelationNode>,
+    ready: BTreeSet<&'a str>,
+    missing: BTreeMap<&'a str,usize>,
+    dependents: BTreeMap<&'a str,Vec<&'a str>>,
+}
+
+impl<'a> ReadyRelationGraph<'a> {
+    fn new(
+        remaining: BTreeMap<&'a str,&'a ddonirang_lang::model::LoweredRelationNode>,
+        already_bound: impl Fn(&str)->bool,
+        context: &ReceiptContext,
+    ) -> Result<Self,ModelExecutionError> {
+        let mut ready=BTreeSet::new();
+        let mut missing=BTreeMap::new();
+        let mut dependents: BTreeMap<&str,Vec<&str>>=BTreeMap::new();
+        for (&target,relation) in &remaining {
+            charge_model_elements(context,relation.provenance,1)?;
+            let mut count=0usize;
+            for dependency in &relation.dependencies {
+                charge_model_elements(context,relation.provenance,1)?;
+                if !already_bound(dependency) {
+                    dependents.entry(dependency.as_str()).or_default().push(target);
+                    count+=1;
+                }
+            }
+            missing.insert(target,count);
+            if count==0 {ready.insert(target);}
+        }
+        Ok(Self{remaining,ready,missing,dependents})
+    }
+
+    fn is_empty(&self)->bool {self.remaining.is_empty()}
+
+    fn pop(&mut self,context:&ReceiptContext)->Result<Option<(&'a str,&'a ddonirang_lang::model::LoweredRelationNode)>,ModelExecutionError> {
+        let Some(target)=self.ready.pop_first() else {return Ok(None);};
+        let relation=self.remaining.remove(target).expect("registered ready relation");
+        charge_model_elements(context,relation.provenance,1)?;
+        Ok(Some((target,relation)))
+    }
+
+    fn satisfy(&mut self,target:&str,span:ModelSpan,context:&ReceiptContext)->Result<(),ModelExecutionError> {
+        if let Some(waiting)=self.dependents.remove(target) {
+            for dependent in waiting {
+                charge_model_elements(context,span,1)?;
+                let count=self.missing.get_mut(dependent).expect("registered dependent");
+                *count-=1;
+                if *count==0 {self.ready.insert(dependent);}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn solve_relations(
     definition: &ModelDefinition,
     environment: &mut BTreeMap<String, ExactQuantity>,
     context: &ReceiptContext,
 ) -> Result<Vec<String>, ModelExecutionError> {
+    let budget=crate::work_cost::WorkSliceBudget::begin(&context.work_cost.borrow());
+    finish_model_future(solve_relations_async(definition, environment, context, budget, None)).map(|solved| solved.order)
+}
+
+async fn solve_relations_async(
+    definition: &ModelDefinition,
+    environment: &mut BTreeMap<String, ExactQuantity>,
+    context: &ReceiptContext,
+    budget: crate::work_cost::WorkSliceBudget,
+    archive: Option<&ModelPassArchive<'_>>,
+) -> Result<exact_slice::ExactSolveProgress, ModelExecutionError> {
+    charge_model_elements(context, definition.span, definition.declarations.len())?;
     let declarations = definition
         .declarations
         .iter()
@@ -1340,11 +1439,7 @@ fn solve_relations(
         .collect::<BTreeMap<_, _>>();
     let mut remaining = BTreeMap::new();
     for relation in &definition.relations {
-        context
-            .work_cost
-            .borrow_mut()
-            .charge_element_visits(1)
-            .map_err(|error| work_cost_failure(error, relation.identity.span, context))?;
+        charge_model_elements(context, relation.identity.span, 1)?;
         let Some(lowered) = relation.lowered.as_ref() else {
             return Err(failure(
                 "E_MODEL_RELATION_TARGET_INELIGIBLE_CANDIDATE",
@@ -1363,7 +1458,7 @@ fn solve_relations(
                 context,
             ));
         };
-        if remaining.insert(target.clone(), lowered).is_some() {
+        if remaining.insert(target.as_str(), lowered).is_some() {
             return Err(failure(
                 "E_MODEL_MULTI_PRODUCER_CANDIDATE",
                 "model_structure_candidate",
@@ -1374,18 +1469,23 @@ fn solve_relations(
         }
     }
 
-    let mut order = Vec::new();
-    while !remaining.is_empty() {
-        let ready = remaining
-            .iter()
-            .find(|(_, relation)| {
-                relation
-                    .dependencies
-                    .iter()
-                    .all(|dependency| environment.contains_key(dependency))
-            })
-            .map(|(target, _)| target.clone());
-        let Some(target) = ready else {
+    let mut ready=ReadyRelationGraph::new(remaining, |name|environment.contains_key(name), context)?;
+
+    let prepared = archive.filter(|a|a.slot.is_some()).map(|_|preparation::PreparationSnapshot::capture(preparation::PreparationCursor::COMPLETE,environment));
+    let solver_resume = archive.filter(|a|a.resume.is_some_and(|p|p.phase==slice_archive::ModelArchivePhase::Solver));
+    let mut solved = if let Some(archive) = solver_resume {
+        exact_slice::reopen(archive, definition, &declarations, &mut ready, environment, context, prepared)?
+    } else {
+        budget.validate_live_execution(&context.work_cost.borrow())
+            .map_err(|error| work_cost_failure(error, definition.span, context))?;
+        let solved=exact_slice::ExactSolveProgress { order: Vec::new(), budget, projection: None, prepared };
+        if solved.budget.reached(&context.work_cost.borrow()) {
+            exact_slice::pause(&solved,environment,None,context,definition.span,archive).await?;
+        }
+        solved
+    };
+    while !ready.is_empty() {
+        let Some((target,relation)) = ready.pop(context)? else {
             return Err(failure(
                 "E_MODEL_DEPENDENCY_CYCLE_CANDIDATE",
                 "model_solve_candidate",
@@ -1394,14 +1494,9 @@ fn solve_relations(
                 context,
             ));
         };
-        // F5-GA[model-ready-key]: 방금 같은 BTreeMap에서 고른 key이며 find와 remove 사이 변경이 없다.
-        let relation = remaining.remove(&target).expect("ready relation");
-        context
-            .work_cost
-            .borrow_mut()
-            .charge_solver_evaluations(1)
-            .map_err(|error| work_cost_failure(error, relation.provenance, context))?;
-        let declaration = declarations.get(target.as_str()).ok_or_else(|| {
+        let charged = context.work_cost.borrow_mut().charge_solver_evaluations(1);
+        charged.map_err(|error| work_cost_failure(error, relation.provenance, context))?;
+        let declaration = declarations.get(target).ok_or_else(|| {
             failure(
                 "E_MODEL_RELATION_TARGET_UNDECLARED_CANDIDATE",
                 "model_solve_candidate",
@@ -1412,18 +1507,19 @@ fn solve_relations(
         })?;
         let quantity =
             evaluate_for_declaration(&relation.expression, declaration, environment, context)?;
-        environment.insert(target.clone(), quantity);
-        order.push(target);
+        environment.insert(target.to_string(), quantity);
+        solved.order.push(target.to_string());
+        ready.satisfy(target, relation.provenance, context)?;
+        if solved.budget.reached(&context.work_cost.borrow()) {
+            exact_slice::pause(&solved, environment, None, context, relation.provenance, archive).await?;
+        }
     }
-    Ok(order)
+    Ok(solved)
 }
 
-fn build_result_pack(
-    definition: &ModelDefinition,
-    request: &RunRequest,
-    environment: &BTreeMap<String, ExactQuantity>,
-    context: &ReceiptContext,
-) -> Result<JsonValue, ModelExecutionError> {
+fn result_declarations<'a>(
+    definition: &'a ModelDefinition, request: &RunRequest, context: &ReceiptContext, already_indexed: bool,
+) -> Result<BTreeMap<&'a str, &'a ModelDeclaration>, ModelExecutionError> {
     if request.output_selection.is_empty() {
         return Err(failure(
             "E_MODEL_OUTPUT_SELECTION_REQUIRED_CANDIDATE",
@@ -1433,120 +1529,149 @@ fn build_result_pack(
             context,
         ));
     }
-    let mut fields = Vec::new();
-    for name in &request.output_selection {
-        context
-            .work_cost
-            .borrow_mut()
-            .charge_element_visits(1)
-            .map_err(|error| work_cost_failure(error, request.span, context))?;
-        let declaration = definition
-            .declarations
-            .iter()
-            .find(|declaration| declaration.name == *name)
-            .ok_or_else(|| {
-                failure(
-                    "E_MODEL_OUTPUT_UNAVAILABLE_CANDIDATE",
-                    "model_binding_candidate",
-                    format!("output '{name}' 선언이 없습니다"),
-                    request.span,
-                    context,
-                )
-            })?;
-        if !declaration.exported {
-            return Err(failure(
+    let mut declarations = BTreeMap::new();
+    for declaration in &definition.declarations {
+        if !already_indexed {charge_model_elements(context, declaration.identity.span, 1)?;}
+        declarations.entry(declaration.name.as_str()).or_insert(declaration);
+    }
+    Ok(declarations)
+}
+
+fn result_field(
+    name: &str, declarations: &BTreeMap<&str, &ModelDeclaration>, request: &RunRequest,
+    environment: &BTreeMap<String, ExactQuantity>, context: &ReceiptContext,
+) -> Result<JsonValue, ModelExecutionError> {
+    charge_model_elements(context, request.span, 1)?;
+    let declaration = declarations.get(name).ok_or_else(|| {
+            failure(
                 "E_MODEL_OUTPUT_UNAVAILABLE_CANDIDATE",
                 "model_binding_candidate",
-                format!("선언 '{name}'에는 ::내줌 권한이 없습니다"),
-                declaration.identity.span,
-                context,
-            ));
-        }
-        let quantity = environment.get(name).ok_or_else(|| {
-            failure(
-                "E_MODEL_OUTPUT_VALUE_MISSING_CANDIDATE",
-                "model_solve_candidate",
-                format!("output '{name}' 값이 계산되지 않았습니다"),
-                declaration.identity.span,
+                format!("output '{name}' 선언이 없습니다"),
+                request.span,
                 context,
             )
         })?;
-        fields.push(quantity_json(name, declaration, quantity, context)?);
+    if !declaration.exported {
+        return Err(failure(
+            "E_MODEL_OUTPUT_UNAVAILABLE_CANDIDATE",
+            "model_binding_candidate",
+            format!("선언 '{name}'에는 ::내줌 권한이 없습니다"),
+            declaration.identity.span,
+            context,
+        ));
     }
-    Ok(json!({
-        "schema": "ddn.model_result_pack.candidate.v1",
-        "ordered_fields": fields,
-    }))
+    let quantity = environment.get(name).ok_or_else(|| {
+        failure(
+            "E_MODEL_OUTPUT_VALUE_MISSING_CANDIDATE",
+            "model_solve_candidate",
+            format!("output '{name}' 값이 계산되지 않았습니다"),
+            declaration.identity.span,
+            context,
+        )
+    })?;
+    quantity_json(name, declaration, quantity, context)
 }
 
-fn build_public_observations(
-    program: &ModelProgram,
-    request: &RunRequest,
-    result_pack: &JsonValue,
-    context: &ReceiptContext,
-) -> Result<Vec<JsonValue>, ModelExecutionError> {
-    // F5-GA[model-result-fields]: 유일한 제품 호출자는 private build_result_pack의 json! 객체/Vec 필드를 전달한다.
-    let fields = result_pack["ordered_fields"]
-        .as_array()
-        .expect("result pack fields");
+fn build_result_pack(
+    definition: &ModelDefinition, request: &RunRequest,
+    environment: &BTreeMap<String, ExactQuantity>, context: &ReceiptContext,
+) -> Result<JsonValue, ModelExecutionError> {
+    let declarations = result_declarations(definition, request, context, false)?;
+    let mut fields = Vec::new();
+    for name in &request.output_selection {
+        fields.push(result_field(name, &declarations, request, environment, context)?);
+    }
+    Ok(result_pack_from_fields(fields))
+}
+
+fn result_pack_from_fields(fields: Vec<JsonValue>) -> JsonValue {
+    json!({"schema":"ddn.model_result_pack.candidate.v1", "ordered_fields":fields})
+}
+
+fn observation_index<'a>(
+    fields: &'a [JsonValue], request: &RunRequest, context: &ReceiptContext, already_indexed: bool,
+) -> Result<BTreeMap<&'a str, &'a JsonValue>, ModelExecutionError> {
+    if !already_indexed {charge_model_elements(context, request.span, fields.len())?;}
     let by_name = fields
         .iter()
         .filter_map(|field| Some((field.get("name")?.as_str()?, field)))
         .collect::<BTreeMap<_, _>>();
+    Ok(by_name)
+}
+
+fn observation_field(
+    field: &ddonirang_lang::model::RecordField, index: usize, request: &RunRequest,
+    by_name: &BTreeMap<&str, &JsonValue>, context: &ReceiptContext,
+) -> Result<JsonValue, ModelExecutionError> {
+    charge_model_elements(context, field.span, 1)?;
+    let path = match &field.value.kind {
+        ddonirang_lang::ModelExprKind::Path(path) => path,
+        _ => {
+            return Err(failure(
+                "E_MODEL_VIEW_VALUE_PATH_CANDIDATE",
+                "model_view_candidate",
+                "결과표 필드 값은 '실행결과.이름' direct path여야 합니다",
+                field.span,
+                context,
+            ))
+        }
+    };
+    charge_model_text(context,field.span,path)?;
+    let Some((binding, output)) = path.split_once('.') else {
+        return Err(failure(
+            "E_MODEL_VIEW_VALUE_PATH_CANDIDATE",
+            "model_view_candidate",
+            "결과표 필드 값은 '실행결과.이름' direct path여야 합니다",
+            field.span,
+            context,
+        ));
+    };
+    if binding != request.binding_name || output.contains('.') {
+        return Err(failure(
+            "E_MODEL_VIEW_BINDING_MISMATCH_CANDIDATE",
+            "model_view_candidate",
+            format!("결과표 path '{path}'가 현재 결과 binding과 다릅니다"),
+            field.span,
+            context,
+        ));
+    }
+    let value = by_name.get(output).ok_or_else(|| {
+        failure(
+            "E_MODEL_VIEW_OUTPUT_UNAVAILABLE_CANDIDATE",
+            "model_view_candidate",
+            format!("결과표가 선택되지 않은 output '{output}'을 참조합니다"),
+            field.span,
+            context,
+        )
+    })?;
+    charge_model_text(context,field.span,&field.name)?;
+    for key in ["type","unit","value_canon","value_text"] {
+        if let Some(text)=value[key].as_str(){charge_model_text(context,field.span,text)?;}
+    }
+    Ok(json!({
+        "starts_observation_event": index == 0,
+        "name": field.name,
+        "source_ref": format!("source:{}-{}", field.span.start, field.span.end),
+        "source_start": field.span.start,
+        "source_end": field.span.end,
+        "dtype": value["type"],
+        "unit": value["unit"],
+        "format": "ddn-canonical",
+        "value_canon": value["value_canon"],
+        "value_text": value["value_text"],
+    }))
+}
+
+fn build_public_observations(
+    program: &ModelProgram, request: &RunRequest, result_pack: &JsonValue, context: &ReceiptContext,
+) -> Result<Vec<JsonValue>, ModelExecutionError> {
+    let fields = result_pack["ordered_fields"].as_array().expect("result pack fields");
+    let by_name = observation_index(fields, request, context, false)?;
     let mut observations = Vec::new();
     for view in &program.ir.views {
+        charge_model_elements(context, view.span, 1)?;
         for (index, field) in view.fields.iter().enumerate() {
-            let path = match &field.value.kind {
-                ddonirang_lang::ModelExprKind::Path(path) => path,
-                _ => {
-                    return Err(failure(
-                        "E_MODEL_VIEW_VALUE_PATH_CANDIDATE",
-                        "model_view_candidate",
-                        "결과표 필드 값은 '실행결과.이름' direct path여야 합니다",
-                        field.span,
-                        context,
-                    ))
-                }
-            };
-            let Some((binding, output)) = path.split_once('.') else {
-                return Err(failure(
-                    "E_MODEL_VIEW_VALUE_PATH_CANDIDATE",
-                    "model_view_candidate",
-                    "결과표 필드 값은 '실행결과.이름' direct path여야 합니다",
-                    field.span,
-                    context,
-                ));
-            };
-            if binding != request.binding_name || output.contains('.') {
-                return Err(failure(
-                    "E_MODEL_VIEW_BINDING_MISMATCH_CANDIDATE",
-                    "model_view_candidate",
-                    format!("결과표 path '{path}'가 현재 결과 binding과 다릅니다"),
-                    field.span,
-                    context,
-                ));
-            }
-            let value = by_name.get(output).ok_or_else(|| {
-                failure(
-                    "E_MODEL_VIEW_OUTPUT_UNAVAILABLE_CANDIDATE",
-                    "model_view_candidate",
-                    format!("결과표가 선택되지 않은 output '{output}'을 참조합니다"),
-                    field.span,
-                    context,
-                )
-            })?;
-            observations.push(json!({
-                "starts_observation_event": index == 0,
-                "name": field.name,
-                "source_ref": format!("source:{}-{}", field.span.start, field.span.end),
-                "source_start": field.span.start,
-                "source_end": field.span.end,
-                "dtype": value["type"],
-                "unit": value["unit"],
-                "format": "ddn-canonical",
-                "value_canon": value["value_canon"],
-                "value_text": value["value_text"],
-            }));
+            observations.push(observation_field(field, index, request, &by_name, context)?);
         }
     }
     Ok(observations)
@@ -1580,37 +1705,28 @@ fn evaluate_for_declaration(
     assign_to_declaration(quantity, declaration, expr.span, context)
 }
 
+fn charge_model_ratio_operation(
+    operands: &[&BigRational], results: &[&BigRational], span: ModelSpan, context: &ReceiptContext,
+) -> Result<(),ModelExecutionError> {
+    let inputs=operands.iter().flat_map(|value|[value.numer(),value.denom()]).collect::<Vec<_>>();
+    let outputs=results.iter().flat_map(|value|[value.numer(),value.denom()]).collect::<Vec<_>>();
+    let charged=context.work_cost.borrow_mut().charge_bigint_rational_primitive(&inputs,&outputs);
+    charged.map_err(|error|work_cost_failure(error,span,context))
+}
+
 fn charge_model_exact_parts(
     operands: &[&ExactQuantity],
     results: &[&ExactQuantity],
     span: ModelSpan,
     context: &ReceiptContext,
 ) -> Result<(), ModelExecutionError> {
-    let operand_parts = operands
-        .iter()
-        .flat_map(|quantity| {
-            [
-                quantity.base_value.numer().clone(),
-                quantity.base_value.denom().clone(),
-            ]
-        })
-        .collect::<Vec<_>>();
-    let result_parts = results
-        .iter()
-        .flat_map(|quantity| {
-            [
-                quantity.base_value.numer().clone(),
-                quantity.base_value.denom().clone(),
-            ]
-        })
-        .collect::<Vec<_>>();
-    let operand_refs = operand_parts.iter().collect::<Vec<_>>();
-    let result_refs = result_parts.iter().collect::<Vec<_>>();
-    context
-        .work_cost
-        .borrow_mut()
-        .charge_bigint_rational_primitive(&operand_refs, &result_refs)
-        .map_err(|error| work_cost_failure(error, span, context))
+    let inputs=operands.iter().flat_map(|quantity|[&quantity.base_value,&quantity.authored_scale]).collect::<Vec<_>>();
+    let outputs=results.iter().flat_map(|quantity|[&quantity.base_value,&quantity.authored_scale]).collect::<Vec<_>>();
+    charge_model_ratio_operation(&inputs,&outputs,span,context)?;
+    for unit in operands.iter().chain(results).filter_map(|quantity|quantity.authored_unit.as_deref()) {
+        charge_model_text(context,span,unit)?;
+    }
+    Ok(())
 }
 
 fn eval_node(
@@ -1629,7 +1745,7 @@ fn eval_node(
             dimension,
         } => {
             let numeric_kind = literal_kind.unwrap_or(NumericKind::Exact);
-            let authored_value = parse_decimal_rational(surface).map_err(|message| {
+            let authored_value = parse_decimal_rational(surface, span, context, |message| {
                 arithmetic_failure(
                     "E_MODEL_EXACT_LITERAL_INVALID_CANDIDATE",
                     message,
@@ -1637,7 +1753,7 @@ fn eval_node(
                     context,
                 )
             })?;
-            let scale = unit_scale(unit.as_deref()).map_err(|message| {
+            let scale = metered_unit_scale(unit.as_deref(), span, context, |message| {
                 arithmetic_failure(
                     "E_MODEL_UNIT_CONVERSION_UNSUPPORTED_CANDIDATE",
                     message,
@@ -1645,18 +1761,21 @@ fn eval_node(
                     context,
                 )
             })?;
+            let base_value = &authored_value * &scale;
+            charge_model_ratio_operation(&[&authored_value,&scale],&[&base_value],span,context)?;
             let quantity = ExactQuantity {
-                base_value: authored_value * scale.clone(),
+                base_value,
                 dimension: *dimension,
                 numeric_kind,
                 authored_scale: scale,
                 authored_unit: unit.clone(),
             };
-            ensure_fixed_exact(&quantity, span, context)?;
+            ensure_fixed_exact(&quantity, span, context, true)?;
             Ok(quantity)
         }
         ModelExprNode::Path(path) => {
-            let quantity = environment.get(path).cloned().ok_or_else(|| {
+            charge_model_text(context,span,path)?;
+            let quantity = environment.get(path).ok_or_else(|| {
                 failure(
                     "E_MODEL_INPUT_MISSING_CANDIDATE",
                     "model_solve_candidate",
@@ -1675,13 +1794,18 @@ fn eval_node(
                     ));
                 }
             }
-            Ok(quantity)
+            charge_model_exact_parts(&[quantity], &[], span, context)?;
+            Ok(quantity.clone())
         }
         ModelExprNode::Unary { operator, operand } => {
             let mut value = eval_node(operand, environment, literal_kind, span, context)?;
             match operator.as_str() {
                 "+" => {}
-                "-" => value.base_value = -value.base_value,
+                "-" => {
+                    charge_model_exact_parts(&[&value], &[], span, context)?;
+                    value.base_value = -value.base_value;
+                    charge_model_exact_parts(&[], &[&value], span, context)?;
+                }
                 _ => {
                     return Err(arithmetic_failure(
                         "E_MODEL_OPERATOR_UNSUPPORTED_CANDIDATE",
@@ -1691,7 +1815,7 @@ fn eval_node(
                     ))
                 }
             }
-            ensure_fixed_exact(&value, span, context)?;
+            ensure_fixed_exact(&value, span, context, true)?;
             Ok(value)
         }
         ModelExprNode::Group(inner) => eval_node(inner, environment, literal_kind, span, context),
@@ -1710,8 +1834,9 @@ fn eval_node(
                     context,
                 ));
             }
-            if left.numeric_kind == NumericKind::Exact {
-                charge_model_exact_parts(&[&left, &right], &[], span, context)?;
+            charge_model_exact_parts(&[&left, &right], &[], span, context)?;
+            if matches!(operator.as_str(), "*" | "/") {
+                charge_model_elements(context,span,UnitDim::AXIS_COUNT)?;
             }
             let mut result = match operator.as_str() {
                 "+" | "-" => {
@@ -1768,7 +1893,7 @@ fn eval_node(
                     }
                 }
                 "^" => {
-                    let exponent = exact_integer(&right).ok_or_else(|| {
+                    let exponent = exact_integer(&right,span,context)?.ok_or_else(|| {
                         arithmetic_failure(
                             "E_MODEL_EXPONENT_UNSUPPORTED_CANDIDATE",
                             "지수는 단위 없는 exact 정수여야 합니다",
@@ -1798,10 +1923,8 @@ fn eval_node(
             if result.authored_scale.is_zero() {
                 result.authored_scale = BigRational::one();
             }
-            ensure_fixed_exact(&result, span, context)?;
-            if result.numeric_kind == NumericKind::Exact {
-                charge_model_exact_parts(&[], &[&result], span, context)?;
-            }
+            ensure_fixed_exact(&result, span, context, true)?;
+            charge_model_exact_parts(&[], &[&result], span, context)?;
             Ok(result)
         }
         ModelExprNode::String(_) | ModelExprNode::Atom(_) | ModelExprNode::Derivative(_) => {
@@ -1847,7 +1970,7 @@ fn assign_to_declaration(
         ));
     }
     quantity.authored_scale =
-        unit_scale(declaration.model_type.unit.as_deref()).map_err(|message| {
+        metered_unit_scale(declaration.model_type.unit.as_deref(), span, context, |message| {
             arithmetic_failure(
                 "E_MODEL_UNIT_CONVERSION_UNSUPPORTED_CANDIDATE",
                 message,
@@ -1856,7 +1979,7 @@ fn assign_to_declaration(
             )
         })?;
     quantity.authored_unit = declaration.model_type.unit.clone();
-    ensure_fixed_exact(&quantity, span, context)?;
+    ensure_fixed_exact(&quantity, span, context, true)?;
     validate_exact_type_value(declaration, &quantity, span, context)?;
     Ok(quantity)
 }
@@ -1875,10 +1998,12 @@ fn validate_exact_type_value(
     span: ModelSpan,
     context: &ReceiptContext,
 ) -> Result<(), ModelExecutionError> {
+    if !matches!(declaration.model_type.name.as_str(), "바른수" | "큰바른수") {
+        return Ok(());
+    }
     let authored = &quantity.base_value / &quantity.authored_scale;
-    if matches!(declaration.model_type.name.as_str(), "바른수" | "큰바른수")
-        && (!authored.denom().is_one() || authored.is_negative())
-    {
+    charge_model_ratio_operation(&[&quantity.base_value,&quantity.authored_scale],&[&authored],span,context)?;
+    if !authored.denom().is_one() || authored.is_negative() {
         return Err(arithmetic_failure(
             "E_MODEL_EXACT_TYPE_DOMAIN_CANDIDATE",
             format!(
@@ -1896,6 +2021,7 @@ fn ensure_fixed_exact(
     quantity: &ExactQuantity,
     span: ModelSpan,
     context: &ReceiptContext,
+    meter_conversion: bool,
 ) -> Result<(), ModelExecutionError> {
     if quantity.numeric_kind == NumericKind::Exact {
         return Ok(());
@@ -1903,7 +2029,11 @@ fn ensure_fixed_exact(
     // Runtime arithmetic is performed in canonical base units. Checking only
     // the authored scalar could hide an inexact unit conversion (for example
     // 1@cm), so every intermediate canonical value must fit Q32.32 exactly.
-    let scaled = quantity.base_value.clone() * BigInt::from(Fixed64::ONE_RAW);
+    let factor = BigRational::from_integer(BigInt::from(Fixed64::ONE_RAW));
+    let scaled = &quantity.base_value * &factor;
+    if meter_conversion {
+        charge_model_ratio_operation(&[&quantity.base_value,&factor],&[&scaled],span,context)?;
+    }
     if !scaled.denom().is_one() || scaled.numer().to_i64().is_none() {
         return Err(arithmetic_failure(
             "E_MODEL_EXACT_VALUE_UNREPRESENTABLE_CANDIDATE",
@@ -1922,7 +2052,13 @@ fn quantity_json(
     context: &ReceiptContext,
 ) -> Result<JsonValue, ModelExecutionError> {
     let authored = &quantity.base_value / &quantity.authored_scale;
-    let number = rational_canon(&authored);
+    charge_model_ratio_operation(&[&quantity.base_value,&quantity.authored_scale],&[&authored],declaration.identity.span,context)?;
+    charge_model_ratio_operation(&[&authored],&[],declaration.identity.span,context)?;
+    let numerator = authored.numer().to_string();
+    let denominator = authored.denom().to_string();
+    charge_model_text(context,declaration.identity.span,&numerator)?;
+    charge_model_text(context,declaration.identity.span,&denominator)?;
+    let number = if authored.denom().is_one() { numerator.clone() } else { format!("{numerator}/{denominator}") };
     let suffix = declaration
         .model_type
         .unit
@@ -1930,8 +2066,11 @@ fn quantity_json(
         .map(|unit| format!("@{unit}"))
         .unwrap_or_default();
     let value_canon = format!("{number}{suffix}");
+    charge_model_text(context,declaration.identity.span,&value_canon)?;
     let q32_raw = if quantity.numeric_kind == NumericKind::FixedQ32 {
-        let scaled = authored.clone() * BigInt::from(Fixed64::ONE_RAW);
+        let factor = BigRational::from_integer(BigInt::from(Fixed64::ONE_RAW));
+        let scaled = &authored * &factor;
+        charge_model_ratio_operation(&[&authored,&factor],&[&scaled],declaration.identity.span,context)?;
         Some(scaled.numer().to_i64().ok_or_else(|| {
             arithmetic_failure(
                 "E_MODEL_ARITHMETIC_OVERFLOW_CANDIDATE",
@@ -1952,24 +2091,21 @@ fn quantity_json(
             NumericKind::Exact => "exact",
             NumericKind::FixedQ32 => "fixed_q32_32_exact",
         },
-        "numerator": authored.numer().to_string(),
-        "denominator": authored.denom().to_string(),
+        "numerator": numerator,
+        "denominator": denominator,
         "q32_raw": q32_raw,
         "value_canon": value_canon,
         "value_text": value_canon,
     }))
 }
 
-fn exact_integer(quantity: &ExactQuantity) -> Option<i32> {
+fn exact_integer(quantity: &ExactQuantity,span:ModelSpan,context:&ReceiptContext) -> Result<Option<i32>,ModelExecutionError> {
     if quantity.dimension != UnitDim::NONE {
-        return None;
+        return Ok(None);
     }
     let value = &quantity.base_value / &quantity.authored_scale;
-    value
-        .denom()
-        .is_one()
-        .then(|| value.numer().to_i32())
-        .flatten()
+    charge_model_ratio_operation(&[&quantity.base_value,&quantity.authored_scale],&[&value],span,context)?;
+    Ok(value.denom().is_one().then(|| value.numer().to_i32()).flatten())
 }
 
 fn pow_quantity(
@@ -2009,6 +2145,7 @@ fn pow_quantity(
     };
     let mut exponents = [0i8; UnitDim::AXIS_COUNT];
     for (index, value) in quantity.dimension.exponents().into_iter().enumerate() {
+        charge_model_elements(context,span,1)?;
         // F5-GA[model-dimension-index]: 두 고정 배열은 모두 UnitDim::AXIS_COUNT이며 enumerate index가 그 길이 안이다. 지수 캐스팅 의미는 이 경계 증명 밖이다.
         exponents[index] = value.checked_mul(exponent as i8).ok_or_else(|| {
             arithmetic_failure(
@@ -2030,17 +2167,19 @@ fn pow_quantity(
     })
 }
 
-fn parse_decimal_rational(surface: &str) -> Result<BigRational, String> {
+fn parse_decimal_rational(surface: &str,span:ModelSpan,context:&ReceiptContext,
+    invalid:impl Fn(String)->ModelExecutionError) -> Result<BigRational, ModelExecutionError> {
+    charge_model_text(context,span,surface)?;
     let text = surface.trim();
     if text.is_empty() {
-        return Err("빈 수 리터럴입니다".to_string());
+        return Err(invalid("빈 수 리터럴입니다".to_string()));
     }
     // F5-GA[model-decimal-slice]: find는 단일 ASCII e/E 시작 바이트를 주므로 index와 index+1은 UTF-8 경계이자 길이 안이다.
     let (mantissa, exponent) = match text.find(['e', 'E']) {
         Some(index) => {
             let exponent = text[index + 1..]
                 .parse::<i32>()
-                .map_err(|_| format!("잘못된 지수 표기: {surface}"))?;
+                .map_err(|_| invalid(format!("잘못된 지수 표기: {surface}")))?;
             (&text[..index], exponent)
         }
         None => (text, 0),
@@ -2049,36 +2188,53 @@ fn parse_decimal_rational(surface: &str) -> Result<BigRational, String> {
     let unsigned = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     if whole.is_empty() && fraction.is_empty() {
-        return Err(format!("잘못된 수 리터럴: {surface}"));
+        return Err(invalid(format!("잘못된 수 리터럴: {surface}")));
     }
     let digits = format!("{}{}", if whole.is_empty() { "0" } else { whole }, fraction);
     if !digits.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err(format!("잘못된 수 리터럴: {surface}"));
+        return Err(invalid(format!("잘못된 수 리터럴: {surface}")));
     }
     let mut numerator = BigInt::parse_bytes(digits.as_bytes(), 10)
-        .ok_or_else(|| format!("수를 읽을 수 없습니다: {surface}"))?;
+        .ok_or_else(|| invalid(format!("수를 읽을 수 없습니다: {surface}")))?;
     if negative {
         numerator = -numerator;
     }
-    let decimal_power = fraction.len() as i32 - exponent;
-    if decimal_power >= 0 {
-        Ok(BigRational::new(
-            numerator,
-            BigInt::from(10u8).pow(decimal_power as u32),
-        ))
+    let decimal_power = i64::try_from(fraction.len()).ok().and_then(|length|length.checked_sub(i64::from(exponent)))
+        .ok_or_else(||invalid(format!("잘못된 지수 표기: {surface}")))?;
+    let magnitude = u32::try_from(decimal_power.unsigned_abs())
+        .map_err(|_| invalid(format!("잘못된 지수 표기: {surface}")))?;
+    let factor = BigInt::from(10u8).pow(magnitude);
+    let input_units = [&numerator, &factor];
+    let charged=context.work_cost.borrow_mut().charge_bigint_rational_primitive(&input_units,&[]);
+    charged.map_err(|error|work_cost_failure(error,span,context))?;
+    let result = if decimal_power >= 0 {
+        BigRational::new(numerator, factor)
     } else {
-        Ok(BigRational::from_integer(
-            numerator * BigInt::from(10u8).pow((-decimal_power) as u32),
-        ))
-    }
+        BigRational::from_integer(numerator * factor)
+    };
+    charge_model_ratio_operation(&[],&[&result],span,context)?;
+    Ok(result)
 }
 
 fn unit_scale(unit: Option<&str>) -> Result<BigRational, String> {
+    unit_scale_inner(unit, |_,_| Ok(()), |message|message)
+}
+
+fn metered_unit_scale(unit:Option<&str>,span:ModelSpan,context:&ReceiptContext,
+    invalid:impl Fn(String)->ModelExecutionError) -> Result<BigRational,ModelExecutionError> {
+    if let Some(surface)=unit {charge_model_text(context,span,surface)?;}
+    unit_scale_inner(unit, |inputs,outputs|charge_model_ratio_operation(inputs,outputs,span,context), invalid)
+}
+
+fn unit_scale_inner<E>(unit:Option<&str>,mut charge:impl FnMut(&[&BigRational],&[&BigRational])->Result<(),E>,
+    invalid:impl Fn(String)->E) -> Result<BigRational,E> {
     let Some(surface) = unit else {
         return Ok(BigRational::one());
     };
     if unit_spec_from_symbol(surface).is_some() {
-        return exact_unit_scale_atom(surface);
+        let factor=exact_unit_scale_atom(surface).map_err(&invalid)?;
+        charge(&[],&[&factor])?;
+        return Ok(factor);
     }
     let chars = surface.chars().collect::<Vec<_>>();
     let mut index = 0usize;
@@ -2101,10 +2257,10 @@ fn unit_scale(unit: Option<&str>) -> Result<BigRational, String> {
             index += 1;
         }
         if start == index {
-            return Err(format!("단위 표면을 읽을 수 없습니다: {surface}"));
+            return Err(invalid(format!("단위 표면을 읽을 수 없습니다: {surface}")));
         }
         let symbol = chars[start..index].iter().collect::<String>();
-        unit_spec_from_symbol(&symbol).ok_or_else(|| format!("알 수 없는 단위: {symbol}"))?;
+        unit_spec_from_symbol(&symbol).ok_or_else(|| invalid(format!("알 수 없는 단위: {symbol}")))?;
         let mut exponent = 1u32;
         if index < chars.len() && chars[index] == '^' {
             index += 1;
@@ -2116,14 +2272,14 @@ fn unit_scale(unit: Option<&str>) -> Result<BigRational, String> {
                 .iter()
                 .collect::<String>()
                 .parse::<u32>()
-                .map_err(|_| format!("잘못된 단위 지수: {surface}"))?;
+                .map_err(|_| invalid(format!("잘못된 단위 지수: {surface}")))?;
         }
-        let factor = exact_unit_scale_atom(&symbol)?.pow(exponent as i32);
-        scale = if divide {
-            scale / factor
-        } else {
-            scale * factor
-        };
+        let atom=exact_unit_scale_atom(&symbol).map_err(&invalid)?;
+        let factor=atom.pow(exponent as i32);
+        charge(&[&atom],&[&factor])?;
+        let combined=if divide {&scale / &factor} else {&scale * &factor};
+        charge(&[&scale,&factor],&[&combined])?;
+        scale=combined;
     }
     Ok(scale)
 }
@@ -2148,13 +2304,6 @@ fn combine_units(left: Option<&str>, right: Option<&str>, operator: &str) -> Opt
     }
 }
 
-fn rational_canon(value: &BigRational) -> String {
-    if value.denom().is_one() {
-        value.numer().to_string()
-    } else {
-        format!("{}/{}", value.numer(), value.denom())
-    }
-}
 
 fn definition_semantic_hash(definition: &ModelDefinition) -> String {
     let mut declarations = definition
@@ -2242,6 +2391,20 @@ fn work_cost_failure(
         provenance,
         context,
     )
+}
+
+fn charge_model_elements(
+    context: &ReceiptContext,
+    provenance: ModelSpan,
+    visits: usize,
+) -> Result<(), ModelExecutionError> {
+    let charged = context.work_cost.borrow_mut().charge_element_visits(visits);
+    charged.map_err(|error| work_cost_failure(error, provenance, context))
+}
+
+fn charge_model_text(context:&ReceiptContext,provenance:ModelSpan,text:&str) -> Result<(),ModelExecutionError> {
+    let charged=context.work_cost.borrow_mut().charge_canonical_utf8_bytes(text);
+    charged.map_err(|error|work_cost_failure(error,provenance,context))
 }
 
 fn charge_model_dispatch(
@@ -2630,6 +2793,7 @@ mod tests {
                 report["receipt"]["work_cost"]["rd206_resource_capability"],
                 true
             );
+            assert_eq!(report["receipt"]["work_cost"]["slice_limits_enforced"], true);
             assert_eq!(
                 report["verified_replay"]["capsule"]["sealed_identical_input"],
                 true
@@ -2672,7 +2836,8 @@ mod tests {
 
         let receipt = context.work_cost.borrow().receipt();
         assert_eq!(receipt.counters.solver_evaluations, 2);
-        assert_eq!(receipt.counters.collection_tensor_element_visits, 2);
+        // The multiplication also visits all canonical dimension axes.
+        assert_eq!(receipt.counters.collection_tensor_element_visits, 22 + UnitDim::AXIS_COUNT as u64);
         assert!(receipt.counters.base_dispatches > 0);
         assert!(
             receipt
@@ -2681,6 +2846,100 @@ mod tests {
                 > 0
         );
         assert!(!receipt.rd206_resource_capability);
+    }
+
+    #[test]
+    fn model_size_cost_covers_literals_reference_copies_and_unit_factors() {
+        let span=ModelSpan {start:0,end:1};
+        let literal = |surface:&str| ModelExprNode::Number {surface:surface.into(),unit:None,dimension:UnitDim::NONE};
+        let read = |surface:&str| {
+            let context=ReceiptContext::default();
+            let value=eval_node(&literal(surface),&BTreeMap::new(),Some(NumericKind::Exact),span,&context).unwrap();
+            let literal_cost=context.work_cost.borrow().receipt().counters;
+            let context=ReceiptContext::default();
+            let value=eval_node(&ModelExprNode::Path("값".into()),&BTreeMap::from([("값".into(),value)]),None,span,&context).unwrap();
+            let copy_cost=context.work_cost.borrow().receipt().counters;
+            (value,literal_cost,copy_cost)
+        };
+        let (_,small,small_copy)=read("1");
+        let (_,large,large_copy)=read("1234567890123456789012345678901234567890");
+        assert_eq!(small.base_dispatches,large.base_dispatches);
+        assert!(large.bigint_rational_signed_magnitude_byte_visits>small.bigint_rational_signed_magnitude_byte_visits);
+        assert!(large.canonical_utf8_byte_visits>small.canonical_utf8_byte_visits);
+        assert_eq!(small_copy.base_dispatches,large_copy.base_dispatches);
+        assert!(large_copy.bigint_rational_signed_magnitude_byte_visits>small_copy.bigint_rational_signed_magnitude_byte_visits);
+        let scale=|surface:&str| {
+            let context=ReceiptContext::default();
+            let value=metered_unit_scale(Some(surface),span,&context,|message|arithmetic_failure("E_TEST",message,span,&context)).unwrap();
+            assert_eq!(value,unit_scale(Some(surface)).unwrap());
+            assert_eq!(value,BigRational::one());
+            let cost=context.work_cost.borrow().receipt().counters;
+            cost
+        };
+        let short=scale("cm/cm"); let long=scale("cm^12/cm^12");
+        assert!(long.bigint_rational_signed_magnitude_byte_visits>short.bigint_rational_signed_magnitude_byte_visits);
+        assert!(long.canonical_utf8_byte_visits>short.canonical_utf8_byte_visits);
+    }
+
+    #[test]
+    fn reverse_dependency_chain_has_linear_metered_visits_and_ready_key_order() {
+        for size in [8usize, 32, 128] {
+            let mut source = String::from("계산 = 모형 {\n입력:나눔수 :: (들임, 내줌).\n");
+            for index in 0..size {
+                source.push_str(&format!("항목{index:04}:나눔수 :: (그자리, 내줌).\n항목{index:04}::구함.\n"));
+            }
+            for index in 0..size {
+                let dependency = if index + 1 == size { "입력".to_string() } else { format!("항목{:04}", index + 1) };
+                source.push_str(&format!("항목{index:04} =:= {dependency} + 1.\n"));
+            }
+            source.push_str("}.\n실행결과 <- (대상=계산, 들임=(입력: 1), 내줌=(항목0000)) 풀기.\n");
+            let program = ddonirang_lang::parse_model_program(&source).expect("chain parse");
+            let definition = &program.ir.definitions[0];
+            let request = &program.ir.requests[0];
+            let context = ReceiptContext::default();
+            let mut environment = prepare_environment(&program, definition, request, &context).unwrap();
+            let expected = (0..size).rev().map(|i| format!("항목{i:04}")).collect::<Vec<_>>();
+            assert_eq!(solve_relations(definition, &mut environment, &context).unwrap(), expected);
+            assert_eq!(environment["항목0000"].base_value, BigRational::from_integer(BigInt::from(size + 1)));
+            let counters = context.work_cost.borrow().receipt().counters;
+            assert_eq!(counters.solver_evaluations, size as u64);
+            assert_eq!(counters.collection_tensor_element_visits, (9 * size + 4) as u64);
+        }
+    }
+
+    #[test]
+    fn result_artifact_bytes_seal_actual_report_and_summary_before_commit() {
+        use crate::work_cost::StandardResourceLimitsV1;
+        use crate::runtime_surface::serialized_json_byte_count;
+        let report = execute_source_with_source_file(SUCCESS, "모형.ddn").unwrap();
+        assert_eq!(report["work_cost_receipt"]["counters"]["result_artifact_bytes"], serialized_json_byte_count(&report).unwrap());
+        assert_eq!(report["receipt"]["work_cost"], report["work_cost_receipt"]);
+        assert_eq!(verify_execution_report(&report)["ok"], true);
+        let run = |limit| finish_model_future(crate::runtime_surface::model_run_summary_async(
+            SUCCESS,"모형.ddn",None,Some(StandardResourceLimitsV1 {
+                result_artifact_bytes: limit, ..StandardResourceLimitsV1::CANDIDATE
+            }),
+        ));
+        // Use a limit with the same decimal width as the actual artifact.
+        let reference = run(99_999).unwrap();
+        let bytes = serialized_json_byte_count(&reference).unwrap() as u64;
+        assert!((10_000..=99_999).contains(&bytes), "{bytes}");
+        let exact=run(bytes).unwrap();
+        assert_eq!(serialized_json_byte_count(&exact).unwrap() as u64, bytes);
+        let receipt=&exact["work_cost_receipt"];
+        assert_eq!(receipt["counters"]["result_artifact_bytes"],bytes);
+        for model in [&exact["model_execution"],&exact["engine_state"]["model_execution"]] {
+            assert_eq!(&model["work_cost_receipt"],receipt);
+            assert_eq!(&model["receipt"]["work_cost"],receipt);
+            assert_eq!(verify_execution_report(model)["ok"],true);
+        }
+        let error=run(bytes-1).unwrap_err();
+        assert_eq!(error.code,crate::work_cost::E_STANDARD_RESOURCE_LIMIT_EXCEEDED_CANDIDATE);
+        assert!(error.message.contains("result_artifact_bytes"));
+        let failure:JsonValue=serde_json::from_str(&error.cause.unwrap().message).unwrap();
+        assert_eq!(failure["receipt"]["atomic_commit_outcome"],"not_committed");
+        assert_eq!(failure["pre_state_hash"],failure["post_state_hash"]);
+        assert!(failure["receipt"]["result_pack_hash"].is_null());
     }
 
     #[test]
@@ -2966,7 +3225,12 @@ mod tests {
         let mut inconsistent_work = report.clone();
         let evaluations = report["work_cost_receipt"]["counters"]["solver_evaluations"].as_u64().unwrap();
         inconsistent_work["work_cost_receipt"]["counters"]["solver_evaluations"] = json!(evaluations + 1);
-        for candidate in [missing_work, inconsistent_work] {
+        let mut foreign_cost_table = report.clone();
+        foreign_cost_table["receipt"]["work_cost"]["cost_table"]["revision"] = json!(0);
+        foreign_cost_table["work_cost_receipt"] = foreign_cost_table["receipt"]["work_cost"].clone();
+        foreign_cost_table["receipt"].as_object_mut().unwrap().remove("receipt_hash");
+        foreign_cost_table["receipt"] = seal_receipt(foreign_cost_table["receipt"].clone());
+        for candidate in [missing_work, inconsistent_work, foreign_cost_table] {
             let verdict = verify_execution_report(&candidate);
             assert_eq!(verdict["candidate_code"], "E_MODEL_WORK_COST_BINDING_MISMATCH_CANDIDATE", "{verdict}");
         }
@@ -3036,7 +3300,7 @@ mod tests {
     fn omitted_method_rejects_relation_cycle_before_any_commit() {
         let source = crate::self_contained_test_sources::MODEL_RELATION_CYCLE
             .replace(
-                "검증방법 <- (방식: \"ddn.exact_acyclic_relation.v1\").\n\n",
+                "검증방법 <- (방식: #정밀).\n\n",
                 "",
             )
             .replace("  푸는법=검증방법,\n", "");

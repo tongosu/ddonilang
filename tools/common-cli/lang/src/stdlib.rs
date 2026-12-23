@@ -4,6 +4,7 @@ pub mod vc17_callable_ref;
 pub mod logic_callable_registration_r1;
 // Reviewed fixed XY pack; no runtime identity issuance.
 pub mod xy_registration_r1;
+pub(crate) mod bh_trial_registration;
 #[derive(Debug, Clone)]
 pub struct FunctionSig {
     pub name: &'static str,
@@ -18,6 +19,121 @@ use builtin_registry as builtin;
 
 pub fn canonicalize_stdlib_alias(name: &str) -> &str {
     builtin::canonicalize_alias(name)
+}
+
+/// Removed public integer spellings. Old source remains available through
+/// the pinned old release or the migration-evidence parser.
+pub fn is_retired_integer_spelling(name: &str) -> bool {
+    matches!(name, "큰바른수" | "bigint" | "big_int" | "大整数")
+}
+
+pub(crate) fn integer_migration_message(name: &str) -> String {
+    let replacement = if name == "大整数" { "整数(바른수)" } else { "바른수" };
+    format!("E_INTEGER_MIGRATION_REQUIRED: '{name}'은 바른수에 통합되었습니다. 이 원문의 씨나 호출을 '{replacement}'로 명시적으로 옮겨 주세요.")
+}
+
+/// Existing fixed-arity public receiving roles with an unambiguous name.
+/// FunctionSig entries that only describe a type, repeat a name, or advertise
+/// optional/variadic inputs are not automatically pin registries.
+pub fn fixed_named_builtin_pins(name: &str, args: &[crate::ast::ArgBinding]) -> Option<&'static [&'static str]> {
+    let canonical = canonicalize_stdlib_alias(name);
+    if canonical == builtin::반올림 {
+        let has = |pin| args.iter().any(|arg| arg.resolved_pin.as_deref() == Some(pin));
+        return Some(match (has("소수아래"), has("방식")) {
+            (false, false) => &["수"],
+            (true, false) => &["수", "소수아래"],
+            (false, true) => &["수", "방식"],
+            (true, true) => &["수", "소수아래", "방식"],
+        });
+    }
+    if canonical == builtin::합치기 && args.iter().any(|arg| matches!(arg.resolved_pin.as_deref(), Some("앞" | "뒤"))) {
+        return Some(&["앞", "뒤"]);
+    }
+    if let Some(contract) = bh_trial_registration::contract(canonical) {
+        return Some(contract.roles);
+    }
+    Some(match canonical {
+        builtin::표본분산 | builtin::표준편차 | builtin::표준편차셈수 => &["자료"],
+        builtin::상관계수 | builtin::상관계수셈수 | builtin::짝자료통계 | builtin::짝자료통계셈수 => &["왼자료", "오른자료"],
+        builtin::짝맞춤_값 | builtin::짝맞춤_필수값 => &["짝맞춤", "열쇠"],
+        // The ordinary two-input transform has its own existing signature.
+        // The explicitly bound VC17 callable and text replacement keep their
+        // separate owners. Never reinterpret an unknown pin as a position.
+        builtin::바꾸기 if args.len() <= 2
+            && !args.iter().any(|arg| arg.resolved_pin.as_deref() == Some("바꿀셈씨")) =>
+            &["차림", "함수"],
+        // RD-675 supplies one TextOrSequence pin for both length carriers.
+        builtin::길이 => &["대상"],
+        // These legacy positional calls have no admitted named pin supply.
+        // The proposed names/variadic layouts do not issue physical pins.
+        builtin::목록 | builtin::차림 | builtin::범위 | builtin::펼치기
+        | builtin::지니 | builtin::짝맞춤 => &[],
+        _ => return None,
+    })
+}
+
+#[derive(Debug)]
+pub struct FixedNamedPinError {
+    pub code: &'static str,
+    pub message: String,
+    pub argument: Option<usize>,
+}
+
+/// Return the canonical slot order without changing authored evaluation order.
+/// Positional calls retain the existing admission and execution path.
+pub fn fixed_named_builtin_order(name: &str, args: &[crate::ast::ArgBinding])
+    -> Result<Option<Vec<usize>>, FixedNamedPinError>
+{
+    let Some(pins) = fixed_named_builtin_pins(name, args) else { return Ok(None) };
+    if !args.iter().any(|arg| arg.resolved_pin.is_some()) {
+        if canonicalize_stdlib_alias(name) == builtin::반올림 && args.len() != 1 {
+            return Err(FixedNamedPinError { code:"E_CALL_ARGUMENT_COUNT", message:"E_CALL_ARGUMENT_COUNT: 반올림은 수 한 개를 받습니다. 추가 인자는 소수아래·방식 이름을 밝혀 주세요".into(), argument:None });
+        }
+        return Ok(None);
+    }
+    let ordinary = bh_trial_registration::contract(canonicalize_stdlib_alias(name))
+        .filter(|contract| contract.roles == pins);
+    if ordinary.is_some() && !bh_trial_registration::valid() {
+        return Err(FixedNamedPinError { code: "E_DDL_PUBLIC_PROJECTION",
+            message: "E_DDL_PUBLIC_PROJECTION: 표준 함수 등록의 정체와 받는자리가 일치하지 않습니다".into(), argument: None });
+    }
+    if pins.is_empty() {
+        let canonical = canonicalize_stdlib_alias(name);
+        if matches!(canonical, builtin::목록 | builtin::차림 | builtin::범위 | builtin::펼치기 | builtin::지니 | builtin::짝맞춤) {
+            let argument = args.iter().position(|arg| arg.resolved_pin.is_some());
+            let pin = argument.and_then(|index| args[index].resolved_pin.as_deref()).unwrap_or("");
+            return Err(FixedNamedPinError { code: "E_CALL_PIN_UNKNOWN",
+                message: format!("E_CALL_PIN_UNKNOWN: {name}의 '{pin}' 받는자리 이름이 등록되지 않았습니다. 이름을 빼고 원래 순서대로 위치 인자를 넘겨 주세요"),
+                argument });
+        }
+        return Err(FixedNamedPinError { code:"E_CALL_PIN_UNKNOWN",
+            message:format!("E_CALL_PIN_UNKNOWN: {name}의 고정 받는자리 이름이 아직 공급되지 않았습니다. 이름을 빼고 원래 순서대로 위치 인자를 넘겨 주세요"),
+            argument:args.iter().position(|arg| arg.resolved_pin.is_some()) });
+    }
+    let example = pins.iter().map(|pin| format!("{pin}=값")).collect::<Vec<_>>().join(", ");
+    let fail = |code, reason: String, argument| FixedNamedPinError {
+        code, message: format!("{code}: {name}: {reason}. ({example})처럼 받는자리 이름을 쓰세요"), argument,
+    };
+    let mut slots = vec![None; pins.len()];
+    for (index, arg) in args.iter().enumerate() {
+        let Some(pin) = arg.resolved_pin.as_deref().filter(|_| arg.josa.is_none()) else {
+            return Err(fail("E_CALL_PIN_MIXED", "위치·조사 인자와 이름 있는 인자를 섞을 수 없습니다".into(), Some(index)));
+        };
+        let slot = match ordinary {
+            Some(contract) => contract.slot(pin),
+            None => pins.iter().position(|name| *name == pin),
+        };
+        let Some(slot) = slot else {
+            return Err(fail("E_CALL_PIN_UNKNOWN", format!("'{pin}' 받는자리가 없습니다"), Some(index)));
+        };
+        if slots[slot].replace(index).is_some() {
+            return Err(fail("E_CALL_PIN_DUPLICATE", format!("'{pin}' 받는자리가 중복되었습니다"), Some(index)));
+        }
+    }
+    if let Some(slot) = slots.iter().position(Option::is_none) {
+        return Err(fail("E_CALL_REQUIRED_PIN_MISSING", format!("필수 받는자리 '{}'가 빠졌습니다", pins[slot]), None));
+    }
+    Ok(Some(slots.into_iter().map(Option::unwrap).collect()))
 }
 
 pub fn canonicalize_type_alias(name: &str) -> &str {
@@ -1015,6 +1131,25 @@ pub fn scalar_math_function_sigs() -> Vec<FunctionSig> {
     ]
 }
 
+/// T24 public statistical producers. Concrete result units are bound by the
+/// caller's statically issued column dimensions, not by the runtime result.
+pub fn is_t24_statistics(name: &str) -> bool {
+    matches!(name, builtin::표본분산 | builtin::표준편차 | builtin::상관계수
+        | builtin::표준편차셈수 | builtin::상관계수셈수 | builtin::짝자료통계 | builtin::짝자료통계셈수)
+}
+
+pub fn t24_statistics_function_sigs() -> Vec<FunctionSig> {
+    vec![
+        FunctionSig { name: builtin::표본분산, params: &["차림"], ret: "(나눔수,글)맺음" },
+        FunctionSig { name: builtin::표준편차, params: &["차림"], ret: "(정확수,글)맺음" },
+        FunctionSig { name: builtin::상관계수, params: &["차림","차림"], ret: "(정확수,글)맺음" },
+        FunctionSig { name: builtin::표준편차셈수, params: &["차림"], ret: "(8셈수,글)맺음" },
+        FunctionSig { name: builtin::상관계수셈수, params: &["차림","차림"], ret: "(8셈수,글)맺음" },
+        FunctionSig { name: builtin::짝자료통계, params: &["차림","차림"], ret: "(묶음,글)맺음" },
+        FunctionSig { name: builtin::짝자료통계셈수, params: &["차림","차림"], ret: "(묶음,글)맺음" },
+    ]
+}
+
 pub fn math_function_sigs() -> Vec<FunctionSig> {
     vec![
         FunctionSig {
@@ -1029,7 +1164,7 @@ pub fn math_function_sigs() -> Vec<FunctionSig> {
         },
         FunctionSig {
             name: builtin::반올림,
-            params: &["수"],
+            params: &["수", "소수아래?", "방식?"],
             ret: "수",
         },
         FunctionSig {
@@ -1438,11 +1573,6 @@ pub fn numeric_type_constructor_sigs() -> Vec<FunctionSig> {
             ret: "바른수",
         },
         FunctionSig {
-            name: builtin::큰바른수,
-            params: &["값"],
-            ret: "큰바른수",
-        },
-        FunctionSig {
             name: builtin::나눔수,
             params: &["분자", "분모"],
             ret: "나눔수",
@@ -1663,6 +1793,7 @@ pub fn minimal_stdlib_sigs() -> Vec<FunctionSig> {
     out.extend(grid_game_state_function_sigs());
     out.extend(grid_game_playable_function_sigs());
     out.extend(math_function_sigs());
+    out.extend(t24_statistics_function_sigs());
     out.extend(scalar_math_function_sigs());
     out.extend(pack_function_sigs());
     out.extend(transform_function_sigs());
@@ -1711,7 +1842,7 @@ mod tests {
         assert!(sigs.iter().any(|s| s.name == "불러오기"));
         assert!(sigs.iter().any(|s| s.name == "수"));
         assert!(sigs.iter().any(|s| s.name == "바른수"));
-        assert!(sigs.iter().any(|s| s.name == "큰바른수"));
+        assert!(!sigs.iter().any(|s| s.name == "큰바른수"));
         assert!(sigs.iter().any(|s| s.name == "나눔수"));
         assert!(sigs.iter().any(|s| s.name == "곱수"));
     }
@@ -2475,8 +2606,8 @@ mod tests {
         assert_eq!(canonicalize_stdlib_alias("바른수2"), "바른수");
         assert_eq!(canonicalize_stdlib_alias("바른수4"), "바른수");
         assert_eq!(canonicalize_stdlib_alias("바른수8"), "바른수");
-        assert_eq!(canonicalize_stdlib_alias("bigint"), "큰바른수");
-        assert_eq!(canonicalize_stdlib_alias("big_int"), "큰바른수");
+        assert_eq!(canonicalize_stdlib_alias("bigint"), "bigint");
+        assert_eq!(canonicalize_stdlib_alias("big_int"), "big_int");
         assert_eq!(canonicalize_stdlib_alias("유리수"), "나눔수");
         assert_eq!(canonicalize_stdlib_alias("rational"), "나눔수");
         assert_eq!(canonicalize_stdlib_alias("ratio"), "나눔수");
@@ -2538,4 +2669,56 @@ pub(crate) fn is_deferred_v1_solver(name: &str) -> bool {
             | "수치풀이.심프슨적분"
             | "수치풀이.엘유연립풀이"
     )
+}
+
+#[cfg(test)]
+mod fixed_named_pin_tests {
+    use super::*;
+    use crate::ast::{ExprKind, Stmt};
+
+    fn order(source: &str) -> Result<Option<Vec<usize>>, FixedNamedPinError> {
+        let program = crate::parse_v25_with_mode(source, "main.ddn", crate::parser::ParseMode::Strict).unwrap();
+        let Stmt::Show { expr, .. } = program.root_stmts.last().unwrap() else { panic!("show") };
+        let ExprKind::Call { args, func } = &expr.kind else { panic!("call") };
+        fixed_named_builtin_order(func, args)
+    }
+
+    #[test]
+    fn fixed_named_slots_keep_authored_order_separate() {
+        assert_eq!(order("(7,2) 나눔수 보여주기.").unwrap(), None);
+        assert_eq!(order("(분모=2, 분자=7) 나눔수 보여주기.").unwrap(), Some(vec![1,0]));
+        assert_eq!(order("(t=1, 끝=10, 시작=0) 보간.선형 보여주기.").unwrap(), Some(vec![2,1,0]));
+        assert_eq!(order("(대상=\"abc\") 길이 보여주기.").unwrap(), Some(vec![0]));
+        assert_eq!(order("(대상=차림[1,2]) 길이 보여주기.").unwrap(), Some(vec![0]));
+        assert_eq!(order("(1,5) 범위 보여주기.").unwrap(), None);
+        assert_eq!(order("(차림[1,2], (값|-> 값)) 바꾸기 보여주기.").unwrap(), None);
+        assert_eq!(order("(함수=(값|-> 값), 차림=차림[1,2]) 바꾸기 보여주기.").unwrap(), Some(vec![1,0]));
+        assert_eq!(order("(차림=차림[1,2], 바꿀셈씨=글로) 바꾸기 보여주기.").unwrap(), None);
+        assert_eq!(order("(글=\"aba\", 찾을글=\"a\", 바꿀글=\"X\") 바꾸기 보여주기.").unwrap(), None);
+    }
+
+    #[test]
+    fn invalid_named_pins_fail_closed() {
+        for (source, code) in [
+            ("(여분=3) sin 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(분자=1, 분자=2) 나눔수 보여주기.", "E_CALL_PIN_DUPLICATE"),
+            ("(분모=2) 나눔수 보여주기.", "E_CALL_REQUIRED_PIN_MISSING"),
+            ("(분자=1,2) 나눔수 보여주기.", "E_CALL_PIN_MIXED"),
+            ("(여분1=0,여분2=1) atan2 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(여분=\"abc\") 길이 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(글=\"abc\") 길이 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(여분=1) 목록 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(여분=1) 차림 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(여분=1,끝=5) 범위 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(여분=차림[차림[1]]) 펼치기 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(여분=차림[1,2,3]) 지니 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(열쇠=\"a\",값=1) 짝맞춤 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(차림=차림[1,2], 여분=(값|-> 값)) 바꾸기 보여주기.", "E_CALL_PIN_UNKNOWN"),
+            ("(차림=차림[1,2], 차림=(값|-> 값)) 바꾸기 보여주기.", "E_CALL_PIN_DUPLICATE"),
+            ("(차림=차림[1,2]) 바꾸기 보여주기.", "E_CALL_REQUIRED_PIN_MISSING"),
+            ("(차림=차림[1,2], (값|-> 값)) 바꾸기 보여주기.", "E_CALL_PIN_MIXED"),
+        ] {
+            assert_eq!(order(source).unwrap_err().code, code, "{source}");
+        }
+    }
 }

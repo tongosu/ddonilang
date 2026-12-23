@@ -62,7 +62,7 @@ num-integer = "0.1"
 num-traits = "0.2"
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", optional = true, features = ["console", "XmlHttpRequest"] }
+web-sys = { version = "0.3", optional = true, features = ["console", "XmlHttpRequest", "AesGcmParams", "Crypto", "CryptoKey", "SubtleCrypto"] }
 
 # 다른 크레이트와의 연결 (경로가 실제 폴더명과 일치해야 함)
 ddonirang-lang = { path = "../lang" }

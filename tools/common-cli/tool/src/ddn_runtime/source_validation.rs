@@ -6,7 +6,6 @@ use super::{
     BTreeSet,
     Body,
     CanonProgram,
-    E_V1_CORE_RECURSION_UNSUPPORTED,
     Expr,
     ExprKind,
     Fixed64,
@@ -54,78 +53,6 @@ pub(crate) fn first_lifecycle_hook(body: &Body) -> Option<(usize, usize)> {
         | Stmt::Try { body, .. } => first_lifecycle_hook(body),
         _ => None,
     })
-}
-
-pub(super) fn validate_v1_core_no_named_callable_recursion(program: &CanonProgram) -> Result<(), String> {
-    let mut alias_owner = BTreeMap::<String, String>::new();
-    for item in &program.items {
-        let TopLevelItem::SeedDef(seed) = item;
-        for surface in seed.callable_surface_names() {
-            alias_owner.insert(surface, seed.canonical_name.clone());
-        }
-    }
-
-    let mut graph = BTreeMap::<String, BTreeSet<String>>::new();
-    for item in &program.items {
-        let TopLevelItem::SeedDef(seed) = item;
-        let mut calls = BTreeSet::new();
-        for param in &seed.params {
-            if let Some(default) = &param.default_value {
-                collect_v1_core_named_calls_expr(default, &alias_owner, &mut calls);
-            }
-        }
-        if let Some(body) = &seed.body {
-            collect_v1_core_named_calls_body(body, &alias_owner, &mut calls);
-        }
-        graph
-            .entry(seed.canonical_name.clone())
-            .or_default()
-            .extend(calls);
-    }
-
-    fn visit(
-        node: &str,
-        graph: &BTreeMap<String, BTreeSet<String>>,
-        states: &mut BTreeMap<String, u8>,
-        stack: &mut Vec<String>,
-    ) -> Option<Vec<String>> {
-        states.insert(node.to_string(), 1);
-        stack.push(node.to_string());
-        if let Some(next_nodes) = graph.get(node) {
-            for next in next_nodes {
-                match states.get(next).copied().unwrap_or(0) {
-                    0 => {
-                        if let Some(cycle) = visit(next, graph, states, stack) {
-                            return Some(cycle);
-                        }
-                    }
-                    1 => {
-                        let start = stack.iter().position(|item| item == next).unwrap_or(0);
-                        let mut cycle = stack[start..].to_vec();
-                        cycle.push(next.clone());
-                        return Some(cycle);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        stack.pop();
-        states.insert(node.to_string(), 2);
-        None
-    }
-
-    let mut states = BTreeMap::<String, u8>::new();
-    for node in graph.keys() {
-        if states.get(node).copied().unwrap_or(0) == 0 {
-            if let Some(cycle) = visit(node, &graph, &mut states, &mut Vec::new()) {
-                return Err(format!(
-                    "{E_V1_CORE_RECURSION_UNSUPPORTED}: V1-Core는 이름 있는 callable 재귀를 지원하지 않습니다; cycle={}",
-                    cycle.join(" -> ")
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn collect_v1_core_named_calls_body(

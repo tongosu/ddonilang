@@ -787,6 +787,11 @@ impl Parser {
     }
 
     fn expect_call_pin(&mut self) -> Result<Token, ParseError> {
+        if self.j1_executable_type_roles && self.current().raw == "関数" {
+            // This spelling is a registered receiving role only in a call.
+            // The definition owner still validates the receiving slot.
+            return Ok(self.advance());
+        }
         let obsolete_asset_label = self.check_ident()
             && term_map::find_fatal_term(&self.current().raw)
                 .is_some_and(|entry| entry.code == "TERM-FATAL-001");
@@ -800,9 +805,26 @@ impl Parser {
         })
     }
 
+    /// A number already fixes the value boundary. A contiguous Japanese
+    /// name is a particle candidate in a call, without reserving that
+    /// spelling globally. The owning callable must bind it.
+    fn implicit_j1_numeric_particle(&self) -> bool {
+        self.j1_executable_type_roles
+            && self.source_epoch == SourceEpoch::V25
+            && matches!(self.current().kind, TokenKind::Ident(_))
+            && self.current().raw.chars().next().is_some_and(crate::lexer::is_japanese_name_start)
+            && self.pos.checked_sub(1).and_then(|index| self.tokens.get(index))
+                .is_some_and(|previous| matches!(previous.kind, TokenKind::Integer(_) | TokenKind::Float(_))
+                    && previous.span.end == self.current().span.start)
+            && self.tokens.get(self.pos + 1).is_some_and(|next|
+                self.token_starts_expr(&next.kind) || matches!(next.kind, TokenKind::Josa(_)))
+    }
+
     pub(super) fn parse_arg_suffix(&mut self) -> Result<ArgSuffix, ParseError> {
         let mut fixed_pin = None;
         let mut josa = None;
+        let mut particle_span = None;
+        let mut implicit_j1_numeric = false;
         if self.check(&TokenKind::Colon) {
             self.advance();
             let pin_token = self.expect_call_pin()?;
@@ -820,9 +842,17 @@ impl Parser {
         }
         if self.check(&TokenKind::Tilde) {
             self.advance();
+            let token_span = self.to_ast_span(self.current().span);
             josa = Some(self.explicit_call_particle("~ 뒤 조사")?);
+            particle_span = Some(token_span);
         } else if let TokenKind::Josa(value) = &self.current().kind {
             josa = Some(value.clone());
+            particle_span = Some(self.to_ast_span(self.current().span));
+            self.advance();
+        } else if self.implicit_j1_numeric_particle() {
+            implicit_j1_numeric = true;
+            josa = Some(self.current().raw.clone());
+            particle_span = Some(self.to_ast_span(self.current().span));
             self.advance();
         }
         if self.check(&TokenKind::At) {
@@ -842,6 +872,8 @@ impl Parser {
             BindingReason::Positional
         };
         Ok(ArgSuffix {
+            particle_span,
+            implicit_j1_numeric,
             josa,
             binding_reason: reason,
             fixed_pin,
@@ -857,7 +889,8 @@ impl Parser {
                 .unwrap_or(false);
         if !(colon_starts_pin
             || self.check(&TokenKind::Tilde)
-            || matches!(self.current().kind, TokenKind::Josa(_)))
+            || matches!(self.current().kind, TokenKind::Josa(_))
+            || self.implicit_j1_numeric_particle())
         {
             return Ok(None);
         }
@@ -865,8 +898,15 @@ impl Parser {
     }
 
     pub(super) fn bind_arg_with_suffix(&mut self, expr: Expr, suffix: ArgSuffix) -> ArgBinding {
+        let id = self.next_id();
+        if suffix.implicit_j1_numeric {
+            self.implicit_j1_numeric_particles.insert(id);
+        }
+        if let Some(span) = suffix.particle_span {
+            self.authored_particle_spans.insert(id, span);
+        }
         ArgBinding {
-            id: self.next_id(),
+            id,
             span: expr.span,
             expr,
             josa: suffix.josa,
@@ -890,6 +930,21 @@ impl Parser {
         }
         let checkpoint = self.pos;
         let Some(first_suffix) = self.try_parse_arg_suffix()? else {
+            // Keep the complete authored name as the positional candidate.
+            // The call resolver checks the owner and pins; ordinary name
+            // checking diagnoses an undeclared whole name at its full span.
+            if matches!(&first_expr.kind, ExprKind::Var(_)) {
+                if self.pos.checked_sub(1).is_some_and(|value|
+                    self.single_bare_name_call_position(value, self.pos))
+                {
+                    if let Some((func, func_span)) = self.parse_call_name()? {
+                        let span = first_expr.span.merge(&func_span);
+                        self.remember_whole_bare_name(&first_expr);
+                        let arg = self.new_arg_binding(first_expr);
+                        return self.parsed_source_call(span, vec![arg], func, func_span);
+                    }
+                }
+            }
             return Ok(first_expr);
         };
 
@@ -913,7 +968,7 @@ impl Parser {
                 .map(|arg| arg.span)
                 .unwrap_or(first_expr.span)
                 .merge(&func_span);
-            return Ok(self.parsed_source_call(span,args,func_name,func_span));
+            return self.parsed_source_call(span,args,func_name,func_span);
         }
 
         self.pos = checkpoint;
@@ -921,7 +976,7 @@ impl Parser {
     }
 
     pub(super) fn parse_call_arg(&mut self) -> Result<ArgBinding, ParseError> {
-        if self.check_ident() && self.peek_is_equals() {
+        if (self.check_ident() || self.j1_executable_type_roles && self.current().raw == "関数") && self.peek_is_equals() {
             // Only the owning parenthesized coordinate helper has this adopted
             // label. Nested calls cannot inherit the outer call's exception.
             // This admits syntax only; elaboration still checks shadowing and
@@ -957,12 +1012,18 @@ impl Parser {
             let pin_token = if coordinate_input { self.advance() }
                 else { self.expect_call_pin()? };
             let pin_span=self.to_ast_span(pin_token.span);
-            let pin=pin_token.raw;
+            let pin = pin_token.name().to_owned();
             self.expect(&TokenKind::Equals, "=")?;
             let arg_expr = self.parse_expr()?;
             let suffix = self.parse_arg_suffix()?;
             let id=self.next_id();
             self.authored_pin_label_spans.insert(id,pin_span);
+            if suffix.implicit_j1_numeric {
+                self.implicit_j1_numeric_particles.insert(id);
+            }
+            if let Some(span) = suffix.particle_span {
+                self.authored_particle_spans.insert(id, span);
+            }
             return Ok(ArgBinding {
                 id,
                 span: arg_expr.span,
@@ -974,14 +1035,7 @@ impl Parser {
         }
         let arg_expr = self.parse_expr()?;
         let suffix = self.parse_arg_suffix()?;
-        Ok(ArgBinding {
-            id: self.next_id(),
-            span: arg_expr.span,
-            expr: arg_expr,
-            josa: suffix.josa,
-            resolved_pin: suffix.fixed_pin,
-            binding_reason: suffix.binding_reason,
-        })
+        Ok(self.bind_arg_with_suffix(arg_expr, suffix))
     }
 
     fn parse_basic_tensor_element_type(&mut self) -> Result<TypeRef, ParseError> {

@@ -163,6 +163,7 @@ pub(crate) struct PublicDeclarationFacts {
     source_sha256: String,
     node: DeclarationNode,
     rational_constructor_unshadowed: bool,
+    unshadowed_builtins: BTreeSet<&'static str>,
 }
 
 impl PublicDeclarationFacts {
@@ -180,6 +181,7 @@ pub(crate) struct SourceOwnedPublicFacts {
     project_content_sha256: String,
     source_paths: Vec<String>,
     declarations: Vec<PublicDeclarationFacts>,
+    private_callables: Vec<PublicDeclarationFacts>,
 }
 
 impl SourceOwnedPublicFacts {
@@ -312,11 +314,17 @@ pub(super) fn from_project_diagnostic(
                 external_name:String::new(),internal_name:name,source_path:path.clone(),
                 declaration_offset:offset,source_sha256:fingerprint.clone(),node,
                 rational_constructor_unshadowed:false,
+                unshadowed_builtins: BTreeSet::new(),
             });
         }
     }
     let rational_constructor_unshadowed=!definitions.keys().any(|name|
         ddonirang_lang::stdlib::canonicalize_stdlib_alias(name)=="나눔수" || name=="有理数");
+    use ddonirang_lang::stdlib::builtin_registry::{COS, SIN, SQRT, 길이, 글로, 바른수, 아님, 풀기, 변환};
+    let unshadowed_builtins: BTreeSet<_> = [SQRT, SIN, COS, 길이, 글로, 바른수, 아님, 풀기, 변환, "참", "거짓"].into_iter().filter(|builtin| {
+        directives.imports.is_empty() && !definitions.keys().any(|name|
+            ddonirang_lang::stdlib::canonicalize_stdlib_alias(name) == *builtin)
+    }).collect();
     let mut declarations=Vec::new();
     for export in directives.exports {
         let candidates=definitions.get(&export.internal_name)
@@ -325,10 +333,25 @@ pub(super) fn from_project_diagnostic(
         let mut row=candidates[0].clone();
         row.external_name=export.external_name;
         row.rational_constructor_unshadowed=rational_constructor_unshadowed;
+        row.unshadowed_builtins = unshadowed_builtins.clone();
         declarations.push(row);
     }
+    let exposed: BTreeSet<_> = declarations.iter().map(|row| row.internal_name()).collect();
+    let mut private_callables = Vec::new();
+    for (name, mut rows) in definitions {
+        if exposed.contains(name.as_str()) || rows.len() != 1 {
+            continue;
+        }
+        if let Some(mut row) = rows.pop() {
+            if matches!(row.node, DeclarationNode::Callable(_)) {
+                row.rational_constructor_unshadowed = rational_constructor_unshadowed;
+                row.unshadowed_builtins = unshadowed_builtins.clone();
+                private_callables.push(row);
+            }
+        }
+    }
     Ok(SourceOwnedPublicFacts{module:module.id.clone(),project_content_sha256:project.content_sha256.clone(),
-        source_paths:module.sources.clone(),declarations})
+        source_paths:module.sources.clone(),declarations,private_callables})
 }
 
 #[cfg(test)]
@@ -405,35 +428,212 @@ impl PublicCallableScopeError {
 fn public_callable_scope_error(message: &'static str) -> PublicCallableScopeError {
     PublicCallableScopeError { message, source_span: None }
 }
-pub(crate) fn check_ddl_callable_shape(declaration:&PublicDeclarationFacts)
-    ->Result<(&ddonirang_lang::SeedDef,String),PublicCallableScopeError>{
-    let DeclarationNode::Callable(seed)=declaration.node() else {
-        return Err(public_callable_scope_error("공개 비함수의 실제 공급이 필요합니다"));
-    };
-    let rational = ddonirang_lang::TypeRef::Named("나눔수".into());
-    let unsupported_pin = seed.params.iter().find(|pin|
-        pin.optional || pin.default_value.is_some() || pin.type_ref != rational);
-    if seed.seed_kind != ddonirang_lang::SeedKind::Semssi || seed.params.is_empty()
-        || unsupported_pin.is_some() || seed.result_type.as_ref() != Some(&rational) {
-        return Err(PublicCallableScopeError {
-            message: "현재 전체 공개 연결은 실제 필수 나눔수 셈씨만 지원합니다",
-            source_span: Some(unsupported_pin.map_or(seed.span, |pin| pin.span)),
-        });
+impl SourceOwnedPublicFacts {
+    fn public_body_audit(&self) -> PublicBodyAudit<'_> {
+        PublicBodyAudit { declarations: &self.declarations, private: &self.private_callables,
+            active: BTreeSet::new(), proven: BTreeMap::new() }
     }
-    let body = seed.body.as_ref().ok_or(PublicCallableScopeError {
-        message: "실제 본문이 없습니다",
-        source_span: Some(seed.span),
-    })?;
-    let value=match body.stmts.as_slice() {
-        [Stmt::Mutate{target,value,deferred:false,..}] if matches!(&target.kind,ddonirang_lang::ExprKind::Var(name) if name==&seed.canonical_name)=>value,
-        [Stmt::Return{value,..}]=>value,
-        _ => return Err(PublicCallableScopeError {
-            message: "실제 단일 결과 본문의 effect 검증 공급이 필요합니다",
+
+    pub(crate) fn check_ddl_callable_shape<'a>(&'a self, declaration: &'a PublicDeclarationFacts)
+        -> Result<(&'a SeedDef, String), PublicCallableScopeError>
+    {
+        self.public_body_audit().declaration(declaration)
+    }
+
+    pub(crate) fn checked_private_callables(&self) -> Result<Vec<&PublicDeclarationFacts>, PublicCallableScopeError> {
+        let mut audit = self.public_body_audit();
+        for declaration in &self.declarations {
+            audit.declaration(declaration)?;
+        }
+        Ok(self.private_callables.iter().filter(|row| audit.proven.contains_key(row.internal_name())).collect())
+    }
+}
+
+#[cfg(test)]
+fn check_ddl_callable_shape(declaration: &PublicDeclarationFacts)
+    -> Result<(&SeedDef, String), PublicCallableScopeError>
+{
+    PublicBodyAudit { declarations: &[], private: &[], active: BTreeSet::new(), proven: BTreeMap::new() }
+        .declaration(declaration)
+}
+
+struct PublicBodyAudit<'a> {
+    declarations: &'a [PublicDeclarationFacts],
+    private: &'a [PublicDeclarationFacts],
+    active: BTreeSet<&'a str>,
+    proven: BTreeMap<&'a str, String>,
+}
+
+impl<'a> PublicBodyAudit<'a> {
+    fn declaration(&mut self, declaration: &'a PublicDeclarationFacts)
+        -> Result<(&'a SeedDef, String), PublicCallableScopeError>
+    {
+        let DeclarationNode::Callable(seed) = declaration.node() else {
+            return Err(public_callable_scope_error("공개 비함수의 실제 공급이 필요합니다"));
+        };
+        let unsupported_pin = seed.params.iter().find(|pin| pin.optional || pin.default_value.is_some());
+        if seed.seed_kind != ddonirang_lang::SeedKind::Semssi || unsupported_pin.is_some()
+            || seed.result_type.is_none() || !seed.type_params.is_empty()
+            || seed.proof_header.is_some() || !seed.modifiers.is_empty()
+        {
+            return Err(PublicCallableScopeError {
+                message: "공개 연결에는 실제 필수 핀과 결과 씨가 지정된 셈씨가 필요합니다",
+                source_span: Some(unsupported_pin.map_or(seed.span, |pin| pin.span)),
+            });
+        }
+        let name = declaration.internal_name();
+        if let Some(proof) = self.proven.get(name) {
+            return Ok((seed, proof.clone()));
+        }
+        if self.active.len() >= 32 || !self.active.insert(name) {
+            return Err(public_callable_scope_error("공개 본문 의존성의 순환 또는 깊이 한도입니다"));
+        }
+        let checked = self.body(declaration, seed);
+        self.active.remove(name);
+        let proof = checked?;
+        self.proven.insert(name, proof.clone());
+        Ok((seed, proof))
+    }
+
+    fn body(&mut self, declaration: &PublicDeclarationFacts, seed: &SeedDef)
+        -> Result<String, PublicCallableScopeError>
+    {
+        let body = seed.body.as_ref().ok_or(PublicCallableScopeError {
+            message: "실제 본문이 없습니다",
+            source_span: Some(seed.span),
+        })?;
+        self.audit_block(body, seed, declaration, &mut BTreeMap::new(), true, 0, false, false)
+    }
+
+    fn audit_block<'b>(&mut self, body: &'b ddonirang_lang::Body, seed: &SeedDef,
+        declaration: &PublicDeclarationFacts, locals: &mut BTreeMap<&'b str, &'b ddonirang_lang::TypeRef>,
+        needs_result: bool, depth: usize, in_collection_loop: bool, mut result_initialized: bool,
+    ) -> Result<String, PublicCallableScopeError> {
+        use ddonirang_lang::{ExprKind, TypeRef};
+
+        let unsupported = || PublicCallableScopeError {
+            message: "공개 본문에는 검증 가능한 지역 선언·갱신·조건·결과가 필요합니다",
             source_span: Some(body.span),
-        }),
-    };
+        };
+        if depth > 32 || (needs_result && body.stmts.is_empty()) {
+            return Err(unsupported());
+        }
+        let mut proof = Vec::new();
+        for (index, stmt) in body.stmts.iter().enumerate() {
+            let result = needs_result && index + 1 == body.stmts.len();
+            match stmt {
+                Stmt::Definition {name, type_ref, value, reaction: None, ..} if !result => {
+                    if locals.contains_key(name.as_str())
+                        || *name == seed.canonical_name || seed.params.iter().any(|pin| pin.pin_name == *name)
+                    {
+                        return Err(unsupported());
+                    }
+                    let expression = self.audit(value, seed, declaration, locals, 0)?;
+                    locals.insert(name.as_str(), type_ref);
+                    proof.push(format!("let({name:?},{type_ref:?},{expression})"));
+                }
+                Stmt::Mutate {target, value, deferred: false, keep_on_failure: None, ..} => {
+                    let ExprKind::Var(name) = &target.kind else { return Err(unsupported()); };
+                    let local_initializer = matches!(&value.kind, ExprKind::Call { func, .. }
+                        if !locals.contains_key(func.as_str()) && !seed.params.iter().any(|pin| pin.pin_name == *func)
+                            && (self.private.iter().any(|row|
+                                row.internal_name() == func && row.source_path() == declaration.source_path())
+                                || (func == ddonirang_lang::stdlib::builtin_registry::글로
+                                    && Self::unshadowed_builtin(func, seed, declaration, locals))))
+                        || matches!(&value.kind, ExprKind::MultiAxisSelection(selection) if !selection.writable);
+                    let value = self.audit(value, seed, declaration, locals, 0)?;
+                    if *name == seed.canonical_name && !in_collection_loop {
+                        proof.push(if result { value } else { format!("result-set({value})") });
+                        result_initialized = true;
+                    } else if (!result || result_initialized) && locals.contains_key(name.as_str()) {
+                        proof.push(format!("local-set({name:?},{value})"));
+                    } else if local_initializer && !result
+                        && !seed.params.iter().any(|pin| pin.pin_name == *name)
+                        && !self.declarations.iter().chain(self.private).any(|row| row.internal_name() == name)
+                    {
+                        // Runtime V25 pure callables own ordinary bindings. Keep
+                        // first writes limited to checked value-producing forms.
+                        locals.insert(name, &TypeRef::Infer);
+                        proof.push(format!("local-init({name:?},{value})"));
+                    } else {
+                        return Err(unsupported());
+                    }
+                }
+                Stmt::Return {value, ..} if result => {
+                    proof.push(self.audit(value, seed, declaration, locals, 0)?);
+                }
+                Stmt::If {condition, then_body, else_body, ..} => {
+                    let condition = self.audit(condition, seed, declaration, locals, 0)?;
+                    let yes = self.audit_block(then_body, seed, declaration, &mut locals.clone(), result, depth + 1, in_collection_loop, result_initialized)?;
+                    let no = match else_body {
+                        Some(other) => self.audit_block(other, seed, declaration, &mut locals.clone(), result, depth + 1, in_collection_loop, result_initialized)?,
+                        None if !result || result_initialized => "none".into(),
+                        None => return Err(unsupported()),
+                    };
+                    proof.push(format!("if({condition},{yes},{no})"));
+                }
+                Stmt::ForEach { item, item_type, iterable, body, .. } if !result => {
+                    let element = Self::collection_element(iterable, seed, locals).ok_or_else(unsupported)?;
+                    if *item == seed.canonical_name || locals.contains_key(item.as_str())
+                        || seed.params.iter().any(|pin| pin.pin_name == *item)
+                        || item_type.as_ref().is_some_and(|kind| kind != element)
+                    {
+                        return Err(unsupported());
+                    }
+                    let iterable = self.audit(iterable, seed, declaration, locals, 0)?;
+                    let mut loop_locals = locals.clone();
+                    loop_locals.insert(item, element);
+                    let body = self.audit_block(body, seed, declaration, &mut loop_locals, false, depth + 1, true, false)?;
+                    proof.push(format!("collection-for({item:?},{element:?},{iterable},{body})"));
+                }
+                Stmt::While { condition, body, .. } if !result => {
+                    let condition = self.audit(condition, seed, declaration, locals, 0)?;
+                    let body = self.audit_block(body, seed, declaration, &mut locals.clone(), false, depth + 1, true, false)?;
+                    proof.push(format!("while({condition},{body})"));
+                }
+                Stmt::Break { .. } if in_collection_loop && !result => {
+                    proof.push("collection-break".into());
+                }
+                _ => return Err(unsupported()),
+            }
+        }
+        if proof.len() == 1 {
+            Ok(proof.pop().unwrap())
+        } else {
+            Ok(format!("body({})", proof.join(",")))
+        }
+    }
+
     // This bounded audit is evidence about actual AST dependencies,
     // never the claim that every Semssi or static type is PURE.
+    fn unshadowed_builtin(
+        name: &str,
+        seed: &SeedDef,
+        declaration: &PublicDeclarationFacts,
+        locals: &BTreeMap<&str, &ddonirang_lang::TypeRef>,
+    ) -> bool {
+        use ddonirang_lang::stdlib::canonicalize_stdlib_alias;
+        declaration.unshadowed_builtins.contains(name)
+            && !locals.keys().any(|local| canonicalize_stdlib_alias(local) == name)
+            && !seed.params.iter().any(|pin| canonicalize_stdlib_alias(&pin.pin_name) == name)
+    }
+
+    fn is_exact_integer(
+        expr: &ddonirang_lang::Expr,
+        seed: &SeedDef,
+        locals: &BTreeMap<&str, &ddonirang_lang::TypeRef>,
+    ) -> bool {
+        use ddonirang_lang::{ExprKind, TypeRef};
+
+        if let ExprKind::Var(name) = &expr.kind {
+            let kind = locals.get(name.as_str()).copied().or_else(||
+                seed.params.iter().find(|pin| pin.pin_name == *name).map(|pin| &pin.type_ref));
+            return matches!(kind, Some(TypeRef::Named(kind)) if matches!(kind.as_str(), "바른수" | "큰바른수"));
+        }
+        expr.numeric_literal_source.as_ref().is_some_and(|value|
+            !value.is_decimal() && value.raw().parse::<i64>().is_ok())
+    }
+
     fn rational_literal(args:&[ddonirang_lang::ArgBinding])->Option<String> {
         let [numerator,denominator]=args else {return None;};
         if args.iter().any(|arg|arg.josa.is_some() || arg.resolved_pin.is_some()
@@ -484,37 +684,397 @@ pub(crate) fn check_ddl_callable_shape(declaration:&PublicDeclarationFacts)
         let value = num_rational::BigRational::new(num_bigint::BigInt::from(n), num_bigint::BigInt::from(d));
         Some(format!("rational({},{})",value.numer(),value.denom()))
     }
-    fn audit(expr:&ddonirang_lang::Expr,seed:&ddonirang_lang::SeedDef,
-        rational_constructor_unshadowed:bool,depth:usize)->Result<String,PublicCallableScopeError> {
+    fn collection_element<'b>(
+        expr: &ddonirang_lang::Expr,
+        seed: &'b SeedDef,
+        locals: &BTreeMap<&str, &'b ddonirang_lang::TypeRef>,
+    ) -> Option<&'b ddonirang_lang::TypeRef> {
+        use ddonirang_lang::{ExprKind, TypeRef};
+        let ExprKind::Var(name) = &expr.kind else { return None; };
+        let kind = locals.get(name.as_str()).copied().or_else(||
+            seed.params.iter().find(|pin| pin.pin_name == *name).map(|pin| &pin.type_ref))?;
+        let TypeRef::Applied { name, args } = kind else { return None; };
+        let [element] = args.as_slice() else { return None; };
+        (name == "차림").then_some(element)
+    }
+
+    fn is_binary64(
+        expr: &ddonirang_lang::Expr,
+        seed: &SeedDef,
+        locals: &BTreeMap<&str, &ddonirang_lang::TypeRef>,
+        depth: usize,
+    ) -> bool {
+        use ddonirang_lang::{ExprKind, Literal, TypeRef};
+
+        if depth > 32 {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Var(name) => {
+                let kind = locals.get(name.as_str()).copied().or_else(||
+                    seed.params.iter().find(|pin| pin.pin_name == *name).map(|pin| &pin.type_ref));
+                matches!(kind, Some(TypeRef::Named(kind)) if kind == "8셈수")
+            }
+            ExprKind::Literal(Literal::Binary64 { .. }) => true,
+            ExprKind::Call { func, .. } => func == ddonirang_lang::ast::BINARY64_CONVERSION_FORM,
+            ExprKind::Infix { left, op, right } if matches!(op.as_str(), "+" | "-" | "*" | "/") =>
+                Self::is_binary64(left, seed, locals, depth + 1)
+                    || Self::is_binary64(right, seed, locals, depth + 1),
+            _ => false,
+        }
+    }
+
+    // Only authored unit basis values prove a closed compound denominator here.
+    fn unit_basis_product(expr: &ddonirang_lang::Expr, depth: usize) -> bool {
+        use ddonirang_lang::{AtSuffix, ExprKind, Literal};
+
+        if depth > 32 {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Suffix { value, at: AtSuffix::Unit(_) } => {
+                let authored_one = value.numeric_literal_source.as_ref()
+                    .is_some_and(|token| token.raw() == "1");
+                match &value.kind {
+                    ExprKind::Literal(Literal::ExactDecimal { spelling, .. }) => spelling == "1",
+                    ExprKind::Literal(Literal::Int(1)) => authored_one,
+                    ExprKind::Literal(Literal::Fixed64(number)) => authored_one && *number == ddonirang_core::Fixed64::ONE,
+                    _ => false,
+                }
+            }
+            ExprKind::Infix { left, op, right } if op == "*" =>
+                Self::unit_basis_product(left, depth + 1) && Self::unit_basis_product(right, depth + 1),
+            _ => false,
+        }
+    }
+    fn tuple_path<'b>(expr: &ddonirang_lang::Expr, seed: &'b SeedDef,
+        locals: &BTreeMap<&str, &'b ddonirang_lang::TypeRef>, depth: usize)
+        -> Option<(&'b ddonirang_lang::TypeRef, String)>
+    {
+        use ddonirang_lang::{ExprKind, TensorAxisSelector, TypeRef};
+
+        if depth > 32 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Var(name) => {
+                if let Some(kind) = locals.get(name.as_str()) {
+                    return Some((*kind, format!("local:{name}")));
+                }
+                let pin = seed.params.iter().find(|pin| pin.pin_name == *name)?;
+                Some((&pin.type_ref, format!("pin:{name}")))
+            }
+            ExprKind::MultiAxisSelection(selection) if !selection.writable => {
+                let [TensorAxisSelector::Index(index)] = selection.selectors.as_slice() else {
+                    return None;
+                };
+                let token = index.numeric_literal_source.as_ref()?;
+                if token.is_decimal() || index.source_negated_operand().is_some() {
+                    return None;
+                }
+                let index = token.raw().parse::<usize>().ok()?;
+                let (TypeRef::Tuple(elements), parent) = Self::tuple_path(&selection.target, seed, locals, depth + 1)? else {
+                    return None;
+                };
+                Some((elements.get(index)?, format!("tuple-index({parent},{index})")))
+            }
+            _ => None,
+        }
+    }
+    fn audit(&mut self, expr: &ddonirang_lang::Expr, seed: &SeedDef, declaration: &PublicDeclarationFacts,
+        locals: &BTreeMap<&str, &ddonirang_lang::TypeRef>, depth: usize) -> Result<String, PublicCallableScopeError>
+    {
         if depth > 32 {
             return Err(PublicCallableScopeError {
                 message: "본문 깊이 한도",
                 source_span: Some(expr.span),
             });
         }
+        use ddonirang_lang::{AtSuffix, ExprKind, Literal, TypeRef};
+
         match &expr.kind {
-            ddonirang_lang::ExprKind::Var(name) if seed.params.iter().any(|pin|pin.pin_name==*name)=>Ok(format!("pin:{}",name)),
-            ddonirang_lang::ExprKind::Infix{left,op,right} if op=="+" || op=="*"=>{
-                let operation=if op=="+" {"add"} else {"mul"};
+            ExprKind::Var(name) if seed.params.iter().any(|pin| pin.pin_name == *name) => Ok(format!("pin:{name}")),
+            ExprKind::Var(name) if locals.contains_key(name.as_str()) => Ok(format!("local:{name}")),
+            ExprKind::Eval { thunk, mode: ddonirang_lang::ThunkEvalMode::Bool } => {
+                if let ExprKind::Thunk(body) = &thunk.kind {
+                    if let [Stmt::Expr { expr: condition, .. }] = body.stmts.as_slice() {
+                        return Ok(format!("condition({})", self.audit(condition, seed, declaration, locals, depth + 1)?));
+                    }
+                }
+                Err(PublicCallableScopeError {
+                    message: "공개 조건에는 단일 조건식이 필요합니다",
+                    source_span: Some(expr.span),
+                })
+            }
+            ExprKind::CollectionConstructor { elements } => {
+                let fields = elements.iter()
+                    .map(|element| self.audit(element, seed, declaration, locals, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("collection({})", fields.join(",")))
+            }
+            ExprKind::TupleConstructor { elements } => {
+                let fields = elements.iter()
+                    .map(|element| self.audit(element, seed, declaration, locals, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("tuple({})", fields.join(",")))
+            }
+            ExprKind::MultiAxisSelection(selection) if !selection.writable => {
+                if let Some((_, body)) = Self::tuple_path(expr, seed, locals, depth) {
+                    return Ok(body);
+                }
+                let unsupported = || PublicCallableScopeError {
+                    message: "공개 위치 읽기에는 확인된 묶음 또는 차림의 정수 자리가 필요합니다",
+                    source_span: Some(expr.span),
+                };
+                let [ddonirang_lang::TensorAxisSelector::Index(index)] = selection.selectors.as_slice() else {
+                    return Err(unsupported());
+                };
+                let ExprKind::Var(name) = &selection.target.kind else { return Err(unsupported()); };
+                if Self::collection_element(&selection.target, seed, locals).is_none()
+                    && !locals.contains_key(name.as_str())
+                {
+                    return Err(unsupported());
+                }
+                if !Self::is_exact_integer(index, seed, locals) {
+                    return Err(unsupported());
+                }
+                let target = self.audit(&selection.target, seed, declaration, locals, depth + 1)?;
+                let index = self.audit(index, seed, declaration, locals, depth + 1)?;
+                Ok(format!("collection-index({target},{index})"))
+            }
+            ExprKind::FieldAccess { target, field, .. }
+                if matches!(&target.kind, ExprKind::Var(name) if locals.contains_key(name.as_str())) =>
+                Ok(format!("local-field({},{field:?})", self.audit(target, seed, declaration, locals, depth + 1)?)),
+            ExprKind::FormulaEval { formula, inject }
+                if Self::unshadowed_builtin(ddonirang_lang::stdlib::builtin_registry::풀기, seed, declaration, locals) =>
+            {
+                let unsupported = || PublicCallableScopeError {
+                    message: "공개 수식에는 모두 결속된 8셈수 주입과 고정 산술이 필요합니다",
+                    source_span: Some(expr.span),
+                };
+                let mut names = BTreeSet::new();
+                let mut ordered = Vec::new();
+                for (name, value) in inject {
+                    if !names.insert(name.clone()) || !Self::is_binary64(value, seed, locals, 0) {
+                        return Err(unsupported());
+                    }
+                    ordered.push((name, self.audit(value, seed, declaration, locals, depth + 1)?));
+                }
+                if !crate::ddn_runtime::closed_public_binary64_formula(formula, &names) {
+                    return Err(unsupported());
+                }
+                Ok(format!("binary64-formula({:?},{ordered:?})", formula.raw))
+            }
+            ExprKind::Literal(Literal::Int(_) | Literal::Fixed64(_)) => {
+                expr.numeric_literal_source.as_ref().map(|literal| format!("literal({})", literal.raw()))
+                    .ok_or(PublicCallableScopeError {
+                        message: "공개 상수에는 확인된 수 리터럴 원문이 필요합니다",
+                        source_span: Some(expr.span),
+                    })
+            }
+            ExprKind::Literal(Literal::ExactDecimal { spelling, .. }) => {
+                Ok(format!("literal({spelling})"))
+            }
+            ExprKind::Literal(Literal::String(text)) => Ok(format!("text({text:?})")),
+            ExprKind::Literal(Literal::Bool(value)) => Ok(format!("bool({value})")),
+            ExprKind::Var(name) if matches!(name.as_str(), "참" | "거짓")
+                && declaration.unshadowed_builtins.contains(name.as_str()) =>
+                Ok(format!("bool({})", name == "참")),
+            ExprKind::SumBranchValue { applied_owner: Some(owner), branch, payload, .. }
+                if matches!(owner, TypeRef::Applied { name, args } if name == "맺음" && args.len() == 2)
+                    && seed.result_type.as_ref() == Some(owner) =>
+            {
+                let pin = match branch.as_str() {
+                    "잘됨" => "값",
+                    "안됨" => "까닭",
+                    _ => return Err(public_callable_scope_error("공개 맺음 갈래가 고정되지 않았습니다")),
+                };
+                let [field] = payload.as_slice() else {
+                    return Err(public_callable_scope_error("공개 맺음에는 값 또는 까닭 하나가 필요합니다"));
+                };
+                if field.pin != pin {
+                    return Err(public_callable_scope_error("공개 맺음 갈래의 핀이 일치하지 않습니다"));
+                }
+                Ok(format!("sum({owner:?},{branch:?},{pin:?},{})",
+                    self.audit(&field.value, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Literal(Literal::Binary64 { spelling, .. }) => Ok(format!("binary64({spelling:?})")),
+            ExprKind::Suffix { value, at: AtSuffix::Unit(unit) }
+                if seed.params.is_empty() && seed.result_type == Some(TypeRef::Named("값".into())) =>
+            {
+                Ok(format!("unit({},{unit:?})", self.audit(value, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Pack { fields }
+                if matches!(&seed.result_type, Some(TypeRef::Named(name)) if name == "묶음") =>
+            {
+                let mut checked = Vec::new();
+                for (name, value) in fields {
+                    checked.push(format!("{name:?}:{}", self.audit(value, seed, declaration, locals, depth + 1)?));
+                }
+                Ok(format!("pack({})", checked.join(",")))
+            }
+            ddonirang_lang::ExprKind::Infix { left, op, right }
+                if op == "/" && (Self::is_binary64(left, seed, locals, 0) || Self::is_binary64(right, seed, locals, 0)
+                    || matches!(seed.result_type.as_ref(), Some(TypeRef::Named(name)) if matches!(name.as_str(), "수" | "8셈수"))
+                    || (seed.params.is_empty()
+                        && right.numeric_literal_source.as_ref().and_then(|literal| literal.raw().parse::<i64>().ok())
+                            .is_some_and(|denominator| denominator != 0))
+                    || (seed.params.is_empty() && seed.result_type == Some(TypeRef::Named("값".into()))
+                        && Self::unit_basis_product(right, depth + 1))) =>
+            {
+                Ok(format!("div({},{})",
+                    self.audit(left, seed, declaration, locals, depth + 1)?,
+                    self.audit(right, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Infix {left, op, right} if matches!(op.as_str(), "+" | "-" | "*" | "%" | "<" | ">" | "<=" | ">=" | "==" | "!=" | "그리고" | "또는") => {
+                let operation = match op.as_str() {
+                    "+" => "add",
+                    "-" => "sub",
+                    "<" => "less",
+                    ">" => "greater",
+                    "==" => "equal",
+                    "!=" => "not-equal",
+                    "%" => "remainder",
+                    "<=" => "less-equal",
+                    ">=" => "greater-equal",
+                    "그리고" => "and",
+                    "또는" => "or",
+                    _ => "mul",
+                };
                 Ok(format!("{}({},{})",operation,
-                    audit(left,seed,rational_constructor_unshadowed,depth+1)?,
-                    audit(right,seed,rational_constructor_unshadowed,depth+1)?))
+                    self.audit(left, seed, declaration, locals, depth + 1)?,
+                    self.audit(right, seed, declaration, locals, depth + 1)?))
             },
             ddonirang_lang::ExprKind::Call{func,args}
-                if func=="나눔수" && rational_constructor_unshadowed
+                if func=="나눔수" && declaration.rational_constructor_unshadowed && !locals.contains_key(func.as_str())
                     && !seed.params.iter().any(|pin|
                         ddonirang_lang::stdlib::canonicalize_stdlib_alias(&pin.pin_name)=="나눔수"
                             || pin.pin_name=="有理数") =>
-                rational_literal(args).ok_or(PublicCallableScopeError {
-                    message:"정확한 나눔수 상수에는 표현 가능한 정수 분자와 0이 아닌 정수 분모가 필요합니다",
-                    source_span:Some(expr.span),
-                }),
+                {
+                    if let Some(literal) = Self::rational_literal(args) {
+                        return Ok(literal);
+                    }
+                    let mut order = Vec::new();
+                    let mut slots = BTreeSet::new();
+                    for arg in args {
+                        let pin = arg.resolved_pin.as_deref().filter(|pin| matches!(*pin, "분자" | "분모"));
+                        let Some(pin) = pin.filter(|_| arg.josa.is_none()
+                            && arg.binding_reason == ddonirang_lang::BindingReason::UserFixed
+                            && Self::is_exact_integer(&arg.expr, seed, locals)) else {
+                            return Err(public_callable_scope_error("정확한 나눔수에는 정수 분자·분모의 명시 핀이 필요합니다"));
+                        };
+                        if !slots.insert(pin) {
+                            return Err(public_callable_scope_error("정확한 나눔수 핀이 중복됐습니다"));
+                        }
+                        order.push((pin, self.audit(&arg.expr, seed, declaration, locals, depth + 1)?));
+                    }
+                    if slots.len() != 2 {
+                        return Err(public_callable_scope_error("정확한 나눔수에는 분자와 분모가 필요합니다"));
+                    }
+                    Ok(format!("rational-call({order:?})"))
+                },
+            ExprKind::Call { func, args }
+                if matches!(func.as_str(), ddonirang_lang::stdlib::builtin_registry::바른수
+                    | ddonirang_lang::stdlib::builtin_registry::길이
+                    | ddonirang_lang::stdlib::builtin_registry::글로
+                    | ddonirang_lang::stdlib::builtin_registry::아님)
+                    && Self::unshadowed_builtin(func, seed, declaration, locals) =>
+            {
+                let [arg] = args.as_slice() else {
+                    return Err(public_callable_scope_error("공개 순수 연산에는 인자 하나가 필요합니다"));
+                };
+                let expected_pin = match func.as_str() {
+                    ddonirang_lang::stdlib::builtin_registry::길이 => Some("대상"),
+                    ddonirang_lang::stdlib::builtin_registry::글로 => Some("값"),
+                    _ => None,
+                };
+                if arg.josa.is_some() || (arg.resolved_pin.is_some() && arg.resolved_pin.as_deref() != expected_pin) {
+                    return Err(public_callable_scope_error("공개 순수 연산의 핀을 결속할 수 없습니다"));
+                }
+                Ok(format!("pure-builtin({func:?},{})", self.audit(&arg.expr, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Call { func, args } if func == ddonirang_lang::stdlib::builtin_registry::변환
+                && Self::unshadowed_builtin(func, seed, declaration, locals) =>
+            {
+                let unsupported = || PublicCallableScopeError {
+                    message: "공개 변환에는 차림과 고정된 단일 8셈수 함수 핀이 필요합니다",
+                    source_span: Some(expr.span),
+                };
+                let [items, callable] = args.as_slice() else { return Err(unsupported()); };
+                let ExprKind::Var(name) = &callable.expr.kind else { return Err(unsupported()); };
+                let callback_kind = seed.params.iter().find(|pin| pin.pin_name == *name).map(|pin| &pin.type_ref);
+                let Some(TypeRef::Function { params, result }) = callback_kind else { return Err(unsupported()); };
+                let binary64 = |kind: &TypeRef| matches!(kind, TypeRef::Named(kind) if kind == "8셈수");
+                if !matches!(params.as_slice(), [kind] if binary64(kind)) || !binary64(result)
+                    || args.iter().any(|arg| arg.josa.is_some() || arg.resolved_pin.is_some()
+                        || arg.binding_reason != ddonirang_lang::BindingReason::Positional)
+                    || !matches!(&items.expr.kind, ExprKind::CollectionConstructor { elements }
+                        if elements.iter().all(|element| Self::is_binary64(element, seed, locals, 0)))
+                {
+                    return Err(unsupported());
+                }
+                Ok(format!("binary64-map({},{})",
+                    self.audit(&items.expr, seed, declaration, locals, depth + 1)?,
+                    self.audit(&callable.expr, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Call { func, args } if func == ddonirang_lang::ast::BINARY64_CONVERSION_FORM
+                || (matches!(func.as_str(), ddonirang_lang::stdlib::builtin_registry::SQRT
+                    | ddonirang_lang::stdlib::builtin_registry::SIN | ddonirang_lang::stdlib::builtin_registry::COS)
+                    && Self::unshadowed_builtin(func, seed, declaration, locals)) =>
+            {
+                let [arg] = args.as_slice() else {
+                    return Err(public_callable_scope_error("공개 수 연산에는 인자 하나가 필요합니다"));
+                };
+                if arg.josa.is_some() || arg.resolved_pin.is_some()
+                    || arg.binding_reason != ddonirang_lang::BindingReason::Positional
+                {
+                    return Err(public_callable_scope_error("공개 수 연산에는 고정 입구의 인자가 필요합니다"));
+                }
+                use ddonirang_lang::stdlib::builtin_registry::{COS, SIN};
+                if matches!(func.as_str(), SIN | COS) && !Self::is_binary64(&arg.expr, seed, locals, 0) {
+                    return Err(PublicCallableScopeError {
+                        message: "공개 삼각함수에는 8셈수 피연산자가 필요합니다",
+                        source_span: Some(arg.expr.span),
+                    });
+                }
+                Ok(format!("numeric({func:?},{})", self.audit(&arg.expr, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Call { func, args } if !locals.contains_key(func.as_str())
+                && !seed.params.iter().any(|pin| pin.pin_name == *func) =>
+            {
+                let unsupported = || PublicCallableScopeError {
+                    message: "같은 원문의 검증된 함수 정의와 명시 핀에만 연결할 수 있습니다",
+                    source_span: Some(expr.span),
+                };
+                let canonical = ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
+                if canonical != func || !crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule| rule.is_none()) {
+                    return Err(unsupported());
+                }
+                let dependency = self.declarations.iter().chain(self.private).find(|item| item.internal_name() == func
+                    && item.source_path() == declaration.source_path()).ok_or_else(unsupported)?;
+                let DeclarationNode::Callable(target) = dependency.node() else { return Err(unsupported()); };
+                let mut pins = BTreeSet::new();
+                let mut order = Vec::new();
+                for arg in args {
+                    let name = arg.resolved_pin.as_deref().filter(|_| arg.josa.is_none())
+                        .ok_or_else(unsupported)?;
+                    if !target.params.iter().any(|pin| pin.pin_name == name) || !pins.insert(name) {
+                        return Err(unsupported());
+                    }
+                    order.push((name, self.audit(&arg.expr, seed, declaration, locals, depth + 1)?));
+                }
+                if pins.len() != target.params.len() {
+                    return Err(unsupported());
+                }
+                let (_, body) = self.declaration(dependency).map_err(|_| unsupported())?;
+                let dependency_hash = <sha2::Sha256 as sha2::Digest>::digest(body.as_bytes());
+                let ownership = if dependency.external_name().is_empty() { "private-call" } else { "public-call" };
+                Ok(format!("{ownership}({func:?},{},{order:?})", hex::encode(dependency_hash)))
+            }
             _ => Err(PublicCallableScopeError {
                 message: "미공급 호출·연산·세계 의존을 공개하지 않습니다",
                 source_span: Some(expr.span),
             }),
         }
     }
-    Ok((seed,audit(value,seed,declaration.rational_constructor_unshadowed,0)?))
-
 }

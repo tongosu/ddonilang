@@ -1,10 +1,12 @@
 use ddonirang_core::Fixed64;
+use std::collections::BTreeMap;
 use ddonirang_lang::model::{ModelDeclaration, ModelEvent};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EventBatchFailure<E> {
     InvalidSchedule,
     InvalidState,
+    Charge(E),
     UnknownResetOwner {
         event: usize,
         reset: usize,
@@ -34,6 +36,7 @@ pub(super) fn apply_due_event_resets<E>(
     owners: &[&ModelDeclaration],
     state: &[Fixed64],
     mut evaluate: impl FnMut(&ModelEvent, &[Fixed64]) -> Result<Vec<Fixed64>, E>,
+    mut visit: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Vec<Fixed64>, EventBatchFailure<E>> {
     if due.len() != events.len() {
         return Err(EventBatchFailure::InvalidSchedule);
@@ -42,21 +45,27 @@ pub(super) fn apply_due_event_resets<E>(
         return Err(EventBatchFailure::InvalidState);
     }
 
+    let mut indices=BTreeMap::new();
+    for (index,owner) in owners.iter().enumerate() {
+        visit(1).map_err(EventBatchFailure::Charge)?;
+        indices.entry(owner.name.as_str()).and_modify(|value|*value=None).or_insert(Some(index));
+    }
     let mut selected = Vec::new();
+    visit(owners.len()).map_err(EventBatchFailure::Charge)?;
     let mut writes = vec![None; owners.len()];
     for (event_index, (event, &is_due)) in events.iter().zip(due).enumerate() {
+        visit(1).map_err(EventBatchFailure::Charge)?;
         if !is_due {
             continue;
         }
         let mut targets = Vec::with_capacity(event.resets.len());
         for (reset_index, reset) in event.resets.iter().enumerate() {
-            let mut matches = owners.iter().enumerate().filter(|(_, owner)| owner.name == reset.target);
-            let Some((target, _)) = matches.next() else {
-                return Err(EventBatchFailure::UnknownResetOwner { event: event_index, reset: reset_index });
+            visit(1).map_err(EventBatchFailure::Charge)?;
+            let target = match indices.get(reset.target.as_str()) {
+                Some(Some(target)) => *target,
+                Some(None) => return Err(EventBatchFailure::InvalidState),
+                None => return Err(EventBatchFailure::UnknownResetOwner { event: event_index, reset: reset_index }),
             };
-            if matches.next().is_some() {
-                return Err(EventBatchFailure::InvalidState);
-            }
             let second = (event_index, reset_index);
             if let Some(first) = writes[target] {
                 return Err(EventBatchFailure::ConflictingReset { first, second });
@@ -67,8 +76,10 @@ pub(super) fn apply_due_event_resets<E>(
         selected.push((event_index, event, targets));
     }
 
+    visit(state.len()).map_err(EventBatchFailure::Charge)?;
     let mut candidate = state.to_vec();
     for (event_index, event, targets) in selected {
+        visit(1).map_err(EventBatchFailure::Charge)?;
         let values = match evaluate(event, &candidate) {
             Ok(values) => values,
             Err(cause) => return Err(EventBatchFailure::Evaluation { event: event_index, before_event: candidate, cause }),
@@ -81,6 +92,7 @@ pub(super) fn apply_due_event_resets<E>(
             });
         }
         for (target, value) in targets.into_iter().zip(values) {
+            visit(1).map_err(EventBatchFailure::Charge)?;
             candidate[target] = value;
         }
     }

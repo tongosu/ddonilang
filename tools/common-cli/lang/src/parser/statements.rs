@@ -2,6 +2,30 @@
 use super::*;
 
 impl Parser {
+    fn consume_j1_statement_term(&mut self, kind: TokenKind, role: &str) -> Result<bool, ParseError> {
+        if self.check(&kind) {
+            self.advance();
+            return Ok(true);
+        }
+        if !self.j1_executable_type_roles || !matches!(self.current().kind, TokenKind::Ident(_)) {
+            return Ok(false);
+        }
+        let (current, retired) = crate::dialect::changed_j1_term(role)
+            .expect("J1 statement role is registered in the dialect table");
+        let word = self.current().raw.as_str();
+        if word == retired {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: format!("E_J1_RETIRED_TERM: 「{retired}」は「{current}」に変わりました"),
+            });
+        }
+        if word != current {
+            return Ok(false);
+        }
+        self.advance();
+        Ok(true)
+    }
+
     pub(super) fn parse_anonymous_block(&mut self,params:&[String])->Result<Expr,ParseError>{
         let start=self.current_span();self.expect(&TokenKind::LBrace,"{")?;
         self.enter_scope();
@@ -176,8 +200,45 @@ impl Parser {
         Ok(stmt)
     }
 
+    /// RD-234 reserves these explicit relation roles. They cannot be
+    /// canonicalized as ordinary argument lists while K0 is unimplemented.
+    /// The rest of the source, including names `구실` and `맡음`, keeps the
+    /// existing ordinary name and call grammar.
+    pub(super) fn unsupported_guseil_relation(&self, constraint: bool) -> Option<ParseError> {
+        if self.source_epoch != SourceEpoch::V25 { return None; }
+        let [subject, topic_marker, topic, role, relation_marker, relation, guseil,
+            object_marker, object, tail @ ..] = self.tokens.get(self.pos..)? else { return None; };
+        let is_name = |token: &Token| matches!(&token.kind, TokenKind::Ident(_) | TokenKind::Josa(_));
+        if !is_name(subject) || topic_marker.kind != TokenKind::Tilde
+            || !matches!(&topic.kind, TokenKind::Josa(name) if name == "는" || name == "은")
+            || !is_name(role) || relation_marker.kind != TokenKind::Tilde
+            || !matches!(&relation.kind, TokenKind::Josa(name) if name == "이라는")
+            || !Self::token_text_is(&guseil.kind, "구실") || object_marker.kind != TokenKind::Tilde
+            || !matches!(&object.kind, TokenKind::Josa(name) if name == "을" || name == "를") {
+            return None;
+        }
+        let end = if constraint {
+            let [requirement, boundary, ..] = tail else { return None; };
+            if !Self::token_text_is(&requirement.kind, "맡아야함")
+                || !matches!(boundary.kind, TokenKind::Comma | TokenKind::RParen) { return None; }
+            requirement
+        } else {
+            let [implementation, marker, instrument, adoption, boundary, ..] = tail else { return None; };
+            if !is_name(implementation) || marker.kind != TokenKind::Tilde
+                || !matches!(&instrument.kind, TokenKind::Josa(name) if name == "로" || name == "으로")
+                || !Self::token_text_is(&adoption.kind, "맡음")
+                || !matches!(boundary.kind, TokenKind::Dot | TokenKind::RBrace | TokenKind::Eof) { return None; }
+            adoption
+        };
+        Some(ParseError {
+            span: self.to_ast_span(guseil.span).merge(&self.to_ast_span(end.span)),
+            message: "E_V1_GUSEIL_UNSUPPORTED: 구실 채택과 씨자리의 구실 요구는 언어 명세에 있지만 현재 실행기에서 아직 지원하지 않습니다.".into(),
+        })
+    }
+
     pub(super) fn parse_stmt_inner(&mut self, allow_implicit_terminator: bool) -> Result<Stmt, ParseError> {
         let s = self.current_span();
+        if let Some(error) = self.unsupported_guseil_relation(false) { return Err(error); }
         if self.is_required_call_stmt_start() {
             self.advance();
             let single = !self.check(&TokenKind::LBrace);
@@ -275,13 +336,8 @@ impl Parser {
         if self.is_quantifier_start() {
             return self.parse_quantifier_stmt();
         }
-        if let Some(legacy) = self.peek_legacy_decl_block_name() {
-            return Err(ParseError {
-                span: self.current_span(),
-                message: format!(
-                    "`{legacy}:`는 더 이상 허용하지 않습니다. 선언 블록은 `채비`만 사용합니다"
-                ),
-            });
+        if let Some(error) = self.legacy_decl_block_error() {
+            return Err(error);
         }
         if let Some(kind) = self.peek_decl_block_kind() {
             return self.parse_decl_block(kind);
@@ -435,8 +491,10 @@ impl Parser {
 
         let e = payload;
 
-        if self.check(&TokenKind::KwNeuljikeobogo) {
-            self.advance();
+        // A J1 guard word belongs to this slot only before its body.
+        let possible_guard = self.check(&TokenKind::KwNeuljikeobogo)
+            || self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::LBrace));
+        if possible_guard && self.consume_j1_statement_term(TokenKind::KwNeuljikeobogo, "늘지켜보고")? {
             let body = self.parse_body()?;
             self.validate_guard_body(&body, s.merge(&self.previous_span()))?;
             let mood = self.consume_optional_terminator()?;
@@ -451,36 +509,66 @@ impl Parser {
 
         if self.check(&TokenKind::KwHaebogo) {
             self.advance();
+            if self.source_epoch == SourceEpoch::V25 && self.current().raw == "안되면" {
+                self.advance();
+                let cause_span = if self.current().raw == "까닭에" || self.current().raw == "까닭" {
+                    let token = self.advance().clone();
+                    let span = self.to_ast_span(token.span);
+                    if token.raw == "까닭" {
+                        if self.current().raw != "에" { return Err(self.error("까닭에 따라")); }
+                        self.advance();
+                    }
+                    if self.current().raw != "따라" { return Err(self.error("까닭에 따라")); }
+                    self.advance();
+                    Some(Span::new(span.start, span.start + "까닭".len()))
+                } else { None };
+                let body = if let Some(span) = cause_span {
+                    let binder = SumPatternBinder { id: self.next_id(), span, pin: "까닭".into(), registered_pin_identity: None };
+                    self.parse_sum_match_arm_body(&[binder])?
+                } else { self.parse_body()? };
+                let mood = self.consume_optional_terminator()?;
+                return Ok(Stmt::Try { id: self.next_id(), span: s.merge(&self.previous_span()), mood,
+                    action: e, mode: TryMode::Recovery { cause_span }, body });
+            }
             self.expect(&TokenKind::Colon, ":")?;
-            let body = self.parse_body()?;
+            let previous_probe_scope = self.j1_probe_scope_start;
+            if self.j1_executable_type_roles {
+                self.j1_probe_scope_start = Some(self.declared_scopes.len());
+            }
+            let parsed = self.parse_body();
+            self.j1_probe_scope_start = previous_probe_scope;
+            let body = parsed?;
             let mood = self.consume_optional_terminator()?;
             return Ok(Stmt::Try {
                 id: self.next_id(),
                 span: s.merge(&self.previous_span()),
                 mood,
                 action: e,
+                mode: TryMode::Probe,
                 body,
             });
         }
 
-        if self.check(&TokenKind::KwJeonjehae) || self.check(&TokenKind::KwBojanghago) {
-            let kind = if self.check(&TokenKind::KwJeonjehae) {
-                self.advance();
-                ContractKind::Pre
+        let contract_condition = matches!(e.kind, ExprKind::Eval { mode: ThunkEvalMode::Bool, .. });
+        let contract = if contract_condition || self.check(&TokenKind::KwJeonjehae) || self.check(&TokenKind::KwBojanghago) {
+            if self.consume_j1_statement_term(TokenKind::KwJeonjehae, "바탕으로")? {
+                Some(ContractKind::Pre)
+            } else if self.consume_j1_statement_term(TokenKind::KwBojanghago, "다짐하고")? {
+                Some(ContractKind::Post)
             } else {
-                self.advance();
-                ContractKind::Post
-            };
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(kind) = contract {
             let mode = self.parse_contract_mode()?;
             self.ensure_eval_condition(&e, "계약 조건")?;
-            let else_body = if self.check(&TokenKind::KwAniramyeon) {
-                self.advance();
-                self.parse_body()?
-            } else {
+            if !self.consume_j1_statement_term(TokenKind::KwAniramyeon, "아니면")? {
                 return Err(self.error("아니면"));
-            };
-            let then_body = if self.check(&TokenKind::KwMajeumyeon) {
-                self.advance();
+            }
+            let else_body = self.parse_body()?;
+            let then_body = if self.consume_j1_statement_term(TokenKind::KwMajeumyeon, "맞으면")? {
                 Some(self.parse_body()?)
             } else {
                 None
@@ -608,8 +696,7 @@ impl Parser {
                 mood,
                 expr: e,
             })
-        } else if self.check(&TokenKind::KwTolabogi) {
-            self.advance();
+        } else if self.consume_j1_statement_term(TokenKind::KwTolabogi, "톺아보기")? {
             let mood = self.consume_stmt_terminator()?;
             Ok(Stmt::Inspect {
                 id: self.next_id(),
@@ -667,9 +754,37 @@ impl Parser {
         }
     }
 
+    fn split_attached_receive_sender(&mut self) {
+        let Some(index) = (self.pos..self.tokens.len().min(self.pos + 32))
+            .take_while(|&index| !matches!(self.tokens[index].kind, TokenKind::Eof | TokenKind::Dot
+                | TokenKind::AsyncLeftArrow | TokenKind::AsyncRightArrow | TokenKind::RendezvousLeftArrow | TokenKind::DoubleArrow))
+            .find(|&index| {
+            let token = &self.tokens[index];
+            matches!(&token.kind, TokenKind::Ident(name) if name.strip_suffix("에게서").is_some_and(|base| !base.is_empty()))
+                && self.tokens.get(index + 1..index + 8).is_some_and(|head|
+                    matches!(head[0].kind, TokenKind::LParen)
+                    && matches!(head[1].kind, TokenKind::Ident(_) | TokenKind::Josa(_))
+                    && matches!(head[2].kind, TokenKind::Colon)
+                    && matches!(head[3].kind, TokenKind::Ident(_) | TokenKind::Josa(_))
+                    && matches!(head[4].kind, TokenKind::RParen)
+                    && matches!(&head[5].kind, TokenKind::Josa(name) if name == "을" || name == "를")
+                    && Self::token_text_is(&head[6].kind, "받으면"))
+        }) else { return; };
+        let token = &self.tokens[index];
+        let base = token.raw.strip_suffix("에게서").expect("checked sender marker");
+        let boundary = token.span.start + base.len();
+        let marker = Token { kind: TokenKind::Josa("에게서".into()), raw: "에게서".into(),
+            span: crate::lexer::Span::new(boundary, token.span.end) };
+        let sender = Token { kind: TokenKind::Ident(base.into()), raw: base.into(),
+            span: crate::lexer::Span::new(token.span.start, boundary) };
+        self.tokens[index] = sender;
+        self.tokens.insert(index + 1, marker);
+    }
+
     pub(super) fn try_parse_receive_stmt(&mut self) -> Result<Option<Stmt>, ParseError> {
         let checkpoint = self.pos;
         let statement_start = self.current_span();
+        self.split_attached_receive_sender();
         let sender = if let Some(sender_end) = self.receive_sender_filter_index() {
             let marker = self.tokens[sender_end].clone();
             self.tokens[sender_end].kind = TokenKind::Eof;
@@ -954,17 +1069,19 @@ impl Parser {
         if !self.check(&TokenKind::LParen) {
             return false;
         }
-        let is_start_end_head = self.peek_kind_n_is(1, |k| {
-            matches!(
-                k,
-                TokenKind::Ident(name) | TokenKind::Josa(name)
-                    if name == "시작" || name == "처음" || name == "끝"
-            )
-        }) && self.peek_kind_n_is(2, |k| matches!(k, TokenKind::RParen));
-        if !is_start_end_head {
-            return false;
+        self.peek_kind_n_is(1, |token| self.start_end_hook_kind(token).is_some())
+            && self.peek_kind_n_is(2, |token| matches!(token, TokenKind::RParen))
+            && self.peek_kind_n_is(3, |token| self.is_hook_word(token, "할때"))
+    }
+
+    fn start_end_hook_kind(&self, token: &TokenKind) -> Option<HookKind> {
+        if Self::token_text_is(token, "시작") || self.is_hook_word(token, "처음") {
+            Some(HookKind::Start)
+        } else if self.is_hook_word(token, "끝") {
+            Some(HookKind::End)
+        } else {
+            None
         }
-        self.peek_kind_n_is(3, |k| Self::token_text_is(k, "할때"))
     }
 
     pub(super) fn find_matching_rparen_after_current_lparen(&self) -> Option<usize> {
@@ -1171,6 +1288,13 @@ impl Parser {
         self.parse_condition_hook_stmt()
     }
 
+    fn is_hook_word(&self, token: &TokenKind, role: &str) -> bool {
+        Self::token_text_is(token, role)
+            || (self.j1_executable_type_roles
+                && crate::dialect::j1_role_term(role)
+                    .is_some_and(|(word, _)| Self::token_text_is(token, word)))
+    }
+
     pub(super) fn is_every_madi_hook_start(&self) -> bool {
         if !self.check(&TokenKind::LParen) {
             return false;
@@ -1178,7 +1302,9 @@ impl Parser {
         let every_madi = self.peek_kind_n_is(1, |k| {
             matches!(k, TokenKind::Ident(name) | TokenKind::Josa(name) if name == "매마디" || name == "매틱")
         }) && self.peek_kind_n_is(2, |k| matches!(k, TokenKind::RParen))
-            && self.peek_kind_n_is(3, |k| Self::token_text_is(k, "마다"));
+            && (self.peek_kind_n_is(3, |k| Self::token_text_is(k, "마다"))
+                || (self.peek_kind_n_is(3, |k| self.is_hook_word(k, "마다"))
+                    && self.peek_kind_n_is(4, |k| matches!(k, TokenKind::LBrace))));
         if every_madi {
             return true;
         }
@@ -1187,8 +1313,8 @@ impl Parser {
         let numeric=if self.peek_kind_n_is(1,|k|matches!(k,TokenKind::Minus)){2}else{1};
         if !self.peek_kind_n_is(numeric,|k|matches!(k,TokenKind::Integer(_)|TokenKind::Float(_)))
             || !self.peek_kind_n_is(numeric+2,|k|matches!(k,TokenKind::RParen)) {return false;}
-        self.peek_kind_n_is(numeric+3,|k|Self::token_text_is(k,"마다"))
-            || (self.peek_kind_n_is(numeric+1,|k|Self::token_text_is(k,"마디"))
+        self.peek_kind_n_is(numeric+3,|k|self.is_hook_word(k,"마다"))
+            || (self.peek_kind_n_is(numeric+1,|k|self.is_hook_word(k,"마디"))
                 && self.peek_kind_n_is(numeric+3,|k|matches!(k,TokenKind::Ident(_)|TokenKind::Josa(_)|TokenKind::KwIlttae))
                 && self.peek_kind_n_is(numeric+4,|k|matches!(k,TokenKind::LBrace)))
     }
@@ -1204,13 +1330,24 @@ impl Parser {
                 HookKind::EveryMadi
             }
             TokenKind::Integer(value) => {
-                let interval=*value;
                 let number_span=self.current_span();
+                let interval=value.parse::<i64>().map_err(|_| ParseError {span:number_span,
+                    message:"E_PARSE_HOOK_EVERY_N_MADI_INTERVAL_INVALID: 마디 간격이 지원 범위를 넘었습니다".into()})?;
                 self.advance();
                 if interval<=0 {
                     return Err(ParseError{span:number_span,message:"E_PARSE_HOOK_EVERY_N_MADI_INTERVAL_INVALID: (N마디)마다에서 N은 양의 정수여야 합니다".into()});
                 }
-                if !Self::token_text_is(&self.current().kind,"마디") {
+                if self.j1_executable_type_roles {
+                    let (current, retired) = crate::dialect::changed_j1_term("마디")
+                        .expect("the J1 madi unit is registered in the dialect table");
+                    if Self::token_text_is(&self.current().kind, retired) {
+                        return Err(ParseError {
+                            span: self.current_span(),
+                            message: format!("E_J1_RETIRED_TERM: 「{retired}」は「{current}」に変わりました"),
+                        });
+                    }
+                }
+                if !self.is_hook_word(&self.current().kind,"마디") {
                     let span=self.current_span();
                     let unit=self.source.get(span.start..span.end).unwrap_or("");
                     return Err(ParseError{span,message:format!("E_PARSE_HOOK_EVERY_N_MADI_UNIT_UNSUPPORTED: (N마디)마다에서 단위는 `마디`만 허용됩니다: {unit}")});
@@ -1228,7 +1365,7 @@ impl Parser {
             _ => return Err(self.error("매마디 또는 N마디")),
         };
         self.expect(&TokenKind::RParen, ")")?;
-        if !Self::token_text_is(&self.current().kind,"마다") {
+        if !self.is_hook_word(&self.current().kind,"마다") {
             let span=self.current_span();
             let suffix=self.source.get(span.start..span.end).unwrap_or("");
             return Err(ParseError{span,message:format!("E_PARSE_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED: (N마디) 훅 접미는 `마다`만 허용됩니다: {suffix}")});
@@ -1250,23 +1387,11 @@ impl Parser {
     pub(super) fn parse_start_end_hook_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current_span();
         self.expect(&TokenKind::LParen, "(")?;
-        let kind = match &self.current().kind {
-            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "시작" => {
-                self.advance();
-                HookKind::Start
-            }
-            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "처음" => {
-                self.advance();
-                HookKind::Start
-            }
-            TokenKind::Ident(name) | TokenKind::Josa(name) if name == "끝" => {
-                self.advance();
-                HookKind::End
-            }
-            _ => return Err(self.error("시작 또는 끝")),
-        };
+        let kind = self.start_end_hook_kind(&self.current().kind)
+            .ok_or_else(|| self.error("시작 또는 끝"))?;
+        self.advance();
         self.expect(&TokenKind::RParen, ")")?;
-        if !Self::token_text_is(&self.current().kind, "할때") {
+        if !self.is_hook_word(&self.current().kind, "할때") {
             return Err(self.error("할때"));
         }
         self.advance();
@@ -1689,7 +1814,7 @@ impl Parser {
         }
     }
 
-    pub(super) fn peek_legacy_decl_block_name(&self) -> Option<&'static str> {
+    pub(super) fn legacy_decl_block_error(&self) -> Option<ParseError> {
         let Some(t0) = self.tokens.get(self.pos) else {
             return None;
         };
@@ -1699,15 +1824,77 @@ impl Parser {
         let Some(t1) = self.tokens.get(self.pos + 1) else {
             return None;
         };
+        if matches!(t1.kind, TokenKind::LBrace)
+            && self.tokens.get(self.pos + 3).is_some_and(|token| matches!(token.kind, TokenKind::Colon))
+        {
+            let matches_role = |word: &str, role: &str| {
+                word == role || self.j1_executable_type_roles
+                    && crate::dialect::j1_role_term(role).is_some_and(|(current, retired)| {
+                        word == current || retired == Some(word)
+                    })
+            };
+            let field = &self.tokens[self.pos + 2].raw;
+            if matches_role(name, "실행정책") && ["실행모드", "효과정책", "열림허용"].iter()
+                .any(|role| matches_role(field, role))
+            {
+                return Some(ParseError {
+                    span: self.current_span(),
+                    message: "E_EXEC_POLICY_MIGRATION_REQUIRED: 이전 실행정책 블록은 현행 실행계약으로 대체되었습니다. 현재 실행기의 기본 실행계약을 사용하려는 경우에만 이 블록을 지우세요".into(),
+                });
+            }
+        }
         if !matches!(t1.kind, TokenKind::Colon) {
             return None;
         }
+        if self.tokens.get(self.pos + 2).is_some_and(|token| matches!(token.kind, TokenKind::LBrace)) {
+            for role in ["함께:", "나란히:", "해보기:", "붙잡기:"] {
+                if role.strip_suffix(':') == Some(name.as_str()) {
+                    return Some(ParseError {
+                        span: self.current_span(),
+                        message: format!("E_V1_RESERVED_BLOCK_UNSUPPORTED: `{role}`는 예약된 블록 머릿말이며 아직 실행할 수 없습니다"),
+                    });
+                }
+                if self.j1_executable_type_roles {
+                    let (current, retired) = crate::dialect::j1_role_term(role)
+                        .expect("reserved block heading is in the dialect table");
+                    if retired.and_then(|word| word.strip_suffix(':')) == Some(name.as_str()) {
+                        let retired = retired.expect("matched retired heading");
+                        return Some(ParseError {
+                            span: self.current_span(),
+                            message: format!("E_J1_RETIRED_TERM: 「{retired}」は「{current}」に変わりました"),
+                        });
+                    }
+                    if current.strip_suffix(':') == Some(name.as_str()) {
+                        return Some(ParseError {
+                            span: self.current_span(),
+                            message: format!("E_V1_RESERVED_BLOCK_UNSUPPORTED: `{current}`는 예약된 블록 머릿말이며 아직 실행할 수 없습니다"),
+                        });
+                    }
+                }
+            }
+        }
+        if self.j1_executable_type_roles
+            && self.tokens.get(self.pos + 2)
+                .is_some_and(|token| matches!(token.kind, TokenKind::LBrace))
+            && ["그릇채비:", "붙박이마련:"].into_iter().any(|role| {
+                crate::dialect::j1_role_term(role)
+                    .and_then(|(word, _)| word.strip_suffix(':')) == Some(name.as_str())
+            })
+        {
+            return Some(ParseError {
+                span: self.current_span(),
+                message: format!(
+                    "宣言ブロックに「{name}:」は使えません。「채비 {{ 値:数 := 3. }}.」のように書いてください"
+                ),
+            });
+        }
         match name.as_str() {
-            "그릇채비" => Some("그릇채비"),
-            "붙박이마련" => Some("붙박이마련"),
-            "붙박이채비" => Some("붙박이채비"),
-            "바탕칸" => Some("바탕칸"),
-            "바탕칸표" => Some("바탕칸표"),
+            "그릇채비" | "붙박이마련" | "붙박이채비" | "바탕칸" | "바탕칸표" => Some(ParseError {
+                span: self.current_span(),
+                message: format!(
+                    "`{name}:`는 더 이상 허용하지 않습니다. 선언 블록은 `채비`만 사용합니다"
+                ),
+            }),
             _ => None,
         }
     }
@@ -1766,14 +1953,14 @@ impl Parser {
             }
             if self.check(&TokenKind::Define) {
                 self.advance();
-                value = Some(self.parse_expr()?);
+                value = Some(self.parse_declaration_initializer(&type_ref)?);
             } else if self.check(&TokenKind::Arrow) {
                 self.advance();
-                value = Some(self.parse_expr()?);
+                value = Some(self.parse_declaration_initializer(&type_ref)?);
             } else if self.check(&TokenKind::Equals) {
                 item_kind = DeclKind::Butbak;
                 self.advance();
-                value = Some(self.parse_expr()?);
+                value = Some(self.parse_declaration_initializer(&type_ref)?);
             }
             self.consume_decl_item_control_suffix_if_present()?;
             self.expect(&TokenKind::Dot, ".")?;
@@ -1844,7 +2031,7 @@ impl Parser {
             });
         }
         self.expect(&TokenKind::Define, ":=")?;
-        let value = self.parse_expr()?;
+        let value = self.parse_declaration_initializer(&type_ref)?;
         if let Some(span) = self.consume_keep_on_failure() {
             return Err(Self::conditional_rebinding_error(span));
         }
@@ -1859,6 +2046,47 @@ impl Parser {
             value,
             reaction: None,
         })
+    }
+
+    fn parse_declaration_initializer(&mut self, type_ref: &TypeRef) -> Result<Expr, ParseError> {
+        let TypeRef::Applied { name, args } = type_ref else { return self.parse_expr() };
+        let [element] = args.as_slice() else { return self.parse_expr() };
+        if self.source_epoch != SourceEpoch::V25
+            || crate::stdlib::canonicalize_type_alias(name) != "차림"
+        {
+            return self.parse_expr();
+        }
+
+        // Parentheses around the whole initializer do not add a value context.
+        // Do not pass the element type through an argument, selector or operator.
+        let start = self.pos;
+        let open = self.tokens[start..].iter().take_while(|token| token.kind == TokenKind::LParen).count();
+        let first = start + open;
+        let Some([word, left, right]) = self.tokens.get(first..first + 3) else { return self.parse_expr() };
+        if !matches!(&word.kind, TokenKind::Ident(name) if name == "차림")
+            || left.kind != TokenKind::LBracket || right.kind != TokenKind::RBracket
+        {
+            return self.parse_expr();
+        }
+        let end = first + 3 + open;
+        if !self.tokens.get(first + 3..end).is_some_and(|tokens|
+            tokens.iter().all(|token| token.kind == TokenKind::RParen))
+            || !self.tokens.get(end).is_some_and(|token| matches!(token.kind,
+                TokenKind::Dot | TokenKind::Question | TokenKind::Bang)
+                || matches!(token.name(), "매김" | "조건"))
+        {
+            return self.parse_expr();
+        }
+        if !concrete_empty_sequence_element(element, &self.schema_header_names, &self.sum_definitions) {
+            return self.parse_expr();
+        }
+        let span = self.to_ast_span(word.span).merge(&self.to_ast_span(right.span));
+        let group_span = (open > 0).then(||
+            self.to_ast_span(self.tokens[start].span).merge(&self.to_ast_span(self.tokens[end - 1].span)));
+        self.pos = end;
+        let mut expression = Expr::new(self.next_id(), span, ExprKind::CollectionConstructor { elements: Vec::new() });
+        expression.source_group_span = group_span;
+        Ok(expression)
     }
 
     pub(super) fn try_parse_reaction_provider(&mut self) -> Result<Option<Stmt>,ParseError> {
@@ -1878,7 +2106,7 @@ impl Parser {
         }
         let Some(end)=header_end else {return Ok(None)};
         let is_provider=self.tokens.get(end+2).is_some_and(|t|matches!(t.kind,TokenKind::Colon))
-            && self.tokens.get(end+3).is_some_and(|t|t.raw=="움직씨")
+            && self.tokens.get(end+3).is_some_and(|t|matches!(t.kind,TokenKind::KwUmjikssi))
             && self.tokens.get(end+4).is_some_and(|t|matches!(t.kind,TokenKind::LBrace));
         if !is_provider {return Ok(None)}
         if !self.in_imja_seed_body() {return Err(self.error("E_REACTION_OWNER: 반응 움직씨는 임자 정의 안에서만 선언합니다"));}
@@ -1890,10 +2118,37 @@ impl Parser {
         self.expect(&TokenKind::Colon,":")?;
         self.parse_seed_kind()?;
         self.expect(&TokenKind::LBrace,"{")?;
-        let alert_type=self.expect_ident("알림씨 이름")?.name().to_owned();
-        let particle=self.advance();
-        if !matches!(&particle.kind,TokenKind::Josa(josa) if josa=="을"||josa=="를") {
-            return Err(self.error("E_REACTION_REGISTRATION: 알림씨 뒤에는 을/를 받으면이 필요합니다"));
+        let mut alert_type=self.expect_ident("알림씨 이름")?.name().to_owned();
+        // RD-445 has a fixed object-particle role. The payload declaration
+        // supplies the only eligible alert name, even for forward definitions.
+        // Do not restore the lexer's suffix guessing for ordinary names.
+        let attached_alert = match &payload.type_ref {
+            TypeRef::Named(expected) if !self.j1_executable_type_roles
+                && Self::token_text_is(&self.current().kind,"받으면")
+                && ["을","를"].into_iter().any(|suffix| alert_type.strip_suffix(suffix)==Some(expected.as_str())) => Some(expected),
+            _ => None,
+        };
+        if let Some(expected)=attached_alert {
+            alert_type=expected.clone();
+        } else {
+            let explicit_j1_particle = self.j1_executable_type_roles && self.check(&TokenKind::Tilde);
+            if explicit_j1_particle {
+                self.advance();
+            }
+            let particle=self.advance();
+            let object_particle = matches!(&particle.kind, TokenKind::Josa(josa) if josa == "을" || josa == "를"
+                || (explicit_j1_particle
+                    && crate::dialect::j1_role_term("~을/~를")
+                        .and_then(|(term, _)| term.strip_prefix('~')) == Some(josa.as_str())));
+            if !object_particle {
+                if !self.j1_executable_type_roles {
+                    return Err(self.error("E_REACTION_REGISTRATION: 알림씨 뒤에는 을/를 받으면이 필요합니다"));
+                }
+                return Err(ParseError {
+                    span: self.to_ast_span(particle.span),
+                    message: "E_REACTION_REGISTRATION: 通知名の後に「~を 받으면」と書いてください".into(),
+                });
+            }
         }
         if !Self::token_text_is(&self.current().kind,"받으면") {return Err(self.error("E_REACTION_REGISTRATION: 받으면이 필요합니다"));}
         self.advance();self.expect(&TokenKind::RBrace,"}")?;
@@ -1948,8 +2203,9 @@ impl Parser {
         let mut branches = Vec::new();
         let mut else_body = None;
         loop {
-            if self.check(&TokenKind::KwAniramyeon) {
-                self.advance();
+            let possible_else = self.check(&TokenKind::KwAniramyeon)
+                || self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Colon));
+            if possible_else && self.consume_j1_statement_term(TokenKind::KwAniramyeon, "아니면")? {
                 self.expect(&TokenKind::Colon, ":")?;
                 else_body = Some(self.parse_body()?);
                 break;
@@ -2097,6 +2353,16 @@ impl Parser {
         }) {
             return false;
         }
+        if self.peek_kind_n_is(3, |kind| Self::token_text_is(kind, "낱낱에"))
+            && self.peek_kind_n_is(4, |kind| matches!(kind, TokenKind::KwDaehae))
+            && self.peek_kind_n_is(5, |kind| matches!(kind, TokenKind::Colon | TokenKind::LBrace))
+        { return true; }
+        if self.peek_kind_n_is(3, |kind| Self::token_text_is(kind, "중")) {
+            let offset = if self.peek_kind_n_is(4, |kind| Self::token_text_is(kind, "딱")) { 5 } else { 4 };
+            if self.peek_kind_n_is(offset, |kind| Self::token_text_is(kind, "하나가"))
+                && self.peek_kind_n_is(offset + 1, |kind| matches!(kind, TokenKind::Colon | TokenKind::LBrace))
+            { return true; }
+        }
         if self.peek_kind_n_is(
             3,
             |kind| matches!(kind, TokenKind::Ident(name) if name == "낱낱"),
@@ -2160,12 +2426,9 @@ impl Parser {
             None
         };
         self.expect(&TokenKind::RParen, ")")?;
+        self.split_foreach_call_relation();
         let iterable = self.parse_expr()?;
-        if let TokenKind::Josa(value) = &self.current().kind {
-            if value == "에" {
-                self.advance();
-            }
-        }
+        if Self::token_text_is(&self.current().kind, "에") { self.advance(); }
         self.expect(&TokenKind::KwDaehae, "대해")?;
         self.expect_colon_or_lbrace("대해 본문")?;
         self.enter_scope();
@@ -2190,7 +2453,102 @@ impl Parser {
         })
     }
 
+    // An explicit foreach head owns the final `에 대해` boundary. After
+    // parenthesized call arguments a registered callable can carry that
+    // grammatical particle; the neutral lexer no longer guesses its end.
+    // Preserve a declared complete callable name and the explicit `~에` form.
+    fn split_foreach_call_relation(&mut self) {
+        let mut depth = 0usize;
+        for index in self.pos..self.tokens.len() {
+            match self.tokens[index].kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
+                TokenKind::KwDaehae if depth == 0 => {
+                    if index < self.pos + 2 || !matches!(self.tokens[index - 2].kind, TokenKind::RParen)
+                        || !matches!(self.tokens.get(index + 1).map(|token| &token.kind), Some(TokenKind::Colon | TokenKind::LBrace))
+                    { return; }
+                    let token = self.tokens[index - 1].clone();
+                    let TokenKind::Ident(name) = &token.kind else { return; };
+                    let Some(base) = name.strip_suffix('에').filter(|base| !base.is_empty()) else { return; };
+                    if !token.raw.ends_with('에') { return; }
+                    let known = |name: &str| {
+                        self.registered_forms.contains_key(name) || self.registered_form_candidates.contains_key(name)
+                            || minimal_stdlib_sigs().iter().any(|sig| sig.name == crate::stdlib::canonicalize_stdlib_alias(name))
+                    };
+                    if !known(base) || known(name) || self.pattern_name_is_bound(name) { return; }
+                    let boundary = token.span.end - '에'.len_utf8();
+                    let mut callable = token.clone();
+                    callable.kind = TokenKind::Ident(base.into());
+                    callable.raw.truncate(token.raw.len() - '에'.len_utf8());
+                    callable.span.end = boundary;
+                    self.tokens[index - 1] = callable;
+                    // The relation is consumed by this foreach grammar; the
+                    // remaining `대해` is the explicit boundary token.
+                    return;
+                }
+                TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof if depth == 0 => return,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn is_attached_natural_foreach_head(&self) -> bool {
+        if !matches!(&self.current().kind, TokenKind::Ident(name)
+            if name.strip_suffix("마다").is_some_and(|base| !base.is_empty()))
+            || !self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::LBrace))
+        { return false; }
+        // A declaration with explicit alternate forms still owns its entire
+        // name when the matching brace is followed by the declaration colon.
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
+            match token.kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return !self.tokens.get(index + 1).is_some_and(|next| matches!(next.kind, TokenKind::Colon));
+                    }
+                }
+                TokenKind::Eof => break,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    // The short iteration head has a fixed grammar marker before its body.
+    // Keep the lexer neutral and identify that marker here, after definition
+    // heads have already been considered.
+    fn split_natural_foreach_head(&mut self) {
+        let mut index = self.pos;
+        loop {
+            let Some(token) = self.tokens.get(index) else { return; };
+            if !matches!(token.kind, TokenKind::Ident(_) | TokenKind::Josa(_)) { return; }
+            if self.tokens.get(index + 1).is_some_and(|next| matches!(next.kind, TokenKind::LBrace)) {
+                let Some(base) = token.raw.strip_suffix("마다").filter(|base| !base.is_empty()) else { return; };
+                let boundary = token.span.start + base.len();
+                let dialect = crate::dialect::DialectConfig::from_source(&self.source);
+                let name = dialect.canonicalize_keyword(base).unwrap_or(base);
+                if self.source_epoch == SourceEpoch::V25 && index == self.pos
+                    && !self.pattern_name_is_bound(name) && name == base
+                { return; }
+                let suffix = Token { kind: TokenKind::Josa("마다".into()), raw: "마다".into(),
+                    span: crate::lexer::Span::new(boundary, token.span.end) };
+                let value = Token { kind: TokenKind::Ident(name.into()), raw: name.into(),
+                    span: crate::lexer::Span::new(token.span.start, boundary) };
+                self.tokens[index] = value;
+                self.tokens.insert(index + 1, suffix);
+                return;
+            }
+            if !self.tokens.get(index + 1..index + 3).is_some_and(|tail|
+                matches!(tail[0].kind, TokenKind::Dot) && token.span.end == tail[0].span.start
+                    && tail[0].span.end == tail[1].span.start) { return; }
+            index += 2;
+        }
+    }
+
     pub(super) fn is_natural_foreach_start(&mut self) -> bool {
+        self.split_natural_foreach_head();
         let saved_pos = self.pos;
         let saved_nid = self.nid;
         let parsed = self.parse_expr();
@@ -2316,6 +2674,11 @@ impl Parser {
     }
 
     pub(super) fn parse_quantifier_kind(&mut self) -> Result<QuantifierKind, ParseError> {
+        if Self::token_text_is(&self.current().kind, "낱낱에") {
+            self.advance();
+            self.expect(&TokenKind::KwDaehae, "대해")?;
+            return Ok(QuantifierKind::ForAll);
+        }
         if matches!(&self.current().kind, TokenKind::Ident(name) if name == "낱낱") {
             self.advance();
             let token = self.advance();
@@ -2332,6 +2695,10 @@ impl Parser {
             self.advance();
             if matches!(&self.current().kind, TokenKind::Ident(name) if name == "딱") {
                 self.advance();
+                if Self::token_text_is(&self.current().kind, "하나가") {
+                    self.advance();
+                    return Ok(QuantifierKind::ExistsUnique);
+                }
                 let one = self.expect_ident("하나")?;
                 if one.raw != "하나" {
                     return Err(ParseError {
@@ -2347,6 +2714,10 @@ impl Parser {
                     });
                 }
                 return Ok(QuantifierKind::ExistsUnique);
+            }
+            if Self::token_text_is(&self.current().kind, "하나가") {
+                self.advance();
+                return Ok(QuantifierKind::Exists);
             }
             let one = self.expect_ident("하나")?;
             if one.raw != "하나" {
@@ -2371,4 +2742,52 @@ impl Parser {
         })
     }
 
+}
+
+fn concrete_empty_sequence_element(
+    element: &TypeRef,
+    schema_names: &HashSet<String>,
+    sums: &HashMap<String, Vec<SumBranchDecl>>,
+) -> bool {
+    let mut pending = vec![element];
+    while let Some(kind) = pending.pop() {
+        match kind {
+            TypeRef::Named(name) => {
+                if schema_names.contains(name) || sums.contains_key(name) {
+                    continue;
+                }
+                let canonical = crate::stdlib::canonicalize_type_alias(name);
+                if matches!(canonical, "수" | "값" | "차림" | "모음" | "짝맞춤" | "묶음") {
+                    return false;
+                }
+                if !crate::ordinary_callable::closed_non_callable_type(kind)
+                    && !matches!(canonical,
+                        "8셈수" | "보기값" | "보개시간값" | "장면요소값" | "장면값" |
+                        "으뜸보개관계값" | "겹보개관계값" | "곁보개관계값" | "돋보개관계값" |
+                        "보개관계값" | "보개짜임값" |
+                        crate::stdlib::source_snapshot::SNAPSHOT_TYPE |
+                        crate::stdlib::source_snapshot::RANGE_TYPE)
+                {
+                    return false;
+                }
+            }
+            TypeRef::Applied { name, args } => {
+                let canonical = crate::stdlib::canonicalize_type_alias(name);
+                match (canonical, args.as_slice()) {
+                    ("수", [TypeRef::Named(unit)]) if is_known_unit(unit) => {}
+                    ("차림" | "모음" | "있없" | "맺음", [_])
+                    | ("짝맞춤" | "맺음", [_, _]) => pending.extend(args),
+                    _ => return false,
+                }
+            }
+            TypeRef::Tuple(elements) => pending.extend(elements),
+            TypeRef::Tensor { element, .. } => pending.push(element),
+            TypeRef::Function { params, result } => {
+                pending.extend(params);
+                pending.push(result);
+            }
+            _ => return false,
+        }
+    }
+    true
 }

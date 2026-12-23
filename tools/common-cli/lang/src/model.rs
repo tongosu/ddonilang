@@ -1457,6 +1457,12 @@ impl<'a> Parser<'a> {
             None => (type_tokens, None),
         };
         let type_name = canonical_tokens(type_part);
+        if crate::stdlib::is_retired_integer_spelling(&type_name) {
+            let site = span_of(type_part);
+            return Err(error("E_INTEGER_MIGRATION_REQUIRED",
+                format!("'{type_name}'은 바른수에 통합되었습니다. 씨를 바른수로 명시적으로 옮겨 주세요."),
+                site.start, site.end));
+        }
         let unit = unit_part
             .map(compact_tokens)
             .filter(|text| !text.is_empty());

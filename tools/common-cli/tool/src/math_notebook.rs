@@ -6,7 +6,7 @@ use ddonirang_core::platform::NuriWorld;
 use ddonirang_core::{Fixed64, InputSnapshot, InputSource, UnitDim};
 use ddonirang_lang::runtime::Value;
 use num_rational::BigRational;
-use num_traits::{Signed, Zero};
+use num_traits::{One, Signed, Zero};
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -51,6 +51,15 @@ fn basis(v: &Value, dim: UnitDim) -> Result<i64, String> {
         // Existing minute unit is exactly 60 canonical seconds. Do not infer
         // an exact rational from arbitrary rounded Fixed64 unit values.
         Value::Unit(u) if dim == UnitDim::TIME && u.value == Fixed64::from_i64(60) => Ok(60),
+        // The current language supplies exact unit-bearing literals and
+        // arithmetic through ExactUnit. Compare their canonical magnitudes
+        // directly, without rounding them through the legacy Fixed64 carrier.
+        Value::ExactUnit(u) if u.dim() != dim => {
+            Err(fail("E_NOTEBOOK_DIMENSION", "단위 기준의 차원이 다릅니다"))
+        }
+        Value::ExactUnit(u) if u.magnitude().is_one() => Ok(1),
+        Value::ExactUnit(u) if dim == UnitDim::TIME
+            && u.magnitude() == &BigRational::from_integer(60.into()) => Ok(60),
         _ => Err(fail(
             "E_NOTEBOOK_UNIT_BASIS",
             "단위 기준은 정규 크기 1 또는 시간의 정확한 60초 기준이어야 합니다",
@@ -263,4 +272,44 @@ fn observe_output(out: DdnRunOutput, source: &str, path: &str, selection: Option
         "inputs":{"initial_position":quantity(&x0,amount_dim),"velocity":quantity(&velocity,rate_dim),"target":quantity(&target,amount_dim)},
         "normalization":{"length_basis":length_scale,"time_basis":time_scale,"velocity_basis":velocity_scale,"equation_left":lhs,"equation_right":rhs,
             "unit_dimension_schema":UnitDim::WIRE_SCHEMA_V2},"source_profile":"v1-core-v25"}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ddonirang_core::{exact_unit::ExactUnitValue, binary64::Binary64Value, UnitValue};
+
+    #[test]
+    fn notebook_unit_basis_preserves_exact_scale_and_dimension() {
+        let length = UnitDim::LENGTH;
+        let time = UnitDim::TIME;
+        let velocity = length.sub(time);
+        let volume = length.add(length).add(length);
+        let rate = volume.sub(time);
+        let exact = |numerator: i64, denominator: i64, dim| {
+            Value::ExactUnit(ExactUnitValue::from_canonical(
+                BigRational::new(numerator.into(), denominator.into()), dim,
+            ).unwrap())
+        };
+        for dim in [length, time, velocity, volume, rate] {
+            assert_eq!(basis(&exact(1, 1, dim), dim).unwrap(), 1);
+            let legacy = Value::Unit(UnitValue { value: Fixed64::from_i64(1), dim });
+            assert_eq!(basis(&legacy, dim).unwrap(), 1);
+        }
+        assert_eq!(basis(&exact(60, 1, time), time).unwrap(), 60);
+        assert_eq!(basis(&Value::Unit(UnitValue { value: Fixed64::from_i64(60), dim: time }), time).unwrap(), 60);
+        assert!(basis(&exact(1, 1, time), length).unwrap_err().starts_with("E_NOTEBOOK_DIMENSION:"));
+        assert!(basis(&Value::Unit(UnitValue { value: Fixed64::from_i64(1), dim: time }), length)
+            .unwrap_err().starts_with("E_NOTEBOOK_DIMENSION:"));
+        for (value, dim) in [
+            (exact(2, 1, length), length),
+            (exact(-1, 1, length), length),
+            (exact(60, 1, length), length),
+            (exact(100_000_000_001, 100_000_000_000, length), length),
+            (exact(6_000_000_000_001, 100_000_000_000, time), time),
+            (Value::Binary64(Binary64Value::from_exact(&BigRational::one(), length).unwrap()), length),
+        ] {
+            assert!(basis(&value, dim).unwrap_err().starts_with("E_NOTEBOOK_UNIT_BASIS:"));
+        }
+    }
 }

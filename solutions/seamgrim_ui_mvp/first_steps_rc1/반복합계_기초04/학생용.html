@@ -1,0 +1,88 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>학생용 · 반복</title><link rel="icon" href="data:,"><link rel="stylesheet" href="화면.css"><style>article{max-width:860px;margin:auto;padding:24px}article img{width:100%;height:auto}article pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f6f3;padding:14px}article table{table-layout:fixed}article a{color:#176354}h1{font-size:26px}h2{margin-top:28px}li{margin-bottom:8px}</style><article><nav><a href="../../ui/workbench/index.html">반복 실습</a></nav><h1>4. 반복</h1>
+<h2>배울 것</h2>
+<p>조건이 유지되는 동안 값을 누적하고, 반복을 끝낼 갱신을 찾는다.</p>
+<h2>선행</h2>
+<p>비교, 다시 놓기, 조건.</p>
+<p>추천 수준: 초등 고학년~성인 입문. 덧셈·비교·값을 다시 놓는 문장을 읽을 수 있으면 시작할 수 있습니다. 공식 교육과정 성취기준과의 매칭은 미확인입니다.</p>
+<p><a href="../../ui/workbench/index.html">실습 열기</a> · <a href="%EB%B0%98%EB%B3%B5%ED%95%A9%EA%B3%84.%EB%98%90%EB%8B%88">원문 내려받기</a> · <a href="%EA%B5%90%EC%82%AC%EC%9A%A9.html">교사용</a> · <a href="../%EC%A1%B0%EA%B1%B4%EA%B0%88%EB%9D%BC%EC%A7%80%EA%B8%B0_%EA%B8%B0%EC%B4%8803/%ED%95%99%EC%83%9D%EC%9A%A9.html">앞 차시</a></p>
+<h2>원문</h2>
+<pre><code class="language-ddn">차례 &lt;- 1.
+합계 &lt;- 0.
+{ 차례 &lt;= 5 }인 동안 {
+    합계 &lt;- 합계 + 차례.
+    차례 &lt;- 차례 + 1.
+}.
+합계 보여주기.
+(합계: 합계) 내보임.
+</code></pre>
+<p>차례를 1, 합계를 0으로 시작합니다. 차례가 5 이하인 동안 합계에 현재 차례를 더하고, 차례를 1 늘립니다. 더할 값과 반복을 끝낼 값이 차례라는 같은 이름으로 연결되어 있습니다. 이 수업의 값은 단위 없는 수이며 현실의 시간·운동을 모의한 것이 아닙니다.</p>
+<p>합계는 1, 3, 6, 10, 15로 변합니다. 기본 출력문은 반복 몸체 밖에 있으므로 마지막 15 한 번만 출력합니다. 중간 합계 다섯 개를 출력하는 프로그램과 구별합니다.</p>
+<p>차례를 늘리는 문장을 빼면 조건이 계속 참인 채 실행이 끝나지 않을 수 있습니다. 반복 조건과 진행 갱신을 한 쌍으로 읽습니다. 반복문을 쓰면 언젠가 알아서 끝난다는 뜻은 아닙니다. 이 갱신문은 유지하세요. 실행 중 멈춰야 한다면 멈춤을 누릅니다. 중지한 실행은 성공 결과가 아니며 원문을 확인하고 다시 직접 실행해야 합니다.</p>
+<h2>손으로 따라가기</h2>
+<table>
+<thead>
+<tr>
+<th>더할 차례</th>
+<th>더하기 전 합계</th>
+<th>더한 뒤 합계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>0</td>
+<td>1</td>
+</tr>
+<tr>
+<td>2</td>
+<td>1</td>
+<td>3</td>
+</tr>
+<tr>
+<td>3</td>
+<td>3</td>
+<td>6</td>
+</tr>
+<tr>
+<td>4</td>
+<td>6</td>
+<td>10</td>
+</tr>
+<tr>
+<td>5</td>
+<td>10</td>
+<td>15</td>
+</tr>
+</tbody>
+</table>
+<h2>기본 예상 출력</h2>
+<table>
+<thead>
+<tr>
+<th>출력</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>15</td>
+</tr>
+</tbody>
+</table>
+<h2>수정 과제</h2>
+<p>반복 조건의5를3으로 바꿉니다. 처음 차례1과 갱신문은 그대로 둡니다.</p>
+<pre><code class="language-ddn">차례 &lt;= 5
+</code></pre>
+<p>다음으로 고칩니다.</p>
+<pre><code class="language-ddn">차례 &lt;= 3
+</code></pre>
+<p>예상 출력: 6</p>
+<p>1+2+3=6입니다. 차례가4가 되면 조건이거짓이 되어 반복을 끝냅니다.</p>
+<h2>추가 과제</h2>
+<ul>
+<li>끝을1로 / 반복 한 번 / 1</li>
+<li>끝을0으로 / 처음부터거짓 / 0</li>
+</ul>
+<h2>흔한 실수</h2>
+<p>합계 갱신과 차례 갱신을 바꾸거나 지우면 실행 의미가 달라집니다. 종료되지 않으면 더 누르기 전에 원문 조건을 확인합니다.</p>
+<h2>셈그림에서 이어 하기</h2><p>## 셈그림에서 이어 하기</p><p>찾아보기 → 또니랑 배우기 → 한국어 입문 · 반복과 합계을 선택합니다. 같은 작업대에서 반복합계.또니의 원문을 읽고 명시 실행합니다. 위 수정 과제를 원문에 직접 적용한 뒤 다시 명시 실행하세요. 편집 직후의 이전 결과를 새 결과로 읽지 않습니다.</p><p>저장은 기존 Native 원문 보관 경로입니다. 저장 완료 표시를 확인하고 정상 종료한 뒤 같은 사용자·주소의 내 작업에서 다시 열어 명시 실행합니다. 원문 보관이며 세계 진행·과거 결과·학습 기록 복원이 아닙니다. 원문 파일 내려받기는 이와 별도입니다. 저장 실패 때 편집을 보존하고 JSON·ID·토큰을 직접 고치지 않습니다.</p><p>두 실행을 비교하려면 공용 수학 작업대에서 현재 원문을 읽고 명시 실행한 응답을 기록으로 남깁니다. 조건을 고친 뒤 새 명시 실행의 기록과 원문·응답을 함께 읽습니다. 별도 실습 사이트의 단추나 자동 비교 계산을 요구하지 않습니다.</p><p>현재 통합의 실제 브라우저 클릭·휴대폰·Human·독립제품판정·공개는 확인 전입니다. 기존 전용 실습의 기록은 이번 공용 제품 화면 검증으로 승계하지 않습니다.
+</p></article></html>

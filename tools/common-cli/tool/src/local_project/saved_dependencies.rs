@@ -79,7 +79,11 @@ pub(crate) fn verify_saved_dependency_supply_with_text(
     let saved=owned.sources().saved();
     let source=saved.source();
     let profile=project_source_profile(source,Some(&owned.project().source_profile)).map_err(error)?;
-    let graph=build_project_graph(source.clone()).map_err(error)?;
+    let graph = if installed_ddl {
+        build_project_graph_for_gaji(source.clone())
+    } else {
+        build_project_graph(source.clone())
+    }.map_err(error)?;
     if graph.gaji_aliases.is_empty() { return Err(missing("실제 외부 요구가 없는 입력을 의존 공급으로 바꾸지 않습니다")); }
     // Recompute from the exact in-memory closure, never disk/latest/network.
     let lock=build_project_gaji_lock(source.clone(),true).map_err(error)?;
@@ -126,7 +130,7 @@ pub(crate) fn verify_saved_dependency_supply_with_text(
         // cannot manufacture an export or an internal definition.
         let mut actual_public=BTreeSet::new();
         for head in graph.module_paths.values().filter(|head|head.starts_with(&format!("{}/ddn/",pin.path))) {
-            let directives=resolve_work_project_module_directives(source,head).map_err(error)?;
+            let directives=resolve_work_project_module_directives_in_graph(source,head,None,&graph).map_err(error)?;
             for export in directives.exports {
                 actual_public.insert((head.clone(),export.external_name,export.internal_name));
             }

@@ -2,26 +2,29 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::Zero;
 
-/// Maximum reduced numerator magnitude and positive denominator sizes for
-/// the v1.2 exact arithmetic profile.
-pub const V12_EXACT_COMPONENT_BITS: u64 = 256;
-
-pub fn within_exact_component_bits(value: &BigRational, bits: u64) -> bool {
-    value.numer().bits() <= bits && value.denom().bits() <= bits
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExactDecimalError {
     Syntax,
     ResourceLimit,
-    ValueLimit,
 }
 
-/// The caller selects the work and value limits for its numeric profile.
+/// The caller selects the source materialization envelope for its numeric profile.
+pub const STANDARD_EXACT_MATERIALIZATION_WORK: u64 = 100_000_000;
+
 pub struct ExactDecimalLimits {
     pub token_bytes: usize,
     pub decimal_power: u32,
-    pub component_bits: Option<u64>,
+    pub materialization_work: Option<u64>,
+}
+
+impl ExactDecimalLimits {
+    pub fn arbitrary_precision() -> Self {
+        Self {
+            token_bytes: STANDARD_EXACT_MATERIALIZATION_WORK as usize,
+            decimal_power: u32::MAX,
+            materialization_work: Some(STANDARD_EXACT_MATERIALIZATION_WORK),
+        }
+    }
 }
 
 /// Decode the original ASCII decimal spelling without rounding.
@@ -29,7 +32,7 @@ pub fn parse_exact_decimal(
     source: &str,
     limits: ExactDecimalLimits,
 ) -> Result<BigRational, ExactDecimalError> {
-    use ExactDecimalError::{ResourceLimit, Syntax, ValueLimit};
+    use ExactDecimalError::{ResourceLimit, Syntax};
 
     if source.len() > limits.token_bytes {
         return Err(ResourceLimit);
@@ -63,6 +66,18 @@ pub fn parse_exact_decimal(
     if power > limits.decimal_power {
         return Err(ResourceLimit);
     }
+    // The arbitrary-precision frontdoor admits materialization by an
+    // explicit conservative work estimate, not by reduced value bit width.
+    // Use a square of the input digits plus the requested scale as a
+    // conservative materialization estimate, including the source scan.
+    if let Some(limit) = limits.materialization_work {
+        let expanded_digits = (whole.len() as u64)
+            .saturating_add(fraction.len() as u64)
+            .saturating_add(u64::from(power));
+        let work = expanded_digits.saturating_mul(expanded_digits)
+            .saturating_add(source.len() as u64);
+        if work > limit { return Err(ResourceLimit); }
+    }
     let digits = [whole, fraction].concat();
     let mut numerator = BigInt::parse_bytes(digits.as_bytes(), 10).ok_or(Syntax)?;
     if negative {
@@ -76,12 +91,6 @@ pub fn parse_exact_decimal(
         BigRational::from_integer(numerator * BigInt::from(10).pow(power))
     };
 
-    if limits
-        .component_bits
-        .is_some_and(|bits| !within_exact_component_bits(&ratio, bits))
-    {
-        return Err(ValueLimit);
-    }
     Ok(ratio)
 }
 
@@ -93,11 +102,11 @@ fn ascii_digits(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn limits(component_bits: Option<u64>) -> ExactDecimalLimits {
+    fn limits() -> ExactDecimalLimits {
         ExactDecimalLimits {
             token_bytes: 128,
             decimal_power: 400,
-            component_bits,
+            materialization_work: None,
         }
     }
 
@@ -111,7 +120,7 @@ mod tests {
             ("-0e-400", 0, 1),
         ] {
             assert_eq!(
-                parse_exact_decimal(raw, limits(Some(256))),
+                parse_exact_decimal(raw, limits()),
                 Ok(BigRational::new(numerator.into(), denominator.into())),
                 "{raw}",
             );
@@ -119,39 +128,43 @@ mod tests {
     }
 
     #[test]
-    fn distinguishes_syntax_work_and_reduced_value_limits() {
+    fn arbitrary_precision_frontdoor_uses_materialization_work() {
+        let value = parse_exact_decimal("1e1025", ExactDecimalLimits::arbitrary_precision()).unwrap();
+        assert_eq!(value, BigRational::from_integer(BigInt::from(10).pow(1025)));
+        assert_eq!(parse_exact_decimal("1e100000000", ExactDecimalLimits::arbitrary_precision()),
+            Err(ExactDecimalError::ResourceLimit));
+    }
+
+    #[test]
+    fn distinguishes_syntax_and_work_without_a_reduced_value_limit() {
         use ExactDecimalError::*;
         for raw in [
             "", ".1", "1.", "1.2.3", "１.２", "1E2", "1e", "1e+", " 1", "1e−2",
         ] {
             assert_eq!(
-                parse_exact_decimal(raw, limits(Some(256))),
+                parse_exact_decimal(raw, limits()),
                 Err(Syntax),
                 "{raw}"
             );
         }
         for raw in ["0e-401", "0e9223372036854775808", "1e-9223372036854775808"] {
             assert_eq!(
-                parse_exact_decimal(raw, limits(Some(256))),
+                parse_exact_decimal(raw, limits()),
                 Err(ResourceLimit),
                 "{raw}"
             );
         }
         let token_limit = ExactDecimalLimits {
             token_bytes: 3,
-            ..limits(Some(256))
+            ..limits()
         };
         assert_eq!(parse_exact_decimal("0e00", token_limit), Err(ResourceLimit));
         for raw in ["1e77", "1e-77", "10e-78"] {
-            assert!(parse_exact_decimal(raw, limits(Some(256))).is_ok(), "{raw}");
+            assert!(parse_exact_decimal(raw, limits()).is_ok(), "{raw}");
         }
-        for raw in ["1e78", "1e-78", "1e-300"] {
-            assert_eq!(
-                parse_exact_decimal(raw, limits(Some(256))),
-                Err(ValueLimit),
-                "{raw}"
-            );
+        for raw in ["1e78", "1e-78", "1e100", "1e-100", "1e-300"] {
+            let value = parse_exact_decimal(raw, limits()).expect("materialization within the resource envelope");
+            assert!(value.numer().bits() > 256 || value.denom().bits() > 256, "{raw}");
         }
-        assert!(parse_exact_decimal("1e-300", limits(None)).is_ok());
     }
 }

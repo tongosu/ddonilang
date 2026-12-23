@@ -32,6 +32,8 @@ pub(crate) struct TupleSavedTypePlan {
     rows: BTreeMap<String, Binding>,
     writes: BTreeMap<NodeId, (String, NodeId)>,
     rejected: BTreeSet<String>,
+    integer_producers: BTreeMap<String, RecordFieldType>,
+    runtime_rejected: BTreeSet<String>,
 }
 
 impl TupleSavedTypePlan {
@@ -109,7 +111,9 @@ impl TupleSavedTypePlan {
                     // The existing DeclBlock evaluator sends every initialized
                     // item through set_resource, including the grouped items
                     // whose names are not in the lifecycle-prefix name set.
-                    if item.value.is_some() { result.write(item.id, &item.name, &binding); }
+                    if let Some(value) = &item.value {
+                        result.write_whole_value(item.id, &item.name, &binding, value, numeric);
+                    }
                     if let Some(expr) = &item.value { reject_nested_writes(expr, &mut result.rejected); }
                 },
                 Stmt::DerivedBinding {id,name,value,..}=>{
@@ -129,10 +133,12 @@ impl TupleSavedTypePlan {
                     if bindings.contains_key(name) { result.rejected.insert(name.clone()); }
                     let binding = Binding { root: *id, kind, equation:equation_type(value,&bindings) };
                     bindings.insert(name.clone(), binding.clone());
-                    if world_decls.contains(name) { result.write(*id, name, &binding); }
+                    if world_decls.contains(name) {
+                        result.write_whole_value(*id, name, &binding, value, numeric);
+                    }
                     reject_nested_writes(value, &mut result.rejected);
                 }
-                Stmt::Mutate { id, target, value, .. } => {
+                Stmt::Mutate { id, target, value, deferred, keep_on_failure, .. } => {
                     let Some(name) = root_name(target) else { continue; };
                     let expression = expression_type(value, &bindings, &call_results);
                     let equation=equation_type(value,&bindings);
@@ -143,13 +149,39 @@ impl TupleSavedTypePlan {
                     // A replacement preserves the root descriptor only when
                     // the selected positions have exactly the RHS descriptor.
                     let expected = expression_type(target, &bindings, &call_results);
-                    if binding.equation!=equation || (equation && !matches!(target.kind,ExprKind::Var(_))) || (!equation && (expression.is_none() || expected!=expression)) { result.rejected.insert(name.to_owned()); }
-                    result.write(*id, name, binding);
+                    let whole_value = matches!(target.kind, ExprKind::Var(_)) && !*deferred && keep_on_failure.is_none();
+                    let same_broad_producer = whole_value && result.matches_integer_producer(name, binding, value, numeric);
+                    if binding.equation!=equation || (equation && !matches!(target.kind,ExprKind::Var(_)))
+                        || (!equation && (expression.is_none() || expected!=expression)) {
+                        if same_broad_producer {
+                            result.runtime_rejected.insert(name.to_owned());
+                        } else {
+                            result.rejected.insert(name.to_owned());
+                        }
+                    }
+                    if whole_value {
+                        result.write_whole_value(*id, name, binding, value, numeric);
+                    } else {
+                        result.write(*id, name, binding);
+                    }
                     reject_nested_writes(value, &mut result.rejected);
+                }
+                Stmt::ForEach { item, iterable, body, .. }
+                    if numeric.is_some() && foreach_body_supported(body) => {
+                    result.record_foreach_writes(item, iterable, body, &bindings, &mut Vec::new(),
+                        world_decls, numeric.unwrap(), nominals);
+                }
+                Stmt::If { .. } if numeric.is_some() => {
+                    if let Some(nodes) = conditional_nodes(stmt) {
+                        result.record_conditional_writes(nodes, &bindings, numeric.unwrap());
+                    } else {
+                        reject_statement_writes(stmt, &mut result.rejected);
+                    }
                 }
                 Stmt::Hook {kind:ddonirang_lang::HookKind::EveryMadi,body,..}
                     if numeric.is_some() && body.stmts.iter().all(|stmt| match stmt {
                         Stmt::Mutate { .. } | Stmt::Show { .. } | Stmt::Inspect { .. } => true,
+                        Stmt::If { .. } => conditional_nodes(stmt).is_some(),
                         Stmt::Definition { name, type_ref: TypeRef::Named(kind), value, reaction: None, .. } =>
                             matches!(ddonirang_lang::stdlib::canonicalize_type_alias(kind), "바른수" | "나눔수")
                                 && matches!(value.kind, ExprKind::Literal(_) | ExprKind::Var(_))
@@ -161,8 +193,14 @@ impl TupleSavedTypePlan {
                     // alias or write the root. The numeric plan still has to
                     // prove both the assignment target and RHS at their sites.
                     for child in &body.stmts {
+                        if let Stmt::If { .. } = child {
+                            if let Some(nodes) = conditional_nodes(child) {
+                                result.record_conditional_writes(nodes, &bindings, numeric.unwrap());
+                                continue;
+                            }
+                        }
                         let mut supplied=false;
-                        if let Stmt::Mutate{id,target,value,deferred:false,..}=child {
+                        if let Stmt::Mutate{id,target,value,deferred:false,keep_on_failure,..}=child {
                             if let ExprKind::Var(name)=&target.kind {
                                 let target_kind = expression_type(target, &bindings, &call_results);
                                 let value_kind = expression_type(value, &bindings, &call_results);
@@ -170,7 +208,7 @@ impl TupleSavedTypePlan {
                                     && numeric.is_some_and(|plan| plan.implicit_world_hook_bindings.contains(id))
                                     && target_kind == value_kind
                                     && matches!(&target_kind, Some(RecordFieldType::Named { name })
-                                        if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "나눔수")
+                                        if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name), "바른수" | "나눔수"))
                                 {
                                     // This first write introduces the world slot; the admitted
                                     // numeric producer proves it is neither a local nor a capture.
@@ -178,15 +216,16 @@ impl TupleSavedTypePlan {
                                     bindings.insert(name.clone(), binding);
                                 }
                                 if let Some(binding)=bindings.get(name) {
-                                    let rational=matches!(&binding.kind,Some(RecordFieldType::Named{name})
-                                        if ddonirang_lang::stdlib::canonicalize_type_alias(name)=="나눔수");
+                                    let exact_number=matches!(&binding.kind,Some(RecordFieldType::Named{name})
+                                        if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name),"바른수" | "나눔수"));
                                     let root_owned = (binding.root == *id && numeric.is_some_and(|plan|
                                         plan.implicit_world_hook_bindings.contains(id)))
                                         || result.rows.get(name).is_some_and(|row| row.root == binding.root);
-                                    if rational && root_owned && !binding.equation
-                                        && target_kind == binding.kind
-                                        && value_kind == binding.kind {
-                                        result.write(*id,name,binding);
+                                    let same_broad_producer = keep_on_failure.is_none() && result.matches_integer_producer(name, binding, value, numeric);
+                                    let existing_write = exact_number && target_kind == binding.kind && value_kind == binding.kind;
+                                    if root_owned && !binding.equation && (same_broad_producer || existing_write) {
+                                        if same_broad_producer && !existing_write { result.runtime_rejected.insert(name.clone()); }
+                                        result.write_whole_value(*id,name,binding,value,numeric);
                                         reject_nested_writes(value,&mut result.rejected);
                                         supplied=true;
                                     }
@@ -199,21 +238,201 @@ impl TupleSavedTypePlan {
                 _ => reject_statement_writes(stmt, &mut result.rejected),
             }
         }
-        // Root bindings and the explicitly supplied rational tick writes above.
-        // Every other nested/dynamic write still invalidates the affected root.
+        // Root bindings and the explicitly supplied rational conditional/tick writes above.
+        // Every other possible world write still invalidates the affected root.
+        let result_places = owned_result_place_uses(program);
+        let empty_results = HashSet::new();
         for item in &program.items {
             let ddonirang_lang::TopLevelItem::SeedDef(seed) = item;
             if Some(seed.canonical_name.as_str()) == entry { continue; }
             if let Some(body) = &seed.body {
+                let local_results = seed.result_type.as_ref().and_then(|_| result_places.get(&(
+                    seed.canonical_name.as_str(), seed.span.start, seed.span.end,
+                ))).unwrap_or(&empty_results);
                 for stmt in &body.stmts {
-                    if !seed.is_relocated_top_level_setup(stmt){reject_statement_writes(stmt, &mut result.rejected);}
+                    if !seed.is_relocated_top_level_setup(stmt) {
+                        reject_writes(Scan::Stmt(stmt), &mut result.rejected, local_results);
+                    }
                 }
             }
         }
         result
     }
 
+    // Each nested collection iteration has its own numeric binding scope.
+    // Preserve the ancestor world owners, but do not issue a world owner for
+    // any active iteration item or for a declaration in a different branch.
+    fn record_foreach_writes<'a>(
+        &mut self,
+        item: &'a str,
+        iterable: &Expr,
+        body: &'a ddonirang_lang::ast::Body,
+        bindings: &BTreeMap<String, Binding>,
+        active_items: &mut Vec<&'a str>,
+        world_decls: &HashSet<String>,
+        numeric: &crate::numeric_constraint_plan::NumericConstraintPlan,
+        nominals: &BTreeMap<String, (u8, [u8; 32])>,
+    ) {
+        let mut loop_bindings = bindings.clone();
+        loop_bindings.remove(item);
+        active_items.push(item);
+        reject_nested_writes(iterable, &mut self.rejected);
+        for child in &body.stmts {
+            if let Stmt::ForEach { item, iterable, body, .. } = child {
+                self.record_foreach_writes(item, iterable, body, &loop_bindings,
+                    active_items, world_decls, numeric, nominals);
+                continue;
+            }
+            if let Stmt::If { .. } = child {
+                if let Some(nodes) = conditional_nodes(child) {
+                    self.record_conditional_writes(nodes, &loop_bindings, numeric);
+                    continue;
+                }
+            }
+            if let Stmt::Mutate { id, target, value, deferred: false, keep_on_failure: None, .. } = child {
+                if let ExprKind::Var(name) = &target.kind {
+                    if !active_items.contains(&name.as_str()) {
+                        if let Some(binding) = loop_bindings.get(name) {
+                            if self.matches_integer_producer(name, binding, value, Some(numeric)) {
+                                self.runtime_rejected.insert(name.clone());
+                                self.write_whole_value(*id, name, binding, value, Some(numeric));
+                                reject_nested_writes(value, &mut self.rejected);
+                                continue;
+                            }
+                        }
+                    }
+                    let kind = numeric.position_types.get(&target.id);
+                    let exact_number = matches!(kind, Some(RecordFieldType::Named { name })
+                        if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name), "바른수" | "나눔수"));
+                    if !active_items.contains(&name.as_str()) && exact_number
+                        && kind.is_some_and(|kind| resolve_nominal_type(kind, nominals) == *kind)
+                        && kind == numeric.position_types.get(&value.id) {
+                        let owner = crate::numeric_constraint_plan::BindingOwner { scope: body.id, declaration: *id };
+                        let new_root = !loop_bindings.contains_key(name) && !world_decls.contains(name)
+                            && numeric.bindings.get(&owner).is_some_and(|ty| matches!(ty,
+                                TypeRef::Named(name) if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name), "바른수" | "나눔수")));
+                        if new_root {
+                            let binding = Binding { root: *id, kind: kind.cloned(), equation: false };
+                            self.write(*id, name, &binding);
+                            loop_bindings.insert(name.clone(), binding);
+                            reject_nested_writes(value, &mut self.rejected);
+                            continue;
+                        }
+                        if let Some(binding) = loop_bindings.get(name) {
+                            if !binding.equation && binding.kind.as_ref() == kind
+                                && self.rows.get(name).is_some_and(|row| row.root == binding.root) {
+                                self.write(*id, name, binding);
+                                reject_nested_writes(value, &mut self.rejected);
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            reject_statement_writes(child, &mut self.rejected);
+        }
+        active_items.pop();
+    }
+
+    // A conditional may update an already-issued exact-number world slot or a
+    // position of a typed tuple. It cannot issue a new root, use a local
+    // shadow, or infer a type from the runtime value.
+    fn record_conditional_writes(
+        &mut self,
+        nodes: Vec<Scan<'_>>,
+        bindings: &BTreeMap<String, Binding>,
+        numeric: &crate::numeric_constraint_plan::NumericConstraintPlan,
+    ) {
+        for node in nodes {
+            let stmt = match node {
+                Scan::Expr(expr) => {
+                    reject_nested_writes(expr, &mut self.rejected);
+                    continue;
+                }
+                Scan::Stmt(stmt) => stmt,
+            };
+            if let Stmt::Mutate { id, target, value, deferred: false, keep_on_failure: None, .. } = stmt {
+                if let Some(root) = selection_root(target) {
+                    let ExprKind::Var(name) = &root.kind else { unreachable!("selection root is a variable") };
+                    if let Some(binding) = bindings.get(name) {
+                        if root.id == target.id && self.matches_integer_producer(name, binding, value, Some(numeric)) {
+                            self.runtime_rejected.insert(name.clone());
+                            self.write_whole_value(*id, name, binding, value, Some(numeric));
+                            reject_nested_writes(value, &mut self.rejected);
+                            continue;
+                        }
+                        let expected = numeric.position_types.get(&target.id);
+                        let exact_number = root.id == target.id
+                            && matches!(&binding.kind, Some(RecordFieldType::Named { name })
+                                if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name), "바른수" | "나눔수"));
+                        let tuple_selection = root.id != target.id
+                            && matches!(&binding.kind, Some(RecordFieldType::Tuple { .. }));
+                        if (exact_number || tuple_selection) && !binding.equation
+                            && self.rows.get(name).is_some_and(|row| row.root == binding.root)
+                            && numeric.position_types.get(&root.id) == binding.kind.as_ref()
+                            && expected.is_some()
+                            && expected == numeric.position_types.get(&value.id)
+                        {
+                            self.write(*id, name, binding);
+                            reject_nested_writes(target, &mut self.rejected);
+                            reject_nested_writes(value, &mut self.rejected);
+                            continue;
+                        }
+                    }
+                }
+            }
+            reject_statement_writes(stmt, &mut self.rejected);
+        }
+    }
+
+    // A broad declaration alone does not establish a numeric role. The
+    // admitted producer supplies a separate physical descriptor, and every
+    // possible whole-root write must preserve it. Unknown/nested writes
+    // revoke the proof through the existing rejection or write boundary.
+    fn integer_producer(binding: &Binding, value: &Expr,
+        numeric: Option<&crate::numeric_constraint_plan::NumericConstraintPlan>) -> Option<RecordFieldType> {
+        use crate::numeric_constraint_plan::NumericKind;
+        if binding.equation || !matches!(&binding.kind,
+            Some(RecordFieldType::Named { name }) if name == "값") { return None; }
+        let plan = numeric?;
+        let kind = if plan.literals.get(&value.id) == Some(&NumericKind::Integer) {
+            RecordFieldType::Named { name: "바른수".into() }
+        } else { plan.position_types.get(&value.id)?.clone() };
+        let mut pending = vec![&kind];
+        while let Some(item) = pending.pop() {
+            match item {
+                RecordFieldType::Named { name } if name == "바른수" => {},
+                RecordFieldType::Applied { name, args } if matches!((name.as_str(), args.len()),
+                    ("차림" | "모음", 1) | ("짝맞춤", 2)) => pending.extend(args),
+                _ => return None,
+            }
+        }
+        Some(kind)
+    }
+
+    fn matches_integer_producer(&self, name: &str, binding: &Binding, value: &Expr,
+        numeric: Option<&crate::numeric_constraint_plan::NumericConstraintPlan>) -> bool {
+        self.rows.get(name).is_some_and(|row| row.root == binding.root)
+            && self.integer_producers.get(name).is_some_and(|expected|
+                Self::integer_producer(binding, value, numeric).as_ref() == Some(expected))
+    }
+
+    fn write_whole_value(&mut self, site: NodeId, name: &str, binding: &Binding,
+        value: &Expr, numeric: Option<&crate::numeric_constraint_plan::NumericConstraintPlan>) {
+        let candidate = Self::integer_producer(binding, value, numeric);
+        let retain = match self.rows.get(name) {
+            None => true,
+            Some(row) => row.root == binding.root && candidate.is_some()
+                && candidate.as_ref() == self.integer_producers.get(name),
+        };
+        self.write(site, name, binding);
+        if retain {
+            if let Some(kind) = candidate { self.integer_producers.insert(name.to_owned(), kind); }
+        }
+    }
+
     fn write(&mut self, site: NodeId, name: &str, binding: &Binding) {
+        if self.rows.contains_key(name) { self.integer_producers.remove(name); }
         if let Some(previous) = self.rows.get(name) {
             if previous.root != binding.root || previous.kind != binding.kind || previous.equation!=binding.equation { self.rejected.insert(name.to_owned()); }
         } else { self.rows.insert(name.to_owned(), binding.clone()); }
@@ -231,8 +450,19 @@ impl TupleSavedTypePlan {
             tag==name && self.rows.get(name).is_some_and(|binding|binding.root==*root))
     }
     pub(crate) fn expected(&self, name: &str) -> Option<&RecordFieldType> {
+        if self.runtime_rejected.contains(name) { return None; }
+        self.storage_expected(name)
+    }
+
+    // A physical representation proof does not authorize a new runtime write.
+    pub(crate) fn storage_expected(&self, name: &str) -> Option<&RecordFieldType> {
         if self.rejected.contains(name) || self.rejected.contains("*") { return None; }
         self.rows.get(name)?.kind.as_ref()
+    }
+
+    pub(crate) fn integer_storage_kind(&self, name: &str) -> Option<&RecordFieldType> {
+        let declared = self.storage_expected(name)?;
+        Some(self.integer_producers.get(name).unwrap_or(declared))
     }
 
     pub(crate) fn for_write(&self, site: NodeId, name: &str) -> Option<&RecordFieldType> {
@@ -243,25 +473,30 @@ impl TupleSavedTypePlan {
     }
 }
 
-fn root_name(mut expr: &Expr) -> Option<&str> {
+fn selection_root(mut expr: &Expr) -> Option<&Expr> {
     loop { match &expr.kind {
-        ExprKind::Var(name) => return Some(name),
+        ExprKind::Var(_) => return Some(expr),
         ExprKind::SelectionPlace { target, .. } => expr = target,
         ExprKind::MultiAxisSelection(selection) => expr = &selection.target,
         _ => return None,
     } }
 }
 
-pub(crate) fn expression_type_from_owners(expr: &Expr, bindings: BTreeMap<String, RecordFieldType>, call_results: &BTreeMap<String, Option<RecordFieldType>>) -> Option<RecordFieldType> {
+fn root_name(expr: &Expr) -> Option<&str> {
+    let ExprKind::Var(name) = &selection_root(expr)?.kind else { return None; };
+    Some(name)
+}
+
+pub(crate) fn expression_type_from_owners(expr: &Expr, bindings: BTreeMap<String, RecordFieldType>, call_results: &BTreeMap<String, Option<RecordFieldType>>, epoch: ddonirang_lang::SourceEpoch) -> Option<RecordFieldType> {
     let bindings = bindings.into_iter().map(|(name, kind)| (name, Binding { root: 0, kind: Some(kind), equation:false })).collect();
-    expression_type_inner(expr, &bindings, call_results, true)
+    expression_type_inner(expr, &bindings, call_results, true, epoch)
 }
 
 fn expression_type(expr: &Expr, bindings: &BTreeMap<String, Binding>, call_results: &BTreeMap<String, Option<RecordFieldType>>) -> Option<RecordFieldType> {
-    expression_type_inner(expr, bindings, call_results, false)
+    expression_type_inner(expr, bindings, call_results, false, ddonirang_lang::SourceEpoch::PreV25)
 }
 
-fn expression_type_inner(expr: &Expr, bindings: &BTreeMap<String, Binding>, call_results: &BTreeMap<String, Option<RecordFieldType>>, preserve_negated_owner: bool) -> Option<RecordFieldType> {
+fn expression_type_inner(expr: &Expr, bindings: &BTreeMap<String, Binding>, call_results: &BTreeMap<String, Option<RecordFieldType>>, preserve_negated_owner: bool, epoch: ddonirang_lang::SourceEpoch) -> Option<RecordFieldType> {
     enum Job<'a> { Expr(&'a Expr), Tuple(usize), Infix(&'a str), Select(&'a [TensorAxisSelector]), Index(&'a Expr) }
     let mut pending = vec![Job::Expr(expr)];
     let mut built = Vec::<RecordFieldType>::new();
@@ -340,7 +575,7 @@ fn expression_type_inner(expr: &Expr, bindings: &BTreeMap<String, Binding>, call
                         built.push(RecordFieldType::Tuple { items: items.get(start..end)?.to_vec() });
                     }
                     TensorAxisSelector::Index(index) => {
-                        let position = crate::source_analysis::static_tuple_index(index)?;
+                        let position = crate::source_analysis::static_tuple_index(index, epoch)?;
                         built.push(items.get(position)?.clone());
                     }
                     TensorAxisSelector::Full => return None,
@@ -349,7 +584,7 @@ fn expression_type_inner(expr: &Expr, bindings: &BTreeMap<String, Binding>, call
             Job::Index(index) => {
                 let kind = built.pop()?;
                 let RecordFieldType::Tuple { items } = &kind else { return None; };
-                let position = crate::source_analysis::static_tuple_index(index)?;
+                let position = crate::source_analysis::static_tuple_index(index, epoch)?;
                 built.push(items.get(position)?.clone());
             }
         }
@@ -358,10 +593,67 @@ fn expression_type_inner(expr: &Expr, bindings: &BTreeMap<String, Binding>, call
     built.pop()
 }
 
+// The parser's compilation-local lexical facts distinguish a callable's
+// own result place from an equally spelled world slot. Do not issue a saved
+// resource owner for a result write, or borrow a result of another callable.
+fn owned_result_place_uses(program: &CanonProgram) -> BTreeMap<(&str, usize, usize), HashSet<NodeId>> {
+    use ddonirang_lang::name_resolution::{BindingState, DefinitionKind};
+    let mut places = BTreeMap::<_, HashSet<_>>::new();
+    if let Some(facts) = program.origin.name_resolution() {
+        for usage in facts.uses() {
+            let BindingState::Final(key) = usage.state() else { continue; };
+            let Some(definition) = facts.definition(*key) else { continue; };
+            if definition.kind() != DefinitionKind::ResultPlace { continue; }
+            let Some(callable) = definition.owner_callable().and_then(|key| facts.definition(key)) else { continue; };
+            if callable.kind() != DefinitionKind::Callable { continue; }
+            let span = callable.syntax_span();
+            places.entry((callable.name(), span.start, span.end)).or_default().insert(usage.node());
+        }
+    }
+    places
+}
+
 enum Scan<'a> { Expr(&'a Expr), Stmt(&'a Stmt) }
-fn reject_nested_writes(expr: &Expr, rejected: &mut BTreeSet<String>) { reject_writes(Scan::Expr(expr), rejected); }
-fn reject_statement_writes(stmt: &Stmt, rejected: &mut BTreeSet<String>) { reject_writes(Scan::Stmt(stmt), rejected); }
-fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>) {
+// Traverse only control flow with no declarations or other sources of local
+// shadowing. Both branches must prove the same admitted root-write contract.
+fn conditional_nodes(stmt: &Stmt) -> Option<Vec<Scan<'_>>> {
+    let mut pending = vec![stmt];
+    let mut nodes = Vec::new();
+    while let Some(stmt) = pending.pop() {
+        match stmt {
+            Stmt::If { condition, then_body, else_body, .. } => {
+                nodes.push(Scan::Expr(condition));
+                if let Some(body) = else_body {
+                    pending.extend(body.stmts.iter().rev());
+                }
+                pending.extend(then_body.stmts.iter().rev());
+            }
+            Stmt::Mutate { .. } | Stmt::Show { .. } | Stmt::Inspect { .. } => {
+                nodes.push(Scan::Stmt(stmt));
+            }
+            _ => return None,
+        }
+    }
+    Some(nodes)
+}
+// This only extends the former direct loop whitelist to nested iterations
+// and the existing declaration-free conditional contract. Any other body
+// still takes the conservative rejection path for the entire write set.
+fn foreach_body_supported(body: &ddonirang_lang::ast::Body) -> bool {
+    let mut pending: Vec<_> = body.stmts.iter().collect();
+    while let Some(stmt) = pending.pop() {
+        match stmt {
+            Stmt::ForEach { body, .. } => pending.extend(body.stmts.iter()),
+            Stmt::If { .. } if conditional_nodes(stmt).is_some() => {},
+            Stmt::Mutate { .. } | Stmt::Show { .. } | Stmt::Inspect { .. } | Stmt::Expr { .. } => {},
+            _ => return false,
+        }
+    }
+    true
+}
+fn reject_nested_writes(expr: &Expr, rejected: &mut BTreeSet<String>) { reject_writes(Scan::Expr(expr), rejected, &HashSet::new()); }
+fn reject_statement_writes(stmt: &Stmt, rejected: &mut BTreeSet<String>) { reject_writes(Scan::Stmt(stmt), rejected, &HashSet::new()); }
+fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>, local_results: &HashSet<NodeId>) {
     let mut pending = vec![root];
     while let Some(job) = pending.pop() {
         let stmt = match job {
@@ -390,12 +682,16 @@ fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>) {
             Scan::Stmt(stmt) => stmt,
         };
         match stmt {
-            Stmt::Mutate { target, value, .. } => {
-                if let Some(name) = root_name(target) { rejected.insert(name.to_owned()); }
+            Stmt::Mutate { target, value, deferred, .. } => {
+                if *deferred || !matches!(target.kind, ExprKind::Var(_)) || !local_results.contains(&target.id) {
+                    if let Some(name) = root_name(target) { rejected.insert(name.to_owned()); }
+                }
                 pending.push(Scan::Expr(value));
             }
             Stmt::ResultFlow { destination, producer, .. } => {
-                if let Some(name) = root_name(destination) { rejected.insert(name.to_owned()); }
+                if !matches!(destination.kind, ExprKind::Var(_)) || !local_results.contains(&destination.id) {
+                    if let Some(name) = root_name(destination) { rejected.insert(name.to_owned()); }
+                }
                 pending.push(Scan::Expr(producer));
             }
             Stmt::If { condition, then_body, else_body, .. } => {

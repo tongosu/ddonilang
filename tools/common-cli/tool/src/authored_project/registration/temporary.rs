@@ -15,7 +15,7 @@ pub(super) struct TemporarySourceActivation {
 }
 
 enum TemporaryProvenance {
-    Direct { removed_header_bytes: usize },
+    Direct { removed_header_bytes: usize, j1_profile: Option<ddonirang_lang::ddl::CheckedJ1Profile> },
     Linked(Arc<crate::local_project::LinkedEntrySource>),
 }
 
@@ -71,7 +71,7 @@ impl TemporarySourceActivation {
 
     pub(super) fn j1_profile(&self) -> Option<ddonirang_lang::ddl::CheckedJ1Profile> {
         match &self.provenance {
-            TemporaryProvenance::Direct { .. } => None,
+            TemporaryProvenance::Direct { j1_profile, .. } => *j1_profile,
             TemporaryProvenance::Linked(link) => link.j1_profile(),
         }
     }
@@ -229,7 +229,7 @@ impl RegistrationSourceView for TemporarySourceActivation {
     fn original_span(&self,span:Span)->Result<(String,Span),String>{
         let removed = match &self.provenance {
             TemporaryProvenance::Linked(link) => return link.original_span(span).map_err(|e| fail(&e)),
-            TemporaryProvenance::Direct { removed_header_bytes } => *removed_header_bytes,
+            TemporaryProvenance::Direct { removed_header_bytes, .. } => *removed_header_bytes,
         };
         let start=span.start.checked_add(removed).ok_or_else(||fail("원문 범위 초과"))?;
         let end=span.end.checked_add(removed).ok_or_else(||fail("원문 범위 초과"))?;
@@ -319,7 +319,7 @@ impl TemporaryRegisteredSource {
             occurrences: occurrences.into_iter().map(|row| (path.clone(), row)).collect(),
             declarations: declarations.into_iter().map(|seed| (path.clone(), seed)).collect(),
             checked_program: Arc::new(canonical.clone()),
-            provenance: TemporaryProvenance::Direct { removed_header_bytes },
+            provenance: TemporaryProvenance::Direct { removed_header_bytes, j1_profile: program.source_j1_profile() },
         }, identities))
     }
     pub(crate) fn bind_constructors(&self,program:&CanonProgram)->Result<BTreeMap<NodeId,ResolvedConstructorV1>,String>{

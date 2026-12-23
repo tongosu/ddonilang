@@ -18,6 +18,7 @@ tools/common-cli/core/src/capability.rs
 tools/common-cli/core/src/commit_canon.rs
 tools/common-cli/core/src/deterministic_mix.rs
 tools/common-cli/core/src/engine.rs
+tools/common-cli/core/src/exact_number.rs
 tools/common-cli/core/src/exact_unit.rs
 tools/common-cli/core/src/external_boundary.rs
 tools/common-cli/core/src/fixed64.rs
@@ -68,6 +69,7 @@ tools/common-cli/lang/src/dialect.rs
 tools/common-cli/lang/src/dialect_keywords_v8.tsv
 tools/common-cli/lang/src/execution_mode.rs
 tools/common-cli/lang/src/frontdoor.rs
+tools/common-cli/lang/src/j1_basic_registration.rs
 tools/common-cli/lang/src/lexer.rs
 tools/common-cli/lang/src/lib.rs
 tools/common-cli/lang/src/mathematical_set.rs
@@ -90,10 +92,12 @@ tools/common-cli/lang/src/parser/progression_particles.rs
 tools/common-cli/lang/src/parser/statements.rs
 tools/common-cli/lang/src/proof_authoring.rs
 tools/common-cli/lang/src/proof_authoring/card.rs
+tools/common-cli/lang/src/recursion_contract.rs
 tools/common-cli/lang/src/regex_ir.rs
 tools/common-cli/lang/src/runtime.rs
 tools/common-cli/lang/src/runtime/static_png_assets.rs
 tools/common-cli/lang/src/runtime/static_png_assets_r1.json
+tools/common-cli/lang/src/runtime/storage_producer.rs
 tools/common-cli/lang/src/source_coordinate.rs
 tools/common-cli/lang/src/source_types.rs
 tools/common-cli/lang/src/state_machine_spec.rs
@@ -117,7 +121,10 @@ tools/common-cli/lang/src/work_root.rs
 tools/common-cli/numeric/Cargo.toml
 tools/common-cli/numeric/src/binary64_conversion.rs
 tools/common-cli/numeric/src/deterministic_rng.rs
+tools/common-cli/numeric/src/exact_components.rs
 tools/common-cli/numeric/src/exact_decimal.rs
+tools/common-cli/numeric/src/exact_statistics.rs
+tools/common-cli/numeric/src/exact_work.rs
 tools/common-cli/numeric/src/lib.rs
 tools/common-cli/numeric/src/linear_interval.rs
 tools/common-cli/numeric/src/rational_display.rs
@@ -210,6 +217,7 @@ tools/common-cli/tool/src/ddn_runtime/lifecycle_execution.rs
 tools/common-cli/tool/src/ddn_runtime/numeric_analysis.rs
 tools/common-cli/tool/src/ddn_runtime/numeric_values.rs
 tools/common-cli/tool/src/ddn_runtime/parse_error_display.rs
+tools/common-cli/tool/src/ddn_runtime/paused_view.rs
 tools/common-cli/tool/src/ddn_runtime/persistent_dependencies.rs
 tools/common-cli/tool/src/ddn_runtime/phase_diagnostics.rs
 tools/common-cli/tool/src/ddn_runtime/piecewise_calculation.rs
@@ -218,6 +226,7 @@ tools/common-cli/tool/src/ddn_runtime/relation_endpoints.rs
 tools/common-cli/tool/src/ddn_runtime/runner_execution.rs
 tools/common-cli/tool/src/ddn_runtime/saved_program_rebuild.rs
 tools/common-cli/tool/src/ddn_runtime/signal_execution.rs
+tools/common-cli/tool/src/ddn_runtime/slice_source.rs
 tools/common-cli/tool/src/ddn_runtime/source_position.rs
 tools/common-cli/tool/src/ddn_runtime/source_snapshot_calls.rs
 tools/common-cli/tool/src/ddn_runtime/source_validation.rs
@@ -300,8 +309,14 @@ tools/common-cli/tool/src/manipulation_input.rs
 tools/common-cli/tool/src/math_notebook.rs
 tools/common-cli/tool/src/model_runtime.rs
 tools/common-cli/tool/src/model_runtime/event_batch.rs
+tools/common-cli/tool/src/model_runtime/exact_projection.rs
+tools/common-cli/tool/src/model_runtime/exact_slice.rs
+tools/common-cli/tool/src/model_runtime/preparation.rs
+tools/common-cli/tool/src/model_runtime/slice_archive.rs
 tools/common-cli/tool/src/model_runtime/source_session.rs
 tools/common-cli/tool/src/model_runtime/time_model.rs
+tools/common-cli/tool/src/model_runtime/time_model/preparation.rs
+tools/common-cli/tool/src/model_runtime/time_model/projection.rs
 tools/common-cli/tool/src/module_directive_analysis.rs
 tools/common-cli/tool/src/name_binding.rs
 tools/common-cli/tool/src/name_binding/final_bindings.rs
@@ -372,6 +387,7 @@ tools/common-cli/tool/src/runtime_surface/native_source_world/logical.rs
 tools/common-cli/tool/src/runtime_surface/native_source_world/recording_finish.rs
 tools/common-cli/tool/src/runtime_surface/native_source_world/restart.rs
 tools/common-cli/tool/src/runtime_surface/native_table_history.rs
+tools/common-cli/tool/src/runtime_surface/ordinary_madi_archive.rs
 tools/common-cli/tool/src/runtime_surface/view_projection.rs
 tools/common-cli/tool/src/safety_workflow.rs
 tools/common-cli/tool/src/saved_definition_identity.rs

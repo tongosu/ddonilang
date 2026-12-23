@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중급 11장 | 같은 변환을 식·표·그림으로 읽기</title>
+<style>
+body { max-width: 42rem; margin: auto; padding: 1rem; color: #192722; background: #fff; font: 1rem/1.7 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; line-height: 1.3; } h2 { font-size: 1.15rem; }
+textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+a { color: #075455; text-underline-offset: .2em; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+th,td { padding: .25rem; border: 1px solid #b9c9c1; text-align: left; }
+td input { width: 100%; box-sizing: border-box; font: inherit; }
+code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius: 4px; }
+</style>
+<main>
+<h1>같은 변환을 식·표·그림으로 읽기</h1>
+<section id="chapter-goal">
+<h2>이 장에서 만드는 것</h2>
+<p>입력 점의 두 수로 행렬의 두 열을 한 번씩 곱해 더하는 계산을 원문으로 씁니다. 행렬의 한 칸(나칸)만 바꿔 두 몫과 최종점이 어떻게 달라지는지 봅니다.</p>
+<pre><code>채비 { 가칸:셈수 := 1.0. 나칸:셈수 := 1.0. 다칸:셈수 := 0.0. 라칸:셈수 := 1.0.
+  입력가로:셈수 := 1.0. 입력세로:셈수 := 1.0. }.
+(첫칸:셈수,둘째칸:셈수,가로:셈수,세로:셈수) 성분:셈수:셈씨 := { 성분 &lt;- 첫칸 * 가로 + 둘째칸 * 세로. }.
+(가칸 * 입력가로) 보여주기.
+(다칸 * 입력가로) 보여주기.
+(나칸 * 입력세로) 보여주기.
+(라칸 * 입력세로) 보여주기.
+((가칸,나칸,입력가로,입력세로) 성분) 보여주기.
+((다칸,라칸,입력가로,입력세로) 성분) 보여주기.</code></pre>
+<p>실행 결과: <samp>1, 0, 1, 1, 2, 1</samp></p>
+<p>여섯 출력은 첫 몫의 가로·세로, 둘째 몫의 가로·세로, 최종점의 가로·세로입니다. 첫 몫 (1, 0)과 둘째 몫 (1, 1)을 더해 최종점 (2, 1)이 됩니다.</p>
+</section>
+<section id="chapter-steps">
+<h2>단계별 풀이</h2>
+<h3>1단계. 두 몫과 최종점 계산하기</h3>
+<p>첫 몫은 첫 열 (가칸, 다칸)에 입력가로를 곱한 것이고, 둘째 몫은 둘째 열 (나칸, 라칸)에 입력세로를 곱한 것입니다. 셈씨 <code>성분</code>은 <code>첫칸 * 가로 + 둘째칸 * 세로</code>로 두 몫을 더한 한 성분을 냅니다. 실습 원문의 <code>선형.성분</code>도 같은 계산입니다.</p>
+<h3>2단계. 나칸만 0으로 바꾸기</h3>
+<pre><code>채비 { 가칸:셈수 := 1.0. 나칸:셈수 := 0.0. 다칸:셈수 := 0.0. 라칸:셈수 := 1.0.
+  입력가로:셈수 := 1.0. 입력세로:셈수 := 1.0. }.
+(첫칸:셈수,둘째칸:셈수,가로:셈수,세로:셈수) 성분:셈수:셈씨 := { 성분 &lt;- 첫칸 * 가로 + 둘째칸 * 세로. }.
+(가칸 * 입력가로) 보여주기.
+(다칸 * 입력가로) 보여주기.
+(나칸 * 입력세로) 보여주기.
+(라칸 * 입력세로) 보여주기.
+((가칸,나칸,입력가로,입력세로) 성분) 보여주기.
+((다칸,라칸,입력가로,입력세로) 성분) 보여주기.</code></pre>
+<p>실행 결과: <samp>1, 0, 0, 1, 1, 1</samp></p>
+<p>첫 몫은 (1, 0) 그대로이고, 둘째 몫이 (1, 1)에서 (0, 1)로, 최종점이 (2, 1)에서 (1, 1)로 바뀝니다. 나칸은 둘째 몫의 가로에만 쓰이기 때문입니다.</p>
+<h3>3단계. 두 변환의 순서 바꾸기</h3>
+<pre><code>시작가로 := 1.
+시작세로 := 0.5.
+
+나먼저_중간가로 := 2 * 시작가로.
+나먼저_끝가로 := 나먼저_중간가로 + 시작세로.
+가먼저_중간가로 := 시작가로 + 시작세로.
+가먼저_끝가로 := 2 * 가먼저_중간가로.
+
+"나를 먼저 할 때: 중간 가로, 끝 가로" 보여주기.
+나먼저_중간가로 보여주기.
+나먼저_끝가로 보여주기.
+"가를 먼저 할 때: 중간 가로, 끝 가로" 보여주기.
+가먼저_중간가로 보여주기.
+가먼저_끝가로 보여주기.
+"두 순서 모두 끝 세로" 보여주기.
+시작세로 보여주기.</code></pre>
+<p>실행 결과: <samp>나를 먼저 할 때: 중간 가로, 끝 가로, 2, 2.5, 가를 먼저 할 때: 중간 가로, 끝 가로, 1.5, 3, 두 순서 모두 끝 세로, 0.5</samp></p>
+<p>선택 활동의 원문입니다. 시작점은 (1, 0.5)입니다. 나(가로 두 배)를 먼저 하면 끝 가로가 2.5이고, 가(가로에 세로 더하기)를 먼저 하면 3입니다. 가를 먼저 하면 더해진 세로 0.5까지 두 배가 되기 때문입니다. 세로는 두 순서 모두 0.5입니다.</p>
+</section>
+<section id="chapter-think">
+<h2>생각해 볼 것</h2>
+<ol>
+<li>입력이 (1, 0)이면 나칸을 1에서 0으로 바꿔도 출력이 달라질까요? 둘째 열에 곱해지는 수를 근거로 설명해 보세요.</li>
+<li>나칸이 1이고 입력이 (0, 2)이면 두 몫과 최종점은 얼마일까요? 그림에는 왜 화살표가 하나만 보일까요?</li>
+<li>3단계에서 <code>시작세로</code>만 0으로 바꾸면 두 순서의 끝 가로는 어떻게 될까요?</li>
+</ol>
+</section>
+<p>입력 점은 (1, 1)입니다. 첫 번째 열의 가로·세로 값은 (1, 0), 두 번째 열은 (나칸, 1)입니다. 입력의 두 수가 모두 1이라 두 열을 한 번씩 더합니다. 여기서 길이는 좌표 격자의 칸 수로 읽습니다.</p>
+<h2>예측</h2>
+<p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>
+<label for="prediction">나칸만 1에서 0으로 바꾸면 첫 번째 화살표, 두 번째 화살표, 마지막 점은 각각 어떻게 달라질까요?</label>
+<textarea id="prediction" rows="3"></textarea>
+<label for="formula">두 열을 한 번씩 더하는 식을, 나칸을 그대로 둔 채 가로와 세로로 나누어 적으세요.</label>
+<textarea id="formula" rows="2"></textarea>
+<h2>한 칸만 바꿔 두 결과 비교</h2>
+<p><a id="project" href="../inquiry_courses/matrix_columns_r2/index.html#lab-title" target="_blank" rel="noopener">셈그림 행렬 두 열 실습 열기</a></p>
+<ol>
+<li>예측과 식을 적은 뒤 실습을 엽니다. <strong>두 열의 몫 실험</strong>에서 나칸을 1로 둔 채 <strong>계산</strong>을 누릅니다. 같은 화면의 작업대 열기·작품 받기와 <strong>돋과 저장</strong> 안내는 별도 활동입니다. 여기서는 원문을 편집하거나 저장하지 않습니다.</li>
+<li>표의 첫 몫, 둘째 몫, 출력 좌표를 적습니다. 이음점에서 출발하는 둘째 화살표의 변위가 원점 기준 도착점과 같은지 확인합니다.</li>
+<li>나칸만 0으로 바꾸고 <strong>계산</strong>을 다시 누릅니다. 표와 그림에서 바뀐 값을 기록합니다.</li>
+<li>먼저 열어 둔 활동지 탭으로 돌아와 기록과 처음 세운 식을 비교합니다.</li>
+</ol>
+<table>
+<thead><tr><th scope="col">나칸</th><th scope="col">첫 몫</th><th scope="col">둘째 몫</th><th scope="col">출력 좌표</th></tr></thead>
+<tbody>
+<tr><th scope="row">1</th><td><input id="first1" aria-label="나칸 1의 첫 몫"></td><td><input id="second1" aria-label="나칸 1의 둘째 몫"></td><td><input id="end1" aria-label="나칸 1의 출력 좌표"></td></tr>
+<tr><th scope="row">0</th><td><input id="first0" aria-label="나칸 0의 첫 몫"></td><td><input id="second0" aria-label="나칸 0의 둘째 몫"></td><td><input id="end0" aria-label="나칸 0의 출력 좌표"></td></tr>
+</tbody>
+</table>
+<h2>설명과 새 경우</h2>
+<p class="activity-guide">예측과 실제가 같았는지, 달랐다면 왜인지 자기 말로 적습니다. 이어서 조건을 하나 더 바꾼 새 경우를 풀어 봅니다.</p>
+<label for="explanation">둘째 화살표가 얼마나 움직였는지와 원점에서 본 끝점이 왜 다른가요? 곁 표의 수치와 그림의 출발점을 근거로 설명하세요.</label>
+<textarea id="explanation" rows="3"></textarea>
+<label for="transfer">입력이 (1, 0)이라면 나칸을 1에서 0으로 바꿔도 출력이 달라질까요? 둘째 열에 곱해지는 수를 근거로 설명하세요.</label>
+<textarea id="transfer" rows="2"></textarea>
+<h2>보충: 화살표가 없어도 계산값은 남을까?</h2>
+<p>별도 검수 작품 세 개의 결과를 읽습니다. 앞의 두 작품은 나칸이 1이고, 마지막 작품은 0입니다. 이번에는 화살표와 표를 비교하며, 입력만 바꾼 실험으로 해석하지 않습니다.</p>
+<label for="zero-parts">각 입력에서 어느 몫이 (0, 0)인지, 그림에서 어느 화살표가 빠질지 예측하세요. 두 화살표가 없으면 최종점도 없어질까요?</label>
+<textarea id="zero-parts" rows="3"></textarea>
+<details>
+<summary>선택 활동: 작품 하나를 열어 예측 확인하기</summary>
+<p>예측을 적은 뒤 입력값으로 작품 하나를 고릅니다. 세 파일은 각각 독립된 작품입니다.</p>
+<ul>
+<li><a href="행렬_입력1_0.작품.json" download>입력 (1, 0) · 나칸 1 작품 받기</a></li>
+<li><a href="행렬_입력0_1.작품.json" download>입력 (0, 1) · 나칸 1 작품 받기</a></li>
+<li><a href="행렬_입력0_0.작품.json" download>입력 (0, 0) · 나칸 0 작품 받기</a></li>
+</ul>
+<p><a href="../ui/workbench/" target="_blank" rel="noopener">별도 작업대 열기</a>에서 <strong>더보기 → 가져오기</strong>를 눌러 받은 작품 파일을 선택합니다. 연 뒤 직접 <strong>실행</strong>하고, 그림의 화살표·최종점을 <strong>계산곁</strong>의 두 몫과 비교하세요. 좁은 화면에서 표가 안 보이면 <strong>곁</strong>을 펼칩니다. 확인한 값을 이 탭에 돌아와 기록하세요.</p>
+</details>
+<details>
+<summary>예측한 뒤 검수 작품의 결과 보기</summary>
+<table>
+<thead><tr><th scope="col">입력</th><th scope="col">나칸</th><th scope="col">첫 몫</th><th scope="col">둘째 몫</th><th scope="col">최종점</th></tr></thead>
+<tbody>
+<tr><th scope="row">(1, 0)</th><td>1</td><td>(1, 0)</td><td>(0, 0)</td><td>(1, 0)</td></tr>
+<tr><th scope="row">(0, 1)</th><td>1</td><td>(0, 0)</td><td>(1, 1)</td><td>(1, 1)</td></tr>
+<tr><th scope="row">(0, 0)</th><td>0</td><td>(0, 0)</td><td>(0, 0)</td><td>(0, 0)</td></tr>
+</tbody>
+</table>
+<p>그림에서는 몫이 (0, 0)인 화살표만 빠졌습니다. 표에서는 두 몫이 모두 남았고 두 화살표가 없을 때에도 최종점은 원점에 남았습니다.</p>
+</details>
+<h2>새 입력에 적용하기</h2>
+<p>나칸이 1일 때 입력을 (0, 1)에서 (0, 2)로 바꿉니다. 앞 표의 (0, 1)행을 기준으로 먼저 식을 세우세요.</p>
+<label for="scaled-parts">첫 몫과 둘째 몫, 최종점을 적으세요. 표에는 두 몫이 남는데 왜 그림에서는 한 화살표만 보일지 설명하세요.</label>
+<textarea id="scaled-parts" rows="3"></textarea>
+<details>
+<summary>선택 활동: 새 입력을 실행해 내 식 확인하기</summary>
+<p><a href="행렬_입력0_2.작품.json" download>입력 (0, 2) · 나칸 1 작품 받기</a>를 고릅니다. 위와 같은 방법으로 <a href="../ui/workbench/" target="_blank" rel="noopener">별도 작업대</a>에 가져온 뒤 직접 실행하세요. 계산곁과 그림에서 처음 세운 식과 맞는 부분을 찾아 이 탭에 기록하세요.</p>
+</details>
+<details id="scaled-check">
+<summary>새 입력에서 남는 값 확인하기</summary>
+<p>첫 몫은 0 × (1, 0) = (0, 0), 둘째 몫은 2 × (1, 1) = (2, 2)입니다. 두 몫의 합인 (2, 2)가 최종점입니다. 표에는 첫 몫 (0, 0)도 남지만 그림에는 길이 0인 첫 화살표를 그리지 않습니다. 둘째 화살표는 원점에서 (2, 2)까지 갑니다.</p>
+</details>
+<p>이 실험에서 고른 값은 저장하지 않습니다. 답은 이 탭을 열어 둔 동안만 남습니다.</p>
+<details id="composition-order">
+<summary>선택 활동: 순서만 바꾸면 같은 점에 도착할까?</summary>
+<p>먼저 손으로 풀어 봅니다. 위 실습의 행렬 입력칸이나 실행 기능은 바뀌지 않습니다.</p>
+<p>시작점은 (1, 1/2)입니다. 변환 가는 (x, y)를 (x+y, y)로, 변환 나는 (x, y)를 (2x, y)로 보냅니다.</p>
+<label for="order-predict">같은 점에 도착할지 먼저 예측하세요.</label>
+<textarea id="order-predict" rows="2"></textarea>
+<ol>
+<li>나를 먼저 하고 가를 나중에 합니다. 첫 변환 뒤의 점과 최종점을 차례대로 적으세요.</li>
+<li>가를 먼저 하고 나를 나중에 합니다. 같은 시작점에서 이번의 두 점을 적으세요.</li>
+<li>결과가 다르다면 어느 쪽에서 더해진 y까지 두 배가 되는지 자기 말로 설명하세요.</li>
+</ol>
+<label for="order-transfer">새 경우: 시작점을 (1, 0)으로 바꾸면 순서가 달라도 결과가 같을까요? 중간점과 이유를 함께 적으세요.</label>
+<textarea id="order-transfer" rows="3"></textarea>
+<p>손풀이 뒤 <a href="변환순서_두결과.또니" download>변환 순서 확인 원문</a>을 내려받고 <a href="../ui/workbench/index.html" rel="noopener" target="_blank">별도 작업대</a>를 여세요. 찾아보기가 보이면 <strong>작업대로 돌아가기</strong>를 누른 뒤, <strong>파일로 열기</strong>를 눌러 받은 <code>.또니</code>를 엽니다. 직접 실행하고 <code>시작세로</code>만 0으로 바꾼 뒤 다시 실행하세요. 이 탭으로 돌아와 처음 출력과 비교하고, 도착점이 같아도 중간점까지 같은지 적으세요. 이 원문은 두 순서의 좌표를 글로 보여 주며 새 화살표를 그리지는 않습니다.</p>
+</details>
+</main>

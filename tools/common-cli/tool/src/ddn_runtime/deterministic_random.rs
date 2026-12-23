@@ -50,10 +50,14 @@ impl State {
     }
 }
 
+pub(super) fn validate_paused_state(value: &Value) -> bool {
+    State::from_value(value).is_ok()
+}
+
 fn sum<const N: usize>(owner: &str, branch: &str, payload: [(&str, Value); N]) -> Value {
     Value::SumBranch {
         owner: owner.into(), branch: branch.into(),
-        payload: payload.into_iter().map(|(pin, value)| (pin.into(), value)).collect(),
+        payload: payload.into_iter().map(|(pin, value)| (pin.into(), value)).collect::<BTreeMap<_,_>>().into(),
     }
 }
 
@@ -68,11 +72,7 @@ fn integer(value: &Value) -> Option<BigInt> {
 }
 
 fn integer_value(value: i64) -> Value {
-    if let Ok(value) = i32::try_from(value) {
-        Value::Fixed64(Fixed64::from_i64(i64::from(value)))
-    } else {
-        make_big_int_pack_from_bigint(&BigInt::from(value))
-    }
+    make_integer_value(&BigInt::from(value))
 }
 
 fn seed(value: &Value) -> Result<SeedBytes32, RngFailure> {

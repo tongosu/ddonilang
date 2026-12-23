@@ -244,6 +244,38 @@ impl UnitDim {
         }
     }
 
+    /// Checked dimension arithmetic for exact and approximate numeric owners.
+    pub fn checked_combine(self, other: UnitDim, divide: bool) -> Option<UnitDim> {
+        let mut axes = self.exponents();
+        for (left, right) in axes.iter_mut().zip(other.exponents()) {
+            *left = if divide { left.checked_sub(right)? } else { left.checked_add(right)? };
+        }
+        Some(Self::from_exponents(axes))
+    }
+
+    pub fn parse_canonical(text: &str) -> Option<UnitDim> {
+        let mut exponents = [0i8; Self::AXIS_COUNT];
+        let mut halves = text.split('/');
+        let numerator = halves.next()?;
+        let denominator = halves.next();
+        if halves.next().is_some() { return None; }
+        for (part, sign) in [(Some(numerator), 1i16), (denominator, -1i16)] {
+            let Some(part) = part else { continue; };
+            if part == "1" && sign == 1 { continue; }
+            for factor in part.split('*') {
+                let mut pieces = factor.split('^');
+                let symbol = pieces.next()?;
+                let power = match pieces.next() { None => 1, Some(value) => value.parse::<i16>().ok()? };
+                if pieces.next().is_some() || !(1..=128).contains(&power) { return None; }
+                let axis = match symbol { "m"=>0, "s"=>1, "kg"=>2, "rad"=>3, "px"=>4, "K"=>5, "KRW"=>6, "USD"=>7, "mol"=>8, _=>return None };
+                if exponents[axis] != 0 { return None; }
+                exponents[axis] = i8::try_from(power * sign).ok()?;
+            }
+        }
+        let dim = Self::from_exponents(exponents);
+        (dim.format() == text).then_some(dim)
+    }
+
     pub fn is_dimensionless(self) -> bool {
         self == UnitDim::NONE
     }

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중급 7장 | 확률 실험의 규칙과 기록을 나누기</title>
+<style>
+body { max-width: 42rem; margin: auto; padding: 1rem; color: #192722; background: #fff; font: 1rem/1.7 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; line-height: 1.3; } h2 { font-size: 1.15rem; }
+textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+a { color: #075455; text-underline-offset: .2em; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+th,td { padding: .25rem; border: 1px solid #b9c9c1; text-align: left; overflow-wrap: anywhere; }
+td input { width: 100%; box-sizing: border-box; font: inherit; }
+code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius: 4px; }
+</style>
+<main>
+<h1>확률 실험의 규칙과 기록을 나누기</h1>
+<section id="chapter-goal">
+<h2>이 장에서 만드는 것</h2>
+<p>주사위 기록에서 한 눈이 나온 횟수(도수)를 세고, 그 비율을 분수로 구하는 원문을 만듭니다. 그리고 무작위로 뽑은 눈이 씨앗에 따라 어떻게 정해지는지 봅니다.</p>
+<pre><code>눈들 := 차림[4, 1, 1, 4, 5, 4].
+넷수 &lt;- 0.
+눈들마다 {
+    { 눈들 == 4 }이면 { 넷수 &lt;- 넷수 + 1. }.
+}.
+넷수 보여주기.
+((넷수, 6) 나눔수) 보여주기.</code></pre>
+<p>실행 결과: <samp>3, 1/2</samp></p>
+<p>중급 3장 기록의 처음 여섯 눈에서 눈 4는 3번, 비율은 3/6=1/2입니다.</p>
+</section>
+<section id="chapter-steps">
+<h2>단계별 풀이</h2>
+<h3>1단계. 도수 세기</h3>
+<p>위 원문은 눈 여섯 개를 차림에 담고, <code>눈들마다 { … }</code>로 하나씩 꺼내 봅니다. 꺼낸 눈이 4이면 <code>넷수</code>를 1 늘립니다. 실습 원문도 같은 방법으로 눈마다 횟수를 셉니다.</p>
+<h3>2단계. 무작위로 눈 뽑기</h3>
+<pre><code>((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.</code></pre>
+<p>실행 결과: <samp>2, 1, 2</samp></p>
+<p><code>(1,6) 무작위정수</code>는 1부터 6 사이의 정수 하나를 뽑습니다. 미리 다음 눈을 알 수는 없지만, 같은 씨앗으로 다시 실행하면 같은 차례로 같은 눈이 나옵니다. 위 결과는 두 번 실행해도 같습니다. 실습의 ‘입력 씨앗’이 이 씨앗을 정합니다.</p>
+<h3>3단계. 시행 수만 늘리기</h3>
+<pre><code>((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.
+((1,6) 무작위정수) 보여주기.</code></pre>
+<p>실행 결과: <samp>2, 1, 2, 5, 2, 1</samp></p>
+<p>세 번 뽑던 원문을 여섯 번 뽑게 늘렸습니다. 앞의 세 눈은 2단계와 같고 뒤에 세 눈이 더 붙습니다. 실습에서 표본수를 60에서 6으로 줄여도 같은 씨앗이면 처음 여섯 눈은 같습니다. 대신 비율은 ‘눈 4 도수 / 시행 수’라서 시행 수가 다르면 달라질 수 있습니다.</p>
+</section>
+<section id="chapter-think">
+<h2>생각해 볼 것</h2>
+<ol>
+<li>처음 여섯 눈이 같아도 60회와 6회의 눈 4 비율이 다를 수 있는 까닭은 무엇일까요?</li>
+<li>60회 중 눈 4가 10번 나왔다면 비율은 얼마일까요? <code>((10, 60) 나눔수) 보여주기.</code>로 확인해 보세요.</li>
+<li>씨앗만 바꿔 60회를 새로 뽑으면 처음 여섯 눈, 관측 비율, 이론 확률 1/6 가운데 무엇이 바뀔 수 있을까요?</li>
+</ol>
+</section>
+<p>중급 3장에서는 이미 만들어진 주사위 기록을 읽었습니다. 이번에는 같은 가상 주사위로 시행 수만 바꾸고, 무엇을 정했고 무엇을 관찰했는지 나누어 씁니다.</p>
+<h2>입력과 예측</h2>
+<p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>
+<p>씨앗은 7로 고정합니다. 첫 실험은 60회, 다음 실험은 6회입니다. 한 눈이 나오면 그 눈은 다음 시행에도 다시 나올 수 있습니다.</p>
+<label for="prediction">같은 씨앗으로 60회와 6회를 시행하면, 처음 여섯 눈은 서로 같을까요? 눈 4의 비율도 같을까요?</label>
+<textarea id="prediction" rows="3"></textarea>
+<h2>관측</h2>
+<p><a id="project" href="../inquiry_courses/probability_m5_r1/index.html?view=student" target="_blank" rel="noopener">셈그림 주사위 표본 실습 열기</a></p>
+<ol>
+<li>씨앗 7과 표본 수 60을 확인하고 직접 <strong>새 실험</strong>을 누릅니다. <strong>A로 남기기</strong>를 눌러 60회 기록을 비교할 자리에 둡니다.</li>
+<li>원문의 <code>표본수:바른수 := 60.</code>에서 60만 6으로 바꿉니다. 씨앗과 뽑는 규칙은 그대로 두고 <strong>새 실험</strong>을 다시 누릅니다.</li>
+<li>실습 화면에서 두 결과를 확인한 뒤, 이전에 열어 둔 이 활동지 탭으로 돌아오세요. 두 관측을 같은 형식으로 적고, 눈 4의 비율은 ‘눈 4 도수/시행 수’로 비교합니다.</li>
+</ol>
+<table>
+<thead><tr><th scope="col">시행 수</th><th scope="col">처음 여섯 눈</th><th scope="col">눈 4 도수</th><th scope="col">눈 4 비율</th></tr></thead>
+<tbody>
+<tr><th scope="row">60</th><td><input id="prefix60" aria-label="60회 중 처음 여섯 눈"></td><td><input id="count60" aria-label="60회의 눈 4 도수"></td><td><input id="ratio60" aria-label="60회의 눈 4 비율"></td></tr>
+<tr><th scope="row">6</th><td><input id="prefix6" aria-label="6회 중 처음 여섯 눈"></td><td><input id="count6" aria-label="6회의 눈 4 도수"></td><td><input id="ratio6" aria-label="6회의 눈 4 비율"></td></tr>
+</tbody>
+</table>
+<h2>설명과 새 경우</h2>
+<p class="activity-guide">예측과 실제가 같았는지, 달랐다면 왜인지 자기 말로 적습니다. 이어서 조건을 하나 더 바꾼 새 경우를 풀어 봅니다.</p>
+<label for="explanation">처음 여섯 눈이 같아도 두 비율이 다를 수 있는 까닭은 무엇인가요? 씨앗을 바꾸어 60회를 새로 뽑는다면 입력, 관측, 이론 확률 중 무엇이 바뀔 수 있을까요?</label>
+<textarea id="explanation" rows="3"></textarea>
+<p>A는 바꾸기 전 결과를 비교하는 자리입니다. 이 활동지에 쓴 답이나 A를 남겼다는 사실만으로 원문·진행이 저장되지는 않습니다.</p>
+<details>
+<summary>선택 활동: 시행 수는 그대로, 씨앗만 바꾸기</summary>
+<p>앞 활동에서는 씨앗을 고정하고 시행 수만 바꿨습니다. 이번에는 반대로 시행 수와 뽑는 규칙을 고정합니다.</p>
+<label for="seed-prediction">씨앗만 바꾸면 처음 여섯 눈, 눈 4의 관측 비율, 모형의 이론 확률 가운데 무엇이 달라질 수 있을까요?</label>
+<textarea id="seed-prediction" rows="2"></textarea>
+<ol>
+<li>위의 실습으로 돌아갑니다. <code>표본수</code>를 <code>60</code>으로 되돌리고, <strong>입력 씨앗</strong>이 <code>7</code>인지 확인한 뒤 <strong>새 실험</strong>을 누릅니다. 앞에서 적은 60회 기록과 같은지 먼저 확인하세요.</li>
+<li>이번에는 원문을 건드리지 않습니다. <strong>입력 씨앗</strong>만 <code>8</code>로 바꾸고 <strong>새 실험</strong>을 누릅니다. 처음 여섯 눈과 눈 4의 도수를 읽어, 앞 표의 60회 기록과 비교합니다.</li>
+</ol>
+<label for="seed-explanation">씨앗 8의 처음 여섯 눈과 눈 4의 도수·비율을 적으세요. 관측 비율이 달라졌다면 이론 확률도 바뀐 것인지, 뽑는 규칙을 근거로 설명하세요.</label>
+<textarea id="seed-explanation" rows="3"></textarea>
+</details>
+</main>

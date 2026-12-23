@@ -70,8 +70,11 @@ pub(super) fn resolve(
     for (module, sources) in &graph.module_sources {
         for path in sources {
             let source = &texts[path];
-            if !source.contains("옮김") { continue; }
-            let j1 = source.starts_with("#!日本語").then(|| {
+            let j1_source = crate::ddn_runtime::first_callable_header_requires_context(source);
+            if !source.contains("옮김") && !(j1_source && source.contains("翻訳")) {
+                continue;
+            }
+            let j1 = j1_source.then(|| {
                 ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE)
             }).transpose().map_err(|error| LocalProjectError::with_path("E_DDL_ACTIVATION_PARSE", path, error.to_string()))?;
             let tokens = if let Some(profile) = j1 {
@@ -83,7 +86,8 @@ pub(super) fn resolve(
                     LocalProjectError::with_path("E_DDL_ACTIVATION_PARSE", path, error.message)
                 })?
             };
-            if !tokens.iter().any(|token| matches!(&token.kind, TokenKind::Ident(name) if name == "옮김")) {
+            if !tokens.iter().any(|token| matches!(&token.kind, TokenKind::Ident(name)
+                if name == "옮김" || (j1_source && name == "翻訳"))) {
                 continue;
             }
             let lexical_public = tokens.iter().filter_map(|token| match &token.kind {
@@ -143,6 +147,39 @@ pub(super) fn resolve(
     Ok(rows)
 }
 
+pub(super) fn has_j1_entry(source: &VirtualProjectSource, graph: &LocalProjectGraph) -> bool {
+    source.files.iter().any(|file| {
+        crate::ddn_runtime::first_callable_header_requires_context(&file.utf8_text)
+            && normalize_project_path(&file.path).ok().as_ref() == Some(&graph.entry_path)
+    })
+}
+
+pub(super) fn checked_j1_consumer(
+    path: &str,
+    text: &str,
+    selections: &[LockedGajiDdl],
+) -> Result<Option<ddonirang_lang::ddl::CheckedJ1Profile>, LocalProjectError> {
+    if !crate::ddn_runtime::first_callable_header_requires_context(text) {
+        return Ok(None);
+    }
+    let [selection] = selections else {
+        return Err(missing_j1_context(path));
+    };
+    if selection.consumer_source != path || selection.target_language != "日本語"
+        || selection.registration.is_none()
+    {
+        return Err(missing_j1_context(path));
+    }
+    ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE)
+        .map(Some)
+        .map_err(|error| LocalProjectError::with_path("E_DDL_ACTIVATION_PARSE", path, error.to_string()))
+}
+
+fn missing_j1_context(path: &str) -> LocalProjectError {
+    LocalProjectError::with_path("E_MULTILANG_PROJECT_CONTEXT_REQUIRED", path,
+        "日本語の原文には、その入口で明示した登録済みの日本語DDLが必要です")
+}
+
 pub(super) fn link(
     source: &VirtualProjectSource,
     graph: &LocalProjectGraph,
@@ -177,12 +214,14 @@ pub(super) fn link(
     }
     let provider_text = files.get(provider.1).ok_or_else(|| located("E_GAJI_DDL_PROVIDER", "설치 가지 원문이 없습니다"))?;
     let source_text = files.get(&graph.entry_path).ok_or_else(|| located("E_GAJI_DDL_ENTRY_SCOPE", "시작 원문이 없습니다"))?;
+    let consumer_j1 = checked_j1_consumer(&graph.entry_path, source_text, &lock.ddl_selections)?;
     let context = crate::authored_project::PublicCallableOriginalRecordV4::open_installed_gaji_context(
         raw, provider_text, &selection.bundle, &selection.target_language,
         &selection.target_profile_version, &selection.ddl_content_sha256, selection.binding.clone(),
     ).map_err(|message| LocalProjectError::with_path_span(
         "E_GAJI_DDL_REGISTRATION", &selection.consumer_source, message, selection.source_span,
     ))?;
+    let context = Arc::new((*context).clone().with_consumer_j1(consumer_j1));
     let program = ddonirang_lang::parser::Parser::parse_with_public_callable_context(source_text, &graph.entry_path, context.clone())
         .map_err(|error| LocalProjectError::with_path_span(
             error.code(), &graph.entry_path, error.message, (error.span.start, error.span.end),
@@ -222,7 +261,10 @@ pub(super) fn link(
             (provider.1.clone(), (provider.0.clone(), (*provider_text).to_owned())),
         ]),
         source_map: map.clone(), declarations: declarations.clone(), embedded_paths: BTreeSet::new(),
-        j1: None, gaji_ddl: Some(context), captures: std::sync::OnceLock::new(),
+        j1: None,
+        registered_ddl_call_order: Some(registered_call_order(&program, start, &context)),
+        gaji_ddl: Some(context),
+        captures: std::sync::OnceLock::new(),
     };
     Ok(Some(LinkedProject {
         entry_source: Some(Arc::new(entry)),
@@ -240,6 +282,85 @@ pub(super) fn link(
     }))
 }
 
+/// A comparison view of the consumer's compiled direct calls. Provider
+/// internals and a function value's deferred body belong to other scopes.
+fn registered_call_order(
+    program: &ddonirang_lang::CanonProgram,
+    start: &str,
+    context: &ddonirang_lang::parser::RegisteredPublicCallableContext,
+) -> JsonValue {
+    use ddonirang_lang::{Expr, ExprKind, Stmt};
+    fn visit(
+        program: &ddonirang_lang::CanonProgram,
+        context: &ddonirang_lang::parser::RegisteredPublicCallableContext,
+        expr: &Expr,
+        calls: &mut Vec<JsonValue>,
+    ) -> Result<(), String> {
+        match &expr.kind {
+            ExprKind::Call { func, args } => {
+                let order = program.origin.argument_evaluation_order(expr.id, args)?;
+                for index in &order {
+                    visit(program, context, &args[*index].expr, calls)?;
+                }
+                if let Some(binding) = context.bindings().iter()
+                    .find(|binding| binding.original.canonical_name == *func)
+                {
+                    let bound = crate::function_call_graph::SourceCall::bind(program, expr, binding.original.id)?;
+                    let surface = context.profile().surfaces().iter()
+                        .find(|surface| surface.identity == binding.definition)
+                        .ok_or("공개 정의의 등록 정체가 없습니다")?;
+                    let pins = bound.evaluation_order().iter().map(|arg| {
+                        bound.parameter_order().iter().position(|index| index == arg)
+                            .and_then(|pin| surface.pins.get(pin))
+                            .map(|pin| pin.identity.as_str())
+                            .ok_or("인자 순서에 대응하는 등록 핀이 없습니다")
+                    }).collect::<Result<Vec<_>, _>>()?;
+                    calls.push(json!({ "definition": binding.definition, "pins": pins }));
+                }
+            }
+            ExprKind::Infix { left, right, .. } => {
+                visit(program, context, left, calls)?;
+                visit(program, context, right, calls)?;
+            }
+            ExprKind::TupleConstructor { elements } | ExprKind::CollectionConstructor { elements } => {
+                for element in elements {
+                    visit(program, context, element, calls)?;
+                }
+            }
+            // A formula literal is carried as a value; its body is not evaluated
+            // by the consumer when the literal is constructed.
+            ExprKind::Literal(_) | ExprKind::Var(_) | ExprKind::SeedLiteral { .. }
+            | ExprKind::Formula(_) => {}
+            _ => return Err("직접 호출 순서 비교에서 아직 지원하지 않는 식입니다".into()),
+        }
+        Ok(())
+    }
+
+    let result = (|| {
+        let body = program.items.iter().find_map(|TopLevelItem::SeedDef(seed)| {
+            (seed.canonical_name == start).then_some(seed.body.as_ref()).flatten()
+        }).ok_or("시작 정의 본문이 없습니다")?;
+        let mut calls = Vec::new();
+        for stmt in &body.stmts {
+            let value = match stmt {
+                Stmt::Show { expr, .. } | Stmt::Expr { expr, .. } => expr,
+                Stmt::Definition { value, reaction: None, .. } => value,
+                _ => return Err("직접 호출 순서 비교에서 아직 지원하지 않는 문장입니다".into()),
+            };
+            visit(program, context, value, &mut calls)?;
+        }
+        Ok::<_, String>(calls)
+    })();
+    match result {
+        Ok(calls) => json!({
+            "schema": "ddn.gaji_ddl.direct_call_order.v1",
+            "semantic_sha256": sha256_hex(serde_json::to_vec(&calls).expect("call order serializes").as_slice()),
+            "calls": calls,
+        }),
+        Err(reason) => json!({ "status": "unavailable", "reason": reason }),
+    }
+}
+
 pub(crate) struct GajiDdlSourceOwner {
     pub(crate) lock_sha256: String,
     pub(crate) registration: String,
@@ -249,7 +370,7 @@ pub(crate) struct GajiDdlSourceOwner {
 }
 
 pub(crate) fn saved_source_owner(source: &VirtualProjectSource) -> Result<GajiDdlSourceOwner, LocalProjectError> {
-    let graph = build_project_graph(source.clone())?;
+    let graph = build_project_graph_for_gaji(source.clone())?;
     let lock = build_project_gaji_lock(source.clone(), true)?;
     let linked = link(source, &graph, &lock)?.ok_or_else(|| LocalProjectError::new(
         "E_GAJI_DDL_SELECTION_REQUIRED", "저장할 가지 DDL 선택이 없습니다",

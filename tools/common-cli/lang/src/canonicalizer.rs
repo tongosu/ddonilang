@@ -174,7 +174,7 @@ pub fn canonicalize_first_callable_registered_source(
         }
         let text=format!("{}{}",crate::module_directive::canonicalize_module_directive_document(&document),crate::normalize(&view,crate::NormalizationLevel::N1));
         let reparsed=crate::parser::Parser::parse_with_first_callable_context(&text,&program.origin.file_path,context.clone())?;
-        if crate::normalize(&reparsed,crate::NormalizationLevel::N1)!=crate::normalize(program,crate::NormalizationLevel::N1){return Err(ParseError{span:Span::new(0,text.len()),message:"E_MULTILANG_CANON_BINDING_CHANGED".into()});}
+        if crate::normalize(&reparsed,crate::NormalizationLevel::N1)!=crate::normalize(program,crate::NormalizationLevel::N1){eprintln!("SOURCE={text:?} BASE={:?} REPARSED={:?}", crate::normalize(program,crate::NormalizationLevel::N1), crate::normalize(&reparsed,crate::NormalizationLevel::N1));return Err(ParseError{span:Span::new(0,text.len()),message:"E_MULTILANG_CANON_BINDING_CHANGED".into()});}
         return Ok(text);
     }
     let before = program.root_stmts.first().ok_or_else(|| ParseError { span: Span::new(0, 0), message: "E_MULTILANG_CANON_EMPTY".into() })?;
@@ -212,10 +212,18 @@ pub(crate) fn bind_public_callable_registered_program(program:&mut CanonProgram,
         &mut program.items, &mut program.root_stmts, &program.origin.authored_pin_label_spans,
         context, false, module, "有理数", Some(PublicCallLocations {
             names: &program.origin.authored_call_name_spans,
+            particles: &program.origin.authored_particle_spans,
+            source: &program.origin.source,
             sites: &mut program.origin.registered_public_sites,
         }),
     )?;
+    let conflicts = |candidate: &SeedDef| program.items.iter().any(|TopLevelItem::SeedDef(seed)|
+        seed.canonical_name == candidate.canonical_name || seed.alternate_forms.contains(&candidate.canonical_name));
+    if let Some(candidate) = context.private_callables.iter().find(|seed| conflicts(seed)) {
+        return Err(ParseError { span: candidate.span, message: "E_MULTILANG_LINKED_DEFINITION_COLLISION".into() });
+    }
     for binding in &context.bindings{program.items.push(TopLevelItem::SeedDef(binding.original.clone()));}
+    program.items.extend(context.private_callables.iter().cloned().map(TopLevelItem::SeedDef));
     Ok(())
 }
 /// Reuse the registered projection only for the linked seed whose exact bytes
@@ -226,6 +234,9 @@ pub fn bind_linked_public_callable_seed(
     context: &crate::parser::RegisteredPublicCallableContext,
 ) -> Result<(), ParseError> {
     let error = |message: &str| ParseError { span: seed_span, message: message.into() };
+    if !context.private_callables.is_empty() {
+        return Err(error("E_MULTILANG_LINKED_PRIVATE_CALLABLE_SCOPE"));
+    }
     let mut target = None;
     for (index, TopLevelItem::SeedDef(seed)) in program.items.iter().enumerate() {
         if seed.span == seed_span && target.replace(index).is_some() {
@@ -281,42 +292,172 @@ pub fn bind_linked_public_callable_seed(
 
 struct PublicCallLocations<'a> {
     names: &'a HashMap<NodeId, Span>,
+    particles: &'a HashMap<NodeId, Span>,
+    source: &'a str,
     sites: &'a mut Vec<RegisteredPublicCallSite>,
+}
+
+struct J1BuiltinCallScope {
+    public: HashSet<&'static str>,
+    declared: HashSet<String>,
+}
+
+/// A selected J1 profile can project only an exact registered basic signature.
+/// This preserves the argument node and authored value evaluation order.
+pub(crate) fn project_j1_basic_call(
+    row: &crate::j1_basic_registration::J1BasicCallable,
+    func: &mut String,
+    args: &mut [ArgBinding],
+    span: Span,
+) -> Result<(), ParseError> {
+    if !crate::j1_basic_registration::j1_basic_registry_valid() {
+        return Err(ParseError { span, message: "E_DDL_PUBLIC_PROJECTION: 登録元の関数と引数の定義が一致しません".into() });
+    }
+    if crate::j1_basic_registration::j1_basic_positional_only(row) {
+        if let Some(argument) = args.iter().find(|arg| arg.resolved_pin.is_some() || arg.josa.is_some()) {
+            return Err(ParseError { span: argument.span, message: "E_MULTILANG_PIN_UNREGISTERED: この関数は位置引数を使います".into() });
+        }
+        *func = row.original.into();
+        return Ok(());
+    }
+    let named = args.iter().any(|argument| argument.resolved_pin.is_some());
+    let rounding = row.original == "반올림";
+    if (!rounding && args.len() != row.pins.len())
+        || (rounding && (args.is_empty() || args.len() > row.pins.len() || (!named && args.len() != 1))) {
+        return Err(ParseError { span, message: format!("E_MULTILANG_PIN_UNREGISTERED: 引数を{}個指定してください", row.pins.len()) });
+    }
+    let mut seen = HashSet::new();
+    for argument in args.iter_mut() {
+        if argument.josa.is_some() {
+            return Err(ParseError { span: argument.span, message: "E_MULTILANG_PIN_UNREGISTERED: 未登録の助詞です".into() });
+        }
+        if !named { continue; }
+        let original = argument.resolved_pin.as_deref().and_then(|pin|
+            row.pins.iter().find(|(surface, _)| *surface == pin).map(|(_, original)| *original));
+        let Some(original) = original.filter(|pin| seen.insert(*pin)) else {
+            return Err(ParseError { span: argument.span, message: "E_MULTILANG_PIN_UNREGISTERED: 引数名が未登録、重複または不足しています".into() });
+        };
+        argument.resolved_pin = Some(original.into());
+    }
+    if named && rounding && !seen.contains("수") {
+        return Err(ParseError { span, message: "E_CALL_REQUIRED_PIN_MISSING: 数の引数が必要です".into() });
+    }
+    if named {
+        // Parser::parsed_source_call already recorded the argument node IDs
+        // in authored order. Only the callable's parameter slots are sorted.
+        args.sort_by_key(|argument| row.pins.iter().position(|(_, original)|
+            argument.resolved_pin.as_deref() == Some(*original)).expect("checked registered pin"));
+    } else if crate::j1_basic_registration::j1_basic_uses_vc17(row) {
+        // A projected overload retains its immutable VC17 pin owner even
+        // when the authored arguments use positional spelling.
+        for (argument, (_, original)) in args.iter_mut().zip(row.pins) {
+            argument.resolved_pin = Some((*original).into());
+        }
+    }
+    *func = row.original.into();
+    Ok(())
+}
+
+impl J1BuiltinCallScope {
+    fn canonical(&self, spelling: &str) -> Option<&str> {
+        let name = crate::stdlib::canonicalize_stdlib_alias(spelling);
+        self.public.get(name).copied()
+    }
+
+    fn declaration_conflicts(&self, spelling: &str, canonical: &str) -> bool {
+        self.declared.contains(spelling) || self.declared.contains(canonical)
+    }
 }
 
 fn public_callable_caller_expressions(
     items: &mut [TopLevelItem], root_stmts: &mut [Stmt], pin_labels: &HashMap<NodeId, Span>,
     context: &crate::parser::RegisteredPublicCallableContext, reverse: bool, module: bool, rational_constructor: &str, mut locations: Option<PublicCallLocations<'_>>,
 ) -> Result<(), ParseError> {
-    fn expression(expr:&mut Expr,context:&crate::parser::RegisteredPublicCallableContext,reverse:bool,pin_labels:&HashMap<NodeId,Span>,rational_constructor:&str, locations:&mut Option<PublicCallLocations<'_>>)->Result<(),ParseError>{
+    let builtin_scope = (!reverse && context.activation.is_some() && context.consumer_j1().is_some())
+        .then(|| J1BuiltinCallScope {
+            public: minimal_stdlib_sigs().into_iter().map(|signature| signature.name).collect(),
+            declared: items.iter().map(|TopLevelItem::SeedDef(seed)| seed)
+                .chain(context.bindings.iter().map(|binding| &binding.original))
+                .chain(&context.private_callables)
+                .flat_map(SeedDef::callable_surface_names)
+                .collect(),
+        });
+
+    fn expression(expr:&mut Expr,context:&crate::parser::RegisteredPublicCallableContext,reverse:bool,pin_labels:&HashMap<NodeId,Span>,rational_constructor:&str, locations:&mut Option<PublicCallLocations<'_>>, builtin_scope: Option<&J1BuiltinCallScope>)->Result<(),ParseError>{
         let fail=|span,message:&str|ParseError{span,message:message.into()};
         match &mut expr.kind{
             ExprKind::Call{func,args}=>{
-                for arg in args.iter_mut(){expression(&mut arg.expr,context,reverse,pin_labels,rational_constructor,locations)?;}
-                if func==rational_constructor{*func=if reverse{"有理数"}else{"나눔수"}.into();return Ok(());}
-                let surface_name=if reverse {
-                    func.as_str()
-                } else if let Some((alias,name))=func.split_once('.') {
-                    if !context.activation.as_ref().is_some_and(|activation|activation.local_name==alias) {
-                        return Err(fail(expr.span,"E_MULTILANG_CALL_UNREGISTERED"));
-                    }
-                    name
+                for arg in args.iter_mut(){expression(&mut arg.expr,context,reverse,pin_labels,rational_constructor,locations,builtin_scope)?;}
+                if func==rational_constructor && (reverse || builtin_scope.is_none() || func != "有理数") {
+                    *func=if reverse{"有理数"}else{"나눔수"}.into();
+                    return Ok(());
+                }
+                let (surface_name, explicit_import) = if reverse {
+                    (Some(func.as_str()), false)
+                } else if let Some((alias, name)) = func.split_once('.') {
+                    let selected = context.activation.as_ref()
+                        .is_some_and(|activation| activation.local_name == alias);
+                    (selected.then_some(name), selected)
                 } else {
-                    func.as_str()
+                    (Some(func.as_str()), false)
                 };
-                let matches=context.profile.surfaces().iter().filter_map(|surface|context.bindings.iter().find(|binding|binding.definition==surface.identity)
-                    .filter(|binding|if reverse{binding.original.canonical_name==surface_name}else{surface.surface==surface_name}).map(|binding|(surface,binding))).collect::<Vec<_>>();
-                if matches.len()!=1{return Err(fail(expr.span,"E_MULTILANG_CALL_UNREGISTERED"));}
-                let (surface,binding)=matches[0];
+                let matches = context.profile.surfaces().iter().filter_map(|surface| {
+                    let binding = context.bindings.iter()
+                        .find(|binding| binding.definition == surface.identity)?;
+                    let name = if reverse { &binding.original.canonical_name } else { &surface.surface };
+                    (Some(name.as_str()) == surface_name).then_some((surface, binding))
+                }).collect::<Vec<_>>();
+                if let Some(scope) = builtin_scope.filter(|_| !explicit_import && crate::j1_basic_registration::has_j1_basic_callable(func))
+                {
+                    let name_span = locations.as_ref().and_then(|sites| sites.names.get(&expr.id))
+                        .copied().unwrap_or(expr.span);
+                    let row = crate::j1_basic_registration::j1_basic_callable(func, args).ok_or_else(||
+                        fail(name_span, "E_MULTILANG_CALL_OWNER_CONFLICT: 引数名を明示して呼び出し先を指定してください"))?;
+                    let canonical = crate::stdlib::canonicalize_stdlib_alias(row.original);
+                    let imported_owner_conflict = canonical.split_once('.').is_some_and(|(root, _)|
+                        context.activation.as_ref().is_some_and(|binding| binding.local_name == root));
+                    if !matches.is_empty() || imported_owner_conflict
+                        || scope.declaration_conflicts(func, row.original)
+                        || scope.declaration_conflicts(func, canonical) {
+                        return Err(fail(name_span, "E_MULTILANG_CALL_OWNER_CONFLICT: 呼び出し先が重複しています"));
+                    }
+                    return project_j1_basic_call(row, func, args, expr.span);
+                }
+                if let Some((scope, name)) = builtin_scope
+                    .and_then(|scope| scope.canonical(func).map(|name| (scope, name)))
+                {
+                    if !matches.is_empty() || scope.declaration_conflicts(func, name) {
+                        let span = locations.as_ref().and_then(|sites| sites.names.get(&expr.id))
+                            .copied().unwrap_or(expr.span);
+                        return Err(fail(span, "E_MULTILANG_CALL_OWNER_CONFLICT: 呼び出し先が重複しています"));
+                    }
+                    if !explicit_import {
+                        // Preserve the original spelling and argument bindings for the
+                        // ordinary parser and checker. There is no projected DDL call here.
+                        return Ok(());
+                    }
+                }
+                let [(surface, binding)] = matches.as_slice() else {
+                    return Err(fail(expr.span, "E_MULTILANG_CALL_UNREGISTERED"));
+                };
                 if let Some(locations) = locations.as_mut() {
                     if let Some(&span) = locations.names.get(&expr.id) {
                         locations.sites.push(RegisteredPublicCallSite { span, definition: binding.definition.clone(), pin: None });
                     }
                 }
-                *func=if reverse{surface.surface.clone()}else{binding.original.canonical_name.clone()};
+                *func = if !reverse {
+                    binding.original.canonical_name.clone()
+                } else if args.iter().any(|arg| arg.josa.is_some() && arg.binding_reason == BindingReason::Dictionary) {
+                    let activation = context.activation.as_ref()
+                        .ok_or_else(||fail(expr.span,"E_DDL_ACTIVATION_REQUIRED"))?;
+                    format!("{}.{}", activation.local_name, surface.surface)
+                } else {
+                    surface.surface.clone()
+                };
                 let mut named_pins = HashSet::new();
                 let mut duplicate_pin = None;
                 for arg in args{
+                    let had_named_pin = arg.resolved_pin.is_some();
                     if let Some(name)=&mut arg.resolved_pin{
                         let candidates=surface.pins.iter().enumerate().filter(|(index,pin)|if reverse{binding.original.params[*index].pin_name==*name}else{pin.surface==*name}).collect::<Vec<_>>();
                         if candidates.len()!=1{return Err(fail(pin_labels.get(&arg.id).copied().unwrap_or(arg.span),"E_MULTILANG_PIN_UNREGISTERED"));}
@@ -338,63 +479,142 @@ fn public_callable_caller_expressions(
                     }
                     if let Some(particle)=&mut arg.josa{
                         let candidates=surface.pins.iter().enumerate().filter(|(index,pin)|if reverse{binding.original.params[*index].josa_list.contains(particle)}else{pin.particle==*particle}).collect::<Vec<_>>();
-                        if candidates.len()!=1{return Err(fail(arg.span,"E_MULTILANG_PARTICLE_AMBIGUOUS"));}
-                        let (index,pin)=candidates[0];*particle=if reverse{pin.particle.clone()}else{binding.original.params[index].josa_list.first().cloned().ok_or_else(||fail(arg.span,"E_MULTILANG_PARTICLE_SUPPLY_REQUIRED"))?};
+                        if candidates.len() != 1 {
+                            let span = locations.as_ref().and_then(|locations| {
+                                let span = *locations.particles.get(&arg.id)?;
+                                (locations.source.get(span.start..span.end) == Some(particle.as_str())).then_some(span)
+                            }).unwrap_or(arg.span);
+                            return Err(fail(span, "E_MULTILANG_PARTICLE_AMBIGUOUS"));
+                        }
+                        let (index, pin) = candidates[0];
+                        let original = &binding.original.params[index];
+                        if reverse {
+                            *particle = pin.particle.clone();
+                        } else if let Some(original_particle) = original.josa_list.first() {
+                            *particle = original_particle.clone();
+                        } else if context.activation.is_some() {
+                            // The installed DDL already resolved this particle to a unique pin.
+                            // Use that pin when the original only has an explicit name.
+                            if arg.resolved_pin.as_deref().is_some_and(|name| name != original.pin_name) {
+                                return Err(fail(arg.span, "E_MULTILANG_CANON_BINDING_CHANGED"));
+                            }
+                            if !had_named_pin && !named_pins.insert(index) && duplicate_pin.is_none() {
+                                duplicate_pin = Some(fail(arg.span, &format!(
+                                    "핀 '{}'에 인자가 중복되었습니다", original.pin_name
+                                )));
+                            }
+                            arg.resolved_pin = Some(original.pin_name.clone());
+                            arg.josa = None;
+                            arg.binding_reason = BindingReason::UserFixed;
+                        } else {
+                            return Err(fail(arg.span, "E_MULTILANG_PARTICLE_SUPPLY_REQUIRED"));
+                        }
+                        if reverse && arg.binding_reason == BindingReason::Dictionary {
+                            // The detached rendering view has no declarations for
+                            // the projected callable. Keep the particle instead of
+                            // falling back to explicit pin syntax in that view.
+                            if arg.resolved_pin.as_deref().is_some_and(|name| name != pin.surface) {
+                                return Err(fail(arg.span,"E_MULTILANG_CANON_BINDING_CHANGED"));
+                            }
+                            arg.resolved_pin = None;
+                        }
                     }
                 }
                 if let Some(error) = duplicate_pin {
                     return Err(error);
                 }
             }
-            ExprKind::Infix{left,right,..}=>{expression(left,context,reverse,pin_labels,rational_constructor,locations)?;expression(right,context,reverse,pin_labels,rational_constructor,locations)?;}
+            ExprKind::Infix{left,right,..}=>{expression(left,context,reverse,pin_labels,rational_constructor,locations,builtin_scope)?;expression(right,context,reverse,pin_labels,rational_constructor,locations,builtin_scope)?;}
+            ExprKind::TupleConstructor { elements } | ExprKind::CollectionConstructor { elements } => {
+                for element in elements {
+                    expression(element, context, reverse, pin_labels, rational_constructor, locations,builtin_scope)?;
+                }
+            }
+            ExprKind::SeedLiteral { body, .. } => {
+                expression(body, context, reverse, pin_labels, rational_constructor, locations,builtin_scope)?;
+            }
             ExprKind::Literal(_)|ExprKind::Var(_)=>{},
+            // An authored formula literal contains text and a dialect, not
+            // executable argument expressions. The ordinary math engine
+            // retains validation and evaluation for its original owner.
+            ExprKind::Formula(_) if !reverse && builtin_scope.is_some() => {},
             _=>return Err(fail(expr.span,"E_MULTILANG_EXPRESSION_UNSUPPORTED")),
         }Ok(())
     }
-    fn statements(stmts:&mut [Stmt],context:&crate::parser::RegisteredPublicCallableContext,reverse:bool,pin_labels:&HashMap<NodeId,Span>,rational_constructor:&str, locations:&mut Option<PublicCallLocations<'_>>)->Result<(),ParseError>{
+    fn statements(stmts:&mut [Stmt],context:&crate::parser::RegisteredPublicCallableContext,reverse:bool,pin_labels:&HashMap<NodeId,Span>,rational_constructor:&str, locations:&mut Option<PublicCallLocations<'_>>, builtin_scope: Option<&J1BuiltinCallScope>)->Result<(),ParseError>{
         if stmts.is_empty()||stmts.len()>128{return Err(ParseError{span:Span::new(0,0),message:"E_MULTILANG_PUBLIC_CALLER_SCOPE".into()});}
-        for stmt in stmts{match stmt{Stmt::Show{expr,..}|Stmt::Expr{expr,..}=>expression(expr,context,reverse,pin_labels,rational_constructor,locations)?,_=>return Err(ParseError{span:Span::new(0,0),message:"E_MULTILANG_PUBLIC_CALLER_SCOPE".into()})}}Ok(())
+        for stmt in stmts {
+            let value = match stmt {
+                Stmt::Show { expr, .. } | Stmt::Expr { expr, .. } => expr,
+                Stmt::Definition { value, reaction: None, .. } if context.activation.is_some() => value,
+                _ => return Err(ParseError {
+                    span: Span::new(0, 0),
+                    message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into(),
+                }),
+            };
+            expression(value, context, reverse, pin_labels, rational_constructor, locations,builtin_scope)?;
+        }
+        Ok(())
     }
-    if items.is_empty(){return statements(root_stmts,context,reverse,pin_labels,rational_constructor,&mut locations);}
+    if items.is_empty(){return statements(root_stmts,context,reverse,pin_labels,rational_constructor,&mut locations,builtin_scope.as_ref());}
     if !root_stmts.is_empty() {
         return Err(ParseError { span: Span::new(0, 0), message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into() });
     }
-    if let Some(TopLevelItem::SeedDef(extra)) = items.get(1) {
-        return Err(ParseError { span: extra.span, message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into() });
+    // A J1 consumer with an explicitly selected bundle may use ordinary
+    // local result functions alongside its one entry. Other projection
+    // and linked-module scopes retain the existing single-seed contract.
+    let local_functions = items.len() > 1 && !module && !reverse && builtin_scope.is_some();
+    if !local_functions {
+        if let Some(TopLevelItem::SeedDef(extra)) = items.get(1) {
+            return Err(ParseError { span: extra.span, message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into() });
+        }
+    } else if items.iter().filter(|TopLevelItem::SeedDef(seed)| seed.seed_kind == SeedKind::Umjikssi).count() != 1 {
+        return Err(ParseError { span: Span::new(0, 0), message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into() });
     }
-    let TopLevelItem::SeedDef(seed)=&mut items[0];
-    let module_function=module && !reverse && seed.seed_kind==SeedKind::Semssi;
-    if !(seed.seed_kind==SeedKind::Umjikssi||module_function)||!seed.params.is_empty()||!seed.alternate_forms.is_empty()
-        ||context.bindings.iter().any(|binding|binding.original.canonical_name==seed.canonical_name)
-        ||context.profile.surfaces().iter().any(|surface|surface.surface==seed.canonical_name){return Err(ParseError{span:seed.span,message:"E_MULTILANG_PUBLIC_ENTRY_SCOPE".into()});}
-    let body=seed.body.as_mut().ok_or_else(||ParseError{span:seed.span,message:"E_MULTILANG_PUBLIC_ENTRY_BODY_REQUIRED".into()})?;
-    if module_function {
-        let [statement]=body.stmts.as_mut_slice() else{
-            return Err(ParseError{span:seed.span,message:"E_MULTILANG_PUBLIC_CALLER_SCOPE".into()});
-        };
-        let value=match statement{
-            Stmt::Return{value,..}=>value,
-            Stmt::Mutate{target,value,..}
-                if matches!(&target.kind,ExprKind::Var(name) if name==&seed.canonical_name)=>value,
-            _=>return Err(ParseError{span:seed.span,message:"E_MULTILANG_PUBLIC_CALLER_SCOPE".into()}),
-        };
-        return expression(value,context,false,pin_labels,rational_constructor,&mut locations);
+    for TopLevelItem::SeedDef(seed) in items {
+        let module_function = module && !reverse && seed.seed_kind == SeedKind::Semssi;
+        let local_function = local_functions && seed.seed_kind == SeedKind::Semssi;
+        if !(seed.seed_kind == SeedKind::Umjikssi || module_function || local_function)
+            || (!local_function && !seed.params.is_empty()) || !seed.alternate_forms.is_empty()
+            || (local_function && (!seed.type_params.is_empty() || !seed.modifiers.is_empty() || seed.proof_header.is_some()))
+            || context.bindings.iter().any(|binding| binding.original.canonical_name == seed.canonical_name)
+            || context.profile.surfaces().iter().any(|surface| surface.surface == seed.canonical_name)
+        {
+            return Err(ParseError { span: seed.span, message: "E_MULTILANG_PUBLIC_ENTRY_SCOPE".into() });
+        }
+        let body = seed.body.as_mut().ok_or_else(|| ParseError { span: seed.span, message: "E_MULTILANG_PUBLIC_ENTRY_BODY_REQUIRED".into() })?;
+        if module_function || local_function {
+            let [statement] = body.stmts.as_mut_slice() else {
+                return Err(ParseError { span: seed.span, message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into() });
+            };
+            let value = match statement {
+                Stmt::Return { value, .. } => value,
+                Stmt::Mutate { target, value, deferred, keep_on_failure, .. }
+                    if (!local_function || (!*deferred && keep_on_failure.is_none()))
+                        && matches!(&target.kind, ExprKind::Var(name) if name == &seed.canonical_name) => value,
+                _ => return Err(ParseError { span: seed.span, message: "E_MULTILANG_PUBLIC_CALLER_SCOPE".into() }),
+            };
+            expression(value, context, false, pin_labels, rational_constructor, &mut locations, builtin_scope.as_ref())?;
+        } else {
+            statements(&mut body.stmts, context, reverse, pin_labels, rational_constructor, &mut locations, builtin_scope.as_ref())?;
+        }
     }
-    statements(&mut body.stmts,context,reverse,pin_labels,rational_constructor,&mut locations)
+    Ok(())
 }
 pub fn canonicalize_public_callable_registered_source(program:&CanonProgram,context:&std::sync::Arc<crate::parser::RegisteredPublicCallableContext>)->Result<String,ParseError>{
     if context.consumer_j1().is_some() {
         // The J1 frontdoor preserves authored bytes. Revalidate that exact
         // source rather than emitting a Korean spelling as Japanese source.
         let source=&program.origin.source;
-        let reparsed=crate::parser::Parser::parse_with_public_callable_context(source,&program.origin.file_path,context.clone())?;
+        let mut reparsed=crate::parser::Parser::parse_with_public_callable_context(source,&program.origin.file_path,context.clone())?;
+        canonicalize(&mut reparsed)?;
         if crate::normalize(&reparsed,crate::NormalizationLevel::N1)!=crate::normalize(program,crate::NormalizationLevel::N1){
             return Err(ParseError{span:Span::new(0,source.len()),message:"E_MULTILANG_CANON_BINDING_CHANGED".into()});
         }
         return Ok(source.clone());
     }
     let mut view=program.clone();
-    view.items.retain(|TopLevelItem::SeedDef(seed)|!context.bindings.iter().any(|binding|binding.original.id==seed.id));
+    view.items.retain(|TopLevelItem::SeedDef(seed)| !context.is_original_callable(seed.id));
     public_callable_caller_expressions(
         &mut view.items, &mut view.root_stmts, &view.origin.authored_pin_label_spans,
         context, true, false, "나눔수", None,
@@ -403,8 +623,10 @@ pub fn canonicalize_public_callable_registered_source(program:&CanonProgram,cont
     let directive_context=crate::module_directive::ModuleDirectiveContext::default().with_known_imports([activation.target.clone()]);
     let (mut document,_)=crate::module_directive::public_callable_module_tokens(&program.origin.source,&program.origin.file_path,&directive_context,context)?;
     document.declaration_source.clear();
-    let text=format!("{}{}",crate::module_directive::canonicalize_module_directive_document(&document),crate::normalize(&view,crate::NormalizationLevel::N1));
-    let reparsed=crate::parser::Parser::parse_with_public_callable_context(&text,&program.origin.file_path,context.clone())?;
+    let body = crate::normalizer::Normalizer::normalize_reparseable_source(&view, crate::NormalizationLevel::N1);
+    let text = format!("{}{}", crate::module_directive::canonicalize_module_directive_document(&document), body);
+    let mut reparsed=crate::parser::Parser::parse_with_public_callable_context(&text,&program.origin.file_path,context.clone())?;
+    canonicalize(&mut reparsed)?;
     if crate::normalize(&reparsed,crate::NormalizationLevel::N1)!=crate::normalize(program,crate::NormalizationLevel::N1){return Err(ParseError{span:Span::new(0,text.len()),message:"E_MULTILANG_CANON_BINDING_CHANGED".into()});}
     Ok(text)
 }
@@ -1068,6 +1290,7 @@ fn canonicalize_type_ref(
 /// still resolve the resulting name to its actual declaration/builtin owner.
 pub fn resolve_declared_type_spelling(name:&str,su_alias:bool,declared_types:&HashSet<String>,applied:bool)->String {
     if !applied&&su_alias&&name=="수"&&!declared_types.contains(name) {return "셈수".into();}
+    if declared_types.contains(name) && crate::stdlib::is_retired_integer_spelling(name) { return name.to_owned(); }
     canonical_type_alias(name).unwrap_or(name).to_owned()
 }
 
@@ -1148,6 +1371,8 @@ struct TaillessLintContext<'a> {
     known_seeds: &'a HashSet<String>,
     stdlib_names: &'a HashSet<String>,
     registered_calls: HashSet<NodeId>,
+    canonical_receiver_calls: HashSet<NodeId>,
+    origin: &'a OriginMap,
 }
 
 fn lint_tailless_calls(
@@ -1164,7 +1389,26 @@ fn lint_tailless_calls(
         .filter(|(_, span)| registered_names.contains(&(span.start, span.end)))
         .map(|(&id, _)| id)
         .collect();
-    let context = TaillessLintContext { known_seeds, stdlib_names, registered_calls };
+    // The V25 parser retains exact authored name candidates and pin/particle
+    // sites. A canonical call with a supplied receiver is already admitted;
+    // the generic predecessor suffix lint must not contradict that admission.
+    let mut canonical_receiver_calls = HashSet::new();
+    if program.source_epoch == SourceEpoch::V25 {
+        let direct_seeds: HashMap<_, _> = program.items.iter().filter_map(|item| {
+            let TopLevelItem::SeedDef(seed) = item;
+            (seed.seed_kind == SeedKind::Semssi && !seed.params.is_empty()
+                && seed.alternate_forms.is_empty()).then_some((seed.id, seed.canonical_name.as_str()))
+        }).collect();
+        for (&call, candidates) in &program.origin.authored_call_candidates {
+            let Some(name) = program.origin.authored_call_name_spans.get(&call)
+                .and_then(|span| program.origin.source.get(span.start..span.end)) else { continue };
+            if !candidates.is_empty() && candidates.iter().all(|id| direct_seeds.get(id) == Some(&name)) {
+                canonical_receiver_calls.insert(call);
+            }
+        }
+    }
+    let context = TaillessLintContext { known_seeds, stdlib_names, registered_calls,
+        canonical_receiver_calls, origin: &program.origin };
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
         if let Some(body) = &seed.body {
@@ -1367,6 +1611,12 @@ fn lint_tailless_expr(
                 && !context.stdlib_names.contains(func)
                 && !has_call_tail(func)
                 && !context.registered_calls.contains(&expr.id)
+                && !(context.canonical_receiver_calls.contains(&expr.id)
+                    && args.iter().any(|arg| context.origin.authored_pin_label_spans.contains_key(&arg.id)
+                        || context.origin.authored_particle_spans.contains_key(&arg.id)
+                        || (arg.binding_reason == BindingReason::UserFixed
+                            && context.origin.authored_argument_order.get(&expr.id)
+                                .is_some_and(|authored| authored.contains(&arg.id)))))
             {
                 warnings.push(LintWarning {
                     code: "E_CALL_TAIL_MISSING_AFTER_ARGS",
@@ -1456,6 +1706,28 @@ fn has_call_tail(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod canonical_receiver_lint_tests {
+    use super::*;
+
+    #[test]
+    fn admitted_canonical_receivers_do_not_require_a_generated_tail() {
+        let head = "(값:바른수~을) 두배:바른수:셈씨 := { (값 * 2) -> 두배. }.";
+        for (call, expects_warning) in [
+            ("(값=3) 두배", false),
+            ("3:값 두배", false),
+            ("3~을 두배", false),
+            ("(값=3) 두배하기", false),
+            ("(3) 두배", true),
+        ] {
+            let source = format!("{head} (물:바른수) 바깥:바른수:셈씨 := {{ ({call}) -> 바깥. }}. ((물=1) 바깥) 보여주기.");
+            let mut program = crate::parse_v25(&source, "receiver.ddn").expect(call);
+            let report = canonicalize(&mut program).expect(call);
+            assert_eq!(report.warnings.iter().any(|warning| warning.code == "E_CALL_TAIL_MISSING_AFTER_ARGS"), expects_warning, "{call}: {:?}", report.warnings.iter().map(|warning| warning.code).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[cfg(test)]
 mod declared_su_alias_tests {
     use super::*;
 
@@ -1518,7 +1790,7 @@ fn canonicalize_algebra_term(term:&mut crate::ast::AlgebraTermSyntax,warnings:&m
 
 /// Resolve only J1 type-role spellings inside actual typed AST slots.
 /// This does not create a type identity/proof or modify authored source text.
-pub(crate) fn resolve_j1_type_roles(program:&mut CanonProgram,_profile:crate::ddl::CheckedJ1Profile)->Result<(),ParseError>{
+pub(crate) fn resolve_j1_type_roles(program:&mut CanonProgram)->Result<(),ParseError>{
     let declared=program.items.iter().filter_map(|TopLevelItem::SeedDef(seed)|seed.seed_kind.is_schema().then_some(seed.canonical_name.clone())).collect::<std::collections::HashSet<_>>();
     fn types(root:&mut TypeRef,declared:&std::collections::HashSet<String>)->Result<(),ParseError>{
         let mut pending=vec![root];

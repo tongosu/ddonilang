@@ -232,6 +232,23 @@ impl Parser {
         Some((value, suffix))
     }
 
+    // Only the checked single-value bare lane supplies this whole-only
+    // candidate. The ordinary positional call syntax remains unchanged.
+    pub(super) fn remember_whole_bare_name(&mut self, expr: &Expr) {
+        let ExprKind::Var(name) = &expr.kind else { return };
+        let alternative = Alternative {
+            kind: self.attached_name_type(name),
+            name: name.clone(),
+            particle: None,
+            name_end: expr.span.end,
+        };
+        self.attached_names.entry(expr.span.start).or_insert(AttachedNames {
+            span: expr.span,
+            alternatives: vec![alternative],
+            legacy_alternatives: 0,
+        });
+    }
+
     pub(super) fn remember_positional_attached_names(&mut self, args: &[ArgBinding]) {
         if self.source_epoch != SourceEpoch::V25 { return; }
         for arg in args {
@@ -297,6 +314,25 @@ impl Parser {
         Ok(particle)
     }
 
+    /// Use the sealed DDL's pins before its surface name is projected to
+    /// the original definition. General calls still use the later binder.
+    pub(super) fn resolve_registered_attached_arguments(
+        &mut self, args: &mut [ArgBinding], call: NodeId, span: Span, callable: &str,
+    ) -> Result<(), ParseError> {
+        let Some(context) = self.public_callable_context.as_ref() else { return Ok(()) };
+        let Some(activation) = context.activation.as_ref() else { return Ok(()) };
+        let surface = match callable.split_once('.') {
+            Some((alias, surface)) if alias == activation.local_name => surface,
+            None => callable,
+            _ => return Ok(()),
+        };
+        let Some(projection) = context.projections.iter().find(|seed| seed.canonical_name == surface) else {
+            return Ok(());
+        };
+        let signatures = HashMap::from([(callable.to_owned(), projection.params.clone())]);
+        self.resolve_attached_arguments(args, call, span, callable, &signatures)
+    }
+
     pub(super) fn resolve_attached_arguments(
         &mut self,
         args: &mut [ArgBinding],
@@ -326,6 +362,19 @@ impl Parser {
             .filter_map(|owner| self.registered_definitions.get(owner))
             .map(|seed| seed.params.as_slice()).peekable();
         let Some(fallback) = signatures.get(callable) else {
+            // A whole-only candidate comes from the new parser admission, so
+            // require an actual single-pin public builtin if there is no authored
+            // signature. Unknown names must not reach the runtime on this path.
+            if let Some(whole) = attached.iter().flatten().find(|word|
+                word.alternatives.len() == 1 && word.alternatives[0].particle.is_none())
+            {
+                if !crate::stdlib::minimal_stdlib_sigs().iter().any(|sig|
+                    sig.name == callable && sig.params.len() == 1)
+                {
+                    let span = self.authored_call_name_spans.get(&call).copied().unwrap_or(whole.span);
+                    return Err(ParseError { span, message: ")".into() });
+                }
+            }
             // Existing product and imported calls retain their own grammar and
             // owner binder until those signatures are supplied here.
             if let Some(captured) = args.iter().zip(&attached).filter_map(|(arg, item)| arg.josa.as_ref().and(*item)).find(|item|

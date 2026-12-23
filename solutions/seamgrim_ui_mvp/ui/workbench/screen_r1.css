@@ -353,3 +353,16 @@ body.sg-screen:has(.app-frame[data-ui-cleanup="r1"]) {
     min-block-size: var(--sg-touch-height);
   }
 }
+
+/* Result details are still available when the user opens developer view. */
+.sg-screen .sg-version { display:block; width:100%; text-align:center; box-sizing:border-box; }
+.sg-screen [data-testid="edit-recovery-notice"]:not([hidden]) {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sg-space-2); padding-block:var(--sg-space-2);
+}
+.sg-screen [data-testid="edit-recovery-message"] { flex:1 1 16rem; min-width:0; }
+.sg-screen [data-testid="temporary-editor-run"][data-motion-simple="true"]:not([data-developer-open="true"]) :is(.bogae-stage,.authored-view-toolbar,[data-testid="temporary-table-inspector"],[data-temp="axes"],[data-temp="raw-observation"],[data-temp="observation"]) { display:none!important; }
+.sg-screen [data-testid="temporary-editor-run"][data-motion-simple="true"]:not([data-developer-open="true"]) [data-temp="readout"] { display:none; }
+.sg-screen .bogae-panel:has([data-testid="temporary-editor-run"][data-motion-simple="true"]:not([data-developer-open="true"])) :is([data-testid="semantic-view-contract"],[data-testid="png-product-host"]) { display:none!important; }
+.sg-screen [data-testid="representative-motion-summary"]:not([hidden]) { display:grid; gap:var(--sg-space-2); }
+.sg-screen [data-testid="representative-motion-summary"] table { width:100%; border-collapse:collapse; }
+.sg-screen [data-testid="representative-motion-summary"] :is(th,td) { padding:0.25rem 0.5rem; text-align:right; border-bottom:1px solid var(--border); }

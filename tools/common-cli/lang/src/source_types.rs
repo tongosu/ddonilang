@@ -66,7 +66,7 @@ pub fn type_ref_kind(type_ref: &TypeRef) -> StaticType {
 
 pub fn literal_kind(value: &Literal) -> StaticType {
     match value {
-        Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } | Literal::Binary64 { .. } => StaticType::Number,
+        Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } | Literal::ExactInteger { .. } | Literal::Binary64 { .. } => StaticType::Number,
         Literal::String(_) | Literal::Atom(_) => StaticType::Text,
         Literal::Bool(_) => StaticType::Bool,
         Literal::None => StaticType::None,

@@ -56,13 +56,14 @@ pub(super) fn prepare_public_callable_authored_execution(
         ||snapshot.files.len()!=source.files.len()||snapshot.files.iter().any(|file|!source.files.iter().any(|raw|raw.path==file.path&&raw.utf8_text.as_bytes()==file.text.as_bytes())){
         return Err(LocalProjectError::new("E_DDL_V4_SOURCE_OWNER","실제 소비 작품의 원자료와 공급이 다릅니다"));
     }
-    let graph=build_project_graph_selected(source.clone(),context.compiler_context().consumer_j1())?;
     if artifact.has_installed_gaji() {
+        let graph = build_project_graph_for_gaji(source.clone())?;
         let lock = build_project_gaji_lock(source.clone(), true)?;
         let linked = super::gaji_ddl_lock::link(&source, &graph, &lock)?
             .ok_or_else(|| LocalProjectError::new("E_GAJI_DDL_SELECTION_REQUIRED", "저장된 가지 DDL 결속이 없습니다"))?;
         return Ok(AuthoredPreparation::from_linked_project(linked));
     }
+    let graph = build_project_graph_selected(source.clone(), context.compiler_context().consumer_j1())?;
     let path=artifact.consumer_path();
     if graph.entry_path!=path||graph.module_sources.len()!=1||graph.module_sources.values().next().map(Vec::len)!=Some(1){
         return Err(LocalProjectError::new("E_DDL_NATIVE_SINGLE_ENTRY_SCOPE","소비 시작 원문은 실제 단일 모듈 원문을 사용합니다; 원본의 전체 공개 분모는 축소하지 않습니다"));
@@ -504,6 +505,46 @@ fn connect_modules(
             module_definitions.get_mut(module).unwrap().extend(facts.globals.iter().cloned());facts_by_path.insert(path.clone(),facts);
         }
     }}
+    // Admit bare authored calls against the source module before composing the
+    // executable text. An installed module or an export alone adds no name.
+    if !is_direct && logic.is_none() && public.is_none() {
+        let builtins = ddonirang_lang::stdlib::minimal_stdlib_sigs().into_iter()
+            .map(|signature| ddonirang_lang::stdlib::canonicalize_stdlib_alias(signature.name))
+            .collect::<BTreeSet<_>>();
+        for (module, paths) in &graph.module_sources {
+            for path in paths {
+                let Some(facts) = facts_by_path.get(path) else { continue };
+                for (name, span) in &facts.free_calls {
+                    if module_definitions[module].contains(name) || forms_by_module[module].contains_key(name)
+                        || builtins.contains(ddonirang_lang::stdlib::canonicalize_stdlib_alias(name))
+                        || ddonirang_lang::ast::is_deferred_static_call_surface(name) {
+                        continue;
+                    }
+                    if let Some((alias, _)) = name.split_once('.') {
+                        if directives[module].imports.iter().any(|import| import.alias == alias)
+                            || module_definitions[module].contains(alias)
+                            || embedded_calls.get(path).is_some_and(|calls| calls.iter().any(|call| call.span == (span.start, span.end))) {
+                            continue;
+                        }
+                        let mut error = LocalProjectError::with_path_span(
+                            "E_ALIAS_UNKNOWN", path,
+                            format!("쓰임에서 정하지 않은 모듬 이름입니다: {alias}. 쓰임으로 모듬을 선택한 뒤 공개 이름을 한정해서 부르세요."),
+                            (span.start, span.end),
+                        );
+                        error.phase = Some("project_prepare");
+                        return Err(error);
+                    }
+                    let mut error = LocalProjectError::with_path_span(
+                        "E_CHECK_UNKNOWN_NAME", path,
+                        format!("이 모듬에서 정의되지 않은 호출 이름입니다: {name}. 이 모듬에 정의하거나 드러낸 이름을 쓰임 별칭으로 한정해서 부르세요."),
+                        (span.start, span.end),
+                    );
+                    error.phase = Some("project_prepare");
+                    return Err(error);
+                }
+            }
+        }
+    }
     fn visit_module(name: &str, directives: &BTreeMap<String, ProjectModuleDirectives>,
         active: &mut BTreeSet<String>, done: &mut BTreeSet<String>, order: &mut Vec<String>) -> Result<(), LocalProjectError> {
         if done.contains(name) { return Ok(()); }
@@ -570,6 +611,22 @@ fn connect_modules(
     let mut colliding=owners.values().filter(|owners|
         owners.iter().map(|(module,_)|module).collect::<BTreeSet<_>>().len()>1)
         .flat_map(|owners|owners.iter().map(|(_,canonical)|canonical.clone())).collect::<BTreeSet<_>>();
+    // A free name belongs to its source module's scope. A declaration in a
+    // different module must not capture it when the execution text is joined.
+    // Qualified imports have their own rewrite and can still reach the owner.
+    for (module, paths) in &graph.module_sources {
+        for facts in paths.iter().filter_map(|path| facts_by_path.get(path)) {
+            for occurrence in &facts.occurrences {
+                if let Some(spelling_owners) = owners.get(&occurrence.name) {
+                    for (provider, canonical) in spelling_owners {
+                        if provider != module {
+                            protected_exports.entry(provider.clone()).or_default().insert(canonical.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
     for calls in embedded_calls.values() {
         for call in calls {
             colliding.extend(module_definitions[&call.provider].iter().cloned());
@@ -814,6 +871,7 @@ fn connect_modules(
         embedded_paths,
         j1,
         gaji_ddl: None,
+        registered_ddl_call_order: None,
         captures: std::sync::OnceLock::new(),
     });
     let output_rows = if run_for_symbol_values && resolved_start_definition.is_some() {

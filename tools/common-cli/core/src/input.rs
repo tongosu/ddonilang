@@ -1,5 +1,6 @@
 use crate::platform::{KEY_A, KEY_D, KEY_S, KEY_W};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// In-memory read-only projection of one logical InputSnapshot.
 /// This does not admit input, mint channel identity, encode a tape or execute
@@ -9,9 +10,10 @@ use std::collections::BTreeMap;
 pub struct LogicalInputQuery<C> {
     madi: u64,
     channels: BTreeMap<C, LogicalChannelKind>,
-    events: Vec<LogicalInputEvent<C>>,
+    events: Arc<[LogicalInputEvent<C>]>,
     held: BTreeMap<C, bool>,
     initial_held: Option<BTreeMap<C, bool>>,
+    held_prefix: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,9 +107,10 @@ impl<C: Ord> LogicalInputQuery<C> {
         Ok(Self {
             madi,
             channels,
-            events,
+            events: events.into(),
             held,
             initial_held: None,
+            held_prefix: None,
         })
     }
 
@@ -154,7 +157,7 @@ impl<C: Ord + Clone> LogicalInputQuery<C> {
             return Err(LogicalInputQueryError::MissingHeldState);
         }
         let mut settled = initial.clone();
-        for event in &self.events {
+        for event in self.events.iter() {
             let state = settled.get_mut(&event.channel);
             match &event.kind {
                 LogicalInputEventKind::Press => *state.ok_or(LogicalInputQueryError::MissingHeldState)? = true,
@@ -165,23 +168,38 @@ impl<C: Ord + Clone> LogicalInputQuery<C> {
         }
         if settled != self.held { return Err(LogicalInputQueryError::InconsistentHeldState); }
         self.initial_held = Some(initial);
+        self.held_prefix = None;
         Ok(self)
     }
 
     /// Keep the non-consuming complete event list; only held-state observation
     /// advances with the event being dispatched. Final madi sees final held.
     pub fn at_event_prefix(&self, count: usize) -> Result<Self, LogicalInputQueryError> {
-        if count > self.events.len() { return Err(LogicalInputQueryError::InvalidEventPrefix); }
         let mut result = self.clone();
-        result.held = self.initial_held.clone().ok_or(LogicalInputQueryError::MissingHeldState)?;
-        for event in self.events.iter().take(count) {
+        result.held_prefix = None;
+        result.advance_event_prefix(count)?;
+        Ok(result)
+    }
+
+    /// Advance this projection monotonically, returning the number of event
+    /// rows visited. The full event list remains visible to reaction queries.
+    pub fn advance_event_prefix(&mut self, count: usize) -> Result<usize, LogicalInputQueryError> {
+        let previous = self.held_prefix.unwrap_or(0);
+        if count < previous || count > self.events.len() {
+            return Err(LogicalInputQueryError::InvalidEventPrefix);
+        }
+        if self.held_prefix.is_none() {
+            self.held = self.initial_held.clone().ok_or(LogicalInputQueryError::MissingHeldState)?;
+        }
+        for event in &self.events[previous..count] {
             match event.kind {
-                LogicalInputEventKind::Press => { result.held.insert(event.channel.clone(), true); }
-                LogicalInputEventKind::Release => { result.held.insert(event.channel.clone(), false); }
+                LogicalInputEventKind::Press => { self.held.insert(event.channel.clone(), true); }
+                LogicalInputEventKind::Release => { self.held.insert(event.channel.clone(), false); }
                 _ => {}
             }
         }
-        Ok(result)
+        self.held_prefix = Some(count);
+        Ok(count - previous)
     }
 }
 
@@ -297,6 +315,34 @@ mod tests {
             assert_eq!(prefix.events(), query.events());
         }
         assert_eq!(query.at_event_prefix(4).unwrap_err(), LogicalInputQueryError::InvalidEventPrefix);
+    }
+
+    #[test]
+    fn a3_p4_advancing_event_prefix_visits_only_new_rows() {
+        let events = vec![
+            control_event(7, LogicalInputEventKind::Press),
+            LogicalInputEvent { receive_ordinal: 8, channel: Channel(1), kind: LogicalInputEventKind::Press },
+            control_event(10, LogicalInputEventKind::Release),
+            control_event(11, LogicalInputEventKind::Press),
+        ];
+        let mut channels = controls();
+        channels.insert(Channel(1), LogicalChannelKind::Control);
+        let query = LogicalInputQuery::from_projection(
+            3, channels, events, BTreeMap::from([(Channel(0), true), (Channel(1), true)]),
+        ).unwrap().with_initial_held(BTreeMap::from([(Channel(0), false), (Channel(1), false)])).unwrap();
+        let mut current = query.clone();
+        assert_eq!(current.advance_event_prefix(1), Ok(1));
+        assert_eq!(current.advance_event_prefix(3), Ok(2));
+        assert_eq!(current, query.at_event_prefix(3).unwrap());
+        assert!(!current.is_held(&Channel(0)).unwrap());
+        assert!(current.is_held(&Channel(1)).unwrap());
+        assert_eq!(current.advance_event_prefix(3), Ok(0));
+        assert_eq!(current.advance_event_prefix(2), Err(LogicalInputQueryError::InvalidEventPrefix));
+        assert_eq!(current.advance_event_prefix(5), Err(LogicalInputQueryError::InvalidEventPrefix));
+        assert_eq!(current, query.at_event_prefix(3).unwrap());
+        assert_eq!(current.advance_event_prefix(4), Ok(1));
+        assert_eq!(current.events().as_ptr(), query.events().as_ptr());
+        assert_eq!(current.is_held(&Channel(0)), query.is_held(&Channel(0)));
     }
 
     #[test]

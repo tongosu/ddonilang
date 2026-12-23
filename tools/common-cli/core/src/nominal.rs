@@ -2,6 +2,10 @@
 //! or identity issuers. The shared runtime must bind every ID/type to its
 //! recorded catalog before construction or restoration becomes usable.
 use crate::platform::{RecordFieldType, ResourceValue};
+use crate::saved_rational::ExactDisplayIntent;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::{fmt, sync::Arc};
 
 /// In-memory authority to use deterministic temporary subject identities in
@@ -29,13 +33,173 @@ impl PartialEq for TemporarySubjectScope {
 
 impl Eq for TemporarySubjectScope {}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct NominalSlotTableV1 {
     name_type_identity: [u8; 32],
-    body: Vec<u8>,
+    body: Arc<Vec<u8>>,
     node_count: usize,
     temporary_scope: Option<TemporarySubjectScope>,
     has_unscoped_subject: bool,
+    // Separate presentation metadata. Canonical body, equality and custody
+    // are deliberately independent of how an equal exact number was written.
+    display_leaves: Vec<ExactDisplayLeaf>,
+}
+
+impl PartialEq for NominalSlotTableV1 {
+    fn eq(&self, other: &Self) -> bool {
+        self.name_type_identity == other.name_type_identity && self.body == other.body
+            && self.node_count == other.node_count && self.temporary_scope == other.temporary_scope
+            && self.has_unscoped_subject == other.has_unscoped_subject
+    }
+}
+impl Eq for NominalSlotTableV1 {}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExactDisplayPath {
+    List(usize),
+    Tuple(usize),
+    Field(String),
+    SetMember(String),
+    MapKey(String),
+    MapValue(String),
+    NominalSlot(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExactDisplayLeaf {
+    pub path: Vec<ExactDisplayPath>,
+    pub value_sha256: String,
+    pub intent: ExactDisplayIntent,
+    pub integer: bool,
+}
+
+fn canonical_key(value: &ResourceValue) -> String {
+    let mut bytes = Vec::new();
+    value.encode_canon(&mut bytes);
+    hex_bytes(&bytes)
+}
+fn hex_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { write!(&mut text, "{byte:02x}").expect("String formatter"); }
+    text
+}
+fn exact_leaf(value: &ResourceValue, path: Vec<ExactDisplayPath>) -> Option<ExactDisplayLeaf> {
+    let (intent, integer) = match value {
+        ResourceValue::RationalV1(number) => (number.display_intent(), false),
+        ResourceValue::ExactUnitV1(number) => (number.saved_magnitude().display_intent(), false),
+        ResourceValue::IntegerV1(_) => (ExactDisplayIntent::Neutral, true),
+        _ => return None,
+    };
+    let mut bytes = Vec::new();
+    value.encode_canon(&mut bytes);
+    Some(ExactDisplayLeaf { path, value_sha256: format!("{:x}", Sha256::digest(&bytes)), intent, integer })
+}
+
+fn child_path(path: &[ExactDisplayPath], child: ExactDisplayPath) -> Vec<ExactDisplayPath> {
+    let mut result = path.to_vec();
+    result.push(child);
+    result
+}
+
+/// Record actual exact leaves in stable logical paths. Registered nominal
+/// tables supply the metadata of their already validated, canonical slots.
+pub fn collect_exact_display_leaves(value: &ResourceValue) -> Vec<ExactDisplayLeaf> {
+    use ExactDisplayPath as Part;
+    let mut leaves = Vec::new();
+    let mut pending = vec![(Vec::new(), value)];
+    while let Some((path, value)) = pending.pop() {
+        match value {
+            ResourceValue::RationalV1(_) | ResourceValue::ExactUnitV1(_) | ResourceValue::IntegerV1(_) =>
+                leaves.push(exact_leaf(value, path).expect("exact display value")),
+            ResourceValue::NominalValueV1(table) | ResourceValue::SubjectPayloadV1(table) => {
+                for leaf in &table.display_leaves {
+                    let mut leaf = leaf.clone();
+                    leaf.path.splice(..0, path.iter().cloned());
+                    leaves.push(leaf);
+                }
+            }
+            ResourceValue::List(items) => for (index, item) in items.iter().enumerate() {
+                pending.push((child_path(&path, Part::List(index)), item));
+            },
+            ResourceValue::Tuple { items, .. } => for (index, item) in items.iter().enumerate() {
+                pending.push((child_path(&path, Part::Tuple(index)), item));
+            },
+            ResourceValue::Record { fields, .. } => for (name, item) in fields {
+                pending.push((child_path(&path, Part::Field(name.clone())), item));
+            },
+            ResourceValue::Set(items) => for item in items.values() {
+                pending.push((child_path(&path, Part::SetMember(canonical_key(item))), item));
+            },
+            ResourceValue::Map(items) => for entry in items.values() {
+                let key = canonical_key(&entry.key);
+                pending.push((child_path(&path, Part::MapKey(key.clone())), &entry.key));
+                pending.push((child_path(&path, Part::MapValue(key)), &entry.value));
+            },
+            _ => {}
+        }
+    }
+    leaves.sort_by(|a,b| a.path.cmp(&b.path));
+    leaves
+}
+
+/// Validate full path/value/type coverage before changing any presentation.
+/// The caller retains responsibility for the external record's seal.
+pub fn restore_exact_display_leaves(value: &mut ResourceValue, leaves: &[ExactDisplayLeaf]) -> Result<(), &'static str> {
+    use ExactDisplayPath as Part;
+    let actual = collect_exact_display_leaves(value);
+    if actual.len() != leaves.len() || actual.iter().zip(leaves).any(|(a,b)|
+        a.path != b.path || a.value_sha256 != b.value_sha256 || a.integer != b.integer
+            || (b.integer && b.intent != ExactDisplayIntent::Neutral)) {
+        return Err("exact display leaf mismatch");
+    }
+    if leaves.is_empty() { return Ok(()); }
+    let hints: BTreeMap<_,_> = leaves.iter().map(|leaf| (leaf.path.as_slice(), leaf.intent)).collect();
+    let mut pending = vec![(Vec::new(), value)];
+    while let Some((path, value)) = pending.pop() {
+        match value {
+            ResourceValue::RationalV1(number) => {
+                let hint = hints[path.as_slice()];
+                if number.display_intent() != hint { *number = number.with_display_intent(hint); }
+            }
+            ResourceValue::ExactUnitV1(number) => {
+                let hint = hints[path.as_slice()];
+                if number.saved_magnitude().display_intent() != hint { *number = number.with_display_intent(hint); }
+            }
+            ResourceValue::NominalValueV1(table) | ResourceValue::SubjectPayloadV1(table) => {
+                let desired = table.display_leaves.iter().map(|leaf| {
+                    let mut key = path.clone();
+                    key.extend_from_slice(&leaf.path);
+                    hints[key.as_slice()]
+                }).collect::<Vec<_>>();
+                if table.display_leaves.iter().zip(&desired).any(|(leaf,hint)| leaf.intent != *hint) {
+                    for (leaf,hint) in Arc::make_mut(table).display_leaves.iter_mut().zip(desired) {
+                        leaf.intent = hint;
+                    }
+                }
+            }
+            ResourceValue::List(items) => for (index, item) in items.iter_mut().enumerate() {
+                pending.push((child_path(&path, Part::List(index)), item));
+            },
+            ResourceValue::Tuple { items, .. } => for (index, item) in items.iter_mut().enumerate() {
+                pending.push((child_path(&path, Part::Tuple(index)), item));
+            },
+            ResourceValue::Record { fields, .. } => for (name, item) in fields {
+                pending.push((child_path(&path, Part::Field(name.clone())), item));
+            },
+            ResourceValue::Set(items) => for item in items.values_mut() {
+                pending.push((child_path(&path, Part::SetMember(canonical_key(item))), item));
+            },
+            ResourceValue::Map(items) => for entry in items.values_mut() {
+                let key = canonical_key(&entry.key);
+                pending.push((child_path(&path, Part::MapKey(key.clone())), &mut entry.key));
+                pending.push((child_path(&path, Part::MapValue(key)), &mut entry.value));
+            },
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,13 +281,31 @@ impl NominalSlotTableV1 {
             child.encode_canon(&mut body);
         }
         debug_assert_eq!(body.len(), length);
-        Ok(Self { name_type_identity, body, node_count:node_budget-remaining_nodes,
-            temporary_scope, has_unscoped_subject })
+        let mut display_leaves = Vec::new();
+        for (slot, _, value) in slots {
+            let part = ExactDisplayPath::NominalSlot(hex_bytes(slot));
+            for mut leaf in collect_exact_display_leaves(value) {
+                leaf.path.insert(0, part.clone());
+                display_leaves.push(leaf);
+            }
+        }
+        display_leaves.sort_by(|a,b| a.path.cmp(&b.path));
+        Ok(Self { name_type_identity, body:Arc::new(body), node_count:node_budget-remaining_nodes,
+            temporary_scope, has_unscoped_subject, display_leaves })
     }
 
     pub fn name_type_identity(&self) -> &[u8; 32] { &self.name_type_identity }
     pub fn canonical_body(&self) -> &[u8] { &self.body }
     pub fn node_count(&self) -> usize { self.node_count }
+    /// Apply the separate metadata to the typed, catalog-checked slot value
+    /// reconstructed from the canonical body.
+    pub fn restore_slot_display(&self, slot: &[u8;32], value: &mut ResourceValue) -> Result<(), &'static str> {
+        let part=ExactDisplayPath::NominalSlot(hex_bytes(slot));
+        let desired=self.display_leaves.iter().filter(|leaf| leaf.path.first()==Some(&part))
+            .cloned().map(|mut leaf| { leaf.path.remove(0); leaf }).collect::<Vec<_>>();
+        restore_exact_display_leaves(value,&desired)
+    }
+
     pub fn belongs_to_subject_scope(&self, owner: Option<&TemporarySubjectScope>) -> bool {
         match owner {
             Some(owner) => !self.has_unscoped_subject && self.temporary_scope.as_ref().is_none_or(|scope| scope == owner),

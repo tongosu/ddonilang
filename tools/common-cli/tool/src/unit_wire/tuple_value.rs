@@ -13,10 +13,25 @@ pub(super) fn candidate(payload: &Value) -> Result<ResourceValue, String> {
 pub(super) fn candidate_with_budget(payload: &Value, budget: &mut super::saved_resource_value::ValueDecodeBudget,
     contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
     catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>) -> Result<ResourceValue, String> {
+    candidate_with_world_root(payload,budget,contracts,references,catalog,false).map(|(value,_)|value)
+}
+
+pub(super) fn candidate_with_world_root(payload: &Value, budget: &mut super::saved_resource_value::ValueDecodeBudget,
+    contracts:&[crate::registered_atom_contract::RecordedAtomContract],references:Option<&crate::subject_reference_owner::SubjectReferenceContextV1<'_>>,
+    catalog:Option<&crate::authored_project::registration::SavedNominalCatalogV1>,allow_typed_small:bool) -> Result<(ResourceValue,std::collections::BTreeSet<usize>), String> {
     let obj = payload.as_object().ok_or_else(invalid)?;
     let (kind, tag, code, error): (_, _, _, fn() -> String) = match obj.get("type").and_then(Value::as_str) {
+        Some(kind @ ("compact_exact_v1" | "compact_nominal_v2")) => {
+            let tag = obj.get("resource_value_tag").and_then(Value::as_str).ok_or_else(invalid)?;
+            if tag.len()!=2 || !tag.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(invalid()); }
+            let code = u8::from_str_radix(tag,16).map_err(|_|invalid())?;
+            if !matches!(code,0x18 | 6..=0x0a | 0x0f) && !(kind=="compact_nominal_v2" && code==0x11) { return Err(invalid()); }
+            (kind,tag,code,invalid)
+        }
         Some("tuple_v1") => ("tuple_v1", "0f", 0x0f, invalid),
         Some("rational_v1") => ("rational_v1", "10", 0x10, invalid),
+        Some("exact_number_v1") => ("exact_number_v1", "17", 0x17, invalid),
+        Some("integer_v1") => ("integer_v1", "16", 0x16, invalid),
         Some("binary64_v1") => ("binary64_v1", "15",
             ddonirang_core::binary64::Binary64Value::RESOURCE_TAG,
             || "E_BINARY64_SNAPSHOT: 셈수의 정본 바이트를 확인할 수 없습니다".into()),
@@ -28,7 +43,7 @@ pub(super) fn candidate_with_budget(payload: &Value, budget: &mut super::saved_r
     if obj.len() != FIELDS.len() || !obj.keys().map(String::as_str).eq(FIELDS)
         || obj["type"].as_str() != Some(kind)
         || obj["resource_value_tag"].as_str() != Some(tag)
-        || obj["version"].as_u64() != Some(1) { return Err(error()); }
+        || !(if kind=="compact_nominal_v2" {obj["version"].as_u64()==Some(2)}else{obj["version"].as_u64()==Some(1) || kind=="exact_number_v1" && obj["version"].as_u64()==Some(2)}) { return Err(error()); }
     let length = obj["canonical_byte_length"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(error)?;
     if !(19..=MAX_BYTES).contains(&length) { return Err(error()); }
     let encoded = obj["canonical_base64url"].as_str().ok_or_else(error)?;
@@ -50,9 +65,22 @@ pub(super) fn candidate_with_budget(payload: &Value, budget: &mut super::saved_r
         if count >= 8 { count -= 8; bytes.push((bits >> count) as u8); bits &= (1 << count) - 1; }
     }
     if bytes.first().copied() != Some(code) || bytes.len() != length || hex::encode(Sha256::digest(&bytes)) != hash { return Err(error()); }
-    let value = super::saved_resource_value::decode_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map_err(|_| error())?;
-    if super::resource_value_to_detjson(&value) != *payload { return Err(error()); }
-    Ok(value)
+    let (value,small) = if kind=="compact_nominal_v2" {
+        super::saved_resource_value::decode_compact_nominal_world_resource(&bytes,budget,contracts,references,catalog,allow_typed_small)
+            .and_then(|(value,positions,nominal)|if nominal {Ok((value,positions))}else{value.drop_stack_safe();Err(crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1::InvalidInput)})
+    } else if kind == "compact_exact_v1" && allow_typed_small {
+        super::saved_resource_value::decode_compact_world_resource_with_catalog(&bytes,budget,contracts,references,catalog)
+    } else if kind == "compact_exact_v1" {
+        super::saved_resource_value::decode_compact_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map(|value|(value,Default::default()))
+    } else {
+        super::saved_resource_value::decode_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map(|value|(value,Default::default()))
+    }.map_err(|_| error())?;
+    let projection = if kind=="compact_nominal_v2" {super::compact_nominal_projection(&bytes)} else if kind == "compact_exact_v1" {
+        super::compact_typed_integer_detjson(&value,&small)?
+    }
+        else { super::resource_value_to_detjson(&value) };
+    if projection != *payload { return Err(error()); }
+    Ok((value,small))
 }
 
 pub(crate) fn contains_tuple(root: &ResourceValue) -> bool {
@@ -67,7 +95,7 @@ fn contains_source_bound_value(root: &ResourceValue, rational:bool) -> bool {
     let mut pending = vec![root];
     while let Some(value) = pending.pop() { match value {
         ResourceValue::Tuple { .. } => return true,
-        ResourceValue::RationalV1(_) if rational => return true,
+        ResourceValue::RationalV1(_) | ResourceValue::IntegerV1(_) | ResourceValue::ExactNumberV1(_) if rational => return true,
         ResourceValue::List(items) => pending.extend(items.iter()),
         ResourceValue::Set(items) => pending.extend(items.values()),
         ResourceValue::Record { fields, .. } => pending.extend(fields.values()),

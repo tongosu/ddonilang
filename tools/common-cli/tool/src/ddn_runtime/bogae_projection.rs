@@ -15,6 +15,7 @@ impl super::DdnProgram {
 }
 
 use super::{
+    ValueBindings,
     BOGAE_DEFAULT_CIRCLE_RADIUS,
     BOGAE_DEFAULT_POINT_SIZE,
     BOGAE_DEFAULT_RECT_HEIGHT,
@@ -26,7 +27,6 @@ use super::{
     EvalContext,
     EvalError,
     Fixed64,
-    HashMap,
     MapEntry,
     PublicObservationDatasetTarget,
     PublicObservationEvent,
@@ -47,7 +47,7 @@ use super::{
 impl<'a> EvalContext<'a> {
     pub(super) fn apply_bogae_meta_block(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         entries: &[String],
     ) -> Result<(), EvalError> {
         let mut draw_items = Vec::new();
@@ -77,7 +77,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn emit_public_observation(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         fields: &[ddonirang_lang::PublicObservationField],
     ) -> Result<(), EvalError> {
         let mut committed = Vec::with_capacity(fields.len());
@@ -146,7 +146,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn bogae_entry_to_draw_item(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         entry: &str,
     ) -> Option<Value> {
         let shape = parse_bogae_shape_call(entry)?;
@@ -579,7 +579,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn parse_bogae_value_token(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         token: &str,
     ) -> Option<Value> {
         let text = token.trim();

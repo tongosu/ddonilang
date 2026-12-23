@@ -8,6 +8,22 @@ mod w22_tests {
     use crate::normalizer::NormalizationLevel;
 
     #[test]
+    fn guseil_relation_requires_its_own_parser_instead_of_an_ordinary_call() {
+        let adoption = "눈금자~는 높이를읽음~이라는 구실~을 막대읽기~로 맡음.";
+        let requirement = "(값씨:씨자리, 값씨~는 비교할수있음~이라는 구실~을 맡아야함) 두고 (값:값씨) 읽기:값씨:셈씨 := { 읽기 <- 값. }.";
+        for source in [adoption, requirement] {
+            let error = parse_v25(source, "guseil.ddn").unwrap_err();
+            assert_eq!(error.code(), "E_V1_GUSEIL_UNSUPPORTED", "{error:?}");
+            assert!(source[error.span.start..error.span.end].starts_with("구실~을"));
+            assert!(parse_v25_and_normalize(source, "guseil.ddn", NormalizationLevel::N1).is_err());
+        }
+        for source in ["구실 := 3. 구실 보여주기.", "엉뚱 := 3. 엉뚱 보여주기.",
+            "눈금자~는 높이를읽음~이라는 엉뚱~을 막대읽기~로 맡음."] {
+            parse_v25(source, "ordinary.ddn").unwrap();
+        }
+    }
+
+    #[test]
     fn w22_explicit_same_binder_is_not_a_default_and_roundtrips() {
         let source = "(값=값:셈수~을) 두배하다:셈수:셈씨 := { 두배하다 <- 값 * 2. }.";
         let p = parse_v25(source, "binder.ddn").unwrap();
@@ -16,7 +32,7 @@ mod w22_tests {
         assert!(seed.params[0].default_value.is_none());
         let canon = parse_v25_and_normalize(source, "binder.ddn", NormalizationLevel::N1).unwrap();
         // RD602: exact same-spelling full and short inputs canon to short.
-        assert!(canon.contains("값:셈수"));
+        assert!(canon.contains("값:8셈수"));
         assert!(!canon.contains("값=값:"));
         assert_eq!(p.origin.source, source);
         assert_eq!(canon, parse_v25_and_normalize(&canon, "binder.ddn", NormalizationLevel::N1).unwrap());
@@ -49,6 +65,9 @@ impl Parser {
         match &self.current().kind {
             TokenKind::Ident(_) | TokenKind::Josa(_) => {
                 let v25 = self.source_epoch == SourceEpoch::V25;
+                if v25 && self.is_attached_natural_foreach_head() {
+                    return true;
+                }
                 if v25 && self.current().raw == "모음"
                     && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::LBrace))
                 {
@@ -186,12 +205,27 @@ impl Parser {
     pub(super) fn is_vc04_schema_start(&self) -> bool {
         self.is_vc04_schema_header_at(self.pos)
     }
+    fn vc04_schema_category(&self, word: &str) -> Option<SchemaCategory> {
+        match word {
+            "임자" => Some(SchemaCategory::Subject),
+            "이름씨" => Some(SchemaCategory::NominalValue),
+            _ if self.j1_executable_type_roles
+                && crate::dialect::j1_role_term("임자").is_some_and(|(term, _)| word == term) =>
+                Some(SchemaCategory::Subject),
+            _ if self.j1_executable_type_roles
+                && crate::dialect::j1_role_term("이름씨").is_some_and(|(term, _)| word == term) =>
+                Some(SchemaCategory::NominalValue),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_vc04_schema_header_at(&self,index:usize)->bool {
         let Some(row)=self.tokens.get(index..index+5)else{return false};
+        let Some(category) = self.vc04_schema_category(&row[2].raw) else { return false };
         self.source_epoch==SourceEpoch::V25&&matches!(row[0].kind,TokenKind::Ident(_))
-            &&matches!(row[1].kind,TokenKind::Colon)&&matches!(row[2].raw.as_str(),"임자"|"이름씨")
+            &&matches!(row[1].kind,TokenKind::Colon)
             &&matches!(row[3].kind,TokenKind::Define)&&matches!(row[4].kind,TokenKind::LBrace)
-            &&!(row[2].raw=="임자"&&self.is_existing_reaction_owner_body(index+5))
+            &&!(category == SchemaCategory::Subject && self.is_existing_reaction_owner_body(index+5))
     }
     /// Preserve the already-supported RD-293/445 owner body, not a permissive
     /// fallback for malformed slot schemas. The actual legacy parser remains
@@ -205,7 +239,8 @@ impl Parser {
                 TokenKind::RParen=>{depth-=1;if depth==0 {
                     let raw=|offset:usize|self.tokens.get(index+offset).map(|t|t.raw.as_str());
                     let provider=self.tokens.get(index+2).is_some_and(|t|matches!(t.kind,TokenKind::Colon))
-                        &&raw(3)==Some("움직씨")&&self.tokens.get(index+4).is_some_and(|t|matches!(t.kind,TokenKind::LBrace));
+                        &&self.tokens.get(index+3).is_some_and(|t|matches!(t.kind,TokenKind::KwUmjikssi))
+                        &&self.tokens.get(index+4).is_some_and(|t|matches!(t.kind,TokenKind::LBrace));
                     let receiver=matches!(raw(1),Some("를"|"을"))&&raw(2)==Some("받으면");
                     return provider||receiver;
                 }},
@@ -220,11 +255,9 @@ impl Parser {
         let start = self.current_span();
         let name = self.expect_ident("schema 이름")?.name().to_owned();
         self.expect(&TokenKind::Colon, ":")?;
-        let category = match self.advance().raw.as_str() {
-            "임자" => SchemaCategory::Subject,
-            "이름씨" => SchemaCategory::NominalValue,
-            _ => return Err(self.error("E_SCHEMA_CATEGORY: 임자 또는 이름씨가 필요합니다")),
-        };
+        let category_token = self.advance();
+        let category = self.vc04_schema_category(&category_token.raw)
+            .ok_or_else(|| self.error("E_SCHEMA_CATEGORY: 임자 또는 이름씨가 필요합니다"))?;
         self.expect(&TokenKind::Define, ":=")?;
         self.expect(&TokenKind::LBrace, "{")?;
         let mut params = Vec::new();
@@ -246,7 +279,7 @@ impl Parser {
         }
         self.expect(&TokenKind::RBrace, "}")?;
         self.expect(&TokenKind::Dot, "schema 정의의 마침표 `.`")?;
-        Ok(SeedDef { type_params: Vec::new(), proof_header: None, id: self.next_id(), span: start.merge(&self.previous_span()),
+        Ok(SeedDef { type_params: Vec::new(), proof_header: None, recursion_contract: None, id: self.next_id(), span: start.merge(&self.previous_span()),
             canonical_name: name, alternate_forms: Vec::new(), seed_kind: SeedKind::Schema(category),
             params, result_type: None, body: None, modifiers: Vec::new() })
     }
@@ -257,6 +290,7 @@ impl Parser {
         }
         let start = self.current_span();
         let mut proof_header = None;
+        let mut recursion_syntax = None;
         let mut type_params = Vec::new();
         if self.source_epoch == SourceEpoch::V25
             && self.find_matching_rparen_after_current_lparen().is_some_and(|end|
@@ -265,6 +299,16 @@ impl Parser {
             self.expect(&TokenKind::LParen, "(")?;
             let mut propositions = Vec::new();
             loop {
+                if let Some(error) = self.unsupported_guseil_relation(true) { return Err(error); }
+                if self.current().raw == "되부름" {
+                    if recursion_syntax.is_some() {
+                        return Err(self.error("E_RECURSION_CONTRACT_DUPLICATE: 되부름 계약은 하나만 적습니다"));
+                    }
+                    recursion_syntax = Some(self.parse_recursion_contract()?);
+                    if !self.check(&TokenKind::Comma) { break; }
+                    self.advance();
+                    continue;
+                }
                 let span = self.current_span();
                 let name = self.expect_ident("정적 매개변수")?.name().to_owned();
                 self.expect(&TokenKind::Colon, ":")?;
@@ -313,7 +357,18 @@ impl Parser {
                 }).collect(),
             });
         }
-        let name = self.expect_ident("씨앗 이름")?.name().to_owned();
+        let recursion_contract = recursion_syntax.map(|(criterion_name, span, decrease)| {
+            let mut candidates = params.iter().filter(|param| param.pin_name == criterion_name);
+            let first = candidates.next();
+            let pin = first.filter(|_| candidates.next().is_none()).ok_or_else(|| ParseError {
+                span,
+                message: "E_RECURSION_CRITERION_PIN: 기준은 이 정의 머리의 받는자리 하나여야 합니다".into(),
+            })?;
+            Ok::<_, ParseError>(RecursionContract { criterion_pin: pin.id, criterion_name, span, decrease })
+        }).transpose()?;
+        let name_token = self.expect_ident("씨앗 이름")?;
+        let name_span = self.to_ast_span(name_token.span);
+        let name = name_token.name().to_owned();
         let alternate_forms =
             if self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::LBrace) {
                 self.parse_callable_alternate_forms(&name)?
@@ -374,11 +429,13 @@ impl Parser {
             self.expect(&TokenKind::Dot, "DDL 본문 생략의 .")?;
             self.expect(&TokenKind::RBrace, "DDL 본문 생략의 }")?;
             self.expect(&TokenKind::Dot, "DDL 선언 마침표")?;
-            return Ok(SeedDef {
-                type_params, proof_header, id: self.next_id(), span: start.merge(&self.previous_span()),
+            let seed = SeedDef {
+                type_params, proof_header, recursion_contract, id: self.next_id(), span: start.merge(&self.previous_span()),
                 canonical_name: name, alternate_forms, seed_kind: kind, params, result_type,
                 body: None, modifiers: Vec::new(),
-            });
+            };
+            self.authored_definition_name_spans.insert(seed.id, name_span);
+            return Ok(seed);
         }
         if result_type.is_some() && !self.check(&TokenKind::LBrace) {
             return Err(self.error("결과 타입이 있는 선언의 `{ ... }` 본문"));
@@ -468,9 +525,10 @@ impl Parser {
             }
         }
         self.exit_scope();
-        Ok(SeedDef {
+        let seed = SeedDef {
             type_params,
             proof_header,
+            recursion_contract,
             id: self.next_id(),
             span: start.merge(&self.previous_span()),
             canonical_name: name,
@@ -480,7 +538,49 @@ impl Parser {
             result_type,
             body: Some(body),
             modifiers: Vec::new(),
-        })
+        };
+        self.authored_definition_name_spans.insert(seed.id, name_span);
+        Ok(seed)
+    }
+
+    fn parse_recursion_contract(&mut self) -> Result<(String, Span, RecursionDecrease), ParseError> {
+        let start = self.current_span();
+        self.advance();
+        self.expect(&TokenKind::Equals, "=")?;
+        let role_span = self.current_span();
+        let role = self.advance();
+        let structural = match &role.kind {
+            TokenKind::BranchRole(name) if name == "짜임" => true,
+            TokenKind::BranchRole(name) if name == "바닥" => false,
+            _ => return Err(ParseError {
+                span: role_span, message: "E_RECURSION_CONTRACT_KIND: $짜임 또는 $바닥을 적습니다".into(),
+            }),
+        };
+        self.expect(&TokenKind::LParen, "(")?;
+        if self.current().raw != "기준" {
+            return Err(self.error("E_RECURSION_CRITERION_PIN: 기준=받는자리 꼴이 필요합니다"));
+        }
+        self.advance();
+        self.expect(&TokenKind::Equals, "=")?;
+        let criterion = self.expect_ident("기준 받는자리")?;
+        let relation = if !structural && self.check(&TokenKind::Comma) {
+            self.advance();
+            if self.current().raw != "관계" {
+                return Err(self.error("E_RECURSION_RELATION: 관계=등록이름 꼴이 필요합니다"));
+            }
+            self.advance();
+            self.expect(&TokenKind::Equals, "=")?;
+            Some(self.expect_ident("등록된 바닥 관계 이름")?.name().to_owned())
+        } else {
+            None
+        };
+        self.expect(&TokenKind::RParen, ")")?;
+        let decrease = if structural {
+            RecursionDecrease::StructuralChild
+        } else {
+            RecursionDecrease::WellFounded { relation }
+        };
+        Ok((criterion.name().to_owned(), start.merge(&self.previous_span()), decrease))
     }
 
     /// RD-406 current surface: `name (pin:type, ... --> result) := expr.`
@@ -489,7 +589,9 @@ impl Parser {
     /// lowered into an ordinary binding or an anonymous expression.
     pub(super) fn parse_named_single_expression_callable(&mut self) -> Result<SeedDef, ParseError> {
         let start = self.current_span();
-        let name = self.expect_ident("호출가능 정의 이름")?.name().to_owned();
+        let name_token = self.expect_ident("호출가능 정의 이름")?;
+        let name_span = self.to_ast_span(name_token.span);
+        let name = name_token.name().to_owned();
         let conditional_body = self.tokens[self.pos..].windows(3)
             .take_while(|pair| !matches!(pair[0].kind, TokenKind::Eof))
             .find(|pair| matches!(pair[0].kind, TokenKind::Define))
@@ -545,8 +647,10 @@ impl Parser {
         self.expect(&TokenKind::RParen, ")")?;
         self.expect(&TokenKind::Define, ":=")?;
         if conditional_body {
-            return self.parse_piecewise_definition(start,name,Vec::new(),SeedKind::ValueFunc,
-                params,Some(result_type),Vec::new(),None);
+            let seed = self.parse_piecewise_definition(start,name,Vec::new(),SeedKind::ValueFunc,
+                params,Some(result_type),Vec::new(),None)?;
+            self.authored_definition_name_spans.insert(seed.id, name_span);
+            return Ok(seed);
         }
         if self.check(&TokenKind::LBrace) {
             return Err(ParseError {
@@ -578,9 +682,9 @@ impl Parser {
         };
         self.exit_scope();
         let expr_span = expr.span;
-        Ok(SeedDef {
+        let seed = SeedDef {
             type_params: Vec::new(),
-            proof_header: None,
+            proof_header: None, recursion_contract: None,
             id: self.next_id(),
             span: start.merge(&self.previous_span()),
             canonical_name: name,
@@ -599,7 +703,9 @@ impl Parser {
                 }],
             }),
             modifiers: Vec::new(),
-        })
+        };
+        self.authored_definition_name_spans.insert(seed.id, name_span);
+        Ok(seed)
     }
 
     pub(super) fn parse_callable_alternate_forms(
@@ -891,6 +997,38 @@ impl Parser {
         })
     }
 
+    fn resolve_j1_type_spelling<'token>(
+        &self, token: &'token Token, is_named: bool,
+    ) -> Result<&'token str, ParseError> {
+        let name = token.name();
+        let declared = self.schema_header_names.contains(name)
+            || self.j1_declared_type_words.contains(name)
+            || self.product_definitions.contains_key(name) || self.sum_definitions.contains_key(name);
+        // An explicitly declared user type remains its own lexical owner.
+        if declared { return Ok(name); }
+        if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence
+            && crate::stdlib::is_retired_integer_spelling(name) {
+            return Err(ParseError { span: self.to_ast_span(token.span), message: crate::stdlib::integer_migration_message(name) });
+        }
+        if !self.j1_executable_type_roles { return Ok(name); }
+        let collection_roles = ["짝맞춤", "차림", "모음"];
+        let named_roles = ["없음", "수", "글"];
+        let roles = collection_roles.into_iter().chain(named_roles.into_iter().filter(|_| is_named));
+        for role in roles {
+            let (current, retired) = crate::dialect::j1_role_term(role).expect("J1 type role is registered");
+            if name == current {
+                return Ok(role);
+            }
+            if let Some(retired) = retired.filter(|retired| *retired == name) {
+                return Err(ParseError {
+                    span: self.to_ast_span(token.span),
+                    message: format!("E_J1_RETIRED_TERM: 「{retired}」は「{current}」に変わりました"),
+                });
+            }
+        }
+        Ok(name)
+    }
+
     pub(super) fn parse_type_operand(&mut self) -> Result<ParsedTypeOperand, ParseError> {
         if self.source_epoch == SourceEpoch::V25 && self.current().raw == "8"
             && self.tokens.get(self.pos + 1).is_some_and(|next|
@@ -967,7 +1105,7 @@ impl Parser {
             self.expect(&TokenKind::RParen, ")")?;
             if self.check_ident() && self.current().raw != "이고" {
                 let token=self.expect_ident("타입")?.clone();
-                let name=token.name().to_owned();let span=self.to_ast_span(token.span);
+                let name=self.resolve_j1_type_spelling(&token, false)?.to_owned();let span=self.to_ast_span(token.span);
                 if let Some(sites)=&mut self.type_reference_sites{sites.push((name.clone(),span,false));}
                 if name == "_" {
                     return Err(self.error("타입 이름"));
@@ -989,7 +1127,7 @@ impl Parser {
             });
         }
         let token = self.expect_ident("타입")?.clone();
-        let name = token.name();
+        let name = self.resolve_j1_type_spelling(&token, true)?;
         let span = self.to_ast_span(token.span);
         if let Some(sites) = &mut self.type_reference_sites {
             sites.push((name.to_owned(), span, true));
@@ -1022,6 +1160,42 @@ impl Parser {
             TokenKind::KwIeumssi => Ok(SeedKind::Ieumssi),
             TokenKind::KwSemssi => Ok(SeedKind::Semssi),
             TokenKind::Ident(name) | TokenKind::Josa(name) => {
+                if self.j1_executable_type_roles {
+                    // Resolve the declaration role only after the callable parser has
+                    // reached its kind slot. The same spelling can be a user name.
+                    for (role, kind) in [
+                        ("이음씨", SeedKind::Ieumssi),
+                        ("갈래씨", SeedKind::Gallaessi),
+                        ("흐름씨", SeedKind::Heureumssi),
+                        ("일때씨", SeedKind::Named("일때씨".into())),
+                        ("어찌씨", SeedKind::Named("어찌씨".into())),
+                        ("맞물림씨", SeedKind::Relationssi),
+                        ("임자", SeedKind::Named("임자".into())),
+                    ] {
+                        let (current, retired) = crate::dialect::j1_role_term(role)
+                            .expect("the J1 declaration kind is registered in the dialect table");
+                        if current.split('/').any(|term| term == name) {
+                            return Ok(kind);
+                        }
+                        if retired.is_some_and(|retired| retired.split('/').any(|term| term == name)) {
+                            return Err(ParseError {
+                                span: self.to_ast_span(t.span),
+                                message: format!("E_J1_RETIRED_TERM: 「{name}」は「{current}」に変わりました"),
+                            });
+                        }
+                    }
+                    let (current, retired) = crate::dialect::changed_j1_term("알림씨")
+                        .expect("the J1 notification kind is registered in the dialect table");
+                    if name == current {
+                        return Ok(SeedKind::Named("알림씨".into()));
+                    }
+                    if name == retired {
+                        return Err(ParseError {
+                            span: self.to_ast_span(t.span),
+                            message: format!("E_J1_RETIRED_TERM: 「{retired}」は「{current}」に変わりました"),
+                        });
+                    }
+                }
                 if name == "묶음씨" {
                     return Ok(SeedKind::Product);
                 }

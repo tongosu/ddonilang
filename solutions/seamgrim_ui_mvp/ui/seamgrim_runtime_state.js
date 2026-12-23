@@ -987,10 +987,20 @@ export function extractHumanOutputLogFromState(state) {
 
 export function extractHumanOutputTextsFromState(state) {
   const normalized = normalizeWasmStatePayload(state);
-  const original = normalized.output_display?.texts;
-  if (!Array.isArray(original) || !humanOutputOverrides(normalized)) return original;
-  const rows = extractHumanOutputLogFromState(state).filter(row => row.kind === "output");
-  return rows.length === original.length ? rows.map(row => row.text) : original;
+  const output = normalized.output_display;
+  const original = output?.texts;
+  const presentation = humanOutputOverrides(normalized);
+  if (!Array.isArray(original) || !presentation) return original;
+  // The committed display locates output by source madi and line number.
+  // A view frame's tick can differ from that madi; do not use it as the key.
+  const rows = output.rows;
+  if (output.world_state_hash === normalized.state_hash && Array.isArray(rows)
+      && rows.length === original.length && rows.every((row, i) => row.text === original[i]
+        && Number.isSafeInteger(row.madi) && Number.isSafeInteger(row.line_no))) {
+    return rows.map(row => presentation.get(row.madi + ":" + row.line_no) ?? row.text);
+  }
+  const log = extractHumanOutputLogFromState(state).filter(row => row.kind === "output");
+  return log.length === original.length ? log.map(row => row.text) : original;
 }
 
 const CANONICAL_GRAPH_SCHEMA = "seamgrim.graph.v0";

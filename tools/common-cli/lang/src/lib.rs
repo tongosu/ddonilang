@@ -34,10 +34,13 @@ pub mod ordinary_callable;
 #[doc(hidden)]
 pub mod source_types;
 pub mod parser;
+mod recursion_contract;
+pub use recursion_contract::{checked_structural_recursion, StructuralRecursionEvidence};
 mod regex_ir;
 pub mod runtime;
 pub mod source_coordinate;
 pub mod stdlib;
+pub(crate) mod j1_basic_registration;
 pub mod sum_owner;
 pub mod structure_grid;
 pub mod surface;
@@ -475,7 +478,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_call_tail_equivalence_shortens() {
+    fn authored_tail_canonicalizes_without_claiming_an_unregistered_alias() {
         let source = r#"
 (대상:수) 회복:움직씨 = {
     대상 <- 1.
@@ -507,7 +510,7 @@ mod integration_tests {
                 _ => panic!("expr stmt expected"),
             })
             .collect();
-        assert_eq!(funcs, vec!["회복기".to_string(), "회복기".to_string()]);
+        assert_eq!(funcs, ["회복", "회복기"]);
     }
 
     #[test]
@@ -1319,7 +1322,7 @@ mod integration_tests {
         assert_eq!(report.warnings.len(), 1);
         assert_eq!(report.warnings[0].code, "W_CALL_JOSA_CONFLICT_FIXED");
         let normalized = normalize(&program, NormalizationLevel::N1);
-        assert!(normalized.contains("100@m:처음 없음:끝 이동기"));
+        assert!(normalized.contains("100@m:처음 없음:끝 이동"), "{normalized}");
     }
 
     #[test]
@@ -1373,8 +1376,10 @@ mod integration_tests {
 }
 "#;
         let err =
-            parse(fixed64_overflow, "test.ddoni").expect_err("Fixed64 range overflow must fail");
-        assert!(err.message.contains("E_FIXED64_LITERAL_RANGE"));
+            parse(fixed64_overflow, "test.ddoni").expect_err("legacy Fixed64 unit range overflow must fail");
+        assert_eq!(err.code(), "E_UNIT_VALUE_TOO_LARGE");
+        let current = fixed64_overflow.replace("테스트:셈씨 =", "테스트:셈씨 :=");
+        assert!(parse_v25(&current, "test.ddn").is_ok());
     }
 
     #[test]
@@ -2896,7 +2901,7 @@ Test:셈씨 = {
         let ExprKind::Call { args, func } = &expr.kind else {
             panic!("loop call expression");
         };
-        assert_eq!(func, "기록기");
+        assert_eq!(func, "기록");
         assert_eq!(args.len(), 1);
         assert_eq!(args[0].resolved_pin.as_deref(), Some("값"));
         assert_eq!(
@@ -2907,7 +2912,7 @@ Test:셈씨 = {
 
         let normalized = normalize(&program, NormalizationLevel::N1);
         assert!(normalized.contains("(목록:수) 목록에 대해"));
-        assert!(normalized.contains("목록:값 기록기"));
+        assert!(normalized.contains("목록:값 기록"), "{normalized}");
         assert!(!normalized.contains("목록마다"));
     }
 

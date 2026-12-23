@@ -111,7 +111,11 @@ fn issue_saved_project_resources(
             return Err("E_SAVED_PROJECT_TARGET_PROFILE: 저장 원문의 profile이 다릅니다".into());
         }
         crate::local_project::build_project_graph_with_j1_profile(saved.saved().source().clone(),syntax)
-    }else{crate::local_project::build_project_graph(saved.saved().source().clone())}
+    } else if saved.public_callable_artifact().is_some_and(|artifact| artifact.has_installed_gaji()) {
+        crate::local_project::build_project_graph_for_gaji(saved.saved().source().clone())
+    } else {
+        crate::local_project::build_project_graph(saved.saved().source().clone())
+    }
         .map_err(|e|format!("{}: {}",e.code,e.message))?;
     if !graph.gaji_aliases.is_empty() || saved.saved().manifest().lock_sha256.is_some()
         || saved.saved().source().files.iter().any(|file|!matches!(file.role.as_str(),"root"|"ddn_source")

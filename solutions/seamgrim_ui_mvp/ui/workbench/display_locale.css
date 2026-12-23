@@ -6,3 +6,13 @@
 .display-language-panel p { white-space: normal; line-height: 1.5; margin-bottom: 0; }
 .display-language-panel select { font: inherit; max-width: 100%; padding: 4px; }
 [data-testid="display-language-notice"] { color: var(--red); }
+
+/* The existing More menu owns scrolling; do not open a nested clipped popup. */
+.display-language-settings { width:100%; max-width:100%; box-sizing:border-box; }
+.display-language-settings summary { white-space:normal; }
+.display-language-panel { position:static; width:100%; max-width:100%; box-sizing:border-box; box-shadow:none; }
+[data-testid="display-language-coverage"] { margin-top:.65rem; }
+[data-testid="display-language-coverage"] summary { white-space:normal; }
+[data-testid="display-language-coverage"] select { display:block; margin-top:.35rem; min-height:44px; }
+[data-testid="language-coverage-rows"] { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:.25rem .5rem; }
+[data-testid="language-coverage-rows"] dd { margin:0; overflow-wrap:anywhere; }

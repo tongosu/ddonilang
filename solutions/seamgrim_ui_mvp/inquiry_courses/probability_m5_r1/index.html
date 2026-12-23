@@ -1,0 +1,32 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>많이 던지면 같아질까?</title><link rel="stylesheet" href="style.css">
+<header><a id="m5-return" hidden href="/ui/workbench/?browse=learning">← 배우기 목록</a><button type="button" id="student-return" hidden>활동지로 돌아가기</button><a href="../ratio_m1_r1/index.html">수와 비율</a><a id="teacher-guide" href="교사용.html" hidden>교사용 해설</a><h1>많이 던지면 같아질까?</h1><p>한 번의 눈, 여러 번의 도수, 상대도수와 이론 확률을 비교합니다.</p><nav aria-label="통계 수업 이어가기">여기서는 눈마다 상대도수를 읽었습니다. 다음 수업에서는 자료 전체의 평균과 퍼짐을 함께 읽습니다. <span>다음 수업: 평균과 분포 · 이 설치판에는 동봉되지 않았습니다.</span></nav></header>
+<main>
+<section id="m5-activity" style="grid-column:1 / -1" aria-labelledby="m5-title">
+<h2 id="m5-title">같은 씨앗에서 표본 수만 바꾸기</h2>
+<h3>예측</h3><p>씨앗 7의 표본 60개와 6개를 비교합니다. 처음 여섯 눈의 순서와 눈별 상대도수 중 무엇이 같을까요? 여섯 번이면 모든 눈이 한 번씩 나와야 하는지도 예상하세요.</p>
+<label style="display:block;margin-top:12px" for="m5-guess">내 예측</label><textarea id="m5-guess" rows="3" style="box-sizing:border-box;width:100%;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere"></textarea>
+<h3>표본 수 한 값만 바꿔 비교</h3><p>기본 원문에서 새 실험을 누르고 A로 남기기를 누릅니다. 씨앗 7과 관찰순서는 그대로 두고 표본수만 60에서 6으로 고칩니다. 새 실험을 눌러 여섯 번의 기록과 눈별 도수를 A와 대조하세요. A로 남기기는 화면 비교용입니다.</p>
+
+<h3>기록과 표로 설명</h3><p>앞 여섯 눈이 일치하는지 확인하세요. 눈 1과 눈 4의 도수와 상대도수를 전체 시행 수와 함께 적고, 상대도수가 각각 이론 확률 1/6과 같아야 하는지 설명합니다. 이번 비교는 유한한 표본이며 균등성이나 독립성을 증명하지 않습니다.</p>
+<label style="display:block;margin-top:12px" for="m5-evidence">표를 근거로 한 내 설명</label><textarea id="m5-evidence" rows="3" style="box-sizing:border-box;width:100%;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere"></textarea>
+<h3>새 사례 판단</h3><p>다른 씨앗의 가상 기록 여섯 눈이 2·2·2·5·6·6이라면 눈 2의 상대도수는 얼마인가요? 이 값이 이론 확률을 바꾸거나 다음에 2가 나오지 못한다는 뜻인지, 복원 추출의 규칙을 근거로 설명하세요. 추가 실행은 하지 않습니다.</p>
+<label style="display:block;margin-top:12px" for="m5-transfer">새 상황 답안</label><textarea id="m5-transfer" rows="3" style="box-sizing:border-box;width:100%;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere"></textarea>
+<p>답안은 현재 탭의 임시 메모이며 원문 보관이나 제출에 포함되지 않습니다.</p>
+</section>
+<section aria-label="씨앗을 고정한 주사위 표본 실험">
+<div class="commands"><label for="seed">입력 씨앗</label><input id="seed" type="number" min="0" max="4294967295" step="1" value="7"><button id="run" disabled>새 실험</button><button id="pin" disabled>A로 남기기</button><button id="save" disabled>원문·입력·세계 보관</button><output id="status" role="status">원문을 여는 중</output></div>
+<div class="commands"><label for="saved">내 실험</label><select id="saved"><option value="">저장본 없음</option></select><button id="open" disabled>원문 열기</button><button id="reproduce" disabled>저장 입력 검증·재현</button><output id="save-status" role="status">아직 보관하지 않음</output></div>
+<div id="toolbar"></div><div id="stage"><div class="canvas-wrap"><canvas id="canvas" width="600" height="800" aria-label="눈1부터6의 상대도수 막대와 이론확률1/6"></canvas></div></div><div id="list" hidden></div>
+<div id="comparison" aria-live="polite"></div><details id="diagnostic" hidden><summary>오류 원문</summary><pre id="error"></pre></details>
+<label for="source">main.ddn — 표본수와 관찰순서를 바꾸세요.</label><textarea id="source" rows="10" spellcheck="false"></textarea>
+</section><section><h2>60번과 600번</h2><p>먼저 새 실험을 누르세요. 아래 막대의 가로축은 눈1~6, 세로축은 상대도수0~1입니다. 이론겹의 가로 띠는1/6을 나타냅니다. 도수가0이면 축 위의 작은 원으로 표시합니다. 원의 높이는0입니다.</p>
+<p><code>표본수:바른수 := 60.</code>을6으로 바꾸고 실행한 뒤 A로 남기세요. 600으로 바꾸어 새 실험을 합니다. A의 결과는 화면에서 보존되고, 현재 실험의 표와 비교할 수 있습니다. A를 남기는 버튼은 Native 보관이 아닙니다.</p>
+<p>작은 표본에서는 상대도수가 크게 들쭉날쭉할 수 있습니다. 표본이 늘면 이론 확률에 가까운 모습을 기대하지만 매번 더 가까워져야 한다는 뜻은 아닙니다. 이 실험 한 번으로 주사위의 공정성을 증명하지 않습니다.</p>
+<h2>같은 씨앗과 다른 씨앗</h2><p>표본수를 6으로 고정하고 씨앗 7의 기록을 A로 남기세요. 씨앗 8로 바꿔 새 실험을 한 뒤, 씨앗 7로 돌아와 다시 실행하세요. 처음과 마지막의 눈 순서는 같나요? 씨앗이 바뀌면 표본 기록이 달라져도, 모형의 이론 확률 1/6까지 바뀌는 것은 아닙니다. 씨앗은 입력 계약에 들어가는 수이며 원문의 가짜 난수 변수가 아닙니다. 새 실험은 별도의 작품 정체를 만들므로 눈의 순서 재현과 전체 세계 해시 일치는 구분합니다.</p>
+<p>새 실험의 표본은 매번1~6에서 다시 뽑습니다. 한 번 나온 눈을 후보에서 빼지 않습니다. 무작위가방을 한 바퀴 돌려 여섯 눈을 억지로 맞춘 실험이 아닙니다.</p>
+<h2>한 번을 자세히</h2><p><code>관찰순서</code>를1~표본수에서 바꾸세요. 곁의 시행 기록에서 선택한 시행을 확인합니다. 그림 아래 ‘선택 시행 기록’ 옆의 점은 도수와 전체수의 관계를 설명하는 돋보기입니다. 선택한 눈 자체는 곁의 실제 표에서 읽습니다. 상대도수의 정확한 값은 나눔수이고, 화면 소수는 짧게 표시될 수 있습니다.</p>
+<h2>예측하고 확인하기</h2><p>표본수6일 때 모든 눈이 정확히 한 번씩 나올까요? 씨앗7에서는 눈4·1·1·4·5·4가 나옵니다. 도수는2·0·0·3·1·0입니다. 같은 씨앗에서60번으로 늘리면 처음 여섯 눈은 그대로이고 그 뒤의 표본이 붙습니다. 60번의 결과는 먼저 예상하고 표에서 확인하세요.</p>
+<h2>보관하고 다시 실험하기</h2><p>Native 보관의 완료 응답을 기다리고 정상 종료합니다. 같은 주소·프로필로 다시 열어 내 실험을 선택하세요. 원문 열기만으로 결과가 나오지 않습니다. ‘저장 입력 검증·재현’을 눌러 실제 Native 입력·세계 검증을 거쳐 새 화면 결과를 만듭니다. 주소가 달라진 경우의 저장본 찾기는 이 수업에서 확인하지 않았습니다.</p>
+<h2>원문·CLI·제한</h2><p>표본수1~600, 관찰순서1~표본수, 입력 씨앗0~4294967295의 정수를 사용하세요. 글·소수·범위 밖 선택은 정상 실험으로 표시하지 않습니다.1마디 안에서 표본들을 계산하므로 표본수600이600마디나600초를 뜻하지 않습니다.</p>
+<p><a href="확률표본.작품.json" download>기본 작품</a>과 <a href="project-binding.json" download>입력 계약 틀</a>을 제공합니다. 브라우저에서 ‘기록 받기’를 누르면 현재 작품·실제 결속 계약·V3기록을 함께 받습니다.</p><button id="download" disabled>기록 받기</button><pre>./또니랑.exe 논리입력재생 확률표본.작품.json 확률표본.tape 확률표본.binding.json --작품자료</pre>
+<p>추천 수준: 초등 고학년의 도수·비율, 중학교의 확률·상대도수, 대학의 의사난수와 재현성 입문. 선수는 수와 비율, 또니랑27차시 무작위 정수입니다. 공식 교육과정 매칭·학생 확인은 별도입니다.</p></section></main><script type="module" src="probability.mjs"></script></html>

@@ -1,5 +1,39 @@
 //! Runner lifecycle and per-madi execution; implementations moved unchanged.
 use super::*;
+use super::expression_execution::{SealedEvaluatorPause, SeedSliceOutcome};
+
+#[derive(Clone, Copy)]
+enum MadiHandoff<'a> {
+    Local,
+    Poll { resume: Option<&'a SealedEvaluatorPause> },
+}
+
+impl<'a> MadiHandoff<'a> {
+    fn resume(self) -> Option<&'a SealedEvaluatorPause> {
+        match self {
+            Self::Local => None,
+            Self::Poll { resume } => resume,
+        }
+    }
+}
+
+enum PreparedMadiProgress {
+    Complete(PreparedDdnUpdate),
+    Paused(SealedEvaluatorPause),
+}
+
+fn encode_host_bindings(
+    defaults: &HashMap<String, Value>, params: Option<&BTreeMap<String, Value>>,
+) -> Result<Vec<u8>, crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1> {
+    use crate::unit_wire::resumable_complete_state::{encode_paused_locals_supply, FrameLocalValues};
+    use super::value_bridge::save_paused_runtime_value;
+    let default_rows = defaults.iter().map(|(key, value)| Ok((key.clone(), save_paused_runtime_value(value)?)))
+        .collect::<Result<FrameLocalValues, crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1>>()?;
+    let parameter_rows = params.into_iter().flat_map(|values| values.iter())
+        .map(|(key, value)| Ok((key.clone(), save_paused_runtime_value(value)?)))
+        .collect::<Result<FrameLocalValues, crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1>>()?;
+    encode_paused_locals_supply(&[default_rows, parameter_rows])
+}
 
 // Legacy execution already selects the compiled 매틱 body when the implicit
 // 매마디 entry is absent. The write plan must use that same declaration owner.
@@ -39,9 +73,17 @@ impl DdnRunner {
     pub(crate) fn saved_tuple_restore_plan(&self) -> Option<SavedTupleRestorePlan> {
         let saved = self.program.sealed_project_sources()?;
         if !self.named_entry_after_definitions || self.update_name != saved.entry_declaration().name() { return None; }
-        Some(SavedTupleRestorePlan { plan: crate::tuple_saved_type_plan::TupleSavedTypePlan::compile(
-            &self.program.program, Some(&self.update_name), false, &self.program.top_level_decl_names, &self.program.record_schemas,
-            self.program.numeric_constraint_plan.as_deref(),&self.program.nominal_type_ids()) })
+        let nominals = self.program.nominal_type_ids();
+        let source_records = self.program.record_schemas.keys().filter_map(|name| {
+            ddonirang_lang::runtime::record_type_identity(&TypeRef::Named(name.clone()), &self.program.record_schemas)
+                .ok().map(|kind| crate::tuple_saved_type_plan::resolve_nominal_type(&kind, &nominals))
+        }).collect();
+        Some(SavedTupleRestorePlan {
+            plan: crate::tuple_saved_type_plan::TupleSavedTypePlan::compile(
+                &self.program.program, Some(&self.update_name), false, &self.program.top_level_decl_names, &self.program.record_schemas,
+                self.program.numeric_constraint_plan.as_deref(), &nominals),
+            source_records,
+        })
     }
 
     pub(crate) fn validate_persisted_records(&self, world: &NuriWorld) -> Result<(), String> {
@@ -103,12 +145,17 @@ impl DdnRunner {
             bogae_activation_requested: false,
             bogae_entry: None,
             authored_bogae: None,
+            authored_bogae_archive_digest: None,
             bogae_history: crate::bogae_time::SceneHistory::default(),
             table_selection_history: None,
             prev_keys_pressed: 0,
             project_asset_registry: None,
             source_bound_binary_assets: None,
             work_cost: Rc::new(RefCell::new(WorkCostMeter::default())),
+            ordinary_slice_budget: None,
+            ordinary_pending_pause: None,
+            ordinary_pause_parent: None,
+            ordinary_handed_off: false,
             async_queue_capacity: ddonirang_lang::DEFAULT_ASYNC_QUEUE_CAPACITY,
             internal_dispatch: InternalDdnRunnerDispatchState::default(),
             lifecycle_active:(None,None),
@@ -193,6 +240,7 @@ impl DdnRunner {
         if let Some(start) = project_start {
             self.configure_project_entry(&start)?;
         }
+        self.authored_bogae_archive_digest = Some(<sha2::Sha256 as sha2::Digest>::digest(artifact_json.as_bytes()).into());
         self.authored_bogae = Some(activation);
         Ok(())
     }
@@ -290,6 +338,10 @@ impl DdnRunner {
 
     pub fn with_standard_resource_limits(mut self, limits: StandardResourceLimitsV1) -> Self {
         self.work_cost = Rc::new(RefCell::new(WorkCostMeter::new(limits)));
+        self.ordinary_slice_budget = None;
+        self.ordinary_pending_pause = None;
+        self.ordinary_pause_parent = None;
+        self.ordinary_handed_off = false;
         self
     }
 
@@ -308,8 +360,47 @@ impl DdnRunner {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_work_slice(&self) -> Result<WorkSliceBudget, String> {
+        let meter = self.work_cost.borrow();
+        let budget = WorkSliceBudget::begin(&meter);
+        budget.validate_live_execution(&meter).map_err(|error| error.to_string())?;
+        Ok(budget)
+    }
+
+    // Ordinary callers retain the transaction while reopening checked evaluator
+    // slices. Keep the budget across committed madi boundaries as well.
+    fn ordinary_work_slice(&mut self) -> Result<Rc<WorkSliceBudget>, EvalError> {
+        if self.ordinary_handed_off {
+            return Err(EvalError::Lifecycle { code: "E_WORK_SLICE_HANDED_OFF", message: "넘긴 실행조각은 이전 실행기에서 실행할 수 없습니다".into() });
+        }
+        let meter = self.work_cost.borrow();
+        let budget = self.ordinary_slice_budget.get_or_insert_with(|| Rc::new(WorkSliceBudget::begin(&meter)));
+        budget.validate_live_execution(&meter)?;
+        if budget.reached(&meter) {
+            budget.renew(&meter);
+        }
+        Ok(Rc::clone(budget))
+    }
+
+    pub(crate) fn ordinary_slice_boundary_reached(&self) -> bool {
+        self.ordinary_slice_budget.as_ref().is_some_and(|budget| self.reached_work_slice(budget))
+    }
+
+    pub(crate) fn reached_work_slice(&self, budget: &WorkSliceBudget) -> bool {
+        budget.reached(&self.work_cost.borrow())
+    }
+
     pub fn work_cost_receipt(&self) -> WorkCostReceipt {
         self.work_cost.borrow().receipt()
+    }
+
+    pub(crate) fn work_cost_meter_snapshot(&self) -> WorkCostMeter {
+        self.work_cost.borrow().clone()
+    }
+
+    pub(crate) fn ordinary_slice_renewals(&self) -> u64 {
+        self.ordinary_slice_budget.as_ref().map_or(0, |budget| budget.renewals())
     }
 
     /// Borrow the actual compiled source admission; no adapter-chosen tuple.
@@ -431,6 +522,70 @@ impl DdnRunner {
         defaults: &HashMap<String, Value>,
         initial_held: Option<&BTreeMap<String, bool>>,
     ) -> Result<(DdnRunOutput, serde_json::Value, InputSnapshot), String> {
+        let mut pause = None;
+        loop {
+            match self.poll_logical_madi(world, binding, snapshot, defaults, initial_held, pause.as_ref())? {
+                LogicalMadiPoll::Complete(result) => return Ok(*result),
+                LogicalMadiPoll::Paused(saved) => pause = Some(saved),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_logical_update_with_budget(
+        &mut self,
+        world: &NuriWorld,
+        binding: &crate::logical_input_tape::LogicalInputBinding,
+        snapshot: &crate::logical_input_tape::LogicalSnapshot,
+        defaults: &HashMap<String, Value>,
+        initial_held: Option<&BTreeMap<String, bool>>,
+        budget: Option<&WorkSliceBudget>,
+    ) -> Result<(DdnRunOutput, serde_json::Value, InputSnapshot), String> {
+        let mut pause = None;
+        loop {
+            match self.poll_logical_madi_with_budget(world, binding, snapshot, defaults, initial_held, budget, pause.as_ref())? {
+                LogicalMadiPoll::Complete(result) => return Ok(*result),
+                LogicalMadiPoll::Paused(saved) => pause = Some(saved),
+            }
+        }
+    }
+
+    pub(crate) fn poll_logical_madi(
+        &mut self,
+        world: &NuriWorld,
+        binding: &crate::logical_input_tape::LogicalInputBinding,
+        snapshot: &crate::logical_input_tape::LogicalSnapshot,
+        defaults: &HashMap<String, Value>,
+        initial_held: Option<&BTreeMap<String, bool>>,
+        pause: Option<&LogicalMadiPause>,
+    ) -> Result<LogicalMadiPoll, String> {
+        // A paused evaluator seals its tentative meter and slice start. The
+        // committed meter alone cannot reconstruct that position on reentry.
+        let budget = if pause.is_some() {
+            Rc::new(WorkSliceBudget::begin(&self.work_cost.borrow()))
+        } else {
+            self.ordinary_work_slice().map_err(|error| error.to_string())?
+        };
+        let progress = self.poll_logical_madi_with_budget(world, binding, snapshot,
+            defaults, initial_held, Some(&budget), pause);
+        match &progress {
+            Ok(LogicalMadiPoll::Complete(_)) => self.ordinary_slice_budget = Some(budget),
+            Err(_) => self.ordinary_slice_budget = None,
+            Ok(LogicalMadiPoll::Paused(_)) => {},
+        }
+        progress
+    }
+
+    fn poll_logical_madi_with_budget(
+        &mut self,
+        world: &NuriWorld,
+        binding: &crate::logical_input_tape::LogicalInputBinding,
+        snapshot: &crate::logical_input_tape::LogicalSnapshot,
+        defaults: &HashMap<String, Value>,
+        initial_held: Option<&BTreeMap<String, bool>>,
+        budget: Option<&WorkSliceBudget>,
+        pause: Option<&LogicalMadiPause>,
+    ) -> Result<LogicalMadiPoll, String> {
         let query = crate::logical_input_tape::query(binding, snapshot)?;
         let query = if let Some(initial) = initial_held {
             query.with_initial_held(initial.clone()).map_err(|_| "E_LOGICAL_INPUT_STATE: 사건 전후 눌림 상태가 다릅니다".to_string())?
@@ -445,29 +600,45 @@ impl DdnRunner {
             frame_source: ddonirang_core::InputSource::Person,
         };
         let update_name = self.update_name.clone();
-        let output = self.run_named_seed_with_input(
-            world, &input, defaults, None, &update_name, false, None, Some(&query),
-        ).map_err(|error| error.to_string())?;
+        let snapshot_digest = crate::logical_input_tape::snapshot_digest(snapshot)?;
+        let slice = budget.map(|budget| {
+            let digest = crate::logical_input_tape::slice_input_digest(binding, &snapshot_digest, initial_held)?;
+            Ok::<_, String>(RequestedWorkSlice { budget, logical_digest: Some(digest) })
+        }).transpose()?;
+        let handoff = if slice.is_some() {
+            MadiHandoff::Poll { resume: pause.map(|pause| &pause.0) }
+        } else if pause.is_some() {
+            return Err("E_WORK_SLICE_RESUME_STATE: 일시정지한 마디에는 같은 실행조각 한도가 필요합니다".into());
+        } else {
+            MadiHandoff::Local
+        };
+        let candidate = match self.poll_named_seed_with_input(
+            world, &input, defaults, None, &update_name, false, None, Some(&query), slice, handoff,
+        ).map_err(|error| error.to_string())? {
+            PreparedMadiProgress::Complete(candidate) => candidate,
+            PreparedMadiProgress::Paused(saved) => return Ok(LogicalMadiPoll::Paused(LogicalMadiPause(saved))),
+        };
+        let output = self.commit_prepared_update(candidate, None).map_err(|error| error.to_string())?;
         let receipt = serde_json::json!({
             "input_profile": binding.source_profile,
             "input_binding": binding,
             "numeric_profile": crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE,
             "input_snapshot": snapshot,
-            "input_snapshot_sha256": crate::logical_input_tape::snapshot_digest(snapshot)?,
+            "input_snapshot_sha256": snapshot_digest,
             "input_reads": output.input_reads,
         });
-        Ok((output, receipt, input))
+        Ok(LogicalMadiPoll::Complete(Box::new((output, receipt, input))))
     }
 
     // WO15 provisional typed manipulation intake. The common codec validates
     // exact payloads; DOM/renderers never write world resources directly.
-    pub(crate) fn run_update_manipulation_with_initial_held(
+    pub(crate) fn prepare_update_manipulation_with_initial_held(
         &mut self, world: &NuriWorld,
         binding: &crate::manipulation_input::ManipulationBinding,
         snapshot: &crate::manipulation_input::ManipulationSnapshot,
         defaults: &HashMap<String, Value>,
         initial_held: Option<&BTreeMap<String, bool>>,
-    ) -> Result<(DdnRunOutput, serde_json::Value), String> {
+    ) -> Result<(PreparedDdnUpdate, serde_json::Value), String> {
         let query = crate::manipulation_input::query(binding, snapshot)?;
         let query = if let Some(initial) = initial_held {
             query.with_initial_held(initial.clone()).map_err(|_|
@@ -480,16 +651,21 @@ impl DdnRunner {
             frame_source: ddonirang_core::InputSource::Person,
         };
         let update_name = self.update_name.clone();
-        let output = self.run_named_seed_with_input(world, &input, defaults, None,
-            &update_name, false, None, Some(&query)).map_err(|error| error.to_string())?;
+        let snapshot_digest = crate::manipulation_input::snapshot_digest(snapshot)?;
+        let digest = crate::manipulation_input::slice_input_digest(binding, &snapshot_digest, initial_held)?;
+        let budget = self.ordinary_work_slice().map_err(|error| error.to_string())?;
+        let candidate = self.prepare_named_seed_with_input(world, &input, defaults, None,
+            &update_name, false, None, Some(&query),
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: Some(digest) }))
+            .map_err(|error| error.to_string())?;
         let receipt = serde_json::json!({
             "input_profile": binding.source_profile, "input_binding": binding,
             "numeric_profile": crate::ddn_runtime::EXECUTION_NUMERIC_PROFILE,
             "input_snapshot": snapshot,
-            "input_snapshot_sha256": crate::manipulation_input::snapshot_digest(snapshot)?,
-            "input_reads": output.input_reads,
+            "input_snapshot_sha256": snapshot_digest,
+            "input_reads": candidate.output.input_reads,
         });
-        Ok((output, receipt))
+        Ok((candidate, receipt))
     }
 
     pub(crate) fn run_update_diagnostic(
@@ -523,9 +699,128 @@ impl DdnRunner {
         param_overrides: &BTreeMap<String, Value>,
     ) -> Result<PreparedDdnUpdate, EvalError> {
         let update_name = self.update_name.clone();
+        let budget = self.ordinary_work_slice()?;
         self.prepare_named_seed_with_input(
             world, input, defaults, Some(param_overrides), &update_name, false, None, None,
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
         )
+    }
+
+    /// A host may receive the tentative continuation without publishing a world
+    /// patch. The same runner owns that continuation until a later poll.
+    pub(crate) fn poll_ordinary_update_for_host(
+        &mut self,
+        world: &NuriWorld,
+        input: &InputSnapshot,
+        defaults: &HashMap<String, Value>,
+        param_overrides: &BTreeMap<String, Value>,
+    ) -> Result<Option<PreparedDdnUpdate>, EvalError> {
+        let update_name = self.update_name.clone();
+        let pause = self.ordinary_pending_pause.take();
+        let budget = if pause.is_some() {
+            // The committed meter was restored when the candidate paused.
+            // Resume validates the retained meter before restoring its budget.
+            Rc::new(WorkSliceBudget::begin(&self.work_cost.borrow()))
+        } else {
+            self.ordinary_work_slice()?
+        };
+        let progress = self.poll_named_seed_with_input(
+            world, input, defaults, Some(param_overrides), &update_name, false, None, None,
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
+            MadiHandoff::Poll { resume: pause.as_ref() },
+        );
+        match progress {
+            Ok(PreparedMadiProgress::Complete(candidate)) => {
+                self.ordinary_slice_budget = Some(budget);
+                self.ordinary_pause_parent = None;
+                Ok(Some(candidate))
+            }
+            Ok(PreparedMadiProgress::Paused(saved)) => {
+                self.ordinary_pending_pause = Some(saved);
+                Ok(None)
+            }
+            Err(error) => {
+                self.ordinary_pending_pause = pause;
+                self.ordinary_slice_budget = None;
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(crate) fn ordinary_update_paused(&self) -> bool {
+        self.ordinary_pending_pause.is_some()
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(crate) fn ordinary_capsule_bytes(&self) -> Option<usize> {
+        self.ordinary_pending_pause.as_ref().and_then(|pause| pause.bytes.len().checked_add(
+            crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT - crate::logical_input_tape::ORDINARY_PAYLOAD_LIMIT))
+    }
+
+    /// Bind the ordinary continuation to the same typed input and execution
+    /// owner. A reconstructed parent must admit exactly this binding.
+    pub(crate) fn ordinary_archive_binding(
+        &self, world: &NuriWorld, input: &InputSnapshot, defaults: &HashMap<String, Value>,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<[u8; 32], String> {
+        use sha2::{Digest, Sha256};
+        let bindings = encode_host_bindings(defaults, Some(params)).map_err(|_| "E_WORK_SLICE_ARCHIVE_BINDING: 입력 값을 봉인할 수 없습니다".to_string())?;
+        let asset = self.project_asset_registry.as_ref().map(|registry| (registry.bundle_id(), registry.manifest_sha256()));
+        let binary = self.source_bound_binary_assets.as_ref().map(|assets| assets.source_snapshot_identity());
+        let mut digest = Sha256::new();
+        serde_json::to_writer(&mut digest, &(
+            "ddn.ordinary-madi-binding.v1", &self.program.source_identity, &self.update_name,
+            self.named_entry_after_definitions, &self.bogae_entry, self.bogae_activation_requested,
+            self.authored_bogae_archive_digest, asset, binary, self.prev_keys_pressed,
+            world.state_hash().as_bytes(), crate::input_receipt::snapshot_sha256(input),
+            Sha256::digest(&bindings).to_vec(), self.work_cost_receipt(), crate::reproduction_identity::engine(),
+        )).map_err(|_| "E_WORK_SLICE_ARCHIVE_BINDING: 실행 조건을 봉인할 수 없습니다".to_string())?;
+        Ok(digest.finalize().into())
+    }
+
+    pub(crate) fn bind_ordinary_pause_parent(&mut self, parent: [u8; 32]) -> Result<(), String> {
+        if self.ordinary_pending_pause.is_none() || self.ordinary_pause_parent.is_some_and(|previous| previous != parent) {
+            return Err("E_WORK_SLICE_RESUME_STATE: 일시정지한 마디의 확정 상태가 다릅니다".into());
+        }
+        self.ordinary_pause_parent = Some(parent);
+        Ok(())
+    }
+
+    pub(crate) fn hand_off_ordinary_madi(
+        &mut self, parent: [u8; 32], input: [u8; 32], instance: Vec<u8>,
+    ) -> Result<(Vec<u8>, crate::logical_input_tape::LogicalMadiSeal), String> {
+        use crate::logical_input_tape::{MadiPacket, MadiPacketKind};
+        let pause = self.ordinary_pending_pause.as_ref().filter(|_| self.ordinary_pause_parent == Some(parent))
+            .ok_or_else(|| "E_WORK_SLICE_RESUME_STATE: 넘길 일시정지 마디와 확정 상태가 다릅니다".to_string())?;
+        let packet = MadiPacket::encode_parts(MadiPacketKind::Ordinary, &parent, &input, pause.depth,
+            &pause.seal, &instance, &pause.bytes)
+            .map_err(|reason| format!("E_WORK_SLICE_ARCHIVE_PACKET: {reason}"))?;
+        self.ordinary_pending_pause = None;
+        self.ordinary_pause_parent = None;
+        self.ordinary_slice_budget = None;
+        self.ordinary_handed_off = true;
+        Ok(packet)
+    }
+
+    pub(crate) fn accept_ordinary_madi(
+        &mut self, packet: &[u8], seal: &crate::logical_input_tape::LogicalMadiSeal,
+        parent: [u8; 32], input: [u8; 32], instance: &[u8],
+    ) -> Result<(), String> {
+        use crate::logical_input_tape::{MadiPacket, MadiPacketKind};
+        if self.ordinary_handed_off || self.ordinary_pending_pause.is_some() {
+            return Err("E_WORK_SLICE_RESUME_STATE: 이미 실행조각을 가진 실행기는 다시 받을 수 없습니다".into());
+        }
+        let decoded = MadiPacket::decode(packet, seal, MadiPacketKind::Ordinary).map_err(|reason| format!("E_WORK_SLICE_ARCHIVE_PACKET: {reason}"))?;
+        if decoded.parent != parent || decoded.input != input || decoded.instance != instance {
+            return Err("E_WORK_SLICE_RESUME_STATE: 봉인한 실행 조건과 재열기한 실행 조건이 다릅니다".into());
+        }
+        self.ordinary_pending_pause = Some(SealedEvaluatorPause {
+            bytes: decoded.capsule, seal: decoded.capsule_hash, depth: decoded.depth,
+        });
+        self.ordinary_pause_parent = Some(parent);
+        self.ordinary_slice_budget = None;
+        Ok(())
     }
 
     pub fn run_update_with_param_overrides(
@@ -597,23 +892,10 @@ impl DdnRunner {
         missing_is_noop: bool,
         control_edges: Option<(u64, u64)>,
     ) -> Result<DdnRunOutput, EvalError> {
-        self.run_named_seed_with_input(world, input, defaults, param_overrides,
-            seed_name, missing_is_noop, control_edges, None)
-    }
-
-    pub(super) fn run_named_seed_with_input(
-        &mut self,
-        world: &NuriWorld,
-        input: &InputSnapshot,
-        defaults: &HashMap<String, Value>,
-        param_overrides: Option<&BTreeMap<String, Value>>,
-        seed_name: &str,
-        missing_is_noop: bool,
-        control_edges: Option<(u64, u64)>,
-        logical_input: Option<&ddonirang_core::input::LogicalInputQuery<String>>,
-    ) -> Result<DdnRunOutput, EvalError> {
+        let budget = self.ordinary_work_slice()?;
         let prepared = self.prepare_named_seed_with_input(
-            world, input, defaults, param_overrides, seed_name, missing_is_noop, control_edges, logical_input,
+            world, input, defaults, param_overrides, seed_name, missing_is_noop, control_edges, None,
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
         )?;
         self.commit_prepared_update(prepared, None)
     }
@@ -628,20 +910,118 @@ impl DdnRunner {
         missing_is_noop: bool,
         control_edges: Option<(u64, u64)>,
         logical_input: Option<&ddonirang_core::input::LogicalInputQuery<String>>,
+        // The local slice restarts on the retained transaction. Public callers
+        // still need an independently admissible, durable continuation.
+        requested_slice: Option<RequestedWorkSlice<'_>>,
     ) -> Result<PreparedDdnUpdate, EvalError> {
+        match self.poll_named_seed_with_input(
+            world, input, defaults, param_overrides, seed_name, missing_is_noop,
+            control_edges, logical_input, requested_slice, MadiHandoff::Local,
+        )? {
+            PreparedMadiProgress::Complete(candidate) => Ok(candidate),
+            PreparedMadiProgress::Paused(_) => unreachable!("a local update retains the evaluator until completion"),
+        }
+    }
+
+    fn poll_named_seed_with_input(
+        &mut self,
+        world: &NuriWorld,
+        input: &InputSnapshot,
+        defaults: &HashMap<String, Value>,
+        param_overrides: Option<&BTreeMap<String, Value>>,
+        seed_name: &str,
+        missing_is_noop: bool,
+        control_edges: Option<(u64, u64)>,
+        logical_input: Option<&ddonirang_core::input::LogicalInputQuery<String>>,
+        // The local slice restarts on the retained transaction. Public callers
+        // still need an independently admissible, durable continuation.
+        requested_slice: Option<RequestedWorkSlice<'_>>,
+        handoff: MadiHandoff<'_>,
+    ) -> Result<PreparedMadiProgress, EvalError> {
+        // A pause owns a tentative meter rather than publishing its counters
+        // as a completed update.
+        let committed = matches!(handoff, MadiHandoff::Poll { .. }).then(|| self.work_cost.borrow().clone());
+        let progress = self.prepare_named_seed_transaction(
+            world, input, defaults, param_overrides, seed_name, missing_is_noop,
+            control_edges, logical_input, requested_slice, handoff,
+        );
+        if let Some(meter) = committed.filter(|_| !matches!(progress, Ok(PreparedMadiProgress::Complete(_)))) {
+            *self.work_cost.borrow_mut() = meter;
+        }
+        progress
+    }
+
+    fn prepare_named_seed_transaction(
+        &mut self,
+        world: &NuriWorld,
+        input: &InputSnapshot,
+        defaults: &HashMap<String, Value>,
+        param_overrides: Option<&BTreeMap<String, Value>>,
+        seed_name: &str,
+        missing_is_noop: bool,
+        control_edges: Option<(u64, u64)>,
+        logical_input: Option<&ddonirang_core::input::LogicalInputQuery<String>>,
+        // The local slice restarts on the retained transaction. Public callers
+        // still need an independently admissible, durable continuation.
+        requested_slice: Option<RequestedWorkSlice<'_>>,
+        handoff: MadiHandoff<'_>,
+    ) -> Result<PreparedMadiProgress, EvalError> {
         if self.lifecycle_pending.is_some() {
             return Err(EvalError::Lifecycle{code:"E_RUNTIME_LIFECYCLE_COMMIT_REQUIRED",message:"이전 전환 후보를 확정하거나 폐기한 뒤 실행하세요".into()});
         }
         verify_stdlib_registry_totality()?;
+        let resume = handoff.resume();
+        let host_candidate = matches!(handoff, MadiHandoff::Poll { .. }) && requested_slice.is_some()
+            && (self.program.root_stmts.is_empty() || self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25)
+            && !missing_is_noop && self.internal_dispatch.provider_registry.internal_len() == 0
+            && !(self.program.legacy_recording_root_once && seed_name == self.update_name && input.tick_id != 0);
+        let host_bindings = host_candidate.then(|| encode_host_bindings(defaults, param_overrides)).and_then(Result::ok);
+        let host_step = host_bindings.is_some();
+        if resume.is_some() && !host_step {
+            return Err(EvalError::Lifecycle {
+                code: "E_WORK_SLICE_RESUME_STATE",
+                message: "다른 마디 실행 경로의 이어가기를 적용할 수 없습니다".into(),
+            });
+        }
+        let live_slice = if let Some(RequestedWorkSlice { budget, logical_digest }) = requested_slice {
+            use sha2::{Digest, Sha256};
+            if resume.is_none() {
+                budget.validate_live_execution(&self.work_cost.borrow())?;
+            }
+            if logical_input.is_some() != logical_digest.is_some() {
+                return Err(EvalError::Lifecycle {
+                    code: "E_WORK_SLICE_INPUT_BINDING_REQUIRED",
+                    message: "실행조각에는 봉인한 논리 입력이 필요합니다".into(),
+                });
+            }
+            let execution = Sha256::digest(serde_json::to_vec(&(
+                "ddn.resume.local-madi.v4",
+                &self.program.source_identity,
+                seed_name,
+                missing_is_noop,
+                crate::input_receipt::snapshot_sha256(input),
+                logical_digest,
+                self.prev_keys_pressed,
+                control_edges,
+                host_bindings.as_ref().map(|bytes| Sha256::digest(bytes).to_vec()),
+            )).expect("local slice custody fields are serializable")).into();
+            Some(LiveMadiSlice { budget, execution, parent: *world.state_hash().as_bytes(), ordinary: logical_digest.is_none() })
+        } else {
+            None
+        };
         // Validate committed record evidence before creating a candidate frame
         // or advancing input state. A malformed record is never a missing value.
         self.validate_persisted_records(world)?;
-        self.work_cost
-            .borrow_mut()
-            .note_external_events(input.ai_injections.len())?;
-        self.work_cost
-            .borrow_mut()
-            .note_external_events(input.net_events.len())?;
+        if let (Some(slice), None) = (live_slice, resume) {
+            self.work_cost.borrow_mut().admit_work_slice(slice.budget)?;
+        }
+        if resume.is_none() {
+            self.work_cost.borrow_mut().note_external_events(input.ai_injections.len())?;
+            self.work_cost.borrow_mut().note_external_events(input.net_events.len())?;
+            if let Some(logical_input) = logical_input {
+                self.work_cost.borrow_mut().note_external_events(logical_input.events().len())?;
+            }
+        }
         let prev_keys_pressed = self.prev_keys_pressed;
         let input_state = InputState::new(input.keys_pressed, prev_keys_pressed);
 
@@ -658,6 +1038,7 @@ impl DdnRunner {
             self.async_queue_capacity,
             self.internal_dispatch.clone(),
         );
+        ctx.live_slice = live_slice;
         if self.capture_contract_conditions {
             ctx.contract_condition_spans = Some(Rc::new(RefCell::new(Vec::new())));
         }
@@ -704,11 +1085,11 @@ impl DdnRunner {
         }
         let mut root_bogae_projection = None;
         let mut legacy_condition_edges = self.legacy_condition_edges.clone();
-        if self.named_entry_after_definitions && seed_name == self.update_name {
+        if resume.is_none() && self.named_entry_after_definitions && seed_name == self.update_name {
             // The parser places authored top-level setup in the tick seed.
             // An explicit project start must initialize those declarations,
             // but must not implicitly invoke an unrelated tick function.
-            let mut locals = HashMap::new();
+            let mut locals = ValueBindings::default();
             for item in &ctx.program.program.items {
                 let ddonirang_lang::TopLevelItem::SeedDef(seed) = item;
                 if seed.canonical_name == seed_name { continue; }
@@ -718,7 +1099,7 @@ impl DdnRunner {
                 for stmt in &body.stmts {
                     let Stmt::DeclBlock { span, .. } = stmt else { continue; };
                     if synthetic_setup || span.start < seed.span.start || span.end > seed.span.end {
-                        if let Err(error) = ctx.eval_stmt(&mut locals, stmt) {
+                        if let Err(error) = ctx.eval_root_stmt(&mut locals, stmt) {
                             self.prev_keys_pressed = prev_keys_pressed;
                             return Err(error);
                         }
@@ -734,11 +1115,11 @@ impl DdnRunner {
             ctx.root_program_active = true;
             // Explicit completion runs only the authored End bodies. Setup,
             // periodic hooks and root effects are not an extra final tick.
-            let mut locals=HashMap::new();
+            let mut locals=ValueBindings::default();
             for stmt in &ctx.program.root_stmts {
                 let Stmt::Hook{kind:ddonirang_lang::HookKind::End,body,..}=stmt else{continue;};
                 let snapshot=ctx.capture_frame_snapshot(&locals);
-                match ctx.eval_body(&mut locals,body) {
+                match ctx.charge_statement_dispatch(stmt).and_then(|()| ctx.eval_body(&mut locals, body)) {
                     Ok(FlowControl::Continue) if !ctx.aborted => {},
                     Ok(_) => {
                         ctx.restore_frame_snapshot(&mut locals,&snapshot);
@@ -757,18 +1138,20 @@ impl DdnRunner {
             && (!self.named_entry_after_definitions || seed_name == self.update_name)
             && !(missing_is_noop && seed_name=="끝" && ctx.compatibility_lifecycle.has_units()) {
             ctx.root_program_active = true;
-            let mut locals = HashMap::new();
+            let mut locals = ValueBindings::default();
             // V25 canonicalization moves a top-level `채비` block into the
             // `매마디` seed while leaving lifecycle hooks at the root.  Run
             // that setup seed first so the root hooks see the same persistent
             // initial state as the author's source promised.
-            if let Some(setup) = ctx.program.functions.get(seed_name).filter(|_| !self.named_entry_after_definitions) {
-                if let Err(error) = ctx.eval_seed(setup, Vec::new()) {
-                    self.prev_keys_pressed = prev_keys_pressed;
-                    return Err(error);
+            if resume.is_none() {
+                if let Some(setup) = ctx.program.functions.get(seed_name).filter(|_| !self.named_entry_after_definitions) {
+                    if let Err(error) = ctx.eval_seed(setup, Vec::new()) {
+                        self.prev_keys_pressed = prev_keys_pressed;
+                        return Err(error);
+                    }
                 }
+                ctx.dispatch_logical_input_reactions()?;
             }
-            ctx.dispatch_logical_input_reactions()?;
             // The existing pre-v25 periodic program owns top-level writes as
             // initialization, not part of each hook invocation. Only the real
             // root AST is selected here; nested hook writes still run normally.
@@ -793,27 +1176,34 @@ impl DdnRunner {
                     _ => 0,
                 });
             }
-            for stmt in root_schedule.into_iter().chain(
+            let root_schedule = root_schedule.into_iter().chain(
                 ctx.program.root_stmts.iter().filter(|_| !conditional_schedule))
-            {
-                if (periodic_root_initialization || legacy_condition_edges.is_some()) && input.tick_id != 0
-                    && matches!(stmt, Stmt::Mutate { .. }) { continue; }
-                let post_settle_observation=crate::bogae_projection::is_observation_definition(stmt)
-                    || matches!(stmt,Stmt::PublicObservation{..});
-                if (self.named_entry_after_definitions || !ctx.program.derived_plan.bindings.is_empty())
-                    && post_settle_observation {
-                    continue;
+                .filter(|stmt| {
+                    let skip_initialization = (periodic_root_initialization || legacy_condition_edges.is_some())
+                        && input.tick_id != 0 && matches!(stmt, Stmt::Mutate { .. });
+                    let skip_observation = (self.named_entry_after_definitions || !ctx.program.derived_plan.bindings.is_empty())
+                        && (crate::bogae_projection::is_observation_definition(stmt) || matches!(stmt, Stmt::PublicObservation { .. }));
+                    !skip_initialization && !skip_observation
+                }).collect::<Vec<_>>();
+            if host_step {
+                match ctx.poll_root_madi(&mut locals, &root_schedule, live_slice.expect("admitted work budget"), resume) {
+                    Ok(SeedSliceOutcome::Paused(pause)) => return Ok(PreparedMadiProgress::Paused(pause)),
+                    Ok(SeedSliceOutcome::Complete) => {},
+                    Err(error) => { self.prev_keys_pressed = prev_keys_pressed; return Err(error); }
                 }
-                let snapshot = ctx.capture_frame_snapshot(&locals);
-                if let Err(error) = ctx.eval_stmt(&mut locals, stmt) {
-                    ctx.restore_frame_snapshot(&mut locals, &snapshot);
-                    self.prev_keys_pressed = prev_keys_pressed;
-                    return Err(error);
-                }
-                if ctx.aborted {
-                    ctx.restore_frame_snapshot_preserving_abort_contract_diag(&mut locals, &snapshot);
-                    self.prev_keys_pressed = prev_keys_pressed;
-                    return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+            } else {
+                for stmt in root_schedule {
+                    let snapshot = ctx.capture_frame_snapshot(&locals);
+                    if let Err(error) = ctx.eval_root_stmt(&mut locals, stmt) {
+                        ctx.restore_frame_snapshot(&mut locals, &snapshot);
+                        self.prev_keys_pressed = prev_keys_pressed;
+                        return Err(error);
+                    }
+                    if ctx.aborted {
+                        ctx.restore_frame_snapshot_preserving_abort_contract_diag(&mut locals, &snapshot);
+                        self.prev_keys_pressed = prev_keys_pressed;
+                        return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+                    }
                 }
             }
             if let Some(edges) = legacy_condition_edges.as_mut() {
@@ -843,7 +1233,7 @@ impl DdnRunner {
                 for stmt in &ctx.program.root_stmts {
                     if crate::bogae_projection::is_observation_definition(stmt)
                         || matches!(stmt,Stmt::PublicObservation{..}) {
-                        if let Err(error) = ctx.eval_stmt(&mut locals, stmt) {
+                        if let Err(error) = ctx.eval_root_stmt(&mut locals, stmt) {
                             self.prev_keys_pressed = prev_keys_pressed;
                             return Err(error);
                         }
@@ -851,7 +1241,7 @@ impl DdnRunner {
                 }
             }
             root_bogae_projection = match crate::bogae_projection::resolve_selected_with_tables(
-                &ctx.program.program, &ctx.program.source_identity, &locals, self.bogae_entry.as_deref()) {
+                &ctx.program.program, &ctx.program.source_identity, &locals.into_owned(), self.bogae_entry.as_deref()) {
                 Ok(packet) if packet.has_projection()=>Some(packet),
                 Ok(_)=>None,
                 Err(error)=>{self.prev_keys_pressed=prev_keys_pressed;return Err(error.into());}
@@ -879,7 +1269,9 @@ impl DdnRunner {
                 state_transitions: Vec::new(),
                 work_cost: self.work_cost.borrow().receipt(),
             };
-            return Ok(PreparedDdnUpdate { output, keys_pressed: input.keys_pressed, commit: None });
+            return Ok(PreparedMadiProgress::Complete(PreparedDdnUpdate {
+                output, keys_pressed: input.keys_pressed, commit: None,
+            }));
         } else {
             return Err(format!("업데이트 함수 '{}'를 찾을 수 없습니다", seed_name).into());
         };
@@ -887,10 +1279,16 @@ impl DdnRunner {
             && seed_name == self.update_name
             && input.tick_id != 0;
         if !replay_root_already_initialized {
-            let result = if project_entry {
-                ctx.eval_project_entry(update)
+            let result = if host_step {
+                match ctx.poll_seed_madi(update, project_entry, live_slice.expect("admitted work budget"), resume) {
+                    Ok(SeedSliceOutcome::Paused(pause)) => return Ok(PreparedMadiProgress::Paused(pause)),
+                    Ok(SeedSliceOutcome::Complete) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            } else if project_entry {
+                ctx.eval_project_entry(update).map(|_| ())
             } else {
-                ctx.eval_seed(update, Vec::new())
+                ctx.eval_seed(update, Vec::new()).map(|_| ())
             };
             if let Err(error) = result {
                 self.prev_keys_pressed = prev_keys_pressed;
@@ -899,7 +1297,7 @@ impl DdnRunner {
         }
         }
         if !ctx.root_program_active {
-            if let Err(error)=ctx.settle_derived(&mut HashMap::new()){self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
+            if let Err(error)=ctx.settle_derived(&mut ValueBindings::default()){self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
         }
         if logical_input.is_some() && ctx.input_reads.borrow().contains("logical.forbidden_physical") {
             self.prev_keys_pressed = prev_keys_pressed;
@@ -996,7 +1394,7 @@ impl DdnRunner {
             state_transitions,
             work_cost,
         };
-        Ok(PreparedDdnUpdate {
+        Ok(PreparedMadiProgress::Complete(PreparedDdnUpdate {
             output,
             keys_pressed: input.keys_pressed,
             commit: Some(PreparedDdnCommit {
@@ -1007,7 +1405,31 @@ impl DdnRunner {
                 legacy_condition_edges,
                 lifecycle,
             }),
-        })
+        }))
+    }
+
+    pub(crate) fn preview_host_update_meter(
+        &self, prepared: &PreparedDdnUpdate,
+    ) -> Result<WorkCostMeter, EvalError> {
+        let mut meter = self.work_cost.borrow().clone();
+        if let Some(commit) = &prepared.commit {
+            if let Some((_, bytes)) = &commit.scene {
+                meter.set_result_artifact_bytes(*bytes)?;
+            }
+            meter.note_committed_madi()?;
+        }
+        Ok(meter)
+    }
+
+    pub(crate) fn preview_host_scene_history(&self, prepared: &PreparedDdnUpdate) -> serde_json::Value {
+        if let Some(commit) = &prepared.commit {
+            if let Some((projection, _)) = &commit.scene {
+                let mut history = self.bogae_history.clone();
+                history.commit(commit.madi, crate::unit_wire::SnapshotJsonOwner::clone_from_value(projection).into_parent_value());
+                return history.snapshot();
+            }
+        }
+        self.bogae_history.snapshot()
     }
 
     pub(crate) fn commit_prepared_update(
@@ -1015,25 +1437,39 @@ impl DdnRunner {
         prepared: PreparedDdnUpdate,
         accepted_world: Option<&NuriWorld>,
     ) -> Result<DdnRunOutput, EvalError> {
+        self.commit_prepared_update_with_artifact(prepared, accepted_world, None)
+    }
+
+    pub(crate) fn commit_prepared_update_with_artifact(
+        &mut self,
+        prepared: PreparedDdnUpdate,
+        accepted_world: Option<&NuriWorld>,
+        artifact_bytes: Option<usize>,
+    ) -> Result<DdnRunOutput, EvalError> {
+        if let (Some(world), Some(commit)) = (accepted_world, prepared.commit.as_ref()) {
+            if let Some(pending) = commit.lifecycle.as_ref() {
+                pending.verify_world(world, commit.madi)?;
+            }
+        }
+        let mut meter = self.preview_host_update_meter(&prepared)?;
+        if let Some(bytes) = artifact_bytes {
+            meter.set_result_artifact_bytes(bytes)?;
+        }
         let PreparedDdnUpdate { mut output, keys_pressed, commit } = prepared;
         let Some(PreparedDdnCommit {
             madi, scene, table_selection_history,
             internal_dispatch, legacy_condition_edges, lifecycle,
         }) = commit else {
+            if artifact_bytes.is_some() {
+                output.work_cost = meter.receipt();
+                *self.work_cost.borrow_mut() = meter;
+            }
             self.prev_keys_pressed = keys_pressed;
             return Ok(output);
         };
-        if let (Some(world), Some(pending)) = (accepted_world, lifecycle.as_ref()) {
-            pending.verify_world(world, madi)?;
-        }
-        {
-            let mut work_cost = self.work_cost.borrow_mut();
-            if let Some((_, bytes)) = scene.as_ref() {
-                work_cost.set_result_artifact_bytes(*bytes)?;
-            }
-            work_cost.note_committed_madi()?;
-            output.work_cost = work_cost.receipt();
-        }
+
+        output.work_cost = meter.receipt();
+        *self.work_cost.borrow_mut() = meter;
         if let Some((projection, _)) = scene {
             self.bogae_history.commit(madi, projection);
         }
@@ -1051,8 +1487,16 @@ impl DdnRunner {
         Ok(output)
     }
 
+    pub(crate) fn reset_work_cost_for_new_run(&mut self) {
+        self.work_cost.borrow_mut().reset_for_new_run();
+    }
+
     #[allow(dead_code)]
     pub fn reset_transient_state(&mut self) {
+        self.ordinary_pending_pause = None;
+        self.ordinary_pause_parent = None;
+        self.ordinary_handed_off = false;
+        self.ordinary_slice_budget = None;
         self.prev_keys_pressed = 0;
         if let Some(edges) = self.legacy_condition_edges.as_mut() {
             edges.clear();
@@ -1102,7 +1546,7 @@ impl DdnRunner {
 impl EvalContext<'_> {
     fn eval_legacy_condition_hooks(
         &mut self,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         edges: &mut BTreeSet<NodeId>,
     ) -> Result<(), EvalError> {
         for edge in [true, false] {
@@ -1112,6 +1556,7 @@ impl EvalContext<'_> {
                     Stmt::HookWhile { id, condition, body, .. } if !edge => (id, condition, body),
                     _ => continue,
                 };
+                self.charge_statement_dispatch(stmt)?;
                 let value = self.eval_expr(locals, condition)?;
                 let current = match value {
                     Value::Bool(value) => value,
@@ -1148,6 +1593,782 @@ impl EvalContext<'_> {
 #[cfg(test)]
 mod temporary_runner_tests {
     use super::*;
+
+    #[test]
+    fn host_result_artifact_preflight_preserves_parent_and_committed_budget() {
+        let text = "매마디:움직씨 := { 2 보여주기. }.";
+        let program = DdnProgram::from_v25_source(text, "host-result-artifact.ddn").unwrap();
+        let world = NuriWorld::new();
+        let parent = world.state_hash();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let limits = StandardResourceLimitsV1 { result_artifact_bytes: 128, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        runner.set_sealed_input_bytes(text.len()).unwrap();
+        let candidate = runner.poll_ordinary_update_for_host(&world, &input, &HashMap::new(), &BTreeMap::new())
+            .unwrap().expect("small execution completes");
+        let before = runner.work_cost_receipt();
+        let preview = runner.preview_host_update_meter(&candidate).unwrap().receipt();
+        assert_eq!(before.counters.committed_madi, 0);
+        assert_eq!(preview.counters.committed_madi, 1);
+        assert!(matches!(runner.commit_prepared_update_with_artifact(candidate, Some(&world), Some(129)),
+            Err(EvalError::WorkCost(failure)) if failure.resource == "result_artifact_bytes"));
+        assert_eq!(runner.work_cost_receipt(), before);
+        assert_eq!(world.state_hash(), parent);
+
+        let candidate = runner.poll_ordinary_update_for_host(&world, &input, &HashMap::new(), &BTreeMap::new())
+            .unwrap().expect("same parent remains executable");
+        let accepted = runner.commit_prepared_update_with_artifact(candidate, Some(&world), Some(128)).unwrap();
+        assert_eq!(accepted.work_cost.counters.result_artifact_bytes, 128);
+        assert_eq!(accepted.work_cost.counters.committed_madi, 1);
+        runner.reset_transient_state();
+        runner.reset_work_cost_for_new_run();
+        let reset = runner.work_cost_receipt();
+        assert_eq!(reset.counters, crate::work_cost::WorkCostCounters {
+            sealed_input_bytes: text.len() as u64, ..Default::default()
+        });
+        assert_eq!(reset.limits, limits);
+        assert_eq!(reset.cost_table, accepted.work_cost.cost_table);
+    }
+
+    #[test]
+    fn polled_update_keeps_its_parent_and_commits_output_once_after_reopen() {
+        let text = "매마디:움직씨 := { 2 보여주기. 3 보여주기. (4 + 5) 보여주기. }.";
+        let program = DdnProgram::from_v25_source(text, "poll-update.ddn").unwrap();
+        assert!(program.root_stmts.is_empty());
+        let world = NuriWorld::new();
+        let parent = world.state_hash();
+        let defaults = HashMap::new();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 3, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0, ai_injections: vec![],
+            net_events: vec![ddonirang_core::platform::NetEvent {
+                sender: "검증".into(), seq: 0, order_key: "검증".into(), payload_detjson: "{}".into(),
+                source: ddonirang_core::InputSource::Person,
+            }],
+            frame_source: ddonirang_core::InputSource::Person,
+        };
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 2, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+        let sealed = {
+            let mut first = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+            let budget = first.begin_work_slice().unwrap();
+            let progress = first.poll_named_seed_with_input(
+                &world, &input, &defaults, None, "매마디", false, None, None,
+                Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
+                MadiHandoff::Poll { resume: None },
+            ).unwrap();
+            assert_eq!(first.work_cost_receipt().counters, Default::default());
+            assert_eq!(world.state_hash(), parent);
+            let PreparedMadiProgress::Paused(sealed) = progress else { panic!("expected a paused update"); };
+            sealed
+        };
+
+        let mut reopened = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        let budget = reopened.begin_work_slice().unwrap();
+        let request = Some(RequestedWorkSlice { budget: &budget, logical_digest: None });
+        let mut wrong = input.clone();
+        wrong.rng_seed += 1;
+        assert!(matches!(reopened.poll_named_seed_with_input(
+            &world, &wrong, &defaults, None, "매마디", false, None, None, request, MadiHandoff::Poll { resume: Some(&sealed) },
+        ), Err(EvalError::Lifecycle { code: "E_WORK_SLICE_RESUME_STATE", .. })));
+        assert_eq!(reopened.work_cost_receipt().counters, Default::default());
+
+        let mut pause = sealed;
+        let mut candidate = None;
+        for _ in 0..40 {
+            match reopened.poll_named_seed_with_input(
+                &world, &input, &defaults, None, "매마디", false, None, None, request, MadiHandoff::Poll { resume: Some(&pause) },
+            ).unwrap() {
+                PreparedMadiProgress::Paused(saved) => {
+                    assert_eq!(reopened.work_cost_receipt().counters, Default::default());
+                    assert_eq!(world.state_hash(), parent);
+                    pause = saved;
+                }
+                PreparedMadiProgress::Complete(prepared) => {
+                    candidate = Some(prepared);
+                    break;
+                }
+            }
+        }
+        assert_eq!(reopened.work_cost_receipt().counters.committed_madi, 0);
+        let accepted = reopened.commit_prepared_update(candidate.expect("resumed to completion"), None).unwrap();
+        assert_eq!(accepted.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["2", "3", "9"]);
+        assert_eq!(accepted.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", accepted.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(accepted.work_cost, baseline.work_cost);
+        assert_eq!(accepted.work_cost.counters.external_events, 1);
+        assert_eq!(accepted.work_cost.counters.committed_madi, 1);
+    }
+
+    #[test]
+    fn ordinary_host_poll_rejects_changed_parameters_and_resumes_once() {
+        let text = "매마디:움직씨 := { 2 보여주기. 3 보여주기. (4 + 5) 보여주기. }.";
+        let program = DdnProgram::from_v25_source(text, "ordinary-poll.ddn").unwrap();
+        let world = NuriWorld::new();
+        let parent = world.state_hash();
+        let defaults = HashMap::from([("기본".to_string(), Value::Fixed64(Fixed64::from_i64(2)))]);
+        let parameters = BTreeMap::from([("정한값".to_string(), Value::Fixed64(Fixed64::from_i64(1)))]);
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 3, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 2, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = baseline.run_update_with_param_overrides(&world, &input, &defaults, &parameters).unwrap();
+        let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        assert!(runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap().is_none());
+        assert_eq!(runner.work_cost_receipt().counters, Default::default());
+        assert_eq!(world.state_hash(), parent);
+        let different = BTreeMap::from([("정한값".to_string(), Value::Fixed64(Fixed64::from_i64(9)))]);
+        assert!(matches!(runner.poll_ordinary_update_for_host(&world, &input, &defaults, &different),
+            Err(EvalError::Lifecycle { code: "E_WORK_SLICE_RESUME_STATE", .. })));
+        assert_eq!(runner.work_cost_receipt().counters, Default::default());
+        let mut accepted = None;
+        for _ in 0..40 {
+            if let Some(candidate) = runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                accepted = Some(candidate);
+                break;
+            }
+            assert_eq!(world.state_hash(), parent);
+            assert_eq!(runner.work_cost_receipt().counters, Default::default());
+        }
+        let output = runner.commit_prepared_update(accepted.expect("completed madi"), None).unwrap();
+        assert_eq!(output.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(output.work_cost, baseline.work_cost);
+        assert_eq!(output.work_cost.counters.committed_madi, 1);
+    }
+
+    #[test]
+    fn ordinary_root_host_poll_preserves_prefix_and_parent() {
+        let text = "2 보여주기. 값:바른수 := 3. (값 + 6) 보여주기. 10 보여주기.";
+        let program = DdnProgram::from_v25_source(text, "ordinary-root-poll.ddn").unwrap();
+        assert!(!program.root_stmts.is_empty());
+        let world = NuriWorld::new();
+        let parent = world.state_hash();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let defaults = HashMap::new();
+        let parameters = BTreeMap::new();
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 1, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+        let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        let mut pauses = 0;
+        let mut accepted = None;
+        for _ in 0..60 {
+            match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                Some(candidate) => { accepted = Some(candidate); break; }
+                None => { pauses += 1; }
+            }
+            assert_eq!(runner.work_cost_receipt().counters, Default::default());
+            assert_eq!(world.state_hash(), parent);
+        }
+        assert!(pauses > 0);
+        let output = runner.commit_prepared_update(accepted.expect("completed root program"), None).unwrap();
+        assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["2", "9", "10"]);
+        assert_eq!(output.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(output.work_cost, baseline.work_cost);
+    }
+
+    #[test]
+    fn ordinary_root_call_host_pause_rebuilds_recursive_frames_and_output() {
+        let text = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. (5 + ((남은=4) 합)) 보여주기.";
+        let program = DdnProgram::from_v25_source(text, "root-call-host-poll.ddn").unwrap();
+        let world = NuriWorld::new();
+        let parent = world.state_hash();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let defaults = HashMap::new();
+        let parameters = BTreeMap::new();
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 1, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+        let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        let mut deepest_pause = 0;
+        let mut accepted = None;
+        for _ in 0..300 {
+            match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                Some(candidate) => { accepted = Some(candidate); break; }
+                None => { deepest_pause = deepest_pause.max(runner.ordinary_pending_pause.as_ref().unwrap().depth); }
+            }
+            assert_eq!(runner.work_cost_receipt().counters, Default::default());
+            assert_eq!(world.state_hash(), parent);
+        }
+        assert!(deepest_pause >= 2, "an open recursive call must cross the host boundary");
+        let output = runner.commit_prepared_update(accepted.expect("completed root call"), None).unwrap();
+        assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["15"]);
+        assert_eq!(output.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(output.work_cost, baseline.work_cost);
+    }
+
+    #[test]
+    fn ordinary_expression_operand_children_cross_the_host_boundary() {
+        let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. \
+            (앞:바른수, 뒤:바른수) 합치기값:바른수:셈씨 := { 합치기값 <- 앞 + 뒤. }. ";
+        for body in [
+            "((앞=2, 뒤=((남은=4) 합)) 합치기값) 보여주기.",
+            "차림[2, ((남은=4) 합), 4] 보여주기.",
+            "(2, ((남은=4) 합), 4) 보여주기.",
+            "((0 - ((남은=4) 합))) 절댓값 보여주기.",
+            "((값=((남은=4) 합)) 제이슨.쓰기) 보여주기.",
+            "((시작=0, 끝앞=((남은=4) 합), 간격=2) 범위짓기) 보여주기.",
+            "(남은:바른수) 목록바꿈:글:셈씨 := { 자료 <- (차림=차림[((남은=남은) 합)], 바꿀셈씨=글로) 바꾸기. 목록바꿈 <- 자료[0]. }. ((남은=4) 목록바꿈) 보여주기.",
+            "값:나눔수 := ((남은=4) 합). 값 보여주기.",
+            "차림[((남은=4) 합), 2][0] 보여주기.",
+            "(앞:바른수, 뒤:바른수) 포장기록:묶음씨 := {}. 자료 <- (앞=2, 뒤=((남은=4) 합)) 포장기록. 자료.뒤 보여주기.",
+            "포장씨:고름씨 := { $값(앞:바른수, 뒤:바른수). }. 포장씨.$값(앞=2, 뒤=((남은=4) 합)) 보여주기.",
+        ] {
+            let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "operand-child-poll.ddn").unwrap();
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = InputSnapshot {
+                tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+                last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+                ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+            };
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 5, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+            let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+            let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+            let mut deepest_pause = 0;
+            let mut accepted = None;
+            for _ in 0..300 {
+                match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    Some(candidate) => { accepted = Some(candidate); break; }
+                    None => { deepest_pause = deepest_pause.max(runner.ordinary_pending_pause.as_ref().unwrap().depth); }
+                }
+                assert_eq!(runner.work_cost_receipt().counters, Default::default());
+                assert_eq!(world.state_hash(), parent);
+            }
+            assert!(deepest_pause >= 2, "an open operand's call must suspend: {body}");
+            let output = runner.commit_prepared_update(accepted.expect("completed operand child"), None).unwrap();
+            assert_eq!(output.display_outputs, baseline.display_outputs);
+            assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+            assert_eq!(output.work_cost, baseline.work_cost);
+            assert_eq!(output.result_emissions.encode_paused(), baseline.result_emissions.encode_paused());
+        }
+    }
+
+    #[test]
+    fn ordinary_effect_bodies_cross_the_host_boundary() {
+        let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. ";
+        let retired="(남은:바른수) 실행:바른수:셈씨 := { 실행 <- 3. { ((남은=남은) 합) 보여주기. }하고. 실행 <- 4. }. ((남은=4) 실행) 보여주기.";
+        let rejected=DdnProgram::from_v25_source(&format!("{declaration}{retired}"),"effect-body-poll.ddn").err().expect("셈씨 출력 금지");
+        assert!(rejected.contains("E_SEMSSI_OUTPUT_EFFECT"));
+        for body in [
+            "{ ((남은=4) 합) 보여주기. }하고.",
+            "{ 정한값:바른수 := 7. { ((남은=4) 합) 보여주기. }하고. 정한값 보여주기. }하고.",
+            "(남은:바른수) 실행:움직씨 := { { ((남은=남은) 합) 보여주기. }하고. }. (남은=4) 실행.",
+        ] {
+            let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "effect-body-poll.ddn").unwrap();
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = InputSnapshot {
+                tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+                last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+                ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+            };
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 5, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+            let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+            let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+            let mut deepest_pause = 0;
+            let mut accepted = None;
+            for _ in 0..300 {
+                match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    Some(candidate) => { accepted = Some(candidate); break; }
+                    None => { deepest_pause = deepest_pause.max(runner.ordinary_pending_pause.as_ref().unwrap().depth); }
+                }
+                assert_eq!(runner.work_cost_receipt().counters, Default::default());
+                assert_eq!(world.state_hash(), parent);
+            }
+            assert!(deepest_pause >= 2, "an open effect's call must suspend: {body}");
+            let output = runner.commit_prepared_update(accepted.expect("completed effect body"), None).unwrap();
+            assert_eq!(output.display_outputs, baseline.display_outputs);
+            assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+            assert_eq!(output.work_cost, baseline.work_cost);
+            assert_eq!(output.result_emissions.encode_paused(), baseline.result_emissions.encode_paused());
+        }
+    }
+
+    #[test]
+    fn ordinary_view_values_cross_the_host_boundary() {
+        let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. ";
+        for body in [
+            "(범주:\"가\", 높이:2@m) 내보임. \
+             (값:바른수) 제목값:글:셈씨 := { 제목값 <- \"높이\". }. \
+             보기 := (열들=차림[관찰.범주,관찰.높이], 단위=\"m\", 이름=((값=((남은=4) 합)) 제목값)) 표준보기.막대.",
+            "(경과:0.125@s, 위치:0.25@m) 내보임. \
+             표 := (열들=차림[관찰.경과,관찰.위치], 시간=((번호=0) 표준시간.고정마디)) 표준보기.결과표. \
+             선 := (열들=차림[관찰.경과,관찰.위치], 단위=차림[\"ms\",\"cm\"]) 표준보기.시간선. \
+             ((남은=4) 합) 보여주기.",
+            "(대상:장면요소값) 자세히:보기값:셈씨 := { 장면 := (요소들=차림[대상],가로범위=차림[-2,2],세로범위=차림[-2,2]) 표준장면.평면. 자세히 <- (장면=장면) 표준보기.장면. }. \
+             점 := (중심=차림[0,0],반지름=1) 표준장면.원. \
+             자세한보기 := (대상=점,보기법=자세히,시간=((번호=((남은=4) 합) - 10) 표준시간.고정마디)) 표준보개.돋. \
+             기본 := (보기=((대상=점) 자세히)) 표준보개.으뜸. \
+             짜임 := (관계들=차림[기본,자세한보기]) 표준보개.짜임. ((남은=4) 합) 보여주기.",
+        ] {
+            let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "view-value-poll.ddn").unwrap();
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = InputSnapshot {
+                tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+                last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+                ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+            };
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 5, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+            let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+            let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+            let mut deepest_pause = 0;
+            let mut accepted = None;
+            for _ in 0..500 {
+                match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    Some(candidate) => { accepted = Some(candidate); break; }
+                    None => { deepest_pause = deepest_pause.max(runner.ordinary_pending_pause.as_ref().unwrap().depth); }
+                }
+                assert_eq!(runner.work_cost_receipt().counters, Default::default());
+                assert_eq!(world.state_hash(), parent);
+            }
+            assert!(deepest_pause >= 2, "an open view operand must suspend");
+            let output = runner.commit_prepared_update(accepted.expect("completed view body"), None).unwrap();
+            assert_eq!(output.display_outputs, baseline.display_outputs);
+            assert_eq!(output.public_observations, baseline.public_observations);
+            assert_eq!(output.bogae_projection, baseline.bogae_projection);
+            assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+            assert_eq!(output.work_cost, baseline.work_cost);
+        }
+    }
+
+    #[test]
+    fn ordinary_statement_requests_cross_the_host_boundary() {
+        let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. ";
+        for (body, expected) in [
+            ("{ ((남은=4) 합) == 10 }이면 { 7 보여주기. } 아니면 { 0 보여주기. }.", vec!["7"]),
+            ("{ 거짓 }이면 { 0 보여주기. } 아니면 { ((남은=4) 합) == 10 }이면 { 7 보여주기. } 아니면 { 1 보여주기. }.", vec!["7"]),
+            ("정한값:바른수 := ((남은=4) 합). 정한값 보여주기.", vec!["10"]),
+            ("{ ((남은=4) 합) == 10 }인 동안 { 7 보여주기. 멈추기. }.", vec!["7"]),
+            ("((남은=4) 합) 보여주기. { ((남은=3) 합) == 6 }이면 { 7 보여주기. }.", vec!["10", "7"]),
+        ] {
+            let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "statement-child-poll.ddn").unwrap();
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = InputSnapshot {
+                tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+                last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+                ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+            };
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 5, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+            let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+            let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+            let mut deepest_pause = 0;
+            let mut accepted = None;
+            for _ in 0..300 {
+                match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    Some(candidate) => { accepted = Some(candidate); break; }
+                    None => { deepest_pause = deepest_pause.max(runner.ordinary_pending_pause.as_ref().unwrap().depth); }
+                }
+                assert_eq!(runner.work_cost_receipt().counters, Default::default());
+                assert_eq!(world.state_hash(), parent);
+            }
+            assert!(deepest_pause >= 2, "open call must suspend: {body}");
+            let output = runner.commit_prepared_update(accepted.expect("completed statement"), None).unwrap();
+            assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(output.display_outputs, baseline.display_outputs);
+            assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+            assert_eq!(output.work_cost, baseline.work_cost);
+            assert_eq!(output.result_emissions.encode_paused(), baseline.result_emissions.encode_paused());
+        }
+    }
+
+    #[test]
+    fn ordinary_value_body_child_calls_cross_the_host_boundary() {
+        let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. ";
+        for (body, expected) in [
+            ("({ ((남은=4) 합). }한것) 보여주기.", "10"),
+            ("({ ({ ((남은=4) 합). }한것). }한것) 보여주기.", "10"),
+            ("({ { ((남은=4) 합) == 10 }이면 { 7. } 아니면 { 0. }. }한것) 보여주기.", "7"),
+            ("({ 정한값:바른수 := ((남은=4) 합). 정한값. }한것) 보여주기.", "10"),
+        ] {
+            let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "value-body-child-poll.ddn").unwrap();
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = InputSnapshot {
+                tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+                last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+                ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+            };
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 5, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+            let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+            let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+            let mut deepest_pause = 0;
+            let mut accepted = None;
+            for _ in 0..300 {
+                match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    Some(candidate) => { accepted = Some(candidate); break; }
+                    None => { deepest_pause = deepest_pause.max(runner.ordinary_pending_pause.as_ref().unwrap().depth); }
+                }
+                assert_eq!(runner.work_cost_receipt().counters, Default::default());
+                assert_eq!(world.state_hash(), parent);
+            }
+            assert!(deepest_pause >= 2, "open child call must suspend: {body}");
+            let output = runner.commit_prepared_update(accepted.expect("completed value-body child"), None).unwrap();
+            assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), [expected]);
+            assert_eq!(output.display_outputs, baseline.display_outputs);
+            assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+            assert_eq!(output.work_cost, baseline.work_cost);
+        }
+    }
+
+    #[test]
+    fn ordinary_root_value_body_host_pause_rebuilds_nested_iteration() {
+        let text = "({ (항목) 차림[1, 2, 3, 4, 5, 6]에 대해 { (항목 + 1). }. 9. }한것) 보여주기.";
+        let program = DdnProgram::from_v25_source(text, "value-body-host-poll.ddn").unwrap();
+        let world = NuriWorld::new();
+        let parent = world.state_hash();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let defaults = HashMap::new();
+        let parameters = BTreeMap::new();
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 15, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut baseline = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = baseline.run_update(&world, &input, &defaults).unwrap();
+        let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        let mut pauses = 0;
+        let mut accepted = None;
+        for _ in 0..60 {
+            match runner.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                Some(candidate) => { accepted = Some(candidate); break; }
+                None => { pauses += 1; }
+            }
+            assert_eq!(runner.work_cost_receipt().counters, Default::default());
+            assert_eq!(world.state_hash(), parent);
+        }
+        assert!(pauses > 0, "the only root statement must suspend before publishing its result");
+        let output = runner.commit_prepared_update(accepted.expect("completed value body"), None).unwrap();
+        assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["9"]);
+        assert_eq!(output.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(output.work_cost, baseline.work_cost);
+    }
+
+    #[test]
+    fn ordinary_madi_handoff_reopens_exact_parent_with_protected_packet() {
+        let text = "2 보여주기. 값:바른수 := 3. (값 + 6) 보여주기. 10 보여주기.";
+        let program = DdnProgram::from_v25_source(text, "ordinary-archive.ddn").unwrap();
+        let world = NuriWorld::new();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let defaults = HashMap::new();
+        let params = BTreeMap::new();
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 1, ..StandardResourceLimitsV1::CANDIDATE };
+        let fresh = || DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = fresh().run_update(&world, &input, &defaults).unwrap();
+        let mut outgoing = fresh();
+        assert!(outgoing.poll_ordinary_update_for_host(&world, &input, &defaults, &params).unwrap().is_none());
+        let binding = outgoing.ordinary_archive_binding(&world, &input, &defaults, &params).unwrap();
+        let parent = [8; 32];
+        let instance = b"ordinary-test-source";
+        outgoing.bind_ordinary_pause_parent(parent).unwrap();
+        let (packet, seal) = outgoing.hand_off_ordinary_madi(parent, binding, instance.to_vec()).unwrap();
+        assert!(matches!(outgoing.poll_ordinary_update_for_host(&world, &input, &defaults, &params),
+            Err(EvalError::Lifecycle { code: "E_WORK_SLICE_HANDED_OFF", .. })));
+        assert!(crate::logical_input_tape::MadiPacket::decode(&packet, &seal,
+            crate::logical_input_tape::MadiPacketKind::Logical).is_err());
+        // The Windows account authenticates stored bytes before providing a new witness.
+        #[cfg(windows)]
+        let (packet, seal) = {
+            let protected = crate::snapshot_v2_durable_transaction::native::transform_madi_archive(&packet, true, &binding).unwrap();
+            let mut wrong = binding; wrong[0] ^= 1;
+            assert!(crate::snapshot_v2_durable_transaction::native::transform_madi_archive(&protected, false, &wrong).is_err());
+            let reopened = crate::snapshot_v2_durable_transaction::native::transform_madi_archive(&protected, false, &binding).unwrap();
+            let witness = crate::logical_input_tape::LogicalMadiSeal::for_authenticated_packet(&reopened);
+            (reopened, witness)
+        };
+        let mut incoming = fresh();
+        assert_eq!(incoming.ordinary_archive_binding(&world, &input, &defaults, &params).unwrap(), binding);
+        assert!(incoming.accept_ordinary_madi(&packet, &seal, [9; 32], binding, instance).is_err());
+        incoming.accept_ordinary_madi(&packet, &seal, parent, binding, instance).unwrap();
+        assert!(incoming.accept_ordinary_madi(&packet, &seal, parent, binding, instance).is_err());
+        let mut prepared = None;
+        for _ in 0..60 {
+            if let Some(candidate) = incoming.poll_ordinary_update_for_host(&world, &input, &defaults, &params).unwrap() {
+                prepared = Some(candidate); break;
+            }
+        }
+        let output = incoming.commit_prepared_update(prepared.unwrap(), None).unwrap();
+        assert_eq!(output.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(output.work_cost, baseline.work_cost);
+    }
+
+    #[test]
+    fn prepared_madi_live_slices_keep_one_commit_and_one_external_event() {
+        let source = "(남은:바른수) 합:바른수:셈씨 := { \
+            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            아니면 { 합 <- 0. }. }. 값 <- ((남은=4) 합). 값 보여주기.";
+        let program = DdnProgram::from_v25_source(source, "prepared-slices.ddn").unwrap();
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let input = InputSnapshot {
+            tick_id: 0,
+            dt: crate::input_receipt::alpha_host_dt(),
+            rng_seed: 0,
+            keys_pressed: 0,
+            last_key_name: String::new(),
+            pointer_x_i32: 0,
+            pointer_y_i32: 0,
+            ai_injections: vec![],
+            net_events: vec![ddonirang_core::platform::NetEvent {
+                sender: "검증".into(), seq: 0, order_key: "검증".into(),
+                payload_detjson: "{}".into(), source: ddonirang_core::InputSource::Person,
+            }],
+            frame_source: ddonirang_core::InputSource::Person,
+        };
+        let limits = StandardResourceLimitsV1 {
+            slice_work_cost: 3,
+            slice_external_events: 1,
+            ..StandardResourceLimitsV1::CANDIDATE
+        };
+        let mut whole = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let prepared = whole.prepare_named_seed_with_input(
+            &world, &input, &defaults, None, "매마디", false, None, None, None,
+        ).unwrap();
+        let whole = whole.commit_prepared_update(prepared, None).unwrap();
+        let mut ordinary = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let output = ordinary.run_update(&world, &input, &defaults).unwrap();
+        assert!(ordinary.ordinary_slice_budget.as_ref().unwrap().renewals() > 1);
+        assert!(!whole.work_cost.slice_limits_enforced);
+        let mut admitted_receipt = whole.work_cost.clone();
+        admitted_receipt.slice_limits_enforced = true;
+        assert_eq!(output.work_cost, admitted_receipt);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", whole.patch.ops));
+        assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["10"]);
+
+        let mut sliced = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let budget = WorkSliceBudget::begin(&sliced.work_cost.borrow());
+        let candidate = sliced.prepare_named_seed_with_input(
+            &world, &input, &defaults, None, "매마디", false, None, None,
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
+        ).unwrap();
+        assert!(budget.renewals() > 1);
+        assert_eq!(sliced.work_cost_receipt().counters.committed_madi, 0);
+        let sliced = sliced.commit_prepared_update(candidate, None).unwrap();
+        assert_eq!(sliced.work_cost, admitted_receipt);
+        assert_eq!(sliced.work_cost.counters.committed_madi, 1);
+        assert_eq!(sliced.work_cost.counters.external_events, 1);
+        assert_eq!(sliced.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["10"]);
+        assert_eq!(format!("{:?}", sliced.patch.ops), format!("{:?}", whole.patch.ops));
+
+        let zero = StandardResourceLimitsV1 { slice_work_cost: 0, ..limits };
+        let mut refused = DdnRunner::new(program, "매마디").with_standard_resource_limits(zero);
+        let budget = WorkSliceBudget::begin(&refused.work_cost.borrow());
+        let result = refused.prepare_named_seed_with_input(
+            &world, &input, &defaults, None, "매마디", false, None, None,
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
+        );
+        assert!(matches!(result, Err(EvalError::WorkCost(error)) if error.resource == "slice_work_cost"));
+        assert_eq!(refused.work_cost_receipt().counters, Default::default());
+    }
+
+    #[test]
+    fn ordinary_madi_slice_budget_carries_committed_madi_across_updates() {
+        let source = "(매마디)마다 { 1 보여주기. }.";
+        let program = DdnProgram::from_v25_source(source, "ordinary-slice-madi.ddn").unwrap();
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let mut input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let limits = StandardResourceLimitsV1 { slice_committed_madi: 1, ..StandardResourceLimitsV1::CANDIDATE };
+        let mut runner = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        runner.run_update(&world, &input, &defaults).unwrap();
+        let budget = Rc::clone(runner.ordinary_slice_budget.as_ref().unwrap());
+        assert_eq!(budget.renewals(), 0);
+        assert!(runner.reached_work_slice(&budget));
+        input.tick_id = 1;
+        let output = runner.run_update(&world, &input, &defaults).unwrap();
+        assert!(Rc::ptr_eq(&budget, runner.ordinary_slice_budget.as_ref().unwrap()));
+        assert_eq!(budget.renewals(), 1);
+        assert_eq!(output.work_cost.counters.committed_madi, 2);
+        assert!(runner.reached_work_slice(&budget));
+    }
+
+    #[test]
+    fn prepared_madi_slice_keeps_selection_target_and_evaluated_range_bound() {
+        let source = "(시작값:바른수) 끝구하기:바른수:셈씨 := { 끝구하기 <- 시작값 + 1 + 1. }. \
+            자료 <- 차림[11,22,33]. 처음 <- 1. \
+            자료[((시작값=0) 끝구하기)] 보여주기. \
+            조각 <- 자료[처음..((시작값=1) 끝구하기)]. 조각[0] 보여주기.";
+        let program = DdnProgram::from_v25_source(source, "selection-slice.ddn").unwrap();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![],
+            frame_source: ddonirang_core::InputSource::Person,
+        };
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let limits = StandardResourceLimitsV1 {
+            slice_work_cost: 1, ..StandardResourceLimitsV1::CANDIDATE
+        };
+        let mut whole = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let whole = whole.run_update(&world, &input, &defaults).unwrap();
+        let mut sliced = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        let budget = sliced.begin_work_slice().unwrap();
+        let candidate = sliced.prepare_named_seed_with_input(
+            &world, &input, &defaults, None, "매마디", false, None, None,
+            Some(RequestedWorkSlice { budget: &budget, logical_digest: None }),
+        ).unwrap();
+        assert!(budget.renewals() > 1);
+        let sliced = sliced.commit_prepared_update(candidate, None).unwrap();
+        assert_eq!(sliced.work_cost, whole.work_cost);
+        assert_eq!(sliced.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["33", "22"]);
+    }
+
+    #[test]
+    fn prepared_logical_madi_binds_order_and_held_state_across_slices() {
+        use crate::logical_input_tape::{ChannelKind, EventKind, LogicalEvent, LogicalInputBinding, LogicalSnapshot};
+        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. (사건들) 길이 보여주기. }.";
+        let program = DdnProgram::from_v25_source(source, "logical-slices.ddn").unwrap();
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let held = BTreeMap::from([("왼쪽".into(), false)]);
+        let binding = LogicalInputBinding {
+            source_profile: crate::logical_input_tape::LOGICAL_INPUT_PROFILE.into(),
+            input_schema: "test.schema@1".into(),
+            channel_registry: "test.channels@1".into(),
+            source_revision: program.source_identity.clone(),
+            initial_world: world.state_hash().to_hex(),
+            initial_rng: 7,
+            recording_policy: "test.recording@1".into(),
+            integrity_policy: "test.integrity@1".into(),
+            madi_hz: crate::input_receipt::alpha2_host_madi_hz(),
+            dt_raw: crate::input_receipt::alpha_host_dt().raw_i64(),
+            channels: BTreeMap::from([("왼쪽".into(), ChannelKind::Control)]),
+            initial_held: held.clone(),
+        };
+        let snapshot = LogicalSnapshot {
+            madi: 0, held: held.clone(), events: vec![
+                LogicalEvent { ordinal: 0, channel: "왼쪽".into(), event: EventKind::Press },
+                LogicalEvent { ordinal: 1, channel: "왼쪽".into(), event: EventKind::Release },
+            ],
+        };
+        let digest = |binding, snapshot, held| crate::logical_input_tape::slice_input_digest(
+            binding, &crate::logical_input_tape::snapshot_digest(snapshot).unwrap(), held,
+        ).unwrap();
+        let sealed = digest(&binding, &snapshot, Some(&held));
+        assert_ne!(sealed, digest(&binding, &snapshot, None));
+        let mut foreign = binding.clone();
+        foreign.channel_registry.push('2');
+        assert_ne!(sealed, digest(&foreign, &snapshot, Some(&held)));
+        let mut changed = snapshot.clone();
+        changed.events[1].ordinal = 2;
+        assert_ne!(sealed, digest(&binding, &changed, Some(&held)));
+
+        let limits = StandardResourceLimitsV1 {
+            slice_work_cost: 3, slice_external_events: 1, ..StandardResourceLimitsV1::CANDIDATE
+        };
+        let mut whole = DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let (whole, whole_input, _) = whole.run_logical_update_with_budget(
+            &world, &binding, &snapshot, &defaults, Some(&held), None,
+        ).unwrap();
+        let mut sliced = DdnRunner::new(program, "매마디").with_standard_resource_limits(limits);
+        let budget = WorkSliceBudget::begin(&sliced.work_cost.borrow());
+        let invalid_held = BTreeMap::new();
+        let Err(refused) = sliced.run_logical_update_with_budget(
+            &world, &binding, &snapshot, &defaults, Some(&invalid_held), Some(&budget),
+        ) else { panic!("논리 입력이 이전 눌림 상태 없이 승인됐습니다"); };
+        assert!(refused.contains("E_LOGICAL_INPUT_STATE"), "{refused}");
+        assert_eq!(sliced.work_cost_receipt().counters, Default::default());
+
+        let (sliced, sliced_input, _) = sliced.run_logical_update_with_budget(
+            &world, &binding, &snapshot, &defaults, Some(&held), Some(&budget),
+        ).unwrap();
+        assert!(budget.renewals() > 1);
+        assert_eq!(sliced_input, whole_input);
+        assert!(!whole.work_cost.slice_limits_enforced);
+        let mut admitted_receipt = whole.work_cost.clone();
+        admitted_receipt.slice_limits_enforced = true;
+        assert_eq!(sliced.work_cost, admitted_receipt);
+        assert_eq!(sliced.work_cost.counters.committed_madi, 1);
+        assert_eq!(sliced.work_cost.counters.external_events, 2);
+        assert_eq!(sliced.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["2"]);
+        assert_eq!(format!("{:?}", sliced.patch.ops), format!("{:?}", whole.patch.ops));
+    }
+
+    #[test]
+    fn root_statement_and_function_body_charge_one_dispatch_per_statement() {
+        for (source, entry, expected_dispatches) in [
+            ("1 보여주기. 2 보여주기.", "매마디", 4),
+            ("실행:움직씨 := { 1 보여주기. 2 보여주기. }.", "실행", 5),
+        ] {
+            let program = DdnProgram::from_v25_source(source, "statement-dispatch.ddn").unwrap();
+            let mut runner = DdnRunner::new(program, entry);
+            let input = InputSnapshot {
+                tick_id: 0,
+                dt: crate::input_receipt::alpha_host_dt(),
+                rng_seed: 0,
+                keys_pressed: 0,
+                last_key_name: String::new(),
+                pointer_x_i32: 0,
+                pointer_y_i32: 0,
+                ai_injections: vec![],
+                net_events: vec![],
+                frame_source: ddonirang_core::InputSource::Person,
+            };
+            let output = runner.run_update(&NuriWorld::new(), &input, &HashMap::new()).unwrap();
+            assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+            assert_eq!(output.work_cost.counters.base_dispatches, expected_dispatches);
+        }
+    }
 
     #[test]
     fn rd698_cloned_program_starts_independent_runners() {

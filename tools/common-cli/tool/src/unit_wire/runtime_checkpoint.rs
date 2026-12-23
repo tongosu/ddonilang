@@ -110,7 +110,7 @@ fn has_profile_sensitive_payload(value: &JsonValue) -> bool {
             JsonValue::Object(fields) => {
                 if matches!(
                     fields.get("type").and_then(JsonValue::as_str),
-                    Some("unit" | "exact_unit_v1" | "binary64_v1")
+                    Some("unit" | "exact_unit_v1" | "binary64_v1" | "compact_exact_v1" | "compact_nominal_v2")
                 ) {
                     return true;
                 }
@@ -178,13 +178,17 @@ pub(crate) fn stage_runtime_state_with_complete_frame(
         .ok_or("E_WASM_STATE_SNAPSHOT_VERSION_MISMATCH: snapshot_v2가 필요합니다")?;
     for (key,expected,code) in [
         ("schema","ddn.wasm_state_snapshot.v2","E_WASM_STATE_SNAPSHOT_VERSION_MISMATCH"),
-        ("resource_snapshot_schema",super::RESOURCE_SNAPSHOT_SCHEMA_V2,"E_RESOURCE_SNAPSHOT_VERSION_MISMATCH"),
         ("unit_wire_schema",super::UNIT_VALUE_WIRE_SCHEMA_V2,"E_UNIT_WIRE_CHECKPOINT_MISMATCH"),
     ]{
         let actual=snapshot.get(key).and_then(JsonValue::as_str);
         if actual!=Some(expected){return Err(format!("{code}: expected {expected}, got {}",actual.unwrap_or("<missing>")));}
     }
     let resources=snapshot.get("resources").ok_or("E_RESOURCE_SNAPSHOT_MISSING: snapshot_v2.resources")?;
+    let schema = resources.get("schema").and_then(JsonValue::as_str);
+    if !super::display_intent::supported_resource_schema(schema)
+        || snapshot.get("resource_snapshot_schema").and_then(JsonValue::as_str) != schema {
+        return Err("E_RESOURCE_SNAPSHOT_VERSION_MISMATCH: 자원 저장 판이 다릅니다".into());
+    }
     check_snapshot_numeric_profile(snapshot, resources)?;
     let mut world=DetNuri::new();
     if let Some(frame)=frame{*world.world_mut()=super::resource_snapshot::stage_resource_snapshot_with_complete_frame(resources,&frame,plan,catalog)?;}

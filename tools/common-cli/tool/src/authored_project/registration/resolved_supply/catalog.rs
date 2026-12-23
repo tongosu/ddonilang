@@ -278,7 +278,7 @@ impl ResolvedCatalog {
         let catalog:Catalog=serde_json::from_slice(checked.bytes()).map_err(|_|fail("공개 등록 원자료가 다릅니다"))?;
         let mut definitions=Vec::new();
         for declaration in facts.declarations() {
-            let (seed,body_canon)=crate::authored_project::public_surface::check_ddl_callable_shape(declaration).map_err(|error| {
+            let (seed,body_canon)=facts.check_ddl_callable_shape(declaration).map_err(|error| {
                 if let Some(output)=diagnostic.as_deref_mut() {
                     if let Some((_,capture))=source.captures().iter().find(|(path,_)|path==declaration.source_path()) {
                         *output=error.source_diagnostic(declaration,capture.text());
@@ -297,8 +297,8 @@ impl ResolvedCatalog {
             let mut pins=Vec::new();
             for param in &seed.params {
                 let pin=unique(catalog.pins.iter().filter(|pin|pin.owner==row.id&&pin.spelling==param.pin_name))?;
-                if !pin.required||!pin.default_canon.is_empty()||pin.type_hex.is_empty()||pin.type_hex!=row.result_type {
-                    return Err(fail("실제 정의 소유 핀·필수성·정확 나눔수 형식이 다릅니다"));
+                if !pin.required || !pin.default_canon.is_empty() || pin.type_hex.is_empty() {
+                    return Err(fail("실제 정의 소유 핀·필수성·형식 증명이 다릅니다"));
                 }
                 pins.push(super::super::PublicCallablePinExport{name:param.pin_name.clone(),identity:pin.id.clone(),type_hex:pin.type_hex.clone()});
             }

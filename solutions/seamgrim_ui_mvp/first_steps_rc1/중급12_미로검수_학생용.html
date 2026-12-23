@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중급 12장 | 벽을 옮기고 같은 조작으로 검수하기</title>
+<style>
+body { max-width: 44rem; margin: auto; padding: 1rem; color: #192722; background: #fff; font: 1rem/1.7 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; line-height: 1.3; } h2 { font-size: 1.15rem; }
+textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+a { color: #075455; text-underline-offset: .2em; } code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius: 4px; }
+table { width: 100%; border-collapse: collapse; }
+th,td { padding: .25rem; border: 1px solid #b9c9c1; text-align: left; }
+td input { width: 100%; box-sizing: border-box; font: inherit; }
+#maze-map { table-layout: fixed; }
+#maze-map td, #maze-map th { text-align: center; overflow-wrap: anywhere; }
+</style>
+<main>
+<h1>벽을 옮기고 같은 조작으로 검수하기</h1>
+<section id="chapter-goal">
+<h2>이 장에서 만드는 것</h2>
+<p>어떤 칸이 벽인지 판정하는 셈씨와, 가려는 칸에 따라 ‘경계’, ‘벽’, ‘이동’ 가운데 하나를 고르는 갈래를 원문으로 따라갑니다. 벽 하나의 자리만 옮겨 같은 조작의 결과가 어떻게 달라지는지 봅니다.</p>
+<pre><code>넷째벽가로:수:셈씨 := {
+    넷째벽가로 &lt;- 3.
+}.
+(칸:(수)차림~이~가) 벽인가:참거짓:셈씨 := {
+    벽인가 &lt;- (칸[0] == 2 그리고 칸[1] == 0) 또는 (칸[0] == 2 그리고 칸[1] == 1) 또는
+        (칸[0] == 1 그리고 칸[1] == 2) 또는 (칸[0] == 넷째벽가로하기 그리고 칸[1] == 2).
+}.
+판정 &lt;- "시작".
+후보가로 &lt;- 3.
+후보세로 &lt;- 2.
+{ 후보가로 &lt; 0 또는 후보가로 &gt; 4 또는 후보세로 &lt; 0 또는 후보세로 &gt; 3 }이면 {
+    판정 &lt;- "경계".
+} 아니면 {
+    { 차림[후보가로,후보세로]가 벽인가 }이면 {
+        판정 &lt;- "벽".
+    } 아니면 {
+        판정 &lt;- "이동".
+    }.
+}.
+판정 보여주기.</code></pre>
+<p>실행 결과: <samp>벽</samp></p>
+<p>넷째 벽이 (3, 2)에 있으니, (3, 2)로 가려 하면 ‘벽’으로 판정됩니다.</p>
+</section>
+<section id="chapter-steps">
+<h2>단계별 풀이</h2>
+<h3>1단계. 벽인지 판정하는 셈씨</h3>
+<pre><code>넷째벽가로:수:셈씨 := {
+    넷째벽가로 &lt;- 3.
+}.
+(칸:(수)차림~이~가) 벽인가:참거짓:셈씨 := {
+    벽인가 &lt;- (칸[0] == 2 그리고 칸[1] == 0) 또는 (칸[0] == 2 그리고 칸[1] == 1) 또는
+        (칸[0] == 1 그리고 칸[1] == 2) 또는 (칸[0] == 넷째벽가로하기 그리고 칸[1] == 2).
+}.
+(차림[3,2]가 벽인가) 보여주기.
+(차림[4,2]가 벽인가) 보여주기.</code></pre>
+<p>실행 결과: <samp>참, 거짓</samp></p>
+<p><code>(칸:(수)차림~이~가)</code>는 수 차림 하나를 받는다는 뜻이고, <code>차림[3,2]가 벽인가</code>처럼 조사 <code>가</code>를 붙여 부릅니다. <code>칸[0]</code>은 가로, <code>칸[1]</code>은 세로입니다. 네 벽 가운데 하나와 같으면 참입니다. 넷째 벽의 가로는 셈씨 <code>넷째벽가로</code>가 내는 3이고, 원문은 이 셈씨를 <code>넷째벽가로하기</code>로 부릅니다.</p>
+<h3>2단계. 넷째 벽 옮기기</h3>
+<pre><code>넷째벽가로:수:셈씨 := {
+    넷째벽가로 &lt;- 4.
+}.
+(칸:(수)차림~이~가) 벽인가:참거짓:셈씨 := {
+    벽인가 &lt;- (칸[0] == 2 그리고 칸[1] == 0) 또는 (칸[0] == 2 그리고 칸[1] == 1) 또는
+        (칸[0] == 1 그리고 칸[1] == 2) 또는 (칸[0] == 넷째벽가로하기 그리고 칸[1] == 2).
+}.
+(차림[3,2]가 벽인가) 보여주기.
+(차림[4,2]가 벽인가) 보여주기.</code></pre>
+<p>실행 결과: <samp>거짓, 참</samp></p>
+<p>실습처럼 <code>넷째벽가로 &lt;- 3.</code>의 3만 4로 바꿨습니다. 이제 (3, 2)는 벽이 아니고 (4, 2)가 벽입니다.</p>
+<h3>3단계. 판정 갈래 읽기</h3>
+<p>‘만드는 것’ 원문은 먼저 가려는 칸이 판 밖인지 봅니다. 판 밖이면 ‘경계’입니다. 아니면 안쪽 갈래에서 벽인지 보고, 벽이면 ‘벽’, 아니면 ‘이동’입니다. <code>{ 조건 }이면 { … } 아니면 { … }.</code> 안에 다시 같은 꼴을 넣어 세 경우를 나눴습니다. 실습 원문에서는 누를 때마다 시도 수가 1 늘고, ‘이동’일 때만 위치가 바뀌고 이동 수가 1 늡니다.</p>
+<pre><code>넷째벽가로:수:셈씨 := {
+    넷째벽가로 &lt;- 3.
+}.
+(칸:(수)차림~이~가) 벽인가:참거짓:셈씨 := {
+    벽인가 &lt;- (칸[0] == 2 그리고 칸[1] == 0) 또는 (칸[0] == 2 그리고 칸[1] == 1) 또는
+        (칸[0] == 1 그리고 칸[1] == 2) 또는 (칸[0] == 넷째벽가로하기 그리고 칸[1] == 2).
+}.
+판정 &lt;- "시작".
+후보가로 &lt;- 0.
+후보세로 &lt;- -1.
+{ 후보가로 &lt; 0 또는 후보가로 &gt; 4 또는 후보세로 &lt; 0 또는 후보세로 &gt; 3 }이면 {
+    판정 &lt;- "경계".
+} 아니면 {
+    { 차림[후보가로,후보세로]가 벽인가 }이면 {
+        판정 &lt;- "벽".
+    } 아니면 {
+        판정 &lt;- "이동".
+    }.
+}.
+판정 보여주기.</code></pre>
+<p>실행 결과: <samp>경계</samp></p>
+<p>시작 칸 (0, 0)에서 위로 가면 가려는 칸이 (0, −1)이라 판 밖입니다. 위치는 그대로이고 시도만 한 번 늡니다.</p>
+</section>
+<section id="chapter-think">
+<h2>생각해 볼 것</h2>
+<ol>
+<li>넷째 벽을 (4, 2)로 옮긴 판에서 (3, 2)로 가려 하면 판정은 무엇일까요? 2단계와 3단계 원문을 합쳐 확인해 보세요.</li>
+<li>이동 수가 같아도 도착 여부가 다를 수 있을까요? 마지막 칸과 막힌 차례를 근거로 설명해 보세요.</li>
+<li>두 판 모두 (4, 3)에 닿는 입력 순서를 찾아보세요. 몇 번 이동이 가장 적을까요?</li>
+</ol>
+</section>
+<p>가로 좌표는 오른쪽으로, 세로 좌표는 아래쪽으로 커집니다. 시작은 (0, 0), 목표는 (4, 3)입니다. 벽에 막힌 시도와 실제로 이동한 횟수는 서로 다릅니다.</p>
+<h2>예측</h2>
+<p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>
+<label for="prediction">벽을 (3, 2)에서 (4, 2)로 옮기고 같은 조작을 하면, 막히는 차례와 마지막 칸이 어떻게 달라질까요?</label>
+<textarea id="prediction" rows="3"></textarea>
+<h2>같은 여덟 입력으로 두 판 비교</h2>
+<p><a id="project" href="../ui/workbench/index.html?lesson=벽피해도착하기_조사1" target="_blank" rel="noopener">셈그림 미로 작품 열기</a></p>
+<ol>
+<li>기본 원문을 <strong>실행 → 일시정지</strong>로 준비합니다. 방향 단추가 안 보이면 실행 전에 <strong>보개 전체</strong>를 고릅니다. 방향 단추 하나와 <strong>한 마디 앞으로</strong> 한 번을 짝지어 누릅니다.</li>
+<li><strong>아래·아래·아래·오른쪽·오른쪽·오른쪽·위·오른쪽</strong>을 순서대로 적용합니다. 막힌 직전 위치와 가려던 칸, 마지막 위치를 나누어 적습니다.</li>
+<li>기본판을 기록한 뒤 실습 탭을 닫고, 이 활동지에서 같은 작품을 다시 엽니다. <code>미로.또니</code>에서 <code>넷째벽가로</code>가 결과로 내는 3만 4로 바꿉니다. 편집판을 저장하지 않고 직접 실행·일시정지해 같은 여덟 입력을 처음부터 적용합니다.</li>
+<li>원래 활동지 탭으로 돌아와 가려던 칸과 막혀서 남은 칸을 구별해 적습니다.</li>
+</ol>
+<p><strong>키보드로 첫 입력을 넣을 때:</strong> 일시정지 상태에서 <strong>아래</strong> 단추에 초점을 두고 Enter를 누릅니다. 아직 위치와 횟수는 바뀌지 않습니다. <strong>한 마디 앞으로</strong> 단추에 초점을 옮겨 Enter를 누른 뒤 상태곁을 읽으세요. 이때부터 첫 입력을 기록합니다.</p>
+<table>
+<thead><tr><th scope="col">관찰</th><th scope="col">벽을 옮기기 전</th><th scope="col">벽을 옮긴 뒤</th></tr></thead>
+<tbody>
+<tr><th scope="row">막힌 차례</th><td><input id="before-turn" aria-label="변경 전 막힌 차례"></td><td><input id="after-turn" aria-label="변경 뒤 막힌 차례"></td></tr>
+<tr><th scope="row">가려던 칸 / 남은 칸</th><td><input id="before-block" aria-label="변경 전 가려던 칸과 남은 칸"></td><td><input id="after-block" aria-label="변경 뒤 가려던 칸과 남은 칸"></td></tr>
+<tr><th scope="row">마지막 칸 / 도착 여부</th><td><input id="before-end" aria-label="변경 전 마지막 칸과 도착 여부"></td><td><input id="after-end" aria-label="변경 뒤 마지막 칸과 도착 여부"></td></tr>
+<tr><th scope="row">시도 수 / 이동 수</th><td><input id="before-count" aria-label="변경 전 시도 수와 이동 수"></td><td><input id="after-count" aria-label="변경 뒤 시도 수와 이동 수"></td></tr>
+</tbody>
+</table>
+<h2>설명과 새 검수</h2>
+<p class="activity-guide">예측과 실제가 같았는지, 달랐다면 왜인지 자기 말로 적습니다. 이어서 조건을 하나 더 바꾼 새 경우를 풀어 봅니다.</p>
+<label for="explanation">이동 수가 같아도 도착 여부가 다를 수 있나요? 마지막 칸과 막힌 차례를 근거로 설명하세요.</label>
+<textarea id="explanation" rows="3"></textarea>
+<p>그대로인 벽은 (2, 0), (2, 1), (1, 2)입니다. 넷째 벽만 (3, 2) 또는 (4, 2)에 있습니다.</p>
+<p>아래 지도에서 ‘전’은 옮기기 전의 넷째 벽이고 ‘후’는 옮긴 뒤의 넷째 벽입니다. 한 판을 살필 때는 해당 표시만 벽으로 봅니다. 두 판 모두 통하는 길을 찾으려면 두 표시를 모두 피합니다.</p>
+<table id="maze-map">
+<caption>경로를 찾는 지도: 열은 가로, 행은 세로</caption>
+<thead><tr><th scope="col">세로</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr></thead>
+<tbody>
+<tr><th scope="row">0</th><td>시작</td><td></td><td>벽</td><td></td><td></td></tr>
+<tr><th scope="row">1</th><td></td><td></td><td>벽</td><td></td><td></td></tr>
+<tr><th scope="row">2</th><td></td><td>벽</td><td></td><td>전</td><td>후</td></tr>
+<tr><th scope="row">3</th><td></td><td></td><td></td><td></td><td>목표</td></tr>
+</tbody>
+</table>
+<label for="transfer">두 판 모두 (4, 3)에 닿는 새 입력 순서를 적으세요. 두 넷째 벽을 모두 피한다는 근거도 적으세요. 가로로 네 칸, 세로로 세 칸 떨어진 목표에 여섯 번 이하의 이동으로 도착할 수 있을까요?</label>
+<textarea id="transfer" rows="3"></textarea>
+<details id="boundary-try">
+<summary>선택 활동: 같은 길에 실패한 시도를 하나 더하기</summary>
+<p>이미 찾은 공통 길을 쓰되, 처음에 <strong>위</strong>를 한 번 시도한 뒤 그 길을 따릅니다. 첫 시도 뒤 남을 위치, 마지막 위치, 시도 수와 이동 수가 각각 어떻게 달라질지 먼저 적으세요. 두 판 모두에서 같은 조작을 합니다.</p>
+<label for="boundary-record">첫 시도 직후 위치와 마지막 시도 수·이동 수를 기록하고, 목표에 가는 실제 길이 달라졌는지 설명하세요.</label>
+<textarea id="boundary-record" rows="3"></textarea>
+</details>
+<details>
+<summary>두 판을 기록한 뒤 확인하기</summary>
+<table>
+<thead><tr><th scope="col">관찰</th><th scope="col">벽을 옮기기 전</th><th scope="col">벽을 옮긴 뒤</th></tr></thead>
+<tbody>
+<tr><th scope="row">막힌 차례</th><td>7번째</td><td>8번째</td></tr>
+<tr><th scope="row">가려던 칸 → 남은 칸</th><td>(3, 2) → (3, 3)</td><td>(4, 2) → (3, 2)</td></tr>
+<tr><th scope="row">마지막 칸 / 도착</th><td>(4, 3) / 도착</td><td>(3, 2) / 미도착</td></tr>
+<tr><th scope="row">시도 / 이동</th><td>8 / 7</td><td>8 / 7</td></tr>
+</tbody>
+</table>
+<p>기록이 다르면 마지막 칸만 고치지 말고, 처음 달라진 마디의 방향과 그 직전 위치를 비교하세요. 벽 앞에서는 한 번 시도해도 위치가 바뀌지 않습니다.</p>
+<p>두 판을 통과하는 한 예는 <strong>아래 세 번, 오른쪽 네 번</strong>입니다. 먼저 세로 좌표 3의 줄까지 내려가면 세로 좌표 2에 있는 두 넷째 벽을 모두 피할 수 있습니다. 검수에서는 두 판이 모두 일곱 번 이동해 (4, 3)에 도착했습니다. 다른 순서를 골랐다면 그 순서에서도 벽을 만나지 않는지를 따로 설명하세요.</p>
+<p>한 번에 가로나 세로로 한 칸만 움직이므로 최소 네 번의 가로 이동과 세 번의 세로 이동이 필요합니다. 위 경로는 일곱 번으로 도착하므로 가장 짧은 길 중 하나입니다. 벽에 막혀 제자리에 남으면 이동 횟수는 늘지 않아도 시도는 한 번 더 듭니다.</p>
+<p>선택 활동에서 위의 공통 길 앞에 위쪽 입력을 한 번 보태면 두 판 모두 첫 시도에서 (0, 0)에 남습니다. 그 뒤 같은 길로 (4, 3)에 도착합니다. 실제 이동 7회는 그대로이고 시도만 8회가 됩니다.</p>
+</details>
+<p>기록은 이 탭을 열어 둔 동안만 남습니다.</p>
+</main>

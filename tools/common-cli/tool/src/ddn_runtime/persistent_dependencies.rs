@@ -192,7 +192,7 @@ fn nested_bodies(stmt:&Stmt)->Vec<&Body> {
 }
 
 impl<'a> EvalContext<'a> {
-    pub(super) fn settle_derived(&mut self,locals:&mut HashMap<String,Value>)->Result<(),EvalError> {
+    pub(super) fn settle_derived(&mut self,locals:&mut ValueBindings)->Result<(),EvalError> {
         if self.program.derived_plan.bindings.is_empty(){return Ok(());}
         let plan=Arc::clone(&self.program.derived_plan);
         let snapshot=self.capture_frame_snapshot(locals);
@@ -244,7 +244,7 @@ impl DdnRunner {
         let defaults=HashMap::new();
         let mut ctx=EvalContext::new(&self.program,world,&defaults,None,InputState::new(0,0),0,0,self.project_asset_registry.as_deref());
         ctx.tuple_type_plan=Rc::clone(&self.tuple_type_plan);
-        let mut locals=HashMap::new();
+        let mut locals=ValueBindings::default();
         for binding in &plan.bindings {
             let previous=ctx.get_resource(&binding.name).ok_or_else(||failure("E_DERIVED_RECOVERY_REQUIRED","복구 필요: 파생 저장값을 읽을 수 없습니다"))?;
             let calculated=ctx.eval_expr(&mut locals,&binding.value).map_err(|error|failure("E_DERIVED_RECOVERY_REQUIRED",format!("복구 필요: 파생식을 다시 계산할 수 없습니다: {error}")))?;
@@ -334,12 +334,12 @@ mod tests {
         let empty=NuriWorld::new();
         let mut ctx=EvalContext::new(&program,&empty,&defaults,None,InputState::new(0,0),0,0,None);
         ctx.resources.insert("원천".into(),Value::Fixed64(Fixed64::from_i64(99)));
-        assert!(ctx.settle_derived(&mut HashMap::new()).unwrap_err().to_string().contains("E_DERIVED_DEPENDENCY_REQUIRED"));
+        assert!(ctx.settle_derived(&mut ValueBindings::default()).unwrap_err().to_string().contains("E_DERIVED_DEPENDENCY_REQUIRED"));
         assert!(ctx.patch_ops.is_empty());
         let mut world=NuriWorld::new();world.set_resource_fixed64("원천".into(),Fixed64::from_i64(3));
         let mut ctx=EvalContext::new(&program,&world,&defaults,None,InputState::new(0,0),0,0,None);
         ctx.resources.insert("원천".into(),Value::Fixed64(Fixed64::from_i64(99)));
-        ctx.settle_derived(&mut HashMap::new()).unwrap();
+        ctx.settle_derived(&mut ValueBindings::default()).unwrap();
         assert_eq!(ctx.resources.get("결과"),Some(&Value::Fixed64(Fixed64::from_i64(6))));
     }
     #[test]

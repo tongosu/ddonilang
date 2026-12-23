@@ -473,7 +473,7 @@ impl Parser {
                 Ok(DimState::Unknown)
             }
             ExprKind::Literal(lit) => match lit {
-                Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } => Ok(DimState::Known(UnitDim::NONE)),
+                Literal::Int(_) | Literal::Fixed64(_) | Literal::ExactDecimal { .. } | Literal::ExactInteger { .. } => Ok(DimState::Known(UnitDim::NONE)),
                 Literal::Binary64 { value, .. } => Ok(DimState::Known(value.dim())),
                 _ => Ok(DimState::Unknown),
             },
@@ -841,6 +841,18 @@ impl Parser {
                 for arg in args.iter_mut() {
                     self.apply_defaults_in_expr(&mut arg.expr, signatures, known_seeds)?;
                 }
+                if self.j1_executable_type_roles && !signatures.contains_key(func.as_str())
+                    && crate::j1_basic_registration::has_j1_basic_callable(func) {
+                        let span = self.authored_call_name_spans.get(&expr.id).copied().unwrap_or(expr.span);
+                        let row = crate::j1_basic_registration::j1_basic_callable(func, args).ok_or_else(|| ParseError {
+                            span, message: "E_MULTILANG_CALL_OWNER_CONFLICT: 引数名を明示して呼び出し先を指定してください".into(),
+                        })?;
+                        if signatures.contains_key(row.original)
+                            || signatures.contains_key(crate::stdlib::canonicalize_stdlib_alias(row.original)) {
+                            return Err(ParseError { span, message: "E_MULTILANG_CALL_OWNER_CONFLICT: 呼び出し先が重複しています".into() });
+                        }
+                        crate::canonicalizer::project_j1_basic_call(row, func, args, expr.span)?;
+                }
                 if self.static_algebra_calls.contains_key(&expr.id) { return Ok(()); }
                 if let Some((definition, schema)) = self.product_definitions.get(func) {
                     let category=self.schema_categories.get(func).copied();
@@ -947,9 +959,22 @@ impl Parser {
                 }
                 let func_name = func.clone();
                 self.record_registered_call(expr.id, expr.span, &func_name);
-                let resolved = self.resolve_call_target(&func_name, known_seeds, expr.span)?;
+                let call_span = if crate::stdlib::is_retired_integer_spelling(&func_name) {
+                    self.authored_call_name_spans.get(&expr.id).copied().unwrap_or(expr.span)
+                } else { expr.span };
+                let resolved = self.resolve_call_target(&func_name, known_seeds, call_span)?;
                 self.record_authored_call(expr.id, &func_name, &resolved.0);
                 self.resolve_attached_arguments(args, expr.id, expr.span, &resolved.0, signatures)?;
+                // DDL projections supply their original definitions in the
+                // same signature table. Legacy builtin signatures alone are
+                // not particle authority for newly admitted J1 boundaries.
+                if !signatures.contains_key(&resolved.0) {
+                    if let Some(arg) = args.iter().find(|arg|
+                        self.implicit_j1_numeric_particles.contains(&arg.id)) {
+                        let span = self.authored_particle_spans.get(&arg.id).copied().unwrap_or(arg.span);
+                        return Err(ParseError { span, message: "E_PARTICLE_NAME_UNRESOLVED: 해당 호출에 등록된 받는자리를 확인할 수 없습니다".into() });
+                    }
+                }
                 // RD-684/685/688: resolve a named builtin through its sealed
                 // definition/pins before projecting its existing WorkCost name.
                 // Authored owners and legacy positional calls keep their paths.
@@ -969,6 +994,11 @@ impl Parser {
                         "붙이기" if args.iter().any(|arg|
                             matches!(arg.resolved_pin.as_deref(), Some("앞차림" | "뒤차림"))) =>
                             Some(Definition::SequenceConcat),
+                        // Exact existing RD-675 owner. Other proposed length
+                        // labels remain rejected by the common named-pin gate.
+                        "길이" if args.len() == 1
+                            && args[0].resolved_pin.as_deref() == Some("대상")
+                            && args[0].josa.is_none() => Some(Definition::Giri),
                         "숫자로" if named => Some(Definition::Sujaro),
                         "제거" if named => Some(Definition::Jego),
                         "추가" if named => Some(Definition::Chuga),
@@ -1100,7 +1130,10 @@ impl Parser {
                     }
                     let func_name = func.clone();
                     self.record_registered_call(stage.id, stage.span, &func_name);
-                    let resolved = self.resolve_call_target(&func_name, known_seeds, stage.span)?;
+                    let call_span = if crate::stdlib::is_retired_integer_spelling(&func_name) {
+                        self.authored_call_name_spans.get(&stage.id).copied().unwrap_or(stage.span)
+                    } else { stage.span };
+                    let resolved = self.resolve_call_target(&func_name, known_seeds, call_span)?;
                     self.record_authored_call(stage.id, &func_name, &resolved.0);
                     if *func != resolved.1 {
                         *func = resolved.1;
@@ -1423,6 +1456,10 @@ impl Parser {
         if let Some(owner) = self.registered_forms.get(func) {
             return Ok((owner.clone(), owner.clone()));
         }
+        if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence
+            && crate::stdlib::is_retired_integer_spelling(func) && !known_seeds.contains(func) {
+            return Err(ParseError { span, message: crate::stdlib::integer_migration_message(func) });
+        }
         let resolved = resolve_known_call_target(func, known_seeds, span)?;
         if crate::bytes::BytesConversion::from_registered_surface(&resolved.0).is_some()
             && func != resolved.0 {
@@ -1553,7 +1590,9 @@ impl Parser {
                     let bound_value = self.source_epoch == SourceEpoch::V25
                         && matches!(&arg.expr.kind, ExprKind::Var(name) if self.pattern_name_is_bound(name));
                     if bound_value || !contiguous || !self.merge_josa_into_expr(&mut arg.expr, &josa) {
-                        let particle_span = particle.map(|token| self.to_ast_span(token.span)).unwrap_or(arg.span);
+                        let particle_span = self.authored_particle_spans.get(&arg.id).copied()
+                            .filter(|_| self.implicit_j1_numeric_particles.contains(&arg.id))
+                            .or_else(|| particle.map(|token| self.to_ast_span(token.span))).unwrap_or(arg.span);
                         return Err(ParseError {
                             span: particle_span,
                             message: format!("조사 '{}'에 해당하는 핀이 없습니다", josa),
@@ -1748,7 +1787,7 @@ impl Parser {
                 let value=match stmt {Stmt::Definition{value,reaction:None,..}|Stmt::Mutate{value,deferred:false,..}=>Some(value),_=>None};
                 if let Some(value)=value {
                     if let ExprKind::Call{func,args}=&value.kind {
-                        let operation=match func.as_str(){"양변빼기"=>Some(StaticAlgebraOperation::SubtractSame),"등식정리"=>Some(StaticAlgebraOperation::RewriteSides),"양변나누기"=>Some(StaticAlgebraOperation::DivideSameNonzero),_=>None};
+                        let operation=StaticAlgebraOperation::from_surface(func);
                         if let Some(operation)=operation {
                             let fail=|span,message:&str|ParseError{span,message:message.into()};
                             if global.contains(func)||local.contains(func) {return Err(fail(value.span,"E_PROOF_CALL_SHADOWED: 정적 증명 조작이 동명 선언에 가려졌습니다"));}

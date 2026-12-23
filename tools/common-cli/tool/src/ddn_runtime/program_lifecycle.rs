@@ -210,7 +210,6 @@ impl DdnProgram {
         owner.verify_runtime_activation(source,path)?;
         let capture=crate::source_snapshot_admission::capture_declared_v25(source.as_bytes())?;
         let mut program=Self::parse_captured_source_registered_with_diagnostic(source,path,ParseMode::Strict,true,default_age_target(),Some(capture),Some(crate::runtime_surface::bogae_host_numeric_supply()),None,Some(owner.compiler_context().clone()),None,diagnostic_out)?;
-        validate_v1_core_no_named_callable_recursion(&program.program)?;
         program.public_callable_authored_owner=Some(owner);Ok(program)
     }
     pub fn public_callable_authored_owner(&self)->Option<&Arc<crate::authored_project::PublicCallableAuthoredContext>>{self.public_callable_authored_owner.as_ref()}
@@ -222,7 +221,6 @@ impl DdnProgram {
         let capture = crate::source_snapshot_admission::capture_declared_v25(source.as_bytes())?;
         let program = Self::parse_captured_source_registered(source, file_path, ParseMode::Strict, true,
             default_age_target(), Some(capture), Some(crate::runtime_surface::bogae_host_numeric_supply()), Some(context),None,None)?;
-        validate_v1_core_no_named_callable_recursion(&program.program)?;
         Ok(program)
     }
 
@@ -292,13 +290,12 @@ impl DdnProgram {
                 let program=Self::parse_captured_source_registered(source,file_path,mode,true,age_target,Some(capture),
                     Some(crate::runtime_surface::bogae_host_numeric_supply()),None,None,
                     Some(ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE).map_err(|e|e.to_string())?))?;
-                validate_v1_core_no_named_callable_recursion(&program.program)?;Ok(program)
+                Ok(program)
             },
             SupportedSourceProfile::V1CoreV25 => {
                 let program = Self::from_source_epoch_with_mode(
                     source, file_path, mode,true, age_target,Some(crate::runtime_surface::bogae_host_numeric_supply()),
                 )?;
-                validate_v1_core_no_named_callable_recursion(&program.program)?;
                 Ok(program)
             }
         }
@@ -366,10 +363,19 @@ impl DdnProgram {
         let mut actual_failure=None;
         let mut program=Self::parse_captured_source_registered_with_diagnostic(source,path,mode,true,age,capture,
             host,None,registered,syntax,Some(&mut actual_failure))
-            .map_err(|message|actual_failure.unwrap_or_else(||failure(message,path,"execution_parse")))?;
-        validate_v1_core_no_named_callable_recursion(&program.program).map_err(|message|{
-            let mut error=failure(message,path,"execution_parse");error.code=E_V1_CORE_RECURSION_UNSUPPORTED;error
-        })?;
+            .map_err(|message| {
+                if let Some(diagnostic) = actual_failure {
+                    return diagnostic;
+                }
+                if profile == SupportedSourceProfile::V1CoreV25JaBaseR1
+                    && linked_entry.is_none()
+                    && message.starts_with("E_TYPE_MISMATCH: 수 종류의 정적 공급을 확정할 수 없습니다:")
+                {
+                    return crate::runtime_surface::supported_source_parse_diagnostic(source, path, &message)
+                        .unwrap_or_else(|| failure(message, path, "execution_parse"));
+                }
+                failure(message, path, "execution_parse")
+            })?;
         if let Some(entry) = linked_entry {
             program.linked_entry_source = Some(entry);
             program.linked_compiler_text = Some(Arc::from(source));
@@ -453,13 +459,12 @@ impl DdnProgram {
                 let program=Self::parse_captured_source_registered("",file_path,mode,true,age_target,Some(source_capture),
                     Some(crate::runtime_surface::bogae_host_numeric_supply()),None,None,
                     Some(ddonirang_lang::ddl::CheckedJ1Profile::resolve(ddonirang_lang::ddl::J1_SOURCE_PROFILE).map_err(|e|e.to_string())?))?;
-                validate_v1_core_no_named_callable_recursion(&program.program)?;Ok(program)
+                Ok(program)
             },
             SupportedSourceProfile::V1CoreV25 => {
                 let program = Self::from_sealed_v25_source_with_host(
                     source_capture, file_path, mode, age_target,Some(crate::runtime_surface::bogae_host_numeric_supply()),
                 )?;
-                validate_v1_core_no_named_callable_recursion(&program.program)?;
                 Ok(program)
             }
         }
@@ -529,7 +534,6 @@ impl DdnProgram {
                 message
             })?
         };
-        validate_v1_core_no_named_callable_recursion(&program.program)?;
         program.saved_project_sources=Some(saved);
         Ok(program)
     }
@@ -653,7 +657,18 @@ impl DdnProgram {
             }
             validate_no_legacy_header(source)?;
         }
-        validate_no_legacy_boim_surface(source)?;
+        if let Err(message) = validate_no_legacy_boim_surface(source) {
+            if let Some(slot) = diagnostic_out.as_deref_mut() {
+                let span = ddonirang_lang::frontdoor::legacy_boim_surface_span(source)
+                    .map(|span| (span.start, span.end));
+                *slot = Some(crate::preprocess::ExecutionDiagnostic {
+                    code: "E_BOIM_LEGACY_REMOVED", message: message.clone(),
+                    source_path: file_path.to_string(), span, phase: "execution_parse",
+                    cause: None, offending_field: None, expected: None, actual: None,
+                });
+            }
+            return Err(message);
+        }
         let meta_parse = split_file_meta(source);
         let mut top_level_decl_names = collect_top_level_decl_names(&meta_parse.stripped);
         let configured_madi = extract_setting_madi(&meta_parse.stripped)?;
@@ -855,6 +870,30 @@ impl DdnProgram {
                         }
                         let message=diagnostic.message.clone();*slot=Some(diagnostic);return message;
                     }
+                    if let Some(slot) = diagnostic_out.as_deref_mut() {
+                        if let Some(mut diagnostic) = crate::runtime_surface::generic_source_execution_diagnostic(
+                            prepared, file_path, &error,
+                        ) {
+                            // Compiler byte ranges refer to the prepared source. Remap the
+                            // two input locations independently; one must not overwrite the other.
+                            let remap = |value: &mut crate::preprocess::ExecutionDiagnostic| {
+                                if let Some((start, end)) = value.span {
+                                    if let Some((path, range)) = original_location(start, end) {
+                                        value.source_path = path;
+                                        value.span = Some(range);
+                                    } else {
+                                        value.span = None;
+                                    }
+                                }
+                            };
+                            remap(&mut diagnostic);
+                            if let Some(cause) = diagnostic.cause.as_deref_mut() {
+                                remap(cause);
+                            }
+                            *slot = Some(diagnostic);
+                            return error;
+                        }
+                    }
                     if error.starts_with("E_TYPE_MISMATCH:")
                         || error.starts_with("E_TUPLE_STATIC_SELECTION:")
                         || error.starts_with("E_SELECTION_BOUNDS:") {
@@ -916,6 +955,7 @@ impl DdnProgram {
             source_identity,
             source_capture,
             temporary_source_profile,
+            source_j1_profile: j1_profile,
             linked_entry_source: embedded.as_ref().and_then(|(link, _, _)| link.linked_entry_source.clone()),
             linked_compiler_text: embedded.as_ref().map(|(link, _, _)| Arc::from(link.source.as_str())),
             embedded_gaji_canonical_source: embedded.as_ref().map(|(_, canonical, _)| canonical.clone()),
@@ -996,8 +1036,32 @@ impl DdnProgram {
         &self.parse_warnings
     }
 
+    pub(crate) fn entry_source_parse_warnings(&self) -> std::borrow::Cow<'_, [DdnParseWarning]> {
+        let Some(link) = self.linked_entry_source()
+            .filter(|_| self.embedded_gaji_canonical_source.is_some())
+        else {
+            return std::borrow::Cow::Borrowed(self.parse_warnings());
+        };
+        // An editor snapshot describes the submitted file. Warnings in
+        // linked gaji code have their own locations and are not entry edits.
+        std::borrow::Cow::Owned(self.parse_warnings.iter().filter_map(|warning| {
+            let (path, span, _) = self.embedded_original_site(
+                ddonirang_lang::Span::new(warning.span_start, warning.span_end),
+            )?;
+            (path == link.entry_path()).then(|| DdnParseWarning {
+                span_start: span.start,
+                span_end: span.end,
+                ..warning.clone()
+            })
+        }).collect())
+    }
+
     pub(crate) fn sealed_source_capture(&self) -> Option<&crate::source_snapshot_admission::SourceCapture> {
         self.source_capture.as_ref()
+    }
+
+    pub(crate) fn source_j1_profile(&self) -> Option<ddonirang_lang::ddl::CheckedJ1Profile> {
+        self.source_j1_profile
     }
 
     pub(crate) fn temporary_source_context(&self) -> (&str, [&'static str; 2]) {
@@ -1243,13 +1307,34 @@ mod r31_j1_same_attempt_diagnostic_tests{
 mod r31_j1_static_diagnostic_tests {
     use super::*;
     #[test]
+    fn j1_lambda_numeric_rejection_keeps_its_source_diagnostic() {
+        for (operation, expression, failing_source) in [
+            ("거르기", "값 |-> 값 > 1", "값 |-> 값 > 1"),
+            ("변환", "값 |-> 값 + 1", "값 + 1"),
+            ("바꾸기", "값 |-> 값 + 1", "값 + 1"),
+        ] {
+            let input = format!(
+                "#!日本語\n목록 <- 列[1,2,3]. 결과 <- (목록, ({expression})) {operation}. 결과 表示.\n",
+            );
+            let error = DdnProgram::from_j1_source_with_mode_diagnostic(
+                &input, "lambda.ddn", ParseMode::Strict, default_age_target(),
+            ).err().expect("unresolved numeric operands must be rejected");
+            let start = input.find(failing_source).unwrap();
+            assert_eq!(error.code, "E_TYPE_MISMATCH");
+            assert_eq!(error.phase, "source_type_check");
+            assert_eq!(error.source_path, "lambda.ddn");
+            assert_eq!(error.span, Some((start, start + failing_source.len())));
+        }
+    }
+
+    #[test]
     fn r31_j1_static_type_rejection_keeps_same_attempt_utf8_span() {
         let raw="#!日本語\r\n実行:手続き := { (真 + 1) 表示. }.";
         let typed=DdnProgram::from_j1_source_with_mode_diagnostic(raw,"edited.ddn",ParseMode::Strict,default_age_target()).err().expect("type mismatch");
         let original=DdnProgram::from_supported_source_profile_with_mode(raw,"edited.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25JaBaseR1).err().expect("same rejection");
         assert_eq!(typed.code,"E_CHECK_TYPE_MISMATCH");assert_eq!(typed.message,original);
         let start=raw.find('真').unwrap();assert_eq!(typed.span,Some((start,start+"真 + 1".len())));
-        assert_eq!(typed.source_path,"edited.ddn");assert_eq!(typed.phase,"execution_parse");
+        assert_eq!(typed.source_path,"edited.ddn");assert_eq!(typed.phase,"source_type_check");
         let valid="#!日本語\r\n実行:手続き := { 真 表示. }.";
         assert!(DdnProgram::from_j1_source_with_mode_diagnostic(valid,"valid.ddn",ParseMode::Strict,default_age_target()).is_ok());
     }
@@ -1258,6 +1343,37 @@ mod r31_j1_static_diagnostic_tests {
 #[cfg(test)]
 mod ko_same_attempt_diagnostic_tests {
     use super::*;
+    #[test]
+    fn generic_conflict_keeps_both_input_ranges_at_workbench_compiler_boundary() {
+        let source = "(값씨:씨자리) 두고\n(첫값:값씨, 다음값:값씨) 먼저받기:값씨:셈씨 := { 먼저받기 <- 첫값. }.\n(30,\"센서\") 먼저받기 보여주기.\n";
+        let error = DdnProgram::from_supported_source_profile_diagnostic(
+            source, "generic.ddn", ParseMode::Strict, SupportedSourceProfile::V1CoreV25, default_age_target(),
+        ).err().expect("conflicting generic inputs must fail");
+        let first = source.find("30").unwrap();
+        let second = source.find("\"센서\"").unwrap();
+        assert_eq!(error.code, "E_GENERIC_UNIFY_CONFLICT");
+        assert_eq!(error.phase, "source_type_check");
+        assert_eq!(error.source_path, "generic.ddn");
+        assert_eq!(error.span, Some((second, second + "\"센서\"".len())));
+        let related = error.cause.as_deref().expect("first input range");
+        assert_eq!(related.code, error.code);
+        assert_eq!(related.span, Some((first, first + "30".len())));
+        assert_eq!(related.source_path, error.source_path);
+        let request = serde_json::json!({"source_text":source,"path":"generic.ddn",
+            "analysis_generation":0,"source_profile_identity":"v1-core-v25"});
+        let snapshot: serde_json::Value = serde_json::from_str(
+            &crate::source_analysis::source_analysis_snapshot_json(&request.to_string()).unwrap(),
+        ).unwrap();
+        let diagnostics = snapshot["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0]["code"], error.code);
+        assert_eq!(diagnostics[0]["span"]["start"], first);
+        assert_eq!(diagnostics[0]["span"]["end"], first + "30".len());
+        assert_eq!(diagnostics[1]["code"], error.code);
+        assert_eq!(diagnostics[1]["span"]["start"], second);
+        assert_eq!(diagnostics[1]["span"]["end"], second + "\"센서\"".len());
+    }
+
     #[test]
     fn ko_admission_failure_is_not_fabricated_as_a_parser_span() {
         let source="#설명: 금지된 과거 머리\n4 보여주기.";

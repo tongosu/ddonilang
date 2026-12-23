@@ -1,5 +1,6 @@
 //! Unit suffixes and numerical analysis; unchanged implementations.
 use super::*;
+use super::numeric_values::ExactNumeric;
 // F5-GA[NUMERIC_ARGS] Each numeric argument reader rejects its wrong exact arity before indexing this immutable slice: List1, quantile2/3 (index2 only under len3), derivative4, integral/bisection5, polynomial/inequality2. No helper mutates the slice between guard and access.
 
 pub(super) fn apply_suffix_value(value: Value, suffix: &AtSuffix) -> Result<Value, EvalError> {
@@ -18,7 +19,6 @@ pub(super) fn exact_unit_error(error: ddonirang_core::exact_unit::ExactUnitError
         ExactUnitError::DimensionMismatch { left, right } => unit_error(UnitError::DimensionMismatch { left, right }),
         ExactUnitError::DimensionOverflow => ArithmeticFaultKind::Overflow.into(),
         ExactUnitError::DivisionByZero => unit_error(UnitError::DivisionByZero),
-        ExactUnitError::ValueLimit => EvalError::ExactRationalValueLimit,
     }
 }
 
@@ -28,7 +28,10 @@ pub(super) fn apply_unit_suffix(value: Value, unit: &str) -> Result<Value, EvalE
     };
     match value {
         Value::Fixed64(v) => Ok(Value::Unit(UnitValue::try_from_spec(v, spec).map_err(unit_error)?)),
-        Value::Rational(ref value) => ddonirang_core::exact_unit::ExactUnitValue::from_unit(value.ratio(), spec)
+        Value::Integer(ref value) => ddonirang_core::exact_unit::ExactUnitValue::from_unit_with_intent(value.ratio(), spec,
+            ddonirang_core::saved_rational::ExactDisplayIntent::Neutral)
+            .map(Value::ExactUnit).map_err(exact_unit_error),
+        Value::Rational(ref value) => ddonirang_core::exact_unit::ExactUnitValue::from_unit_with_intent(value.ratio(), spec, value.display_intent())
             .map(Value::ExactUnit).map_err(exact_unit_error),
         Value::ExactUnit(ref existing) => {
             if existing.dim() != spec.dim {
@@ -79,6 +82,73 @@ pub(super) fn unit_value_from_value(value: &Value) -> Result<UnitValue, EvalErro
             })
         }
         _ => Err("수치가 필요합니다".to_string().into()),
+    }
+}
+
+impl EvalContext<'_> {
+    fn exact_collection_total(&self, items: &[Value]) -> Result<(BigRational, UnitDim), EvalError> {
+        let mut total = BigRational::from_integer(BigInt::from(0));
+        let mut dimension = None;
+        for item in items {
+            self.work_cost.borrow_mut().charge_element_visits(1)?;
+            let (magnitude, dim): (BigRational, UnitDim) = match item {
+                Value::ExactUnit(value) => (value.magnitude().clone(), value.dim()),
+                Value::Unit(value) => (ExactNumeric::from_fixed64(value.value).value, value.dim),
+                _ => {
+                    if let Some(exact) = exact_numeric_from_value(item)? {
+                        (exact.value, UnitDim::NONE)
+                    } else if let Some(value) = exact_dataset_scalar_unit_value(item) {
+                        (ExactNumeric::from_fixed64(value.value).value, value.dim)
+                    } else {
+                        return Err("차림의 합계·평균에는 정확한 수 또는 같은 차원의 단위값을 넣어 주세요".to_owned().into());
+                    }
+                }
+            };
+            if let Some(expected) = dimension {
+                if expected != dim {
+                    return Err(unit_error(UnitError::DimensionMismatch { left: expected, right: dim }));
+                }
+            } else {
+                dimension = Some(dim);
+            }
+            let mut meter = self.work_cost.borrow_mut();
+            meter.charge_bigint_rational_primitive(
+                &[total.numer(), total.denom(), magnitude.numer(), magnitude.denom()],
+                &[],
+            )?;
+            total += magnitude;
+            meter.charge_bigint_rational_primitive(&[], &[total.numer(), total.denom()])?;
+        }
+        Ok((total, dimension.unwrap_or(UnitDim::NONE)))
+    }
+
+    fn exact_collection_result(&self, value: BigRational, dim: UnitDim) -> Result<Value, EvalError> {
+        if dim.is_dimensionless() {
+            Ok(make_rational_pack_from_big_rational(&value))
+        } else {
+            ddonirang_core::exact_unit::ExactUnitValue::from_canonical(value, dim)
+                .map(Value::ExactUnit)
+                .map_err(exact_unit_error)
+        }
+    }
+
+    pub(super) fn exact_collection_sum(&self, items: &[Value]) -> Result<Value, EvalError> {
+        let (total, dim) = self.exact_collection_total(items)?;
+        self.exact_collection_result(total, dim)
+    }
+
+    pub(super) fn exact_collection_mean(&self, items: &[Value]) -> Result<Value, EvalError> {
+        if items.is_empty() {
+            return Ok(Value::None);
+        }
+        let (total, dim) = self.exact_collection_total(items)?;
+        let count = BigInt::from(items.len());
+        let mut meter = self.work_cost.borrow_mut();
+        meter.charge_bigint_rational_primitive(&[total.numer(), total.denom(), &count], &[])?;
+        let average = total / count;
+        meter.charge_bigint_rational_primitive(&[], &[average.numer(), average.denom()])?;
+        drop(meter);
+        self.exact_collection_result(average, dim)
     }
 }
 
@@ -902,3 +972,147 @@ pub(super) fn unit_powi(base: UnitValue, exp: i64) -> Result<UnitValue, EvalErro
     Ok(result)
 }
 
+
+// T24 delegates all exact arithmetic to the shared metered numeric owner.
+// Data-domain failures belong to the statically issued result owner; actual
+// work/resource failures retain their existing engine diagnostic.
+enum T24Failure {
+    Cause(String),
+    Engine(EvalError),
+}
+
+impl From<WorkCostFailure> for T24Failure {
+    fn from(error: WorkCostFailure) -> Self { Self::Engine(error.into()) }
+}
+
+impl From<ddonirang_core::exact_statistics::StatisticsError<WorkCostFailure>> for T24Failure {
+    fn from(error: ddonirang_core::exact_statistics::StatisticsError<WorkCostFailure>) -> Self {
+        use ddonirang_core::exact_statistics::StatisticsError as Error;
+        match error {
+            Error::Resource(error) => Self::Engine(error.into()),
+            Error::TooFewSamples => Self::Cause("E_T24_TOO_FEW_SAMPLES: 표본이 두 개 이상 있어야 합니다".into()),
+            Error::PairLengthMismatch => Self::Cause("E_T24_PAIR_LENGTH_MISMATCH: 왼자료와 오른자료의 짝 개수가 다릅니다".into()),
+            Error::UndefinedCorrelation => Self::Cause("E_T24_CORRELATION_UNDEFINED: 상관계수가 정의되지 않음: 한쪽 또는 양쪽 자료의 분산이 0입니다".into()),
+            _ => Self::Cause("E_T24_NUMERIC_DOMAIN: 통계 계산의 정확한 값이 정의되지 않았습니다".into()),
+        }
+    }
+}
+
+impl EvalContext<'_> {
+    fn t24_column(&self, value: &Value, expected: UnitDim) -> Result<Vec<BigRational>, T24Failure> {
+        let Value::List(items) = value else {
+            return Err(T24Failure::Cause("E_T24_DATA_TYPE: 통계 자료는 차림이어야 합니다".into()));
+        };
+        let mut values = Vec::new();
+        values.try_reserve_exact(items.len()).map_err(|_| T24Failure::Engine(EvalError::ExactNumeric {
+            code: "E_EXACT_NUMBER_RESOURCE_LIMIT", message: "통계 자료를 담을 공간이 부족합니다".into(),
+        }))?;
+        for item in items {
+            self.work_cost.borrow_mut().charge_element_visits(1)?;
+            let (ratio, dim) = match item {
+                Value::Integer(value) => (value.ratio().clone(), UnitDim::NONE),
+                Value::Fixed64(value) if value.frac_part() == 0 => (BigRational::from_integer(BigInt::from(value.int_part())), UnitDim::NONE),
+                Value::Rational(value) => (value.ratio().clone(), UnitDim::NONE),
+                Value::ExactUnit(value) => (value.magnitude().clone(), value.dim()),
+                Value::ExactNumber(value) => (value.number().to_rational().map_err(|_| T24Failure::Cause(
+                    "E_T24_NOT_RATIONAL: 현재 통계에는 정확한 유리수 자료가 필요합니다".into()))?, value.dim()),
+                _ => return Err(T24Failure::Cause("E_T24_NOT_RATIONAL: 현재 통계에는 정확한 유리수 자료가 필요합니다".into())),
+            };
+            if dim != expected {
+                return Err(T24Failure::Cause(format!("E_T24_COLUMN_DIMENSION: 통계 자료 한 열의 단위 차원이 다릅니다: {}와 {}", expected.format(), dim.format())));
+            }
+            self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[ratio.numer(), ratio.denom()], &[])?;
+            values.push(ratio);
+        }
+        Ok(values)
+    }
+
+    fn t24_variance_value(&self, value: BigRational, dimension: UnitDim) -> Result<Value, T24Failure> {
+        let square_dim = dimension.checked_combine(dimension, false).ok_or_else(|| T24Failure::Cause(
+            "E_T24_DIMENSION_OVERFLOW: 분산의 단위 차원 지수 범위를 넘었습니다".into()))?;
+        self.exact_collection_result(value, square_dim).map_err(T24Failure::Engine)
+    }
+
+    fn t24_root_value(&self, number: ddonirang_core::exact_statistics::ExactNumber,
+        dim: UnitDim, approximate: bool) -> Result<Value, T24Failure> {
+        use ddonirang_core::{binary64::Binary64Value, exact_number::RuntimeExactNumber};
+        if approximate {
+            let value = if let Ok(ratio) = number.to_rational() {
+                self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[ratio.numer(), ratio.denom()], &[])?;
+                Binary64Value::from_exact(&ratio, dim)
+            } else if let Some((negative, square)) = number.radical_parts() {
+                self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[square.numer(), square.denom()], &[])?;
+                Binary64Value::from_exact_root(square, negative, dim)
+            } else {
+                return Err(T24Failure::Cause("E_T24_NUMERIC_DOMAIN: 근삿값을 결정할 정확한 단일근호가 필요합니다".into()));
+            };
+            return value.map(Value::Binary64).map_err(|error| T24Failure::Engine(EvalError::Binary64Conversion(error)));
+        }
+        RuntimeExactNumber::from_quantity(number, dim, 64 * 1024 * 1024)
+            .map(|value| Value::ExactNumber(std::sync::Arc::new(value)))
+            .map_err(|_| T24Failure::Engine(EvalError::ExactNumeric {
+                code: "E_EXACT_NUMBER_RESOURCE_LIMIT", message: "정확수 표현에 필요한 자원 한도를 넘었습니다".into(),
+            }))
+    }
+
+    fn t24_calculate(&self, name: &str, args: &[Value], plan: &crate::numeric_constraint_plan::T24CallPlan)
+        -> Result<Value,T24Failure> {
+        use ddonirang_core::exact_statistics::{sample_variance, paired_moments, exact_correlation, exact_standard_deviation};
+        use ddonirang_lang::stdlib::builtin_registry as builtin;
+        if args.len() != plan.dimensions.len() {
+            return Err(T24Failure::Engine(EvalError::ExactNumeric { code: "E_CALL_ARGUMENT_COUNT", message: "통계 호출의 필수 자료 받는자리 수가 다릅니다".into() }));
+        }
+        let charge = |before: &[&BigInt], after: &[&BigInt]| self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after);
+        let dim = plan.dimensions[0];
+        let left = self.t24_column(&args[0], dim)?;
+        let approximate = matches!(name, builtin::표준편차셈수 | builtin::상관계수셈수 | builtin::짝자료통계셈수);
+        if args.len() == 1 {
+            let variance = sample_variance(&left, charge)?;
+            if name == builtin::표본분산 { return self.t24_variance_value(variance, dim); }
+            return self.t24_root_value(exact_standard_deviation(&variance, charge)?, dim, approximate);
+        }
+        let right_dim = plan.dimensions[1];
+        let right = self.t24_column(&args[1], right_dim)?;
+        let moments = paired_moments(&left, &right, charge)?;
+        let correlation = self.t24_root_value(exact_correlation(&moments, charge)?, UnitDim::NONE, approximate)?;
+        if matches!(name, builtin::상관계수 | builtin::상관계수셈수) { return Ok(correlation); }
+
+        let left_deviation = self.t24_root_value(exact_standard_deviation(&moments.left_variance, charge)?, dim, approximate)?;
+        let right_deviation = self.t24_root_value(exact_standard_deviation(&moments.right_variance, charge)?, right_dim, approximate)?;
+        let left_variance = self.t24_variance_value(moments.left_variance, dim)?;
+        let right_variance = self.t24_variance_value(moments.right_variance, right_dim)?;
+        let entries = [
+            ("왼표본분산", left_variance),
+            ("오른표본분산", right_variance),
+            ("왼표준편차", left_deviation),
+            ("오른표준편차", right_deviation),
+            ("상관계수", correlation),
+        ];
+        let field_contract = plan.pair_fields.as_ref().ok_or_else(|| T24Failure::Engine(EvalError::ExactNumeric {
+            code: "E_T24_SOURCE_TYPE_REQUIRED", message: "짝자료통계의 결과 필드 씨가 공급되지 않았습니다".into(),
+        }))?;
+        let mut fields = BTreeMap::new();
+        let mut field_types = BTreeMap::new();
+        for (name, value) in entries {
+            let Some(ddonirang_lang::ast::TypeRef::Named(kind)) = field_contract.get(name) else {
+                return Err(T24Failure::Engine(EvalError::ExactNumeric {
+                    code: "E_T24_SOURCE_TYPE_REQUIRED", message: format!("짝자료통계 결과 필드 '{name}'의 씨가 없습니다"),
+                }));
+            };
+            fields.insert(name.into(), value);
+            field_types.insert(name.into(), ddonirang_core::platform::RecordFieldType::Named { name: kind.clone() });
+        }
+        Ok(Value::Record { field_types, fields })
+    }
+
+    pub(super) fn eval_t24_statistics(&self, name: &str, args: &[Value], plan: Option<&crate::numeric_constraint_plan::T24CallPlan>) -> Result<Value, EvalError> {
+        let plan = plan.ok_or_else(|| EvalError::ExactNumeric { code: "E_T24_SOURCE_TYPE_REQUIRED", message: "통계 호출의 원문 자료 씨와 단위 결속이 필요합니다".into() })?;
+        let owner = ddonirang_lang::sum_owner::resolve_applied_sum_owner(&plan.result, ddonirang_lang::Span { start: 0, end: 0 }).map_err(EvalError::from)?;
+        let (branch, pin, value) = match self.t24_calculate(name, args, plan) {
+            Ok(value) => ("잘됨", "값", value),
+            Err(T24Failure::Cause(cause)) => ("안됨", ddonirang_lang::sum_owner::RESULT_FAILURE_PIN, Value::String(cause)),
+            Err(T24Failure::Engine(error)) => return Err(error),
+        };
+        Ok(Value::SumBranch { owner: owner.key, branch: branch.into(), payload: BTreeMap::from([(pin.into(), value)]).into() })
+    }
+}

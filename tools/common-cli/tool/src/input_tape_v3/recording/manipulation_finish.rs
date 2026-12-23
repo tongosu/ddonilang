@@ -31,7 +31,7 @@ impl RecordingControllerV1 {
             Snapshot::from(&frame.input),&frame.accepted_world_digest)).collect::<Result<Vec<_>,_>>()?;
         // Existing active-transaction restrictions are checked by that typed
         // owner's Complete codec. A pending End cannot be executed to pass it.
-        self.prepare_accepted_finish(ExpectedBinding::Manipulation(binding),frames,session.summary(),packet)
+        self.prepare_accepted_finish(ExpectedBinding::Manipulation(binding),frames,session.checked_summary()?,packet)
     }
     pub(in crate::input_tape_v3) fn commit_manipulation_finish(&mut self,session:&mut manipulation::ManipulationSession,
         candidate:PreparedDirectFinishV1)->Result<(),String> {

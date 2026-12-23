@@ -1,3 +1,4 @@
+import {uiMessage} from './display_locale.js';
 import {bindComparisonProvider} from './notebook/comparison_provider.mjs';
 import {notebookComparisonHtml,markComparisonSelection} from './notebook/comparison.mjs';
 import { selectedSample, sampleSelectionHtml, markSelectedSample } from './notebook/sample_selection.mjs';
@@ -9,7 +10,7 @@ import { createNotebookReproductionPair } from './persistence/notebook_source.js
 export function installNotebookHost({ root, opener, runtimeBridge, readSource,
   sourceStatusElement, modelProviders,
   readLocator, rememberLocator, applyReopenedLocator, readSavedSources = () => [], rememberSavedSource,
-  readEquationContext, applyEquationSource, saveEquationSource }) {
+  readEquationContext, applyEquationSource, saveEquationSource, prepareWebSource, downloadWebSource }) {
   if (!root || !opener) return { invalidate() {}, dispose() {} };
   let provider = null, model = null, session = null, sessionId = '', mode = 'table', zoom = 1, pan = 0;
   let lastFocus = null, disposed = false, ioBusy = false, operationNotice = '';
@@ -17,6 +18,7 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
   let boundProvider = null, comparisonLayout = 'side';
   root.innerHTML = `<header class="notebook-toolbar"><h2>탐구 노트</h2>
     <label>모형 <select data-notebook="model"><option value="uniform_motion">등속운동</option><option value="water_tank">물탱크</option></select></label>
+    <button type="button" data-notebook="connect-source" hidden></button>
     <button type="button" data-notebook="calculate">계산</button>
     <button type="button" data-notebook="pin">비교에 담기</button>
     <button type="button" data-notebook="save">원문 저장</button>
@@ -160,6 +162,10 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
     const state = model?.snapshot() ?? { current: null, comparisons: [], busy: false, error: '' };
     let ready = false;
     try { ready = Boolean(readSource()); } catch { /* Unsaved source is not a current canonical artifact. */ }
+    element('connect-source').hidden=!prepareWebSource;
+    element('connect-source').textContent=uiMessage('notebook.connectSource');
+    element('connect-source').disabled=ready||state.busy||ioBusy;
+    if(downloadWebSource)element('save').textContent=uiMessage('notebook.downloadSource');
     element('calculate').disabled = !provider || !ready || state.busy || ioBusy;
     element('model').disabled = ioBusy || state.busy || !modelProviders;
     element('pin').disabled = !state.current || state.busy || ioBusy || state.comparisons.length >= 2;
@@ -171,7 +177,7 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
     for (const slot of ['A','B']) element(`recompute-${slot}`).disabled = !provider || !pair?.snapshot().experiments[slot].projectId || ioBusy;
     element('error').hidden = !state.error;
     element('error').innerHTML = notebookErrorHtml(state.error);
-    element('status').textContent = (state.error ? '계산을 완료하지 못했습니다.' : '') || operationNotice || (ioBusy ? '원문 처리 중' : !ready ? '현재 원문 저장 필요' : !provider
+    element('status').textContent = (state.error ? '계산을 완료하지 못했습니다.' : '') || operationNotice || (ioBusy ? '원문 처리 중' : !ready ? (prepareWebSource?uiMessage('notebook.connectNeeded'):'현재 원문 저장 필요') : !provider
       ? '계산 기능 연결 준비 중' : state.busy ? '계산 중' : state.current ? '현재 원문 결과' : '재계산 전');
     const view = state.current?.view;
     element('result').replaceChildren();
@@ -323,12 +329,14 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
   element('reset').addEventListener('click', () => {
     zoom = 1; pan = 0; element('zoom').value = '1'; element('pan').value = '0'; render();
   });
+  element('connect-source').addEventListener('click', () => action(async()=>{if(!prepareWebSource)return;await prepareWebSource();model.reopened();},uiMessage('notebook.connected')));
   element('save').addEventListener('click', () => action(async () => {
+    if(downloadWebSource){await downloadWebSource();return;}
     const active = await sourceSession();
     active.bindContext(uniformMotionSourceContext(readSource()));
     const locator = await active.saveNotebook();
     rememberLocator(locator);
-  }, '원문 저장 완료'));
+  }, downloadWebSource?uiMessage('work.save.download'):'원문 저장 완료'));
   element('open').addEventListener('click', () => action(async () => {
     const locator = readLocator();
     if (!locator) throw new Error('저장 위치가 없습니다.');

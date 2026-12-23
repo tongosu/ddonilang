@@ -1,0 +1,17 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>왜 여기서는 회전할 수 없을까?</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="layout.css">
+<header><a id="teacher-guide" href="교사용.html" hidden>교사용 해설</a><h1>왜 여기서는 회전할 수 없을까?</h1><p>현재 조각과 다음 후보를 비교하고 거부된 칸을 찾아보세요.</p></header>
+<main><section><h2>조각 하나의 충돌 실험</h2>
+<div class="commands"><button id="start" disabled>새 블록 실험</button><button id="save" disabled>진행 저장</button><button id="download">원문 내려받기</button><output id="status" aria-live="polite">원문을 여는 중</output></div>
+<div class="commands"><label for="saved">내 저장본</label><select id="saved"><option value="">저장본 없음</option></select><button id="reopen" disabled>저장본 열기</button><button id="resume" disabled>이어하기</button><output id="save-status" aria-live="polite">아직 저장하지 않음</output></div>
+<details id="storage-error" hidden><summary>저장 진단</summary><pre id="storage-diagnostic"></pre></details>
+<div id="game" tabindex="0" aria-label="블록 조작 영역. 위 회전, 좌우 이동, 아래 한 칸"><div id="toolbar"></div><div id="list"></div><div id="stage"><div class="canvas-wrap"><canvas id="canvas" width="500" height="600" aria-label="최근 충돌 검사 장면"></canvas></div></div>
+<details class="inspect-raw"><summary>위치와 충돌 칸</summary><div id="raw-data"></div></details>
+<div class="directions"><button data-key="ArrowUp" title="오른쪽 90도 회전" aria-label="오른쪽 90도 회전">↻</button><div><button data-key="ArrowLeft" title="왼쪽 한 칸" aria-label="왼쪽 한 칸">←</button><button data-key="ArrowDown" title="아래 한 칸" aria-label="아래 한 칸">↓</button><button data-key="ArrowRight" title="오른쪽 한 칸" aria-label="오른쪽 한 칸">→</button></div></div></div>
+<p>최근 검사에서 원은 요청 전 조각, 마름모는 후보, ×는 막힌 후보 칸입니다. 왼쪽 곁보기는 처리 후 보드이며 ■는 고정된 칸입니다. 지우기 전 검사와 지운 뒤 결과를 같은 순간으로 섞지 않습니다.</p>
+</section><section><h2>예측하고 실행하기</h2><ol><li>새 실험에서 회전(↑)하세요. 후보가 위쪽 경계를 넘나요?</li><li>아래(↓)로 한 칸 내린 뒤 회전하세요. 이번에는 받아들여지나요?</li><li>아래를 다섯 번 누르세요. 마지막에는 더 내리지 않고 고정됩니다. 지워진 줄과 점수를 확인하세요.</li></ol>
+<h3>배점을 바꾸기</h3><p>맨 위 <code>배점배수 := 1.</code>의 1을 2로 바꾸고 같은 조작을 하세요. 지운 줄은 한 줄인데 점수는 100에서 200으로 바뀝니다. 충돌 규칙이 바뀐 것은 아닙니다.</p>
+<h3>구멍을 옮기기</h3><p><code>격,3,7,"벽"</code>을 <code>격,2,7,"벽"</code>으로 바꾸세요. 바닥의 빈 칸이 x=2에서 x=3으로 옮겨집니다. 같은 조작으로 줄을 지울 수 있을지 예상하세요.</p>
+<label for="source">블록.ddn</label><textarea id="source" spellcheck="false" rows="23"></textarea><p>원문을 고치면 이전 실행이 중단됩니다. 새 실험으로 실행하며 기존 저장본을 덮지 않습니다.</p>
+<h3>픽셀과 규칙은 다릅니다</h3><p>한 칸은 실제 DDN 격자입니다. 확대하거나 곁보기를 닫아도 놓을 수 있는 칸과 점수는 달라지지 않습니다. 그림이 닿아 보인다는 이유만으로 충돌이라고 판정하지 않습니다.</p>
+<h3>저장과 다시 열기</h3><p>키를 모두 뗀 뒤 ‘진행 저장’의 Native 완료 응답을 확인하세요. 정상 종료 후 같은 수업에서 저장본을 선택합니다. ‘저장본 열기’는 원문만 열고, ‘이어하기’는 저장한 입력과 세계를 확인한 뒤 이어갑니다. 내려받기는 원문만 보관합니다.</p>
+<p>추천: 초등 고학년 체험부터, 중·고등 게임 프로그래밍 탐구. 선수: G3의 이동 후보·조건, G5의 기록. 수동 한 칸 낙하·조각 하나·직접 회전 검사입니다. 자동 중력·다음 조각·벽 차기·완성 네모쌓기는 후속입니다.</p></section></main><script type="module" src="maze.mjs"></script></html>

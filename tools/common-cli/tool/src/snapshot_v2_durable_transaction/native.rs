@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod root_grant;
+#[cfg(windows)]
+pub(crate) use root_grant::{transform_madi_archive, transform_ordinary_madi_archive};
 mod replay_archive_schema;
 mod finish_recovery_schema;
 #[cfg(windows)]

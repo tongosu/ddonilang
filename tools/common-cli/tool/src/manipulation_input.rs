@@ -177,6 +177,17 @@ pub fn snapshot_digest(snapshot: &ManipulationSnapshot) -> Result<String, String
         .map_err(|_| error("E_MANIPULATION_ENCODING", "입력 정본화 실패"))?;
     Ok(hex::encode(hash(SNAPSHOT_DOMAIN, &bytes)))
 }
+/// Bind the actual provisional channel contract, ordered snapshot and held state
+/// when restarting a local evaluation slice.
+pub(crate) fn slice_input_digest(
+    binding: &ManipulationBinding, snapshot_digest: &str,
+    initial_held: Option<&BTreeMap<String, bool>>,
+) -> Result<[u8;32], String> {
+    let bytes = serde_json::to_vec(&(binding, snapshot_digest, initial_held))
+        .map_err(|_| error("E_MANIPULATION_ENCODING", "실행조각의 조작 입력을 봉인할 수 없습니다"))?;
+    Ok(hash(b"ddn.manipulation_input_slice.v1\0", &bytes))
+}
+
 fn validate_binding(binding: &ManipulationBinding) -> Result<(), String> {
     if binding.source_profile != PROFILE
         || binding.madi_hz != crate::input_receipt::alpha2_host_madi_hz()
@@ -487,6 +498,12 @@ impl ManipulationSession {
                 "원문·초기 세계가 다릅니다",
             ));
         }
+        let binding_bytes = serde_json::to_vec(&binding)
+            .map_err(|_| error("E_MANIPULATION_ENCODING", "조작 입력 계약 정본화 실패"))?.len();
+        let sealed_bytes = source.len().checked_add(binding_bytes)
+            .ok_or("E_MANIPULATION_ENCODING: 봉인 입력 크기가 표현 범위를 넘었습니다")?;
+        crate::work_cost::WorkCostMeter::default().set_sealed_input_bytes(sealed_bytes)
+            .map_err(|failure| failure.to_string())?;
         let program =
             crate::ddn_runtime::DdnProgram::from_v25_source(source, "manipulation-input.ddn")?;
         crate::runtime_surface::prepare_supported_source_for_execution_with_program(
@@ -495,11 +512,13 @@ impl ManipulationSession {
             &program,
         )
         .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
+        let mut runner = crate::ddn_runtime::DdnRunner::new(program, "매마디").with_bogae_activation();
+        runner.set_sealed_input_bytes(sealed_bytes).map_err(|failure| failure.to_string())?;
         Ok(Self {
             held: binding.initial_held.clone(),
             result_emissions:Default::default(),
             binding,
-            runner: crate::ddn_runtime::DdnRunner::new(program, "매마디").with_bogae_activation(),
+            runner,
             world,
             active: BTreeSet::new(),
             frames: vec![],
@@ -533,8 +552,12 @@ impl ManipulationSession {
                 "중단된 조작 실행입니다",
             ));
         }
+        let previous_input_bytes = self.runner.work_cost_receipt().counters.sealed_input_bytes as usize;
         let result = self.prepare_and_commit(input, expected);
         if let Err(reason) = &result {
+            // Only admitted inputs are part of the retained recording prefix.
+            self.runner.set_sealed_input_bytes(previous_input_bytes)
+                .expect("the preceding committed input size was admitted");
             self.failure = Some(reason.clone());
         }
         result
@@ -552,16 +575,22 @@ impl ManipulationSession {
         }
         query(&self.binding, input)?;
         let (held, active) = transition(input, &self.held, &self.active)?;
-        let (output, receipt) = self.runner.run_update_manipulation_with_initial_held(
+        let snapshot_bytes = serde_json::to_vec(input)
+            .map_err(|_| error("E_MANIPULATION_ENCODING", "입력 정본화 실패"))?.len();
+        let sealed_bytes = (self.runner.work_cost_receipt().counters.sealed_input_bytes as usize)
+            .checked_add(snapshot_bytes).ok_or("E_MANIPULATION_ENCODING: 봉인 입력 크기가 표현 범위를 넘었습니다")?;
+        self.runner.set_sealed_input_bytes(sealed_bytes).map_err(|failure| failure.to_string())?;
+        let (mut prepared, receipt) = self.runner.prepare_update_manipulation_with_initial_held(
             self.world.world(),
             &self.binding,
             input,
             &HashMap::new(),
             Some(&self.held),
         )?;
+        let output = &mut prepared.output;
         self.world.world().validate_typed_resource_patch(&output.patch)
             .map_err(|reason|format!("E_RESULT_WORLD_PATCH_REJECTED: {reason}"))?;
-        let pending_outputs=self.result_emissions.prepare_madi(output.result_emissions,input.madi)?;
+        let pending_outputs=self.result_emissions.prepare_madi(std::mem::take(&mut output.result_emissions),input.madi)?;
         let mut candidate = ddonirang_core::platform::DetNuri::new();
         *candidate.world_mut() = self.world.world().clone();
         candidate.apply_patch(
@@ -593,7 +622,7 @@ impl ManipulationSession {
             &trace["trace"],
             &run_id,
         )?;
-        let mut projection = output.bogae_projection;
+        let mut projection = output.bogae_projection.take();
         if let Some(projection) = projection
             .as_mut()
             .filter(|value| value["schema"] == "ddn.bogae_projection.v2")
@@ -610,10 +639,17 @@ impl ManipulationSession {
         let mut result = serde_json::json!({"frame":frame,"state_hash":frame.accepted_world_digest,"input_receipt":receipt,
             "resources":crate::runtime_surface::serialize_world_resources(candidate.world()),"public_observation_table_projection":table});
         crate::bogae_projection::attach(&mut result, projection.as_ref());
+        let mut display_outputs = self.display_outputs.clone();
+        display_outputs.extend(std::mem::take(&mut output.display_outputs));
+        crate::output_display::retain_current(&mut display_outputs, &result["resources"]);
+        crate::output_display::attach(&mut result, &display_outputs);
+        let mut meter = self.runner.preview_host_update_meter(&prepared).map_err(|error| error.to_string())?;
+        let artifact_bytes = crate::runtime_surface::seal_result_artifact_receipt(
+            &mut result, &mut meter, "manipulation-input.ddn")?;
+        self.runner.commit_prepared_update_with_artifact(prepared, Some(candidate.world()), Some(artifact_bytes))
+            .map_err(|error| error.to_string())?;
         self.result_emissions.commit_madi(pending_outputs)?;
-        self.display_outputs.extend(output.display_outputs);
-        crate::output_display::retain_current(&mut self.display_outputs, &result["resources"]);
-        crate::output_display::attach(&mut result, &self.display_outputs);
+        self.display_outputs = display_outputs;
         self.world = candidate;
         self.held = held;
         self.active = active;
@@ -638,6 +674,18 @@ impl ManipulationSession {
         }
         result
     }
+    /// A summary is itself a result artifact, not an additional semantic step.
+    pub(crate) fn cost_bound_summary(&self, mut summary: serde_json::Value) -> Result<serde_json::Value,String> {
+        let mut meter = self.runner.work_cost_meter_snapshot();
+        crate::runtime_surface::seal_result_artifact_receipt(
+            &mut summary, &mut meter, "manipulation-input.ddn")?;
+        Ok(summary)
+    }
+
+    pub(crate) fn checked_summary(&self) -> Result<serde_json::Value,String> {
+        self.cost_bound_summary(self.summary())
+    }
+
     pub fn seal(&self) -> Result<Vec<u8>, String> {
         if self.failure.is_some() {
             return Err(error(
@@ -667,7 +715,7 @@ pub fn record_source(
     for snapshot in &request.snapshots {
         session.step(snapshot)?;
     }
-    Ok((session.seal()?, session.summary()))
+    Ok((session.seal()?, session.checked_summary()?))
 }
 pub fn replay_source(
     source: &str,
@@ -691,7 +739,7 @@ pub fn replay_source(
     for frame in &tape.frames {
         session.step_expected(&frame.input, Some(frame))?;
     }
-    Ok(session.summary())
+    session.checked_summary()
 }
 
 #[cfg(test)]
@@ -855,6 +903,65 @@ mod tests {
             assert!(ManipulationSession::new(source,binding(source)).is_err(),"{source}");
         }
     }
+    #[test]
+    fn manipulation_local_slices_keep_count_and_sealed_input_and_reject_result_limit() {
+        let request = requests();
+        let source = SOURCE;
+        let mut standard = ManipulationSession::new(source, binding(source)).unwrap();
+        let mut sliced = ManipulationSession::new(source, binding(source)).unwrap();
+        let make_runner = |limits| {
+            let program = crate::ddn_runtime::DdnProgram::from_v25_source(source, "manipulation-input.ddn").unwrap();
+            let mut runner = crate::ddn_runtime::DdnRunner::new(program, "매마디")
+                .with_bogae_activation().with_standard_resource_limits(limits);
+            let bytes = source.len() + serde_json::to_vec(&binding(source)).unwrap().len();
+            runner.set_sealed_input_bytes(bytes).unwrap();
+            runner
+        };
+        let limit = crate::work_cost::StandardResourceLimitsV1::CANDIDATE;
+        sliced.runner = make_runner(crate::work_cost::StandardResourceLimitsV1 { slice_work_cost: 2, ..limit });
+        for snapshot in &request.snapshots {
+            standard.step(snapshot).unwrap();
+            sliced.step(snapshot).unwrap();
+        }
+        assert!(sliced.runner.ordinary_slice_renewals()>0);
+        // Limits are different by construction; all semantic counters are the same.
+        let a = standard.runner.work_cost_receipt();
+        let b = sliced.runner.work_cost_receipt();
+        let mut left = a.counters.clone();
+        let mut right = b.counters.clone();
+        // Different limit digits change only the actual receipt size.
+        left.result_artifact_bytes=0;
+        right.result_artifact_bytes=0;
+        assert_eq!(left,right);
+        assert_eq!(standard.summary(),sliced.summary());
+        assert_eq!(standard.seal().unwrap(),sliced.seal().unwrap());
+        let mut refused = ManipulationSession::new(source,binding(source)).unwrap();
+        refused.runner=make_runner(crate::work_cost::StandardResourceLimitsV1 {result_artifact_bytes:128,..limit});
+        let before=refused.runner.work_cost_receipt();
+        let parent=crate::runtime_surface::current_state_hash(refused.committed_world());
+        assert!(refused.step(&request.snapshots[0]).unwrap_err().contains("result_artifact_bytes"));
+        assert_eq!(refused.runner.work_cost_receipt().counters.committed_madi,0);
+        assert_eq!(refused.runner.work_cost_receipt().counters.sealed_input_bytes,before.counters.sealed_input_bytes);
+        assert_eq!(refused.runner.work_cost_receipt().counters.result_artifact_bytes,0);
+        assert_eq!(crate::runtime_surface::current_state_hash(refused.committed_world()),parent);
+        assert!(refused.frames.is_empty());
+    }
+
+    #[test]
+    fn manipulation_default_budget_renews_on_large_input_bound_execution() {
+        let items=(1..=130).map(|n|n.to_string()).collect::<Vec<_>>().join(", ");
+        let source=format!("(매마디)마다 {{ (순서=0) 조작단계 보여주기. (항목) 차림[{items}]에 대해 {{ 길잇값:바른수 := (((\"{}\", 500) 되풀이하기) 코드점수). }}. 130 보여주기. }}.","a".repeat(1000));
+        let mut session=ManipulationSession::new(&source,binding(&source)).unwrap();
+        let input=snapshot(0,vec![event("수",EventKind::Number{raw:"0".into(),phase:Phase::Set},0)]);
+        let result=session.step(&input).unwrap();
+        let receipt=session.runner.work_cost_receipt();
+        assert!(receipt.counters.work_cost > receipt.limits.slice_work_cost);
+        assert!(session.runner.ordinary_slice_renewals()>=1);
+        assert_eq!(receipt.counters.committed_madi,1);
+        assert_eq!(result["output_display"]["texts"],serde_json::json!(["설정","130"]));
+        assert_eq!(receipt.counters.result_artifact_bytes,crate::runtime_surface::serialized_json_byte_count(&result).unwrap() as u64);
+    }
+
     #[test]
     fn alpha4_query_preserves_exact_numbers_coordinates_phase_and_order() {
         let request = requests();

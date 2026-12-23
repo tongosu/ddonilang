@@ -20,6 +20,7 @@ pub(crate) enum CapturedExactNumber {
     Scalar(Arc<NormalizedRationalValueV1>),
     Quantity(ddonirang_core::exact_unit::ExactUnitValue),
     Approximate(ddonirang_core::binary64::Binary64Value),
+    Composite(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,12 +30,12 @@ pub(crate) struct CapturedOutput {
 }
 
 impl CapturedOutput {
-    pub(crate) fn from_value(madi: u64, line_no: i64, text: String, value: &Value) -> Self {
+    pub(crate) fn from_value(madi: u64, line_no: i64, text: String, value: &Value, human_composite: Option<String>) -> Self {
         let rational = match value {
             Value::Rational(value) => Some(CapturedExactNumber::Scalar(Arc::clone(value))),
             Value::ExactUnit(value) => Some(CapturedExactNumber::Quantity(value.clone())),
             Value::Binary64(value) => Some(CapturedExactNumber::Approximate(*value)),
-            _ => None,
+            _ => human_composite.map(CapturedExactNumber::Composite),
         };
         Self { structured: OutputDisplay { madi, line_no, text }, rational }
     }
@@ -50,7 +51,12 @@ pub(crate) fn record_rational_overrides(
     for (row, value) in display_outputs.iter().zip(rational_outputs) {
         let key = (row.madi, row.line_no);
         let presentation = match value {
+            Some(CapturedExactNumber::Scalar(value)) if include_approximate => Some(
+                ddonirang_numeric::rational_display::human_text_with_intent(value.ratio(), value.display_intent())),
             Some(CapturedExactNumber::Scalar(value)) => present(value.ratio()),
+            Some(CapturedExactNumber::Quantity(value)) if include_approximate => Some(format!("{}@{}",
+                ddonirang_numeric::rational_display::human_text_with_intent(value.magnitude(), value.saved_magnitude().display_intent()),
+                value.human_unit())),
             Some(CapturedExactNumber::Quantity(value)) => present(value.magnitude())
                 .map(|number| format!("{number}@{}", value.human_unit())),
             Some(CapturedExactNumber::Approximate(value)) if include_approximate =>
@@ -62,7 +68,8 @@ pub(crate) fn record_rational_overrides(
                         None => format!("≈{human}"),
                     }
                 }),
-            Some(CapturedExactNumber::Approximate(_)) | None => None,
+            Some(CapturedExactNumber::Composite(text)) if include_approximate => Some(text.clone()),
+            Some(CapturedExactNumber::Approximate(_) | CapturedExactNumber::Composite(_)) | None => None,
         };
         match presentation {
             Some(text) => { rows.insert(key, text); }
@@ -151,6 +158,141 @@ pub fn restore(payload: &serde_json::Value) -> Result<Vec<OutputDisplay>, String
     Ok(rows)
 }
 
+const HISTORY_SCHEMA: &str = "ddn.saved-output-presentation.v1";
+const HISTORY_FIELD: &str = "saved_output_presentation";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedPresentationRow {
+    structured: OutputDisplay,
+    world_row_sha256: String,
+    human: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedPresentation {
+    schema: String,
+    state_hash: String,
+    rows: Vec<SavedPresentationRow>,
+    sha256: String,
+}
+
+fn invalid_history() -> String {
+    "E_OUTPUT_DISPLAY_SNAPSHOT: 저장한 출력 표시 이력의 판·위치·값 또는 해시가 다릅니다.".into()
+}
+
+impl SavedPresentation {
+    fn content_hash(&self) -> Result<String, String> {
+        let mut bytes = b"ddn.saved-output-presentation.v1\0".to_vec();
+        bytes.extend(serde_json::to_vec(&(&self.schema, &self.state_hash, &self.rows))
+            .map_err(|_| invalid_history())?);
+        Ok(crate::runtime_surface::sha256_hex(&bytes))
+    }
+}
+
+fn world_row_hashes(payload: &serde_json::Value) -> Result<BTreeMap<(u64, i64), String>, String> {
+    let resources = payload.get("resources").or_else(|| payload.pointer("/state/resources"))
+        .ok_or_else(invalid_history)?;
+    let mut result = BTreeMap::new();
+    for row in resources.pointer("/value_json/output_log").and_then(|log| log.as_array()).into_iter().flatten() {
+        let madi = exact_log_integer(&row["tick"]).and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(invalid_history)?;
+        let line = exact_log_integer(&row["line_no"]).ok_or_else(invalid_history)?;
+        let text = row["text"].as_str().ok_or_else(invalid_history)?;
+        let mut bytes = b"ddn.saved-output-world-row.v1\0".to_vec();
+        bytes.extend(madi.to_le_bytes());
+        bytes.extend(line.to_le_bytes());
+        bytes.extend(text.as_bytes());
+        if result.insert((madi, line), crate::runtime_surface::sha256_hex(&bytes)).is_some() {
+            return Err(invalid_history());
+        }
+    }
+    Ok(result)
+}
+
+/// Private checkpoint sidecar. Each retained structured row has an explicit
+/// entry, including rows whose human presentation needs no override.
+pub(crate) fn attach_saved_history(
+    payload: &mut serde_json::Value,
+    human: &BTreeMap<(u64, i64), String>,
+) -> Result<(), String> {
+    let structured = restore(payload)?;
+    let positions: BTreeSet<_> = structured.iter().map(|row| (row.madi, row.line_no)).collect();
+    if human.keys().any(|key| !positions.contains(key)) {
+        return Err(invalid_history());
+    }
+    let world_rows = world_row_hashes(payload)?;
+    if positions.len() != world_rows.len()
+        || structured.windows(2).any(|pair| (pair[0].madi, pair[0].line_no) >= (pair[1].madi, pair[1].line_no)) {
+        return Err(invalid_history());
+    }
+    let mut rows = Vec::with_capacity(structured.len());
+    for structured in structured {
+        let key = (structured.madi, structured.line_no);
+        rows.push(SavedPresentationRow {
+            world_row_sha256: world_rows.get(&key).ok_or_else(invalid_history)?.clone(),
+            human: human.get(&key).cloned(),
+            structured,
+        });
+    }
+    let mut record = SavedPresentation {
+        schema: HISTORY_SCHEMA.into(),
+        state_hash: payload["state_hash"].as_str().ok_or_else(invalid_history)?.into(),
+        rows,
+        sha256: String::new(),
+    };
+    record.sha256 = record.content_hash()?;
+    payload["saved_output_presentation_schema"] = HISTORY_SCHEMA.into();
+    payload[HISTORY_FIELD] = serde_json::to_value(record).map_err(|_| invalid_history())?;
+    Ok(())
+}
+
+pub(crate) fn restore_saved_history(
+    payload: &serde_json::Value,
+    structured: &[OutputDisplay],
+) -> Result<BTreeMap<(u64, i64), String>, String> {
+    let record = match (payload.get("saved_output_presentation_schema"), payload.get(HISTORY_FIELD)) {
+        (None, None) => return Ok(BTreeMap::new()), // historical snapshot
+        (Some(schema), Some(record)) if schema == HISTORY_SCHEMA => record,
+        _ => return Err(invalid_history()),
+    };
+    let record: SavedPresentation = serde_json::from_value(record.clone()).map_err(|_| invalid_history())?;
+    if record.schema != HISTORY_SCHEMA
+        || payload["state_hash"] != record.state_hash
+        || record.sha256 != record.content_hash()?
+        || !record.rows.iter().map(|row| &row.structured).eq(structured.iter()) {
+        return Err(invalid_history());
+    }
+    let world_rows = world_row_hashes(payload)?;
+    if record.rows.len() != world_rows.len()
+        || structured.windows(2).any(|pair| (pair[0].madi, pair[0].line_no) >= (pair[1].madi, pair[1].line_no))
+        || record.rows.iter().any(|row| {
+            world_rows.get(&(row.structured.madi, row.structured.line_no)) != Some(&row.world_row_sha256)
+        }) {
+        return Err(invalid_history());
+    }
+    Ok(record.rows.into_iter().filter_map(|row| {
+        row.human.map(|human| ((row.structured.madi, row.structured.line_no), human))
+    }).collect())
+}
+
+pub(crate) fn human_history_json(
+    state_hash: &str,
+    rows: &[OutputDisplay],
+    human: &BTreeMap<(u64, i64), String>,
+) -> serde_json::Value {
+    if human.is_empty() {
+        return serde_json::Value::Null;
+    }
+    let rows: Vec<_> = rows.iter().filter_map(|row| human.get(&(row.madi, row.line_no))
+        .map(|text| OutputDisplay { madi: row.madi, line_no: row.line_no, text: text.clone() }))
+        .collect();
+    serde_json::json!({
+        "schema": "ddn.human-output-display.v1", "state_hash": state_hash, "rows": rows,
+    })
+}
+
 pub fn attach(payload: &mut serde_json::Value, outputs: &[OutputDisplay]) {
     if outputs.is_empty() { return; }
     // A3-P1: a long output log must not do a history scan for every row.
@@ -204,6 +346,54 @@ mod tests {
         retain_current(&mut rows,&serde_json::json!({"value_json":{"output_log":[]}}));
         assert!(rows.is_empty());
         assert!(restore(&serde_json::json!({"state_hash":"old snapshot"})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn saved_output_history_binds_every_retained_row_and_rejects_damage() {
+        let mut payload = serde_json::json!({"state_hash":"world", "resources":{"value_json":{"output_log":[
+            {"tick":0.0,"line_no":1.0,"text":"차림[1/2, 1/2]"},
+            {"tick":1.0,"line_no":2.0,"text":"9"}
+        ]}}});
+        let rows = vec![OutputDisplay {madi:0,line_no:1,text:"차림[1/2, 1/2]".into()},
+            OutputDisplay {madi:1,line_no:2,text:"9".into()}];
+        let human = BTreeMap::from([((0,1),"차림[0.5, 1/2]".into())]);
+        attach(&mut payload, &rows);
+        assert!(restore_saved_history(&payload,&rows).unwrap().is_empty());
+        let original_state = payload["resources"].clone();
+        attach_saved_history(&mut payload, &human).unwrap();
+        assert_eq!(restore_saved_history(&payload,&rows).unwrap(),human);
+        assert_eq!(payload["resources"],original_state);
+        assert_eq!(payload[HISTORY_FIELD]["rows"][1]["human"],serde_json::Value::Null);
+        let mut missing = payload.clone();
+        missing.as_object_mut().unwrap().remove(HISTORY_FIELD);
+        assert!(restore_saved_history(&missing,&rows).is_err());
+        let mut missing_marker = payload.clone();
+        missing_marker.as_object_mut().unwrap().remove("saved_output_presentation_schema");
+        assert!(restore_saved_history(&missing_marker,&rows).is_err());
+        for kind in ["missing row","extra row","swapped","wrong value","wrong schema","wrong state"] {
+            let mut record: SavedPresentation = serde_json::from_value(payload[HISTORY_FIELD].clone()).unwrap();
+            match kind {
+                "missing row" => {record.rows.pop();},
+                "extra row" => record.rows.push(record.rows[0].clone()),
+                "swapped" => record.rows.swap(0,1),
+                "wrong value" => record.rows[0].world_row_sha256="0".repeat(64),
+                "wrong schema" => record.schema="unknown".into(),
+                "wrong state" => record.state_hash="another".into(),
+                _ => unreachable!(),
+            }
+            record.sha256=record.content_hash().unwrap();
+            let mut corrupt = payload.clone();
+            corrupt[HISTORY_FIELD]=serde_json::to_value(record).unwrap();
+            assert!(restore_saved_history(&corrupt,&rows).is_err(),"{kind}");
+        }
+        let mut changed = payload.clone();
+        changed["resources"]["value_json"]["output_log"][0]["text"]="other".into();
+        assert!(restore_saved_history(&changed,&rows).is_err());
+        assert!(restore_saved_history(&payload,&rows[1..]).is_err());
+        let mut empty = serde_json::json!({"state_hash":"empty","resources":{"value_json":{}}});
+        attach_saved_history(&mut empty,&BTreeMap::new()).unwrap();
+        assert_eq!(empty[HISTORY_FIELD]["rows"],serde_json::json!([]));
+        assert!(restore_saved_history(&empty,&[]).unwrap().is_empty());
     }
 
     #[test]

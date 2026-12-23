@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중급 9장 | 포물선과 진자의 관찰 간격</title>
+<style>
+body { max-width: 42rem; margin: auto; padding: 1rem; color: #192722; background: #fff; font: 1rem/1.7 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; line-height: 1.3; } h2 { font-size: 1.15rem; }
+textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+a { color: #075455; text-underline-offset: .2em; }
+table { width: 100%; border-collapse: collapse; }
+th,td { padding: .25rem; border: 1px solid #b9c9c1; text-align: right; }
+code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius: 4px; }
+</style>
+<main>
+<h1>포물선과 진자의 관찰 간격</h1>
+<section id="chapter-goal">
+<h2>이 장에서 만드는 것</h2>
+<p>같은 계산 결과를 시각마다 모두 읽을 때와 일부만 골라 읽을 때를 원문으로 견줍니다. 얼마나 오래 볼지(범위)와 얼마나 자주 읽을지(간격)가 다른 선택이라는 것을 확인합니다.</p>
+<pre><code>채비 { 중력:셈수 := 2.0. 비교세로속도:셈수 := 4.0. }.
+(시각:셈수) 비교높이:셈수:셈씨 := { 비교높이 &lt;- 비교세로속도 * 시각 - 중력 * 시각 * 시각 / 2.0. }.
+표본들 := 차림[0.0,0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0].
+표본들마다 { (표본들) 비교높이 보여주기. }.</code></pre>
+<p>실행 결과: <samp>0, 1.75, 3, 3.75, 4, 3.75, 3, 1.75</samp></p>
+<p>중급 1장의 높이 셈씨를 0초부터 4초까지 0.5초 간격으로 불렀습니다. 아홉 행이고 가장 높은 값은 2초의 4입니다.</p>
+</section>
+<section id="chapter-steps">
+<h2>단계별 풀이</h2>
+<h3>1단계. 시각 목록을 차림으로 두기</h3>
+<p><code>표본들 := 차림[0.0,0.5,…,4.0].</code>은 읽을 시각을 차림에 담습니다. <code>표본들마다 { (표본들) 비교높이 보여주기. }</code>는 시각을 하나씩 꺼내 높이를 계산해 보여 줍니다. 실습의 관측표도 같은 시각 목록으로 만듭니다.</p>
+<h3>2단계. 정수 시각만 읽기</h3>
+<pre><code>채비 { 중력:셈수 := 2.0. 비교세로속도:셈수 := 4.0. }.
+(시각:셈수) 비교높이:셈수:셈씨 := { 비교높이 &lt;- 비교세로속도 * 시각 - 중력 * 시각 * 시각 / 2.0. }.
+표본들 := 차림[0.0,1.0,2.0,3.0,4.0].
+표본들마다 { (표본들) 비교높이 보여주기. }.</code></pre>
+<p>실행 결과: <samp>0, 3, 4, 3, 0</samp></p>
+<p>계산은 그대로 두고 시각 목록만 0·1·2·3·4로 줄였습니다. 범위는 0~4초 그대로이고 간격이 1초로 넓어져 다섯 행이 됩니다. 이번에는 2초의 4가 남았지만, 행을 건너뛰면 가장 높은 값을 언제나 볼 수 있는 것은 아닙니다.</p>
+<h3>3단계. 진자 표에서 큰 차이 찾기</h3>
+<pre><code>차이들 := 차림[0, 0, -2, -3, -2, -2, -2, -3, -2].
+번호들 := 차림[0, 1, 2, 3, 4, 5, 6, 7, 8].
+번호들마다 {
+    차이 &lt;- 차이들[번호들].
+    { 차이 &lt; -2 }이면 { 번호들 보여주기. }.
+}.
+"다 읽음" 보여주기.</code></pre>
+<p>실행 결과: <samp>3, 7, 다 읽음</samp></p>
+<p>활동지의 진자 에너지 차이 표를 차림에 옮겼습니다. <code>차이들[번호들]</code>은 차림에서 그 번호 자리의 값을 읽습니다. 차이가 −2보다 작은, 곧 크기가 2칸을 넘는 번호를 보여 줍니다. 3번(3/8초)과 7번(7/8초)입니다.</p>
+<h3>4단계. 짝수 번호만 읽기</h3>
+<pre><code>차이들 := 차림[0, 0, -2, -3, -2, -2, -2, -3, -2].
+번호들 := 차림[0, 2, 4, 6, 8].
+번호들마다 {
+    차이 &lt;- 차이들[번호들].
+    { 차이 &lt; -2 }이면 { 번호들 보여주기. }.
+}.
+"다 읽음" 보여주기.</code></pre>
+<p>실행 결과: <samp>다 읽음</samp></p>
+<p>0·2·4·6·8번만 읽으면 2칸을 넘는 차이를 하나도 보지 못합니다. 차이가 사라진 것이 아니라 읽지 않은 행에 있습니다.</p>
+</section>
+<section id="chapter-think">
+<h2>생각해 볼 것</h2>
+<ol>
+<li>진자 표를 1/2초까지(0~4번) 모두 읽으면 2칸을 넘는 차이를 몇 번 볼까요? 4단계와 무엇이 다른가요?</li>
+<li>0번을 빼고 한 줄씩 건너뛰되 1번부터 읽을 때와 2번부터 읽을 때, 남는 번호와 2칸을 넘는 차이는 각각 어떻게 될까요?</li>
+<li>두 읽기의 행 수와 간격이 같은데 결과가 다른 까닭을 설명해 보세요.</li>
+</ol>
+</section>
+<p>얼마나 오래 볼지와 얼마나 자주 기록할지는 다른 선택입니다. 같은 운동 기록에서 한 줄 걸러 읽으면 무엇을 놓칠까요?</p>
+<h2>예측</h2>
+<p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>
+<label for="prediction">시작과 끝은 그대로 두고 기록 간격만 두 배로 넓히면, 표의 행 수와 처음·마지막 시각은 어떻게 될까요?</label>
+<textarea id="prediction" rows="3"></textarea>
+<h2>포물선: 같은 0~4초를 보는 두 방법</h2>
+<p><a id="project" href="../inquiry_courses/projectile_p2_r1/index.html?view=student" target="_blank" rel="noopener">셈그림 포물선 실습 열기</a></p>
+<ol>
+<li>원문을 바꾸지 않고 <strong>계산</strong>을 누릅니다. 관측표의 시각과 B의 높이를 읽습니다.</li>
+<li>표의 시각을 모두 읽은 경우와 0·1·2·3·4초 행만 골랐을 때를 비교합니다. 원래 계산이나 구간은 바꾸지 않습니다.</li>
+</ol>
+<p>앞서 열어 둔 활동지 탭으로 돌아와 두 경우를 나란히 적으세요.</p>
+<label for="projectile-all">전체 행: 행 수, 처음과 마지막 시각, B의 가장 높은 관측값</label>
+<textarea id="projectile-all" rows="2"></textarea>
+<label for="projectile-coarse">정수 시각 행만: 행 수, 처음과 마지막 시각, B의 가장 높은 관측값</label>
+<textarea id="projectile-coarse" rows="2"></textarea>
+<h2>진자: 같은 0~1초를 보는 두 방법</h2>
+<p class="activity-guide">예측과 실제가 같았는지, 달랐다면 왜인지 자기 말로 적습니다. 이어서 조건을 하나 더 바꾼 새 경우를 풀어 봅니다.</p>
+<p>아래는 작은 각도 진자의 이전 계산에서 가져온 에너지 차이입니다. 시각 번호 8이 1초이고, 차이 한 칸은 2<sup>−32</sup> rad²/s²입니다. 이 활동지는 진자를 다시 계산하지 않습니다.</p>
+<table id="pendulum-records">
+<thead><tr><th scope="col">시각(1/8초)</th><th scope="col">초기 에너지와의 차이(칸)</th></tr></thead>
+<tbody>
+<tr><th scope="row">0</th><td>0</td></tr><tr><th scope="row">1</th><td>0</td></tr>
+<tr><th scope="row">2</th><td>−2</td></tr><tr><th scope="row">3</th><td>−3</td></tr>
+<tr><th scope="row">4</th><td>−2</td></tr><tr><th scope="row">5</th><td>−2</td></tr>
+<tr><th scope="row">6</th><td>−2</td></tr><tr><th scope="row">7</th><td>−3</td></tr>
+<tr><th scope="row">8</th><td>−2</td></tr>
+</tbody>
+</table>
+<label for="explanation">차이의 크기가 2칸을 넘는 때를 찾으세요. 짝수 번호만 읽으면 어느 때를 놓치나요? 그때 실제 에너지 차이가 사라진 것일까요?</label>
+<textarea id="explanation" rows="3"></textarea>
+<h2>새 경우</h2>
+<label for="transfer">진자 표를 1/2초까지만 모두 읽으면 몇 행이 남나요? 간격과 시간 범위 중 무엇이 달라졌나요?</label>
+<textarea id="transfer" rows="2"></textarea>
+<details>
+<summary>두 방법의 차이를 설명한 뒤 확인하기</summary>
+<table>
+<caption>진자 표: 다섯 행을 남기는 두 방법</caption>
+<thead><tr><th scope="col">읽는 방법</th><th scope="col">남은 번호</th><th scope="col">2칸 초과를 본 시각</th></tr></thead>
+<tbody>
+<tr><th scope="row">1/2초까지 모두</th><td>0·1·2·3·4</td><td>3/8초</td></tr>
+<tr><th scope="row">1초까지 한 줄씩 건너뜀</th><td>0·2·4·6·8</td><td>없음</td></tr>
+</tbody>
+</table>
+<p>첫 방법은 간격이 <strong>1/8초 그대로</strong>이고 범위가 짧아집니다. 7/8초는 범위 밖입니다. 둘째 방법은 <strong>0~1초 범위 그대로</strong>이고 관찰 간격이 1/4초로 넓어집니다. 3/8초와 7/8초를 모두 건너뜁니다. 두 방법 모두 다섯 행이지만 놓친 이유가 다릅니다.</p>
+<p>포물선의 두 읽기에는 모두 2초의 4m가 남았습니다. 그렇다고 행을 건너뛰어도 언제나 가장 높은 관측값이 남는 것은 아닙니다. 두 실험 모두 계산을 바꾼 것이 아니라 이미 나온 표에서 읽을 행을 고른 것입니다.</p>
+</details>
+<h2>다른 첫 행으로 다시 비교하기</h2>
+<p>진자 표에서 0번을 빼고 1~8번만 보세요. 두 읽기 모두 한 줄씩 건너뛰되, 한 번은 1번부터, 다른 한 번은 2번부터 시작합니다. 계산하거나 표를 고치지 않습니다.</p>
+<label for="offset">두 읽기에서 남는 번호와 2칸을 넘는 차이를 본 때를 적으세요. 행 수도 간격도 같은데 결과가 왜 다른지 자기 말로 설명하세요.</label>
+<textarea id="offset" rows="3"></textarea>
+<details>
+<summary>예측한 뒤 두 읽기의 행 확인하기</summary>
+<fieldset id="offset-choice">
+<legend>한 줄씩 건너뛸 때의 첫 번호</legend>
+<label><input type="radio" name="first-row" value="1" checked> 1번</label>
+<label><input type="radio" name="first-row" value="2"> 2번</label>
+</fieldset>
+<table>
+<caption id="offset-caption">고른 네 행</caption>
+<thead><tr><th scope="col">시각(1/8초)</th><th scope="col">초기 에너지와의 차이(칸)</th></tr></thead>
+<tbody id="offset-rows"></tbody>
+</table>
+<p>두 읽기의 행 수와 시간 간격은 같습니다. 어느 때의 기록이 남는지는 첫 번호에 따라 달라집니다.</p>
+</details>
+<p>답은 이 탭을 열어 둔 동안만 남습니다.</p>
+</main>
+<script>
+const recordedRows = [...document.querySelectorAll('#pendulum-records tbody tr')];
+const offsetChoice = document.querySelector('#offset-choice');
+const offsetRows = document.querySelector('#offset-rows');
+const offsetCaption = document.querySelector('#offset-caption');
+
+function showOffsetRows() {
+    const start = Number(offsetChoice.querySelector(':checked').value);
+    const picked = recordedRows.filter(row => {
+        const number = Number(row.cells[0].textContent);
+        return number >= start && (number - start) % 2 === 0;
+    });
+    offsetRows.replaceChildren(...picked.map(row => row.cloneNode(true)));
+    offsetCaption.textContent = start + '번부터 고른 ' + picked.length + '행';
+}
+
+offsetChoice.addEventListener('change', showOffsetRows);
+showOffsetRows();
+</script>

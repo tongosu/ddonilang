@@ -18,10 +18,12 @@ pub(crate) mod resumable_complete_state;
 mod complete_state_tables;
 mod saved_resource_value;
 #[cfg(test)]
-pub(crate) use saved_resource_value::check_actual_r5_nominal_catalog_vectors;
+pub(crate) use saved_resource_value::{check_actual_r5_nominal_catalog_vectors,check_compact_nominal_slot_vectors};
 mod resource_snapshot;
+pub(crate) mod display_intent;
 pub(crate) mod runtime_checkpoint;
 pub(crate) use resource_snapshot::{restore_world_resources_snapshot,parse_param_overrides};
+#[cfg(test)]
 pub(crate) use resource_snapshot::restore_world_resources_with_tuple_plan;
 pub(crate) use resource_snapshot::stage_resource_snapshot_with_complete_frame;
 pub(crate) use saved_resource_value::check_saved_type as validate_saved_value_type;
@@ -34,6 +36,15 @@ pub(crate) fn read_registered_nominal_slots(
     contracts:&[crate::registered_atom_contract::RecordedAtomContract],
 )->Result<BTreeMap<[u8;32],ResourceValue>,crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1>{
     saved_resource_value::decode_nominal_slots(value,catalog,references,contracts,2)
+}
+/// Decode owner-bound data only for an already admitted execution slice.
+pub(crate) fn decode_paused_registered_resource(
+    bytes: &[u8],
+    catalog: Option<&crate::authored_project::registration::SavedNominalCatalogV1>,
+    contracts: &[crate::registered_atom_contract::RecordedAtomContract],
+) -> Result<ResourceValue, crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1> {
+    use saved_resource_value::{decode_saved_resource_value_with_catalog, ValueDecodeBudget};
+    decode_saved_resource_value_with_catalog(bytes, &mut ValueDecodeBudget::new(), contracts, None, catalog, false)
 }
 pub(crate) use tuple_value::requires_source_type as saved_resource_contains_tuple;
 pub(crate) use complete_state_frame::{check_complete_state_frame_v1, CompleteStateFrameV1, CompleteStateValueTablesV1};
@@ -426,7 +437,7 @@ fn parse_bounded_json_with_value_context(raw:&str,
                 }
                 None => {
                     whitespace(bytes, &mut pos);
-                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1")) {
+                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "integer_v1" | "exact_number_v1" | "exact_unit_v1" | "binary64_v1" | "compact_exact_v1" | "compact_nominal_v2")) {
                         let exact = serde_json::to_string(&*value).map_err(|e| e.to_string())?;
                         if raw != exact { return Err(located(raw, pos, "위치형 저장 앞뒤 공백은 허용하지 않습니다")); }
                     }
@@ -503,12 +514,18 @@ fn parse_bounded_json_with_value_context(raw:&str,
                 Frame::Array { values, .. } => SnapshotJsonOwner(JsonValue::Array(values.into_iter().map(SnapshotJsonOwner::into_parent_value).collect())),
                 Frame::Object { start, context, values, keys, .. } => {
                     let value = SnapshotJsonOwner(JsonValue::Object(values.into_iter().map(|(key, value)| (key, value.into_parent_value())).collect()));
-                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1")) {
+                    if matches!(value.get("type").and_then(JsonValue::as_str),Some("tuple_v1" | "rational_v1" | "integer_v1" | "exact_number_v1" | "exact_unit_v1" | "binary64_v1" | "compact_exact_v1" | "compact_nominal_v2")) {
                         if keys.iter().map(String::as_str).ne(tuple_value::FIELDS) {
                             return Err(located(raw, pos + 1, "위치형 저장 필드 순서가 다릅니다"));
                         }
-                        let candidate = tuple_value::candidate_with_budget(&value,&mut carrier_budget,contracts,references,catalog).map_err(|error| located(raw, pos + 1, &error))?;
-                        let canonical = serde_json::to_string(&resource_value_to_detjson(&candidate)).map_err(|e| e.to_string())?;
+                        let (candidate,small) = tuple_value::candidate_with_world_root(&value,&mut carrier_budget,contracts,references,catalog,true).map_err(|error| located(raw, pos + 1, &error))?;
+                        let projection = if value.get("type").and_then(JsonValue::as_str) == Some("compact_exact_v1") {
+                            compact_typed_integer_detjson(&candidate,&small)?
+                        } else if value.get("type").and_then(JsonValue::as_str)==Some("compact_nominal_v2") {
+                            // The nominal candidate has already verified its versioned physical bytes.
+                            SnapshotJsonOwner::clone_from_value(&value).into_parent_value()
+                        } else { resource_value_to_detjson(&candidate) };
+                        let canonical = serde_json::to_string(&projection).map_err(|e| e.to_string())?;
                         if raw.get(start..=pos) != Some(canonical.as_str()) {
                             return Err(located(raw, pos + 1, "위치형 저장은 정본 ASCII JSON이어야 합니다"));
                         }
@@ -850,6 +867,50 @@ pub(crate) fn registered_atom_from_detjson(
     })
 }
 
+/// The saved projection is distinct from the existing logical state/UI JSON.
+/// Whole container bodies are sealed when a nested exact carrier is present.
+pub(crate) fn contains_compact_exact(root: &ResourceValue) -> bool {
+    let mut pending = vec![root];
+    while let Some(value) = pending.pop() {
+        match value {
+            ResourceValue::RationalV1(_) | ResourceValue::IntegerV1(_) | ResourceValue::ExactUnitV1(_) => return true,
+            ResourceValue::List(items) | ResourceValue::Tuple { items, .. } => pending.extend(items),
+            ResourceValue::Set(items) | ResourceValue::Record { fields: items, .. } => pending.extend(items.values()),
+            ResourceValue::Map(entries) => pending.extend(entries.values().flat_map(|entry| [&entry.key,&entry.value])),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Structural projection of an already typed source value or decoded candidate.
+/// Admission of the marked positions still belongs to the source owner.
+pub(crate) fn compact_typed_integer_detjson(value: &ResourceValue, small: &std::collections::BTreeSet<usize>) -> Result<JsonValue,String> {
+    if small.is_empty() && !contains_compact_exact(value) { return Err("E_EXACT_COMPONENTS_SNAPSHOT: 정확수 저장값이 없습니다".into()); }
+    let bytes = value.encode_typed_saved_components(2_000_000, 2_000_000, 16_000_000, small)
+        .map_err(|error| format!("E_EXACT_COMPONENTS_SNAPSHOT: {error:?}"))?;
+    Ok(compact_component_projection(&bytes))
+}
+
+pub(crate) fn compact_nominal_detjson(value:&ResourceValue,small:&std::collections::BTreeSet<usize>,
+    bodies:&std::collections::BTreeMap<[u8;32],Vec<u8>>)->Result<JsonValue,String>{
+    if bodies.is_empty(){return Err("E_EXACT_COMPONENTS_SNAPSHOT: 명목 슬롯 저장값이 없습니다".into());}
+    let bytes=value.encode_typed_saved_components_with_nominals(2_000_000,2_000_000,16_000_000,small,Some(bodies))
+        .map_err(|error|format!("E_EXACT_COMPONENTS_SNAPSHOT: {error:?}"))?;
+    Ok(compact_nominal_projection(&bytes))
+}
+fn compact_nominal_projection(bytes:&[u8])->JsonValue{
+    let mut projection=compact_component_projection(bytes);
+    projection["type"]="compact_nominal_v2".into();
+    projection["version"]=2.into();
+    projection
+}
+fn compact_component_projection(bytes: &[u8]) -> JsonValue {
+    use sha2::{Digest,Sha256};
+    json!({"canonical_base64url":ddonirang_core::commit_canon::carrier_base64url(bytes),
+        "canonical_byte_length":bytes.len(),"canonical_sha256":hex::encode(Sha256::digest(&bytes)),
+        "resource_value_tag":format!("{:02x}",bytes[0]),"type":"compact_exact_v1","version":1})
+}
 pub fn resource_value_to_detjson(value: &ResourceValue) -> JsonValue {
     // F5-GA[WIRE_PROJECT_JOBS] Map jobs produce exactly two children per row; Record jobs produce types.len+fields.len children. Parent jobs run after those children and consume the same immutable counts, leaving one root result.
     enum Job<'a> {
@@ -959,6 +1020,13 @@ fn resource_value_leaf_to_detjson(value: &ResourceValue) -> JsonValue {
                 "canonical_byte_length":canonical.len(), "canonical_sha256":hex::encode(Sha256::digest(&canonical)),
                 "resource_value_tag":format!("{:02x}", canonical[0]),
                 "type":if matches!(value, ResourceValue::Binary64V1(_)) {"binary64_v1"} else {"exact_unit_v1"}, "version":1})
+        }
+        ResourceValue::IntegerV1(_) | ResourceValue::ExactNumberV1(_) => {
+            use sha2::{Digest, Sha256};
+            let mut canonical = Vec::new(); value.encode_canon(&mut canonical);
+            json!({"canonical_base64url":ddonirang_core::commit_canon::carrier_base64url(&canonical),
+                "canonical_byte_length":canonical.len(),"canonical_sha256":hex::encode(Sha256::digest(&canonical)),
+                "resource_value_tag":format!("{:02x}", canonical[0]),"type":if matches!(value, ResourceValue::ExactNumberV1(_)) {"exact_number_v1"} else {"integer_v1"},"version":match value { ResourceValue::ExactNumberV1(number)=>number.resource_version(), _=>1 }})
         }
         ResourceValue::Tuple { .. } | ResourceValue::RationalV1(_) => {
             use sha2::{Digest, Sha256};
@@ -1176,7 +1244,7 @@ fn resource_value_leaf_from_admitted_detjson(payload: &JsonValue, budget: &mut s
         "registered_atom_v1" => registered_atom_from_detjson(payload).map(|value|ResourceValue::RegisteredAtom(value.into())),
         "identity_reference_v1"=>reference_from_detjson(payload).map(|value|ResourceValue::IdentityReference(value.into())),
         "bytes_v1" => bytes_value::parse_bytes_v1(obj),
-        "tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1" => tuple_value::candidate_with_budget(payload,budget,contracts,references,catalog),
+        "tuple_v1" | "rational_v1" | "integer_v1" | "exact_number_v1" | "exact_unit_v1" | "binary64_v1" | "compact_exact_v1" | "compact_nominal_v2" => tuple_value::candidate_with_budget(payload,budget,contracts,references,catalog),
         "tensor_v1" => tensor_frame::transport_from_value(payload)
             .map(|v| ResourceValue::BasicTensorV1(v.saved_bytes()[1..].to_vec()))
             .map_err(|e| format!("Tensor 저장 투영 검증 실패: {e:?}")),
@@ -1302,7 +1370,7 @@ fn validate_record_wire_value(value: &JsonValue) -> Result<(), String> {
         "identity_reference_v1"=> &["type","profile_version","target_type_identity_hex","owner_space_identity_hex","target_identity_hex","generation_u64"],
         "registered_atom_v1" => &["type", "profile_version", "owner_registry_identity_hex", "registered_atom_identity_hex", "contract_profile", "contract_version", "contract_snapshot_identity_hex", "contract_sha256"],
         "bytes_v1" => &bytes_value::BYTES_FIELDS,
-        "tuple_v1" | "rational_v1" | "exact_unit_v1" | "binary64_v1" => &tuple_value::FIELDS,
+        "tuple_v1" | "rational_v1" | "integer_v1" | "exact_number_v1" | "exact_unit_v1" | "binary64_v1" | "compact_exact_v1" | "compact_nominal_v2" => &tuple_value::FIELDS,
         "none" => &["type"],
         "bool" | "string" | "handle" => &["type", "value"],
         "fixed64" => &["type", "raw_i64"],

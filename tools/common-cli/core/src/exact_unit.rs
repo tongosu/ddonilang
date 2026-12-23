@@ -1,6 +1,5 @@
-use crate::saved_rational::NormalizedRationalValueV1;
+use crate::saved_rational::{ExactDisplayIntent, NormalizedRationalValueV1};
 use crate::units::{UnitDim, UnitSpec};
-use ddonirang_numeric::exact_decimal::{within_exact_component_bits, V12_EXACT_COMPONENT_BITS};
 use num_rational::BigRational;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -10,7 +9,6 @@ pub enum ExactUnitError {
     DimensionMismatch { left: UnitDim, right: UnitDim },
     DimensionOverflow,
     DivisionByZero,
-    ValueLimit,
 }
 
 /// The canonical magnitude is exact and independent of the spelling or
@@ -26,24 +24,24 @@ impl ExactUnitValue {
     pub const RESOURCE_VERSION: u16 = 1;
 
     pub fn from_canonical(magnitude: BigRational, dim: UnitDim) -> Result<Self, ExactUnitError> {
-        if !within_exact_component_bits(&magnitude, V12_EXACT_COMPONENT_BITS) {
-            return Err(ExactUnitError::ValueLimit);
-        }
-        let (numerator, denominator) = magnitude.into_raw();
-        let magnitude = NormalizedRationalValueV1::from_parts(numerator, denominator)
-            .expect("a reduced BigRational has a nonzero denominator");
+        Self::from_canonical_with_intent(magnitude, dim, ExactDisplayIntent::Neutral)
+    }
+
+    pub fn from_canonical_with_intent(magnitude: BigRational, dim: UnitDim, intent: ExactDisplayIntent) -> Result<Self, ExactUnitError> {
+        let magnitude = NormalizedRationalValueV1::from_ratio_with_intent(magnitude, intent);
         Ok(Self { magnitude, dim })
     }
 
     pub fn from_saved(magnitude: Arc<NormalizedRationalValueV1>, dim: UnitDim) -> Result<Self, ExactUnitError> {
-        if !within_exact_component_bits(magnitude.ratio(), V12_EXACT_COMPONENT_BITS) {
-            return Err(ExactUnitError::ValueLimit);
-        }
         Ok(Self { magnitude, dim })
     }
 
     pub fn from_unit(magnitude: &BigRational, spec: UnitSpec) -> Result<Self, ExactUnitError> {
         Self::from_canonical(Self::canonical_magnitude(magnitude, spec), spec.dim)
+    }
+
+    pub fn from_unit_with_intent(magnitude: &BigRational, spec: UnitSpec, intent: ExactDisplayIntent) -> Result<Self, ExactUnitError> {
+        Self::from_canonical_with_intent(Self::canonical_magnitude(magnitude, spec), spec.dim, intent)
     }
 
     pub fn canonical_magnitude(magnitude: &BigRational, spec: UnitSpec) -> BigRational {
@@ -55,9 +53,6 @@ impl ExactUnitValue {
         self.require_dimension(spec.dim)?;
         let (scale, offset) = unit_transform(spec);
         let result = (self.magnitude() - offset) / scale;
-        if !within_exact_component_bits(&result, V12_EXACT_COMPONENT_BITS) {
-            return Err(ExactUnitError::ValueLimit);
-        }
         Ok(result)
     }
 
@@ -93,20 +88,26 @@ impl ExactUnitValue {
     pub fn dim(&self) -> UnitDim { self.dim }
     pub fn magnitude(&self) -> &BigRational { self.magnitude.ratio() }
     pub fn saved_magnitude(&self) -> &NormalizedRationalValueV1 { &self.magnitude }
+    pub fn with_display_intent(&self, intent: ExactDisplayIntent) -> Self {
+        Self { magnitude: self.magnitude.with_display_intent(intent), dim: self.dim }
+    }
 
     pub fn add(&self, other: &Self) -> Result<Self, ExactUnitError> {
         self.require_dimension(other.dim)?;
-        Self::from_canonical(self.magnitude() + other.magnitude(), self.dim)
+        Self::from_canonical_with_intent(self.magnitude() + other.magnitude(), self.dim,
+            self.magnitude.display_intent().combine(other.magnitude.display_intent(), false))
     }
 
     pub fn sub(&self, other: &Self) -> Result<Self, ExactUnitError> {
         self.require_dimension(other.dim)?;
-        Self::from_canonical(self.magnitude() - other.magnitude(), self.dim)
+        Self::from_canonical_with_intent(self.magnitude() - other.magnitude(), self.dim,
+            self.magnitude.display_intent().combine(other.magnitude.display_intent(), false))
     }
 
     pub fn mul(&self, other: &Self) -> Result<Self, ExactUnitError> {
         let dim = self.combine_dimensions(other.dim, i8::checked_add)?;
-        Self::from_canonical(self.magnitude() * other.magnitude(), dim)
+        Self::from_canonical_with_intent(self.magnitude() * other.magnitude(), dim,
+            self.magnitude.display_intent().combine(other.magnitude.display_intent(), false))
     }
 
     pub fn div(&self, other: &Self) -> Result<Self, ExactUnitError> {
@@ -114,7 +115,8 @@ impl ExactUnitValue {
             return Err(ExactUnitError::DivisionByZero);
         }
         let dim = self.combine_dimensions(other.dim, i8::checked_sub)?;
-        Self::from_canonical(self.magnitude() / other.magnitude(), dim)
+        Self::from_canonical_with_intent(self.magnitude() / other.magnitude(), dim,
+            self.magnitude.display_intent().combine(other.magnitude.display_intent(), true))
     }
 
     pub fn compare(&self, other: &Self) -> Result<Ordering, ExactUnitError> {
@@ -199,10 +201,10 @@ mod tests {
     }
 
     #[test]
-    fn arithmetic_bounds_reduced_magnitude_and_dimension_separately() {
+    fn arithmetic_preserves_large_exact_magnitude_and_bounds_dimension() {
         let tiny = ExactUnitValue::from_canonical(ratio(1, 10).pow(77), UnitDim::LENGTH).unwrap();
         let tenth = ExactUnitValue::from_canonical(ratio(1, 10), UnitDim::NONE).unwrap();
-        assert_eq!(tiny.mul(&tenth), Err(ExactUnitError::ValueLimit));
+        assert_eq!(tiny.mul(&tenth).unwrap().magnitude(), &ratio(1, 10).pow(78));
         assert_eq!(tiny.div(&tiny).unwrap().magnitude(), &ratio(1, 1));
         let dim = UnitDim::from_exponents([127, 0, 0, 0, 0, 0, 0, 0, 0]);
         let high_axis = ExactUnitValue::from_canonical(ratio(1, 1), dim).unwrap();

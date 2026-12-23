@@ -110,7 +110,7 @@ impl NativeGeneralRecordingCurrentV1{
         self.transport.revalidate(adapter).map_err(reject)?;
         let artifact=run.execution.export_continued_artifact_native_complete(&owned,revision,next)?;
         let world=crate::unit_wire::resumable_complete_state::encode_owned_world_candidate_with_source(
-            run.execution.world.world(),context.pesi().as_raw(),run.execution.next_tick,&owned).map_err(reject)?;
+            run.execution.world.world(),context.pesi().as_raw(),run.execution.next_tick,&owned,run.execution.runner.saved_tuple_restore_plan().as_ref()).map_err(reject)?;
         let frame=crate::unit_wire::check_complete_state_frame_v1(&world,context.pesi().as_raw()).map_err(reject)?;
         let next_bytes=attachment::check_bytes(artifact.as_bytes())?;
         let next_context=attachment::check_saved_revision_context_with_frame(&next_bytes,&owned,revision,next,frame)?;

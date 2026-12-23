@@ -1,0 +1,11 @@
+{
+ "course_id":"E3","scope":"first module: bounded single-seller linear demand, revenue decomposition, midpoint elasticity and separate costs",
+ "references":[
+  {"url":"https://openstax.org/books/principles-economics-3e/pages/5-1-price-elasticity-of-demand-and-price-elasticity-of-supply","title":"Principles of Economics 3e, 5.1","used_for":"midpoint method; magnitude classification; not slope","accessed":"2026-10-30"},
+  {"url":"https://openstax.org/books/principles-economics-3e/pages/5-3-elasticity-and-pricing","title":"Principles of Economics 3e, 5.3","used_for":"price, quantity and revenue relationship","accessed":"2026-10-30"}
+ ],
+ "rights":"Linked public pages read with Owner permission. No textbook prose, examples, images, scans or source-file downloads reproduced. Lesson prose, DDN, model examples and diagrams newly authored; external source policy is not blanket reuse clearance.",
+ "legacy_candidates":["elem_econ_discount","high_econ_elasticity","ssot_edu_econ_e001_05_elasticity_along_demand","ssot_edu_econ_e010_02_total_revenue_q_tr","ssot_edu_econ_e011_01_price_elasticity_p_absE","ssot_edu_econ_e011_02_total_revenue_p_TR"],
+ "legacy_status":"candidate lineage only; previous graphs not imported as validated models",
+ "official_curriculum_alignment":"OPEN","empirical_estimation":false,"investment_or_pricing_advice":false,"Human":"NOT_RUN"
+}

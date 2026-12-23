@@ -118,6 +118,7 @@ impl Parser {
         &self,
         program: &CanonProgram,
         names: &NameResolutionFacts,
+        authored_item_count: usize,
     ) -> Result<(), ParseError> {
         let mut writes_to_result: HashSet<_> = names.uses().iter().filter_map(|site| {
             let BindingState::Final(key) = *site.state() else { return None };
@@ -127,19 +128,34 @@ impl Parser {
         // ForEach intentionally keeps its lexical facts opaque to ordinary
         // name resolution. Use the parser's checked assignment-site owner.
         writes_to_result.extend(self.result_place_writes.iter().copied());
-        let check = ResultTerminalCheck { writes_to_result };
-        for TopLevelItem::SeedDef(seed) in &program.items {
+        let boolean_constants = names.uses().iter().filter_map(|site| {
+            if !matches!(site.state(), BindingState::Unresolved(crate::name_resolution::Issue::UnknownName)) {
+                return None;
+            }
+            match site.spelling() {
+                "참" => Some((site.node(), true)),
+                "거짓" => Some((site.node(), false)),
+                _ => None,
+            }
+        }).collect();
+        let check = ResultTerminalCheck { writes_to_result, boolean_constants };
+        for TopLevelItem::SeedDef(seed) in program.items.iter().take(authored_item_count) {
             if seed.result_type.is_some() {
                 if let Some(body) = &seed.body {
                     let exits = check.body(body, false)?;
                     if seed.seed_kind == SeedKind::Semssi && seed.proof_header.is_none() {
-                        if let Some(span) = exits.for_each_gap.filter(|_| exits.next == Some(false)) {
-                            let end = program.origin.source.get(span.start..span.end)
-                                .map_or(span.end, |header| span.start + header.trim_end().len());
+                        if exits.next == Some(false) {
+                            let (span, reason) = if let Some(span) = exits.loop_gap {
+                                let end = program.origin.source.get(span.start..span.end)
+                                    .map_or(span.end, |header| span.start + header.trim_end().len());
+                                (Span::new(span.start, end), "반복이 0회면")
+                            } else {
+                                (exits.missing_span.unwrap_or(body.span), "이 경로는")
+                            };
                             return Err(ParseError {
-                                span: Span::new(span.start, end),
+                                span,
                                 message: format!(
-                                    "E_RESULTPLACE_DEFINITE_ASSIGNMENT_REQUIRED: 반복이 0회면 '{}' 결과 자리를 채우지 않고 정상 종료할 수 있습니다",
+                                    "E_RESULTPLACE_DEFINITE_ASSIGNMENT_REQUIRED: {reason} '{}' 결과 자리를 채우지 않고 정상 종료할 수 있습니다",
                                     seed.canonical_name
                                 ),
                             });
@@ -157,7 +173,8 @@ struct ResultExits {
     next: Option<bool>,
     break_loop: Option<bool>,
     wrote_result: bool,
-    for_each_gap: Option<Span>,
+    loop_gap: Option<Span>,
+    missing_span: Option<Span>,
 }
 
 impl ResultExits {
@@ -170,7 +187,8 @@ impl ResultExits {
             next: meet_assignment(self.next, other.next),
             break_loop: meet_assignment(self.break_loop, other.break_loop),
             wrote_result: self.wrote_result || other.wrote_result,
-            for_each_gap: self.for_each_gap.or(other.for_each_gap),
+            loop_gap: self.loop_gap.or(other.loop_gap),
+            missing_span: self.missing_span.or(other.missing_span),
         }
     }
 }
@@ -185,9 +203,23 @@ fn meet_assignment(left: Option<bool>, right: Option<bool>) -> Option<bool> {
 
 struct ResultTerminalCheck {
     writes_to_result: HashSet<crate::ast::NodeId>,
+    boolean_constants: std::collections::HashMap<crate::ast::NodeId, bool>,
 }
 
 impl ResultTerminalCheck {
+    fn constant_condition(&self, expression: &Expr) -> Option<bool> {
+        match &expression.kind {
+            ExprKind::Literal(Literal::Bool(value)) => Some(*value),
+            ExprKind::Var(_) => self.boolean_constants.get(&expression.id).copied(),
+            ExprKind::Eval { thunk, mode: crate::ast::ThunkEvalMode::Bool } => {
+                let ExprKind::Thunk(body) = &thunk.kind else { return None };
+                let [Stmt::Expr { expr, .. }] = body.stmts.as_slice() else { return None };
+                self.constant_condition(expr)
+            },
+            _ => None,
+        }
+    }
+
     fn body(&self, body: &Body, assigned: bool) -> Result<ResultExits, ParseError> {
         let mut exits = ResultExits::continuing(assigned);
         for statement in &body.stmts {
@@ -196,9 +228,16 @@ impl ResultTerminalCheck {
             exits.next = next.next;
             exits.break_loop = meet_assignment(exits.break_loop, next.break_loop);
             exits.wrote_result |= next.wrote_result;
-            exits.for_each_gap = if exits.next == Some(false) {
-                exits.for_each_gap.or(next.for_each_gap)
-            } else { None };
+            if exits.next == Some(false) {
+                exits.loop_gap = exits.loop_gap.or(next.loop_gap);
+                exits.missing_span = next.missing_span.or(exits.missing_span);
+            } else {
+                exits.loop_gap = None;
+                exits.missing_span = None;
+            }
+        }
+        if exits.next == Some(false) && exits.missing_span.is_none() {
+            exits.missing_span = Some(body.span);
         }
         Ok(exits)
     }
@@ -218,59 +257,180 @@ impl ResultTerminalCheck {
             Stmt::Mutate { target, deferred: false, keep_on_failure: None, .. }
             | Stmt::ResultFlow { destination: target, .. } if self.writes_to_result.contains(&target.id) =>
                 ResultExits { wrote_result: true, ..ResultExits::continuing(true) },
-            Stmt::If { condition, then_body, else_body, .. } => match &condition.kind {
-                ExprKind::Literal(Literal::Bool(true)) => self.body(then_body, assigned)?,
-                ExprKind::Literal(Literal::Bool(false)) => self.optional_body(else_body.as_ref(), assigned)?,
-                _ => self.body(then_body, assigned)?
-                    .alternatives(self.optional_body(else_body.as_ref(), assigned)?),
+            Stmt::If { span, condition, then_body, else_body, .. } => {
+                let mut exits = match self.constant_condition(condition) {
+                    Some(true) => self.body(then_body, assigned)?,
+                    Some(false) => self.optional_body(else_body.as_ref(), assigned)?,
+                    _ => self.body(then_body, assigned)?
+                        .alternatives(self.optional_body(else_body.as_ref(), assigned)?),
+                };
+                if exits.next == Some(false) && exits.missing_span.is_none() {
+                    exits.missing_span = Some(*span);
+                }
+                exits
             },
             Stmt::Choose { branches, else_body, .. } => {
-                let mut exits = self.body(else_body, assigned)?;
-                for branch in branches {
-                    exits = exits.alternatives(self.body(&branch.body, assigned)?);
-                }
-                exits
-            }
-            Stmt::SumMatch { arms, default_body, .. } => {
                 let mut exits = ResultExits::default();
-                for arm in arms {
-                    exits = exits.alternatives(self.body(&arm.body, assigned)?);
+                for branch in branches {
+                    if self.constant_condition(&branch.condition) == Some(false) {
+                        continue;
+                    }
+                    exits = exits.alternatives(self.body(&branch.body, assigned)?);
+                    if self.constant_condition(&branch.condition) == Some(true) {
+                        return Ok(exits);
+                    }
                 }
-                if let Some(body) = default_body {
-                    exits = exits.alternatives(self.body(body, assigned)?);
+                exits.alternatives(self.body(else_body, assigned)?)
+            }
+            Stmt::SumMatch { subject, arms, default_body, .. } => {
+                if let ExprKind::SumBranchValue { owner, branch, .. } = &subject.kind {
+                    if let Some(arm) = arms.iter().find(|arm| arm.owner == *owner && arm.branch == *branch) {
+                        self.body(&arm.body, assigned)?
+                    } else if let Some(body) = default_body {
+                        self.body(body, assigned)?
+                    } else {
+                        ResultExits::default()
+                    }
+                } else {
+                    let mut exits = ResultExits::default();
+                    for arm in arms {
+                        exits = exits.alternatives(self.body(&arm.body, assigned)?);
+                    }
+                    if let Some(body) = default_body {
+                        exits = exits.alternatives(self.body(body, assigned)?);
+                    }
+                    exits
                 }
-                exits
             }
             Stmt::Repeat { body, .. } => {
                 let body = self.body(body, assigned)?;
                 ResultExits { next: body.break_loop, wrote_result: body.wrote_result,
                     ..ResultExits::default() }
             }
-            Stmt::While { body, .. } => {
-                let body = self.body(body, assigned)?;
-                ResultExits { wrote_result: body.wrote_result, ..ResultExits::continuing(assigned) }
+            Stmt::While { span, condition, body, .. } => {
+                // Only a literal true condition rules out the zero-entry edge.
+                // A nonempty iteration is not proved from call-site values.
+                if (self.constant_condition(condition) == Some(false)) {
+                    ResultExits { loop_gap: (!assigned).then(|| Span::new(span.start, body.span.start)),
+                        ..ResultExits::continuing(assigned) }
+                } else {
+                    let body_exits = self.body(body, assigned)?;
+                    let always_enters = (self.constant_condition(condition) == Some(true));
+                    let next = if always_enters { body_exits.break_loop }
+                        else { meet_assignment(Some(assigned), body_exits.break_loop) };
+                    let loop_gap = (!always_enters && !assigned && body_exits.wrote_result)
+                        .then(|| Span::new(span.start, body.span.start));
+                    ResultExits { next, wrote_result: body_exits.wrote_result, loop_gap, ..ResultExits::default() }
+                }
             }
             Stmt::ForEach { span, body, .. } => {
                 let body_exits = self.body(body, assigned)?;
                 // Even when this call supplies a nonempty collection, the
                 // callable's result cannot depend on entering the repetition.
-                let for_each_gap = (!assigned && body_exits.wrote_result)
+                let loop_gap = (!assigned && body_exits.wrote_result)
                     .then(|| Span::new(span.start, body.span.start));
-                ResultExits { wrote_result: body_exits.wrote_result, for_each_gap,
+                ResultExits { wrote_result: body_exits.wrote_result, loop_gap,
                     ..ResultExits::continuing(assigned) }
             }
+            Stmt::Try { mode: crate::ast::TryMode::Recovery { .. }, body, .. } =>
+                ResultExits::continuing(assigned).alternatives(self.body(body, assigned)?),
             Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::Try { body, .. } => self.body(body, assigned)?,
-            Stmt::Contract { then_body, else_body, .. } =>
-                self.optional_body(then_body.as_ref(), assigned)?.alternatives(self.body(else_body, assigned)?),
+            Stmt::Contract { kind, mode, condition, then_body, else_body, .. } => {
+                use crate::ast::{ContractKind, ContractMode};
+                let literal = self.constant_condition(condition);
+                let mut exits = ResultExits::default();
+                if literal != Some(false) {
+                    exits = self.optional_body(then_body.as_ref(), assigned)?;
+                }
+                if literal != Some(true) {
+                    let mut failure = self.body(else_body, assigned)?;
+                    if let Some(on_entry) = failure.next {
+                        let mut continuation = ResultExits::default();
+                        if *mode == ContractMode::Alert {
+                            continuation = ResultExits::continuing(on_entry);
+                        }
+                        // A failed postcondition can recover and then run its
+                        // success body. A failed precondition cannot do that.
+                        if *kind == ContractKind::Post && literal != Some(false) {
+                            continuation = continuation.alternatives(
+                                self.optional_body(then_body.as_ref(), on_entry)?,
+                            );
+                        }
+                        failure.next = continuation.next;
+                        failure.break_loop = meet_assignment(failure.break_loop, continuation.break_loop);
+                        failure.wrote_result |= continuation.wrote_result;
+                        if failure.next == Some(false) {
+                            failure.loop_gap = failure.loop_gap.or(continuation.loop_gap);
+                            failure.missing_span = continuation.missing_span.or(failure.missing_span);
+                        } else {
+                            failure.loop_gap = None;
+                            failure.missing_span = None;
+                        }
+                    }
+                    exits = exits.alternatives(failure);
+                }
+                exits
+            },
             Stmt::Hook { body, .. } | Stmt::HookWhenBecomes { body, .. } | Stmt::HookWhile { body, .. }
             | Stmt::LifecycleBlock { body, .. } =>
                 ResultExits::continuing(assigned).alternatives(self.body(body, assigned)?),
-            Stmt::Guard { body, .. } => {
-                let body = self.body(body, assigned)?;
-                ResultExits { wrote_result: body.wrote_result, ..ResultExits::continuing(assigned) }
+            Stmt::Guard { condition, body, .. } => {
+                if (self.constant_condition(condition) == Some(false)) {
+                    ResultExits::continuing(assigned)
+                } else {
+                    let body = self.body(body, assigned)?;
+                    // The guard-rejected execution cannot publish a callable result.
+                    let next = (!(self.constant_condition(condition) == Some(true)))
+                        .then_some(assigned);
+                    ResultExits { wrote_result: body.wrote_result, next, ..ResultExits::default() }
+                }
             }
             _ => ResultExits::continuing(assigned),
         };
         Ok(exits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{parse_v25_with_mode, parser::ParseMode};
+
+    fn check(body: &str) -> Result<(), String> {
+        let source = format!("(물:바른수) 보낼몫:바른수:셈씨 := {{ {body} }}.");
+        parse_v25_with_mode(&source, "result.ddn", ParseMode::Strict)
+            .map(|_| ())
+            .map_err(|error| error.message.to_string())
+    }
+
+    #[test]
+    fn ordinary_callable_requires_result_on_every_normal_exit() {
+        for body in [
+            "{ 물 >= 5 }이면 { 3 -> 보낼몫. }.",
+            "{ 물 >= 5 }이면 { 3 -> 보낼몫. } 아니면 { 1 -> 기록값. }.",
+            "{ 물 < 0 }인 동안 { 1 -> 보낼몫. 그침. }.",
+            "{ 거짓 }인 동안 { 1 -> 보낼몫. }.",
+            "(집수) 차림[1,2]에 대해 { 집수 -> 보낼몫. }.",
+            "1 -> 기록값.",
+        ] {
+            let error = check(body).unwrap_err();
+            assert!(error.contains("E_RESULTPLACE_DEFINITE_ASSIGNMENT_REQUIRED"), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn normal_exit_joins_preserve_result_and_skip_unreachable_paths() {
+        for body in [
+            "{ 물 >= 5 }이면 { 3 -> 보낼몫. } 아니면 { 0 -> 보낼몫. }.",
+            "0 -> 보낼몫. { 물 >= 5 }이면 { 3 -> 보낼몫. }.",
+            "{ 물 >= 5 }이면 { 3 -> 보낼몫. }. 0 -> 보낼몫.",
+            "{ 참 }이면 { 3 -> 보낼몫. } 아니면 { 마침. }.",
+            "{ 거짓 }인 동안 { 마침. }. 2 -> 보낼몫.",
+            "{ 참 }인 동안 { 1 -> 보낼몫. 그침. }.",
+            "0 -> 보낼몫. 마침. 3 -> 보낼몫.",
+        ] {
+            assert!(check(body).is_ok(), "{body}: {:?}", check(body));
+        }
+        assert!(check("{ 물 >= 5 }이면 { 마침. }. 0 -> 보낼몫.")
+            .unwrap_err().contains("E_RESULTPLACE_TERMINAL_UNASSIGNED"));
     }
 }

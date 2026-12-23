@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중급 2장 | 가게 장사</title>
+<style>
+body { max-width: 42rem; margin: auto; padding: 1rem; color: #192722; background: #fff; font: 1rem/1.7 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; line-height: 1.3; }
+h2 { font-size: 1.15rem; }
+textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+a { color: #075455; text-underline-offset: .2em; }
+code { overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius: 4px; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+th,td { padding: .2rem; border: 1px solid #b9c9c1; text-align: left; overflow-wrap: anywhere; }
+td input { width: 100%; box-sizing: border-box; font: inherit; }
+</style>
+<main>
+<h1>가게 장사: 가격을 올리면 더 벌까?</h1>
+<section id="chapter-goal">
+<h2>이 장에서 만드는 것</h2>
+<p>가격 하나를 넣으면 판매량, 매출, 총비용, 이익이 차례로 나오는 원문을 만듭니다. 가격이나 개당 비용 하나만 바꿔 네 값이 어떻게 따라 바뀌는지 봅니다.</p>
+<pre><code>채비 { 가격:셈수 := 3.0. 개당비용:셈수 := 1.0. }.
+(가격:셈수) 판매량:셈수:셈씨 := { 판매량 &lt;- 12.0 - 2.0 * 가격. }.
+판매량 &lt;- (가격) 판매량.
+매출 &lt;- 가격 * 판매량.
+총비용 &lt;- 개당비용 * 판매량 + 4.0.
+이익 &lt;- 매출 - 총비용.
+판매량 보여주기.
+매출 보여주기.
+총비용 보여주기.
+이익 보여주기.</code></pre>
+<p>실행 결과: <samp>6, 18, 10, 8</samp></p>
+<p>네 값은 판매량, 매출, 총비용, 이익 순서입니다. 실습 원문의 <code>비교가격</code>과 <code>비교개당비용</code>이 이 원문의 <code>가격</code>과 <code>개당비용</code>입니다.</p>
+</section>
+<section id="chapter-steps">
+<h2>단계별 풀이</h2>
+<h3>1단계. 가격으로 판매량 구하기</h3>
+<pre><code>(가격:셈수) 판매량:셈수:셈씨 := { 판매량 &lt;- 12.0 - 2.0 * 가격. }.
+(3.0) 판매량 보여주기.
+(5.0) 판매량 보여주기.</code></pre>
+<p>실행 결과: <samp>6, 2</samp></p>
+<p>셈씨 <code>판매량</code>은 가격을 받아 <code>12.0 - 2.0 * 가격</code>을 돌려줍니다. 가격이 1 오르면 판매량은 2 줄어듭니다. 가격 3이면 6개, 가격 5이면 2개입니다.</p>
+<h3>2단계. 앞의 값으로 다음 값 구하기</h3>
+<p>위 원문에서 매출은 가격×판매량, 총비용은 개당비용×판매량에 고정비 4를 더한 값, 이익은 매출−총비용입니다. 한 줄이 앞 줄의 이름을 읽으므로 위에서 아래로 차례대로 계산됩니다.</p>
+<h3>3단계. 가격만 5로 올리기</h3>
+<pre><code>채비 { 가격:셈수 := 5.0. 개당비용:셈수 := 1.0. }.
+(가격:셈수) 판매량:셈수:셈씨 := { 판매량 &lt;- 12.0 - 2.0 * 가격. }.
+판매량 &lt;- (가격) 판매량.
+매출 &lt;- 가격 * 판매량.
+총비용 &lt;- 개당비용 * 판매량 + 4.0.
+이익 &lt;- 매출 - 총비용.
+판매량 보여주기.
+매출 보여주기.
+총비용 보여주기.
+이익 보여주기.</code></pre>
+<p>실행 결과: <samp>2, 10, 6, 4</samp></p>
+<p>가격은 올랐지만 판매량이 6에서 2로 줄어 매출이 18에서 10으로 줄었습니다. 이익도 8에서 4로 줄었습니다.</p>
+<h3>4단계. 가격은 3으로 두고 개당 비용만 2로 올리기</h3>
+<pre><code>채비 { 가격:셈수 := 3.0. 개당비용:셈수 := 2.0. }.
+(가격:셈수) 판매량:셈수:셈씨 := { 판매량 &lt;- 12.0 - 2.0 * 가격. }.
+판매량 &lt;- (가격) 판매량.
+매출 &lt;- 가격 * 판매량.
+총비용 &lt;- 개당비용 * 판매량 + 4.0.
+이익 &lt;- 매출 - 총비용.
+판매량 보여주기.
+매출 보여주기.
+총비용 보여주기.
+이익 보여주기.</code></pre>
+<p>실행 결과: <samp>6, 18, 16, 2</samp></p>
+<p>판매량과 매출은 가격만 읽으므로 그대로입니다. 총비용은 한 개마다 1씩, 6개면 6 늘어 16이 되고, 이익은 6 줄어 2가 됩니다.</p>
+</section>
+<section id="chapter-think">
+<h2>생각해 볼 것</h2>
+<ol>
+<li>가격이 오르는데 매출이 줄 수 있는 까닭을 판매량의 변화로 설명해 보세요.</li>
+<li>가격을 4로 두면 네 값은 어떻게 될까요? 가격 3일 때와 이익을 견줘 보세요.</li>
+<li>가격을 6으로 두면 판매량은 0입니다. 그래도 이익이 0이 아닌 까닭은 무엇일까요?</li>
+</ol>
+</section>
+<p>가상 가게는 손님이 원하는 수량을 모두 판매합니다. 가격과 비용에는 같은 가상 화폐 단위를 씁니다. 개당 비용은 1, 판매량에 관계없이 드는 고정비는 4입니다.</p>
+<h2>예측</h2>
+<p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>
+<label for="prediction">B의 가격을 3에서 5로 올리면 판매량, 매출, 이익은 각각 어떻게 달라질까요?</label>
+<textarea id="prediction" rows="3"></textarea>
+<h2>가격만 바꿔 비교</h2>
+<p><a id="project" href="../inquiry_courses/revenue_e3_r1/index.html?view=student" target="_blank" rel="noopener">셈그림 매출 실습 열기</a></p>
+<ol>
+<li>실습 탭에서 <strong>계산</strong>을 눌러 B의 값들을 읽습니다.</li>
+<li><code>비교가격</code>의 <code>3.0</code>만 <code>5.0</code>으로 바꿉니다. <code>비교개당비용</code>은 그대로 두고 다시 <strong>계산</strong>합니다.</li>
+<li>실습 탭을 닫고 먼저 열어 둔 이 활동지로 돌아오세요. 표의 두 행에는 기준 A가 아니라 각 실행에서 본 B의 값만 적습니다. 실습 화면의 ‘매출 변화’는 기준 A와 현재 B의 차이입니다. 여기서 묻는 두 B의 차이는 아래 두 행의 매출을 직접 비교해 구합니다.</li>
+</ol>
+<table>
+<thead><tr><th scope="col">B 가격</th><th scope="col">판매량</th><th scope="col">매출</th><th scope="col">총비용</th><th scope="col">이익</th></tr></thead>
+<tbody>
+<tr><th scope="row">3</th><td><input id="q3" aria-label="가격 3의 판매량" inputmode="numeric"></td><td><input id="r3" aria-label="가격 3의 매출" inputmode="numeric"></td><td><input id="c3" aria-label="가격 3의 총비용" inputmode="numeric"></td><td><input id="p3" aria-label="가격 3의 이익" inputmode="numeric"></td></tr>
+<tr><th scope="row">5</th><td><input id="q5" aria-label="가격 5의 판매량" inputmode="numeric"></td><td><input id="r5" aria-label="가격 5의 매출" inputmode="numeric"></td><td><input id="c5" aria-label="가격 5의 총비용" inputmode="numeric"></td><td><input id="p5" aria-label="가격 5의 이익" inputmode="numeric"></td></tr>
+</tbody>
+</table>
+<h2>설명과 새 경우</h2>
+<p class="activity-guide">예측과 실제가 같았는지, 달랐다면 왜인지 자기 말로 적습니다. 이어서 조건을 하나 더 바꾼 새 경우를 풀어 봅니다.</p>
+<label for="explanation">가격이 오르는데도 매출이 줄 수 있는 까닭은 무엇인가요? 이제 가격을 3으로 되돌리고 개당 비용만 1에서 2로 높인다고 가정하세요. 판매량·매출·총비용·이익 중 무엇이 달라질지 먼저 예상하세요.</label>
+<textarea id="explanation" rows="3"></textarea>
+<p>실습을 다시 열어 <code>비교가격</code>은 <code>3.0</code>으로 두고 <code>비교개당비용</code>만 <code>2.0</code>으로 바꿔 <strong>계산</strong>합니다. 표의 가격 3 행과 같은 가격이므로, 차이는 가격이 아니라 개당 비용을 바꾼 결과입니다.</p>
+<label for="cost-result">B의 실제 판매량·매출·총비용·이익을 적고, 예측과 비교하세요. 판매 한 개마다 늘어난 비용과 고정비 4가 비교에 어떻게 쓰였나요?</label>
+<textarea id="cost-result" rows="3"></textarea>
+<p>기록은 이 탭을 열어 둔 동안만 남습니다.</p>
+</main>

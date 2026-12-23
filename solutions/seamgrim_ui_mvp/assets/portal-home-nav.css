@@ -1,0 +1,13 @@
+nav.portal-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  margin-block: .75rem;
+}
+
+nav.portal-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: .25rem;
+}

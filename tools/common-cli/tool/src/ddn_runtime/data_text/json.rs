@@ -123,8 +123,8 @@ fn encode(
             out.push(atom("참거짓", "", *value, integer(0)));
             JsonShape::Boolean
         }
-        Value::Fixed64(value) if value.raw_i64() & 0xffff_ffff == 0 => {
-            out.push(atom("바른수", "", false, Value::Fixed64(*value)));
+        value if data_text_integer(value) => {
+            out.push(atom("바른수", "", false, value.clone()));
             JsonShape::Integer
         }
         Value::Pack(members) | Value::Record {fields: members, ..} => {
@@ -176,7 +176,7 @@ fn decode(
         }
         JsonShape::Boolean => item.get("논값").filter(|v| matches!(v, Value::Bool(_)))
             .ok_or_else(|| protocol("JSON 참거짓 조각이 잘못됐습니다"))?.clone(),
-        JsonShape::Integer => item.get("수값").filter(|v| matches!(v, Value::Fixed64(_)))
+        JsonShape::Integer => item.get("수값").filter(|v| data_text_integer(v))
             .ok_or_else(|| protocol("JSON 정수 조각이 잘못됐습니다"))?.clone(),
         JsonShape::Object(schema, identity) => {
             let mut members = BTreeMap::new();

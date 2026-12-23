@@ -3,6 +3,7 @@
 //! 벽시계, 호스트 부하, FPS는 이 모듈의 입력이 아니다. RD186 slice 한도는
 //! 영수증에 계측만 하고, sealed continuation이 생기기 전까지 집행하지 않는다.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -18,6 +19,17 @@ use sha2::{Digest, Sha256};
 pub const WORK_COST_SCHEMA: &str = "ddonirang.work_cost.v1-candidate";
 pub const STANDARD_LIMIT_SCHEMA: &str = "ddonirang.standard_limit.v1-candidate";
 pub const WORK_COST_BASE_DISPATCH: u64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCostTableIdentity {
+    pub revision: u32,
+    pub content_sha256: &'static str,
+}
+
+pub const WORK_COST_TABLE: WorkCostTableIdentity = WorkCostTableIdentity {
+    revision: 73,
+    content_sha256: env!("DDN_WORK_COST_TABLE_SHA256"),
+};
 
 pub const E_WORK_COST_REGISTRY_MISSING_CANDIDATE: &str = "E_WORK_COST_REGISTRY_MISSING_CANDIDATE";
 pub const E_WORK_COST_OVERFLOW_CANDIDATE: &str = "E_WORK_COST_OVERFLOW_CANDIDATE";
@@ -48,7 +60,7 @@ pub struct StandardResourceLimitsV1 {
 impl StandardResourceLimitsV1 {
     pub const CANDIDATE: Self = Self {
         slice_committed_madi: 100_000,
-        slice_work_cost: 100_000_000,
+        slice_work_cost: ddonirang_numeric::exact_decimal::STANDARD_EXACT_MATERIALIZATION_WORK,
         slice_solver_evaluations: 1_000_000,
         slice_external_events: 100_000,
         call_depth: 512,
@@ -85,10 +97,108 @@ pub struct WorkCostCounters {
     pub replay_capsule_bytes: u64,
 }
 
+/// Baseline for a live execution slice. Renewing it does not reset any of
+/// the meter's cumulative protections or its receipt counters.
+pub(crate) struct WorkSliceBudget {
+    start: Cell<[u64; 4]>,
+    max: [u64; 4],
+    renewals: Cell<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorkSlicePosition {
+    pub(crate) start: [u64; 4],
+    pub(crate) renewals: u64,
+}
+
+impl WorkSliceBudget {
+    fn slice_counters(counters: &WorkCostCounters) -> [u64; 4] {
+        [counters.committed_madi, counters.work_cost, counters.solver_evaluations, counters.external_events]
+    }
+
+    fn slice_limits(limits: StandardResourceLimitsV1) -> [u64; 4] {
+        [limits.slice_committed_madi, limits.slice_work_cost,
+            limits.slice_solver_evaluations, limits.slice_external_events]
+    }
+
+    fn from_position(position: WorkSlicePosition, meter: &WorkCostMeter) -> Self {
+        Self {
+            start: Cell::new(position.start),
+            max: Self::slice_limits(meter.limits),
+            renewals: Cell::new(position.renewals),
+        }
+    }
+
+    pub(crate) fn begin(meter: &WorkCostMeter) -> Self {
+        Self::from_position(WorkSlicePosition {
+            start: Self::slice_counters(&meter.counters), renewals: 0,
+        }, meter)
+    }
+
+    pub(crate) fn restore_paused(position: WorkSlicePosition, meter: &WorkCostMeter) -> Option<Self> {
+        let budget = Self::from_position(position, meter);
+        budget.paused_position(meter)?;
+        Some(budget)
+    }
+
+    pub(crate) fn paused_position(&self, meter: &WorkCostMeter) -> Option<WorkSlicePosition> {
+        self.validate_live_execution(meter).ok()?;
+        self.reached(meter).then(|| WorkSlicePosition {
+            start: self.start.get(), renewals: self.renewals.get(),
+        })
+    }
+
+    pub(crate) fn reached(&self, meter: &WorkCostMeter) -> bool {
+        Self::slice_counters(&meter.counters).into_iter().zip(self.start.get()).zip(self.max)
+            .any(|((current, start), max)| current.saturating_sub(start) >= max)
+    }
+
+    pub(crate) fn remaining_work(&self, meter: &WorkCostMeter) -> u64 {
+        if self.reached(meter) { return 0; }
+        self.max[1].saturating_sub(meter.counters.work_cost.saturating_sub(self.start.get()[1]))
+    }
+
+    pub(crate) fn validate_live_execution(&self, meter: &WorkCostMeter) -> Result<(), WorkCostFailure> {
+        let axes = ["slice_committed_madi", "slice_work_cost", "slice_solver_evaluations", "slice_external_events"];
+        let current = Self::slice_counters(&meter.counters);
+        let start = self.start.get();
+        let admitted = Self::slice_limits(meter.limits);
+        for (index, axis) in axes.into_iter().enumerate() {
+            let max = self.max[index];
+            let admitted = admitted[index];
+            if max == 0 {
+                return Err(meter.failure(E_STANDARD_RESOURCE_PREFLIGHT_REJECTED_CANDIDATE, axis, 0, Some(0)));
+            }
+            if max != admitted {
+                return Err(meter.failure(E_STANDARD_RESOURCE_PREFLIGHT_REJECTED_CANDIDATE, axis, max, Some(admitted)));
+            }
+            if start[index] > current[index] {
+                return Err(meter.failure(E_STANDARD_RESOURCE_PREFLIGHT_REJECTED_CANDIDATE, axis, start[index], Some(current[index])));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resume_verified(&self, sealed: Self, meter: &WorkCostMeter) {
+        self.renewals.set(sealed.renewals.get());
+        self.renew(meter);
+    }
+
+    pub(crate) fn renew(&self, meter: &WorkCostMeter) {
+        self.start.set(Self::slice_counters(&meter.counters));
+        self.renewals.set(self.renewals.get().saturating_add(1));
+    }
+
+    pub(crate) fn renewals(&self) -> u64 {
+        self.renewals.get()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkCostReceipt {
     pub schema: &'static str,
     pub standard_limit_schema: &'static str,
+    pub cost_table: WorkCostTableIdentity,
     pub counters: WorkCostCounters,
     pub limits: StandardResourceLimitsV1,
     pub slice_limits_enforced: bool,
@@ -129,6 +239,7 @@ pub struct WorkCostMeter {
     counters: WorkCostCounters,
     limits: StandardResourceLimitsV1,
     rd206_resource_capability: bool,
+    slice_limits_enforced: bool,
 }
 
 impl Default for WorkCostMeter {
@@ -143,6 +254,7 @@ impl WorkCostMeter {
             counters: WorkCostCounters::default(),
             limits,
             rd206_resource_capability: false,
+            slice_limits_enforced: false,
         }
     }
 
@@ -150,12 +262,22 @@ impl WorkCostMeter {
         counters: WorkCostCounters,
         limits: StandardResourceLimitsV1,
         rd206_resource_capability: bool,
+        slice_limits_enforced: bool,
     ) -> Self {
         Self {
             counters,
             limits,
             rd206_resource_capability,
+            slice_limits_enforced,
         }
+    }
+
+    /// Only the execution owner installs an admitted slice on its actual meter.
+    /// A standalone counter, preflight, or unstarted execution remains false.
+    pub(crate) fn admit_work_slice(&mut self, budget: &WorkSliceBudget) -> Result<(), WorkCostFailure> {
+        budget.validate_live_execution(self)?;
+        self.slice_limits_enforced = true;
+        Ok(())
     }
 
     /// RD-206의 표준 profile 제품 경로가 이 meter를 공통 WorkCostV1 owner로
@@ -164,13 +286,24 @@ impl WorkCostMeter {
         self.rd206_resource_capability = true;
     }
 
+    /// A fresh explicit run retains its admitted source and limits, not the
+    /// counters accumulated by the previous run or a partially prepared madi.
+    pub(crate) fn reset_for_new_run(&mut self) {
+        self.counters = WorkCostCounters {
+            sealed_input_bytes: self.counters.sealed_input_bytes,
+            ..WorkCostCounters::default()
+        };
+        self.slice_limits_enforced = false;
+    }
+
     pub fn receipt(&self) -> WorkCostReceipt {
         WorkCostReceipt {
             schema: WORK_COST_SCHEMA,
             standard_limit_schema: STANDARD_LIMIT_SCHEMA,
+            cost_table: WORK_COST_TABLE,
             counters: self.counters.clone(),
             limits: self.limits,
-            slice_limits_enforced: false,
+            slice_limits_enforced: self.slice_limits_enforced,
             continuation_present: false,
             semantic_memory_limit_present: false,
             independent_result_row_limit_present: false,
@@ -265,7 +398,11 @@ impl WorkCostMeter {
     }
 
     pub fn charge_canonical_utf8_bytes(&mut self, text: &str) -> Result<(), WorkCostFailure> {
-        let visits = u64::try_from(text.len()).map_err(|_| {
+        self.charge_utf8_byte_count(text.len())
+    }
+
+    pub(crate) fn charge_utf8_byte_count(&mut self, bytes: usize) -> Result<(), WorkCostFailure> {
+        let visits = u64::try_from(bytes).map_err(|_| {
             self.failure(
                 E_WORK_COST_OVERFLOW_CANDIDATE,
                 "canonical_utf8_byte_visits",
@@ -301,8 +438,21 @@ impl WorkCostMeter {
     /// 부호 한 바이트와 최소 big-endian magnitude 바이트를 센다. 0도 부호
     /// 한 바이트를 가진다.
     pub fn canonical_signed_magnitude_bytes(value: &BigInt) -> u64 {
-        let (_, magnitude) = value.to_bytes_be();
-        1u64.saturating_add(magnitude.len() as u64)
+        // Canonical zero has one magnitude byte in num-bigint as well.
+        1u64.saturating_add(value.bits().div_ceil(8).max(1))
+    }
+
+    /// An indivisible exact-number primitive must fit the standard work
+    /// allowance even if the caller renews a smaller execution slice.
+    pub(crate) fn preflight_exact_primitive_work(&self, minimum: u64) -> Result<(), WorkCostFailure> {
+        self.enforce_cumulative(
+            "exact_rational_primitive_work", minimum,
+            StandardResourceLimitsV1::CANDIDATE.slice_work_cost,
+        )
+    }
+
+    pub(crate) fn preflight_exact_number_memory(&self, bytes: u64) -> Result<(), WorkCostFailure> {
+        self.enforce_cumulative("exact_number_logical_memory_bytes", bytes, ddonirang_numeric::exact_work::NUMERIC_MEMORY_LIMIT)
     }
 
     pub fn charge_bigint_rational_primitive(
@@ -324,6 +474,11 @@ impl WorkCostMeter {
                     None,
                 )
             })?;
+        self.charge_exact_magnitude_visits(amount)
+    }
+
+    pub(crate) fn charge_exact_magnitude_visits(&mut self, amount: u64) -> Result<(), WorkCostFailure> {
+        self.preflight_exact_primitive_work(amount)?;
         let next_visits = self
             .counters
             .bigint_rational_signed_magnitude_byte_visits
@@ -630,7 +785,7 @@ pub fn literal_registry_key(literal: &Literal) -> &'static str {
     match literal {
         Literal::Int(_) => "literal.int",
         Literal::Fixed64(_) => "literal.fixed64",
-        Literal::ExactDecimal { .. } | Literal::Binary64 { .. } => "literal.fixed64",
+        Literal::ExactDecimal { .. } | Literal::ExactInteger { .. } | Literal::Binary64 { .. } => "literal.fixed64",
         Literal::String(_) => "literal.string",
         Literal::Bytes(_) => "literal.bytes",
         Literal::Bool(_) => "literal.bool",
@@ -849,6 +1004,7 @@ fn stdlib_signature_rows() -> Vec<(&'static str, ddonirang_lang::stdlib::Functio
         ddonirang_lang::stdlib::math_function_sigs
     );
     extend_group!("scalar_math_function_sigs", ddonirang_lang::stdlib::scalar_math_function_sigs);
+    extend_group!("t24_statistics_function_sigs", ddonirang_lang::stdlib::t24_statistics_function_sigs);
     extend_group!(
         "pack_function_sigs",
         ddonirang_lang::stdlib::pack_function_sigs
@@ -947,8 +1103,12 @@ const SOURCE_SNAPSHOT_SIGNATURE_HASH: &str = "c7bc7f73c2cb7d0368ed26f218ae1be656
 const DATA_TEXT_SIGNATURE_COUNT: usize = 4;
 const TEXT_BOUNDARY_SIGNATURE_COUNT: usize = 3;
 const TEXT_BOUNDARY_SIGNATURE_HASH: &str = "26c982486fa7eef5dadc0c4fbe4b7c57d6dcb1b7a0e20bb400cdf393001edf81";
+const T24_SIGNATURE_COUNT: usize = 7;
+const T24_SIGNATURE_HASH: &str = "96b4bb7b0a4eb5bedb5e2206ce191f99b0afd4bd37828f48d500fedebe1367a2";
+const STDLIB_BASE_ROW_COUNT_INTEGER_MIGRATION: usize = STDLIB_BASE_ROW_COUNT_MAP_LOOKUP_R1 - 1;
+const STDLIB_BASE_LEDGER_SHA256_ROUNDING_R1: &str = "04ca5ebca75d9cd436421b21b0a6ec2e5e900e25546af22c1d40300ea61a6ed3";
 const STDLIB_SIGNATURE_ROW_COUNT_CURRENT: usize =
-    STDLIB_SIGNATURE_ROW_COUNT_BAR_R1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + 3;
+    STDLIB_SIGNATURE_ROW_COUNT_BAR_R1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT + 3 - 1;
 const DATA_TEXT_SIGNATURE_HASH: &str = "c9859e7ea904f6ebf5f9669e10224db1a3f0cffcb177bf02542ca997822b70e9";
 const DETERMINISTIC_RANDOM_SIGNATURE_COUNT: usize = 6;
 const DETERMINISTIC_RANDOM_SIGNATURE_HASH: &str = "03f15244166262d3ff946f250ea8005a2408686155bcd390a4401fdd34d8e0c9";
@@ -975,6 +1135,10 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
         .into_iter().partition(|(group, _)| *group == "source_snapshot_function_sigs");
     let source_snapshot_count = source_snapshot_rows.len();
     let source_snapshot_hash = hex::encode(Sha256::digest(signature_ledger_rows(source_snapshot_rows).as_bytes()));
+    let (t24_rows, other_rows): (Vec<_>, Vec<_>) = other_rows
+        .into_iter().partition(|(group, _)| *group == "t24_statistics_function_sigs");
+    let t24_count = t24_rows.len();
+    let t24_hash = hex::encode(Sha256::digest(signature_ledger_rows(t24_rows).as_bytes()));
     let (view_rows, base_rows): (Vec<_>, Vec<_>) = other_rows
         .into_iter().partition(|(group, _)| *group == "view_function_sigs");
     let (scalar_math_rows, base_rows): (Vec<_>, Vec<_>) = base_rows
@@ -1013,6 +1177,7 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
     let actual_hash = hex::encode(Sha256::digest(signature_ledger_rows(base_rows).as_bytes()));
     let view_hash = hex::encode(Sha256::digest(signature_ledger_rows(view_rows).as_bytes()));
     if signatures.len() != STDLIB_SIGNATURE_ROW_COUNT_CURRENT
+        || t24_count != T24_SIGNATURE_COUNT || t24_hash != T24_SIGNATURE_HASH
         || text_boundary_count != TEXT_BOUNDARY_SIGNATURE_COUNT || text_boundary_hash != TEXT_BOUNDARY_SIGNATURE_HASH
         || data_text_count != DATA_TEXT_SIGNATURE_COUNT || data_text_hash != DATA_TEXT_SIGNATURE_HASH
         || rng_count != DETERMINISTIC_RANDOM_SIGNATURE_COUNT || rng_hash != DETERMINISTIC_RANDOM_SIGNATURE_HASH
@@ -1026,13 +1191,13 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
         || scalar_math_hash != SCALAR_MATH_SIGNATURE_LEDGER_SHA256_R1
         || space3_count != 3 || space3_hash != VIEW_SIGNATURE_LEDGER_SHA256_SPACE3_R1
         || legacy_view_count != 17
-        || base_count != STDLIB_BASE_ROW_COUNT_MAP_LOOKUP_R1
+        || base_count != STDLIB_BASE_ROW_COUNT_INTEGER_MIGRATION
         || view_count != 20
         || xy_count != 16
         || xy_hash != VIEW_SIGNATURE_LEDGER_SHA256_XY_R1
         || old_view_count != 14
         || old_view_hash != VIEW_SIGNATURE_LEDGER_SHA256_ALPHA3
-        || actual_hash != STDLIB_BASE_LEDGER_SHA256_MAP_LOOKUP_R1
+        || actual_hash != STDLIB_BASE_LEDGER_SHA256_ROUNDING_R1
         || view_hash != VIEW_SIGNATURE_LEDGER_SHA256_STATIC_PNG_R1
         || logical_count != 3
         || logical_hash != LOGICAL_INPUT_SIGNATURE_LEDGER_SHA256_BETA1
@@ -1093,7 +1258,6 @@ const UTF8_VISIT_BUILTINS: &[&str] = &[
     builtin::시작하나,
     builtin::끝나나,
     builtin::자르기,
-    builtin::글자뽑기,
     builtin::숫자로,
     builtin::글로,
     builtin::찾기,
@@ -1114,7 +1278,7 @@ const UTF8_VISIT_BUILTINS: &[&str] = &[
     builtin::채우기,
 ];
 
-const BIGINT_RATIONAL_BUILTINS: &[&str] = &[builtin::큰바른수, builtin::나눔수, builtin::곱수, builtin::인수분해하기];
+const BIGINT_RATIONAL_BUILTINS: &[&str] = &[builtin::나눔수, builtin::곱수, builtin::인수분해하기];
 
 const MANUAL_COLLECTION_VISIT_BUILTINS: &[&str] = &[
     builtin::차림,
@@ -1143,6 +1307,13 @@ const MANUAL_COLLECTION_VISIT_BUILTINS: &[&str] = &[
     builtin::붙이기,
     builtin::합계,
     builtin::평균,
+    builtin::표본분산,
+    builtin::표준편차,
+    builtin::상관계수,
+    builtin::표준편차셈수,
+    builtin::상관계수셈수,
+    builtin::짝자료통계,
+    builtin::짝자료통계셈수,
     builtin::지니,
     builtin::분위수,
 ];
@@ -1258,20 +1429,69 @@ pub fn builtin_work_cost_rule(
     verify_stdlib_registry_totality()?;
     // Only immutable, sealed registry names enter this table. Unknown names
     // are never inserted, and admission still runs before reading the table.
-    static RULES: OnceLock<BTreeMap<&'static str, BuiltinWorkCostRule>> = OnceLock::new();
+    static RULES: OnceLock<Result<BTreeMap<&'static str, BuiltinWorkCostRule>, WorkCostFailure>> =
+        OnceLock::new();
     let rules = RULES.get_or_init(|| {
         ddonirang_lang::stdlib::minimal_stdlib_sigs().into_iter()
             .map(|sig| ddonirang_lang::stdlib::canonicalize_stdlib_alias(sig.name))
             .chain(RUNTIME_ONLY_BUILTINS.iter().copied())
-            .filter_map(|name| builtin_work_cost_rule_unchecked(name).map(|rule| (name, rule)))
+            .map(|name| {
+                let rule = builtin_work_cost_rule_unchecked(name).ok_or_else(|| {
+                    WorkCostMeter::default().registry_missing(format!("runtime_builtin:{name}"))
+                })?;
+                Ok((name, rule))
+            })
             .collect()
     });
-    Ok(rules.get(canonical_name).copied())
+    rules.as_ref().map(|rules| rules.get(canonical_name).copied()).map_err(Clone::clone)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_primitive_preflight_uses_work_not_component_width() {
+        let meter = WorkCostMeter::default();
+        let limit = StandardResourceLimitsV1::CANDIDATE.slice_work_cost;
+        assert!(meter.preflight_exact_primitive_work(limit).is_ok());
+        let failure = meter.preflight_exact_primitive_work(limit + 1).unwrap_err();
+        assert_eq!(failure.code, E_STANDARD_RESOURCE_LIMIT_EXCEEDED_CANDIDATE);
+        assert_eq!(failure.resource, "exact_rational_primitive_work");
+        assert_eq!(failure.limit, Some(limit));
+    }
+
+    #[test]
+    fn a_new_slice_renews_all_four_budgets_without_resetting_cumulative_limits() {
+        let limits = StandardResourceLimitsV1 {
+            slice_committed_madi: 2,
+            slice_work_cost: 2,
+            slice_solver_evaluations: 2,
+            slice_external_events: 2,
+            created_identities: 1,
+            ..StandardResourceLimitsV1::CANDIDATE
+        };
+        let mut meter = WorkCostMeter::new(limits);
+        meter.note_created_identity().unwrap();
+        let mut budget = WorkSliceBudget::begin(&meter);
+        let counters: [fn(&mut WorkCostMeter) -> Result<(), WorkCostFailure>; 4] = [
+            WorkCostMeter::note_committed_madi,
+            WorkCostMeter::charge_dispatch,
+            |meter| meter.charge_solver_evaluations(1),
+            |meter| meter.note_external_events(1),
+        ];
+        for count in counters {
+            count(&mut meter).unwrap();
+            assert!(!budget.reached(&meter));
+            count(&mut meter).unwrap();
+            assert!(budget.reached(&meter));
+            let receipt = meter.receipt();
+            budget = WorkSliceBudget::begin(&meter);
+            assert!(!budget.reached(&meter));
+            assert_eq!(meter.receipt(), receipt);
+            assert!(meter.note_created_identity().is_err());
+        }
+    }
 
     #[test]
     fn stdlib_registry_cache_preserves_exact_verification_result() {
@@ -1375,6 +1595,25 @@ mod tests {
     }
 
     #[test]
+    fn admitted_slice_receipt_marks_only_valid_execution_and_resets_for_new_run() {
+        let mut meter = WorkCostMeter::default();
+        let budget = WorkSliceBudget::begin(&meter);
+        assert!(!meter.receipt().slice_limits_enforced);
+        meter.admit_work_slice(&budget).unwrap();
+        assert!(meter.receipt().slice_limits_enforced);
+        meter.charge_dispatch().unwrap();
+        meter.reset_for_new_run();
+        assert!(!meter.receipt().slice_limits_enforced);
+        assert_eq!(meter.receipt().counters.work_cost, 0);
+        let mut refused = WorkCostMeter::new(StandardResourceLimitsV1 {
+            slice_work_cost: 0, ..StandardResourceLimitsV1::CANDIDATE
+        });
+        let invalid = WorkSliceBudget::begin(&refused);
+        assert!(refused.admit_work_slice(&invalid).is_err());
+        assert!(!refused.receipt().slice_limits_enforced);
+    }
+
+    #[test]
     fn repeated_visits_charge_each_visit() {
         let mut meter = WorkCostMeter::default();
         meter.charge_element_visits(3).unwrap();
@@ -1449,21 +1688,21 @@ mod tests {
         );
         assert_eq!(
             hex::encode(Sha256::digest(signature_ledger_rows(stdlib_signature_rows()
-                .into_iter().filter(|(group, _)| !matches!(*group, "view_function_sigs" | "logical_input_function_sigs" | "scalar_math_function_sigs" | "data_text_function_sigs" | "deterministic_random_function_sigs" | "source_snapshot_function_sigs")).collect()).as_bytes())),
-            STDLIB_BASE_LEDGER_SHA256_MAP_LOOKUP_R1
+                .into_iter().filter(|(group, _)| !matches!(*group, "view_function_sigs" | "logical_input_function_sigs" | "scalar_math_function_sigs" | "data_text_function_sigs" | "deterministic_random_function_sigs" | "source_snapshot_function_sigs" | "text_boundary_function_sigs" | "t24_statistics_function_sigs")).collect()).as_bytes())),
+            STDLIB_BASE_LEDGER_SHA256_ROUNDING_R1
         );
         // RD-520 composition and Owner-approved Alpha2 event query; V1 unchanged.
         // RD-520 adds 겹 and 곁 to the existing registry; the V1 base seal stays fixed.
         // Approved B1 조작단계 adds one distinct callable; base/Alpha seals stay fixed.
         let names = registered_stdlib_names().unwrap();
         let before_f17_and_bar = names.iter().filter(|name| !matches!(**name, builtin::표준보기_막대 | builtin::표준장면_선분 | builtin::표준보기_시간선)).count();
-        assert_eq!(before_f17_and_bar, 290 - STDLIB_RETIRED_RESET_SIGNATURES - 1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT);
+        assert_eq!(before_f17_and_bar, 290 - STDLIB_RETIRED_RESET_SIGNATURES - 1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT - 1);
         assert!(names.contains(builtin::표준보기_막대));
         for sig in ddonirang_lang::stdlib::scalar_math_function_sigs() {
             assert!(names.contains(sig.name));
         }
         for removed in ["abs", "min", "max", "clamp", "sqrt", "sin", "cos", "tan",
-            "asin", "acos", "atan", "atan2", "powi", "정수거듭제곱", "찾기?"]
+            "asin", "acos", "atan", "atan2", "powi", "정수거듭제곱", "찾기?", "큰바른수", "bigint", "big_int"]
         {
             assert_eq!(builtin_work_cost_rule(removed).unwrap(), None);
         }
@@ -1488,6 +1727,7 @@ mod tests {
         let dispatch_names = eval_call_static_dispatch_names();
         // The current dispatch ledger removes only the old lookup spelling.
         assert!(!dispatch_names.contains("찾기?"));
+        assert!(!dispatch_names.contains("큰바른수"));
         let alpha2_names = ["표준장면.원", "표준장면.다각형", "표준장면.글", "표준장면.평면", "표준보기.장면", "표준보기.결과표", "표준보개.으뜸", "표준보개.겹", "표준보개.곁", "표준보개.돋", "표준보개.짜임", "입력사상.사건들"];
         for name in alpha2_names {
             assert!(dispatch_names.contains(name), "missing approved Alpha2 function: {name}");
@@ -1498,13 +1738,28 @@ mod tests {
         // spelling, and the timeline runs through the authored-view path.
         let f17_segment = builtin::표준장면_선분;
         assert!(dispatch_names.contains(f17_segment));
+        let text_boundary_names = [builtin::글자수, builtin::코드점수, builtin::코드점들];
+        assert_eq!(text_boundary_names.len(), TEXT_BOUNDARY_SIGNATURE_COUNT);
+        for name in text_boundary_names {
+            assert!(dispatch_names.contains(name));
+        }
+        // The required-value entry was added by adedec27. T24 has seven
+        // individually sealed public entries, without changing the base seal.
+        let required_value = builtin::짝맞춤_필수값;
+        assert!(dispatch_names.contains(required_value));
+        let t24_names = ddonirang_lang::stdlib::t24_statistics_function_sigs().into_iter()
+            .map(|sig| sig.name).collect::<BTreeSet<_>>();
+        assert_eq!(t24_names.len(), T24_SIGNATURE_COUNT);
+        for name in &t24_names { assert!(dispatch_names.contains(*name)); }
         let base_count = dispatch_names.iter().filter(|name| {
-            name.as_str() != f17_segment
+            name.as_str() != f17_segment && name.as_str() != required_value
+                && !t24_names.contains(name.as_str())
                 && !alpha2_names.contains(&name.as_str())
                 && !alpha3_names.contains(&name.as_str())
+                && !text_boundary_names.contains(&name.as_str())
         }).count();
-        assert_eq!(base_count, 237 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT, "current eval_call base dispatch ledger drift");
-        assert_eq!(dispatch_names.len(), 252 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + 1, "current eval_call dispatch ledger drift");
+        assert_eq!(base_count, 236 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT, "current eval_call base dispatch ledger drift");
+        assert_eq!(dispatch_names.len(), 251 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT + 2, "current eval_call dispatch ledger drift");
         let missing = dispatch_names
             .into_iter()
             .filter_map(|name| {
