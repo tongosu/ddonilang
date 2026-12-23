@@ -1,5 +1,5 @@
 export const STARTER_PATH = "./wasm/starter/ddonirang_tool.js";
-export const STARTER_TAG = "starter-course-maegim-440e7ff2570987c8";
+export const STARTER_TAG = "starter-course-maegim-74542a13edb884de";
 const COURSE_SOURCES = new Set([
   "00c53fe5bca8271f0a04991c278649d1dcc7e8a576b372e19104e8017963b341",
   "0f3258f02582e7dd8ea4fc6fb9a5eda964336dc67a01bfb6b8ec83cc48850e99",

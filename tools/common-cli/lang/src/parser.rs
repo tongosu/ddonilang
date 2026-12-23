@@ -9,6 +9,9 @@ use ddonirang_core::{is_known_unit, unit_spec_from_symbol, Fixed64, UnitDim};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+pub const MISSING_STMT_PERIOD_MESSAGE: &str = "마침표(.)가 빠진 것 같습니다";
+const NAME_FIRST_CALL_ERROR: &str = "Gate0: 이름(인자) 호출은 금지입니다. (인자) 이름 형태를 사용하세요";
+
 struct ResultPlaceOwner {
     canonical_name: String,
     scope_depth: usize,
@@ -2237,7 +2240,40 @@ impl Parser {
             self.advance();
             return Ok(Mood::Exclamative);
         }
-        Err(self.error("문장 종결"))
+        let error = self.error("문장 종결");
+        if error.message == "문장 종결" {
+            // J1 recognizes 表示 as the output role only with its terminator.
+            // Diagnose the missing terminator without changing that recognition.
+            if self.j1_executable_type_roles && self.current().raw == "表示" {
+                if let Some(next) = self.tokens.get(self.pos + 1) {
+                    if let Some(hint) = self.missing_period_after(self.current().span.end, next) {
+                        return Err(hint);
+                    }
+                }
+            }
+            if let Some(previous) = self.pos.checked_sub(1).and_then(|index| self.tokens.get(index)) {
+                if let Some(hint) = self.missing_period_after(previous.span.end, self.current()) {
+                    return Err(hint);
+                }
+            }
+        }
+        Err(error)
+    }
+
+    fn missing_period_after(&self, end: usize, next: &Token) -> Option<ParseError> {
+        if self.source_epoch != SourceEpoch::V25 {
+            return None;
+        }
+        let gap = self.source.get(end..next.span.start)?;
+        if !matches!(next.kind, TokenKind::Eof | TokenKind::RBrace)
+            && !gap.contains(['\r', '\n'])
+        {
+            return None;
+        }
+        Some(ParseError {
+            span: Span::new(end, end),
+            message: MISSING_STMT_PERIOD_MESSAGE.into(),
+        })
     }
 
     fn consume_optional_terminator(&mut self) -> Result<Mood, ParseError> {
@@ -4823,9 +4859,65 @@ mod missing_particle_diagnostic_tests {
         crate::parse_v25_with_mode(&corrected, "main.ddn", ParseMode::Strict).unwrap();
         let missing_stop = format!("{prefix}솔\n미리 보여주기.");
         let error = crate::parse_v25_with_mode(&missing_stop, "main.ddn", ParseMode::Strict).unwrap_err();
-        assert_eq!(error.message, "문장 종결");
+        assert_eq!(error.message, MISSING_STMT_PERIOD_MESSAGE);
+        let end = missing_stop.find("\n미리 보여주기.").unwrap();
+        assert_eq!((error.span.start, error.span.end), (end, end));
     }
 }
+
+#[cfg(test)]
+mod v131_period_diagnostic_tests {
+    use super::*;
+
+    fn assert_missing(source: &str, text: &str) {
+        let error = crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).unwrap_err();
+        let end = source.find(text).unwrap() + text.len();
+        assert_eq!(error.code(), "E_PARSE", "{source:?}");
+        assert_eq!(error.message, MISSING_STMT_PERIOD_MESSAGE, "{source:?}");
+        assert_eq!((error.span.start, error.span.end), (end, end), "{source:?}");
+    }
+
+    #[test]
+    fn v131_period_points_to_previous_statement_end() {
+        assert_missing("3 -> 첫거리.\n4 -> 둘째거리\n(첫거리 + 둘째거리) 보여주기.", "4 -> 둘째거리");
+        assert_missing("첫거리 <- 3.\n둘째거리 <- 5\n(첫거리 + 둘째거리) 보여주기.", "둘째거리 <- 5");
+        assert_missing("첫거리 <- 3.\n첫거리 보여주기", "첫거리 보여주기");
+        assert_missing("3 보여주기\r\n4 보여주기.", "3 보여주기");
+        assert_missing("실행:움직씨 := { 3 보여주기\n}.", "3 보여주기");
+        assert_missing("실행:움직씨 := { 3 보여주기 }.", "3 보여주기");
+    }
+
+    #[test]
+    fn v131_period_preserves_other_parser_rules() {
+        let old = crate::parse_v25_with_mode("3 -> 첫거리(4).", "main.ddn", ParseMode::Strict).unwrap_err();
+        assert_eq!(old.message, NAME_FIRST_CALL_ERROR);
+        for source in [
+            "3 -> 첫거리.\n4 -> 둘째거리.\n(첫거리 + 둘째거리) 보여주기.",
+            "첫거리 <- 3.\n둘째거리 <- 5.\n(첫거리 +\n 둘째거리) 보여주기.",
+            "첫거리 <-\n 3.\n첫거리 보여주기.",
+            "실행:움직씨 := { 3 보여주기. }.",
+        ] {
+            assert!(crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).is_ok(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn v131_period_japanese_keeps_role_grammar() {
+        let profile = crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE).unwrap();
+        for (source, text) in [
+            ("#!日本語\n3 表示\n4 表示.", "3 表示"),
+            ("#!日本語\n3 表示", "3 表示"),
+            ("#!日本語\n3 -> 値.\n4 -> 次\n(値 + 次) 表示.", "4 -> 次"),
+        ] {
+            let error = Parser::parse_j1_v25_with_mode(source, "main.ddn", profile, ParseMode::Strict).unwrap_err();
+            let end = source.find(text).unwrap() + text.len();
+            assert_eq!(error.message, MISSING_STMT_PERIOD_MESSAGE, "{source:?}");
+            assert_eq!((error.span.start, error.span.end), (end, end), "{source:?}");
+        }
+        assert!(Parser::parse_j1_v25_with_mode("#!日本語\n3 表示.\n4 表示.", "main.ddn", profile, ParseMode::Strict).is_ok());
+    }
+}
+
 #[cfg(test)]
 mod integer_migration_tests {
     use super::*;

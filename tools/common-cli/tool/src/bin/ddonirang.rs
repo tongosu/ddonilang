@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
+const PRODUCT_VERSION: &str = "1.3.1";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -2176,7 +2177,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
         Command::Version => Ok((
             format!(
                 "ddonirang {}\nsupported-source-profile: {}\n",
-                env!("CARGO_PKG_VERSION"),
+                PRODUCT_VERSION,
                 ddonirang_tool::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY
             ),
             0,

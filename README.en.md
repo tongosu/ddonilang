@@ -7,7 +7,7 @@ Ddonilang is a Korean-first programming language for learning, making games, and
 ## Get started
 
 - [Open Semglim](https://www.ddonilang.org/en/) and follow the first lesson.
-- [Download the Windows CLI](https://github.com/tongosu/ddonilang/releases/download/v1.3.0/ddonilang-v1-windows-x64.zip), extract it, and run the first example from the extracted folder.
+- [Download the Windows CLI](https://github.com/tongosu/ddonilang/releases/download/v1.3.1/ddonilang-v1-windows-x64.zip), extract it, and run the first example from the extracted folder.
 
 ```powershell
 .\ddonilang.exe run .\examples\00_first_result.ddn --source-profile v1-core-v25

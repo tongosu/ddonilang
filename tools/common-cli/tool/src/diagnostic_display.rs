@@ -29,6 +29,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
         "E_PARSE" if message.contains("E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT") && message.contains("disposition=KNOWN_OVERLAP") => "同じ名前の二つの定義は受け取る値の範囲が重なっています。定義名または引数を区別してください。",
         "E_PARSE" if message.contains("E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT") => "同じ名前の定義の入力範囲が重ならないことを確認できません。定義名や引数を区別してください。",
         "E_PARSE" if message.contains("파싱 실패: )") => "閉じ括弧「)」がありません。括弧の内側の式を確認してください。",
+        "E_PARSE" if message.contains(ddonirang_lang::parser::MISSING_STMT_PERIOD_MESSAGE) =>
+            "文末のピリオド「.」が抜けているようです。",
         "E_PARSE" if message.contains("문장 종결") => "文末のピリオド「.」がありません。",
         "E_PARSE" if message.contains("문자열이 닫히지") => "文字列を閉じる引用符がありません。",
         "E_PARSE" if detail == "표현식" || detail.starts_with("표현식 (") => "この位置には値か式が必要です。",

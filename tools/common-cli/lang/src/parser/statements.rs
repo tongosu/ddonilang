@@ -657,7 +657,18 @@ impl Parser {
                     false,
                 );
             }
-            let destination_expr = self.parse_expr()?;
+            let destination_start = self.pos;
+            let destination_expr = self.parse_expr().map_err(|error| {
+                // A right-arrow destination is complete before a new-line
+                // parenthesis. Keep the same-line forbidden call diagnostic.
+                if error.message == NAME_FIRST_CALL_ERROR && self.pos == destination_start + 1 {
+                    let previous = &self.tokens[self.pos - 1];
+                    if let Some(hint) = self.missing_period_after(previous.span.end, self.current()) {
+                        return hint;
+                    }
+                }
+                error
+            })?;
             if matches!(&destination_expr.kind, ExprKind::Var(_))
                 && !self.is_owned_result_place(&destination_expr)
             {

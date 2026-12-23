@@ -1043,7 +1043,7 @@ impl Parser {
                 }
                 if self.check(&TokenKind::LParen) {
                     return Err(self.error(
-                        "Gate0: 이름(인자) 호출은 금지입니다. (인자) 이름 형태를 사용하세요",
+                        NAME_FIRST_CALL_ERROR,
                     ));
                 }
                 e

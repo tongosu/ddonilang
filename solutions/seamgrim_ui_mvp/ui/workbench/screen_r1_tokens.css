@@ -57,6 +57,7 @@
 @media (prefers-color-scheme: dark) {
   :root { --sg-brand-ink: #eff5ef; --mark-bg: #eef4ef; }
 }
+.sg-screen .sg-home-link { --sg-brand-ink: #18201b; }
 :is(.masthead > .brand,.sg-home-link) {
   display: flex;
   align-items: center;

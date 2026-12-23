@@ -68,6 +68,9 @@ struct KoreanWords { id:String, codes:Vec<String>, contains:Vec<String>, categor
 fn capture(pattern:&str,text:&str)->Option<String>{regex::Regex::new(pattern).ok()?.captures(text)?.get(1).map(|m|m.as_str().to_owned())}
 fn named(value:Option<&str>)->Option<String>{let value=value?;if let Some(v)=value.strip_prefix("Named(\"").and_then(|s|s.strip_suffix("\")")){return Some(v.into());}if value.contains('(')||value.contains('{'){None}else{Some(value.into())}}
 fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Option<&str>,pin:Option<&str>,fragment:Option<&str>)->Option<String>{
+ if code == "E_PARSE" && message.contains(ddonirang_lang::parser::MISSING_STMT_PERIOD_MESSAGE) {
+     return Some(message.to_owned());
+ }
  let rows:Vec<KoreanWords>=serde_json::from_str(include_str!("diagnostic_words_ko.json")).ok()?;
  let row=rows.iter().find(|r|r.codes.iter().any(|c|c==code)&&r.contains.iter().all(|s|message.contains(s)))?;
  let mut what=row.what.clone();let mut facts:Vec<(&str,String)>=Vec::new();let m=message.lines().next().unwrap_or("");

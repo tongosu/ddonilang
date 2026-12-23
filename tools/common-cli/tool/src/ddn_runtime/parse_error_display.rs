@@ -23,6 +23,10 @@ pub(crate) fn format_parse_error(source: &str, err: &ParseError) -> String {
         .unwrap_or(source.len());
     let line_text = &source[line_start..line_end];
     let caret = " ".repeat(col.saturating_sub(1)) + "^";
+    if err.message == ddonirang_lang::parser::MISSING_STMT_PERIOD_MESSAGE {
+        return format!("{line}줄 끝에 {} ({line}:{col})\n{}\n{caret}",
+            err.message, line_text.trim_end_matches('\r'));
+    }
     format!(
         "파싱 실패: {} ({}:{})\n{}\n{}",
         err.message, line, col, line_text, caret

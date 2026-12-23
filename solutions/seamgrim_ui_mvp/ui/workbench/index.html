@@ -7,9 +7,9 @@
     <title>셈그림</title>
     <script>
       (() => {
-        const path = "/ui/wasm/fixed/ddonirang_tool_bg.440e7ff2570987c838d7f518cdd26e0f04edc50134cae96186c0ce3fccc2b8d7.wasm";
+        const path = "/ui/wasm/fixed/ddonirang_tool_bg.74542a13edb884de068e3bbd06505dc72a35067850ab2ff88aca9ff78f2f7acb.wasm";
         try {
-          if (localStorage.getItem("seamgrim.verified-engine-body.v1") === "440e7ff2570987c838d7f518cdd26e0f04edc50134cae96186c0ce3fccc2b8d7") return;
+          if (localStorage.getItem("seamgrim.verified-engine-body.v1") === "74542a13edb884de068e3bbd06505dc72a35067850ab2ff88aca9ff78f2f7acb") return;
         } catch { return; }
         const response = (async () => {
           try {
@@ -26,7 +26,7 @@
         if (location.search || location.hash || typeof Worker !== 'function') return;
         try {
           const hint = localStorage.getItem('seamgrim.verified-engine-body.v1');
-          if (hint !== '440e7ff2570987c838d7f518cdd26e0f04edc50134cae96186c0ce3fccc2b8d7') return;
+          if (hint !== '74542a13edb884de068e3bbd06505dc72a35067850ab2ff88aca9ff78f2f7acb') return;
         } catch { return; }
         let worker;
         try {
@@ -55,7 +55,7 @@
       void startRuntimePrefetch();
     </script>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="./first-screen.8666380ec24cea0f.css" />
+    <link rel="stylesheet" href="./first-screen.4b8f116783047122.css" />
 
 
 
@@ -116,7 +116,6 @@
       </header>
 
       <main class="main-shell" aria-label="결정적 프로젝트 작업대" data-display-label-key="compat.app.legacyProjectTitle">
-<p role="note" data-testid="development-release-notice" data-display-key="release.developmentNotice" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;grid-column:1/-1;">v1.3</p>
         <aside id="project-rail" class="project-rail" data-testid="project-rail">
           <div class="rail-heading">
             <strong data-display-key="projects">프로젝트</strong>
@@ -139,7 +138,7 @@
 
         <section class="cleanup-browser" data-testid="cleanup-browser" aria-label="찾아보기" data-display-label-key="browse.open">
 <div class="sg-browse-heading">
-<a class="sg-home-link" href="/" aria-label="또니랑 첫 화면" lang="ko" data-display-label-key="app.home"><img src="/assets/ddonirang_wordmark.png" alt="" width="192" height="192"><span aria-hidden="true">또니랑</span></a>
+<a class="sg-home-link" href="/" aria-label="또니랑 첫 화면" lang="ko" data-display-label-key="app.home"><img src="/assets/ddonirang_wordmark.png" alt="" width="192" height="192"><span aria-hidden="true">또니랑</span><small class="sg-release-inline" data-testid="browser-release-notice" data-display-key="release.developmentNotice">v1.3.1</small></a>
 <h1 data-testid="cleanup-browser-heading" data-display-key="browse.heading">무엇을 만들어 볼까요?</h1>
 </div>
 <form id="first-course-entry" action="./index.html" class="first-course-entry">
@@ -175,7 +174,7 @@
 <section aria-label="CLI 내려받기" data-testid="cli-download-entry" data-display-label-key="work.cli">
   <strong data-display-key="work.cli">CLI 내려받기</strong>
   <p>터미널에서 또니랑 원문을 실행하는 도구예요. 내려받은 뒤 <code>ddonilang --help</code>로 시작하세요.</p>
-  <p><a data-testid="cli-download-link" href="https://github.com/tongosu/ddonilang/releases/download/v1.3.0/ddonilang-v1-windows-x64.zip">Windows x64용 CLI</a></p>
+  <p><a data-testid="cli-download-link" href="https://github.com/tongosu/ddonilang/releases/download/v1.3.1/ddonilang-v1-windows-x64.zip">Windows x64용 CLI</a></p>
 </section></div></details>
 <input type="search" data-testid="cleanup-search" placeholder="작품 찾기" aria-label="작품 찾기" data-display-label-key="browse.search" data-display-placeholder-key="browse.search">
 <nav class="cleanup-browser-tabs" data-testid="cleanup-browser-tabs" aria-label="찾아보기 분류" data-display-label-key="browse.filters"><button type="button" aria-pressed="true" data-display-key="browse.tab.first">처음</button><button type="button" aria-pressed="false" data-display-key="browse.tab.learn">배우기</button><button type="button" aria-pressed="false" data-display-key="browse.tab.subject">교과</button><button type="button" aria-pressed="false" data-display-key="browse.tab.examples">대표 예시</button><button type="button" aria-pressed="false" data-display-key="browse.tab.mine">내 작품</button></nav><div class="cleanup-cards" data-testid="cleanup-cards"></div></section>
@@ -186,7 +185,7 @@
               <h1 id="project-title">프로젝트를 여는 중</h1>
             </div>
             <div class="project-actions sg-workbench-actions" aria-label="작품" data-display-label-key="work.label">
-              <a class="sg-home-link" href="/" aria-label="또니랑 첫 화면" lang="ko" data-display-label-key="app.home"><img src="/assets/ddonirang_wordmark.png" alt="" width="192" height="192"><span aria-hidden="true">또니랑</span></a>
+              <a class="sg-home-link" href="/" aria-label="또니랑 첫 화면" lang="ko" data-display-label-key="app.home"><img src="/assets/ddonirang_wordmark.png" alt="" width="192" height="192"><span aria-hidden="true">또니랑</span><small class="sg-release-inline" data-testid="development-release-notice" data-display-key="release.developmentNotice">v1.3.1</small></a>
               <details class="cleanup-title-menu" data-testid="cleanup-title-menu"><summary data-testid="cleanup-title">새 작품</summary><div class="cleanup-menu"><button type="button" data-testid="cleanup-new" data-display-key="work.new">새 작품</button><button type="button" data-testid="project-name-edit" data-display-key="work.titleEdit">작품 이름·설명</button><button type="button" class="panel-action" data-testid="source-file-open" title=".또니 또는 .ddn 원문 파일 열기 (호환 판 v25)" data-display-title-key="work.fileOpenHelp" data-display-key="work.openFile">파일로 열기</button><button type="button" class="panel-action" data-testid="source-file-open-j1" title="일본어 J1 글판으로 원문 파일 하나 열기" data-display-title-key="work.fileOpenJaHelp" data-display-key="work.openJa">일본어 파일로 열기</button><input type="file" class="hidden-file-input" data-testid="source-file-input" accept=".ddn,.또니" aria-label="원문 파일 하나 선택"  data-display-label-key="work.filePicker"/><button class="panel-action" data-testid="source-file-save" title="현재 원문만 저장해요. 실행 결과와 진행 상태는 담지 않아요." type="button" data-display-title-key="work.saveFileHelp" data-display-key="work.saveFile">원문 파일로 저장</button><span data-testid="source-file-save-status" role="status"></span><button type="button" data-testid="cleanup-open-work" data-sg-button="secondary" data-display-key="work.openFiles">여러 파일로 작품 열기</button><button type="button" class="panel-action" data-testid="project-files-open" data-display-key="files">작품 파일</button><details class="first-steps-guide hidden" data-testid="first-steps-guide">
                 <summary class="panel-action" data-testid="first-steps-open" data-display-key="lessonGuide">학습 안내</summary>
                 <section class="first-steps-panel" data-testid="first-steps-panel" aria-label="첫걸음 활동" data-display-label-key="work.step.guide">
