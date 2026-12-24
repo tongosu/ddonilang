@@ -334,7 +334,7 @@ export default Object.freeze({
   "shelf.archive": "このブラウザーに保存",
   "shelf.archived": "「{name}」のソースをこのブラウザーに保存しました。",
   "shelf.recentFailed": "作品を開きました。最近開いた順は更新できませんでした。",
-  "release.developmentNotice": "v1.3.1",
+  "release.developmentNotice": "v1.4.0",
   "lesson.originalGoal": "元の授業目標: {goal}",
   "lesson.currentSource": "現在のソース: {file} · {lines}行",
   "lesson.madiLimit": "この授業は{count}ステップだけ実行します。",

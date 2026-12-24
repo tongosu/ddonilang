@@ -2177,6 +2177,27 @@ impl<'de> Deserialize<'de> for StrictValue {
     }
 }
 
+/// Read the original authored source of an ordinary archived v1 project without
+/// analysing it with today's parser or granting authority to execute it.
+pub(crate) fn inspect_recorded_source(raw: &str) -> Result<(SourceSnapshot, String), String> {
+    if raw.len() > MAX_BYTES || raw.starts_with('\u{feff}') {
+        return Err(fail("저장 크기 초과 또는 BOM입니다"));
+    }
+    let value: StrictValue = serde_json::from_str(raw)
+        .map_err(|_| fail("UTF-8·중복 키·수 표기를 확인하세요"))?;
+    if value.0.get("schema").and_then(Value::as_str) != Some(SCHEMA)
+        || value.0.get("language_binding").is_some() {
+        return Err(fail("이 저장 작품 형식의 읽기 전용 열람은 아직 지원하지 않습니다"));
+    }
+    let project: ProjectArtifact = serde_json::from_value(value.0.clone())
+        .map_err(|_| fail("저장 필드가 올바르지 않습니다"))?;
+    if serde_json::to_string(&value.0).map_err(|_| fail("정본 직렬화 실패"))? != raw
+        || project.content_sha256 != project.checksum()? {
+        return Err(fail("저장 내용 해시가 다릅니다"));
+    }
+    Ok((project.source_snapshot, project.source_profile))
+}
+
 pub fn open(bytes: &[u8]) -> Result<ProjectArtifact, String> {open_with_diagnostic(bytes,None)}
 pub(crate) fn open_with_diagnostic(bytes:&[u8],diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>)->Result<ProjectArtifact,String>{
     if bytes.len() > MAX_BYTES || bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
@@ -2337,6 +2358,7 @@ pub fn operate(operation: &str, text: &str) -> Result<String, String> {
         "first_callable_source_reopen_native"=>source_save::reopen_first_callable_native(text),
         "source_prepare"=>source_save::prepare(text),
         "source_open"=>source_save::open(text),
+        "archived_project_inspect" => crate::unit_wire::project_runtime_attachment::inspect_archive(text.as_bytes()),
         "source_probe"=>source_save::logic_consumer::probe(text),
         "linked_callable_source_run" => joint_execution::run(text).map_err(|error| error.message),
         "source_project"=>source_projection::project(text),

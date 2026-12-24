@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "1.3.1";
+const PRODUCT_VERSION: &str = "1.4.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -57,6 +57,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang 조작입력재생 <파일.ddn> <기록파일> <입력계약.json> [--부분재생]\n\
   조작입력재생도 --부분재생을 지원합니다. 중단된 기록의 실제 끝까지만 재생하며 완전한 기록으로 바꾸지 않습니다. 실패 기록은 거부합니다.\n\
   ddonilang 작품자료 <만들기|열기|복제|갱신|보개등록|이름변경|경로변경|source_probe|source_prepare|source_open> <파일.json>\n\
+  ddonilang 작품자료 저장본보기 <저장.json>: 이전 기록을 읽기 전용으로 열람\n\
   ddonilang 작품자료 linked_callable_source_run <요청.json>: 검증된 사용자 DDL과 B1을 한 작품에서 명시 실행 (비공개 검증용, 저장 없음)\n\
   ddonilang 작품자료 실행 <파일.json> [--마디수 N]: 저장된 보개 정체로 실행\n\
   Native 원문 저장: 작품자료 원문저장 <작품.json> --판 <정체hex> --저장소 <새폴더>\n\
@@ -1539,6 +1540,7 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
                 "source_probe" => "source_probe",
                 "source_prepare" => "source_prepare",
                 "source_open" => "source_open",
+                "저장본보기" | "archived_project_inspect" => "archived_project_inspect",
                 "first_callable_source_run" => "first_callable_source_run",
                 "first_callable_source_save_native" => "first_callable_source_save_native",
                 "first_callable_source_reopen_native" => "first_callable_source_reopen_native",

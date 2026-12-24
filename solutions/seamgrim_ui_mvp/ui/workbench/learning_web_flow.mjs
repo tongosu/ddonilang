@@ -36,7 +36,7 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
   tools.append(buttons, help);
   heading.after(tools);
   const layout = document.querySelector('[data-testid=workbench-layout]');
-  if (layout) mountWebReleaseNotice({anchor: layout, version: '7d3c61440fefc788b04ff7cd351b3818bfd4f7fe0c72db35aab4098cb092a7af',
+  if (layout) mountWebReleaseNotice({anchor: layout, version: '91d2e0b1fd217825fef2241eb44a2f4b544e0392697072702c6c5784f0705837',
     readEditable: () => readEditable() ? readCurrent() : null});
 
   const menu = document.querySelector('.project-more-actions');

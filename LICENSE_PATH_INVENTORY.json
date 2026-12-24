@@ -87,14 +87,14 @@
     {
       "path": "README.en.md",
       "bytes": 958,
-      "sha256": "181314cfb90edce1da0dfef00c72c757ec286d08f063a2148608545d525535e1",
+      "sha256": "d5f0fe4ca3abdd8e4be8992875ce77af0d24ee2694a791378f428a2450c7e6d4",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
     {
       "path": "README.ja.md",
       "bytes": 1065,
-      "sha256": "67a517ffd85029e24a00205e9f5c837ad2f2532da1113ba492bb427c539d25e6",
+      "sha256": "defea6804908904efd6fc93108e8cd25bc53d22891b11ab947e96ce21c060913",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
@@ -114,22 +114,22 @@
     },
     {
       "path": "STATUS.en.md",
-      "bytes": 1372,
-      "sha256": "b1333bd0d72c20c060e6693af7c738f490fa021ffd1850ce66cc2c9ee589a7e1",
+      "bytes": 1513,
+      "sha256": "3d65863b1b24584472e2eec318b1ea7d58205a5185cb3088af086eb4cadd2312",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
     {
       "path": "STATUS.ja.md",
-      "bytes": 1450,
-      "sha256": "cd72adf52e9ae458a912b7227eef507d3614b7fcadd7b60ac86e2a7936191ce6",
+      "bytes": 1587,
+      "sha256": "32804351f4a002da5ddcc9afc82e6afd48ed73421254abeb02c2b448295c00bb",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
     {
       "path": "STATUS.md",
-      "bytes": 4204,
-      "sha256": "59f900867007461fbc228631d8f600bc39e0fa506504058a6f150fb2eefaccbc",
+      "bytes": 4237,
+      "sha256": "967b41987c21dca70061dae6035bf640401817cf5c23e3bf56dd05fb7a80f370",
       "license_scope": "프로젝트 작성 공개 안내와 Language SPEC에 CC BY 4.0",
       "basis": "LICENSE_SCOPE.md"
     },
@@ -3474,8 +3474,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/_worker.js",
-      "bytes": 41984,
-      "sha256": "a49f3bfa2ea62c46d2653534a82eab0dc01137ce93dfa3ffe7200690ce6c588e",
+      "bytes": 41983,
+      "sha256": "25ee6b2677873df1fd6fdd4084f05a38d9b4afbb3b9e4e6c9f456aa3e60c974b",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -3943,15 +3943,15 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/en/index.html",
-      "bytes": 28460,
-      "sha256": "55b05467510469ee8e77d74fe24bbdbf7b1e0aa8088c508c2cb5573d9ce4d5d2",
+      "bytes": 28522,
+      "sha256": "9f10770b8ca6d6fc037c46a9dc314d977f08058eae5c5e95971b449f2e86084d",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/eu/index.html",
-      "bytes": 28921,
-      "sha256": "95f1f350c78f233a8185dfce2dc7f5829e6809d0b1694cdfe8ce4bddb5520f21",
+      "bytes": 28983,
+      "sha256": "370deab48f0f78d59c28649bb96ebed2a36bf4db2ae02f69d4757dfd2ac9d558",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -3964,8 +3964,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/fi/index.html",
-      "bytes": 28551,
-      "sha256": "ce4e0112789bff4d32f4d66785e1f89c91a39e1cb1f95fc854080bf134015140",
+      "bytes": 28613,
+      "sha256": "e8139652b143c639283afed0862fc5aced70a033bbd90ce804128f2f8e2a1d3e",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -5840,15 +5840,15 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/hu/index.html",
-      "bytes": 29301,
-      "sha256": "2c8e1e3969288b8f1c7449769aaa31d93c65cb25ecbd2106d988d0b79a58ddf0",
+      "bytes": 29363,
+      "sha256": "2870a9aaa3932272750aa08f3f6b8a889f876fc0aa322ca3a683d6055dfa9a9b",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/index.html",
-      "bytes": 26193,
-      "sha256": "07c65477c147af7f26af9a48460020bd332b031bfb3a44eb33548897f642ada1",
+      "bytes": 26252,
+      "sha256": "3d11a4515c3be61a347ff4305e7b9854461431ce2a6d8556aeb126e00b2898a3",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -6204,29 +6204,29 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ja/index.html",
-      "bytes": 26095,
-      "sha256": "65c14d19f39b555760f7bb54cefbaf7fad14f80d32ff919f1c97a9129a7a2c58",
+      "bytes": 26157,
+      "sha256": "bc345c8e361d43f98a1b73292144c85cb96563be81c4cc4396ee60ce2046c8b7",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/kk/index.html",
-      "bytes": 31975,
-      "sha256": "7d16818e8fa3eba220f43965a15eca451e1010813a8753e0cf9efb9f0f41438f",
+      "bytes": 32037,
+      "sha256": "778144d256c16ae9bf7f72cfe78d6835613fcf56d213797713a8e3a4fda76844",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/kn/index.html",
-      "bytes": 36520,
-      "sha256": "4af95817baaa897ca7d255fc0ed1902c54a2115f45e6f2f6c715cf7cf0bb3348",
+      "bytes": 36582,
+      "sha256": "4238910a9d8ff8a4ee437591dff0e2f98fce25fe214b15c1ecfc49657067b99c",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ky/index.html",
-      "bytes": 32233,
-      "sha256": "b29b05a0372ab4fc7da6d32c7ce988f12068e00b701f56782adf8a2ab8fe0bdd",
+      "bytes": 32295,
+      "sha256": "a8c694718348873b961093b7f549f15cfc88e3b3847e2d5700dc5e49cdc7aab3",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -6743,8 +6743,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/mn/index.html",
-      "bytes": 31717,
-      "sha256": "3a50a3c5468c1d507b383a96d37ad008a1172f9f26548b0ea69c199099f3e732",
+      "bytes": 31779,
+      "sha256": "a8ab0e2293618924327dd9eedda036e2eed4ef3bef979c256cde30d597832f47",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -6757,22 +6757,22 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/qu-ancash/index.html",
-      "bytes": 29020,
-      "sha256": "3c0ffae77fcf767f9e3ccff1d7cb3c5b0437862e4310b54c84a110be546335e4",
+      "bytes": 29089,
+      "sha256": "3e0a3a998f5e9da156ca709949fca9f1b695231ee0fae470ba21fbc3e0c657c7",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/qu-collao/index.html",
-      "bytes": 28839,
-      "sha256": "c1696842911a4e547b4e3775fc5610c4d152bdcce472d5aa58e8bf4fb879b23e",
+      "bytes": 28908,
+      "sha256": "bc9340057bc7cd1a45d605d43401df42a06d3b8ad37a6b4e443ac7b3c68e950a",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/qu/index.html",
-      "bytes": 28683,
-      "sha256": "bc30a187f0c3d17e2cb61bfa59686cf0a5bda2d524c498ad446d310570d4e2c8",
+      "bytes": 28745,
+      "sha256": "36fedba18543fe4407d3c3526a06d4da1a51087e250ba0ddbe15b0535b6ac82c",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -6855,22 +6855,22 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ta/index.html",
-      "bytes": 37252,
-      "sha256": "ae2e4b0646c72900c512fd8ab1cd806bf6d2bdaa7e6c9d82305e1efeda5bc2c5",
+      "bytes": 37314,
+      "sha256": "c0ee81064ad15b2f7d1cb7e99d0e7b43ded340f9aa7917efa1b8169e3b8cbeee",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/te/index.html",
-      "bytes": 35578,
-      "sha256": "2a262c5f88d8c7e456f50540f9b292b3b81b5885db7d4e2940495c08c5c1151b",
+      "bytes": 35640,
+      "sha256": "2d441cedb2c765a6d1038874da4b26c593bbcd45200e9cdacf3f07acca47b4d1",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/tools.html",
       "bytes": 1954,
-      "sha256": "0dbfed0f6d866423bbbabc84eb9caaabb5efc6ab44fb012d65b90dbd3977409a",
+      "sha256": "f4402e723648e7ab953470113f067736a0de47a52a4fd1b835c5083662fb3a2d",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -6897,8 +6897,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/tr/index.html",
-      "bytes": 28941,
-      "sha256": "fd5cf3df6dbcbfc47c42dff17efff1e8054fb1a3461a8e0944e896256fcd23dd",
+      "bytes": 29003,
+      "sha256": "0f95b093172a6d1ebbad4db2f3f5789e7f95961435829f3a6d614506b93351f2",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -7528,7 +7528,7 @@
     {
       "path": "solutions/seamgrim_ui_mvp/ui/runtime/course_engine_profile.mjs",
       "bytes": 2655,
-      "sha256": "5966e237fde8a44b73f5eaab2282c5a572785fff1edf136920ea9b369652ff80",
+      "sha256": "de3d0fbea6be5f9ec9390d4a8b88dbaa7e4974ef94272c93c92da0fd75b7cc9a",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -7682,7 +7682,7 @@
     {
       "path": "solutions/seamgrim_ui_mvp/ui/runtime_asset_urls.mjs",
       "bytes": 6820,
-      "sha256": "8e205f18b799923a062637d9c0a20ed6a5180aba80d06fa8b461a4a2f6a4f7d2",
+      "sha256": "4a0f4b5b6b30fed4c6e804fac43b878869ad088af708e4f78b740c7c8ba9827a",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -8515,7 +8515,7 @@
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/index.html",
       "bytes": 62490,
-      "sha256": "fbdbad46885268a69697fae257babe3a2a5ce9debb2a29b99a9b2f4d97b4f590",
+      "sha256": "83ff230cbe422555f5ae2b80524eb41eff59a794e0b20df96d5eb2edbeb854d1",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -8774,28 +8774,28 @@
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/learning_web_flow.mjs",
       "bytes": 6115,
-      "sha256": "18f3a7210a7ae27104f1f57b89f406446285899a3f55e407d6164528a1a6318d",
+      "sha256": "357a305ad69ec0218a8ecc13308a924c6c3b258ec665ea39ae8a83eca82820bc",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/locales/en.mjs",
       "bytes": 17529,
-      "sha256": "3502a7b3cf84a24ace4b929a8124713c4e25b529d859241b076f010da9ccf957",
+      "sha256": "4ef7d337d9dfe68c9bb2097a5564d1ae8a5f536f2ad38123e881e0c232792c04",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/locales/ja.mjs",
       "bytes": 21063,
-      "sha256": "676266aaf83eaf64a9dc6b7059ddafa4b5d9629e014af1836418abd89bf42cf9",
+      "sha256": "f1fb34ab56481e9d4bc4a85fedb6851aa51907486e1be7f73f565151843ca899",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/locales/ko.mjs",
       "bytes": 19452,
-      "sha256": "d6b4c1a7f73dfe79145c3ebfdab6fc5a0c70d4014c605eaea52bc944d681932d",
+      "sha256": "b7ede256ad125328aef41b28e21de38e121b1ab69ca39c9cac0f22b462577272",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -9227,11 +9227,46 @@
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
     {
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/waterledger.css",
+      "bytes": 2331,
+      "sha256": "207e4ebb4bcd21984f7d3c9f2659a35e1bec27e2c21c64a5b2fb46242cca2514",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
+    },
+    {
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/waterledger_requests.json",
+      "bytes": 75827,
+      "sha256": "db3bb1fc870623ce40b9f99ebfd5a5e095a4efea2179b54e8f106e6f8e7a6761",
+      "license_scope": "Apache-2.0",
+      "basis": "2026-12-24 또니 승인 「어. 그렇자. 추천대로.」 (답변 1558 질문, 1559 전달), 해당 파일 바이트 한정"
+    },
+    {
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/waterledger_result_gate.mjs",
+      "bytes": 5899,
+      "sha256": "e000f93dd090f1f6e3904c70a1dd9174a9d030b732a7ac2b7c7f1c3457dc4aa0",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
+    },
+    {
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/waterledger_view.mjs",
+      "bytes": 19368,
+      "sha256": "86cf072272bfba195456c97ecb669bb5901ff4c8c4f65871ba33381acd0979f9",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
+    },
+    {
+      "path": "solutions/seamgrim_ui_mvp/ui/workbench/waterledger_worker.mjs",
+      "bytes": 5471,
+      "sha256": "a059656b5f1338499d58ede3a98795356b9cfe6b59cc3ab5429b1fd25be72aa3",
+      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
+      "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
+    },
+    {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/web-release.txt",
       "bytes": 65,
-      "sha256": "a6c84401a312747e52e47a02b6a0418ee3c2388cc7e804c23e4316e4a415b161",
-      "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
-      "basis": "LICENSE_SCOPE.md: 프로젝트 작성 웹 배포 판 표지"
+      "sha256": "275f12b3920dea1b7aecf8ab533a41ed2ebdbe42cd19d079bdbaaf066b9d6c0d",
+      "license_scope": "Apache-2.0",
+      "basis": "2026-12-24 또니 승인 「어. 그렇자. 추천대로.」 (답변 1558 질문, 1559 전달), 해당 파일 바이트 한정"
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/web_release_notice.mjs",
@@ -9243,7 +9278,7 @@
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/web_shelf.html",
       "bytes": 2280,
-      "sha256": "0bca4fb1937618a936140a271f580b760e76a57363f4bac34763bd90d119334b",
+      "sha256": "9e3958af8177cf713fdb461a6593534f99f956a50687109550d6bf3191e9a9a3",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -9271,7 +9306,7 @@
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/work_share_reader.html",
       "bytes": 1050,
-      "sha256": "52104d6cb6db069c1b6ae52070eb929de5b76dff661d66b01486f155b135bd32",
+      "sha256": "e4d650d2ec2b4544c2844860f3740a54d7810d27814477dba201d906dc8ab575",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -9291,8 +9326,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/ui/workbench/workbench.js",
-      "bytes": 242499,
-      "sha256": "a9fc0db6044948a17c750212a5d493ad7cde152f7dd890ed826aa91c78021218",
+      "bytes": 245905,
+      "sha256": "67d4026bc852be922a88eafb8cc2bd4c9e7551a6341a3d8ea672a2b017d7643c",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -9312,8 +9347,8 @@
     },
     {
       "path": "solutions/seamgrim_ui_mvp/uz/index.html",
-      "bytes": 29077,
-      "sha256": "9e8701e23f6cd9183aebc4031190cd7a5762cc1ef27c6e190c7350bb4a32a39b",
+      "bytes": 29139,
+      "sha256": "2090903b4f5b65bca8d829d2beac833b1d877621c98a3c65cc587288224df2f1",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -20666,8 +20701,8 @@
     },
     {
       "path": "tools/common-cli/tool/src/authored_project.rs",
-      "bytes": 182167,
-      "sha256": "253200b3b11e7eaee1910269d03cff27eec9f9aa546110838b28fdef2324d0af",
+      "bytes": 183487,
+      "sha256": "60f18d83845c73318c86f17bb28e5bff54bc7666142698c5dc099e7ddb17c8c0",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -20834,8 +20869,8 @@
     },
     {
       "path": "tools/common-cli/tool/src/bin/ddonirang.rs",
-      "bytes": 157309,
-      "sha256": "3c1d9a44105904d42b3c1f23ddab88a6b652869058504fe2ca516ffb23dd6f68",
+      "bytes": 157506,
+      "sha256": "1c4a0a17a15242c37cfe8dd9ee4180eae8769823d0cbcf1db2c6568d8d4125af",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -21905,8 +21940,8 @@
     },
     {
       "path": "tools/common-cli/tool/src/numeric_constraint_plan.rs",
-      "bytes": 304995,
-      "sha256": "4ff7cb256d29ec01780c7327e8c42da39ca04f6e7cad6e8e338709170b63618f",
+      "bytes": 305228,
+      "sha256": "7faec40d552c836ff644454ace392ca3faec4bbd5e235f4db235820cd20c19b8",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -22654,8 +22689,8 @@
     },
     {
       "path": "tools/common-cli/tool/src/source_analysis.rs",
-      "bytes": 128121,
-      "sha256": "41cb40af8ea3ddbfbd53fef70273d1f6e99819bfbf967beaed83250abdd9c833",
+      "bytes": 129738,
+      "sha256": "6d5332e91a4a5b92c6da60612c6b3dc9ec7cf85fe0d17fe7c945dfa58d89f5a9",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -22815,8 +22850,8 @@
     },
     {
       "path": "tools/common-cli/tool/src/unit_wire/project_runtime_attachment.rs",
-      "bytes": 110951,
-      "sha256": "a2cd6f6652a59c6cd769ad18a8720b21d2c04ac05af80272fb33b0a2e1e8876e",
+      "bytes": 121291,
+      "sha256": "2a781265639515c4fd4dffd2c8123ca1d5449eeb4187b08145a077958ad133f8",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -22892,8 +22927,8 @@
     },
     {
       "path": "tools/common-cli/tool/src/unit_wire/runtime_checkpoint.rs",
-      "bytes": 21533,
-      "sha256": "4c3e0203d72b50b3381221b3d8a56de557bb76139ab701ef0d64542de9070eab",
+      "bytes": 21544,
+      "sha256": "2ab00d9593ad12cd02a94d4a68cd8c7e1ae2cd7a83c21820ddf5bbc99156643d",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },
@@ -22984,7 +23019,7 @@
     {
       "path": "tools/common-cli/tool/src/work_cost.rs",
       "bytes": 76885,
-      "sha256": "1a1ee0bd3d1658664f3f2f4bb8c4f0a562ba687b2f20239cbecdc2d1a32ed9c0",
+      "sha256": "e7988d324af2a20318d8d3ba0807168d8d1be28ae71233aa1aecd0b453f20cc1",
       "license_scope": "기존 Apache-2.0 및 파일별 고지 유지",
       "basis": "LICENSE_SCOPE.md#후속-개발-소스의-추가-범위"
     },

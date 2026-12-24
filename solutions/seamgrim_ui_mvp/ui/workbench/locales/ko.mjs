@@ -334,7 +334,7 @@ export default Object.freeze({
   "shelf.archive": "이 브라우저 보관함에 넣기",
   "shelf.archived": "‘{name}’ 원문을 이 브라우저에 보관했습니다.",
   "shelf.recentFailed": "작품을 열었습니다. 최근 연 순서는 갱신하지 못했습니다.",
-  "release.developmentNotice": "v1.3.1",
+  "release.developmentNotice": "v1.4.0",
   "lesson.originalGoal": "원래 수업 목표: {goal}",
   "lesson.currentSource": "현재 원문: {file} · {lines}줄",
   "lesson.madiLimit": "이 수업은 {count}마디만 실행합니다.",

@@ -205,9 +205,11 @@ fn check_logical_operand(
     ))
 }
 
+#[derive(Clone)]
 struct StaticCallContext<'a> {
     results: BTreeMap<String, StaticType>,
     program: Option<&'a CanonProgram>,
+    require_recovery_names: bool,
 }
 impl std::ops::Deref for StaticCallContext<'_> {
     type Target=BTreeMap<String, StaticType>;
@@ -348,7 +350,7 @@ fn infer_expr(
                 .get(name)
                 .cloned()
                 .map(|kind| if unknown_names_allowed && kind == StaticType::None { StaticType::Unknown } else { kind })
-                .or_else(|| unknown_names_allowed.then_some(StaticType::Unknown))
+                .or_else(|| (unknown_names_allowed && !call_results.require_recovery_names).then_some(StaticType::Unknown))
                 .ok_or_else(|| {
                     if let Some(form) = call_results.program.and_then(|program| explicit_niladic_form(program, name)) {
                         return static_error(
@@ -745,7 +747,15 @@ fn validate_root_statements(
                 ..
             } => {
                 let actual = infer_expr(producer, symbols, call_results, unknown_names_allowed)?;
-                let expected = infer_expr(destination, symbols, call_results, unknown_names_allowed)?;
+                let expected = if call_results.require_recovery_names && unknown_names_allowed {
+                    if let ExprKind::Var(name) = &destination.kind {
+                        symbols.get(name).cloned().unwrap_or(StaticType::Unknown)
+                    } else {
+                        infer_expr(destination, symbols, call_results, unknown_names_allowed)?
+                    }
+                } else {
+                    infer_expr(destination, symbols, call_results, unknown_names_allowed)?
+                };
                 if !unknown_names_allowed && is_scalar_selection(destination)
                     && matches!(expected, StaticType::Collection(_)) {
                     check_known_collection_members(producer, &expected, symbols, call_results)?;
@@ -895,9 +905,23 @@ fn validate_root_statements(
                     true,
                 )?;
             }
-            Stmt::Try { action, body, .. } => {
+            Stmt::Try { action, mode, body, .. } => {
                 infer_expr(action, symbols, call_results, unknown_names_allowed)?;
-                validate_root_statements(&body.stmts, &mut symbols.clone(), call_results, true)?;
+                let mut nested = symbols.clone();
+                match mode {
+                    ddonirang_lang::TryMode::Probe => {
+                        nested.insert("그것".into(), StaticType::Unknown);
+                        validate_root_statements(&body.stmts, &mut nested, call_results, true)?;
+                    }
+                    ddonirang_lang::TryMode::Recovery { cause_span } => {
+                        if cause_span.is_some() {
+                            nested.insert("까닭".into(), StaticType::Unknown);
+                        }
+                        let mut recovery = (*call_results).clone();
+                        recovery.require_recovery_names = true;
+                        validate_root_statements(&body.stmts, &mut nested, &recovery, true)?;
+                    }
+                }
             }
             Stmt::Contract {
                 condition,
@@ -998,8 +1022,13 @@ pub(crate) fn collect_world_bindings(
                 for branch in branches { collect_world_bindings(&branch.body.stmts, &locals, names); }
                 collect_world_bindings(&else_body.stmts, &locals, names);
             }
-            Stmt::Try { body, .. } => {
-                let mut nested = locals.clone(); nested.insert("그것".to_string());
+            Stmt::Try { mode, body, .. } => {
+                let mut nested = locals.clone();
+                match mode {
+                    ddonirang_lang::TryMode::Probe => { nested.insert("그것".into()); }
+                    ddonirang_lang::TryMode::Recovery { cause_span: Some(_) } => { nested.insert("까닭".into()); }
+                    ddonirang_lang::TryMode::Recovery { cause_span: None } => {}
+                }
                 collect_world_bindings(&body.stmts, &nested, names);
             }
             Stmt::Contract { then_body, else_body, .. } => {
@@ -1034,7 +1063,7 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
             if *previous != result { *previous = StaticType::Unknown; }
         }).or_insert(result);
     }
-    let call_results=StaticCallContext {results:call_results,program:Some(program)};
+    let call_results=StaticCallContext {results:call_results,program:Some(program),require_recovery_names:false};
     let mut symbols = BTreeMap::new();
     // The parser relocates authored top-level setup into a tick seed. The
     // runtime executes that setup before root statements; analysis must keep
@@ -1952,7 +1981,7 @@ mod tests {
                         func: operator.to_string(),
                     },
                 );
-                let result = infer_expr(&expr, &BTreeMap::new(), &StaticCallContext {results:BTreeMap::new(),program:None}, false);
+                let result = infer_expr(&expr, &BTreeMap::new(), &StaticCallContext {results:BTreeMap::new(),program:None,require_recovery_names:false}, false);
                 if accepted {
                     assert_eq!(result.unwrap(), StaticType::Bool);
                 } else {

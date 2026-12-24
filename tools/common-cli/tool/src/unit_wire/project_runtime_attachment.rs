@@ -326,7 +326,7 @@ fn saved_runtime_project_payload_json_selected(
     serde_json::to_string(&payload).map_err(|_|"E_PROJECT_RUNTIME_PAYLOAD_ENCODING: 저장 작품을 만들 수 없습니다".into())
 }
 
-fn read_saved_runtime_payload(raw: &str) -> Result<SavedRuntimeProjectPayloadV1,String> {
+fn decode_saved_runtime_payload(raw: &str) -> Result<SavedRuntimeProjectPayloadV1,String> {
     if raw.len()>OUTER_MAX { return Err("E_PROJECT_RUNTIME_PAYLOAD_LIMIT: 저장 작품 한도를 넘었습니다".into()); }
     let value=super::parse_snapshot_json(raw)?;
     let payload=<SavedRuntimeProjectPayloadV1 as serde::Deserialize>::deserialize(&*value)
@@ -336,6 +336,11 @@ fn read_saved_runtime_payload(raw: &str) -> Result<SavedRuntimeProjectPayloadV1,
         || serde_json::to_string(&payload).map_err(|_|"E_PROJECT_RUNTIME_PAYLOAD_ENCODING")?!=raw {
         return Err("E_PROJECT_RUNTIME_PAYLOAD_CANONICAL: 저장 작품이 정본이 아닙니다".into());
     }
+    Ok(payload)
+}
+
+fn read_saved_runtime_payload(raw: &str) -> Result<SavedRuntimeProjectPayloadV1,String> {
+    let payload=decode_saved_runtime_payload(raw)?;
     if payload.schema=="ddn.saved_runtime_project.v3" {
         let project=crate::authored_project::open(payload.authored_project_json_utf8.as_bytes())?;
         if project.schema!=crate::authored_project::SCHEMA_V3{return Err("E_DDL_V3_PAYLOAD_SCHEMA".into());}
@@ -688,6 +693,10 @@ fn encode_envelope(raw: &[u8]) -> String {
 
 /// RD-686 byte gates 1..8 only. Existing RD-631/663 gates remain mandatory.
 pub(crate) fn check_bytes(raw: &[u8]) -> Result<ByteCheckedAttachment,String> {
+    check_bytes_inner(raw, true)
+}
+
+fn check_bytes_inner(raw: &[u8], require_current_engine: bool) -> Result<ByteCheckedAttachment,String> {
     if raw.len() > RUNTIME_ARTIFACT_MAX { return Err("E_PROJECT_RUNTIME_ARTIFACT_TOO_LARGE".into()); }
     let raw_text = std::str::from_utf8(raw).map_err(|_| "E_PROJECT_RUNTIME_ARTIFACT_UTF8")?;
     if raw.starts_with(&[0xef,0xbb,0xbf]) || raw.first() != Some(&b'{') || raw.last() != Some(&b'}') { return Err("E_PROJECT_RUNTIME_ARTIFACT_FRAMING".into()); }
@@ -718,7 +727,7 @@ pub(crate) fn check_bytes(raw: &[u8]) -> Result<ByteCheckedAttachment,String> {
             if manifest["checkpoint_payload_sha256"].as_str() != Some(text(&top[4].1)?) {
                 return Err("E_REPRODUCTION_PAYLOAD: 재현 명세가 이 저장 상태의 것이 아닙니다".into());
             }
-            crate::reproduction_identity::verify_checkpoint_engine(&manifest)?;
+            if require_current_engine { crate::reproduction_identity::verify_checkpoint_engine(&manifest)?; }
             (top, Some(manifest))
         }
         _ => return Err("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA".into()),
@@ -740,6 +749,135 @@ pub(crate) fn check_bytes(raw: &[u8]) -> Result<ByteCheckedAttachment,String> {
     if text(&top[3].1)?.as_bytes() != canonical { return Err("E_PROJECT_RUNTIME_ARTIFACT_CANONICAL".into()); }
     check_digest(&canonical,&top[5].1,&top[4].1)?;
     Ok(ByteCheckedAttachment { source_profile: text(&attachment[1].1)?.into(), pesi_hex: pesi.into(), revision_envelope: revision, runtime_state: runtime.into(), resource_snapshot: resources.into(), project_snapshot_json: String::from_utf8(bytes(&top[1].1)?).map_err(|e| e.to_string())?, reproduction })
+}
+
+/// A separate, read-only entry for the ordinary archived project format used
+/// by v1.3. No source admission, runtime restore, engine selection or write.
+pub(crate) fn inspect_archive(raw: &[u8]) -> Result<String, String> {
+    use serde_json::{json, Value};
+    use crate::project_revision_envelope as revision;
+    let invalid = |message: &str| format!("E_PROJECT_ARCHIVE_INTEGRITY: {message}");
+    let bytes = check_bytes_inner(raw, false)?;
+    let conditions = bytes.reproduction.as_ref().ok_or("E_PROJECT_ARCHIVE_FORMAT: 재현 명세가 없는 저장 형식은 아직 열람할 수 없습니다")?;
+    if conditions["schema"] != "ddn.reproduction.checkpoint.v2" {
+        return Err(invalid("재현 명세 판이 다릅니다"));
+    }
+    let envelope = revision::verify_rd631_canonical_envelope_bytes(&bytes.revision_envelope)
+        .map_err(|_| invalid("저장 판의 정본 바이트가 다릅니다"))?;
+    revision::verify_rd631_envelope_structure(&envelope)
+        .map_err(|_| invalid("저장 판의 구조가 다릅니다"))?;
+    revision::verify_self_empty_digest(&envelope, "revision_integrity_sha256",
+        crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1::CustodyConflict)
+        .map_err(|_| invalid("저장 판의 해시가 다릅니다"))?;
+    let payload = decode_saved_runtime_payload(&bytes.project_snapshot_json)?;
+    if payload.schema == "ddn.saved_runtime_project.v3" {
+        return Err("E_PROJECT_ARCHIVE_FORMAT: 이 등록 작품 형식의 읽기 전용 열람은 아직 지원하지 않습니다".into());
+    }
+    let (source, profile) = crate::authored_project::inspect_recorded_source(&payload.authored_project_json_utf8)?;
+    let manifest = &envelope["source_manifest"];
+    if source.root_path.as_deref() != manifest["root_path"].as_str()
+        || Some(source.entry_path.as_str()) != manifest["entry_path"].as_str()
+        || profile != bytes.source_profile || conditions["source_profile"] != profile
+        || conditions["dependency_resolution_identity"] != envelope["dependency_resolution_identity"] {
+        return Err(invalid("원문 또는 의존 결속이 다릅니다"));
+    }
+    let members = manifest["files"].as_array().ok_or_else(|| invalid("원문 목록이 없습니다"))?;
+    if source.files.len() != members.len() { return Err(invalid("원문 파일 수가 다릅니다")); }
+    for member in members {
+        let path = member["path"].as_str().ok_or_else(|| invalid("원문 경로가 없습니다"))?;
+        let mut files = source.files.iter().filter(|file| file.path == path);
+        let file = files.next().ok_or_else(|| invalid("원문 파일이 없습니다"))?;
+        if files.next().is_some() || member["byte_length"].as_u64() != Some(file.text.len() as u64)
+            || member["sha256"].as_str() != Some(digest(file.text.as_bytes()).as_str()) {
+            return Err(invalid("원문 파일의 길이 또는 해시가 다릅니다"));
+        }
+    }
+    let catalog = super::parse_snapshot_json(&payload.source_capture_catalog_json_utf8)?;
+    if catalog["schema"] != "ddn.saved_source_capture_catalog.v1" {
+        return Err(invalid("원문 봉인 목록의 판이 다릅니다"));
+    }
+    let records = catalog["records"].as_array().ok_or_else(|| invalid("원문 봉인 목록이 없습니다"))?;
+    let ddn_members: Vec<_> = members.iter().filter(|member| matches!(member["role"].as_str(), Some("root" | "ddn_source"))).collect();
+    if ddn_members.len() != records.len() { return Err(invalid("원문 봉인 수가 다릅니다")); }
+    for (member, record) in ddn_members.iter().zip(records) {
+        if member["path"] != record["path"] { return Err(invalid("원문 봉인 경로가 다릅니다")); }
+        let file = source.files.iter().find(|file| Some(file.path.as_str()) == record["path"].as_str())
+            .ok_or_else(|| invalid("봉인 원문을 찾을 수 없습니다"))?;
+        let identity = record["snapshot_identity_hex"].as_str().ok_or_else(|| invalid("원문 봉인 정체가 없습니다"))?;
+        let mut digest_bytes = [0u8; 32];
+        hex::decode_to_slice(identity, &mut digest_bytes).map_err(|_| invalid("원문 봉인 정체 표기가 다릅니다"))?;
+        crate::source_snapshot_admission::restore_recorded_v25_capture(
+            record["record_json_utf8"].as_str().ok_or_else(|| invalid("원문 봉인이 없습니다"))?,
+            file.text.as_bytes(), &digest_bytes)?;
+    }
+    // The revision also binds admitted project text assets from the saved source.
+    // Verify both owners without admitting the archived source for execution.
+    let registration = serde_json::to_value(&payload.registration_resources).map_err(|_| invalid("등록 자료를 읽을 수 없습니다"))?;
+    let resources = registration.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut resource_members: Vec<(&str, [u8; 32])> = Vec::new();
+    for resource in resources {
+        let path = resource["logical_path"].as_str().ok_or_else(|| invalid("등록 자료 경로가 없습니다"))?;
+        let raw = hex::decode(resource["raw_hex"].as_str().ok_or_else(|| invalid("등록 자료 바이트가 없습니다"))?)
+            .map_err(|_| invalid("등록 자료 바이트가 올바르지 않습니다"))?;
+        if resource["byte_length"].as_u64() != Some(raw.len() as u64)
+            || resource["sha256"].as_str() != Some(digest(&raw).as_str()) {
+            return Err(invalid("등록 자료의 해시가 다릅니다"));
+        }
+        resource_members.push((path, Sha256::digest(&raw).into()));
+    }
+    if let Some(asset_manifest) = source.files.iter().find(|file| file.path == "ddn.asset.json") {
+        if let Some(paths) = crate::gate0_registry::declared_plain_project_text_paths(asset_manifest.text.as_bytes()) {
+            let mut asset_files = std::collections::HashMap::new();
+            for path in paths {
+                let file = source.files.iter().find(|file| file.path == path)
+                    .ok_or_else(|| invalid("봉인한 글 자료가 없습니다"))?;
+                if !members.iter().any(|member| member["path"].as_str() == Some(file.path.as_str()) && member["role"] == "metadata")
+                    || asset_files.insert(file.path.clone(), file.text.as_bytes().to_vec()).is_some() {
+                    return Err(invalid("봉인한 글 자료의 경로 또는 역할이 다릅니다"));
+                }
+                resource_members.push((file.path.as_str(), Sha256::digest(file.text.as_bytes()).into()));
+            }
+            if !members.iter().any(|member| member["path"] == "ddn.asset.json" && member["role"] == "metadata") {
+                return Err(invalid("봉인한 글 자료 목록의 역할이 다릅니다"));
+            }
+            crate::gate0_registry::build_project_text_asset_registry(asset_manifest.text.as_bytes(), &asset_files)
+                .map_err(|_| invalid("봉인한 글 자료의 해시가 다릅니다"))?;
+            resource_members.push((asset_manifest.path.as_str(), Sha256::digest(asset_manifest.text.as_bytes()).into()));
+            resource_members.sort();
+        }
+    }
+    let expected = Value::Array(resource_members.into_iter().map(|(path, identity)|
+        json!({"logical_path":path,"content_identity":identity})).collect());
+    if envelope["declared_resource_members"] != expected {
+        return Err(invalid("등록 자료의 목록 또는 해시가 다릅니다"));
+    }
+    let runtime: Value = serde_json::from_str(&bytes.runtime_state).map_err(|_| invalid("실행 기록을 읽을 수 없습니다"))?;
+    let resources: Value = serde_json::from_str(&bytes.resource_snapshot).map_err(|_| invalid("자원 기록을 읽을 수 없습니다"))?;
+    let snapshot = runtime.pointer("/state/snapshot_v2").ok_or_else(|| invalid("실행 상태 기록이 없습니다"))?;
+    if snapshot["schema"] != "ddn.wasm_state_snapshot.v2" || snapshot["resource_snapshot_schema"] != resources["schema"]
+        || snapshot["resources"] != resources
+        || snapshot.get("numeric_profile").is_some_and(|profile| profile != &conditions["engine"]["numeric_profile"]) {
+        return Err(invalid("실행·자원·수치 판의 기록이 다릅니다"));
+    }
+    let next_tick = snapshot["next_tick_id"].as_u64().ok_or_else(|| invalid("다음 마디 기록이 없습니다"))?;
+    let frames = snapshot["public_observation_frames"].as_array().ok_or_else(|| invalid("관찰 마디 기록이 없습니다"))?;
+    super::runtime_checkpoint::validate_committed_madi_cursor(frames, next_tick)
+        .map_err(|_| invalid("관찰 마디와 다음 마디의 기록이 다릅니다"))?;
+    let committed = frames.last().and_then(|frame| frame.get("committed_madi")).unwrap_or(&Value::Null);
+    if runtime["tick_id"].as_u64() != Some(next_tick) || runtime["state"]["tick_id"].as_u64() != Some(next_tick)
+        || runtime.get("committed_madi") != Some(committed) || runtime["state"].get("committed_madi") != Some(committed) {
+        return Err(invalid("실행 기록의 마디와 관찰 마디가 다릅니다"));
+    }
+    let structured = crate::output_display::restore(&runtime)?;
+    let human = crate::output_display::restore_saved_history(&runtime, &structured)?;
+    let rows: Vec<_> = structured.iter().map(|row| json!({"madi":row.madi,"line_no":row.line_no,
+        "text":human.get(&(row.madi,row.line_no)).unwrap_or(&row.text)})).collect();
+    serde_json::to_string(&json!({"schema":"ddn.archived_project_inspection.v1", "read_only":true,
+        "recorded_result":"이전 판의 결과", "execution_permitted":false,"write_permitted":false,
+        "source":source,"source_profile":profile,"reproduction":conditions,
+        "recorded_state_hash":runtime["state_hash"],"recorded_committed_madi":runtime["committed_madi"],
+        "recorded_output":rows,"recorded_revision":envelope["history_revision_identity"],
+        "archive_sha256":digest(raw)})).map_err(|_| invalid("열람 자료를 만들 수 없습니다"))
 }
 
 #[cfg(test)]

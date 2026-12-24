@@ -70,7 +70,7 @@ fn int(value:&JsonValue)->Option<i32>{match value{
     JsonValue::Number(n)=>n.as_i64().and_then(|n|i32::try_from(n).ok()),
     JsonValue::String(s)=>s.parse().ok(),_=>None,
 }}
-fn validate_committed_madi_cursor(frames:&[JsonValue],next_tick:u64)->Result<(),String>{
+pub(super) fn validate_committed_madi_cursor(frames:&[JsonValue],next_tick:u64)->Result<(),String>{
     let invalid=||"E_WASM_STATE_TICK_INVALID: next_tick_id와 실제 처리한 관찰 마디가 일치하지 않습니다".to_string();
     let mut previous=None;
     for frame in frames {

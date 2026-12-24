@@ -27,7 +27,7 @@ pub struct WorkCostTableIdentity {
 }
 
 pub const WORK_COST_TABLE: WorkCostTableIdentity = WorkCostTableIdentity {
-    revision: 73,
+    revision: 74,
     content_sha256: env!("DDN_WORK_COST_TABLE_SHA256"),
 };
 

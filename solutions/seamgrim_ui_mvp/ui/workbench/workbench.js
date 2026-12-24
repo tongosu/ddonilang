@@ -47,6 +47,7 @@ const selectedTableStateListeners = new Set();
 const selectedTableHostState = {contextFence: null, blockedRuns: new Set(), blockedLogical: new Set(), notified: undefined, disposed: false};
 // BOGAE_SELECTED_TABLE_HOST_STATE_END
 let notebookHost = null;
+let waterLedger = null;
 import { createGajiController } from "./gaji_controller.js";
 import { createEditorPresentation } from "./editor_presentation.js";
 import { createApprovedWorkbenchApi } from "./approved_workbench_api.js";
@@ -1013,6 +1014,7 @@ function renderExecutionControls() {
     primary.disabled = true;
   }
   if (primary.textContent !== renderedRunLabel) primary.textContent = renderedRunLabel;
+  waterLedger?.paintRunStatus();
 }
 
 document.addEventListener('ddn-display-locale-change', renderExecutionControls);
@@ -1053,6 +1055,7 @@ function useTransportInput() {
 }
 
 async function primaryExecutionCommand() {
+  if(currentProject().waterLedger) return waterLedger?.run() ?? false;
   if(cleanupShell&&temporaryEditorRunning){temporaryEditorRun.cancel();renderExecutionControls();cleanupShell.refresh();return false;}
   if(useTransportInput()&&currentProject().logicalInput&&workbenchLogicalPresentationState.logicalPanel&&logicalEditorSourceSnapshot()){
     const logical=workbenchLogicalPresentationState.logicalPanel.logicalExecution;
@@ -1689,7 +1692,7 @@ function renderAll() {
   const hostNotice = document.querySelector('[data-testid="host-stop-notice"]');
   hostNotice.textContent = workbenchHostExecutionState.hostStopNotice;
   hostNotice.hidden = !workbenchHostExecutionState.hostStopNotice;
-  refreshSourceReadiness(project);
+  if(!project.waterLedger) refreshSourceReadiness(project);
   renderGlobalNav();
   renderProjects();
   renderProjectMeta(project);
@@ -1728,6 +1731,7 @@ function renderAll() {
   notifySelectedTableHost();
   cleanupShell?.refresh();
   workerInitializationUi?.refresh();
+  waterLedger?.refresh();
 }
 
 function logicalEditorSourceSnapshot() {
@@ -1873,7 +1877,7 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
     const sideAnalysisDeferred = deferFirstCourseAnalysis && isBundledFirstCourse(project)
       && !currentVirtualProjectSource(project)
       && state.fileTexts.get(state.activeFilePath) === firstCourseOriginals.get(project.id);
-    if (sideAnalysisDeferred) {
+    if (sideAnalysisDeferred || project.waterLedger) {
       state.projectControls = emptyProjectControlModel(project.id);
     } else {
       await refreshProjectControls(project);
@@ -1894,7 +1898,7 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
     renderAll();
   }
   editRecoveryGuard.offer();
-  setTimeout(() => refreshProjectGraph().catch(() => {}), 0);
+  if(!project.waterLedger) setTimeout(() => refreshProjectGraph().catch(() => {}), 0);
 }
 
 async function createOneFileDdnProject() {
@@ -2154,6 +2158,7 @@ els.sourceEditor.addEventListener("input", (event) => {
   state.completionGeneration += 1;
   closeCompletionPopup();
   state.fileTexts.set(editedPath, nextSource);
+  waterLedger?.refresh();
   if (editedPath === "ddn.lock") {
     state.projectExecution.lockManuallyEdited = true;
     state.projectExecution.lockTrust = emptyProjectLockTrust();
@@ -2170,9 +2175,11 @@ els.sourceEditor.addEventListener("input", (event) => {
   state.projectControls = emptyProjectControlModel(state.projectId, "loading");
   state.pendingRecipe = null;
   renderProjectControls();
-  scheduleProjectControlsRefresh();
-  clearTimeout(state.projectGraphRefreshTimer);
-  state.projectGraphRefreshTimer = setTimeout(() => refreshProjectGraph().catch(() => {}), 250);
+  if(!currentProject().waterLedger) {
+    scheduleProjectControlsRefresh();
+    clearTimeout(state.projectGraphRefreshTimer);
+    state.projectGraphRefreshTimer = setTimeout(() => refreshProjectGraph().catch(() => {}), 250);
+  }
   markCurrentProjectExecutionStale("source_edit");
   if (state.projectExecution?.failure) {
     state.projectExecution.failure = null;
@@ -2195,7 +2202,7 @@ els.sourceEditor.addEventListener("input", (event) => {
       user_label: `${currentProject().title} local recovery 저장됨`,
     };
   }
-  refreshSourceReadiness(currentProject());
+  if(!currentProject().waterLedger) refreshSourceReadiness(currentProject());
   renderProjectMeta(currentProject());
   renderDiagnostics();
   renderSemanticObservations(currentProject());
@@ -4502,5 +4509,38 @@ mountLearningFlow({
   },
 });
 
+
+// v1.4 water ledger: rooted input is opened in the ordinary workbench, with
+// the exact supplied project-summary runtime used only for this fixed activity.
+const { mountWaterLedger } = await import('./waterledger_view.mjs');
+let waterLedgerRequests;
+async function openWaterLedger(name) {
+  if(editRecoveryGuard.hasPendingEdit()&&!window.confirm('저장하지 않은 편집이 있습니다. 물장부를 열까요?')) return;
+  const opening = JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]);
+  if(!waterLedgerRequests) {
+    const response=await fetch(new URL('./waterledger_requests.json',import.meta.url));
+    if(!response.ok)throw Error('물장부 원문을 읽지 못했습니다.');
+    waterLedgerRequests=await response.json();
+  }
+  if(opening!==JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]))return;
+  const request=waterLedgerRequests[name];if(!request)throw Error('없는 물장부입니다.');
+  return installWaterLedger(name,request);
+}
+async function installWaterLedger(name,request) {
+  const id='waterledger_'+crypto.randomUUID();
+  const files=request.files.map(file=>({path:file.path,role:file.role,fallback:file.utf8_text}));
+  const project={...buildOneFileProject(' '),id,title:'물장부 · '+name,kind:'자료 탐구',summary:'원자료를 확인하고 계산하세요.',waterLedger:true,sourceOnlyFreshExecution:true,directDdnWork:true,nativeStandaloneSource:false,sourceProfileIdentity:'v1-core-v25',files,portableSnapshot:{source_profile_identity:'v1-core-v25',local_package_payload:{kind:'seamgrim.local_project_tree.v0',root_path:request.root_path,entry_path:request.entry_path,files:request.files}}};
+  workbenchProjectRegistryState.receivedPortableProjects.unshift(project);
+  await selectProject(id,{selectedFilePath:request.entry_path});
+  if(state.projectId===id&&!state.projectLoadError){cleanupShell.showWork();return true;}
+  return false;
+}
+waterLedger=mountWaterLedger({layout:document.querySelector('[data-testid="workbench-layout"]'),readCurrent:()=>{
+  const project=currentProject();if(!project.waterLedger||state.runtimeBusy||state.projectLoadError)return null;
+  const request=currentVirtualProjectSource(project);return request?{id:project.id,request}:null;
+},openProject:name=>openWaterLedger(name).catch(error=>pushDiagnostic('E_WATERLEDGER_OPEN',String(error.message??error),'error')),openFile:path=>selectFile(path),readPageContext:()=>JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]),openRestored:request=>{if(editRecoveryGuard.hasPendingEdit()&&!window.confirm('저장하지 않은 편집이 있습니다. 저장본을 열까요?'))return false;return installWaterLedger('저장본',request);}});
+const waterStyle=document.createElement('link');waterStyle.rel='stylesheet';waterStyle.href=new URL('./waterledger.css',import.meta.url);document.head.append(waterStyle);
+const waterLedgerDirect=new URLSearchParams(location.search).get('waterledger');
+if(waterLedgerDirect)await openWaterLedger(waterLedgerDirect);
 
 performance.mark('seamgrim:workbench-ready');

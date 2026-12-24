@@ -2611,6 +2611,10 @@ impl Projection<'_> {
     fn finish_descriptor(&self, shape: &Shape) -> Option<RecordFieldType> {
         match shape {
             Shape::RegisteredAtom => Some(RecordFieldType::RegisteredAtomV1),
+            Shape::Unit(dimension) | Shape::ExactUnit(dimension) => Some(RecordFieldType::Applied {
+                name: "수".into(),
+                args: vec![RecordFieldType::Named { name: dimension.format() }],
+            }),
             Shape::T24PairRecord(fields) => Some(RecordFieldType::Record { fields:fields.iter().map(|(name,kind)| {
                 ddonirang_lang::runtime::record_type_identity(kind,&self.records).ok().map(|identity|(name.clone(),identity))
             }).collect::<Option<_>>()? }),
