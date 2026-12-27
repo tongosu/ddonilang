@@ -127,6 +127,8 @@ fn encode(
             out.push(atom("바른수", "", false, value.clone()));
             JsonShape::Integer
         }
+        // 곱수 is carried in a pack, but it is a number and not a group of fields.
+        Value::Pack(_) if numeric_pack_kind(value).is_some() => return Ok(None),
         Value::Pack(members) | Value::Record {fields: members, ..} => {
             let mut schema = BTreeMap::new();
             out.push(marker("객체"));

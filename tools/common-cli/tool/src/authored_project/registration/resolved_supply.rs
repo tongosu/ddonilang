@@ -747,7 +747,7 @@ mod tests {
     }
     #[test]
     fn r3_1_actual_source_sum_references_nested_types_and_default_result_keep_closed_proofs() {
-        let source=make_source_with_body("안쪽:고름씨 := { $값(내용:바른수). }. 큰선택:고름씨 := { $값(대상:안쪽, 묶음:(안쪽, (글) 차림), 결과:(안쪽) 맺음, 별칭:수). }. 실행:움직씨 := {}.");
+        let source=make_source_with_body("안쪽:고름씨 := { $값(내용:바른수). }. 큰선택:고름씨 := { $값(대상:안쪽, 묶음:(안쪽, (글) 차림), 결과:(안쪽) 맺음, 별칭:바른수). }. 실행:움직씨 := {}.");
         let nominal=make_nominal(&source);
         let mut issued=SumRoleCandidates::issue(&source,&nominal,&mut |raw|getrandom::fill(raw).map_err(|_|fail("난수 실패"))).unwrap();
         issued.verify(&source,&nominal).unwrap();

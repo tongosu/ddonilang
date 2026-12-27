@@ -4,6 +4,7 @@ import {
   PROJECT_CAPABILITY_SESSION_KEY,
   parseProjectCapabilityFragment,
   readProjectCapabilitySession,
+  tabStorage,
 } from "../../project_service_client.js";
 
 export const WORKBENCH_CAPABILITY_SCOPE = "seamgrim.workbench.capability_session.v1";
@@ -36,7 +37,7 @@ export function writeWorkbenchCapabilitySession({
   projectId = "",
   role = "edit",
   capability = "",
-  sessionStorage = globalThis.sessionStorage,
+  sessionStorage = tabStorage(),
 } = {}) {
   const row = {
     project_id: String(projectId || ""),
@@ -59,7 +60,7 @@ export function writeWorkbenchCapabilitySession({
 }
 
 export function clearWorkbenchCapabilitySession({
-  sessionStorage = globalThis.sessionStorage,
+  sessionStorage = tabStorage(),
 } = {}) {
   try {
     sessionStorage?.removeItem?.(PROJECT_CAPABILITY_SESSION_KEY);

@@ -2,7 +2,7 @@ import { semanticViewPayloadHash } from "./semantic_view_payload.js";
 
 export const SEMANTIC_RENDER_MODEL_SCHEMA = "seamgrim.workbench.semantic_render_model.v1";
 
-function finiteNumber(value) {
+const canvasText=(ko,en,ja)=>{const l=globalThis.document?.documentElement?.dataset?.displayLocale;return l==="en"?en:l==="ja"?ja:ko};function finiteNumber(value) {
   if (value === null || value === undefined || value === "") return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
@@ -715,8 +715,8 @@ export function renderCommittedSemanticView(ctx, width, height, payload) {
 // Only plot accepted WASM observations; never integrate or simulate in JS.
 function drawCommittedSideGraphs(ctx, width, height, model, payload) {
   const groups = model.family === "pendulum"
-    ? [["각도 / rad", ["theta"]], ["각속도 / rad/s", ["omega"]], ["에너지 (단위 질량)", ["energy", "kinetic_energy", "potential_energy"]]]
-    : [["위치 / m", ["x", "y"]], ["속도 / m/s", ["vx", "vy"]]];
+    ? [[canvasText("각도 / rad","Angle / rad","角度 / rad"), ["theta"]], [canvasText("각속도 / rad/s","Angular velocity / rad/s","角速度 / rad/s"), ["omega"]], [canvasText("에너지 (단위 질량)","Energy (unit mass)","エネルギー（単位質量）"), ["energy", "kinetic_energy", "potential_energy"]]]
+    : [[canvasText("위치 / m","Position / m","位置 / m"), ["x", "y"]], [canvasText("속도 / m/s","Velocity / m/s","速度 / m/s"), ["vx", "vy"]]];
   const history = payload.committed_trajectory ?? [];
   const colors = ["#0284c7", "#d97706", "#16a34a"];
   let sampleCount = 0;
@@ -727,7 +727,7 @@ function drawCommittedSideGraphs(ctx, width, height, model, payload) {
     const values = rows.flatMap(row => keys.map(key => finiteNumber(row[key])).filter(value => value !== null));
     ctx.fillStyle = "#31533e"; ctx.font = "12px sans-serif";
     ctx.fillText(title, 8, top + 14);
-    if (!values.length) { ctx.fillText("아직 기록된 관찰값이 없습니다.", 8, top + 34); return; }
+    if (!values.length) { ctx.fillText(canvasText("아직 기록된 관찰값이 없습니다.","No values recorded yet.","まだ記録された値がありません。"), 8, top + 34); return; }
     sampleCount = Math.max(sampleCount, rows.length);
     const minT = Math.min(...rows.map(row => Number(row.madi)));
     const maxT = Math.max(...rows.map(row => Number(row.madi)));
@@ -738,7 +738,7 @@ function drawCommittedSideGraphs(ctx, width, height, model, payload) {
     ctx.beginPath(); ctx.moveTo(42, top + 28); ctx.lineTo(42, bottom); ctx.lineTo(width - 18, bottom); ctx.stroke();
     ctx.fillStyle = "#64748b";
     ctx.fillText(formatNumber(maxY), 2, top + 30); ctx.fillText(formatNumber(minY), 2, bottom);
-    ctx.fillText(`${formatNumber(minT)} → ${formatNumber(maxT)} 마디`, 42, bottom + 14);
+    ctx.fillText(`${formatNumber(minT)} → ${formatNumber(maxT)} ${canvasText("마디","steps","マディ")}`, 42, bottom + 14);
     keys.forEach((key, index) => {
       ctx.strokeStyle = colors[index]; ctx.fillStyle = colors[index]; ctx.lineWidth = 2;
       ctx.fillText(key, 100 + index * 135, top + 14);

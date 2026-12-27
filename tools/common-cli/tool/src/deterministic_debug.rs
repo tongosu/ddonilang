@@ -433,8 +433,9 @@ pub(crate) fn build_observation_trace_for_views(
         }
     }
 
-    let mut columns = Vec::new();
-    let mut column_index = BTreeMap::new();
+    let mut columns: Vec<JsonValue> = Vec::new();
+    let mut column_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut non_integer_columns = BTreeSet::new();
     let mut samples = Vec::with_capacity(committed.len());
     for frame in &committed {
         let mut cells = Vec::new();
@@ -495,13 +496,20 @@ pub(crate) fn build_observation_trace_for_views(
                 "unit": unit,
                 "format": text(cell.get("format")),
             });
+            if recorded_status == "present" && !is_integer_cell(cell) {
+                non_integer_columns.insert(identity_key.clone());
+            }
             if let Some(index) = column_index.get(&identity_key).copied() {
                 if columns.get(index) != Some(&column) {
-                    return Err(format!(
-                        "E_DEBUG_OBSERVATION_BINDING_CHANGED: {} @ {}",
-                        text(cell.get("name")),
-                        text(cell.get("source_ref"))
-                    ));
+                    if non_integer_columns.contains(&identity_key)
+                        || !differs_only_in_integer_width(&columns[index], &column) {
+                        return Err(format!(
+                            "E_DEBUG_OBSERVATION_BINDING_CHANGED: {} @ {}",
+                            text(cell.get("name")),
+                            text(cell.get("source_ref"))
+                        ));
+                    }
+                    columns[index]["dtype"] = json!(LARGE_INTEGER_DTYPE);
                 }
             } else {
                 column_index.insert(identity_key.clone(), columns.len());
@@ -748,12 +756,15 @@ pub fn append_public_observation_surface(
         .ok_or_else(|| {
             "E_PUBLIC_OBSERVATION_APPEND_COLUMNS_MISSING: columns가 필요합니다".to_string()
         })?;
+    let current_samples = current_trace.get("samples");
+    let delta_samples_for_width = delta_trace_root.get("samples");
     let columns = trace_root
         .get_mut("columns")
         .and_then(JsonValue::as_array_mut)
         .ok_or_else(|| {
             "E_PUBLIC_OBSERVATION_APPEND_COLUMNS_MISSING: current columns가 필요합니다".to_string()
         })?;
+    let mut widened_columns = BTreeSet::new();
     let mut column_index = BTreeMap::new();
     for (index, column) in columns.iter().enumerate() {
         column_index.insert(trace_identity_key(column)?.0, index);
@@ -762,10 +773,16 @@ pub fn append_public_observation_surface(
         let key = trace_identity_key(column)?.0;
         if let Some(index) = column_index.get(&key).copied() {
             if !optional_json_equal(columns.get(index), Some(column)) {
-                return Err(format!(
-                    "E_DEBUG_OBSERVATION_BINDING_CHANGED: {}",
-                    key.replace('\0', " @ ")
-                ));
+                if !differs_only_in_integer_width(&columns[index], column)
+                    || ![current_samples, delta_samples_for_width].into_iter()
+                        .all(|samples| trace_cells_are_integers(samples, &key)) {
+                    return Err(format!(
+                        "E_DEBUG_OBSERVATION_BINDING_CHANGED: {}",
+                        key.replace('\0', " @ ")
+                    ));
+                }
+                columns[index]["dtype"] = json!(LARGE_INTEGER_DTYPE);
+                widened_columns.insert(key);
             }
         } else {
             column_index.insert(key, columns.len());
@@ -857,6 +874,11 @@ pub fn append_public_observation_surface(
         .ok_or_else(|| {
             "E_PUBLIC_OBSERVATION_APPEND_PROJECTION_TABLES_MISSING: tables가 필요합니다".to_string()
         })?;
+    // The rebuilt-from-history projection has one column identity per name, so
+    // widen the already projected tables before matching the new rows to them.
+    for table in tables.iter_mut() {
+        widen_table_columns(table, &widened_columns)?;
+    }
     for delta_table in delta_projection_root
         .get("tables")
         .and_then(JsonValue::as_array)
@@ -870,14 +892,18 @@ pub fn append_public_observation_surface(
                 "E_PUBLIC_OBSERVATION_APPEND_TABLE_COLUMNS_MISSING: columns가 필요합니다"
                     .to_string()
             })?;
+        let mut delta_header = OwnedJson::from_value(json!({
+            "columns": OwnedJson::clone_from_value(&delta_table["columns"]).into_parent_value(),
+        }));
+        widen_table_columns(delta_header.value_mut(), &widened_columns)?;
         let table_index = tables.iter().position(|table| {
-            optional_json_equal(table.get("columns"), delta_table.get("columns"))
+            optional_json_equal(table.get("columns"), delta_header.get("columns"))
         });
         let target_index = if let Some(index) = table_index {
             index
         } else {
             let mut table = OwnedJson::from_value(json!({"columns":null,"rows":[]}));
-            table.value_mut()["columns"] = OwnedJson::clone_from_value(&delta_table["columns"]).into_parent_value();
+            table.value_mut()["columns"] = OwnedJson::clone_from_value(&delta_header["columns"]).into_parent_value();
             tables.push(table.into_parent_value());
             tables.len() - 1
         };
@@ -924,6 +950,56 @@ fn optional_json_equal(left: Option<&JsonValue>, right: Option<&JsonValue>) -> b
         (None, None) => true,
         _ => false,
     }
+}
+
+const LARGE_INTEGER_DTYPE: &str = "integer_v1";
+
+/// Small and large integers are one 바른수; only their storage width differs.
+fn is_integer_cell(cell: &JsonValue) -> bool {
+    match cell.get("dtype").and_then(JsonValue::as_str) {
+        Some(LARGE_INTEGER_DTYPE) => true,
+        Some("fixed64") => is_integer_text(cell.get("value_canon")),
+        _ => false,
+    }
+}
+
+fn is_integer_text(value: Option<&JsonValue>) -> bool {
+    match value {
+        Some(JsonValue::String(text)) => {
+            let digits = text.strip_prefix('-').unwrap_or(text);
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        Some(JsonValue::Number(number)) => number.is_i64() || number.is_u64(),
+        _ => false,
+    }
+}
+
+fn differs_only_in_integer_width(left: &JsonValue, right: &JsonValue) -> bool {
+    matches!(
+        (text(left.get("dtype")).as_str(), text(right.get("dtype")).as_str()),
+        ("fixed64", LARGE_INTEGER_DTYPE) | (LARGE_INTEGER_DTYPE, "fixed64")
+    ) && ["identity", "unit", "format"].into_iter()
+        .all(|key| optional_json_equal(left.get(key), right.get(key)))
+}
+
+fn trace_cells_are_integers(samples: Option<&JsonValue>, key: &str) -> bool {
+    samples.and_then(JsonValue::as_array).into_iter().flatten()
+        .flat_map(|sample| sample.get("cells").and_then(JsonValue::as_array).into_iter().flatten())
+        .filter(|cell| trace_identity_key(cell).is_ok_and(|identity| identity.0 == key))
+        .filter(|cell| text(cell.get("status")) == "present")
+        .all(|cell| is_integer_text(cell.get("value_canon")))
+}
+
+fn widen_table_columns(table: &mut JsonValue, widened: &BTreeSet<String>) -> Result<(), String> {
+    if widened.is_empty() {
+        return Ok(());
+    }
+    for column in table.get_mut("columns").and_then(JsonValue::as_array_mut).into_iter().flatten() {
+        if widened.contains(&trace_identity_key(column)?.0) {
+            column["dtype"] = json!(LARGE_INTEGER_DTYPE);
+        }
+    }
+    Ok(())
 }
 
 fn trace_identity_key(row: &JsonValue) -> Result<(String, String, String), String> {
@@ -1235,7 +1311,8 @@ pub fn diff_committed_frames(a: &JsonValue, b: &JsonValue) -> Result<JsonValue, 
             (None, Some(_)) => "added",
             (Some(_), None) => "removed",
             (Some(left), Some(right))
-                if text(left.get("dtype")) != text(right.get("dtype"))
+                if (text(left.get("dtype")) != text(right.get("dtype"))
+                    && !(is_integer_cell(left) && is_integer_cell(right)))
                     || text(left.get("unit")) != text(right.get("unit")) =>
             {
                 "type_or_unit_changed"
@@ -1432,7 +1509,10 @@ impl DebugEvaluator {
                 let now = current.get(&identity);
                 let before = self.previous.get(&identity);
                 if let Some(now) = now {
-                    let binding_matches = text(now.get("dtype")) == text(binding.get("dtype"))
+                    let same_type = text(now.get("dtype")) == text(binding.get("dtype"))
+                        || (is_integer_cell(now)
+                            && matches!(text(binding.get("dtype")).as_str(), "fixed64" | LARGE_INTEGER_DTYPE));
+                    let binding_matches = same_type
                         && text(now.get("unit")) == text(binding.get("unit"))
                         && text(now.get("source_ref")) == text(binding.get("source_ref"));
                     if !binding_matches {
@@ -1860,6 +1940,11 @@ mod tests {
             row
         };
 
+        for (cells, widened) in [
+            (vec![("fixed64", "0"), ("fixed64", "1"), ("fixed64", "2")], "fixed64"),
+            (vec![("fixed64", "2"), ("integer_v1", "3000000000"), ("fixed64", "-5")], "integer_v1"),
+            (vec![("integer_v1", "3000000000"), ("fixed64", "2")], "integer_v1"),
+        ] {
         let empty =
             build_public_observation_trace(&root("run-0", Vec::new())).expect("empty trace");
         let mut incremental_trace = empty["trace"].clone();
@@ -1868,8 +1953,9 @@ mod tests {
                 .expect("empty projection");
         let mut all_frames = Vec::new();
 
-        for (madi, value) in [(0, "0"), (1, "1"), (2, "2")] {
-            let next = wasm_frame(madi, value);
+        for (madi, (dtype, value)) in cells.into_iter().enumerate() {
+            let mut next = wasm_frame(madi as u64, value);
+            next["public_observations"][0]["dtype"] = json!(dtype);
             all_frames.push(next.clone());
             let run_id = format!("run-{}", all_frames.len());
             let (next_trace, incremental_hash, next_projection) =
@@ -1891,6 +1977,17 @@ mod tests {
             assert_eq!(incremental_hash, text(full.get("trace_hash")));
             assert_eq!(incremental_projection, full_projection);
         }
+            assert_eq!(incremental_trace["columns"][0]["dtype"], json!(widened));
+            assert_eq!(incremental_projection["tables"].as_array().map(Vec::len), Some(1));
+        }
+
+        // A fraction beside a large integer is still a real change of type.
+        let mut fraction = wasm_frame(0, "0.5");
+        fraction["public_observations"][0]["dtype"] = json!("fixed64");
+        let mut large = wasm_frame(1, "3000000000");
+        large["public_observations"][0]["dtype"] = json!("integer_v1");
+        assert!(build_public_observation_trace(&root("run-1", vec![fraction, large]))
+            .unwrap_err().starts_with("E_DEBUG_OBSERVATION_BINDING_CHANGED"));
     }
 
     #[test]

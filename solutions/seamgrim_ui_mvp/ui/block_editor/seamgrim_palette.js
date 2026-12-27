@@ -19,7 +19,7 @@ export const SEAMGRIM_PALETTE = {
           template: "{name}:{type_name} = ({value}) 매김 {\n  범위: {range}.\n  간격: {step}.\n}.",
           fields: [
             { id: "name", type: "text", default: "g" },
-            { id: "type_name", type: "text", default: "수" },
+            { id: "type_name", type: "text", default: "나눔수" },
             { id: "value", type: "number", default: "9.8" },
             { id: "range", type: "expr", default: "1..20" },
             { id: "step", type: "number", default: "0.1" },
@@ -31,7 +31,7 @@ export const SEAMGRIM_PALETTE = {
           template: "{name}:{type_name} = ({value}) 매김 {\n  범위: {range}.\n  분할수: {split_count}.\n}.",
           fields: [
             { id: "name", type: "text", default: "theta0" },
-            { id: "type_name", type: "text", default: "수" },
+            { id: "type_name", type: "text", default: "나눔수" },
             { id: "value", type: "number", default: "0.5" },
             { id: "range", type: "expr", default: "-1.2..1.2" },
             { id: "split_count", type: "number", default: "24" },
@@ -246,7 +246,7 @@ export const SEAMGRIM_PALETTE = {
               id: "body",
               type: "text",
               default:
-                "\n  형식: 점_틀.\n  입력 {\n    시작점: (수,수) <- (0.0, 0.0).\n  }.\n  출력 {\n    끝점: (수,수) <- (0.0, 0.0).\n  }.\n",
+                "\n  형식: 점_틀.\n  입력 {\n    시작점: (나눔수,나눔수) <- (0.0, 0.0).\n  }.\n  출력 {\n    끝점: (나눔수,나눔수) <- (0.0, 0.0).\n  }.\n",
             },
           ],
         },

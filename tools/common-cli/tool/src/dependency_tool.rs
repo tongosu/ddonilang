@@ -58,7 +58,7 @@ pub(crate) fn operate(text: &str) -> Result<String, String> {
         tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), keys_pressed: 0,
         last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
         ai_injections: vec![], net_events: vec![],
-        frame_source: ddonirang_core::InputSource::Person, rng_seed: 0,
+        frame_source: ddonirang_core::InputSource::Person, rng_seed: ddonirang_core::deterministic_mix::tick_seed(0, 0),
     };
     let receipts = json!([crate::input_receipt::receipt(&tick, &Default::default())]);
     let mut summary = crate::runtime_surface::run_summary_from_supported_source_profile_with_receipts(

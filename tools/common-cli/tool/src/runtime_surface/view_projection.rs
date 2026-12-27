@@ -159,9 +159,20 @@ pub fn collect_columns_and_row(
     (columns, row)
 }
 
+/// Every 보여주기 stages the whole output log again. Only the last staged log
+/// reaches the world, so earlier copies are left out of the published patch;
+/// otherwise the result grows with the square of the number of lines.
+pub(crate) fn published_patch_ops(patch: &Patch) -> impl Iterator<Item = &PatchOp> {
+    let is_log = |op: &PatchOp| matches!(op, PatchOp::SetResourceValue { tag, .. } if tag == "output_log");
+    let last = patch.ops.iter().rposition(is_log);
+    patch.ops.iter().enumerate()
+        .filter(move |(index, op)| !is_log(op) || Some(*index) == last)
+        .map(|(_, op)| op)
+}
+
 pub(super) fn serialize_patch(patch: &Patch) -> JsonValue {
     let mut items = Vec::new();
-    for op in &patch.ops {
+    for op in crate::runtime_surface::published_patch_ops(patch) {
         match op {
             PatchOp::SetResourceJson { tag, json } => {
                 items.push(json!({ "op": "set_resource_json", "tag": tag, "value": json }));
@@ -233,9 +244,9 @@ pub(crate) fn serialize_input_snapshot(input: &InputSnapshot, rng_base_seed: Opt
         "frame_source_code".to_string(),
         json!(input.frame_source.code_u8()),
     );
-    out.insert("rng_seed".to_string(), json!(input.rng_seed));
+    out.insert("rng_seed".to_string(), json!(crate::input_receipt::exact_u64_text(input.rng_seed)));
     if let Some(base_seed) = rng_base_seed {
-        out.insert("rng_base_seed".to_string(), json!(base_seed));
+        out.insert("rng_base_seed".to_string(), json!(crate::input_receipt::exact_u64_text(base_seed)));
     }
     out.insert(
         "ai_injections".to_string(),
@@ -299,8 +310,8 @@ pub(super) fn serialize_input_state(
         "dt": crate::input_receipt::exact_dt_text(dt),
         "frame_source": InputSource::Person.label(),
         "frame_source_code": InputSource::Person.code_u8(),
-        "rng_seed": rng_seed,
-        "rng_base_seed": rng_base_seed,
+        "rng_seed": crate::input_receipt::exact_u64_text(rng_seed),
+        "rng_base_seed": crate::input_receipt::exact_u64_text(rng_base_seed),
         "pending_ai_injection_count": 0,
     })
 }
@@ -367,13 +378,16 @@ pub(super) fn json_text_to_scalar(text: &str) -> Option<(String, JsonValue)> {
     Some(("str".to_string(), JsonValue::String(text.to_string())))
 }
 
-pub(super) fn resource_value_to_scalar(value: &ResourceValue) -> Option<(String, JsonValue)> {
+pub(crate) fn resource_value_to_scalar(value: &ResourceValue) -> Option<(String, JsonValue)> {
     match value {
         ResourceValue::Bool(v) => Some(("bool".to_string(), JsonValue::Bool(*v))),
         ResourceValue::Fixed64(v) => Some(("num".to_string(), json!(fixed64_to_f64(*v)))),
         ResourceValue::Unit(v) => Some(("num".to_string(), json!(fixed64_to_f64(v.value)))),
         ResourceValue::String(v) => Some(("str".to_string(), JsonValue::String(v.clone()))),
-        _ => None,
+        // A JSON reader rounds integers past 2^53, so those rows keep every digit as text.
+        ResourceValue::IntegerV1(v) if exact_resource_to_f64(value).map_or(true, |number| number.abs() > 9_007_199_254_740_992.0) =>
+            Some(("str".to_string(), JsonValue::String(v.integer().to_string()))),
+        _ => exact_resource_to_f64(value).map(|number| ("num".to_string(), json!(number))),
     }
 }
 
@@ -416,6 +430,10 @@ pub(crate) fn resource_value_to_json(value: &ResourceValue) -> JsonValue {
                     ResourceValue::Set(items) => {
                         jobs.push(Job::Array(items.len()));
                         jobs.extend(items.values().rev().map(Job::Value));
+                    }
+                    ResourceValue::Record { fields, .. } if value.is_untyped_pack() => {
+                        jobs.push(Job::Object(fields.keys().cloned().collect()));
+                        jobs.extend(fields.values().rev().map(Job::Value));
                     }
                     ResourceValue::Map(entries) => {
                         jobs.push(Job::Object(entries.values().map(|entry| resource_key_to_string(&entry.key)).collect()));
@@ -642,7 +660,8 @@ pub(super) fn graph_series_from_resource_value(value: &ResourceValue) -> Option<
         if let Some(point) = resource_value_to_point(item) {
             series.points.push(point);
         }
-        let ResourceValue::Map(entries) = item else {
+        let rows = item.pack_rows();
+        let ResourceValue::Map(entries) = rows.as_ref() else {
             continue;
         };
         if series.x_label.is_none() {
@@ -677,7 +696,7 @@ pub(super) fn resource_map_string(
 }
 
 pub(super) fn resource_value_to_point(value: &ResourceValue) -> Option<(f64, f64)> {
-    match value {
+    match value.pack_rows().as_ref() {
         ResourceValue::Map(entries) => {
             let mut x = None;
             let mut y = None;
@@ -699,13 +718,31 @@ pub(super) fn resource_value_to_point(value: &ResourceValue) -> Option<(f64, f64
     }
 }
 
-pub(super) fn resource_value_to_number(value: &ResourceValue) -> Option<f64> {
+/// Nearest binary64 for graph points and state rows. The committed world keeps
+/// the exact value; this is only its drawing coordinate.
+fn exact_resource_to_f64(value: &ResourceValue) -> Option<f64> {
+    use ddonirang_core::binary64::Binary64Value;
+    use ddonirang_core::UnitDim;
+    let nearest = |ratio: &num_rational::BigRational| Binary64Value::from_exact(ratio, UnitDim::NONE).ok()
+        .map(|number| f64::from_bits(number.bits()));
+    match value {
+        ResourceValue::IntegerV1(number) => nearest(number.ratio()),
+        ResourceValue::RationalV1(number) => nearest(number.ratio()),
+        ResourceValue::ExactUnitV1(unit) => nearest(unit.magnitude()),
+        ResourceValue::Binary64V1(number) => Some(f64::from_bits(number.bits())),
+        ResourceValue::ExactNumberV1(number) => number.number()
+            .nearest_binary64_bits(|_, _| Ok::<(), std::convert::Infallible>(())).ok()?.ok().map(f64::from_bits),
+        _ => None,
+    }
+}
+
+pub(crate) fn resource_value_to_number(value: &ResourceValue) -> Option<f64> {
     match value {
         ResourceValue::Fixed64(v) => Some(fixed64_to_f64(*v)),
         ResourceValue::Unit(v) => Some(fixed64_to_f64(v.value)),
         ResourceValue::Bool(v) => Some(if *v { 1.0 } else { 0.0 }),
         ResourceValue::String(s) => s.parse::<f64>().ok(),
-        _ => None,
+        _ => exact_resource_to_f64(value),
     }
 }
 
@@ -779,7 +816,8 @@ pub(super) fn derive_grid2d_from_bogae(world: &ddonirang_core::platform::NuriWor
 }
 
 pub(super) fn resource_value_to_draw_item(value: &ResourceValue) -> Option<JsonValue> {
-    let ResourceValue::Map(entries) = value else {
+    let rows = value.pack_rows();
+    let ResourceValue::Map(entries) = rows.as_ref() else {
         return None;
     };
     let mut obj = Map::new();
@@ -830,57 +868,21 @@ pub(super) fn resource_value_to_string(value: &ResourceValue) -> String {
     }
 }
 
-pub(super) fn map_bogae_kind(raw: &str) -> String {
-    let lower = raw.to_lowercase();
-    if lower.contains("rect") {
-        return "rect".to_string();
+pub(crate) fn map_bogae_kind(raw: &str) -> String {
+    // A draw kind is an existing typed projection identity.  Do not infer it
+    // from a display label, case-folded spelling, or a substring: unknown
+    // values are deliberately preserved for the projection boundary to reject.
+    match raw {
+        "rect" | "사각형" | "#보개/2D.Rect" | "#보개/2D.Sprite" => "rect".to_string(),
+        "text" | "글" | "#보개/2D.Text" => "text".to_string(),
+        "circle" | "원" => "circle".to_string(),
+        "polygon" | "다각형" => "polygon".to_string(),
+        "polyline" | "선들" => "polyline".to_string(),
+        "line" | "선" => "line".to_string(),
+        "point" | "점" => "point".to_string(),
+        "arrow" | "화살표" => "arrow".to_string(),
+        _ => raw.to_string(),
     }
-    if lower.contains("text") {
-        return "text".to_string();
-    }
-    if lower.contains("circle") {
-        return "circle".to_string();
-    }
-    if lower.contains("polygon") {
-        return "polygon".to_string();
-    }
-    if lower.contains("poly") {
-        return "polyline".to_string();
-    }
-    if lower.contains("line") {
-        return "line".to_string();
-    }
-    if lower.contains("point") {
-        return "point".to_string();
-    }
-    if lower.contains("arrow") {
-        return "arrow".to_string();
-    }
-    if lower.contains("sprite") {
-        return "rect".to_string();
-    }
-    if lower.contains("사각") || lower.contains("네모") {
-        return "rect".to_string();
-    }
-    if lower.contains("동그라미") || lower == "원" || lower.contains("원형") {
-        return "circle".to_string();
-    }
-    if lower.contains("선분") || lower == "선" {
-        return "line".to_string();
-    }
-    if lower == "점" || lower.contains("점형") {
-        return "point".to_string();
-    }
-    if lower.contains("화살") || lower.contains("살표") {
-        return "arrow".to_string();
-    }
-    if lower == "글" || lower.contains("글자") || lower.contains("문자") {
-        return "text".to_string();
-    }
-    if lower.contains("다각") {
-        return "polygon".to_string();
-    }
-    raw.to_string()
 }
 
 pub(super) fn resource_key_to_string(value: &ResourceValue) -> String {
@@ -906,3 +908,16 @@ pub(super) fn fixed64_to_f64(value: Fixed64) -> f64 {
     value.raw_i64() as f64 / Fixed64::ONE_RAW as f64
 }
 
+#[cfg(test)]
+mod exact_number_point_tests {
+    use super::*;
+
+    #[test]
+    fn a_square_root_has_a_graph_point() {
+        let root = ddonirang_core::exact_statistics::exact_square_root(
+            &num_rational::BigRational::from_integer(2.into()), |_, _| Ok::<(), std::convert::Infallible>(()))
+            .unwrap();
+        let value = ddonirang_core::exact_number::ExactNumberValueV1::from_number(root, 16_000_000).unwrap();
+        assert_eq!(exact_resource_to_f64(&ResourceValue::ExactNumberV1(std::sync::Arc::new(value))), Some(2f64.sqrt()));
+    }
+}

@@ -841,7 +841,7 @@ mod r25_public_export_tests {
     fn r25_actual_body_dependency_scope_not_inferred_from_semssi_kind() {
         let project=project();let mut project=project.clone();
         let row=project.source_snapshot.files.iter_mut().find(|row|row.path=="함수.ddn").unwrap();
-        row.text=row.text.replace("F <- p + q","F <- p - q");
+        row.text=row.text.replace("F <- p + q","F <- p / q");
         let project=authored_project::open(project.save().unwrap().as_bytes()).unwrap();let owned=source(&project);let module=module(&project);let mut count=0;
         let draft=registration::prepare_public_callables_under_candidate_owner(&owned,&module,None,&mut |id|next(&mut count,id)).unwrap();
         let failure=draft.checked_public_callable_export(&owned,&module).unwrap_err();assert!(failure.contains("E_DDL_PUBLIC_BODY_SCOPE"),"{failure}");

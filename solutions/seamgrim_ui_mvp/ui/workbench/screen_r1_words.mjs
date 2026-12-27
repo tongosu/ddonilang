@@ -17,9 +17,9 @@ export function nextScreenWorkName() {
     const value = Number(localStorage.getItem(key));
     const next = Number.isSafeInteger(value) && value >= 0 ? value + 1 : 1;
     localStorage.setItem(key, String(next));
-    return `새 작품 ${next}`;
+    return uiMessage('work.newName', { number: next });
   } catch {
-    return '새 작품 1';
+    return uiMessage('work.newName', { number: 1 });
   }
 }
 

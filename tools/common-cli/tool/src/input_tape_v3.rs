@@ -802,7 +802,7 @@ mod tests {
     fn b3_original_c01_raw_source_has_exact_native_live_batch_results_for_all_rows() {
         let script=include_str!("../tests/fixtures/lib/tests/beta1_determinism_native_wasm_runner.mjs");
         assert_eq!(hex::encode(Sha256::digest(script.as_bytes())),
-            "17385629d7b4112d859e8babe03cb72831e08db84c3a6d2a7c11202a2e3c0ea9");
+            "760616a2bf4ec740f8d9bf2eb026587e941ce713527736fce979631cc4b5f100");
         // Extract unchanged DDN bytes, with no test-only source conversion.
         let source=script.split_once("const source=`").unwrap().1.split_once("`;").unwrap().0;
         for reverse in [false,true] {for seed in [7,8] {
@@ -907,7 +907,7 @@ mod tests {
         let next:logical::LogicalRecordRequest=serde_json::from_str(include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/next-input.json")).unwrap();
         assert_eq!(request.binding,next.binding);request.snapshots.extend(next.snapshots);
         let (bytes,result)=record_authored_logical(authored,&request).unwrap();
-        assert_eq!(result["state_hash"],"blake3:c7c9359477b58adc903fe72ad9b1c9105b5da8158db169842ef5a36d4468202d");
+        assert_eq!(result["state_hash"],"blake3:6dca4eeaf045be3f201e978f1f6ef5f4058eab16524a0ec91af149bbd1f11566");
         assert_eq!(replay_authored_logical(authored,&bytes,&request.binding).unwrap(),result);
     }
     #[test]

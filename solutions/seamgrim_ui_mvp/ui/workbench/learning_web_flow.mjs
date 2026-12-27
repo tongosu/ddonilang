@@ -1,7 +1,9 @@
 import { currentDisplayLocale, uiMessage } from './display_locale.js';
 import { courseName } from './screen_r1_course_names.mjs';
 import { mountWebReleaseNotice } from './web_release_notice.mjs';
-import { markShelfWorkOpened, readShelfWork, shelfSnapshot, storeShelfWork } from './web_shelf_store.mjs';
+import { markShelfWorkOpened, readShelfWork, shelfSnapshot, keepShelfWork } from './web_shelf_store.mjs';
+import { rememberShelfRow } from './shelf_memory.mjs';
+import { shelfRowOf, shelfTime } from './shelf_memory.mjs';
 
 const query = new URLSearchParams(location.search);
 query.delete('ui');
@@ -16,7 +18,7 @@ const sourcePath = '../../first_steps_rc1/course_domain_r2/초급01/첫계산/�
 
 export const customLearningStart = inquiry || courseInquiry !== null || featured || shelfId !== null || practice !== null;
 
-export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEditable, openWork }) {
+export async function mountLearningFlow({ drafts, firstCourseOpened, workCopies, readCurrent, readEditable, openWork, replaceFiles, reopenSaved }) {
   const heading = document.querySelector('[data-testid=cleanup-browser-heading]');
   const first = document.getElementById('first-course-entry');
 
@@ -36,18 +38,20 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
   tools.append(buttons, help);
   heading.after(tools);
   const layout = document.querySelector('[data-testid=workbench-layout]');
-  if (layout) mountWebReleaseNotice({anchor: layout, version: '91d2e0b1fd217825fef2241eb44a2f4b544e0392697072702c6c5784f0705837',
+  if (layout) mountWebReleaseNotice({anchor: layout, version: 'dcfa150cc95c36f9619544ecd41feb1be61300dd62a9b9f6cf990a27122fbfe8',
     readEditable: () => readEditable() ? readCurrent() : null});
 
-  const menu = document.querySelector('.project-more-actions');
+  const menu = document.querySelector('[data-testid="save-menu-actions"]');
   const archive = document.createElement('button');
   archive.type = 'button';
   archive.textContent = uiMessage('shelf.archive');
   archive.dataset.displayKey = 'shelf.archive';
+  archive.dataset.testid = 'work-shelf-keep';
   const browseShelf = shelfLink.cloneNode(true);
   browseShelf.target = '_blank';
   browseShelf.rel = 'noopener';
-  menu.append(archive, browseShelf);
+  menu.prepend(archive);
+  menu.append(browseShelf);
   const paintShelfLinks = () => {
     const href = './web_shelf.html?ui=' + encodeURIComponent(currentDisplayLocale());
     shelfLink.href = browseShelf.href = href;
@@ -60,18 +64,65 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   status.hidden = true;
-  menu.closest('details').after(status);
+  document.querySelector('[data-testid="project-more-menu"]').after(status);
+  // 되돌리기: 이 작품을 보관한 적이 있으면 그 원문으로, 아니면 다른 저장본으로, 그것도 없으면 까닭을 말한다.
+  const putBack = document.createElement('button');
+  putBack.type = 'button';
+  putBack.dataset.testid = 'project-reopen-undo';
+  putBack.hidden = true;
+  status.after(putBack);
+  let edited = null;
+  const say = (key, values) => { status.hidden = false; status.textContent = uiMessage(key, values); };
+  const forget = () => { edited = null; putBack.hidden = true; };
+  document.querySelector('#source-editor').addEventListener('input', forget);
+  // 다른 작품을 열면 앞 작품의 단추와 글을 거둔다.
+  document.addEventListener('ddn-project-changed', () => { forget(); status.hidden = true; status.textContent = ''; });
+  putBack.addEventListener('click', () => {
+    if (edited && edited.id === readCurrent().id) { replaceFiles(edited.files); say('shelf.restore.undone'); }
+    forget();
+  });
+  document.querySelector('[data-testid=project-reopen]').addEventListener('click', async () => {
+    forget();
+    const now = readCurrent(), row = shelfRowOf(now.id);
+    try {
+      if (!row) {
+        if (!await reopenSaved()) say('shelf.restore.none');
+        return;
+      }
+      const files = row.snapshot.files, time = shelfTime(row.at, currentDisplayLocale());
+      const text = list => JSON.stringify(list.map(file => [file.path, file.source]).sort());
+      if (text(files) === text(now.snapshot.files)) { say('shelf.restore.same', { time }); return; }
+      if (JSON.stringify(files.map(file => file.path).sort()) !== JSON.stringify(now.snapshot.files.map(file => file.path).sort())) {
+        say('shelf.restore.structure');
+        return;
+      }
+      replaceFiles(files);
+      edited = { id: now.id, files: now.snapshot.files };
+      putBack.textContent = uiMessage('shelf.restore.undo');
+      putBack.hidden = false;
+      say('shelf.restore.done', { time });
+    } catch (error) {
+      status.hidden = false;
+      status.textContent = String(error?.message ?? error).replace(/^E_[A-Z0-9_]+:\s*/, '');
+    }
+  });
   archive.addEventListener('click', async () => {
     if (archive.disabled) return;
     archive.disabled = true;
     status.hidden = false;
+    status.textContent = '';
     let attemptedProfile = '';
     try {
-      const { title, snapshot } = readCurrent();
+      const { id: projectId, title, snapshot } = readCurrent();
       attemptedProfile = snapshot.profile;
-      const row = await storeShelfWork(title, snapshot);
-      status.textContent = uiMessage('shelf.archived', {name: row.name});
+      drafts?.beginSave('shelf');
+      const { row, already } = await keepShelfWork(title, snapshot);
+      drafts?.saved('shelf');
+      rememberShelfRow(projectId, row);
+      status.textContent = uiMessage(already ? 'shelf.already' : 'shelf.archived', {name: row.name});
+      await workCopies?.shelfStored(row.id).catch(() => {});
     } catch (error) {
+      drafts?.failed('shelf');
       status.textContent = attemptedProfile === 'v1-core-v25-ja-base-r1'
         ? String(error.message) + ' · ' + uiMessage('shelf.saveToDevice')
         : error.message;
@@ -96,7 +147,9 @@ export async function mountLearningFlow({ firstCourseOpened, readCurrent, readEd
       row = { name: courseInquiry ? `초급 ${courseInquiry[1]}장 · 채비 비교 (${courseInquiry[2]})` : inquiry ? '초급 1장 · 값 하나를 바꾸는 첫 계산' : featured ? courseName(path).title : `초급 ${number}장 · ${subject ? subject+' ' : ''}고쳐 보기`,
         snapshot: { profile, entry: path, files: [{ path, source }] } };
     }
-    await openWork(row.name, shelfSnapshot(row.snapshot));
+    await openWork(row.name, shelfSnapshot(row.snapshot),
+      shelfId !== null ? id => workCopies?.shelfOpened(shelfId, id).catch(() => {}) : undefined);
+    if (shelfId !== null) rememberShelfRow(readCurrent().id, row);
     if (shelfId !== null) {
       try { await markShelfWorkOpened(shelfId); }
       catch { status.hidden = false; status.textContent = uiMessage('shelf.recentFailed'); }

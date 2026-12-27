@@ -79,6 +79,15 @@ impl NewSourceRunPermitV1 {
         if WindowsRootGrantStoreV1::read_attempt(&self.grant.record.base)?!=self.anchor_attempt
             ||WindowsRootGrantStoreV1::read_transition_record(&self.grant.record)?.as_ref()!=Some(&self.consumed){return Err(Failure::CustodyConflict);}Ok(())
     }
+    /// Give the unused permit back after a run that stopped before its save
+    /// began. `verify_before_world` proves again that no Pending attempt and no
+    /// new world exist; any doubt leaves the record Consumed, as after a kill.
+    pub(crate) fn release_before_world(self,adapter:&super::super::SqliteAdapterV1)->Result<(),Failure>{
+        self.verify_before_world(adapter)?;
+        let mut ready=self.consumed.clone();ready.phase=TransitionPhase::Ready;
+        WindowsRootGrantStoreV1::write_transition_release(&self.grant.record,&self.consumed,&ready)?;
+        self.grant.verify_root(adapter,self.source.project())
+    }
     fn check_request(&self,context:&crate::unit_wire::project_runtime_attachment::SourceBoundSavedRuntimeAttachment<'_>,
         request:&crate::snapshot_v2_durable_transaction::ActualPreparedRequestV1)->Result<(),Failure>{
         request.check_source(context)?;let b=request.binding();

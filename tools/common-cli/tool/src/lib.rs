@@ -35,6 +35,7 @@ pub mod bogae_projection;
 pub mod bogae_time;
 pub mod output_display;
 pub(crate) mod replay_evidence;
+mod branch_names;
 pub mod bogae_recipe;
 pub mod scene_value;
 mod dependency_tool;

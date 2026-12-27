@@ -470,6 +470,21 @@ pub fn prove_equivalent(lhs: &str, rhs: &str) -> Result<EquivalenceCertificate, 
     })
 }
 
+/// The exact slope and constant of a polynomial of degree one or less in
+/// `variable`. `None` means a higher degree or another variable.
+pub fn linear_coefficients(input: &str, variable: &str) -> Result<Option<(BigRational, BigRational)>, String> {
+    let mut slope = BigRational::zero();
+    let mut constant = BigRational::zero();
+    for (mono, coeff) in &parse_polynomial(input)?.terms {
+        match mono.0.as_slice() {
+            [] => constant += coeff,
+            [(name, 1)] if name == variable => slope += coeff,
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some((slope, constant)))
+}
+
 pub fn relation_canon(lhs: &str, rhs: &str) -> Result<String, String> {
     let left = parse_polynomial(lhs)?;
     let right = parse_polynomial(rhs)?;
@@ -1382,13 +1397,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_mul(&mut self) -> Result<Expr, String> {
-        let mut expr = self.parse_pow()?;
+        let mut expr = self.parse_unary()?;
         loop {
             self.skip_ws();
             if self.eat('*') {
-                expr = Expr::Mul(Box::new(expr), Box::new(self.parse_pow()?));
+                expr = Expr::Mul(Box::new(expr), Box::new(self.parse_unary()?));
             } else if self.eat('/') {
-                expr = Expr::Div(Box::new(expr), Box::new(self.parse_pow()?));
+                expr = Expr::Div(Box::new(expr), Box::new(self.parse_unary()?));
             } else {
                 break;
             }
@@ -1397,21 +1412,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_pow(&mut self) -> Result<Expr, String> {
-        let base = self.parse_unary()?;
+        let base = self.parse_primary()?;
         self.skip_ws();
         if self.eat('^') {
-            let exp = self.parse_pow()?;
+            let exp = self.parse_unary()?;
             return Ok(Expr::Pow(Box::new(base), Box::new(exp)));
         }
         Ok(base)
     }
 
+    /// `-x^2` is `-(x^2)`, as in ordinary source expressions and in `to_canonical`.
     fn parse_unary(&mut self) -> Result<Expr, String> {
         self.skip_ws();
         if self.eat('-') {
             return Ok(Expr::Neg(Box::new(self.parse_unary()?)));
         }
-        self.parse_primary()
+        self.parse_pow()
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
@@ -1493,6 +1509,21 @@ mod tests {
     #[test]
     fn symbolic_simplifies_polynomial() {
         assert_eq!(simplify("x + x + 2").unwrap(), "2*x + 2");
+    }
+
+    /// The printer already writes `-(x^2)` as `-x^2`, so its own text must read back.
+    #[test]
+    fn symbolic_minus_binds_looser_than_power() {
+        assert_eq!(diff("-t^2 + 20*t", "t").unwrap(), "-2*t + 20");
+        assert_eq!(integrate("-x^2", "x").unwrap(), "-1/3*x^3");
+        assert_eq!(simplify("(-x)^2").unwrap(), "x^2");
+        assert_eq!(simplify("2*-x^2").unwrap(), "-2*x^2");
+        assert_eq!(simplify("2 - -x^2").unwrap(), "x^2 + 2");
+        assert!(!equivalent("-x^2", "x^2").unwrap());
+        let mut text = "5 - 1/12*x^4".to_string();
+        for _ in 0..3 { text = diff(&text, "x").unwrap(); }
+        assert_eq!(text, "-2*x");
+        for text in ["-x^2", "-y^3 - x^2 + 1", "-1/2*x^2*y^2"] { assert_eq!(simplify(text).unwrap(), text); }
     }
 
     #[test]

@@ -689,8 +689,8 @@ fn collect_ports_from_jjaim_body(body: &str) -> Result<NamedJjaimPortRegistry, C
     let mut mode_depth: i32 = 0;
     let mut type_name: Option<String> = None;
     let mut registry = JjaimPortRegistry::default();
-    for raw_line in body.lines() {
-        let code = strip_line_comment(raw_line);
+    let laid_out = lay_out_jjaim_body(body);
+    for code in laid_out.lines() {
         let trimmed = code.trim();
         let line_start_depth = depth;
 
@@ -868,6 +868,15 @@ fn validate_guseong_port_links(
                 )?;
             }
         }
+        let declared = |port: &PortRef| {
+            instance_types.get(&port.instance).and_then(|name| port_schema.registry_for_type(name))
+        };
+        validate_linked_port_types(
+            dst,
+            declared(dst).and_then(|registry| registry.input_port_types.get(&dst.port)),
+            src,
+            declared(src).and_then(|registry| registry.output_port_types.get(&src.port)),
+        )?;
     }
     Ok(())
 }
@@ -922,8 +931,80 @@ fn is_tuple_type_name(type_name: &str) -> bool {
     trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.contains(',')
 }
 
-fn strip_line_comment(raw: &str) -> &str {
-    raw.split_once("//").map(|(head, _)| head).unwrap_or(raw)
+/// 덧말과 글의 속을 비우고, 한 줄에 이어 쓴 본문을 문장마다 한 줄로 편다.
+fn lay_out_jjaim_body(body: &str) -> String {
+    let mut out = String::with_capacity(body.len() + 16);
+    let mut chars = body.chars().peekable();
+    let mut depth = 0i32;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '/' if chars.peek() == Some(&'/') => {
+                while chars.peek().is_some_and(|next| *next != '\n') {
+                    chars.next();
+                }
+            }
+            '"' => {
+                out.push_str("\"\"");
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '\\' => { chars.next(); }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '{' => {
+                depth += 1;
+                out.push_str("{\n");
+            }
+            '}' => {
+                depth -= 1;
+                out.push_str("\n}");
+                if depth == 0 {
+                    while chars.peek().is_some_and(|next| *next == '.' || next.is_whitespace()) {
+                        chars.next();
+                    }
+                    out.push_str(".\n");
+                }
+            }
+            '.' if chars.peek().is_none_or(|next| next.is_whitespace() || matches!(next, '}' | '/')) => {
+                out.push_str(".\n");
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 글과 참거짓은 서로, 그리고 수와 이어질 수 없다. 모르는 씨는 견주지 않는다.
+fn port_type_group(type_name: &str) -> Option<&'static str> {
+    match type_name.trim() {
+        "글" => Some("글"),
+        "참거짓" => Some("참거짓"),
+        "바른수" | "셈수" | "수" | "정수" | "나눔수" => Some("수"),
+        _ => None,
+    }
+}
+
+fn validate_linked_port_types(
+    dst: &PortRef,
+    dst_type: Option<&String>,
+    src: &PortRef,
+    src_type: Option<&String>,
+) -> Result<(), CanonError> {
+    let (Some(dst_type), Some(src_type)) = (dst_type, src_type) else {
+        return Ok(());
+    };
+    match (port_type_group(dst_type), port_type_group(src_type)) {
+        (Some(expected), Some(actual)) if expected != actual => Err(CanonError::new(
+            "E_CHECK_TYPE_MISMATCH",
+            format!(
+                "이을 수 없는 포트입니다: {}.{}({}) <- {}.{}({})",
+                dst.instance, dst.port, dst_type, src.instance, src.port, src_type
+            ),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn contains_assign_operator(line: &str) -> bool {

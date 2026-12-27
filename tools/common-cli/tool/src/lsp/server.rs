@@ -24,7 +24,7 @@ use super::symbol::{
 };
 use crate::completion::{complete_snapshot, CompletionCandidate, CompletionCandidateKind};
 use ddonirang_lang::{
-    canonicalize, normalize, parse_v25, validate_no_legacy_boim_surface, NormalizationLevel,
+    canonicalize, normalize, parse_v25, validate_no_legacy_boim_surface, NormalizationLevel, Normalizer,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1071,13 +1071,9 @@ impl LspServer {
         if validate_no_legacy_boim_surface(source).is_err() {
             return Ok(success_event(id, json!([])));
         }
-        let Ok(mut program) = parse_v25(source, uri) else {
+        let Some(canonical) = lossless_format(source, uri) else {
             return Ok(success_event(id, json!([])));
         };
-        if canonicalize(&mut program).is_err() {
-            return Ok(success_event(id, json!([])));
-        }
-        let canonical = normalize(&program, NormalizationLevel::N1);
         if canonical == source {
             return Ok(success_event(id, json!([])));
         }
@@ -2800,6 +2796,64 @@ fn registered_document(params: &serde_json::Map<String, Value>, name: &str) -> R
     })
 }
 
+/// Formatted text that keeps everything the author wrote, or `None` when that
+/// cannot be shown. Notes have no place in the syntax tree, so a source that may
+/// hold one (even inside a string) is left untouched.
+fn lossless_format(source: &str, uri: &str) -> Option<String> {
+    if ["//", "??", "!!", "/*"].iter().any(|mark| source.contains(mark)) {
+        return None;
+    }
+    // (execution canon, text that also keeps metadata blocks and `매김`)
+    let render = |text: &str| {
+        let mut program = parse_v25(text, uri).ok()?;
+        canonicalize(&mut program).ok()?;
+        Some((
+            normalize(&program, NormalizationLevel::N1),
+            Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1),
+        ))
+    };
+    let (canon, formatted) = render(source)?;
+    if render(&formatted)? != (canon, formatted.clone()) {
+        return None;
+    }
+    let keeps_metadata = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('#'))
+        .all(|line| formatted.lines().any(|kept| kept.trim() == line));
+    let (source_blocks, source_strings) = blocks_and_strings(source);
+    let (kept_blocks, kept_strings) = blocks_and_strings(&formatted);
+    (keeps_metadata && kept_blocks >= source_blocks && kept_strings == source_strings)
+        .then_some(formatted)
+}
+
+/// Number of `{` outside strings, and the sorted string literals.
+fn blocks_and_strings(text: &str) -> (usize, Vec<String>) {
+    let (mut blocks, mut strings) = (0, Vec::new());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' => blocks += 1,
+            '"' => {
+                let mut literal = String::new();
+                while let Some(inner) = chars.next() {
+                    if inner == '"' {
+                        break;
+                    }
+                    literal.push(inner);
+                    if inner == '\\' {
+                        literal.extend(chars.next());
+                    }
+                }
+                strings.push(literal);
+            }
+            _ => {}
+        }
+    }
+    strings.sort();
+    (blocks, strings)
+}
+
 fn object_params(params: Option<Value>) -> Result<serde_json::Map<String, Value>, ServerError> {
     params
         .ok_or_else(|| ServerError::InvalidParams("params가 없습니다".into()))?
@@ -3384,5 +3438,32 @@ mod registered_context984_tests {
             "context":{"diagnostics":[{"code":"E_DDL_CONSUMER_STALE","data":{"diagnosticIdentity":"untrusted-client-identity"}}]}}))).unwrap();
         assert!(actions.responses.iter().any(|message| matches!(message,
             RpcMessage::Response {result:Ok(value),..} if value.as_array().is_some_and(|actions|actions.is_empty()))));
+    }
+}
+
+#[cfg(test)]
+mod lossless_format_tests {
+    use super::lossless_format;
+
+    #[test]
+    fn formatter_never_drops_authored_notes() {
+        let uri = "file:///a.ddn";
+        for source in [
+            "// 메모\n값   <-   1.\n값 보여주기.\n",
+            "값   <-   1. // 끝\n값 보여주기.\n",
+            "?? 물음\n값   <-   1.\n값 보여주기.\n",
+            "!! 알림\n값   <-   1.\n값 보여주기.\n",
+            "값   <-   1.\n!!{ 여러\n줄 }\n값 보여주기.\n",
+        ] {
+            assert_eq!(lossless_format(source, uri), None, "{source}");
+        }
+        assert_eq!(
+            lossless_format("값   <-   1+2.\n값 보여주기.\n", uri).as_deref(),
+            Some("값 <- 1 + 2.\n\n값 보여주기."),
+        );
+        let settings = "설정 {\n  제목: \"가\".\n  마디수: 3.\n}\n값   <-   1.\n값 보여주기.\n";
+        if let Some(formatted) = lossless_format(settings, uri) {
+            assert!(formatted.contains("마디수: 3"), "{formatted}");
+        }
     }
 }

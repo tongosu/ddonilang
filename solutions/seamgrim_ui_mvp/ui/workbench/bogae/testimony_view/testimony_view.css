@@ -1,0 +1,22 @@
+.testimony-view{min-width:0;margin-block:0 16px;font-size:var(--sg-body,15px);line-height:1.5;overflow-wrap:anywhere}
+.testimony-view h3,.testimony-view h4{margin:8px 0;font-size:1rem}
+.testimony-view p{margin:4px 0}
+.testimony-view ul{margin:0;padding:0;list-style:none}
+.testimony-people{display:flex;flex-wrap:wrap;gap:6px}
+.testimony-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-block:8px}
+.testimony-head output{text-align:center;font-weight:600}
+.testimony-view button{min-height:44px;padding:4px 10px;border:1px solid var(--line,#d7ded4);border-radius:var(--sg-control-radius,6px);background:var(--panel,#fff);color:var(--ink,#18201b);font:inherit;white-space:nowrap}
+.testimony-view button:disabled{opacity:.55}
+.testimony-view :is(button,summary):focus-visible{outline:2px solid var(--focus,#111827);outline-offset:2px}
+.testimony-view button[aria-pressed="true"]{border-color:var(--green,#1f7a4d);background:var(--green-soft,#dff3e8);font-weight:700}
+.testimony-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.testimony-column{min-width:0;padding:4px 10px 10px;border:1px solid var(--line,#d7ded4);border-radius:var(--sg-panel-radius,8px)}
+.testimony-column:first-child{border-style:dashed;border-color:var(--muted,#667064)}
+.testimony-column>ul>li{padding-block:8px;border-top:1px solid var(--line,#d7ded4)}
+.testimony-view blockquote{margin:0 0 4px;font-weight:600}
+.testimony-view blockquote::before{content:"“"}
+.testimony-view blockquote::after{content:"”"}
+.testimony-routes{color:var(--muted,#667064)}
+.testimony-badge{display:inline-block;padding:0 6px;border:1px solid var(--green,#1f7a4d);border-radius:4px;color:var(--green,#1f7a4d);font-size:var(--sg-small,13px)}
+.testimony-view :is(.testimony-note,.testimony-empty){color:var(--muted,#667064);font-size:var(--sg-small,13px)}
+.testimony-view summary{min-height:44px;padding-top:10px;cursor:pointer}

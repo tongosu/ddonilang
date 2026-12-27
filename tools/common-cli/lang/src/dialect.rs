@@ -12,14 +12,23 @@ pub struct DialectConfig {
     keyword_map: HashMap<String, String>,
     symbol_map: HashMap<String, String>,
     symbol_tokens: Vec<String>,
+    korean_aliases: HashSet<String>,
 }
+
+/// Aliases of these words stand where a type or category name is read.
+const TYPE_WORDS: &[&str] = &["글", "값꾸러미", "차림", "모음", "짝맞춤", "겹차림", "임자", "알림씨"];
 
 impl DialectConfig {
     pub fn from_source(source: &str) -> Self {
         let lexicon = DialectLexicon::get();
         let active_tag = detect_active_tag(source, &lexicon.header_tokens, &lexicon.tags);
         let keyword_map = build_active_keyword_map(&lexicon.by_lang, active_tag.as_deref());
+        let tagged = active_tag.as_deref().filter(|tag| *tag != "ko").and_then(|tag| lexicon.by_lang.get(tag));
+        let korean_aliases = lexicon.by_lang.get("ko").into_iter().flatten()
+            .filter(|(token, canon)| token != canon && !tagged.is_some_and(|map| map.contains_key(*token)))
+            .map(|(token, _)| token.clone()).collect();
         Self {
+            korean_aliases,
             active_tag,
             keyword_map,
             symbol_map: lexicon.symbol_map.clone(),
@@ -29,6 +38,19 @@ impl DialectConfig {
 
     pub fn canonicalize_keyword<'a>(&'a self, token: &str) -> Option<&'a str> {
         self.keyword_map.get(token).map(|value| value.as_str())
+    }
+
+    /// A Korean alias of a word that is not a type name. It has its grammatical
+    /// meaning only where the grammar asks for that word, so elsewhere it is an
+    /// ordinary name that must keep its authored spelling.
+    pub(crate) fn is_contextual_alias(&self, token: &str) -> bool {
+        self.korean_aliases.contains(token)
+            && self.keyword_map.get(token).is_some_and(|canon| !TYPE_WORDS.contains(&canon.as_str()))
+    }
+
+    pub(crate) fn is_type_alias(&self, token: &str) -> bool {
+        self.korean_aliases.contains(token)
+            && self.keyword_map.get(token).is_some_and(|canon| TYPE_WORDS.contains(&canon.as_str()))
     }
 
     pub fn canonicalize<'a>(&'a self, token: &str) -> Option<&'a str> {
@@ -235,7 +257,14 @@ fn collect_header_tokens(row: &HashMap<&str, &str>, headers: &[&str]) -> Vec<Str
 
 fn detect_active_tag(source: &str, headers: &[String], tags: &HashSet<String>) -> Option<String> {
     for line in source.lines() {
-        let trimmed = line.trim_start();
+        let trimmed = line.trim_start_matches('\u{feff}').trim_start();
+        // A header selects the dialect only ahead of the first code line. A later
+        // look-alike can be the content of a multi-line text.
+        if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("//")
+            && !trimmed.starts_with("??")
+        {
+            return None;
+        }
         for header in headers {
             if trimmed.starts_with(header) {
                 let rest = trimmed[header.len()..].trim();

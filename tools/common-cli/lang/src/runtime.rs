@@ -1198,6 +1198,7 @@ impl BogaeCompositionValue {
 pub enum RuntimeError {
     TypeMismatch { expected: &'static str },
     IndexOutOfRange,
+    NumberOutOfRange,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1548,6 +1549,12 @@ pub fn string_ends(value: &Value, pattern: &Value) -> Result<Value, RuntimeError
     }
 }
 
+fn plain_decimal(text: &str) -> bool {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    [whole, fraction].iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 pub fn string_to_number(value: &Value) -> Result<Value, RuntimeError> {
     let Value::String(text) = value else {
         return Err(RuntimeError::TypeMismatch { expected: "글" });
@@ -1558,12 +1565,17 @@ pub fn string_to_number(value: &Value) -> Result<Value, RuntimeError> {
     }
     match Fixed64::parse_decimal(trimmed) {
         Some(parsed) => Ok(Value::Fixed64(parsed)),
+        // A number that does not fit is not the same as text that is no number.
+        None if plain_decimal(trimmed) => Err(RuntimeError::NumberOutOfRange),
         None => Ok(Value::None),
     }
 }
 
 fn parse_index(index: &Value) -> Result<usize, RuntimeError> {
     match index {
+        // A position between two elements is no position.
+        Value::Fixed64(n) if n.frac_part() != 0 => Err(RuntimeError::TypeMismatch { expected: "정수" }),
+        Value::Unit(unit) if unit.value.frac_part() != 0 => Err(RuntimeError::TypeMismatch { expected: "정수" }),
         Value::Fixed64(n) => {
             let idx = n.int_part();
             if idx < 0 {
@@ -1818,7 +1830,7 @@ mod tests {
         );
         assert_eq!(
             string_to_number(&Value::String("2147483648".to_string())),
-            Ok(Value::None),
+            Err(crate::runtime::RuntimeError::NumberOutOfRange),
             "current textual ingress must reject Fixed64 overflow rather than saturate"
         );
     }
@@ -1932,6 +1944,16 @@ pub fn record_type_identity(
                 let fields = &records[name];
                 pending.push(Job::Record(fields.keys().cloned().collect()));
                 pending.extend(fields.values().rev().map(Job::Type));
+            }
+            TypeRef::Named(name) if name.contains('@') => {
+                let (base, unit) = name.split_once('@').expect("checked unit type");
+                let dim = ddonirang_core::units::unit_expression_dim(unit)
+                    .ok_or_else(|| "E_PRODUCT_TYPE_IDENTITY: 씨의 단위를 알 수 없습니다".to_string())?;
+                built.0.push(match base {
+                    "정확수" => R::Named { name: ddonirang_core::exact_number::exact_number_type_name(dim) },
+                    "나눔수" | "바른수" => R::Applied { name: "수".into(), args: vec![R::Named { name: dim.format() }] },
+                    _ => R::Named { name: format!("{base}@{}", dim.format()) },
+                });
             }
             TypeRef::Named(name) => built.0.push(R::Named { name: canonical_type_name(name) }),
             TypeRef::Applied { name, args } if name == "정확수" && args.len() == 1 => {
@@ -2432,14 +2454,24 @@ fn check_applied_type(
 
 fn check_unit_type(value: &Value, base: &str, unit: &str) -> Result<(), TypeMismatchDetail> {
     let canonical_base = canonical_type_name(base);
+    let dim = ddonirang_core::units::unit_expression_dim(unit);
+    if matches!(canonical_base.as_str(), "나눔수" | "바른수") {
+        return match value {
+            Value::ExactUnit(number) if dim == Some(number.dim())
+                && (canonical_base == "나눔수" || unit_spec_from_symbol(unit).map_or_else(
+                    || number.magnitude().is_integer(),
+                    |spec| number.to_unit(spec).is_ok_and(|count| count.is_integer()))) => Ok(()),
+            _ => Err(type_mismatch_detail(&format!("{canonical_base}@{unit}"), value)),
+        };
+    }
     if let Value::ExactNumber(number) = value {
         return if canonical_base == "정확수"
-            && unit_spec_from_symbol(unit).map_or_else(|| number.dim().format() == unit, |spec| spec.dim == number.dim()) { Ok(()) }
+            && dim == Some(number.dim()) { Ok(()) }
         else { Err(type_mismatch_detail(&format!("{canonical_base}@{unit}"), value)) };
     }
     if let Value::Binary64(number) = value {
         return if matches!(canonical_base.as_str(), "수" | "8셈수")
-            && unit_spec_from_symbol(unit).map_or_else(|| number.dim().format() == unit, |spec| spec.dim == number.dim())
+            && dim == Some(number.dim())
         {
             Ok(())
         } else {
@@ -2447,7 +2479,7 @@ fn check_unit_type(value: &Value, base: &str, unit: &str) -> Result<(), TypeMism
         };
     }
     if canonical_base != "수" {
-        return Err(type_mismatch_detail(&canonical_base, value));
+        return Err(type_mismatch_detail(&format!("{canonical_base}@{unit}"), value));
     }
     match value {
         // A3-P2: inferred compound dimensions are produced by UnitDim::format,

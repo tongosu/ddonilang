@@ -399,6 +399,7 @@ impl Parser {
         } else {
             None
         };
+        let kind_word = self.current().raw.clone();
         let kind = self.parse_seed_kind()?;
         // RD714 takes the authored v25 canonical name as written. A spelling
         // ending in a generated suffix is not evidence of a different owner.
@@ -416,7 +417,7 @@ impl Parser {
         if self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::Equals) {
             return Err(ParseError {
                 span: self.current_span(),
-                message: "E_V25_DEFINITION_MIGRATION_REQUIRED: V25 정의에는 `:=`가 필요하며 이전 `=` 원문은 명시적 마이그레이션 입력으로 분리해야 합니다".to_string(),
+                message: format!("E_V25_DEFINITION_MIGRATION_REQUIRED: {kind_word}{} 처음 정의할 때는 `:=`를 씁니다.", object_particle(&kind_word)),
             });
         }
         match self.source_epoch {
@@ -468,7 +469,7 @@ impl Parser {
                 &mut self.named_terminal_allowed,
                 matches!(kind, SeedKind::Semssi | SeedKind::Umjikssi),
             );
-            let body = self.parse_body();
+            let body = self.parse_with_loop_body(false, Self::parse_body);
             self.named_terminal_allowed = previous_terminal_scope;
             self.result_place_owner = previous_place;
             match body {
@@ -1026,7 +1027,13 @@ impl Parser {
                 });
             }
         }
-        Ok(name)
+        // Setup blocks and nested bodies are not revisited after parsing.
+        Ok(match name {
+            "整数" if is_named => "바른수",
+            "有理数" if is_named => "나눔수",
+            "真偽" if is_named => "참거짓",
+            _ => name,
+        })
     }
 
     pub(super) fn parse_type_operand(&mut self) -> Result<ParsedTypeOperand, ParseError> {
@@ -1035,8 +1042,8 @@ impl Parser {
                 next.raw == "셈수" && self.current().span.end == next.span.start)
         {
             self.advance();
-            self.advance();
-            return Ok(ParsedTypeOperand::Single(TypeRef::Named("8셈수".into())));
+            let end = self.advance().span.end;
+            return self.parse_type_unit("8셈수", end).map(ParsedTypeOperand::Single);
         }
         if let Some(end) = self.find_matching_rparen_after_current_lparen() {
             if self.source_epoch == SourceEpoch::V25
@@ -1110,6 +1117,14 @@ impl Parser {
                 if name == "_" {
                     return Err(self.error("타입 이름"));
                 }
+                if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence {
+                    if let [TypeRef::Named(unit)] = args.as_slice() {
+                        let name = self.resolve_j1_type_spelling(&token, true).unwrap_or(&name);
+                        if is_number_type(name) && ddonirang_core::units::unit_expression_dim(unit).is_some() {
+                            return Err(ParseError { span, message: retired_unit_type_message(name, unit, self.j1_executable_type_roles) });
+                        }
+                    }
+                }
                 return Ok(ParsedTypeOperand::Single(TypeRef::Applied { name, args }));
             }
             if self.check(&TokenKind::TypeArrow) {
@@ -1145,7 +1160,56 @@ impl Parser {
         } else {
             name
         };
-        Ok(ParsedTypeOperand::Single(TypeRef::Named(name.to_owned())))
+        let name = name.to_owned();
+        self.parse_type_unit(&name, token.span.end).map(ParsedTypeOperand::Single)
+    }
+
+    /// Reads the unit joined to a number type, as in `나눔수@kg` and `나눔수@m/s`.
+    fn parse_type_unit(&mut self, name: &str, end: usize) -> Result<TypeRef, ParseError> {
+        if self.source_epoch != SourceEpoch::V25 || !self.check(&TokenKind::At) || self.current().span.start != end {
+            return Ok(TypeRef::Named(name.into()));
+        }
+        let at = self.advance().span;
+        let mut unit = String::new();
+        let mut previous = at.end;
+        let mut open = false;
+        while !self.is_at_end() && self.current().span.start == previous {
+            match &self.current().kind {
+                TokenKind::Ident(symbol) => unit.push_str(symbol),
+                TokenKind::Integer(number) => unit.push_str(&number.to_string()),
+                TokenKind::Slash => unit.push('/'),
+                TokenKind::Star => unit.push('*'),
+                TokenKind::Caret => unit.push('^'),
+                TokenKind::LParen if !open => { open = true; unit.push('('); }
+                TokenKind::RParen if open => { open = false; unit.push(')'); }
+                _ => break,
+            }
+            previous = self.advance().span.end;
+        }
+        let span = self.to_ast_span(crate::lexer::Span { start: at.start, end: previous });
+        let refuse = |message: String| Err(ParseError { span, message });
+        if let Some(message) = crate::type_names::absent_number_message(name) {
+            return refuse(format!("E_TYPE_UNIT_KIND: {message}. 예: `셈수@{unit}`"));
+        }
+        if !matches!(name, "나눔수" | "정확수" | "8셈수" | "바른수") {
+            return refuse(format!("E_TYPE_UNIT_KIND: `{name}`에는 단위를 붙일 수 없습니다. `나눔수@{unit}`처럼 수의 씨에 붙이세요"));
+        }
+        if unit.is_empty() {
+            return refuse(format!("E_TYPE_UNIT_KIND: `@` 뒤에 단위를 붙여 적으세요. 예: `{}@kg`", authored_number_type(name)));
+        }
+        // 분모가 어디까지인지 보이지 않는 글은 정본 글과 겹쳐도 원문에서 받지 않는다.
+        let unclear = unit.split(['(', ')']).step_by(2).any(|part|
+            part.split_once('/').is_some_and(|(_, below)| below.contains(['*', '/'])));
+        if unclear {
+            return refuse(format!("E_UNIT_DENOMINATOR: 단위 `{unit}`의 분모가 어디까지인지 알 수 없습니다. `m^3/(kg*s^2)`처럼 분모를 괄호로 묶으세요"));
+        }
+        if ddonirang_core::units::unit_expression_dim(&unit).is_none() {
+            return refuse(super::contracts_literals::unknown_unit_message(&unit));
+        }
+        if name == "바른수" && !ddonirang_core::units::unit_expression_counts(&unit) {
+            return refuse(format!("E_TYPE_UNIT_KIND: `바른수@{unit}`는 읽지 않습니다. `m`, `kg`, `s` 같은 기본 단위로 적거나 `나눔수@{unit}`를 쓰세요"));
+        }
+        Ok(TypeRef::Named(format!("{name}@{unit}")))
     }
     pub(super) fn parse_seed_kind(&mut self) -> Result<SeedKind, ParseError> {
         let t = self.advance();
@@ -1199,6 +1263,12 @@ impl Parser {
                 if name == "묶음씨" {
                     return Ok(SeedKind::Product);
                 }
+                if self.source_epoch == SourceEpoch::V25 && name == "일묶음씨" {
+                    return Err(ParseError {
+                        span: self.to_ast_span(t.span),
+                        message: "`일묶음씨`는 아직 지원하지 않습니다".into(),
+                    });
+                }
                 if let Some(replacement) = legacy_seed_kind_replacement(name) {
                     return Err(ParseError {
                         span: self.to_ast_span(t.span),
@@ -1208,9 +1278,37 @@ impl Parser {
                     });
                 }
                 self.validate_ident_token_allow_reserved(&t, &["임자"])?;
+                let span = self.to_ast_span(t.span);
+                if let Some(sites) = &mut self.type_reference_sites { sites.push((name.clone(), span, true)); }
                 Ok(SeedKind::Named(name.clone()))
             }
             _ => Err(self.error("씨앗 종류")),
         }
+    }
+}
+
+fn is_number_type(name: &str) -> bool {
+    matches!(crate::stdlib::canonicalize_type_alias(name), "수" | "바른수" | "나눔수" | "정확수" | "셈수" | "8셈수")
+}
+
+/// 원문에 적는 수의 씨 이름.
+fn authored_number_type(name: &str) -> &str {
+    match crate::stdlib::canonicalize_type_alias(name) { "8셈수" => "셈수", "수" => "나눔수", other => other }
+}
+
+fn retired_unit_type_message(name: &str, unit: &str, japanese: bool) -> String {
+    // 일본어 이름이 등록된 수의 씨는 둘뿐이다.
+    let word = match authored_number_type(name) { "나눔수" => "有理数", "바른수" => "整数", _ => "" };
+    if japanese && !word.is_empty() {
+        return format!("E_TYPE_UNIT_FORM: 単位つきの型は`{word}@{unit}`と書いてください");
+    }
+    format!("E_TYPE_UNIT_FORM: 단위를 적는 씨 `({unit}){name}`는 `{}@{unit}`처럼 적으세요", authored_number_type(name))
+}
+
+/// `을` after a final consonant, otherwise `를`.
+fn object_particle(word: &str) -> &'static str {
+    match word.chars().last() {
+        Some(last @ '가'..='힣') if (last as u32 - '가' as u32) % 28 != 0 => "을",
+        _ => "를",
     }
 }

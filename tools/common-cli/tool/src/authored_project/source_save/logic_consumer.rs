@@ -121,7 +121,7 @@ fn run_selected(raw:&str,mut diagnostic:Option<&mut Option<crate::preprocess::Ex
     let owned=source.recorded_execution_owner()?;let precanon=owned.precanon_view();
     let mut program=crate::ddn_runtime::DdnProgram::from_saved_v25_project_with_mode(precanon.sources().clone(),ddonirang_lang::ParseMode::Strict,crate::ddn_runtime::default_age_target())?;
     authored::registration::bind_recorded_logic_source_program(&precanon,&mut program,owned.registration().ok_or("E_LOGIC_STORAGE_CONTEXT_REQUIRED")?)?;
-    let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:Vec::new(),net_events:Vec::new(),frame_source:ddonirang_core::InputSource::Person,rng_seed:0};
+    let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:Vec::new(),net_events:Vec::new(),frame_source:ddonirang_core::InputSource::Person,rng_seed: ddonirang_core::deterministic_mix::tick_seed(0, 0)};
     let result=crate::ddn_runtime::DdnRunner::new(program,owned.sources().entry_declaration().name()).run_update_diagnostic(&ddonirang_core::NuriWorld::new(),&input,&std::collections::HashMap::new()).map_err(|error|{
         let located_operand = match &error {
             crate::ddn_runtime::EvalError::SourceLocated { error, span, .. }

@@ -1,11 +1,27 @@
 //! Standard-call dispatch; arm bodies, early exits and charges moved unchanged.
 use super::*;
+use super::evaluation_context::NumberKeyIndex;
 use ddonirang_lang::stdlib::builtin_registry as builtin;
 use ddonirang_lang::stdlib::vc17;
 
-fn sort_metered<T>(
+/// The key-state words answer only for keys that have a runtime bit. Any other
+/// name used to read as "not pressed", even while that key was down. Older
+/// source keeps that answer so its recorded runs replay unchanged.
+pub(super) fn pollable_key(name: &Value, epoch: ddonirang_lang::SourceEpoch) -> Result<String, EvalError> {
+    let key = value_to_string(name);
+    if epoch == ddonirang_lang::SourceEpoch::V25 && ddonirang_core::key_bit_from_name(&key).is_none() {
+        return Err(format!(
+            "E_INPUT_KEY_UNSUPPORTED: 눌렸나와 막눌렸나가 읽지 못하는 키 이름입니다: \"{key}\". \
+             ArrowUp, ArrowDown, ArrowLeft, ArrowRight와 w, a, s, d를 읽습니다. \
+             다른 키는 `() 입력키`로 마지막에 누른 키의 이름을 읽어 주세요"
+        ).into());
+    }
+    Ok(key)
+}
+
+pub(super) fn sort_metered<T>(
     items: &mut [T],
-    mut compare: impl FnMut(&T, &T) -> std::cmp::Ordering,
+    mut compare: impl FnMut(&T, &T) -> Result<std::cmp::Ordering, EvalError>,
     mut charge: impl FnMut(&T, &T) -> Result<(), EvalError>,
 ) -> Result<(), EvalError> {
     // Fix the stable merge order so the comparison count does not depend on
@@ -27,7 +43,7 @@ fn sort_metered<T>(
                 } else {
                     let (a, b) = (&items[order[left]], &items[order[right]]);
                     charge(a, b)?;
-                    !compare(a, b).is_gt()
+                    !compare(a, b)?.is_gt()
                 };
                 if take_left {
                     *destination = order[left];
@@ -114,6 +130,128 @@ impl PreparedRuntimeCall {
 }
 
 impl<'a> EvalContext<'a> {
+    /// The whole number at one side of an exact value.
+    fn whole_part(&self, value: &ddonirang_core::exact_number::RuntimeExactNumber, side: fn(&BigRational) -> BigRational) -> Result<Value, EvalError> {
+        use ddonirang_core::exact_statistics::StatisticsError;
+        let ratio = match value.number().to_rational() {
+            Ok(ratio) => ratio,
+            Err(_) => value.number().grid_representative(side, |before, after|
+                self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after)).map_err(|error| match error {
+                    StatisticsError::Resource(error) => error.into(),
+                    _ => EvalError::ExactNumeric { code: "E_EXACT_ROUND_UNDECIDABLE",
+                        message: "현재 계산으로는 이 정확식의 정수 자리를 판정할 수 없습니다".into() },
+                })?,
+        };
+        Ok(super::numeric_values::make_integer_value(&side(&ratio).to_integer()))
+    }
+
+    /// A quantity keeps only its base-unit magnitude, so `14.6@cm` would land on
+    /// the metre grid and become 0. No target unit can be written yet; refuse
+    /// and name the way that already works.
+    fn require_unitless_rounding(&self, name: &str, args: &[Value]) -> Result<(), EvalError> {
+        if self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return Ok(()); }
+        let dim = match args.first() {
+            Some(Value::ExactUnit(value)) => value.dim(),
+            Some(Value::Binary64(value)) => value.dim(),
+            Some(Value::ExactNumber(value)) => value.dim(),
+            Some(Value::Unit(value)) => value.dim,
+            _ => return Ok(()),
+        };
+        if dim.is_dimensionless() { return Ok(()); }
+        let base = dim.format();
+        let unit = match base.as_str() { "m" => "cm", "kg" => "g", other => other };
+        Err(format!("E_ROUND_UNIT: 단위가 붙은 수는 어느 단위의 정수로 맞출지 알 수 없어 `{name}`을 할 수 없습니다. 맞출 단위로 나눈 뒤에 하고 다시 곱해 주세요. 예: `((값 / 1@{unit}) {name} * 1@{unit})`").into())
+    }
+
+    /// Answer a formula that takes a 정확수. Written arithmetic stays exact and
+    /// answers 정확수. Another function reads the 정확수 as the nearest 수. It
+    /// still refuses 나눔수, as it does without a 정확수.
+    fn eval_formula_with_exact_number(&self, parsed: &super::formula_values::ParsedFormula, inputs: &BTreeMap<String, Value>) -> Result<Value, EvalError> {
+        use super::formula_values::{expression_arithmetic, FormulaArithmetic};
+        if expression_arithmetic(&parsed.expr) != FormulaArithmetic::Other {
+            return self.eval_exact_number_formula(&parsed.expr, inputs).map_err(|error| match error {
+                EvalError::ExactNumeric { code, message } if code.ends_with("_UNDECIDABLE") => EvalError::ExactNumeric { code,
+                    message: format!("{message}. 근삿값으로 셈하려면 수식에 넣는 정확수를 `(값 셈수로)`로 바꿔 주세요").into() },
+                error => error,
+            });
+        }
+        let mut inputs = inputs.clone();
+        for value in inputs.values_mut() {
+            if matches!(value, Value::Rational(_)) {
+                return Err("이 수식의 함수는 나눔수를 받지 않습니다. 수식에 넣는 값을 모두 `(값 셈수로)`로 바꿔 주세요".to_string().into());
+            }
+            if !matches!(value, Value::ExactNumber(_) | Value::Integer(_)) { continue; }
+            let Value::Binary64(nearest) = self.convert_number(value, true)? else { continue; };
+            let raw = ddonirang_numeric::round_scaled_ratio_to_i64(&nearest.exact_ratio(), Fixed64::ONE_RAW as u64)
+                .ok_or(ddonirang_core::ArithmeticFaultKind::Overflow)?;
+            let number = Fixed64::from_raw_i64(raw);
+            *value = if nearest.dim().is_dimensionless() { Value::Fixed64(number) }
+                else { Value::Unit(UnitValue { value: number, dim: nearest.dim() }) };
+        }
+        super::formula_values::eval_formula_fixed64_call(parsed, &inputs).map(unit_value_to_value)
+    }
+
+    fn eval_exact_number_formula(&self, expr: &super::formula_values::FormulaExpr, inputs: &BTreeMap<String, Value>) -> Result<Value, EvalError> {
+        use super::formula_values::{exact_formula_power, exact_function, exact_rounding, FormulaExpr, FormulaOp};
+        let zero = || super::numeric_values::make_integer_value(&BigInt::from(0));
+        let ratio = |value: &Value| match value {
+            Value::ExactNumber(value) if value.dim().is_dimensionless() => value.number().to_rational().ok(),
+            _ => None,
+        };
+        let binary = |op: &FormulaOp, left: &FormulaExpr, right: &FormulaExpr| {
+            let left = self.eval_exact_number_formula(left, inputs)?;
+            let right = self.eval_exact_number_formula(right, inputs)?;
+            let sign = match op {
+                FormulaOp::Add => "+", FormulaOp::Sub => "-", FormulaOp::Mul => "*", FormulaOp::Div => "/", FormulaOp::Mod => "%",
+                FormulaOp::Pow => {
+                    let exponent = ratio(&right).ok_or_else(|| EvalError::ExactNumeric { code: "E_EXACT_OPERATION_UNDECIDABLE",
+                        message: "현재 계산으로는 이 정확식의 거듭제곱을 결정할 수 없습니다".into() })?;
+                    if let Some(base) = ratio(&left) {
+                        let power = make_rational_pack_from_big_rational(&exact_formula_power(&base, &exponent)?);
+                        return self.eval_exact_numeric_infix("+", &power, &zero());
+                    }
+                    // The base is not zero here. A small base checks the size of the exponent.
+                    exact_formula_power(&BigRational::from_integer(BigInt::from(2)), &exponent)?;
+                    let exponent = num_traits::ToPrimitive::to_i64(&exponent.to_integer()).expect("checked exponent");
+                    return self.eval_exact_number_power(&left, exponent);
+                }
+            };
+            self.eval_exact_numeric_infix(sign, &left, &right)
+        };
+        match expr {
+            FormulaExpr::ExactNumber { value, .. } =>
+                self.eval_exact_numeric_infix("+", &make_rational_pack_from_big_rational(value), &zero()),
+            FormulaExpr::Var(name) => {
+                let value = inputs.get(name).ok_or_else(|| EvalError::from(format!("풀기: 키 '{name}'가 없습니다")))?;
+                match value {
+                    Value::ExactNumber(_) => Ok(value.clone()),
+                    value => self.eval_exact_numeric_infix("*", value, &super::numeric_values::make_integer_value(&BigInt::from(1))),
+                }
+            }
+            FormulaExpr::Unary { op: FormulaOp::Add, expr } => self.eval_exact_number_formula(expr, inputs),
+            FormulaExpr::Unary { op: FormulaOp::Sub, expr } => {
+                let value = self.eval_exact_number_formula(expr, inputs)?;
+                self.eval_exact_numeric_infix("*", &value, &super::numeric_values::make_integer_value(&BigInt::from(-1)))
+            }
+            FormulaExpr::Binary { op, left, right } => binary(op, left, right),
+            FormulaExpr::Func { name, args } => match (exact_function(name), exact_rounding(name), args.as_slice()) {
+                (Some(op), _, [left, right]) => binary(op, left, right),
+                (_, Some(side), [value]) => {
+                    let value = self.eval_exact_number_formula(value, inputs)?;
+                    let Value::ExactNumber(number) = &value else { return Err("정확 수식의 결과가 정확수가 아닙니다".to_string().into()); };
+                    self.require_unitless_rounding(match name.as_str() { "floor" => "바닥", "ceil" => "천장", _ => "반올림" }, std::slice::from_ref(&value))?;
+                    self.eval_exact_numeric_infix("+", &self.whole_part(number, side)?, &zero())
+                }
+                (_, _, [value]) if name == "abs" => {
+                    let value = self.eval_exact_number_formula(value, inputs)?;
+                    self.exact_absolute(&value)?.ok_or_else(|| "정확 수식의 결과가 정확수가 아닙니다".to_string().into())
+                }
+                _ => Err("정확 수식에서 지원하지 않는 함수입니다".to_string().into()),
+            },
+            _ => Err("정확 수식에서 지원하지 않는 연산입니다".to_string().into()),
+        }
+    }
+
     fn round_public_value(&self, args: &[Value]) -> Result<Value, EvalError> {
         use ddonirang_core::saved_rational::ExactDisplayIntent;
         let (source, places_arg, mode_arg) = match args {
@@ -145,9 +283,26 @@ impl<'a> EvalContext<'a> {
             Value::Rational(value) => (value.ratio().clone(), UnitDim::NONE),
             Value::ExactUnit(value) => (value.magnitude().clone(), value.dim()),
             Value::Binary64(value) => (value.exact_ratio(), value.dim()),
-            Value::ExactNumber(value) => (value.number().to_rational().map_err(|_| EvalError::ExactNumeric {
-                code:"E_EXACT_ROUND_UNDECIDABLE", message:"현재 계산으로는 이 정확식의 반올림 격자 위치를 판정할 수 없습니다".into(),
-            })?, value.dim()),
+            Value::ExactNumber(value) => {
+                let charge = |before: &[&BigInt], after: &[&BigInt]|
+                    self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after);
+                // The grid itself is only priced below, so an irrational value
+                // is placed on a grid of ordinary size here.
+                let undecidable = || EvalError::ExactNumeric {
+                    code:"E_EXACT_ROUND_UNDECIDABLE", message:"현재 계산으로는 이 정확식의 반올림 격자 위치를 판정할 수 없습니다".into(),
+                };
+                let ratio = match value.number().to_rational() {
+                    Ok(ratio) => ratio,
+                    Err(_) if places > 1000 => return Err(undecidable()),
+                    Err(_) => value.number().grid_representative(
+                        |ratio| ddonirang_numeric::round_ratio_to_decimal_grid(ratio, places, ties_even), charge,
+                    ).map_err(|error| match error {
+                        ddonirang_core::exact_statistics::StatisticsError::Resource(error) => error.into(),
+                        _ => undecidable(),
+                    })?,
+                };
+                (ratio, value.dim())
+            }
             _ => {
                 let quantity = unit_value_from_value(source)?;
                 (super::numeric_values::ExactNumeric::from_fixed64(quantity.value).value, quantity.dim)
@@ -198,7 +353,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn eval_call_with_context(
         &mut self, locals:&ValueBindings, func:&str, args:Vec<Value>,
-        source_span:Option<SourceSpan>, exact_formula_inputs:Option<BTreeSet<String>>,
+        source_span:Option<SourceSpan>, exact_formula_inputs:Option<super::formula_values::FormulaCallKind>,
         assertion_input_types:Option<&BTreeMap<String, TypeRef>>,
         vc17_definition: Option<ddonirang_lang::stdlib::vc17::Definition>,
     )->Result<Value,EvalError> {
@@ -211,7 +366,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn prepare_contextual_call(
         &mut self, locals: &ValueBindings, func: &str, args: Vec<Value>,
-        source_span: Option<SourceSpan>, exact_formula_inputs: Option<BTreeSet<String>>,
+        source_span: Option<SourceSpan>, exact_formula_inputs: Option<super::formula_values::FormulaCallKind>,
         assertion_input_types: Option<&BTreeMap<String, TypeRef>>,
         vc17_definition: Option<vc17::Definition>,
         collection_numeric_kind: Option<crate::numeric_constraint_plan::NumericKind>,
@@ -357,7 +512,7 @@ impl<'a> EvalContext<'a> {
         func: &str,
         args: Vec<Value>,
         source_span: Option<SourceSpan>,
-        exact_formula_inputs: Option<BTreeSet<String>>,
+        exact_formula_inputs: Option<super::formula_values::FormulaCallKind>,
         assertion_input_types: Option<&BTreeMap<String, TypeRef>>,
         vc17_definition: Option<vc17::Definition>,
         time_override: Option<ddonirang_lang::runtime::BogaeTimePolicy>,
@@ -613,10 +768,13 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::모음 => in_call_arm_frame(|| {
                     let mut items = BTreeMap::new();
+                    let mut index = NumberKeyIndex::default();
                     for item in &args {
                         self.work_cost.borrow_mut().charge_element_visits(1)?;
+                        Self::refuse_formula_key(item)?;
                         let key = value_canon(item);
                         self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&key)?;
+                        if !items.contains_key(&key) && self.indexed_number_key(&mut index, &items, item, |item| item, value_canon)?.is_some() { continue; }
                         if let std::collections::btree_map::Entry::Vacant(entry) = items.entry(key) {
                             self.charge_value_walk([item])?;
                             entry.insert(item.clone());
@@ -628,15 +786,17 @@ impl<'a> EvalContext<'a> {
                     if args.len() % 2 != 0 {
                         return Err("짝맞춤은 열쇠/값 쌍 인자를 받습니다".to_string().into());
                     }
-                    let mut entries = BTreeMap::new();
+                    let mut entries: BTreeMap<String, MapEntry> = BTreeMap::new();
+                    let mut index = NumberKeyIndex::default();
                     for chunk in args.chunks(2) {
                         self.work_cost.borrow_mut().charge_element_visits(2)?;
-                        let canonical = self.metered_map_key(&chunk[0])?;
+                        let mut canonical = self.metered_map_key(&chunk[0])?;
+                        if !entries.contains_key(&canonical) {
+                            if let Some(name) = self.indexed_number_key(&mut index, &entries, &chunk[0], |entry| &entry.key, map_key_canon)? { canonical = name; }
+                        }
                         self.charge_value_walk(chunk)?;
-                        entries.insert(canonical, MapEntry {
-                            key: chunk[0].clone(),
-                            value: chunk[1].clone(),
-                        });
+                        let entry = entries.entry(canonical).or_insert_with(|| MapEntry { key: chunk[0].clone(), value: Value::None });
+                        entry.value = chunk[1].clone();
                     }
                     Ok(Value::Map(entries))
                 }),
@@ -653,7 +813,7 @@ impl<'a> EvalContext<'a> {
                     let [Value::Map(map), key] = args.as_slice() else {
                         return Err("짝맞춤.필수값은 짝맞춤과 열쇠를 받습니다".to_string().into());
                     };
-                    let canonical = self.metered_map_key(key)?;
+                    let canonical = self.metered_stored_key(map, key)?;
                     let entry = map.get(&canonical).ok_or_else(|| EvalError::MapDotKeyMissing {
                         field: value_canon(key), original_span: None,
                     })?;
@@ -669,17 +829,12 @@ impl<'a> EvalContext<'a> {
                             .to_string()
                             .into());
                     };
-                    let canonical = self.metered_map_key(&args[1])?;
+                    let canonical = self.metered_stored_key(map, &args[1])?;
                     self.charge_map_entry_copies(map)?;
                     self.charge_value_walk([&args[1], &args[2]])?;
                     let mut entries = map.clone();
-                    entries.insert(
-                        canonical,
-                        MapEntry {
-                            key: args[1].clone(),
-                            value: args[2].clone(),
-                        },
-                    );
+                    let entry = entries.entry(canonical).or_insert_with(|| MapEntry { key: args[1].clone(), value: Value::None });
+                    entry.value = args[2].clone();
                     Ok(Value::Map(entries))
                 }),
                 builtin::흐름_만들기 => in_call_arm_frame(|| {
@@ -694,7 +849,7 @@ impl<'a> EvalContext<'a> {
                     if capacity <= 0 {
                         return Err("흐름 용량은 1 이상이어야 합니다".to_string().into());
                     }
-                    let mut stream = stream_new(capacity as usize)?;
+                    let mut stream = stream_new(capacity)?;
                     if args.len() == 2 {
                         let Value::List(initial) = &args[1] else {
                             return Err("흐름.만들기의 두 번째 인자는 차림이어야 합니다"
@@ -770,7 +925,7 @@ impl<'a> EvalContext<'a> {
                             .into());
                     }
                     let ordered = stream_oldest_to_newest(&stream);
-                    let take = (count as usize).min(ordered.len());
+                    let take = usize::try_from(count).unwrap_or(usize::MAX).min(ordered.len());
                     let start = ordered.len().saturating_sub(take);
                     Ok(Value::List(ordered[start..].to_vec()))
                 }),
@@ -792,6 +947,9 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("키목록은 인자 1개를 받습니다".to_string().into());
                     }
+                    if super::numeric_values::numeric_pack_kind(&args[0]).is_some() {
+                        return Err("키목록은 묶음 인자를 받습니다".to_string().into());
+                    }
                     let (Value::Pack(pack) | Value::Record { fields: pack, .. }) = &args[0] else {
                         return Err("키목록은 묶음 인자를 받습니다".to_string().into());
                     };
@@ -802,6 +960,9 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("값목록은 인자 1개를 받습니다".to_string().into());
                     }
+                    if super::numeric_values::numeric_pack_kind(&args[0]).is_some() {
+                        return Err("값목록은 묶음 인자를 받습니다".to_string().into());
+                    }
                     let (Value::Pack(pack) | Value::Record { fields: pack, .. }) = &args[0] else {
                         return Err("값목록은 묶음 인자를 받습니다".to_string().into());
                     };
@@ -811,6 +972,9 @@ impl<'a> EvalContext<'a> {
                 builtin::쌍목록 => in_call_arm_frame(|| {
                     if args.len() != 1 {
                         return Err("쌍목록은 인자 1개를 받습니다".to_string().into());
+                    }
+                    if super::numeric_values::numeric_pack_kind(&args[0]).is_some() {
+                        return Err("쌍목록은 묶음 인자를 받습니다".to_string().into());
                     }
                     let (Value::Pack(pack) | Value::Record { fields: pack, .. }) = &args[0] else {
                         return Err("쌍목록은 묶음 인자를 받습니다".to_string().into());
@@ -829,7 +993,9 @@ impl<'a> EvalContext<'a> {
                     }
                     let width = value_to_i64(&args[0])?;
                     let height = value_to_i64(&args[1])?;
-                    make_std_grid(width, height, args[2].clone())
+                    make_std_grid(width, height, args[2].clone(), || {
+                        EvalError::from(self.work_cost.borrow().host_preflight_rejected("grid_capacity"))
+                    })
                 }),
                 builtin::격자_너비 => in_call_arm_frame(|| {
                     if args.len() != 1 {
@@ -934,9 +1100,7 @@ impl<'a> EvalContext<'a> {
                     let cells = std_block_piece_cells(&args[0])?;
                     let dx = value_to_i64(&args[1])?;
                     let dy = value_to_i64(&args[2])?;
-                    Ok(make_std_block_piece(
-                        cells.into_iter().map(|(x, y)| (x + dx, y + dy)).collect(),
-                    ))
+                    Ok(make_std_block_piece(moved_grid_cells(cells, dx, dy)?))
                 }),
                 builtin::블록조각_회전 => in_call_arm_frame(|| {
                     if args.len() != 2 {
@@ -1091,7 +1255,14 @@ impl<'a> EvalContext<'a> {
                     if pack.values().any(|value| matches!(value, Value::Binary64(_))) {
                         return super::formula_values::eval_formula_binary64(&parsed, pack);
                     }
-                    if let Some(integer_inputs)=&exact_formula_inputs {
+                    if !matches!(exact_formula_inputs, Some(super::formula_values::FormulaCallKind::Required(_)))
+                        && pack.values().any(|value| matches!(value, Value::ExactNumber(_))) {
+                        return self.eval_formula_with_exact_number(&parsed, pack);
+                    }
+                    if let Some(super::formula_values::FormulaCallKind::Settled(settled)) = &exact_formula_inputs {
+                        return super::formula_values::eval_formula_settled(&parsed, pack, settled);
+                    }
+                    if let Some(super::formula_values::FormulaCallKind::Required(integer_inputs))=&exact_formula_inputs {
                         let mut exact_pack=pack.clone();
                         for (name,value) in &mut exact_pack {
                             if let Value::Fixed64(number)=value {
@@ -1402,6 +1573,7 @@ impl<'a> EvalContext<'a> {
                     operation(text).map_err(runtime_error)
                 }),
                 builtin::범위 => in_call_arm_frame(|| {
+                    if let Some(value) = self.large_integer_range(&args, true)? { return Ok(value); }
                     let (start, end, step) = match args.len() {
                         2 => {
                             let start = unit_value_from_value(&args[0])?;
@@ -1474,6 +1646,11 @@ impl<'a> EvalContext<'a> {
                 builtin::표준_범위 => in_call_arm_frame(|| {
                     if args.len() != 3 {
                         return Err("표준.범위는 인자 3개를 받습니다".to_string().into());
+                    }
+                    if let Value::Fixed64(include) = &args[2] {
+                        if include.frac_part() == 0 && matches!(include.int_part(), 0 | 1) {
+                            if let Some(value) = self.large_integer_range(&args[..2], include.int_part() == 1)? { return Ok(value); }
+                        }
                     }
                     let start = unit_value_from_value(&args[0])?;
                     let end = unit_value_from_value(&args[1])?;
@@ -1599,10 +1776,11 @@ impl<'a> EvalContext<'a> {
                         return Err("글자뽑기는 글 인자를 받습니다".to_string().into());
                     };
                     let idx = value_to_index(&args[1])?;
-                    let found = text.char_indices().nth(idx);
-                    let inspected = found.map_or(text.len(), |(offset, ch)| offset + ch.len_utf8());
+                    // RD-354: count the same graphemes as 길이 and 글[자리].
+                    let found = text.grapheme_indices(true).nth(idx);
+                    let inspected = found.map_or(text.len(), |(offset, letter)| offset + letter.len());
                     self.work_cost.borrow_mut().charge_utf8_byte_count(inspected)?;
-                    Ok(found.map_or(Value::None, |(_, ch)| Value::String(ch.to_string())))
+                    Ok(found.map_or(Value::None, |(_, letter)| Value::String(letter.to_string())))
                 }),
                 builtin::찾기 => {
                     if args.len() != 2 {
@@ -1839,7 +2017,7 @@ impl<'a> EvalContext<'a> {
                     }
                     sort_metered(
                         &mut keyed,
-                        |a, b| value_cmp(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)),
+                        |a, b| Ok(self.sort_key_order(&a.1, &b.1)?.then_with(|| a.0.cmp(&b.0))),
                         |a, b| self.charge_value_walk([&a.1, &b.1]),
                     )?;
                     let items = keyed.into_iter().map(|(_, _, item)| item).collect();
@@ -2097,7 +2275,7 @@ impl<'a> EvalContext<'a> {
                                 self.work_cost
                                     .borrow_mut()
                                     .charge_canonical_utf8_bytes(right)?;
-                                string_concat(&args[0], &args[1]).map_err(runtime_error)
+                                self.concat_text(left, right)
                             }
                             (Value::List(_), Value::String(_)) => {
                                 if let Value::List(items) = &args[0] {
@@ -2235,12 +2413,13 @@ impl<'a> EvalContext<'a> {
                         return Err("글바꾸기 새글은 글이어야 합니다".to_string().into());
                     };
                     let mut meter = self.work_cost.borrow_mut();
-                    let Some((start, ch)) = base.char_indices().nth(idx) else {
+                    // RD-354: count the same graphemes as 길이 and 글[자리].
+                    let Some((start, letter)) = base.grapheme_indices(true).nth(idx) else {
                         meter.charge_canonical_utf8_bytes(base)?;
                         meter.charge_canonical_utf8_bytes(base)?;
                         return Ok(PreparedRuntimeCall::Ready(Value::String(base.clone())));
                     };
-                    let end = start + ch.len_utf8();
+                    let end = start + letter.len();
                     meter.charge_utf8_byte_count(end)?;
                     let prefix = &base[..start];
                     let suffix = &base[end..];
@@ -2254,6 +2433,7 @@ impl<'a> EvalContext<'a> {
                     Ok(Value::String(output))
                 }
                 builtin::바닥 => in_call_arm_frame(|| {
+                    self.require_unitless_rounding("바닥", &args)?;
                     if args.len() != 1 {
                         return Err("바닥은 인자 1개를 받습니다".to_string().into());
                     }
@@ -2266,6 +2446,9 @@ impl<'a> EvalContext<'a> {
                             .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
                     }
                     if let Value::Integer(_) = &args[0] { return Ok(args[0].clone()); }
+                    if let Value::ExactNumber(value) = &args[0] {
+                        if value.dim().is_dimensionless() { return self.whole_part(value, BigRational::floor); }
+                    }
                     if let Value::Rational(value) = &args[0] {
                         self.charge_big_number_parts(&[&args[0]])?;
                         let result = value.ratio().floor().to_integer();
@@ -2279,6 +2462,7 @@ impl<'a> EvalContext<'a> {
                     }))
                 }),
                 builtin::천장 => in_call_arm_frame(|| {
+                    self.require_unitless_rounding("천장", &args)?;
                     if args.len() != 1 {
                         return Err("천장은 인자 1개를 받습니다".to_string().into());
                     }
@@ -2291,6 +2475,9 @@ impl<'a> EvalContext<'a> {
                             .map(Value::ExactUnit).map_err(super::numeric_analysis::exact_unit_error);
                     }
                     if let Value::Integer(_) = &args[0] { return Ok(args[0].clone()); }
+                    if let Value::ExactNumber(value) = &args[0] {
+                        if value.dim().is_dimensionless() { return self.whole_part(value, BigRational::ceil); }
+                    }
                     if let Value::Rational(value) = &args[0] {
                         self.charge_big_number_parts(&[&args[0]])?;
                         let result = value.ratio().ceil().to_integer();
@@ -2304,6 +2491,7 @@ impl<'a> EvalContext<'a> {
                     }))
                 }),
                 builtin::반올림 => in_call_arm_frame(|| {
+                    self.require_unitless_rounding("반올림", &args)?;
                     if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
                         return self.round_public_value(&args);
                     }
@@ -2341,6 +2529,12 @@ impl<'a> EvalContext<'a> {
                     };
                     if items.is_empty() {
                         return Ok(PreparedRuntimeCall::Ready(Value::Fixed64(Fixed64::from_i64(0))));
+                    }
+                    if items.iter().all(|item| matches!(item, Value::ExactNumber(_))) {
+                        let mut total = items[0].clone();
+                        self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+                        for item in &items[1..] { total = self.eval_exact_numeric_infix("+", &total, item)?; }
+                        return Ok(PreparedRuntimeCall::Ready(total));
                     }
                     if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
                         use crate::numeric_constraint_plan::NumericKind;
@@ -2392,6 +2586,14 @@ impl<'a> EvalContext<'a> {
                     };
                     if items.is_empty() {
                         return Ok(PreparedRuntimeCall::Ready(Value::None));
+                    }
+                    // Exact roots add and divide by the count without rounding.
+                    if items.iter().all(|item| matches!(item, Value::ExactNumber(_))) {
+                        let mut total = items[0].clone();
+                        self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+                        for item in &items[1..] { total = self.eval_exact_numeric_infix("+", &total, item)?; }
+                        let count = super::numeric_values::make_integer_value(&BigInt::from(items.len()));
+                        return self.eval_exact_numeric_infix("/", &total, &count).map(PreparedRuntimeCall::Ready);
                     }
                     if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
                         use crate::numeric_constraint_plan::NumericKind;
@@ -2459,6 +2661,7 @@ impl<'a> EvalContext<'a> {
                     Ok(Value::Fixed64(gini))
                 }
                 builtin::분위수 | builtin::백분위수 => {
+                    if let Some(value) = self.exact_quantile(&args)? { return Ok(PreparedRuntimeCall::Ready(value)); }
                     let (mut values, p, mode) =
                         expect_quantile_args(&args, self.work_cost.as_ref())?;
                     if values.is_empty() {
@@ -2469,7 +2672,7 @@ impl<'a> EvalContext<'a> {
                     }
                     sort_metered(
                         &mut values,
-                        |a, b| a.value.raw_i64().cmp(&b.value.raw_i64()),
+                        |a, b| Ok(a.value.raw_i64().cmp(&b.value.raw_i64())),
                         |_, _| self.work_cost.borrow_mut().charge_element_visits(1).map_err(Into::into),
                     )?;
                     match mode {
@@ -2559,6 +2762,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 3 {
                         return Err("보간.선형은 인자 3개를 받습니다".to_string().into());
                     }
+                    if let Some(value) = self.exact_linear_interpolation(&args)? { return Ok(value); }
                     let start = unit_value_from_value(&args[0])?;
                     let end = unit_value_from_value(&args[1])?;
                     let t = unit_value_from_value(&args[2])?;
@@ -2576,6 +2780,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 4 {
                         return Err("보간.계단은 인자 4개를 받습니다".to_string().into());
                     }
+                    if let Some(value) = self.exact_step_interpolation(&args)? { return Ok(value); }
                     let start = unit_value_from_value(&args[0])?;
                     let end = unit_value_from_value(&args[1])?;
                     if start.dim != end.dim {
@@ -2774,6 +2979,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("절댓값은 인자 1개를 받습니다".to_string().into());
                     }
+                    if let Some(value) = self.exact_absolute(&args[0])? { return Ok(value); }
                     let qty = unit_value_from_value(&args[0])?;
                     let value = fixed64_abs(qty.value)?;
                     Ok(unit_value_to_value(UnitValue {
@@ -2841,6 +3047,7 @@ impl<'a> EvalContext<'a> {
                             right: max.dim,
                         }));
                     }
+                    if min.value > max.value { return Err(super::numeric_values::reversed_clamp_bounds()); }
                     let clamped = if value.value < min.value {
                         min
                     } else if value.value > max.value {
@@ -2854,16 +3061,18 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("제곱근은 인자 1개를 받습니다".to_string().into());
                     }
-                    if let Value::Binary64(input) = args[0] {
+                    // `수` stays `수`; a whole number written without that kind is exact.
+                    let fixed = matches!(&args[0], Value::Fixed64(input) if input.frac_part() != 0
+                        || collection_numeric_kind.is_some_and(|kind| kind != crate::numeric_constraint_plan::NumericKind::Integer));
+                    if let Value::Binary64(input) = &args[0] {
                         let ratio = input.exact_ratio();
                         self.work_cost.borrow_mut().charge_bigint_rational_primitive(
                             &[ratio.numer(), ratio.denom()], &[],
                         )?;
                         return input.sqrt().map(Value::Binary64).map_err(EvalError::Binary64Arithmetic);
                     }
-                    if matches!(&args[0], Value::ExactUnit(_) | Value::Rational(_)) {
-                        return Err(EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
-                            message: "제곱근에는 셈수가 필요합니다. 정확한 값은 (값 셈수로)로 바꿔 주세요.".into() });
+                    if !fixed && matches!(&args[0], Value::Fixed64(_) | Value::Integer(_) | Value::Rational(_) | Value::ExactUnit(_) | Value::ExactNumber(_)) {
+                        return self.evaluate_exact_root(&args[0]);
                     }
                     let qty = unit_value_from_value(&args[0])?;
                     if qty.value.raw_i64() < 0 {
@@ -2895,7 +3104,7 @@ impl<'a> EvalContext<'a> {
                         return Err(EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
                             message: format!("{func}에는 셈수가 필요합니다. 정확한 값은 (값 셈수로)로 바꿔 주세요.") });
                     }
-                    let qty = unit_value_from_value(&args[0])?;
+                    let qty = trigonometric_input(func, &args, 0)?;
                     if !(qty.is_dimensionless() || qty.dim == UnitDim::ANGLE) {
                         return Err(unit_error(UnitError::DimensionMismatch {
                             left: qty.dim,
@@ -2918,7 +3127,7 @@ impl<'a> EvalContext<'a> {
                         let operation = match func { builtin::ASIN => "asin", builtin::ACOS => "acos", _ => "atan" };
                         return super::numeric_values::binary64_transcendental(operation, input).map(Value::Binary64);
                     }
-                    let qty = unit_value_from_value(&args[0])?;
+                    let qty = trigonometric_input(func, &args, 0)?;
                     if !qty.is_dimensionless() {
                         return Err(unit_error(UnitError::DimensionMismatch {
                             left: qty.dim,
@@ -2945,8 +3154,8 @@ impl<'a> EvalContext<'a> {
                         return ddonirang_core::binary64::Binary64Value::from_bits(out.to_bits(), UnitDim::NONE)
                             .map(Value::Binary64).map_err(|_| EvalError::Binary64Arithmetic(ddonirang_core::binary64::Binary64ArithmeticError::Overflow));
                     }
-                    let y = unit_value_from_value(&args[0])?;
-                    let x = unit_value_from_value(&args[1])?;
+                    let y = trigonometric_input(func, &args, 0)?;
+                    let x = trigonometric_input(func, &args, 1)?;
                     let out = libm::atan2(fixed64_to_f64(y.value), fixed64_to_f64(x.value));
                     Ok(Value::Fixed64(fixed64_from_host_f64_checked(out)?))
                 }),
@@ -2958,6 +3167,13 @@ impl<'a> EvalContext<'a> {
                         (builtin::제곱, _) => return Err("제곱은 인자 1개를 받습니다".to_owned().into()),
                         _ => return Err("거듭제곱은 인자 2개를 받습니다".to_owned().into()),
                     };
+                    if matches!(base, Value::ExactNumber(_)) {
+                        if !matches!(exponent, Value::Fixed64(_)) && !is_exact_numeric_family_value(exponent) {
+                            return Err("거듭제곱은 정수 지수만 지원합니다".to_owned().into());
+                        }
+                        let exponent = value_to_i64_strict(exponent)?;
+                        return self.eval_exact_number_power(base, exponent).map(PreparedRuntimeCall::Ready);
+                    }
                     if numeric_pack_kind(base) == Some(NUMERIC_KIND_RATIONAL) {
                         let exact = exact_numeric_from_value(base)?.expect("registered rational value");
                         if !matches!(exponent, Value::Fixed64(_) | Value::Unit(_))
@@ -2985,7 +3201,8 @@ impl<'a> EvalContext<'a> {
                                 .to_string()
                                 .into());
                         }
-                        let raw = base.value.to_integer().pow(exp as u32);
+                        let exp = u32::try_from(exp).map_err(|_| "거듭제곱의 지수가 너무 큽니다".to_string())?;
+                        let raw = base.value.to_integer().pow(exp);
                         let (value, status) =
                             make_factor_value(&make_integer_value(&raw))?;
                         self.note_factor_route_from_value(&value);
@@ -3031,7 +3248,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("글로는 인자 1개를 받습니다".to_string().into());
                     }
-                    Ok(Value::String(value_to_string(&args[0])))
+                    Ok(Value::String(super::value_bridge::value_to_readable_text(&args[0])))
                 }),
                 builtin::자원 => in_call_arm_frame(|| {
                     if args.len() != 1 {
@@ -3120,14 +3337,14 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("눌렸나는 인자 1개를 받습니다".to_string().into());
                     }
-                    let key = value_to_string(&args[0]);
+                    let key = pollable_key(&args[0], self.program.program.source_epoch)?;
                     Ok(input_pressed(&self.input, &key))
                 }),
                 builtin::막눌렸나 => in_call_arm_frame(|| {
                     if args.len() != 1 {
                         return Err("막눌렸나는 인자 1개를 받습니다".to_string().into());
                     }
-                    let key = value_to_string(&args[0]);
+                    let key = pollable_key(&args[0], self.program.program.source_epoch)?;
                     Ok(match self.control_pressed {
                         Some(pressed) => input_pressed(&InputState::new(pressed, 0), &key),
                         None => input_just_pressed(&self.input, &key),
@@ -3529,7 +3746,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("낙하조각.배치는 인자 1개를 받습니다".to_string().into());
                     }
-                    Ok(std_block_piece_cells_value(&std_falling_piece_cells(
+                    Ok(std_block_piece_cells_value(&std_falling_piece_placement(
                         &args[0],
                     )?))
                 }),
@@ -3540,8 +3757,8 @@ impl<'a> EvalContext<'a> {
                     let (piece, x, y) = std_falling_piece_parts(&args[0])?;
                     Ok(make_std_falling_piece(
                         piece,
-                        x + value_to_i64(&args[1])?,
-                        y + value_to_i64(&args[2])?,
+                        moved_grid_coordinate(x, value_to_i64(&args[1])?)?,
+                        moved_grid_coordinate(y, value_to_i64(&args[2])?)?,
                     ))
                 }),
                 builtin::낙하조각_회전 => in_call_arm_frame(|| {
@@ -3799,7 +4016,10 @@ impl<'a> EvalContext<'a> {
 
                 _ => {
                     let (seed, owner) = self.select_ordinary_call_body(func, ordinary_overload)
-                        .ok_or_else(|| format!("함수 '{}'를 찾을 수 없습니다", func))?;
+                        .ok_or_else(|| match ddonirang_lang::parser::show_statement_hint(func) {
+                            Some(hint) => format!("함수 '{func}'를 찾을 수 없습니다: {hint}"),
+                            None => format!("함수 '{func}'를 찾을 수 없습니다"),
+                        })?;
                     return Ok(PreparedRuntimeCall::Authored {
                         seed, arguments: args, argument_producers: Vec::new(), result_rule: rule, ordinary_body_owner: Some(owner),
                     });
@@ -3826,4 +4046,21 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+}
+
+/// Reads one angle or ratio for tan, asin, acos, atan and atan2. An exact number that these
+/// functions do not take gets a message that shows how to write the approximate value.
+fn trigonometric_input(func: &str, args: &[Value], index: usize) -> Result<UnitValue, EvalError> {
+    unit_value_from_value(&args[index]).map_err(|error| {
+        let exact = |value: &Value| is_exact_numeric_family_value(value)
+            || matches!(value, Value::ExactUnit(_) | Value::ExactNumber(_));
+        let number = |value: &Value| exact(value)
+            || matches!(value, Value::Binary64(_) | Value::Fixed64(_) | Value::Unit(_));
+        if !args.iter().all(number) {
+            return error;
+        }
+        let example = if args.len() == 2 { "(((0.5) 셈수로), ((2) 셈수로))" } else { "((0.5) 셈수로)" };
+        EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
+            message: format!("{func}에는 셈수가 필요합니다. `({example} {func})`처럼 쓰세요.") }
+    })
 }

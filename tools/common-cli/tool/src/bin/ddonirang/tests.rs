@@ -129,8 +129,16 @@
         let args:Vec<String>=["작품자료","논리기록","authored.json","--입력","logical.json","--부모","처음","--판","02","--저장소","store"].into_iter().map(str::to_string).collect();
         assert_eq!(super::parse_args(args.clone()).unwrap(),super::Command::AuthoredLogicalRecord(super::NativeLogicalRecord{
             authored:"authored.json".into(),input:"logical.json".into(),root:"store".into(),parent:vec![],revision:vec![2],
-            initialize:false,expected_receipt:None,
+            initialize:false,expected_receipt:None,wait_at_madi_pause:false,save_madi_archive:None,reopen_madi_archive:None,
         }));
+        let mut archived = args.clone();
+        archived.extend(["--마디중간-재열기", "old.bin", "--마디중간-보관", "next.bin"].map(str::to_owned));
+        assert!(matches!(super::parse_args(archived.clone()).unwrap(),
+            super::Command::AuthoredLogicalRecord(super::NativeLogicalRecord {
+                reopen_madi_archive: Some(..), save_madi_archive: Some(..), wait_at_madi_pause: false, ..
+            })));
+        archived.push("--마디중간-대기".into());
+        assert!(super::parse_args(archived).is_err());
         let mut explicit=args.clone();explicit.extend(["--저장소-초기화".into(),"--이전-영수증".into(),"receipt.hex".into()]);
         assert!(super::parse_args(explicit.clone()).is_ok());explicit.push("--저장소-초기화".into());
         assert!(super::parse_args(explicit).is_err());
@@ -297,6 +305,8 @@
                 host_resources: HostResourceOptions::default(),
                 control_input: ControlInputOptions::default(),
                 bogae_entry: None,
+                save_madi_archive: None,
+                reopen_madi_archive: None,
             })
         );
 
@@ -400,7 +410,7 @@
         assert_eq!(summary["output_display"]["texts"], summary["output_log_texts"]);
         assert_eq!(
             human_run_output_with_overrides(&summary, &overrides).unwrap(),
-            "0.5\n1/2\n"
+            "1/2\n1/2\n"
         );
     }
 

@@ -1225,6 +1225,14 @@ struct RelocateRequest {
     new_path: String,
     source_snapshot: SourceSnapshot,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeModulesRequest {
+    original_json: String,
+    add_modules: Vec<String>,
+    remove_modules: Vec<String>,
+    source_snapshot: SourceSnapshot,
+}
 
 fn fail(message: &str) -> String {
     format!("E_AUTHORED_PROJECT: {message}")
@@ -1360,22 +1368,7 @@ impl ProjectArtifact {
                     expected_owned.remove(&file.path);
                 }
             }
-            if graph.module_paths.len() != identity.modules.len() {
-                return Err(fail("작성 정체와 얽음의 모듈 수가 다릅니다"));
-            }
-            for module in &identity.modules {
-                if graph.module_paths.get(&module.name) != Some(&module.head)
-                    || graph
-                        .module_sources
-                        .get(&module.name)
-                        .map(|paths| paths.iter().collect::<BTreeSet<_>>())
-                        != Some(module.sources.iter().collect())
-                {
-                    return Err(fail(
-                        "작성 모듈 소유와 얽음 선언이 다릅니다. 정체를 추정하지 않습니다",
-                    ));
-                }
-            }
+            self.validate_module_ownership(&graph)?;
         } else if identity.modules.len() != 1 {
             return Err(fail("여러 모듈에는 명시 얽음 뿌리가 필요합니다"));
         }
@@ -1385,6 +1378,29 @@ impl ProjectArtifact {
         if let Some(entry) = &identity.entry {
             if !compositions.contains(&(&entry.module, &entry.composition)) {
                 return Err(fail("보개 시작 정체를 해소할 수 없습니다"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_module_ownership(
+        &self,
+        graph: &crate::local_project::LocalProjectGraph,
+    ) -> Result<(), String> {
+        if graph.module_paths.len() != self.authored_identity.modules.len() {
+            return Err(fail("작성 정체와 얽음의 모듈 수가 다릅니다"));
+        }
+        for module in &self.authored_identity.modules {
+            if graph.module_paths.get(&module.name) != Some(&module.head)
+                || graph
+                    .module_sources
+                    .get(&module.name)
+                    .map(|paths| paths.iter().collect::<BTreeSet<_>>())
+                    != Some(module.sources.iter().collect())
+            {
+                return Err(fail(
+                    "작성 모듈 소유와 얽음 선언이 다릅니다. 정체를 추정하지 않습니다",
+                ));
             }
         }
         Ok(())
@@ -1672,9 +1688,8 @@ impl ProjectArtifact {
         self.validate()?;
         self.check_rootless_text_asset_dependency(&self.source_snapshot.entry_path)?;
         let mut diagnostic = None;
-        let preparation = self.authored_preparation_diagnostic(Some(&mut diagnostic))
+        let preparation = self.authored_preparation_located(Some(&mut diagnostic), true)
             .map_err(|message| diagnostic
-                .filter(|error| error.code == "E_PROJECT_HOOK_OUTSIDE_SELECTED_START")
                 .map_or(message, |error| error.to_json_value().to_string()))?;
         if let Some(prepared) = preparation {
             Ok((
@@ -1703,6 +1718,15 @@ impl ProjectArtifact {
         &self,
         diagnostic: Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
     ) -> Result<Option<crate::local_project::AuthoredPreparation>, String> {
+        self.authored_preparation_located(diagnostic, false)
+    }
+
+    /// `every`이면 부호를 가리지 않고 원래 파일과 자리를 돌려준다.
+    fn authored_preparation_located(
+        &self,
+        diagnostic: Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
+        every: bool,
+    ) -> Result<Option<crate::local_project::AuthoredPreparation>, String> {
         if self.source_snapshot.root_path.is_none() {
             return Ok(None);
         }
@@ -1721,8 +1745,10 @@ impl ProjectArtifact {
             if let Some(output) = diagnostic.filter(|output| output.is_none()) {
                 if error.code == "E_PROJECT_HOOK_OUTSIDE_SELECTED_START" {
                     *output = Some(error.into_execution_diagnostic());
-                } else if let Some(cause) = error.cause.filter(|cause| matches!(cause.code, "E_J1_ROLE_AMBIGUOUS" | "E_MODULE_MISSING" | "E_FIXED64_LITERAL_RANGE")) {
-                    *output = Some(*cause);
+                } else if let Some(cause) = error.cause.as_ref().filter(|cause| matches!(cause.code, "E_J1_ROLE_AMBIGUOUS" | "E_MODULE_MISSING" | "E_FIXED64_LITERAL_RANGE")) {
+                    *output = Some((**cause).clone());
+                } else if every {
+                    *output = Some(error.into_execution_diagnostic());
                 }
             }
             message
@@ -1903,6 +1929,80 @@ impl ProjectArtifact {
             }
         }
         copy.finish_explicit_edit()
+    }
+
+    /// Adds or removes exactly the named modules. The completed root source must
+    /// declare the same change; every other module keeps its identity, head and
+    /// sources, so an ordinary edit can never gain or lose ownership this way.
+    /// A name in both lists ends the old identity and starts a new one.
+    pub fn change_modules(
+        &self,
+        add: &[String],
+        remove: &[String],
+        snapshot: SourceSnapshot,
+    ) -> Result<Self, String> {
+        self.validate()?;
+        let added = add.iter().collect::<BTreeSet<_>>();
+        let removed = remove.iter().collect::<BTreeSet<_>>();
+        if added.len() != add.len() || removed.len() != remove.len() {
+            return Err(fail("더하거나 뺄 모듈의 이름이 겹칩니다"));
+        }
+        if added.is_empty() && removed.is_empty() {
+            return Err(fail("더하거나 뺄 모듈의 이름이 필요합니다"));
+        }
+        if self.source_snapshot.root_path.is_none()
+            || snapshot.root_path != self.source_snapshot.root_path
+            || snapshot.entry_path != self.source_snapshot.entry_path
+        {
+            return Err(fail(
+                "모듈을 더하거나 빼려면 얽음 뿌리가 있어야 하고, 뿌리와 시작 원문은 그대로여야 합니다",
+            ));
+        }
+        let mut copy = self.clone();
+        for name in &removed {
+            let module = copy
+                .authored_identity
+                .modules
+                .iter()
+                .find(|module| &module.name == *name)
+                .ok_or_else(|| fail(&format!("뺄 모듈이 작품에 없습니다: {name}")))?;
+            if !module.compositions.is_empty()
+                || !module.bindings.is_empty()
+                || copy.authored_identity.entry.as_ref().is_some_and(|entry| entry.module == module.id)
+            {
+                return Err(fail(&format!(
+                    "보개나 결속이 등록된 모듈은 뺄 수 없습니다: {name}"
+                )));
+            }
+        }
+        copy.authored_identity
+            .modules
+            .retain(|module| !removed.contains(&module.name));
+        let graph = snapshot_graph(&snapshot, &self.source_profile)?;
+        for name in &added {
+            if copy.authored_identity.modules.iter().any(|module| &module.name == *name) {
+                return Err(fail(&format!("더할 모듈이 이미 작품에 있습니다: {name}")));
+            }
+            let (Some(head), Some(sources)) =
+                (graph.module_paths.get(*name), graph.module_sources.get(*name))
+            else {
+                return Err(fail(&format!("더할 모듈이 얽음에 선언되어 있지 않습니다: {name}")));
+            };
+            copy.authored_identity.modules.push(AuthoredModule {
+                id: ModuleId::fresh()?,
+                name: (*name).clone(),
+                head: head.clone(),
+                sources: sources.clone(),
+                compositions: vec![],
+                bindings: vec![],
+            });
+        }
+        copy.source_snapshot = snapshot;
+        // Undeclared additions, removals and ownership moves fail here, before
+        // any registered bogae lock is refreshed for the changed sources.
+        copy.validate_module_ownership(&graph)?;
+        crate::authored_bogae::refresh_source_locks(&mut copy)?;
+        open(copy.save()?.as_bytes())
     }
 
     /// Explicit clone is atomic: original is immutable even if entropy acquisition fails.
@@ -2418,6 +2518,22 @@ pub fn operate(operation: &str, text: &str) -> Result<String, String> {
                 )?
                 .save()
         }
+        "change_modules" => {
+            if text.len() > MAX_BYTES || text.starts_with('\u{feff}') {
+                return Err(fail("크기 초과 또는 BOM입니다"));
+            }
+            let value: StrictValue =
+                serde_json::from_str(text).map_err(|_| fail("모듈 변경 요청 JSON을 확인하세요"))?;
+            let request: ChangeModulesRequest = serde_json::from_value(value.0)
+                .map_err(|_| fail("모듈 변경 요청 필드를 확인하세요"))?;
+            open(request.original_json.as_bytes())?
+                .change_modules(
+                    &request.add_modules,
+                    &request.remove_modules,
+                    request.source_snapshot,
+                )?
+                .save()
+        }
         _ => Err(fail("지원하지 않는 작성 작업입니다")),
     }
 }
@@ -2527,6 +2643,57 @@ mod tests {
             text: "3 보여주기.".into(),
         });
         assert!(bad.save().is_err());
+    }
+    #[test]
+    fn change_modules_adds_and_removes_only_the_named_modules() {
+        let root = |rows: &str| SourceFile {
+            path: "work.ddn".into(),
+            text: format!("(글판=\"v25\", 모듬=차림[{rows}], 시작=(모듈=앱, 정의=실행)) 얽음."),
+        };
+        let app = "(이름=앱, 머리=\"app/main.ddn\", 원문=\"app/main.ddn\")";
+        let power = "(이름=힘, 머리=\"lib/힘.ddn\", 원문=\"lib/힘.ddn\")";
+        let main = SourceFile {
+            path: "app/main.ddn".into(),
+            text: "실행:움직씨 := { 1 보여주기. }.".into(),
+        };
+        let lib = SourceFile { path: "lib/힘.ddn".into(), text: "힘 := 2.".into() };
+        let one = SourceSnapshot {
+            root_path: Some("work.ddn".into()),
+            entry_path: "app/main.ddn".into(),
+            files: vec![root(app), main.clone()],
+        };
+        let two = SourceSnapshot {
+            files: vec![root(&format!("{app},{power}")), main, lib],
+            ..one.clone()
+        };
+        let original =
+            ProjectArtifact::create("v1-core-v25".into(), one.clone(), String::new()).unwrap();
+        let bytes = original.save().unwrap();
+        let change = |raw: &str, add: &[&str], remove: &[&str], snapshot: &SourceSnapshot| {
+            operate("change_modules", &serde_json::json!({"original_json": raw,
+                "add_modules": add, "remove_modules": remove, "source_snapshot": snapshot}).to_string())
+        };
+        // An ordinary update still cannot gain a module.
+        let update = serde_json::json!({"original_json": bytes, "source_snapshot": two});
+        assert!(operate("update", &update.to_string()).is_err());
+        assert!(change(&bytes, &[], &[], &two).is_err());
+        assert!(change(&bytes, &["다른힘"], &[], &two).is_err());
+        assert!(change(&bytes, &["힘", "힘"], &[], &two).is_err());
+        assert!(change(&bytes, &["앱"], &[], &two).is_err());
+        assert!(change(&bytes, &["힘"], &[], &one).is_err());
+
+        let raw = change(&bytes, &["힘"], &[], &two).unwrap();
+        let added = open(raw.as_bytes()).unwrap();
+        assert_eq!(added.authored_identity.logical_dependency_id,
+            original.authored_identity.logical_dependency_id);
+        assert_eq!(added.authored_identity.modules.len(), 2);
+        assert_eq!(added.authored_identity.modules[0], original.authored_identity.modules[0]);
+        assert_eq!(added.source_snapshot, two);
+
+        assert!(change(&raw, &[], &["없는것"], &one).is_err());
+        assert!(change(&raw, &[], &["힘"], &two).is_err());
+        let removed = open(change(&raw, &[], &["힘"], &one).unwrap().as_bytes()).unwrap();
+        assert_eq!(removed, open(bytes.as_bytes()).unwrap());
     }
     #[test]
     fn update_rejects_tampered_original_and_implicit_ownership_change() {

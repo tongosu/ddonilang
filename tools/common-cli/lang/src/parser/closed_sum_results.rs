@@ -10,6 +10,52 @@ enum MissingResult {
     SumArm(Span),
 }
 
+/// `에 따라`, `해보고 안되면` and `바탕으로` run their bodies as statements. A
+/// `}한것` block that ends with one would hand over an empty value, so every
+/// path through it must leave with `값 돌려줘.` instead.
+pub(super) fn valueless_block_end(body: &Body) -> Option<ParseError> {
+    match body.stmts.last()? {
+        Stmt::SumMatch { arms, default_body, .. } => arms.iter().map(|arm| &arm.body)
+            .chain(default_body)
+            .find(|arm| !always_leaves(arm))
+            .map(|arm| ParseError {
+                span: arm.stmts.last().map_or(arm.span, Parser::stmt_span),
+                message: "E_VALUE_BLOCK_END: `에 따라`로 끝나는 `{ … }한것`은 갈래의 끝 값을 내지 않습니다. 갈래마다 끝을 `값 돌려줘.`처럼 적으세요 (예: `5 돌려줘.`)".into(),
+            }),
+        end @ (Stmt::Try { .. } | Stmt::Contract { .. }) if !statement_leaves(end) => {
+            let form = if matches!(end, Stmt::Try { .. }) { "해보고 안되면" } else { "바탕으로" };
+            Some(ParseError {
+                span: Parser::stmt_span(end),
+                message: format!("E_VALUE_BLOCK_END: `{form}` 문장으로 끝나는 `{{ … }}한것`은 낼 값이 없습니다. 그 문장 뒤에 낼 값을 한 줄 적으세요 (예: `5.`)"),
+            })
+        }
+        Stmt::If { then_body, else_body, .. } => valueless_block_end(then_body)
+            .or_else(|| else_body.as_ref().and_then(valueless_block_end)),
+        Stmt::Choose { branches, else_body, .. } => branches.iter().map(|branch| &branch.body)
+            .chain([else_body]).find_map(valueless_block_end),
+        Stmt::RequiredBlock { body, .. } => valueless_block_end(body),
+        _ => None,
+    }
+}
+
+fn always_leaves(body: &Body) -> bool {
+    body.stmts.iter().any(statement_leaves)
+}
+
+fn statement_leaves(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Return { .. } | Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => true,
+        Stmt::If { then_body, else_body: Some(other), .. } => always_leaves(then_body) && always_leaves(other),
+        Stmt::Choose { branches, else_body, .. } => branches.iter().all(|branch| always_leaves(&branch.body))
+            && always_leaves(else_body),
+        Stmt::SumMatch { arms, default_body, .. } => arms.iter().map(|arm| &arm.body)
+            .chain(default_body).all(always_leaves),
+        Stmt::Contract { then_body: Some(then_body), else_body, .. } => always_leaves(then_body) && always_leaves(else_body),
+        Stmt::RequiredBlock { body, .. } => always_leaves(body),
+        _ => false,
+    }
+}
+
 impl Parser {
     pub(super) fn validate_closed_sum_results(
         &self,
@@ -405,9 +451,9 @@ mod tests {
     #[test]
     fn ordinary_callable_requires_result_on_every_normal_exit() {
         for body in [
-            "{ 물 >= 5 }이면 { 3 -> 보낼몫. }.",
-            "{ 물 >= 5 }이면 { 3 -> 보낼몫. } 아니면 { 1 -> 기록값. }.",
-            "{ 물 < 0 }인 동안 { 1 -> 보낼몫. 그침. }.",
+            "(물 >= 5)이면 { 3 -> 보낼몫. }.",
+            "(물 >= 5)이면 { 3 -> 보낼몫. } 아니면 { 1 -> 기록값. }.",
+            "{ 물 < 0 }인 동안 { 1 -> 보낼몫. 멈추기. }.",
             "{ 거짓 }인 동안 { 1 -> 보낼몫. }.",
             "(집수) 차림[1,2]에 대해 { 집수 -> 보낼몫. }.",
             "1 -> 기록값.",
@@ -418,19 +464,70 @@ mod tests {
     }
 
     #[test]
+    fn value_block_must_not_end_with_a_choice_that_yields_nothing() {
+        let parse = |body: &str| parse_v25_with_mode(
+            &format!("답씨:고름씨 := {{ $있음(값:바른수). $없음2. }}. 갑 := 답씨.$있음(값=5). ({{ {body} }}한것) 보여주기."),
+            "value.ddn", ParseMode::Strict).map(|_| ()).map_err(|error| error.message.to_string());
+        let choice = |first: &str, second: &str| format!(
+            "갑에 따라 {{ 답씨.$있음(값)이면 {{ {first} }}. 답씨.$없음2이면 {{ {second} }}. }}.");
+        for refused in [
+            choice("값.", "0."),
+            choice("값 돌려줘.", "0."),
+            choice("값.", "0 돌려줘."),
+            choice("(값 > 3)이면 { 값 돌려줘. }.", "0 돌려줘."),
+            format!("(참)이면 {{ {} }} 아니면 {{ 1. }}.", choice("값.", "0.")),
+        ] {
+            let error = parse(&refused).unwrap_err();
+            assert!(error.contains("E_VALUE_BLOCK_END"), "{refused}: {error}");
+        }
+        for kept in [
+            choice("값 돌려줘.", "0 돌려줘."),
+            format!("{} 9.", choice("값 보여주기.", "0 보여주기.")),
+            "(참)이면 { 5. } 아니면 { 6. }.".to_owned(),
+        ] {
+            assert!(parse(&kept).is_ok(), "{kept}: {:?}", parse(&kept));
+        }
+    }
+
+    #[test]
+    fn loop_control_needs_a_loop_body_of_its_own() {
+        let parse = |source: &str| parse_v25_with_mode(source, "loop.ddn", ParseMode::Strict)
+            .map(|_| ()).map_err(|error| error.message.to_string());
+        for word in ["멈추기", "건너뛰기"] {
+            for outside in [
+                format!("{word}."),
+                format!("(참)이면 {{ {word}. }}."),
+                format!("(매마디)마다 {{ {word}. }}."),
+                format!("일:움직씨 := {{ {word}. }}."),
+                format!("(하나) 차림[1]에 대해 {{ ({{ {word}. 1. }}한것) 보여주기. }}."),
+            ] {
+                let error = parse(&outside).unwrap_err();
+                assert!(error.contains("E_LOOP_CONTROL_SCOPE"), "{outside}: {error}");
+            }
+            for inside in [
+                format!("(하나) 차림[1]에 대해 {{ {word}. }}."),
+                format!("{{ 거짓 }}인 동안 {{ (참)이면 {{ {word}. }}. }}."),
+                format!("일:움직씨 := {{ 되풀이: {{ {word}. }}. }}."),
+            ] {
+                assert!(parse(&inside).is_ok(), "{inside}: {:?}", parse(&inside));
+            }
+        }
+    }
+
+    #[test]
     fn normal_exit_joins_preserve_result_and_skip_unreachable_paths() {
         for body in [
-            "{ 물 >= 5 }이면 { 3 -> 보낼몫. } 아니면 { 0 -> 보낼몫. }.",
-            "0 -> 보낼몫. { 물 >= 5 }이면 { 3 -> 보낼몫. }.",
-            "{ 물 >= 5 }이면 { 3 -> 보낼몫. }. 0 -> 보낼몫.",
-            "{ 참 }이면 { 3 -> 보낼몫. } 아니면 { 마침. }.",
+            "(물 >= 5)이면 { 3 -> 보낼몫. } 아니면 { 0 -> 보낼몫. }.",
+            "0 -> 보낼몫. (물 >= 5)이면 { 3 -> 보낼몫. }.",
+            "(물 >= 5)이면 { 3 -> 보낼몫. }. 0 -> 보낼몫.",
+            "(참)이면 { 3 -> 보낼몫. } 아니면 { 마침. }.",
             "{ 거짓 }인 동안 { 마침. }. 2 -> 보낼몫.",
-            "{ 참 }인 동안 { 1 -> 보낼몫. 그침. }.",
+            "{ 참 }인 동안 { 1 -> 보낼몫. 멈추기. }.",
             "0 -> 보낼몫. 마침. 3 -> 보낼몫.",
         ] {
             assert!(check(body).is_ok(), "{body}: {:?}", check(body));
         }
-        assert!(check("{ 물 >= 5 }이면 { 마침. }. 0 -> 보낼몫.")
+        assert!(check("(물 >= 5)이면 { 마침. }. 0 -> 보낼몫.")
             .unwrap_err().contains("E_RESULTPLACE_TERMINAL_UNASSIGNED"));
     }
 }

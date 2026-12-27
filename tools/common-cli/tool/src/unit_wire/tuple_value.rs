@@ -91,6 +91,23 @@ pub(crate) fn requires_source_type(root: &ResourceValue) -> bool {
     contains_source_bound_value(root, true)
 }
 
+/// The saved form of `exact_only_in_entries`: each entry, and each 정확수,
+/// carries its own kind.
+pub(crate) fn exact_only_in_entries(root: &ResourceValue) -> bool {
+    let mut pending = vec![(root, false)];
+    while let Some((value, entry)) = pending.pop() { match value {
+        ResourceValue::Tuple { .. } => return false,
+        ResourceValue::RationalV1(_) | ResourceValue::IntegerV1(_) if !entry => return false,
+        ResourceValue::List(items) => pending.extend(items.iter().map(|item| (item, entry))),
+        ResourceValue::Set(items) => pending.extend(items.values().map(|item| (item, entry))),
+        // A 묶음 written without a 묶음씨 has no kinds either, like a 짝맞춤.
+        ResourceValue::Record { fields, .. } => pending.extend(fields.values().map(|item| (item, entry || value.is_untyped_pack()))),
+        ResourceValue::Map(items) => for item in items.values() { pending.push((&item.key, true)); pending.push((&item.value, true)); },
+        _ => {},
+    } }
+    true
+}
+
 fn contains_source_bound_value(root: &ResourceValue, rational:bool) -> bool {
     let mut pending = vec![root];
     while let Some(value) = pending.pop() { match value {

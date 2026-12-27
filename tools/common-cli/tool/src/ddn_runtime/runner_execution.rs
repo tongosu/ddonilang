@@ -86,6 +86,26 @@ impl DdnRunner {
         })
     }
 
+    /// The number kind that the source gives a name, and whether its
+    /// declaration writes that kind.
+    #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+    pub(crate) fn param_number_kind(&self, name: &str) -> Option<(String, bool)> {
+        let update = self.program.functions.get(&self.update_name)
+            .and_then(|seed| seed.body.as_ref()).map(|body| body.stmts.as_slice()).unwrap_or(&[]);
+        for stmt in self.program.root_stmts.iter().chain(update.iter()) {
+            let Stmt::DeclBlock { items, .. } = stmt else { continue };
+            for item in items.iter().filter(|item| item.name == name && self.program.top_level_decl_names.contains(&item.name)) {
+                if let TypeRef::Named(kind) = &item.type_ref {
+                    return Some((ddonirang_lang::stdlib::canonicalize_type_alias(kind).to_owned(), true));
+                }
+            }
+        }
+        match self.tuple_type_plan.expected(name)? {
+            ddonirang_core::platform::RecordFieldType::Named { name } => Some((name.clone(), false)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn validate_persisted_records(&self, world: &NuriWorld) -> Result<(), String> {
         world.validate_typed_resource_lanes().map_err(|reason|
             format!("E_RESOURCE_SNAPSHOT_INVALID: {reason}"))?;
@@ -102,6 +122,8 @@ impl DdnRunner {
                 // separate restore boundary requires SavedTupleRestorePlan.
                 if self.tuple_type_plan.equation_result(&name) {
                     equation_saved_value::validate_saved(&value)?;
+                } else if self.tuple_type_plan.written_without_kind(&name) && crate::unit_wire::saved_exact_only_in_entries(&value) {
+                    // Each entry of a 짝맞춤 carries its own exact kind.
                 } else {
                 let kind = self.tuple_type_plan.expected(&name).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 현재 원문의 유일한 위치씨 결속이 필요합니다")?;
                 crate::unit_wire::validate_saved_value_type(&value, kind)
@@ -593,7 +615,7 @@ impl DdnRunner {
         let input = InputSnapshot {
             tick_id: snapshot.madi,
             dt: Fixed64::from_raw_i64(binding.dt_raw),
-            rng_seed: binding.initial_rng,
+            rng_seed: ddonirang_core::deterministic_mix::tick_seed(binding.initial_rng, snapshot.madi),
             keys_pressed: 0, last_key_name: String::new(),
             pointer_x_i32: 0, pointer_y_i32: 0,
             ai_injections: vec![], net_events: vec![],
@@ -646,7 +668,7 @@ impl DdnRunner {
         } else { query };
         let input = InputSnapshot {
             tick_id: snapshot.madi, dt: Fixed64::from_raw_i64(binding.dt_raw),
-            rng_seed: binding.initial_rng, keys_pressed: 0, last_key_name: String::new(),
+            rng_seed: ddonirang_core::deterministic_mix::tick_seed(binding.initial_rng, snapshot.madi), keys_pressed: 0, last_key_name: String::new(),
             pointer_x_i32: 0, pointer_y_i32: 0, ai_injections: vec![], net_events: vec![],
             frame_source: ddonirang_core::InputSource::Person,
         };
@@ -1784,7 +1806,7 @@ mod temporary_runner_tests {
     #[test]
     fn ordinary_root_call_host_pause_rebuilds_recursive_frames_and_output() {
         let text = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. (5 + ((남은=4) 합)) 보여주기.";
         let program = DdnProgram::from_v25_source(text, "root-call-host-poll.ddn").unwrap();
         let world = NuriWorld::new();
@@ -1821,7 +1843,7 @@ mod temporary_runner_tests {
     #[test]
     fn ordinary_expression_operand_children_cross_the_host_boundary() {
         let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. \
             (앞:바른수, 뒤:바른수) 합치기값:바른수:셈씨 := { 합치기값 <- 앞 + 뒤. }. ";
         for body in [
@@ -1873,7 +1895,7 @@ mod temporary_runner_tests {
     #[test]
     fn ordinary_effect_bodies_cross_the_host_boundary() {
         let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. ";
         let retired="(남은:바른수) 실행:바른수:셈씨 := { 실행 <- 3. { ((남은=남은) 합) 보여주기. }하고. 실행 <- 4. }. ((남은=4) 실행) 보여주기.";
         let rejected=DdnProgram::from_v25_source(&format!("{declaration}{retired}"),"effect-body-poll.ddn").err().expect("셈씨 출력 금지");
@@ -1919,7 +1941,7 @@ mod temporary_runner_tests {
     #[test]
     fn ordinary_view_values_cross_the_host_boundary() {
         let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. ";
         for body in [
             "(범주:\"가\", 높이:2@m) 내보임. \
@@ -1972,14 +1994,14 @@ mod temporary_runner_tests {
     #[test]
     fn ordinary_statement_requests_cross_the_host_boundary() {
         let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. ";
         for (body, expected) in [
-            ("{ ((남은=4) 합) == 10 }이면 { 7 보여주기. } 아니면 { 0 보여주기. }.", vec!["7"]),
-            ("{ 거짓 }이면 { 0 보여주기. } 아니면 { ((남은=4) 합) == 10 }이면 { 7 보여주기. } 아니면 { 1 보여주기. }.", vec!["7"]),
+            ("(((남은=4) 합) == 10)이면 { 7 보여주기. } 아니면 { 0 보여주기. }.", vec!["7"]),
+            ("(거짓)이면 { 0 보여주기. } 아니면 (((남은=4) 합) == 10)이면 { 7 보여주기. } 아니면 { 1 보여주기. }.", vec!["7"]),
             ("정한값:바른수 := ((남은=4) 합). 정한값 보여주기.", vec!["10"]),
             ("{ ((남은=4) 합) == 10 }인 동안 { 7 보여주기. 멈추기. }.", vec!["7"]),
-            ("((남은=4) 합) 보여주기. { ((남은=3) 합) == 6 }이면 { 7 보여주기. }.", vec!["10", "7"]),
+            ("((남은=4) 합) 보여주기. (((남은=3) 합) == 6)이면 { 7 보여주기. }.", vec!["10", "7"]),
         ] {
             let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "statement-child-poll.ddn").unwrap();
             let world = NuriWorld::new();
@@ -2018,12 +2040,12 @@ mod temporary_runner_tests {
     #[test]
     fn ordinary_value_body_child_calls_cross_the_host_boundary() {
         let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. ";
         for (body, expected) in [
             ("({ ((남은=4) 합). }한것) 보여주기.", "10"),
             ("({ ({ ((남은=4) 합). }한것). }한것) 보여주기.", "10"),
-            ("({ { ((남은=4) 합) == 10 }이면 { 7. } 아니면 { 0. }. }한것) 보여주기.", "7"),
+            ("({ (((남은=4) 합) == 10)이면 { 7. } 아니면 { 0. }. }한것) 보여주기.", "7"),
             ("({ 정한값:바른수 := ((남은=4) 합). 정한값. }한것) 보여주기.", "10"),
         ] {
             let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "value-body-child-poll.ddn").unwrap();
@@ -2095,6 +2117,47 @@ mod temporary_runner_tests {
     }
 
     #[test]
+    fn rational_plus_root_values_survive_every_madi_handoff() {
+        let text = "ㄱ := (3 - ((8) 제곱근)). ㄴ := (1 + ((5) 제곱근)). ㄷ := ((2) 제곱근). 1 보여주기. ㄱ 보여주기. (ㄴ / 2) 보여주기. ㄷ 보여주기.";
+        let program = DdnProgram::from_v25_source(text, "root-archive.ddn").unwrap();
+        let world = NuriWorld::new();
+        let input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let defaults = HashMap::new();
+        let params = BTreeMap::new();
+        let limits = StandardResourceLimitsV1 { slice_work_cost: 1, ..StandardResourceLimitsV1::CANDIDATE };
+        let fresh = || DdnRunner::new(program.clone(), "매마디").with_standard_resource_limits(limits);
+        let baseline = fresh().run_update(&world, &input, &defaults).unwrap();
+        let texts = baseline.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(texts, ["1", "3 - √(8)", "1/2 + √(5/4)", "√(2)"]);
+        let parent = [8; 32];
+        let instance = b"root-test-source";
+        let mut runner = fresh();
+        let mut handoffs = 0;
+        let mut prepared = None;
+        for _ in 0..200 {
+            if let Some(candidate) = runner.poll_ordinary_update_for_host(&world, &input, &defaults, &params).unwrap() {
+                prepared = Some(candidate);
+                break;
+            }
+            let binding = runner.ordinary_archive_binding(&world, &input, &defaults, &params).unwrap();
+            runner.bind_ordinary_pause_parent(parent).unwrap();
+            let (packet, seal) = runner.hand_off_ordinary_madi(parent, binding, instance.to_vec()).unwrap();
+            runner = fresh();
+            runner.accept_ordinary_madi(&packet, &seal, parent, binding, instance).unwrap();
+            handoffs += 1;
+        }
+        assert!(handoffs > 3, "handoffs={handoffs}");
+        let output = runner.commit_prepared_update(prepared.unwrap(), None).unwrap();
+        assert_eq!(output.display_outputs, baseline.display_outputs);
+        assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
+        assert_eq!(output.work_cost, baseline.work_cost);
+    }
+
+    #[test]
     fn ordinary_madi_handoff_reopens_exact_parent_with_protected_packet() {
         let text = "2 보여주기. 값:바른수 := 3. (값 + 6) 보여주기. 10 보여주기.";
         let program = DdnProgram::from_v25_source(text, "ordinary-archive.ddn").unwrap();
@@ -2150,7 +2213,7 @@ mod temporary_runner_tests {
     #[test]
     fn prepared_madi_live_slices_keep_one_commit_and_one_external_event() {
         let source = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. 값 <- ((남은=4) 합). 값 보여주기.";
         let program = DdnProgram::from_v25_source(source, "prepared-slices.ddn").unwrap();
         let world = NuriWorld::new();

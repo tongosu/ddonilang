@@ -21,3 +21,13 @@
 
 [data-testid="waterledger-archive"]{width:min(720px,calc(100vw - 28px));max-height:85vh;overflow:auto;border:1px solid var(--line,#bbb);border-radius:12px;padding:16px}
 [data-testid="waterledger-archive"] pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+[data-testid="waterledger-archive"] :is(p,h3){overflow-wrap:anywhere}
+
+/* 단추가 셋인 카드 하나에 맞춰 모든 수업 카드가 길어지지 않게 한다. */
+.sg-screen .cleanup-cards:has(> .waterledger-card) { grid-auto-rows: auto; }
+.waterledger-card > strong { padding: 12px 12px 0; }
+.waterledger-card > span { padding: 4px 12px; }
+.waterledger-card > .waterledger-launch { margin: auto 0 0; padding: 0 12px 8px; }
+.waterledger-card button { min-height: 44px; }
+.waterledger-card [data-water-file-status]:empty { display: none; }

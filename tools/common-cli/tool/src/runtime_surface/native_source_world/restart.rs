@@ -19,7 +19,22 @@ pub fn begin_new_authored_source_native(root:&std::path::Path,project:&[u8],loca
     Ok(NativeRestartSourceWorldSession{adapter,permit})
 }
 impl NativeRestartSourceWorldSession {
+    /// A source error must not lock the project: nothing has been saved yet,
+    /// so the permit goes back and the author can correct the source. If the
+    /// permit owner cannot prove that, the record stays consumed. The run's
+    /// own error is always the one reported.
+    fn stopped_before_save(self,cause:String)->String{
+        let _=self.permit.release_before_world(&self.adapter);
+        cause
+    }
     pub(crate) fn execute_logical(self,input:&crate::logical_input_tape::LogicalRecordRequest)->Result<NativeRestartLogicalExecution,String>{
+        match self.run_logical(input){
+            Ok((owned,run))=>Ok(NativeRestartLogicalExecution{session:self,owned,run}),
+            Err(cause)=>Err(self.stopped_before_save(cause)),
+        }
+    }
+    fn run_logical(&self,input:&crate::logical_input_tape::LogicalRecordRequest)
+        ->Result<(crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,crate::replay_evidence::LogicalRecordingRunV1),String>{
         self.permit.verify_before_world(&self.adapter).map_err(|e|format!("E_SOURCE_NEW_RUN_BEFORE_VM: {e:?}"))?;
         let owned=self.permit.source().recorded_execution_owner()?;
         let mut run=crate::unit_wire::resumable_complete_state::CheckpointedLogicalRunV1::fresh(&owned,input.binding.clone(),crate::ddn_runtime::default_age_target())
@@ -28,15 +43,21 @@ impl NativeRestartSourceWorldSession {
         let mut run=crate::replay_evidence::LogicalRecordingRunV1::begin(run)?;
         for snapshot in &input.snapshots{run.step(snapshot)?;}
         self.permit.verify_before_world(&self.adapter).map_err(|e|format!("E_SOURCE_NEW_RUN_AFTER_VM: {e:?}"))?;
-        Ok(NativeRestartLogicalExecution{session:self,owned,run})
+        Ok((owned,run))
     }
     pub fn execute(self,ticks:u32,base_seed:u64,input_snapshots:Option<&[InputSnapshot]>,input_tape:Option<&InputTape>)->Result<NativeRestartSourceWorldExecution,String>{
+        match self.run_general(ticks,base_seed,input_snapshots,input_tape){
+            Ok(run)=>Ok(NativeRestartSourceWorldExecution{session:self,run}),
+            Err(cause)=>Err(self.stopped_before_save(cause)),
+        }
+    }
+    fn run_general(&self,ticks:u32,base_seed:u64,input_snapshots:Option<&[InputSnapshot]>,input_tape:Option<&InputTape>)->Result<GeneralSuccessfulInputPrefix,String>{
         self.permit.verify_before_world(&self.adapter).map_err(|e|format!("E_SOURCE_NEW_RUN_BEFORE_VM: {e:?}"))?;
         let owned=self.permit.source().recorded_execution_owner()?;let artifact=owned.project().save()?;
         let subject=crate::unit_wire::subject_execution::SubjectExecutionStage::fresh_for_permitted_source(&owned)?;
         let run=run_general_input_prefix_from_owned_with_subject(owned,&artifact,ticks,base_seed,input_snapshots,input_tape,crate::ddn_runtime::default_age_target(),subject.as_ref(),Some(self.permit.source()))?;
         self.permit.verify_before_world(&self.adapter).map_err(|e|format!("E_SOURCE_NEW_RUN_AFTER_VM: {e:?}"))?;
-        Ok(NativeRestartSourceWorldExecution{session:self,run})
+        Ok(run)
     }
 }
 
@@ -49,6 +70,12 @@ pub(crate) struct NativeRestartLogicalPrepared {execution:NativeRestartLogicalEx
     _replay_plan:crate::replay_evidence::PlannedFirstReplayCheckpointV1}
 impl NativeRestartLogicalExecution {
     pub(crate) fn prepare(self,revision:&[u8])->Result<NativeRestartLogicalPrepared,String>{
+        match self.check_prepared(revision){
+            Ok((artifact,request,plan))=>Ok(NativeRestartLogicalPrepared{execution:self,artifact,request,_replay_plan:plan}),
+            Err(cause)=>Err(self.session.stopped_before_save(cause)),
+        }
+    }
+    fn check_prepared(&self,revision:&[u8])->Result<(String,ActualPreparedRequestV1,crate::replay_evidence::PlannedFirstReplayCheckpointV1),String>{
         let parent=self.session.permit.source().revision();
         self.session.permit.verify_before_world(&self.session.adapter).map_err(|e|format!("E_SOURCE_NEW_LOGICAL_PREPARE: {e:?}"))?;
         let artifact=self.run.export_saved_artifact_native(parent,revision,|e|format!("E_SOURCE_NEW_LOGICAL_ARTIFACT: {e:?}"))?;
@@ -59,7 +86,7 @@ impl NativeRestartLogicalExecution {
         let scope=self.session.permit.replay_archive_scope(&self.session.adapter).map_err(|e|format!("E_SOURCE_NEW_REPLAY_SCOPE: {e:?}"))?;
         let plan=crate::replay_evidence::PlannedFirstReplayCheckpointV1::from_source_prepare(
             &self.run,self.session.permit.source(),&request,&context,&self.session.adapter,scope)?;
-        Ok(NativeRestartLogicalPrepared{execution:self,artifact,request,_replay_plan:plan})
+        Ok((artifact,request,plan))
     }
 }
 impl NativeRestartLogicalPrepared {
@@ -83,6 +110,12 @@ impl NativeRestartLogicalPrepared {
 }
 impl NativeRestartSourceWorldExecution {
     pub fn prepare(self,revision:&[u8])->Result<NativeRestartSourceWorldPrepared,String>{
+        match self.check_prepared(revision){
+            Ok((artifact,request))=>Ok(NativeRestartSourceWorldPrepared{session:self.session,run:self.run,artifact,request}),
+            Err(cause)=>Err(self.session.stopped_before_save(cause)),
+        }
+    }
+    fn check_prepared(&self,revision:&[u8])->Result<(String,ActualPreparedRequestV1),String>{
         let parent=self.session.permit.source().revision();
         self.session.permit.verify_before_world(&self.session.adapter).map_err(|e|format!("E_SOURCE_NEW_RUN_PREPARE: {e:?}"))?;
         let encoded=self.run.encode_world_frame().map_err(|e|format!("E_SOURCE_NEW_RUN_FRAME: {e:?}"))?;
@@ -90,15 +123,18 @@ impl NativeRestartSourceWorldExecution {
         let frame=crate::unit_wire::check_complete_state_frame_v1(&encoded,issued.pesi().as_raw()).map_err(|e|format!("E_SOURCE_NEW_RUN_FRAME: {e:?}"))?;
         let catalog=self.run.owned.registration().map(|r|r.saved_nominal_catalog(&self.run.owned)).transpose()?;
         let plan=self.run.execution.runner.saved_tuple_restore_plan();
-        let projection=self.run.summary.pointer("/engine_state/state/snapshot_v2/resources").ok_or("E_SOURCE_NEW_RUN_RESOURCES")?;
-        let staged=crate::unit_wire::stage_resource_snapshot_with_complete_frame(projection,&frame,plan.as_ref(),catalog.as_ref())?;
-        if staged.state_hash()!=self.run.execution.world.state_hash(){return Err("E_SOURCE_NEW_RUN_RESOURCE_HASH".into());}
         let artifact=self.run.export_saved_artifact_native_complete(parent,revision)?;
         let checked=crate::unit_wire::project_runtime_attachment::check_bytes(artifact.as_bytes())?;
         let context=crate::unit_wire::project_runtime_attachment::check_saved_revision_context_with_frame(&checked,&self.run.owned,parent,revision,frame)?;
+        // As in the first world: the display summary has no integer positions,
+        // so only the saved projection can bind to the binary world.
+        let runtime=context.parse_runtime()?;
+        let projection=runtime.pointer("/state/snapshot_v2/resources").ok_or("E_SOURCE_NEW_RUN_RESOURCES")?;
+        let staged=crate::unit_wire::stage_resource_snapshot_with_complete_frame(projection,&frame,plan.as_ref(),catalog.as_ref())?;
+        if staged.state_hash()!=self.run.execution.world.state_hash(){return Err("E_SOURCE_NEW_RUN_RESOURCE_HASH".into());}
         let request=ActualPreparedRequestV1::from_general(&self.run,&context,parent,revision)?;
         self.session.permit.check_actual_world_request(&self.session.adapter,&context,&request).map_err(|e|format!("E_SOURCE_NEW_RUN_REQUEST: {e:?}"))?;
-        Ok(NativeRestartSourceWorldPrepared{session:self.session,run:self.run,artifact,request})
+        Ok((artifact,request))
     }
 }
 impl NativeRestartSourceWorldPrepared {

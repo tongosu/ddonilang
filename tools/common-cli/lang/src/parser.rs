@@ -10,6 +10,16 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub const MISSING_STMT_PERIOD_MESSAGE: &str = "마침표(.)가 빠진 것 같습니다";
+
+/// Words that readers write for the show statement. Only a source that already
+/// failed is compared with them, so an authored name with the same spelling works.
+pub fn show_statement_hint(word: &str) -> Option<&'static str> {
+    match word {
+        "보여줘" | "보여준다" | "출력" | "출력하기" => Some("값을 보이려면 `보여주기`를 쓰세요"),
+        "出力" | "表示する" => Some("값을 보이려면 `表示`를 쓰세요"),
+        _ => None,
+    }
+}
 const NAME_FIRST_CALL_ERROR: &str = "Gate0: 이름(인자) 호출은 금지입니다. (인자) 이름 형태를 사용하세요";
 
 struct ResultPlaceOwner {
@@ -34,9 +44,14 @@ pub struct Parser {
     root_hide: bool,
     beat_depth: usize,
     body_depth: usize,
+    in_loop_body: bool,
+    probing_loop_head: bool,
     power_depth: u8,
     chaebi_forbidden_depth: usize,
     declared_scopes: Vec<DeclaredNames>,
+    /// Names the program binds outside named definitions, wherever they appear.
+    program_names: HashSet<String>,
+    hook_depth: usize,
     declared_type_scopes: Vec<HashMap<String, TypeRef>>,
     attached_names: HashMap<usize, attached_names::AttachedNames>,
     attached_types: attached_names::AttachedTypes,
@@ -326,9 +341,13 @@ impl Parser {
             root_hide: false,
             beat_depth: 0,
             body_depth: 0,
+            in_loop_body: false,
+            probing_loop_head: false,
             power_depth: 0,
             chaebi_forbidden_depth: 0,
             declared_scopes: vec![DeclaredNames::default()],
+            program_names: HashSet::new(),
+            hook_depth: 0,
             declared_type_scopes: vec![HashMap::new()],
             attached_names: HashMap::new(),
             attached_types: attached_names::AttachedTypes::default(),
@@ -578,6 +597,10 @@ impl Parser {
             });
         }
         self.expect(&TokenKind::Colon, ":")?;
+        let kind = self.current().span;
+        if self.source.get(kind.start..kind.end)==Some("遅延式") {
+            return Err(self.error("E_SUM_DEFINITION_KIND: `遅延式`은 아직 지원하지 않습니다"));
+        }
         if self.current().raw!="고름씨" {
             return Err(self.error("E_SUM_DEFINITION_KIND: 고름씨 선언에는 `고름씨`를 사용해야 합니다"));
         }
@@ -1096,6 +1119,8 @@ impl Parser {
         self.root_hide = false;
         self.beat_depth = 0;
         self.body_depth = 0;
+        self.in_loop_body = false;
+        self.probing_loop_head = false;
         self.power_depth = 0;
         self.chaebi_forbidden_depth = 0;
         self.declared_scopes.clear();
@@ -1111,7 +1136,13 @@ impl Parser {
         // after the complete program has been parsed, including forward uses.
         self.schema_header_names=self.scan_schema_header_names();
         self.j1_declared_type_words = self.scan_j1_declared_type_words();
+        self.program_names = self.scan_program_names();
+        self.hook_depth = 0;
         if !resolve_calls{self.schema_header_names.extend(module_schema_headers.iter().cloned());}
+        // 가져온 씨는 원문에 없으므로 이어 붙인 원문에서만 씨 이름을 살핀다.
+        self.type_reference_sites = (resolve_calls && self.source_epoch == SourceEpoch::V25
+            && self.mode == ParseMode::Strict && self.first_callable_context.is_none()
+            && self.public_callable_context.is_none()).then(Vec::new);
         self.sum_definitions.clear();
         self.lifecycle_named_units.clear();
         self.bytes_calls.clear();
@@ -1257,6 +1288,7 @@ impl Parser {
             origin: OriginMap {
                 registered_public_sites: Vec::new(),
                 lexical_names: None,
+                unknown_type_name: None,
                 piecewise_definitions: self.piecewise_definitions.clone(),
                 file_path,
                 source,
@@ -1331,6 +1363,9 @@ impl Parser {
             if let Some((span,message))=names.first_admission_error() {
                 return Err(ParseError { span,message:message.into() });
             }
+            program.origin.unknown_type_name = self.type_reference_sites.take()
+                .and_then(|sites| crate::type_names::first_unknown(&program, self.sum_definitions.keys(), &sites))
+                .map(|(span, name)| (span, crate::type_names::unknown_message(&name)));
             self.validate_closed_sum_results(&program)?;
             self.validate_result_terminals(&program, &names, authored_item_count)?;
             crate::recursion_contract::validate(&program)?;
@@ -1834,7 +1869,10 @@ impl Parser {
             TokenKind::Ident(name) | TokenKind::Josa(name) => name.as_str(),
             _ => return Ok(()),
         };
-        if let Some(entry) = term_map::find_fatal_term(name) {
+        // V25 has always accepted `랜덤` as a name: the alias table used to turn
+        // it into `주사위` before this check. It keeps its authored spelling now.
+        let accepted_alias = self.source_epoch == SourceEpoch::V25 && name == "랜덤";
+        if let Some(entry) = term_map::find_fatal_term(name).filter(|_| !accepted_alias) {
             return Err(ParseError {
                 span: self.to_ast_span(token.span),
                 message: format!(
@@ -2240,8 +2278,14 @@ impl Parser {
             self.advance();
             return Ok(Mood::Exclamative);
         }
-        let error = self.error("문장 종결");
+        let mut error = self.error("문장 종결");
         if error.message == "문장 종결" {
+            if self.source_epoch == SourceEpoch::V25 {
+                if let Some(hint) = show_statement_hint(&self.current().raw) {
+                    error.message = format!("문장 종결: {hint}");
+                    return Err(error);
+                }
+            }
             // J1 recognizes 表示 as the output role only with its terminator.
             // Diagnose the missing terminator without changing that recognition.
             if self.j1_executable_type_roles && self.current().raw == "表示" {
@@ -2286,9 +2330,67 @@ impl Parser {
         Ok(Mood::Declarative)
     }
 
+    /// RD-357 joins `.field` and `[index]` left to right. A point that touches
+    /// both the selected value and a name is a field, not the end of a sentence.
+    fn joined_field_follows(&self, end: usize) -> bool {
+        self.source_epoch == SourceEpoch::V25
+            && self.check(&TokenKind::Dot)
+            && self.current().span.start == end
+            && self.tokens.get(self.pos + 1).is_some_and(|name| {
+                matches!(name.kind, TokenKind::Ident(_) | TokenKind::Josa(_))
+                    && name.span.start == self.current().span.end
+            })
+    }
+
+    /// `장터[0] .떡`: the point is apart from the value but touches the name. As
+    /// two sentences it would silently read or write another `떡`.
+    fn detached_field_follows(&self, end: usize) -> bool {
+        self.source_epoch == SourceEpoch::V25
+            && self.check(&TokenKind::Dot)
+            && self.current().span.start > end
+            && self.tokens.get(self.pos + 1).is_some_and(|name| {
+                matches!(name.kind, TokenKind::Ident(_) | TokenKind::Josa(_))
+                    && name.span.start == self.current().span.end
+            })
+    }
+
     fn parse_index_suffix(&mut self, mut expr: Expr) -> Result<Expr, ParseError> {
+        // A number, a truth value, an operation or a positional tuple never has
+        // a named field, so the point after it still ends the sentence.
+        let fieldless = matches!(&expr.kind, ExprKind::Literal(_) | ExprKind::Infix { .. } | ExprKind::TupleConstructor { .. })
+            || matches!(&expr.kind, ExprKind::Var(name) if matches!(name.as_str(), "참" | "거짓"));
+        let mut selected = !fieldless
+            && self.pos.checked_sub(1).and_then(|index| self.tokens.get(index))
+            .is_some_and(|token| matches!(token.kind, TokenKind::RParen));
+        let mut joined_field = false;
         loop {
+            let end = expr.source_group_span.unwrap_or(expr.span).end;
+            if selected && self.joined_field_follows(end) {
+                self.advance();
+                let token = self.expect_ident("필드")?;
+                let field_span = self.to_ast_span(token.span);
+                let span = expr.span.merge(&field_span);
+                expr = Expr::new(self.next_id(), span, ExprKind::FieldAccess {
+                    target: Box::new(expr), field: token.name().to_owned(), field_span,
+                });
+                joined_field = true;
+                continue;
+            }
+            if (selected || matches!(&expr.kind, ExprKind::Var(_) | ExprKind::FieldAccess { .. }) && !fieldless)
+                && self.detached_field_follows(end) {
+                return Err(ParseError {
+                    span: self.to_ast_span(self.current().span),
+                    message: "E_PARSE_UNEXPECTED_TOKEN: 칸을 읽으려면 온점을 앞의 값에 붙여 쓰세요. 다른 문장이면 온점을 앞 문장에 붙이고 그 뒤를 띄어 쓰세요".into(),
+                });
+            }
             if !self.check(&TokenKind::LBracket) {
+                if joined_field && matches!(self.current().kind, TokenKind::Arrow
+                    | TokenKind::PlusArrow | TokenKind::MinusArrow | TokenKind::Define) {
+                    return Err(ParseError {
+                        span: expr.span,
+                        message: "E_PARSE_EXPECTED_TARGET: 칸 하나만 바꾸는 꼴은 아직 없습니다. 칸을 모두 적어 다시 담으세요. 다른 문장이면 온점 뒤를 띄어 쓰세요".into(),
+                    });
+                }
                 break;
             }
             let open = self.advance();
@@ -2383,6 +2485,7 @@ impl Parser {
             expr = Expr::new(self.next_id(), span, ExprKind::MultiAxisSelection(MultiAxisSelection {
                 target: Box::new(expr), selectors, writable: false,
             }));
+            selected = true;
         }
         Ok(expr)
     }
@@ -3188,6 +3291,7 @@ impl ParseError {
             "E_REQUIRED_CALL_RECOVERY_CONFLICT",
             "E_RESULTPLACE_CALL_FORM_FORBIDDEN",
             "E_PARTICLE_NAME_AMBIGUOUS",
+            "E_PARTICLE_NEGATIVE_AMBIGUOUS",
             "E_CONDITIONAL_REBINDING_UNASSIGNED",
             "E_RECURSION_DECREASE_VIOLATION",
             "E_RECURSION_DECREASE_UNPROVED",
@@ -3277,6 +3381,9 @@ impl ParseError {
             .starts_with("E_V25_DEFINITION_MIGRATION_REQUIRED:")
         {
             return "E_V25_DEFINITION_MIGRATION_REQUIRED";
+        }
+        if self.message.starts_with("E_PARSE_UNEXPECTED_TOKEN:") {
+            return "E_PARSE_UNEXPECTED_TOKEN";
         }
         if self.message.starts_with("E_PARSE_EXPECTED_TARGET:") {
             return "E_PARSE_EXPECTED_TARGET";
@@ -3581,6 +3688,32 @@ const DDL:&str="#!日本語\n(金額:有理数~に, 税額:有理数~を)\n合�
 }
 
 
+/// A 고름씨 branch without values may be written with its arm condition
+/// attached, as in `$빔なら {`. Only a branch directly before the arm body is
+/// split, so a branch whose own name ends the same way keeps its name.
+fn split_attached_j1_arm_conditions(tokens: &mut Vec<Token>, condition: &str) {
+    let mut index = 0;
+    while index + 1 < tokens.len() {
+        let before_body = matches!(tokens[index + 1].kind, TokenKind::LBrace);
+        let token = &mut tokens[index];
+        index += 1;
+        let TokenKind::BranchRole(name) = &mut token.kind else { continue; };
+        if !before_body || !token.raw.ends_with(condition) { continue; }
+        let Some(kept) = name.strip_suffix(condition).filter(|kept| !kept.is_empty()).map(str::to_owned) else { continue; };
+        *name = kept;
+        token.raw.truncate(token.raw.len() - condition.len());
+        let end = token.span.end;
+        token.span.end = end - condition.len();
+        let marker = Token {
+            kind: TokenKind::Ident(condition.to_owned()),
+            span: crate::lexer::Span::new(end - condition.len(), end),
+            raw: condition.to_owned(),
+        };
+        tokens.insert(index, marker);
+        index += 1;
+    }
+}
+
 /// J1 role resolution operates on shared tokens, never translated source text.
 pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->Result<Vec<Token>,ParseError>{
     let mut tokens = Lexer::tokenize_j1_source(source, profile)
@@ -3611,6 +3744,7 @@ pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->
         .expect("the J1 delayed declaration term is registered in the dialect table");
     let (sum_match, retired_sum_match) = crate::dialect::changed_j1_term("따라")
         .expect("the J1 sum-match term is registered in the dialect table");
+    split_attached_j1_arm_conditions(&mut tokens, then);
     for index in 0..tokens.len(){
         let token = &tokens[index];
         let authored = source.get(token.span.start..token.span.end).unwrap_or("");
@@ -3653,10 +3787,10 @@ pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->
         let next=tokens.get(index+1).map(|t|&t.kind);
         let word = tokens[index].raw.as_str();
         let in_then_slot = word == then && index > 0
-            && matches!(tokens[index - 1].kind, TokenKind::RBrace)
+            && matches!(tokens[index - 1].kind, TokenKind::RParen | TokenKind::RBrace)
             && matches!(next, Some(TokenKind::LBrace));
         let in_else_slot = matches!(word, w if w == otherwise || w == retired_otherwise)
-            && matches!(next, Some(TokenKind::LBrace))
+            && matches!(next, Some(TokenKind::LBrace | TokenKind::LParen))
             && j1_follows_then_body(&tokens[..index]);
         if in_else_slot && word == retired_otherwise {
             return Err(ParseError {
@@ -3725,6 +3859,7 @@ pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->
             "関数" if colon=>Some(TokenKind::KwSemssi),
             "有理数" if colon||after_value=>Some(TokenKind::Ident("나눔수".into())),
             "真偽" if colon=>Some(TokenKind::Ident("참거짓".into())),
+            "整数" if colon=>Some(TokenKind::Ident("바른수".into())),
             "列" if matches!(next,Some(TokenKind::LBracket))=>{
                 Some(TokenKind::Ident("차림".into()))
             },
@@ -4088,6 +4223,12 @@ mod r31_j1_parser_tests {
     }
 }
 
+fn j1_base_type_owner(name:&str)->Option<&'static str>{
+    match name{
+        "整数"=>Some("바른수"),"有理数"=>Some("나눔수"),"真偽"=>Some("참거짓"),
+        _=>["글","수"].into_iter().find(|role|crate::dialect::j1_role_term(role).is_some_and(|(term,_)|term==name)),
+    }
+}
 fn resolve_j1_expression_roles(program:&mut CanonProgram,show_roles:&[usize])->Result<(),ParseError>{
     fn expr(e:&mut Expr,bound:&HashSet<String>,other_roles:Option<&[usize]>)->Result<(),ParseError>{
         match &mut e.kind{
@@ -4096,6 +4237,12 @@ fn resolve_j1_expression_roles(program:&mut CanonProgram,show_roles:&[usize])->R
                 if other_roles.is_some() && func=="有理数"{
                     if bound.contains(func){return Err(ParseError{span:e.span,message:"E_J1_ROLE_AMBIGUOUS: 나눔수 생성 역할과 사용자 함수가 충돌합니다".into()});}
                     *func="나눔수".into();
+                }
+                if crate::stdlib::canonicalize_stdlib_alias(func)==crate::stdlib::builtin_registry::제이슨_읽기{
+                    // The requested type is a value here, so no type slot has resolved its spelling.
+                    for arg in args.iter_mut(){if let ExprKind::Var(name)=&mut arg.expr.kind{
+                        if !bound.contains(name){if let Some(owner)=j1_base_type_owner(name){*name=owner.into();}}
+                    }}
                 }
                 for arg in args{expr(&mut arg.expr,bound,other_roles)?;}
             },
@@ -4116,6 +4263,42 @@ fn resolve_j1_expression_roles(program:&mut CanonProgram,show_roles:&[usize])->R
             }
             ExprKind::Eval { thunk, .. } => expr(thunk, bound, other_roles)?,
             ExprKind::Thunk(body) => stmts(&mut body.stmts, &mut bound.clone(), other_roles)?,
+            // The remaining forms take only the boolean role. Their calls and
+            // displays keep the spelling that their own parser accepted.
+            ExprKind::FieldAccess { target: value, .. } | ExprKind::Suffix { value, .. }
+                | ExprKind::Nuance { expr: value, .. } => expr(value, bound, None)?,
+            ExprKind::SelectionPlace { target, index } => {
+                expr(target, bound, None)?;
+                expr(index, bound, None)?;
+            }
+            ExprKind::MultiAxisSelection(selection) => {
+                expr(&mut selection.target, bound, None)?;
+                for selector in &mut selection.selectors {
+                    if let crate::ast::TensorAxisSelector::Index(index) = selector { expr(index, bound, None)?; }
+                }
+            }
+            ExprKind::FunctionBlock { statements, result } => {
+                let mut local = bound.clone();
+                stmts(&mut statements.stmts, &mut local, None)?;
+                expr(result, &local, None)?;
+            }
+            ExprKind::SeedLiteral { param, body } => {
+                let mut local = bound.clone();
+                local.insert(param.clone());
+                expr(body, &local, None)?;
+            }
+            ExprKind::SumBranchValue { payload, .. } => {
+                for argument in payload { expr(&mut argument.value, bound, None)?; }
+            }
+            ExprKind::ProductConstruction { fields, .. } => {
+                for field in fields { expr(&mut field.expr, bound, None)?; }
+            }
+            ExprKind::Pipe { stages } => {
+                for stage in stages { expr(stage, bound, None)?; }
+            }
+            ExprKind::TemplateRender { inject, .. } | ExprKind::FormulaEval { inject, .. } => {
+                for (_, value) in inject { expr(value, bound, None)?; }
+            }
             _=>{},
         }Ok(())
     }
@@ -4159,15 +4342,121 @@ fn resolve_j1_expression_roles(program:&mut CanonProgram,show_roles:&[usize])->R
                 loop_names.insert(item.clone());
                 stmts(&mut body.stmts, &mut loop_names, None)?;
             }
+            Stmt::DeclBlock { items, .. } => {
+                for item in items {
+                    if let Some(value) = &mut item.value { expr(value, bound, None)?; }
+                    bound.insert(item.name.clone());
+                }
+            }
+            Stmt::DerivedBinding { name, value, .. } => {
+                expr(value, bound, None)?;
+                bound.insert(name.clone());
+            }
+            Stmt::SumMatch { subject, arms, default_body, .. } => {
+                expr(subject, bound, None)?;
+                for arm in arms {
+                    let mut local = bound.clone();
+                    local.extend(arm.binder.iter().map(|binder| binder.pin.clone()));
+                    stmts(&mut arm.body.stmts, &mut local, None)?;
+                }
+                if let Some(body) = default_body { stmts(&mut body.stmts, &mut bound.clone(), None)?; }
+            }
+            Stmt::Inspect { expr: value, .. } => expr(value, bound, None)?,
+            Stmt::ResultFlow { producer, destination, .. } => {
+                expr(producer, bound, None)?;
+                expr(destination, bound, None)?;
+            }
+            Stmt::PublicObservation { fields, .. } => {
+                for field in fields { expr(&mut field.value, bound, None)?; }
+            }
+            Stmt::Send { sender, payload, receiver, .. } => {
+                if let Some(sender) = sender { expr(sender, bound, None)?; }
+                expr(payload, bound, None)?;
+                expr(receiver, bound, None)?;
+            }
+            Stmt::Receive { sender, binding, condition, body, .. } => {
+                if let Some(sender) = sender { expr(sender, bound, None)?; }
+                let mut local = bound.clone();
+                local.extend(binding.clone());
+                if let Some(condition) = condition { expr(condition, &local, None)?; }
+                stmts(&mut body.stmts, &mut local, None)?;
+            }
+            Stmt::Quantifier { variable, body, .. } => {
+                let mut local = bound.clone();
+                local.insert(variable.clone());
+                stmts(&mut body.stmts, &mut local, None)?;
+            }
+            Stmt::Contract { condition, then_body, else_body, .. } => {
+                expr(condition, bound, None)?;
+                if let Some(body) = then_body { stmts(&mut body.stmts, &mut bound.clone(), None)?; }
+                stmts(&mut else_body.stmts, &mut bound.clone(), None)?;
+            }
+            Stmt::Guard { condition, body, .. } | Stmt::HookWhenBecomes { condition, body, .. }
+                | Stmt::HookWhile { condition, body, .. } => {
+                expr(condition, bound, None)?;
+                stmts(&mut body.stmts, &mut bound.clone(), None)?;
+            }
+            Stmt::LifecycleBlock { body, .. } | Stmt::RequiredBlock { body, .. }
+                | Stmt::BeatBlock { body, .. } | Stmt::Hook { body, .. } =>
+                stmts(&mut body.stmts, &mut bound.clone(), None)?,
             _=>{},
         }}Ok(())
     }
-    let global=program.items.iter().map(|TopLevelItem::SeedDef(seed)|seed.canonical_name.clone()).collect::<HashSet<_>>();
+    // A setup name is visible everywhere. A name written by the root or a hook is
+    // visible to callables and to code that runs later, whatever the source order.
+    // Only words that this pass would otherwise read as a role are collected.
+    fn keep(name:&str,names:&mut HashSet<String>){
+        if matches!(name,"真"|"偽")||j1_base_type_owner(name).is_some_and(|owner|owner!=name){names.insert(name.into());}
+    }
+    fn written(statements:&[Stmt],names:&mut HashSet<String>){
+        for stmt in statements{match stmt{
+            Stmt::Mutate{target,..}=>if let ExprKind::Var(name)=&target.kind{keep(name,names);},
+            Stmt::If{then_body,else_body,..}=>{written(&then_body.stmts,names);if let Some(body)=else_body{written(&body.stmts,names);}},
+            Stmt::Contract{then_body,else_body,..}=>{if let Some(body)=then_body{written(&body.stmts,names);}written(&else_body.stmts,names);},
+            Stmt::Choose{branches,else_body,..}=>{for branch in branches{written(&branch.body.stmts,names);}written(&else_body.stmts,names);},
+            Stmt::SumMatch{arms,default_body,..}=>{for arm in arms{written(&arm.body.stmts,names);}if let Some(body)=default_body{written(&body.stmts,names);}},
+            Stmt::Try{body,..}|Stmt::Repeat{body,..}|Stmt::While{body,..}|Stmt::ForEach{body,..}
+                |Stmt::Receive{body,..}|Stmt::Quantifier{body,..}|Stmt::Guard{body,..}
+                |Stmt::HookWhenBecomes{body,..}|Stmt::HookWhile{body,..}|Stmt::LifecycleBlock{body,..}
+                |Stmt::RequiredBlock{body,..}|Stmt::BeatBlock{body,..}|Stmt::Hook{body,..}=>written(&body.stmts,names),
+            _=>{},
+        }}
+    }
+    fn runs_later(stmt:&Stmt)->bool{
+        matches!(stmt,Stmt::Hook{..}|Stmt::HookWhenBecomes{..}|Stmt::HookWhile{..}|Stmt::Receive{..}|Stmt::LifecycleBlock{..})
+    }
+    let mut global=program.items.iter().map(|TopLevelItem::SeedDef(seed)|seed.canonical_name.clone()).collect::<HashSet<_>>();
+    for TopLevelItem::SeedDef(seed) in &program.items{
+        for stmt in seed.body.iter().flat_map(|body|&body.stmts){
+            if let Stmt::DeclBlock{items,..}=stmt{if seed.is_relocated_top_level_setup(stmt){
+                for item in items{keep(&item.name,&mut global);}
+            }}
+        }
+    }
+    for stmt in &program.root_stmts{
+        if let Stmt::DeclBlock{items,..}=stmt{for item in items{keep(&item.name,&mut global);}}
+        if runs_later(stmt){written(std::slice::from_ref(stmt),&mut global);}
+    }
+    let mut world=global.clone();
+    written(&program.root_stmts,&mut world);
+    for stmt in &program.root_stmts{
+        if let Stmt::Definition{name,..}|Stmt::DerivedBinding{name,..}=stmt{keep(name,&mut world);}
+    }
     for TopLevelItem::SeedDef(seed) in &mut program.items{
-        let mut bound=global.clone();bound.extend(seed.params.iter().map(|pin|pin.pin_name.clone()));
+        for pin in &mut seed.params{if let Some(value)=&mut pin.default_value{expr(value,&world,None)?;}}
+        let mut bound=world.clone();bound.extend(seed.params.iter().map(|pin|pin.pin_name.clone()));
         if let Some(body)=&mut seed.body{stmts(&mut body.stmts,&mut bound,Some(show_roles))?;}
     }
-    stmts(&mut program.root_stmts,&mut global.clone(),Some(show_roles))
+    let mut bound=global;
+    for stmt in &mut program.root_stmts{
+        let later=runs_later(stmt);
+        let statement=std::slice::from_mut(stmt);
+        if later{
+            let mut names=world.clone();names.extend(bound.iter().cloned());
+            stmts(statement,&mut names,Some(show_roles))?;
+        }else{stmts(statement,&mut bound,Some(show_roles))?;}
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod r31_j1_scope_tests{
@@ -4225,6 +4514,62 @@ mod r31_j1_scope_tests{
         assert_eq!(shown_name(&body.stmts[6]), "それ");
         assert_eq!(shown_name(&program.root_stmts[2]), "それ");
         assert_eq!(program.origin.source, source);
+    }
+
+    #[test]
+    fn j1_base_type_names_resolve_in_setup_and_nested_bodies() {
+        for (name, value, owner) in [("整数", "3", "바른수"), ("有理数", "(3,2) 有理数", "나눔수"), ("真偽", "참", "참거짓")] {
+            let program = parse(&format!("#!日本語\n채비 {{ 値:{name} := {value}. }}.")).unwrap();
+            let items = program.root_stmts.iter().chain(program.items.iter()
+                .filter_map(|TopLevelItem::SeedDef(seed)| seed.body.as_ref()).flat_map(|body| &body.stmts))
+                .find_map(|stmt| match stmt { Stmt::DeclBlock { items, .. } => Some(items), _ => None }).unwrap();
+            assert_eq!(items[0].type_ref, TypeRef::Named(owner.into()));
+            let program = parse(&format!("#!日本語\n(참)なら {{ 値:{name} := {value}. }}.")).unwrap();
+            let Stmt::If { then_body, .. } = &program.root_stmts[0] else { panic!("conditional") };
+            assert!(matches!(&then_body.stmts[0], Stmt::Definition { type_ref: TypeRef::Named(kind), .. } if kind == owner));
+        }
+    }
+
+    #[test]
+    fn j1_json_read_resolves_the_requested_base_type() {
+        for (name, owner) in [("整数", "바른수"), ("有理数", "나눔수"), ("真偽", "참거짓"), ("文字列", "글")] {
+            for call in [format!("(글=\"8\", 씨={name}) 제이슨.읽기"), format!("(\"8\"~을 {name}~로 제이슨.읽기)")] {
+                let program = parse(&format!("#!日本語\n값 := {call}.")).unwrap();
+                let Stmt::Definition { value, .. } = &program.root_stmts[0] else { panic!("definition") };
+                let ExprKind::Call { args, .. } = &value.kind else { panic!("call") };
+                assert!(args.iter().any(|arg| matches!(&arg.expr.kind, ExprKind::Var(kind) if kind == owner)), "{call}");
+            }
+        }
+    }
+
+    #[test]
+    fn j1_boolean_words_resolve_inside_hooks_setup_and_constructions() {
+        for source in ["(매마디)ごと { 値 <- 真. }.", "채비 { 値 := 真. }.", "列[真, 偽][0] 表示.",
+            "答え:選択型 := { $有(値:真偽). }.\n甲 := 答え.$有(値=真).",
+            "部屋:名詞 := { 灯:真偽. }.\n甲 := (灯=真)인 部屋.",
+            "(灯:真偽 = 真) 知らせ:真偽:関数 := { 知らせ <- 灯. }."] {
+            let program = parse(&format!("#!日本語\n{source}")).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+            let tree = format!("{:?} {:?}", program.items, program.root_stmts);
+            assert!(!tree.contains("Var(\"真\")") && !tree.contains("Var(\"偽\")"), "{source}");
+        }
+        let program = parse("#!日本語\n真 := 3. (매마디)ごと { 真 表示. }.").unwrap();
+        assert!(format!("{:?}", program.root_stmts).contains("Var(\"真\")"));
+    }
+
+    #[test]
+    fn j1_boolean_words_stay_names_wherever_the_program_stores_them() {
+        for source in ["채비 { 真 := 3. }. (매마디)ごと { 真 表示. }.", "(매마디)ごと { 真 表示. }. 채비 { 真 := 3. }.",
+            "채비 { 真 := 3. }. 真 表示.", "채비 { 真 := 3. }. () 見る:手続き := { 真 表示. }.",
+            "(開始)とき { 真 <- 3. }. (매마디)ごと { 真 表示. }.", "(매마디)ごと { 真 表示. }. 真 <- 5.",
+            "真 <- 3. () 見る:手続き := { 真 表示. }.", "(開始)とき { 真 <- 3. }. 真 表示."] {
+            let program = parse(&format!("#!日本語\n{source}")).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+            let tree = format!("{:?} {:?}", program.items, program.root_stmts);
+            assert!(tree.contains("Var(\"真\")") && !tree.contains("Bool(true)"), "{source}");
+        }
+        for source in ["(1 < 2)なら { 真 := 3. }. 真 表示.", "真 表示. 真 <- 3."] {
+            let program = parse(&format!("#!日本語\n{source}")).unwrap();
+            assert!(format!("{:?}", program.root_stmts).contains("Bool(true)"), "{source}");
+        }
     }
 
     #[test]
@@ -4619,7 +4964,7 @@ mod r31_j1_scope_tests{
     #[test]
     fn j1_otherwise_term_only_changes_the_conditional_slot() {
         let source = "#!日本語
-매마디:手続き := { { 1 == 2 }なら { 1 表示. } そうでなければ { 2 表示. }. }.";
+매마디:手続き := { (1 == 2)なら { 1 表示. } そうでなければ { 2 表示. }. }.";
         parse(source).unwrap();
         let old = source.replace("そうでなければ", "でなければ");
         let error = parse(&old).unwrap_err();
@@ -4942,4 +5287,68 @@ mod integer_migration_tests {
         let source = "(값:바른수) 큰바른수:바른수:셈씨 := { 큰바른수 <- 값. }. (7) 큰바른수 보여주기.";
         crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).unwrap();
     }
+
+    #[test]
+    fn deferred_body_sees_names_bound_later_in_the_program() {
+        let refused = [
+            "물 <- 1.\n알리기:움직씨 := { (물가 절댓값) 보여주기. }.\n물가 <- -5.\n() 알리기.\n",
+            "(물:바른수) 셈하기:바른수:셈씨 := { 셈하기 <- (물가 절댓값). }.\n물가 := -5.\n((1) 셈하기) 보여주기.\n",
+            "물 <- 1.\n(시작)할때 { (물가 절댓값) 보여주기. }.\n물가 <- -5.\n",
+            "물 <- 1.\n(매마디)마다 { (물가 절댓값) 보여주기. 물가 <- -5. }.\n",
+            "알리기:움직씨 := { (참가 글로) 보여주기. }.\n참가 <- 5.\n() 알리기.\n",
+        ];
+        for source in refused {
+            let error = crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).unwrap_err();
+            assert_eq!(error.code(), "E_PARTICLE_NAME_AMBIGUOUS", "{source}");
+        }
+        let accepted = [
+            // A statement at the top level runs before the later name exists.
+            "물 <- 1.\n(물가 절댓값) 보여주기.\n물가 <- -5.\n",
+            "물 <- 1.\n알리기:움직씨 := { ((물가) 절댓값) 보여주기. }.\n물가 <- -5.\n() 알리기.\n",
+            "물 <- 1.\n알리기:움직씨 := { (물~가 절댓값) 보여주기. }.\n물가 <- -5.\n() 알리기.\n",
+            // Another definition's local name is not visible here.
+            "물 <- 1.\n알리기:움직씨 := { (물가 절댓값) 보여주기. }.\n다른것:움직씨 := { 물가 := -5. }.\n() 알리기.\n",
+            "물 <- 1.\n알리기:움직씨 := { (물이 절댓값) 보여주기. }.\n물가 <- -5.\n() 알리기.\n",
+        ];
+        for source in accepted {
+            assert!(crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).is_ok(), "{source}");
+        }
+    }
+    #[test]
+    fn a_callable_with_one_bare_pin_takes_the_possessive_particle() {
+        let define = "(값:바른수) 두배:바른수:셈씨 := { 두배 <- 값 * 2. }.\n";
+        for call in ["(3의 두배) 보여주기.", "(3~의 두배) 보여주기.", "물 <- 3. (물의 두배) 보여주기.", "((3) 두배) 보여주기."] {
+            let source = format!("{define}{call}");
+            assert!(crate::parse_v25_with_mode(&source, "main.ddn", ParseMode::Strict).is_ok(), "{call}");
+        }
+        for source in [
+            format!("{define}(3을 두배) 보여주기."),
+            "((7.5)을 반올림) 보여주기.".into(),
+            "(값:바른수~을) 두배:바른수:셈씨 := { 두배 <- 값 * 2. }. (3의 두배) 보여주기.".into(),
+            "(값:바른수, 몫:바른수) 곱셈:바른수:셈씨 := { 곱셈 <- 값 * 몫. }. (3의 곱셈) 보여주기.".into(),
+            "(값:바른수) 알리기:움직씨 := { 값 보여주기. }. (3의) 알리기.".into(),
+        ] {
+            assert!(crate::parse_v25_with_mode(&source, "main.ddn", ParseMode::Strict).is_err(), "{source}");
+        }
+    }
+    #[test]
+    fn a_particle_right_after_a_negative_value_is_refused() {
+        for (source, guide) in [
+            ("(-7을 절댓값) 보여주기.", "`((-7)의 절댓값)`"),
+            ("(-0.5의 절댓값) 보여주기.", "`((-0.5)의 절댓값)`"),
+            ("(3 * -10의 절댓값) 보여주기.", "`((-10)의 절댓값)`"),
+            ("ㄱ <- 7. (-ㄱ의 절댓값) 보여주기.", "`((-ㄱ)의 절댓값)`"),
+            ("(-7.5를 반올림) 보여주기.", "`((-7.5)의 반올림)`"),
+            ("ㄱ <- 7. (-ㄱ~의 절댓값) 보여주기.", "`((-ㄱ)의 절댓값)`"),
+            ("(물:바른수~을, 몫:바른수~으로) 빼기셈:바른수:셈씨 := { 빼기셈 <- 물 - 몫. }. (-7을 3으로 빼기셈) 보여주기.", "`((-7)을 3으로 빼기셈)`"),
+        ] {
+            let error = crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).unwrap_err();
+            assert_eq!(error.code(), "E_PARTICLE_NEGATIVE_AMBIGUOUS", "{source}: {}", error.message);
+            assert!(error.message.contains(guide), "{}", error.message);
+        }
+        for source in ["(3 - 10의 절댓값) 보여주기.", "((-7)의 절댓값) 보여주기.", "(-(7의 절댓값)) 보여주기.", "((-7) 절댓값) 보여주기."] {
+            assert!(crate::parse_v25_with_mode(source, "main.ddn", ParseMode::Strict).is_ok(), "{source}");
+        }
+    }
+
 }

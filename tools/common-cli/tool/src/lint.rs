@@ -386,11 +386,11 @@ mod tests {
 
     #[test]
     fn supported_v25_lint_uses_shared_profile_and_term_mapping() {
-        let source = "매마디:움직씨 := {\n  채비 {\n    변수:수 := 1.\n  }.\n}\n";
+        let source = "매마디:움직씨 := {\n  채비 {\n    변수:바른수 := 1.\n  }.\n}\n";
         let analysis =
             analyze_lint_source(source, "lesson.ddn", "v1-core-v25").expect("supported lint");
         assert!(analysis.patch_json.contains("TERM-WARN-001:변수->이름"));
-        assert!(analysis.patch_json.contains("이름:수 := 1."));
+        assert!(analysis.patch_json.contains("이름:바른수 := 1."));
     }
 
     #[test]

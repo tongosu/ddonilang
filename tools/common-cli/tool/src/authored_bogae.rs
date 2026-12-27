@@ -1894,7 +1894,7 @@ mod tests {
         p.source_snapshot.files[1].text.push_str("\n지름 := 9.");
         p.source_snapshot.files[2].text = p.source_snapshot.files[2]
             .text
-            .replace("(대상:수)", "(지름:수)")
+            .replace("(대상:나눔수)", "(지름:나눔수)")
             .replace("반지름=대상", "반지름=지름")
             .replace(
                 "확대:보기값:셈씨 := {",
@@ -1924,7 +1924,7 @@ mod tests {
             root_path:Some("work.ddn".into()),entry_path:"app.ddn".into(),files:vec![
                 SourceFile{path:"work.ddn".into(),text:"(글판=\"v25\",모듬=차림[(이름=앱,머리=\"app.ddn\",원문=\"app.ddn\"),(이름=도움,머리=\"lib.ddn\",원문=\"lib.ddn\")],시작=(모듈=앱,정의=실행)) 얽음.".into()},
                 SourceFile{path:"lib.ddn".into(),text:"(그림=자료그림) 드러냄.\n자료그림:보기값:셈씨 := { 자료그림 <- () 표준보기.결과표. }.".into()},
-                SourceFile{path:"app.ddn".into(),text:"(도움=도움) 쓰임.\n(대상:수) 확대:보기값:셈씨 := { 원 := (중심=차림[0,0],반지름=대상) 표준장면.원. 장면 := (요소들=차림[원],가로범위=차림[-5,5],세로범위=차림[-5,5]) 표준장면.평면. 확대 <- (장면=장면) 표준보기.장면. }.\n기본 := (보기=(() 도움.그림)) 표준보개.으뜸.\n자세히 := (대상=2,보기법=확대) 표준보개.돋.\n짜임 := (관계들=차림[기본,자세히]) 표준보개.짜임.\n실행:움직씨 := { 값 <- 7. 값 보여주기. }.".into()},
+                SourceFile{path:"app.ddn".into(),text:"(도움=도움) 쓰임.\n(대상:나눔수) 확대:보기값:셈씨 := { 원 := (중심=차림[0,0],반지름=대상) 표준장면.원. 장면 := (요소들=차림[원],가로범위=차림[-5,5],세로범위=차림[-5,5]) 표준장면.평면. 확대 <- (장면=장면) 표준보기.장면. }.\n기본 := (보기=(() 도움.그림)) 표준보개.으뜸.\n자세히 := (대상=2,보기법=확대) 표준보개.돋.\n짜임 := (관계들=차림[기본,자세히]) 표준보개.짜임.\n실행:움직씨 := { 값 <- 7. 값 보여주기. }.".into()},
             ]},String::new()).unwrap()
     }
     fn run_linked(project: &ProjectArtifact, persistent: bool) -> crate::ddn_runtime::DdnRunOutput {

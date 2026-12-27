@@ -1,6 +1,6 @@
 # RC1 최소 공개 구성의 라이선스 범위
 
-프로젝트 작성 compiler/runtime/standard-library/tooling 및 UI 코드에는 기존 Apache-2.0을 적용합니다. lang의 기존 MIT OR Apache-2.0 권리는 유지하며 덮어쓰지 않습니다. 개별 파일의 제삼자 선언이 있으면 그 선언을 유지합니다.
+프로젝트 작성 compiler/runtime/standard-library/tooling 및 UI 코드에는 기존 Apache-2.0을 적용합니다. lang도 v1.5부터 Apache-2.0 하나로 냅니다. v1.4.0까지 MIT OR Apache-2.0으로 낸 lang은 그 판에 한해 두 허락이 그대로 남습니다. 개별 파일의 제삼자 선언이 있으면 그 선언을 유지합니다.
 
 프로젝트가 작성한 일반 공개 안내와 Language SPEC은 CC BY 4.0입니다. 표시 이름은 tongosu / 또니랑 프로젝트이고, 원문 위치와 수정 사실을 함께 표시합니다. 본문은 LICENSES에 있습니다.
 
@@ -12,4 +12,4 @@
 
 ## 후속 개발 소스의 추가 범위
 
-개발용 compiler/runtime/stdlib/tooling/UI 코드의 기존 Apache-2.0과 lang의 MIT OR Apache-2.0, 파일별 제삼자 조건을 유지합니다. 새 직접 작성 개발 안내는 기존 일반 문서의 CC BY 4.0 범위를 따릅니다. 선택 코드/예제와 새 프로젝트 작성 학습 자료의 개별 출처는 publish/development/FILE_INVENTORY.json을 따릅니다. 기존 권리 보류 자료·외부 그림/PDF·개인 데이터는 새 허가로 간주하지 않고 제외합니다. 기존 공개 로고의 바이트/표시는 바꾸지 않습니다. 예전 DCO 서명이나 제삼자 권리를 새로 만들어내지 않습니다.
+개발용 compiler/runtime/stdlib/tooling/UI 코드의 Apache-2.0과 파일별 제삼자 조건을 유지합니다. lang도 v1.5부터 Apache-2.0입니다. 바깥 꾸러미의 MIT 고지는 바꾸지 않고 지금 자리에 그대로 둡니다. 새 직접 작성 개발 안내는 기존 일반 문서의 CC BY 4.0 범위를 따릅니다. 선택 코드/예제와 새 프로젝트 작성 학습 자료의 개별 출처는 publish/development/FILE_INVENTORY.json을 따릅니다. 기존 권리 보류 자료·외부 그림/PDF·개인 데이터는 새 허가로 간주하지 않고 제외합니다. 기존 공개 로고의 바이트/표시는 바꾸지 않습니다. 예전 DCO 서명이나 제삼자 권리를 새로 만들어내지 않습니다.

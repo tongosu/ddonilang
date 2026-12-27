@@ -181,7 +181,7 @@ mod tests{
         assert_eq!(snapshots,json!(actual.rows.iter().map(|row|crate::input_receipt::snapshot_value(&row.input)).collect::<Vec<_>>()));
         let outputs=actual.execution.result.as_ref().unwrap().outputs.content_bytes().unwrap();
         assert_eq!(u64::from_be_bytes(outputs[..8].try_into().unwrap()),2);
-        assert_eq!(actual.rows[0].input.rng_seed,7);assert_eq!(actual.rows[1].input.rng_seed,6);
+        assert_eq!(actual.rows[0].input.rng_seed,ddonirang_core::deterministic_mix::tick_seed(7,0));assert_eq!(actual.rows[1].input.rng_seed,ddonirang_core::deterministic_mix::tick_seed(7,1));
         let legacy=run(owned,&artifact,None).unwrap();
         assert_eq!(legacy.summary["state_hash"],actual.summary["state_hash"],"evidence capture must not change calculation");
         assert!(legacy.borrow_general_result_boundary().is_err());assert!(legacy.original_general_replay_seed().is_err());

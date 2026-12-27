@@ -1,5 +1,6 @@
 // lang/src/lexer.rs
 use crate::dialect::DialectConfig;
+use std::collections::HashSet;
 use std::fmt;
 use unicode_normalization::UnicodeNormalization;
 
@@ -454,6 +455,20 @@ pub struct Lexer<'a> {
     authoring_notes: Vec<Span>,
 }
 
+/// The ASCII syntax character that a lookalike from another keyboard stands for.
+fn halfwidth_syntax(ch: char) -> Option<char> {
+    match ch {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xfee0),
+        '。' => Some('.'),
+        '、' => Some(','),
+        '“' | '”' => Some('"'),
+        '×' => Some('*'),
+        '÷' => Some('/'),
+        '−' => Some('-'),
+        _ => None,
+    }
+}
+
 impl<'a> Lexer<'a> {
     /// Internal mapped-source fragments only. Public source admission still
     /// requires with_j1_profile's exact byte-zero header.
@@ -585,7 +600,68 @@ impl<'a> Lexer<'a> {
             span: Span::new(self.pos, self.pos),
             raw: String::new(),
         });
+        self.keep_authored_names(&mut tokens);
         Ok(tokens)
+    }
+
+    /// The alias word and the whole identifier, including a derivative mark.
+    fn authored_alias(&self, token: &Token) -> Option<(&'a str, &'a str)> {
+        let TokenKind::Ident(name) = &token.kind else { return None; };
+        let source: &'a str = self.source;
+        let full = source.get(token.span.start..token.span.end)?;
+        let word = full.trim_end_matches('\'');
+        (full != name.as_str()
+            && self.dialect.canonicalize_keyword(word) == Some(name.trim_end_matches('\'')))
+            .then_some((word, full))
+    }
+
+    /// The dialect table maps words, not places. Without this step `보통 <- 1.`
+    /// and `일반 <- 2.` would write to one name. Undo the mapping for every
+    /// identifier that the grammar does not read as the mapped word.
+    fn keep_authored_names(&self, tokens: &mut [Token]) {
+        let kind = |index: Option<usize>| index.and_then(|index| tokens.get(index)).map(|token| &token.kind);
+        let mut names = HashSet::new();
+        let mut keep = Vec::new();
+        let mut undecided = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            let Some((text, full)) = self.authored_alias(token) else { continue; };
+            let previous = kind(index.checked_sub(1));
+            let next = kind(Some(index + 1));
+            let after = kind(Some(index + 2));
+            if self.dialect.is_contextual_alias(text) {
+                // Block heads and the contract mode are the places where the
+                // parser compares these words with their canonical spelling.
+                let block_head = matches!(next, Some(TokenKind::LBrace))
+                    || matches!((next, after), (Some(TokenKind::Colon), Some(TokenKind::LBrace)));
+                let contract_mode = matches!((previous, next), (Some(TokenKind::LParen), Some(TokenKind::RParen)))
+                    && matches!(kind(index.checked_sub(2)), Some(TokenKind::KwJeonjehae | TokenKind::KwBojanghago));
+                let block_tail = matches!(previous, Some(TokenKind::RBrace))
+                    && self.dialect.canonicalize_keyword(text) == Some("오면");
+                if !(block_head || contract_mode || block_tail) { keep.push((index, full.to_owned())); }
+            } else if self.dialect.is_type_alias(text) {
+                let after_colon = matches!(previous, Some(TokenKind::Colon));
+                let field = matches!(previous, Some(TokenKind::Dot))
+                    && tokens[index - 1].span.end == token.span.start;
+                let applied = type_with_arguments(tokens, index);
+                let bound = !after_colon && !applied && matches!(next, Some(TokenKind::Colon | TokenKind::Define
+                    | TokenKind::Equals | TokenKind::Arrow | TokenKind::PlusArrow | TokenKind::MinusArrow
+                    | TokenKind::PlusEqual | TokenKind::MinusEqual));
+                let may_be_name = if after_colon { field_value(tokens, index) }
+                    else { !applied && !type_argument(tokens, index) };
+                if field || bound {
+                    keep.push((index, full.to_owned()));
+                    if !field { names.insert(text); }
+                } else if may_be_name {
+                    undecided.push((index, text, full.to_owned()));
+                }
+            }
+        }
+        keep.extend(undecided.into_iter()
+            .filter(|(_, text, _)| names.contains(*text)).map(|(index, _, full)| (index, full)));
+        for (index, text) in keep {
+            tokens[index].kind = TokenKind::Ident(text.clone());
+            tokens[index].raw = text;
+        }
     }
 
     // Source-bound checkpoints for the common module-prefix owner. No caller
@@ -627,7 +703,10 @@ impl<'a> Lexer<'a> {
             | '〖' | '〗' | '〘' | '〙' | '〚' | '〛' | '・');
         if self.j1_profile.is_some() {
             let start=self.pos;let ch=self.peek_char().ok_or_else(||LexError::new(start,"EOF"))?;
-            if is_fullwidth_syntax(ch){return Err(LexError::new(start,"E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다"));}
+            if is_fullwidth_syntax(ch){return Err(LexError::new(start,match halfwidth_syntax(ch) {
+                Some(syntax)=>format!("E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다: `{ch}`를 `{syntax}`로 바꿔 주세요"),
+                None=>"E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다".to_string(),
+            }));}
             if ch=='#'&&self.source[start..].starts_with("#!"){return Err(LexError::new(start,"E_J1_DUPLICATE_HEADER"));}
             if !ch.is_ascii() && !ch.is_whitespace()
                 && !is_ident_continue(ch) && !is_japanese_name_start(ch)
@@ -966,8 +1045,12 @@ impl<'a> Lexer<'a> {
                 TokenKind::Caret
             }
             _ => {
+                let ch = self.peek_char();
                 self.advance();
-                return Err(LexError::new(start, "알 수 없는 문자"));
+                return Err(LexError::new(start, match ch.and_then(halfwidth_syntax) {
+                    Some(syntax) => format!("알 수 없는 문자: `{}`를 `{syntax}`로 바꿔 주세요", &self.source[start..self.pos]),
+                    None => "알 수 없는 문자".to_string(),
+                }));
             }
         };
         Ok(Token {
@@ -1197,8 +1280,15 @@ impl<'a> Lexer<'a> {
                 c.push_str(&self.read_string_escape(start)?);
                 continue;
             }
-            c.push(ch);
             self.advance();
+            // Same line-ending rule as normalize_raw_template: the file's line
+            // ending must not become part of the text.
+            if ch == '\r' {
+                if self.peek_char() == Some('\n') { self.advance(); }
+                c.push('\n');
+            } else {
+                c.push(ch);
+            }
         }
         if !closed {
             return Err(LexError::new(start, "문자열이 닫히지 않았습니다"));
@@ -1701,7 +1791,7 @@ impl<'a> Lexer<'a> {
             if self.peek_char() == Some('/') && self.peek_ahead(1) == Some('/') {
                 while let Some(ch) = self.peek_char() {
                     self.advance();
-                    if ch == '\n' {
+                    if matches!(ch, '\n' | '\r') {
                         break;
                     }
                 }
@@ -1777,7 +1867,8 @@ pub(crate) fn is_japanese_name_start(ch: char) -> bool {
 pub(crate) fn is_registered_j1_name(text: &str) -> bool {
     if text.len() > 128 || !unicode_normalization::is_nfc(text)
         || matches!(text, "関数" | "に" | "を" | "から" | "表示" | "真" | "偽")
-        || crate::ddl::public_ddl_type_name(text).is_some()
+        // `整数`는 씨 이름이면서 이미 등록된 셈씨 이름이다.
+        || text != "整数" && crate::ddl::public_ddl_type_name(text).is_some()
     {
         return false;
     }
@@ -1815,6 +1906,68 @@ pub const CANONICAL_LEXER_KEYWORDS: &[&str] = &[
     "대해", "멈추기", "건너뛰기", "되돌림", "톺아보기", "해보고", "고르기", "맞으면",
     "이면", "바탕으로", "다짐하고", "해서", "늘지켜보고", "보여주기", "덩이", "미루기",
 ];
+
+/// `(글, 수)짝맞춤`: the closing parenthesis touches the type it is applied to.
+fn type_argument(tokens: &[Token], index: usize) -> bool {
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(index + 1) {
+        match token.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen if depth > 0 => depth -= 1,
+            TokenKind::RParen => return tokens.get(at + 1).is_some_and(|next|
+                matches!(next.kind, TokenKind::Ident(_)) && next.span.start == token.span.end),
+            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Dot | TokenKind::Eof => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `빵 := (칸: 배열)`: a word after `:` is a value when the parenthesis is a
+/// pack. A parameter list is followed by the callable's name and `:`, and a
+/// function type has an arrow.
+fn field_value(tokens: &[Token], index: usize) -> bool {
+    if index < 3 || !matches!(tokens[index - 3].kind, TokenKind::LParen | TokenKind::Comma) { return false; }
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(index + 1) {
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen if depth == 0 => {
+                let mut after = at + 1;
+                while tokens.get(after + 1).is_some_and(|next| matches!(next.kind, TokenKind::Dot))
+                    && tokens.get(after + 2).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_)))
+                    && tokens[after].span.end == tokens[after + 1].span.start { after += 2; }
+                return !tokens.get(after + 1).is_some_and(|next| matches!(next.kind, TokenKind::Colon));
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => depth -= 1,
+            TokenKind::TypeArrow if depth == 0 => return false,
+            TokenKind::Dot | TokenKind::Eof if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `값들:(바른수) 배열`: the parenthesis before the word holds type arguments
+/// when, going outward, it stands where a type is written after `:`.
+fn type_with_arguments(tokens: &[Token], index: usize) -> bool {
+    let is_close = |at: usize| matches!(tokens[at].kind, TokenKind::RParen);
+    if index == 0 || !is_close(index - 1) { return false; }
+    let mut depth = 0usize;
+    for at in (0..index).rev() {
+        match tokens[at].kind {
+            TokenKind::RParen => depth += 1,
+            TokenKind::LParen => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && at > 0 && matches!(tokens[at - 1].kind, TokenKind::Colon) { return true; }
+            }
+            TokenKind::LBrace | TokenKind::RBrace | TokenKind::Dot | TokenKind::Define
+            | TokenKind::Colon if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
 
 fn keyword_kind_for(canon: &str) -> Option<TokenKind> {
     match canon {
@@ -1860,10 +2013,10 @@ pub struct LexError {
     pub message: String,
 }
 impl LexError {
-    fn new(pos: usize, message: &str) -> Self {
+    fn new(pos: usize, message: impl Into<String>) -> Self {
         Self {
             pos,
-            message: message.to_string(),
+            message: message.into(),
         }
     }
 }
@@ -2138,7 +2291,7 @@ mod tests {
     #[test]
     fn ident_ending_with_josa_is_not_split_before_comparison_operator() {
         for operator in [">", ">=", "<", "<=", "==", "!="] {
-            let source = format!("{{ 변길이 {operator} 최대변길이 }}이면 {{}}.");
+            let source = format!("(변길이 {operator} 최대변길이)이면 {{}}.");
             let tokens = Lexer::new(&source).tokenize().expect("tokenize");
             assert!(tokens.iter().any(|token|
                 matches!(&token.kind, TokenKind::Ident(name) if name == "변길이")),

@@ -22,7 +22,11 @@ pub fn human_text(value: &BigRational) -> String {
     let denominator = value.denom();
     let scientific =
         &magnitude * 1_000_000u32 < *denominator || magnitude >= denominator * 1_000_000_000_000u64;
-    let fraction = || format!("{}/{}", value.numer(), denominator);
+    let fraction = || if denominator.is_one() {
+        value.numer().to_string()
+    } else {
+        format!("{}/{}", value.numer(), denominator)
+    };
     let Some(twos) = denominator
         .trailing_zeros()
         .and_then(|n| u32::try_from(n).ok())
@@ -106,7 +110,7 @@ mod tests {
             ("1000000000000/1", "1×10¹²"),
             ("-1000000000000/1", "-1×10¹²"),
             ("1/1180591620717411303424", "1/1180591620717411303424"),
-            ("123456789012345678901/1", "123456789012345678901/1"),
+            ("123456789012345678901/1", "123456789012345678901"),
         ] {
             assert_eq!(
                 human_text(&text.parse::<BigRational>().unwrap()),

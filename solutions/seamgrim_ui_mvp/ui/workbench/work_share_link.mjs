@@ -54,20 +54,23 @@ export async function readWorkShareLink(hash) {
   return validate(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)));
 }
 
+import { uiMessage } from './display_locale.js';
 export function mountWorkShare(readContext) {
-  const menu = document.querySelector('.project-more-actions');
+  const menu = document.querySelector('[data-testid="save-menu-actions"]');
   const action = document.createElement('button');
   action.type = 'button';
-  action.textContent = '작품 링크 만들기';
+  action.textContent = uiMessage('share.create');
+  action.dataset.displayKey = 'share.create';
   action.dataset.testid = 'work-share-create';
-  menu.append(action);
+  menu.querySelector('[data-testid="project-save"]').after(action);
   const panel = document.createElement('section');
   panel.hidden = true;
-  panel.innerHTML = '<p role="status"></p><label hidden>작품 링크 <input type="url" readonly></label> <button type="button" hidden>복사</button> <button type="button">닫기</button>';
+  panel.innerHTML = '<p role="status"></p><label hidden><span data-display-key="share.link"></span> <input type="url" readonly></label> <button type="button" data-display-key="share.copy" hidden></button> <button type="button" data-display-key="close"></button>';
+  for (const node of panel.querySelectorAll('[data-display-key]')) node.textContent = uiMessage(node.dataset.displayKey);
   const status = panel.querySelector('p');
   const field = panel.querySelector('input');
   const [copy, close] = panel.querySelectorAll('button');
-  menu.closest('details').after(panel);
+  document.querySelector('[data-testid="project-more-menu"]').after(panel);
   let request = 0;
   function clear() {
     request++;
@@ -80,31 +83,31 @@ export function mountWorkShare(readContext) {
     const id = request;
     panel.hidden = false;
     close.focus();
-    status.textContent = '링크를 만드는 중…';
+    status.textContent = uiMessage('share.making');
     try {
       const context = readContext();
       const href = await makeWorkShareLink(location.href, context.payload);
       if (id !== request) return;
-      if (readContext().key !== context.key) throw new Error('작품이나 원문이 바뀌었습니다. 다시 링크를 만드세요.');
+      if (readContext().key !== context.key) throw new Error(uiMessage('share.changed'));
       field.value = href;
       field.parentElement.hidden = copy.hidden = false;
-      status.textContent = '주소에 원문이 들어 있습니다. 링크를 가진 사람은 누구나 읽고 직접 실행할 수 있습니다.';
+      status.textContent = uiMessage('share.ready');
       field.focus();
       field.select();
     } catch (error) {
-      if (id === request) status.textContent = error.message;
+      if (id === request) status.textContent = error.message === tooLarge ? uiMessage('share.tooLarge') : error.message;
     }
   });
   copy.addEventListener('click', async () => {
     const id = request;
     try {
       await navigator.clipboard.writeText(field.value);
-      if (id === request) status.textContent = '작품 링크를 복사했습니다.';
+      if (id === request) status.textContent = uiMessage('share.copied');
     } catch {
       if (id === request) {
         field.focus();
         field.select();
-        status.textContent = '선택한 주소를 직접 복사하세요.';
+        status.textContent = uiMessage('share.copyYourself');
       }
     }
   });

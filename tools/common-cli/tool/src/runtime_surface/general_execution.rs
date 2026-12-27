@@ -495,9 +495,11 @@ pub(super) fn run_summary_with_general_input_supplier(
         .unwrap_or("strict");
     let effective_age_target = age_target.unwrap_or_else(crate::ddn_runtime::default_age_target);
     let (prepared, mut program) = if let Some(owned) = general_saved_owner {
-        let mut program = DdnProgram::from_saved_v25_project_with_mode(
-            owned.sources().clone(),ParseMode::Strict,effective_age_target,
-        ).map_err(|message|run_summary_diagnostic("E_PROJECT_RUNTIME_SOURCE",message,file_path,"saved_source"))?;
+        let mut saved_diagnostic = None;
+        let mut program = DdnProgram::from_saved_v25_project_with_mode_diagnostic(
+            owned.sources().clone(),ParseMode::Strict,effective_age_target,Some(&mut saved_diagnostic),
+        ).map_err(|message|saved_diagnostic.unwrap_or_else(||
+            run_summary_diagnostic("E_PROJECT_RUNTIME_SOURCE",message,file_path,"saved_source")))?;
         program.bind_registered_project_context(owned)
             .map_err(|message|run_summary_diagnostic("E_SCHEMA_REGISTERED_CONTEXT_REQUIRED",message,file_path,"saved_source"))?;
         let prepared = prepare_supported_source_for_execution_with_program(source,file_path,&program)?;
@@ -897,7 +899,7 @@ pub(super) fn run_summary_with_general_input_supplier(
     }
     for tick_index in 0..effective_ticks {
         // F5-GA[GENERAL_INPUT] Explicit snapshots were checked to have exactly effective_ticks entries before this loop; the borrowed slice remains immutable.
-        let tick_seed = if legacy_recording { rng_base_seed } else { rng_base_seed ^ tick_id };
+        let tick_seed = if legacy_recording { rng_base_seed } else { ddonirang_core::deterministic_mix::tick_seed(rng_base_seed, tick_id) };
         let keys_pressed = match live_input.as_mut() {
             Some(live) => {
                 let record = (live.next_mask)(tick_id).map_err(|message| {

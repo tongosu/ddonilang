@@ -105,6 +105,16 @@ impl Grant2 {
         let candidate=Self{base:self.base.clone(),initial:self.initial.clone(),state:FirstUse::Started(parent),retry_history:Vec::new()};
         candidate.validate()?;Ok(candidate)
     }
+    /// Candidate only: the record exactly as it was before this first use
+    /// began. A record that already carries a retry history has no such
+    /// earlier form and keeps its Started state.
+    pub(super) fn unused_candidate(&self)->Result<Self,Failure>{
+        if self.base.lifecycle!=Lifecycle::Active||!matches!(self.state,FirstUse::Started(_))||!self.retry_history.is_empty() {
+            return Err(Failure::RecoveryRequired);
+        }
+        let candidate=Self{base:self.base.clone(),initial:self.initial.clone(),state:FirstUse::Unused,retry_history:Vec::new()};
+        candidate.validate()?;Ok(candidate)
+    }
     fn aborted_entry(&self)->Result<[u8;64],Failure>{
         use sha2::{Digest,Sha256};
         let FirstUse::Started(source)=&self.state else{return Err(Failure::RecoveryRequired)};

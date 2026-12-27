@@ -83,7 +83,7 @@ pub(super) fn run(raw: &str) -> Result<String, ExecutionDiagnostic> {
         ai_injections: Vec::new(),
         net_events: Vec::new(),
         frame_source: InputSource::Person,
-        rng_seed: 0,
+        rng_seed: ddonirang_core::deterministic_mix::tick_seed(0, 0),
     };
     let result = DdnRunner::new(program, source.sources().entry_declaration().name())
         .run_update_diagnostic(&NuriWorld::new(), &input, &Default::default())

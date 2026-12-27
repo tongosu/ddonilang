@@ -5,8 +5,17 @@ impl Parser {
     pub(super) fn validate_seed_name_conflicts(&self, program: &CanonProgram) -> Result<(), ParseError> {
         let mut names: HashMap<String, Span> = HashMap::new();
         let mut all_names = HashMap::new();
+        // 임자와 알림씨는 부르는 꼴로 가려지지 않는다. 같은 이름이 또 있으면 앞의 정의가 사라진다.
+        let mut single_owner_names: HashMap<&str, bool> = HashMap::new();
         for item in &program.items {
             let TopLevelItem::SeedDef(seed) = item;
+            let single = matches!(&seed.seed_kind, SeedKind::Named(kind) if matches!(kind.as_str(), "임자" | "알림씨"));
+            if let Some(previous) = single_owner_names.insert(&seed.canonical_name, single) {
+                if previous || single {
+                    return Err(ParseError { span: seed.span, message: format!(
+                        "E_SEED_DEFINITION_DUPLICATE: `{}`의 정의가 이미 있습니다. 임자와 알림씨는 같은 이름으로 두 번 적을 수 없습니다", seed.canonical_name) });
+                }
+            }
             if let Some(previous_product) = all_names.insert(&seed.canonical_name, seed.seed_kind.is_schema()) {
                 if previous_product || seed.seed_kind.is_schema() {
                     return Err(ParseError { span: seed.span, message: format!(
@@ -90,6 +99,21 @@ impl Parser {
         Ok(())
     }
 
+    /// The pins a call binds to. A 셈씨 with one required pin and no written
+    /// particle takes `~의`; the definition itself stays as written.
+    pub(super) fn callable_pins<'a>(&self, seed: &'a SeedDef) -> std::borrow::Cow<'a, [ParamPin]> {
+        if let [pin] = seed.params.as_slice() {
+            if self.source_epoch == SourceEpoch::V25 && matches!(seed.seed_kind, SeedKind::ValueFunc | SeedKind::Semssi)
+                && pin.josa_list.is_empty() && !pin.optional && pin.default_value.is_none()
+            {
+                let mut pin = pin.clone();
+                pin.josa_list.push("의".into());
+                return vec![pin].into();
+            }
+        }
+        seed.params.as_slice().into()
+    }
+
     pub(super) fn apply_default_args(&mut self, program: &mut CanonProgram) -> Result<(), ParseError> {
         // Only a lexically resolved generated form of an actual niladic definition
         // becomes an invocation. Canonical function values and local bindings stay values.
@@ -127,8 +151,9 @@ impl Parser {
                 self.product_definitions.insert(seed.canonical_name.clone(),(seed.id,seed.params.clone()));
                 continue;
             }
+            let params = self.callable_pins(seed);
             for surface in seed.callable_surface_names() {
-                signatures.insert(surface, seed.params.clone());
+                signatures.insert(surface, params.to_vec());
             }
         }
         self.bind_static_algebra_calls(program)?;
@@ -999,6 +1024,10 @@ impl Parser {
                         "길이" if args.len() == 1
                             && args[0].resolved_pin.as_deref() == Some("대상")
                             && args[0].josa.is_none() => Some(Definition::Giri),
+                        "포함하나" if named => Some(Definition::Pohamhana),
+                        "들어있나" if named => Some(Definition::Deureoitna),
+                        "글로" if named => Some(Definition::Geulro),
+                        "다듬기" if named => Some(Definition::Dadumgi),
                         "숫자로" if named => Some(Definition::Sujaro),
                         "제거" if named => Some(Definition::Jego),
                         "추가" if named => Some(Definition::Chuga),
@@ -1014,11 +1043,27 @@ impl Parser {
                             && signature.params.iter().all(|pin|args.iter().filter(|arg|
                                 arg.josa.is_none() && arg.resolved_pin.as_deref()==Some(*pin)).count()==1));
                     if let Some(definition) = definition.filter(|_|!legacy_direct) {
+                        // `(값들의 첫번째)` is the advised spelling of `((값들) 첫번째)`.
+                        if let [ArgBinding { resolved_pin: None, josa, .. }] = args.as_mut_slice() {
+                            if josa.as_deref() == Some("의") { *josa = None; }
+                        }
                         vc17::bind_source_pins(&resolved.0, args).map_err(|error|
                             ParseError { span: expr.span, message: error.to_string() })?;
                         self.vc17_named_calls.insert(expr.id, definition);
                         *func = resolved.0;
                         return Ok(());
+                    }
+                    // 원문에 이 이름을 적은 부름만 본다. 일본어 셈씨는 등록된 이름표를 이은 뒤
+                    // 한국어 이름으로 오고, `1..=3`은 파서가 이름표를 붙여 만든다.
+                    let written = self.authored_call_name_spans.get(&expr.id)
+                        .and_then(|span| self.source.get(span.start..span.end))
+                        .filter(|written| crate::stdlib::canonicalize_stdlib_alias(written)
+                            == crate::stdlib::canonicalize_stdlib_alias(&resolved.0));
+                    if let Some((index, message)) = written.and_then(|written|
+                        crate::stdlib::unregistered_pin(&resolved.0, written, args)) {
+                        let arg = &args[index];
+                        let span = self.authored_pin_label_spans.get(&arg.id).copied().unwrap_or(arg.span);
+                        return Err(ParseError { span, message });
                     }
                 }
                 if *func != resolved.1 {
@@ -1530,6 +1575,25 @@ impl Parser {
         signatures: &HashMap<String, Vec<ParamPin>>,
     ) -> Result<(), ParseError> {
         let Some(params) = signatures.get(func) else {
+            if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence {
+                let written = self.source.get(span.start..span.end)
+                    .and_then(|text| text.trim_end().rsplit(|ch: char| ch.is_whitespace() || ch == ')').next())
+                    .filter(|word| crate::stdlib::canonicalize_stdlib_alias(word)
+                        == crate::stdlib::canonicalize_stdlib_alias(func))
+                    .unwrap_or(func);
+                if let [arg] = args.as_slice() {
+                    let value = self.source.get(arg.expr.span.start..arg.expr.span.end).unwrap_or("");
+                    if let Some(message) = crate::stdlib::degree_argument(func, written, value, arg.josa.as_deref()) {
+                        let span = self.authored_particle_spans.get(&arg.id).copied().unwrap_or(arg.span);
+                        return Err(ParseError { span, message });
+                    }
+                }
+                if let Some((index, message)) = crate::stdlib::unregistered_particle(func, written, args) {
+                    let arg = &args[index];
+                    let span = self.authored_particle_spans.get(&arg.id).copied().unwrap_or(arg.span);
+                    return Err(ParseError { span, message });
+                }
+            }
             return Ok(());
         };
         let authored_arg_count = args.len();

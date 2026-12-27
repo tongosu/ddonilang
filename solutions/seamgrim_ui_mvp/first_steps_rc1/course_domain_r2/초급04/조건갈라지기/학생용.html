@@ -24,13 +24,13 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <pre><code>이동거리 &lt;- 5.
 판정값 &lt;- 0.
 안내 &lt;- "정지선 전".
-{ 이동거리 &gt;= 5 }이면 {
+(이동거리 &gt;= 5)이면 {
     판정값 &lt;- 1.
     안내 &lt;- "정지선에 닿음".
 }.
 판정값 보여주기.
 안내 보여주기.
-점 := (중심=차림[이동거리,판정값],반지름=0.25) 표준장면.원.
+점 := (중심=차림[이동거리,판정값],반지름=(0.25 셈수로)) 표준장면.원.
 그림 := (요소들=차림[점],가로범위=차림[-2,12],세로범위=차림[-1,5]) 표준장면.평면.
 중심보기 := (보기=((장면=그림) 표준보기.장면)) 표준보개.으뜸.
 판정짜임 := (관계들=차림[중심보기]) 표준보개.짜임.</code></pre>
@@ -47,23 +47,23 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h3>2단계. 조건이 맞을 때만 바꾸기</h3>
 <pre><code>이동거리 &lt;- 5.
 판정값 &lt;- 0.
-{ 이동거리 &gt;= 5 }이면 {
+(이동거리 &gt;= 5)이면 {
     판정값 &lt;- 1.
 }.
 판정값 보여주기.</code></pre>
 <p>실행 결과: <samp>1</samp></p>
-<p><code>{ 조건 }이면 { }</code>은 조건이 맞을 때만 둘째 중괄호 안을 실행합니다. 이 원문은 먼저 판정값을 0으로 두고, 조건이 맞을 때만 1로 바꿉니다. 조건이 맞지 않으면 처음 둔 0이 그대로 남습니다. 이렇게 조건이 맞는 쪽과 맞지 않는 쪽, 두 갈래가 생깁니다. 완성 원문은 같은 방법으로 안내 글도 바꿉니다.</p>
+<p><code>(조건)이면 { }</code>은 조건이 맞을 때만 둘째 중괄호 안을 실행합니다. 이 원문은 먼저 판정값을 0으로 두고, 조건이 맞을 때만 1로 바꿉니다. 조건이 맞지 않으면 처음 둔 0이 그대로 남습니다. 이렇게 조건이 맞는 쪽과 맞지 않는 쪽, 두 갈래가 생깁니다. 완성 원문은 같은 방법으로 안내 글도 바꿉니다.</p>
 <h3>3단계. 이상과 초과</h3>
 <pre><code>이동거리 &lt;- 4.
 판정값 &lt;- 0.
-{ 이동거리 &gt;= 5 }이면 {
+(이동거리 &gt;= 5)이면 {
     판정값 &lt;- 1.
 }.
 판정값 보여주기.</code></pre>
 <p>실행 결과: <samp>0</samp></p>
 <pre><code>이동거리 &lt;- 5.
 판정값 &lt;- 0.
-{ 이동거리 &gt; 5 }이면 {
+(이동거리 &gt; 5)이면 {
     판정값 &lt;- 1.
 }.
 판정값 보여주기.</code></pre>
@@ -87,10 +87,10 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>한 분야 고르기</h2>
 <p class="activity-guide">네 분야는 같은 계산을 다른 이야기로 쓴 것입니다. 익숙한 하나만 골라 끝까지 그 원문으로 합니다.</p>
 <ul>
-<li><a href="./물리_정지선.또니" download="초급_4장_조건에따라고르기_물리.또니">물리: 정지선</a>. 5칸 이상 갔으면 정지선에 닿았습니다. 이동 거리를 5칸에서 4칸으로 바꿉니다.</li>
-<li><a href="./경제_무료배송.또니" download="초급_4장_조건에따라고르기_경제.또니">경제: 무료 배송</a>. 8개 이상 주문하면 배송비가 0원, 아니면 3원입니다. 주문을 8개에서 7개로 바꿉니다.</li>
-<li><a href="./수학_영의경계.또니" download="초급_4장_조건에따라고르기_수학.또니">수학: 0의 경계</a>. 0 이상이면 음수가 아닙니다. 입력값을 0에서 -1로 바꿉니다.</li>
-<li><a href="./게임_다음판.또니" download="초급_4장_조건에따라고르기_게임.또니">게임: 다음 판</a>. 10점 이상이면 다음 판으로 갑니다. 점수를 10점에서 9점으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/index.html?lesson=r1_course_4_%EB%AC%BC%EB%A6%AC" target="_blank" rel="noopener">물리: 정지선 열기</a> <small>(<a href="./물리_정지선.또니" download="초급_4장_조건에따라고르기_물리.또니">파일로 받기</a>)</small>. 5칸 이상 갔으면 정지선에 닿았습니다. 이동 거리를 5칸에서 4칸으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/index.html?lesson=r1_course_4_%EA%B2%BD%EC%A0%9C" target="_blank" rel="noopener">경제: 무료 배송 열기</a> <small>(<a href="./경제_무료배송.또니" download="초급_4장_조건에따라고르기_경제.또니">파일로 받기</a>)</small>. 8개 이상 주문하면 배송비가 0원, 아니면 3원입니다. 주문을 8개에서 7개로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/index.html?lesson=r1_course_4_%EC%88%98%ED%95%99" target="_blank" rel="noopener">수학: 0의 경계 열기</a> <small>(<a href="./수학_영의경계.또니" download="초급_4장_조건에따라고르기_수학.또니">파일로 받기</a>)</small>. 0 이상이면 음수가 아닙니다. 입력값을 0에서 -1로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/index.html?lesson=r1_course_4_%EA%B2%8C%EC%9E%84" target="_blank" rel="noopener">게임: 다음 판 열기</a> <small>(<a href="./게임_다음판.또니" download="초급_4장_조건에따라고르기_게임.또니">파일로 받기</a>)</small>. 10점 이상이면 다음 판으로 갑니다. 점수를 10점에서 9점으로 바꿉니다.</li>
 <li><a href="../../../../ui/workbench/index.html?lesson=%EC%B4%88%EA%B8%8904_%EB%A7%88%EB%94%94%EC%9E%85%EB%A0%A5" target="_blank" rel="noopener" tabindex="0">보충 활동 ‘10점을 넘어 다음 판’ 열기</a>. 오른쪽 → 왼쪽 → 오른쪽을 누르고 10점에서 판정이 달라지는지 확인하세요.<p class="activity-guide">단추로 값을 넣으며 같은 규칙을 손으로 확인하는 짧은 활동입니다. 건너뛰어도 본 활동을 할 수 있습니다.</p></li>
 </ul>
 <p>장면의 가로 위치는 입력값입니다. 세로 위치는 경제 예에서는 배송비이고, 나머지 예에서는 조건이 맞으면 1, 아니면 0입니다.</p>
@@ -101,7 +101,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>기준은 두고 값만 바꾸기</h2>
 <p class="activity-guide">원문에서 한 곳만 고치고 다시 실행합니다. 두 곳을 함께 고치면 무엇 때문에 달라졌는지 알 수 없습니다.</p>
 <ol>
-<li>Windows 셈그림의 <strong>원문 열기</strong>에서 내려받은 파일을 엽니다. 웹 셈그림에서는 <a id="open-workbench" href="../../../../ui/workbench/" target="_blank" rel="noopener">별도 작업대</a>를 열고 작품 제목 메뉴에서 <strong>DDN 열기</strong>를 선택합니다.</li>
+<li>위에서 고른 분야의 <strong>열기</strong>를 누르면 웹 셈그림의 새 탭에 원문이 바로 열립니다. 파일로 받았다면 웹 셈그림에서는 <a id="open-workbench" href="../../../../ui/workbench/" target="_blank" rel="noopener">별도 작업대</a>의 <strong>파일로 열기</strong>를, Windows 설치형에서는 <strong>원문 열기</strong>를 씁니다.</li>
 <li>직접 실행하고 안내 문구와 점의 위치를 기록합니다.</li>
 <li>첫 줄 값만 1 줄입니다. 조건의 기준값은 그대로 두고 다시 실행해 두 결과를 비교합니다.</li>
 </ol>

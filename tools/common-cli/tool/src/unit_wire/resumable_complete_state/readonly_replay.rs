@@ -73,6 +73,9 @@ impl ReadOnlyLogicalReplayV1 {
             || initial.subject_custody.is_some() || !candidate.initial_world.atom_evidence.is_empty(){
             return Err("E_UNSUPPORTED_READONLY_INITIAL_STATE: 이 논리 입력의 원 초기 세계는 지원 범위 밖입니다".into());
         }
+        if rng_supply_is_previous_edition(payload(14)?) {
+            return Err("E_REPLAY_CONTRACT: 난수를 정하는 방법이 다른 이전 판에서 만든 기록입니다. 다시 계산하지 않았습니다. 그 기록을 만든 판에서 열어 주세요".into());
+        }
         if payload(12)?!=encode_logical_execution_contract_supply(&owned,&candidate.runner).map_err(rejected)? {
             return Err("E_REPLAY_CONTRACT: 원 실행 계약이 다릅니다".into());
         }
@@ -87,7 +90,7 @@ impl ReadOnlyLogicalReplayV1 {
         }
         let definition=owned.definition_identity().as_bytes();
         let boundary=decode_boundary_sections(payload(14)?,payload(15)?,payload(16)?,0,
-            LOGICAL_FIXED_SEED_PROFILE,definition,definition,&session.reconstructed_work_cost()).map_err(rejected)?;
+            LOGICAL_RNG_PROFILE,definition,definition,&session.reconstructed_work_cost()).map_err(rejected)?;
         if boundary.base_seed!=expected.initial_rng{return Err("E_REPLAY_SEED_RNG: 원 씨앗이 다릅니다".into());}
         let contract=bundle.payload(3).ok_or("E_REPLAY_INPUT")?;let evidence=bundle.payload(4).ok_or("E_REPLAY_INPUT")?;
         let frames=match kind {

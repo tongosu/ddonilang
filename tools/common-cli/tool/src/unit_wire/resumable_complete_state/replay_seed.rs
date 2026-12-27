@@ -58,7 +58,7 @@ mod tests {
         let request=serde_json::json!({"source_profile":"v1-core-v25","module_name":"",
             "source_snapshot":{"root_path":"root.ddn","entry_path":"main.ddn","files":[
                 {"path":"root.ddn","text":include_str!("../../../../../../solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/root.ddn")},
-                {"path":"main.ddn","text":format!("채비 {{ 값:수 := 0. }}. 실행:움직씨 := {{ (매마디)마다 {{ 값 <- 값 + {increment}. 값 보여주기. }}. }}.")}]}});
+                {"path":"main.ddn","text":format!("채비 {{ 값:바른수 := 0. }}. 실행:움직씨 := {{ (매마디)마다 {{ 값 <- 값 + {increment}. 값 보여주기. }}. }}.")}]}});
         let authored=crate::authored_project::operate("create",&request.to_string()).unwrap();
         let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes()).unwrap();
         let mut binding:crate::logical_input_tape::LogicalInputBinding=serde_json::from_str(

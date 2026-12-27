@@ -3,6 +3,7 @@ import {
   stripMetaHeader,
 } from "../wasm_page_common.js";
 import { createNativeExecutionBranch } from './native_execution_branch.js';
+import { nativeSourceAvailable } from './native_source_transport.js';
 import { preprocessDdnText } from "./ddn_preprocess.js";
 import {
   inspectNativeObservationManifest,
@@ -712,6 +713,8 @@ export async function createWasmVm({
     throw new Error("E_PROJECT_RUNTIME_SEED_OVERRIDE: 복원 실행의 난수 씨앗을 바꿀 수 없습니다.");
   }
   const sourceBoundProject = Boolean(projectRuntimeArtifactText || savedProjectArtifactText || nominalSourceArtifactText);
+  // Without a local Native host the browser VM runs a fresh authored project itself.
+  const nativeHost = projectRuntimeArtifactText && !nativeSourceRequested ? await nativeSourceAvailable().catch(() => true) : nativeSourceRequested;
   const vmFactory = !sourceBoundProject ? null : (module) => {
     if(nominalSourceArtifactText){
       if(typeof module.DdnWasmVm?.from_nominal_source_artifact_json!=='function')throw new Error('E_NOMINAL_SOURCE_RUNTIME_MISSING');
@@ -719,7 +722,7 @@ export async function createWasmVm({
     }
     // A saved Native locator chooses a transport, never a VM permission. The
     // shared Rust/Native source owner still admits the actual project/frame.
-    if(projectRuntimeArtifactText&&(nativeSourceRequested||module.authored_project_operation?.('source_probe',JSON.stringify({artifact_json_utf8:projectRuntimeArtifactText}))==='true')){
+    if(projectRuntimeArtifactText&&(nativeSourceRequested||nativeHost&&module.authored_project_operation?.('source_probe',JSON.stringify({artifact_json_utf8:projectRuntimeArtifactText}))==='true')){
       if(typeof module.DdnWasmVm?.from_native_project_json!=='function')throw new Error('E_NATIVE_SOURCE_RUNTIME_MISSING');
       if(nativeSourceNewRun){
         if(typeof module.DdnWasmVm.from_native_project_json_for_new_run!=='function')throw new Error('E_NATIVE_SOURCE_NEW_RUN_API_MISSING');

@@ -907,12 +907,34 @@ impl ResourceValue {
         ResourceValue::Map(items)
     }
 
+    /// A 묶음 whose source names no 묶음씨. It uses the 묶음 carrier with an empty
+    /// type table, so it never becomes a 짝맞춤 on the next tick.
+    pub fn untyped_pack(fields: BTreeMap<String, ResourceValue>) -> Self {
+        ResourceValue::Record { field_types: BTreeMap::new(), fields }
+    }
+
+    pub fn is_untyped_pack(&self) -> bool {
+        matches!(self, ResourceValue::Record { field_types, fields } if field_types.is_empty() && !fields.is_empty())
+    }
+
+    /// The name and value rows of an untyped 묶음 as a 짝맞춤, for drawing code
+    /// that reads both shapes. Other values are returned unchanged.
+    pub fn pack_rows(&self) -> std::borrow::Cow<'_, ResourceValue> {
+        match self {
+            ResourceValue::Record { fields, .. } if self.is_untyped_pack() => std::borrow::Cow::Owned(
+                ResourceValue::map_from_entries(fields.iter().map(|(name, value)| ResourceMapEntry {
+                    key: ResourceValue::String(name.clone()), value: value.clone(),
+                }).collect())),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
     pub fn canon_key(&self) -> String {
         self.canon_string()
     }
 
     fn canon_string(&self) -> String {
-        enum Job<'a> { Value(&'a ResourceValue), Text(&'static str) }
+        enum Job<'a> { Value(&'a ResourceValue), Text(&'a str) }
         let mut jobs = vec![Job::Value(self)];
         let mut out = String::new();
         while let Some(job) = jobs.pop() {
@@ -933,9 +955,19 @@ impl ResourceValue {
             ResourceValue::RegisteredAtom(value) => format!("registered-atom-v1:{}:{}", hex_identity(&value.owner_registry_identity), hex_identity(&value.registered_atom_identity)),
             ResourceValue::IdentityReference(value) => format!("identity-reference-v1:{}:{}:{}:{}",hex_identity(&value.target_type_identity),hex_identity(&value.owner_space_identity),hex_identity(&value.target_identity),value.generation),
             ResourceValue::Bytes(value) => value.canonical_literal(),
+            ResourceValue::Record { fields, .. } if value.is_untyped_pack() => {
+                out.push_str("묶음{"); jobs.push(Job::Text("}"));
+                for (i, (name, item)) in fields.iter().enumerate().rev() {
+                    jobs.push(Job::Value(item));
+                    jobs.push(Job::Text("="));
+                    jobs.push(Job::Text(name));
+                    if i > 0 { jobs.push(Job::Text(", ")); }
+                }
+                continue;
+            }
             ResourceValue::Record { .. } => {
                 let mut bytes = Vec::new();
-                self.encode_canon(&mut bytes);
+                value.encode_canon(&mut bytes);
                 let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
                 format!("record-v1:{hex}")
             }

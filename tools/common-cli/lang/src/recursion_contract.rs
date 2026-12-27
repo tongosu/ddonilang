@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::ParseError;
@@ -53,6 +53,8 @@ struct Bindings {
     names: HashMap<String, Binding>,
     flow: Option<Binding>,
     integers: Facts,
+    /// Names introduced by `:=` that still stand for the value they copied.
+    copies: HashSet<String>,
 }
 
 impl Bindings {
@@ -63,6 +65,37 @@ impl Bindings {
             _ => Binding::Other,
         }
     }
+
+    /// Introduce `name`, ending any copy of that spelling in this scope.
+    fn bind(&mut self, name: String, binding: Binding) {
+        self.copies.remove(&name);
+        self.names.insert(name, binding);
+    }
+
+    /// Introduce `name := value.`. The name may be written later, so it stands
+    /// for the copied child only while `copies` says nothing writes it.
+    fn bind_copy(&mut self, name: &str, value: &Expr, copies: &Copies) {
+        let binding = self.read(value);
+        if matches!(binding, Binding::Other) || !copies.follows(name) {
+            return self.bind(name.to_owned(), Binding::Other);
+        }
+        self.names.insert(name.to_owned(), binding);
+        self.copies.insert(name.to_owned());
+    }
+}
+
+/// Which `:=` names may stand for the value they copied. A name written
+/// anywhere in the definition is dropped and the definition is read again, so
+/// a write in a later pass of a loop cannot keep earlier evidence.
+#[derive(Default)]
+struct Copies {
+    disabled: bool,
+    written: HashSet<String>,
+    found: std::cell::RefCell<HashSet<String>>,
+}
+
+impl Copies {
+    fn follows(&self, name: &str) -> bool { !self.disabled && !self.written.contains(name) }
 }
 
 struct StaticRecursion<'a> {
@@ -130,7 +163,7 @@ pub fn checked_structural_recursion(program: &CanonProgram) -> Result<Vec<Struct
                 }
             }
             let decrease = edge.decrease.as_ref().ok_or_else(|| fail(edge.span,
-                "E_RECURSION_DECREASE: 순환 호출에는 양쪽 정의의 기준 핀이 있어야 하며 실제로 고른 구조 자식만 그 자리에 넘길 수 있습니다"))?;
+                "E_RECURSION_DECREASE: 순환 호출에는 양쪽 정의의 기준 핀이 있어야 하며 실제로 고른 구조 자식만 그 자리에 넘길 수 있습니다. 갈래에서 꺼낸 이름을 그대로 넘기세요. 예: `((앞=꼬리) 길이기)`"))?;
             evidence.push(StructuralRecursionEvidence {
                 from: owner, to: edge.target, call: edge.call, span: edge.span,
                 source_pin: decrease.source_pin, target_pin: decrease.target_pin,
@@ -196,18 +229,30 @@ impl StaticRecursion<'_> {
             }
             bindings.names.insert(local_name(criterion), Binding::Criterion(criterion.id));
         }
-        let mut edges = Vec::new();
-        self.body(seed, body, bindings, &mut edges)?;
-        Ok(edges)
+        let mut copies = Copies::default();
+        loop {
+            let mut edges = Vec::new();
+            let read = self.body(seed, body, bindings.clone(), &mut edges, &copies);
+            let found = std::mem::take(&mut *copies.found.borrow_mut());
+            if !found.is_empty() {
+                copies.written.extend(found);
+            } else if read.is_ok() || copies.disabled {
+                return read.map(|()| edges);
+            } else {
+                // Keep the diagnostic that a definition without copies has.
+                copies.disabled = true;
+            }
+        }
     }
 
     fn body(
         &self, seed: &SeedDef, body: &Body, mut bindings: Bindings, edges: &mut Vec<Edge>,
+        copies: &Copies,
     ) -> Result<(), ParseError> {
         for stmt in &body.stmts {
             match stmt {
                 Stmt::Definition { name, value, reaction: None, .. } => {
-                    self.expression(seed, value, &bindings, edges)?;
+                    self.expression(seed, value, &bindings, edges, copies)?;
                     if uses_well_founded(seed) {
                         if bindings.integers.has_name(name) {
                             return Err(fail(value.span,
@@ -216,27 +261,34 @@ impl StaticRecursion<'_> {
                         let proof_value = self.integer_value(value, &bindings);
                         bindings.integers.define(name.clone(), proof_value);
                     }
-                    bindings.names.insert(name.clone(), Binding::Other);
+                    bindings.bind_copy(name, value, copies);
                 }
                 Stmt::DeclBlock { items, .. } => {
                     for item in items {
                         if let Some(value) = &item.value {
-                            self.expression(seed, value, &bindings, edges)?;
+                            self.expression(seed, value, &bindings, edges, copies)?;
                         }
-                        let binding = match (&item.kind, &item.value) {
-                            (DeclKind::Butbak, Some(value)) => bindings.read(value),
-                            _ => Binding::Other,
-                        };
                         if bindings.integers.has_name(&item.name) {
                             return Err(fail(body.span,
                                 "E_RECURSION_STATIC_WRITE: 바닥 증명에 사용한 이름을 다시 선언할 수 없습니다"));
                         }
-                        bindings.names.insert(item.name.clone(), binding);
+                        match (&item.kind, &item.value) {
+                            (DeclKind::Butbak, Some(value)) => {
+                                let binding = bindings.read(value);
+                                bindings.bind(item.name.clone(), binding);
+                            }
+                            (_, Some(value)) => bindings.bind_copy(&item.name, value, copies),
+                            _ => bindings.bind(item.name.clone(), Binding::Other),
+                        }
                     }
                 }
                 Stmt::Mutate { target, value, span, deferred: false, .. }
                 | Stmt::ResultFlow { destination: target, producer: value, span, .. } => {
                     let writable = match &target.kind {
+                        ExprKind::Var(name) if bindings.copies.contains(name) => {
+                            copies.found.borrow_mut().insert(name.clone());
+                            !bindings.integers.has_name(name)
+                        }
                         ExprKind::Var(name) => match bindings.names.get(name) {
                             Some(Binding::Other) => !bindings.integers.has_name(name),
                             None => name == &seed.canonical_name,
@@ -247,71 +299,71 @@ impl StaticRecursion<'_> {
                     if !writable {
                         return Err(fail(*span, "E_RECURSION_STATIC_WRITE: 기준이나 구조 자식의 결속이 바뀌지 않는지 확인할 수 없습니다"));
                     }
-                    self.expression(seed, value, &bindings, edges)?;
+                    self.expression(seed, value, &bindings, edges, copies)?;
                 }
-                Stmt::Return { value, .. } => self.expression(seed, value, &bindings, edges)?,
+                Stmt::Return { value, .. } => self.expression(seed, value, &bindings, edges, copies)?,
                 Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
-                    self.expression(seed, expr, &bindings, edges)?;
+                    self.expression(seed, expr, &bindings, edges, copies)?;
                 }
                 Stmt::If { condition, then_body, else_body, .. } => {
-                    self.expression(seed, condition, &bindings, edges)?;
+                    self.expression(seed, condition, &bindings, edges, copies)?;
                     let mut then_scope = bindings.clone();
                     then_scope.integers.assume(condition, true);
-                    self.body(seed, then_body, then_scope, edges)?;
+                    self.body(seed, then_body, then_scope, edges, copies)?;
                     if let Some(other) = else_body {
                         let mut else_scope = bindings.clone();
                         else_scope.integers.assume(condition, false);
-                        self.body(seed, other, else_scope, edges)?;
+                        self.body(seed, other, else_scope, edges, copies)?;
                     }
                 }
                 Stmt::Choose { branches, else_body, .. } => {
                     for branch in branches {
-                        self.expression(seed, &branch.condition, &bindings, edges)?;
-                        self.body(seed, &branch.body, bindings.clone(), edges)?;
+                        self.expression(seed, &branch.condition, &bindings, edges, copies)?;
+                        self.body(seed, &branch.body, bindings.clone(), edges, copies)?;
                     }
-                    self.body(seed, else_body, bindings.clone(), edges)?;
+                    self.body(seed, else_body, bindings.clone(), edges, copies)?;
                 }
-                Stmt::Repeat { body, .. } => self.body(seed, body, bindings.clone(), edges)?,
+                Stmt::Repeat { body, .. } => self.body(seed, body, bindings.clone(), edges, copies)?,
                 Stmt::While { condition, body, .. } => {
-                    self.expression(seed, condition, &bindings, edges)?;
-                    self.body(seed, body, bindings.clone(), edges)?;
+                    self.expression(seed, condition, &bindings, edges, copies)?;
+                    self.body(seed, body, bindings.clone(), edges, copies)?;
                 }
                 Stmt::ForEach { iterable, item, body, .. } => {
-                    self.expression(seed, iterable, &bindings, edges)?;
+                    self.expression(seed, iterable, &bindings, edges, copies)?;
                     let mut loop_bindings = bindings.clone();
                     if loop_bindings.integers.has_name(item) {
                         return Err(fail(body.span,
                             "E_RECURSION_STATIC_WRITE: 바닥 증명에 사용한 이름과 되풀이 이름이 겹칩니다"));
                     }
-                    loop_bindings.names.insert(item.clone(), Binding::Other);
-                    self.body(seed, body, loop_bindings, edges)?;
+                    loop_bindings.bind(item.clone(), Binding::Other);
+                    self.body(seed, body, loop_bindings, edges, copies)?;
                 }
                 Stmt::RequiredBlock { body, single: false, .. } => {
-                    self.body(seed, body, bindings.clone(), edges)?;
+                    self.body(seed, body, bindings.clone(), edges, copies)?;
                 }
                 Stmt::Try { action, body, .. } => {
-                    self.expression(seed, action, &bindings, edges)?;
+                    self.expression(seed, action, &bindings, edges, copies)?;
                     let mut trial_bindings = bindings.clone();
                     if trial_bindings.integers.has_name("그것") {
                         return Err(fail(body.span,
                             "E_RECURSION_STATIC_WRITE: 바닥 증명에 사용한 이름과 그것이 겹칩니다"));
                     }
-                    trial_bindings.names.insert("그것".into(), Binding::Other);
-                    self.body(seed, body, trial_bindings, edges)?;
+                    trial_bindings.bind("그것".into(), Binding::Other);
+                    self.body(seed, body, trial_bindings, edges, copies)?;
                 }
                 Stmt::Contract { condition, then_body, else_body, .. } => {
-                    self.expression(seed, condition, &bindings, edges)?;
-                    self.body(seed, else_body, bindings.clone(), edges)?;
+                    self.expression(seed, condition, &bindings, edges, copies)?;
+                    self.body(seed, else_body, bindings.clone(), edges, copies)?;
                     if let Some(body) = then_body {
-                        self.body(seed, body, bindings.clone(), edges)?;
+                        self.body(seed, body, bindings.clone(), edges, copies)?;
                     }
                 }
                 Stmt::Guard { condition, body, .. } => {
-                    self.expression(seed, condition, &bindings, edges)?;
-                    self.body(seed, body, bindings.clone(), edges)?;
+                    self.expression(seed, condition, &bindings, edges, copies)?;
+                    self.body(seed, body, bindings.clone(), edges, copies)?;
                 }
                 Stmt::SumMatch { subject, arms, default_body, .. } => {
-                    self.expression(seed, subject, &bindings, edges)?;
+                    self.expression(seed, subject, &bindings, edges, copies)?;
                     for arm in arms {
                         let mut branch_bindings = bindings.clone();
                         for binder in &arm.binder {
@@ -320,12 +372,12 @@ impl StaticRecursion<'_> {
                                 return Err(fail(arm.body.span,
                                     "E_RECURSION_STATIC_WRITE: 바닥 증명에 사용한 이름과 갈래 이름이 겹칩니다"));
                             }
-                            branch_bindings.names.insert(binder.pin.clone(), binding);
+                            branch_bindings.bind(binder.pin.clone(), binding);
                         }
-                        self.body(seed, &arm.body, branch_bindings, edges)?;
+                        self.body(seed, &arm.body, branch_bindings, edges, copies)?;
                     }
                     if let Some(other) = default_body {
-                        self.body(seed, other, bindings.clone(), edges)?;
+                        self.body(seed, other, bindings.clone(), edges, copies)?;
                     }
                 }
                 Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}
@@ -365,6 +417,7 @@ impl StaticRecursion<'_> {
 
     fn expression(
         &self, seed: &SeedDef, expr: &Expr, bindings: &Bindings, edges: &mut Vec<Edge>,
+        copies: &Copies,
     ) -> Result<(), ParseError> {
         match &expr.kind {
             ExprKind::Var(_) | ExprKind::Literal(_) => {}
@@ -373,51 +426,51 @@ impl StaticRecursion<'_> {
                 let mut scoped = bindings.clone();
                 scoped.flow = None;
                 for stage in stages {
-                    self.expression(seed, stage, &scoped, edges)?;
+                    self.expression(seed, stage, &scoped, edges, copies)?;
                     // Only an actual binding read carries decrease evidence.
                     // A computed stage may replace the runtime flow value.
                     scoped.flow = Some(scoped.read(stage));
                 }
             }
             ExprKind::Infix { left, right, .. } => {
-                self.expression(seed, left, bindings, edges)?;
-                self.expression(seed, right, bindings, edges)?;
+                self.expression(seed, left, bindings, edges, copies)?;
+                self.expression(seed, right, bindings, edges, copies)?;
             }
-            ExprKind::FieldAccess { target, .. } => self.expression(seed, target, bindings, edges)?,
+            ExprKind::FieldAccess { target, .. } => self.expression(seed, target, bindings, edges, copies)?,
             ExprKind::SelectionPlace { target, index } => {
-                self.expression(seed, target, bindings, edges)?;
-                self.expression(seed, index, bindings, edges)?;
+                self.expression(seed, target, bindings, edges, copies)?;
+                self.expression(seed, index, bindings, edges, copies)?;
             }
             ExprKind::MultiAxisSelection(selection) => {
                 for child in selection.children() {
-                    self.expression(seed, child, bindings, edges)?;
+                    self.expression(seed, child, bindings, edges, copies)?;
                 }
             }
             ExprKind::CollectionConstructor { elements } | ExprKind::TupleConstructor { elements } => {
                 for element in elements {
-                    self.expression(seed, element, bindings, edges)?;
+                    self.expression(seed, element, bindings, edges, copies)?;
                 }
             }
             ExprKind::Pack { fields } => {
                 for (_, value) in fields {
-                    self.expression(seed, value, bindings, edges)?;
+                    self.expression(seed, value, bindings, edges, copies)?;
                 }
             }
-            ExprKind::Suffix { value, .. } => self.expression(seed, value, bindings, edges)?,
+            ExprKind::Suffix { value, .. } => self.expression(seed, value, bindings, edges, copies)?,
             ExprKind::SumBranchValue { payload, .. } => {
                 for field in payload {
-                    self.expression(seed, &field.value, bindings, edges)?;
+                    self.expression(seed, &field.value, bindings, edges, copies)?;
                 }
             }
             ExprKind::ProductConstruction { fields, .. } => {
                 for field in fields {
-                    self.expression(seed, &field.expr, bindings, edges)?;
+                    self.expression(seed, &field.expr, bindings, edges, copies)?;
                 }
             }
-            ExprKind::Tensor(provider) => self.expression(seed, provider.input(), bindings, edges)?,
+            ExprKind::Tensor(provider) => self.expression(seed, provider.input(), bindings, edges, copies)?,
             ExprKind::Call { args, func } => {
                 for arg in args {
-                    self.expression(seed, &arg.expr, bindings, edges)?;
+                    self.expression(seed, &arg.expr, bindings, edges, copies)?;
                 }
                 if uses_well_founded(seed) && self.builtin_integer_cast(expr, func, args, bindings) {
                     return Ok(());
@@ -435,7 +488,7 @@ impl StaticRecursion<'_> {
                 let ExprKind::Thunk(body) = &thunk.kind else {
                     return Err(fail(expr.span, "E_RECURSION_STATIC_EXPRESSION: 실행할 묶음의 본문을 확인할 수 없습니다"));
                 };
-                self.body(seed, body, bindings.clone(), edges)?;
+                self.body(seed, body, bindings.clone(), edges, copies)?;
             }
             _ => return Err(fail(expr.span,
                 "E_RECURSION_STATIC_EXPRESSION: 이 식 형태의 모든 호출과 기준 결속을 아직 검사할 수 없습니다")),
@@ -618,7 +671,7 @@ mod tests {
     fn rd439_descendant_proof_respects_lexical_shadowing() {
         let original = "목록꼴.$붙임(꼬리)이면 { 길이다 <- 1 + ((앞=꼬리) 길이기). }.";
         let blocked = [
-            CHILD.replace(original, "목록꼴.$붙임(꼬리)이면 { { 참 }이면 { 꼬리:목록꼴 := 앞. 길이다 <- 1 + ((앞=꼬리) 길이기). } 아니면 { 길이다 <- 0. }. }."),
+            CHILD.replace(original, "목록꼴.$붙임(꼬리)이면 { (참)이면 { 꼬리:목록꼴 := 앞. 길이다 <- 1 + ((앞=꼬리) 길이기). } 아니면 { 길이다 <- 0. }. }."),
             CHILD.replace(original, "목록꼴.$붙임(꼬리)이면 { 꼬리 <- 앞. 길이다 <- 1 + ((앞=꼬리) 길이기). }."),
         ];
         for source in blocked {
@@ -631,7 +684,7 @@ mod tests {
     fn rd439_pure_child_copy_preserves_the_original_pattern_binder() {
         let source = CHILD.replace(
             "길이다 <- 1 + ((앞=꼬리) 길이기).",
-            "채비 { 복사:목록꼴 = 꼬리. }. 길이다 <- 1 + ((앞=복사) 길이기).",
+            "채비 { 복사:목록꼴 := 꼬리. }. 길이다 <- 1 + ((앞=복사) 길이기).",
         );
         let parsed = parse_v25(&source, "copy.ddn").unwrap();
         let evidence = checked_structural_recursion(&parsed).unwrap();
@@ -640,9 +693,34 @@ mod tests {
             panic!("sum match");
         };
         assert_eq!(evidence[0].child_binder(), arms[1].binder[0].id);
-        let same = source.replace("채비 { 복사:목록꼴 = 꼬리. }.", "채비 { 복사:목록꼴 = 앞. }.");
+        let same = source.replace("채비 { 복사:목록꼴 := 꼬리. }.", "채비 { 복사:목록꼴 := 앞. }.");
         let error = parse_v25(&same, "same-copy.ddn").unwrap_err();
         assert!(error.message.contains("E_RECURSION_DECREASE"), "{error:?}");
+    }
+
+    #[test]
+    fn a_copied_child_counts_only_while_nothing_writes_its_name() {
+        let with = |body: &str| CHILD.replace("길이다 <- 1 + ((앞=꼬리) 길이기).", body);
+        for body in [
+            "복사:목록꼴 := 꼬리. 길이다 <- 1 + ((앞=복사) 길이기).",
+            "채비 { 복사 := 꼬리. }. 길이다 <- 1 + ((앞=복사) 길이기).",
+            "복사:목록꼴 := 꼬리. 둘째:목록꼴 := 복사. 길이다 <- 1 + ((앞=둘째) 길이기).",
+            // The written name is not the one handed to the call.
+            "복사:목록꼴 := 꼬리. 다른:목록꼴 := 꼬리. 다른 <- 앞. 길이다 <- 1 + ((앞=복사) 길이기).",
+        ] {
+            parse_v25(&with(body), "copy.ddn").unwrap_or_else(|error| panic!("{body}\n{}", error.message));
+        }
+        for body in [
+            "복사:목록꼴 := 앞. 길이다 <- 1 + ((앞=복사) 길이기).",
+            "복사:목록꼴 := 꼬리. 복사 <- 앞. 길이다 <- 1 + ((앞=복사) 길이기).",
+            "복사:목록꼴 := 꼬리. (참)이면 { 복사 <- 앞. }. 길이다 <- 1 + ((앞=복사) 길이기).",
+            // The first pass of the loop hands over the child, the second does not.
+            "복사:목록꼴 := 꼬리. 길이다 <- 0. (하나) 차림[1, 2]에 대해 { 길이다 <- 길이다 + ((앞=복사) 길이기). 복사 <- 앞. }.",
+            "복사:목록꼴 := 꼬리. 둘째:목록꼴 := 복사. 길이다 <- 0. (하나) 차림[1, 2]에 대해 { 길이다 <- 길이다 + ((앞=둘째) 길이기). 둘째 <- 앞. }.",
+        ] {
+            let error = parse_v25(&with(body), "copy.ddn").err().unwrap_or_else(|| panic!("accepted: {body}"));
+            assert!(error.message.contains("E_RECURSION_DECREASE"), "{body}\n{}", error.message);
+        }
     }
 
     #[test]

@@ -44,8 +44,8 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
       <label>실험 A <select data-notebook="saved-A"><option value="">내 작업에서 선택</option></select></label>
       <label>실험 B <select data-notebook="saved-B"><option value="">내 작업에서 선택</option></select></label>
       <button type="button" data-notebook="pair-open">두 저장 원문 열기</button>
-      <button type="button" data-notebook="recompute-A">A 명시 재계산</button>
-      <button type="button" data-notebook="recompute-B">B 명시 재계산</button>
+      <button type="button" data-notebook="recompute-A">A 다시 셈하기</button>
+      <button type="button" data-notebook="recompute-B">B 다시 셈하기</button>
     </fieldset>`;
   const element = name => root.querySelector(`[data-notebook="${name}"]`);
   const equationRoot = element('equation');
@@ -282,7 +282,7 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
     const candidate=createNotebookReproductionPair({runtimeBridge});
     try {await candidate.open(receipts);} catch(error) {candidate.dispose();throw error;}
     pair?.dispose();pair=candidate;pairViews={A:null,B:null};pairSampleIndex=null;model.reopened();retainObservations(true);
-  },'두 원문 재열기 완료 · 각각 명시 재계산 필요'));
+  },'두 원문을 다시 열었어요 · 저마다 다시 셈하기를 누르세요'));
   for(const slot of ['A','B'])element(`recompute-${slot}`).addEventListener('click',()=>action(async()=>{
     pairViews[slot]=null;retainObservations();
     const raw=pair.snapshot().experiments[slot].sourceProjectText;
@@ -297,7 +297,7 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
       if(!support.supported)throw new Error(support.reason);
     }
     pairViews[slot]=view;retainObservations();
-  },`${slot} 명시 재계산 완료 · 새 결과`));
+  },`${slot} 다시 셈했어요 · 새 결과`));
   root.addEventListener('change', event => {
     if (!event.target.matches('[data-notebook-sample]')) return;
     if (ioBusy || model?.snapshot().busy) return;

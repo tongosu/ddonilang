@@ -606,7 +606,7 @@ impl ManipulationSession {
         if expected.is_some_and(|value| value != &frame) {
             return Err(error(
                 "E_MANIPULATION_WORLD_MISMATCH",
-                "재생 입력·세계 해시가 다릅니다",
+                "재생 입력·세계 해시가 다릅니다. 난수(`무작위`)를 쓰는 작품이라면 난수를 정하는 방법이 다른 이전 판에서 만든 기록일 수 있습니다. 그 기록은 만든 판에서 열어 주세요",
             ));
         }
         let observations = crate::deterministic_debug::public_observation_events_json(
@@ -745,7 +745,7 @@ pub fn replay_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SOURCE: &str = "(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { { 사건목록.채널 == \"수\" }이면 { 값 <- 사건목록.수값. } 아니면 { 위치 <- 사건목록.좌표값. }. }. }.";
+    const SOURCE: &str = "(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { (사건목록.채널 == \"수\")이면 { 값 <- 사건목록.수값. } 아니면 { 위치 <- 사건목록.좌표값. }. }. }.";
     fn range() -> ValueDomain {
         ValueDomain {
             unit: "1".into(),

@@ -60,7 +60,7 @@ pub fn execute_currentline_with_supported_profile(
     let new_output = output_lines(&summary).strip_prefix(previous_output).ok_or_else(|| {
         CurrentlineWorkflowError::input("E_CURRENTLINE_HISTORY_CHANGED: 이전 출력이 달라집니다. 전체 실행을 사용하세요.")
     })?.to_vec();
-    let stdout = currentline_stdout(&new_output, previous_output.len(), &human_overrides);
+    let stdout = currentline_stdout(&new_output, previous_output.len(), &human_overrides, &summary["output_display"]);
     let human_output_display = if human_overrides.is_empty() {
         None
     } else {
@@ -97,14 +97,19 @@ fn output_lines(summary: &JsonValue) -> &[JsonValue] {
 fn currentline_stdout(
     lines: &[JsonValue], previous_count: usize,
     overrides: &std::collections::BTreeMap<i64, String>,
+    display: &JsonValue,
 ) -> String {
+    let display = (display["schema"] == "ddn.output-display.v1").then(|| &display["texts"]);
     let mut output = lines
         .iter()
         .enumerate()
         .filter_map(|(index, value)| {
             let text = value.as_str()?;
             let line = i64::try_from(previous_count + index + 1).ok();
-            Some(line.and_then(|line| overrides.get(&line)).map_or(text, String::as_str))
+            // Same order as `실행`: spoken exact text, display text, stored text.
+            Some(line.and_then(|line| overrides.get(&line)).map(String::as_str)
+                .or_else(|| display.and_then(|texts| texts[previous_count + index].as_str()))
+                .unwrap_or(text))
         })
         .collect::<Vec<_>>()
         .join("\n");

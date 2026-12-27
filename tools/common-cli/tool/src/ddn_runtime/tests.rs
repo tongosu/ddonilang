@@ -1,5 +1,200 @@
 
     use super::*;
+
+    #[test]
+    fn completed_range_record_assertion_survive_one_or_many_work_slices() {
+        let prefix = r#"
+            (처음:바른수) 더하기:바른수:셈씨 := {
+                (항목) 차림[1,2,3]에 대해 {
+                    길잇값:바른수 := ((("abcdefgh", 20) 되풀이하기) 코드점수).
+                }.
+                더하기 <- 처음 + 3.
+            }.
+        "#;
+        let cases = [
+            "범위값 := (시작=8, 끝앞=0, 간격=-2) 범위짓기. ((처음=1) 더하기) 보여주기. 범위값 보여주기.",
+            "(짝:(바른수,바른수), 수:바른수) 포장:묶음씨 := {}. 포장값 := (짝=(1,2), 수=7) 포장. ((처음=1) 더하기) 보여주기. 포장값.짝 보여주기.",
+            "판정 := 세움{ { 1 >= 0 }인것 바탕으로(물림) 아니면 { 없음. }. }. ((처음=1) 더하기) 보여주기. 판정 보여주기.",
+        ];
+        for body in cases {
+            let source = format!("{prefix}\n{body}");
+            let program = DdnProgram::from_v25_source(&source, "paused-completed-values.ddn").unwrap();
+            let world = NuriWorld::new();
+            let input = empty_input();
+            let defaults = HashMap::new();
+            let mut whole = DdnRunner::new(program.clone(), DEFAULT_UPDATE_NAME);
+            let reference = whole.run_update(&world, &input, &defaults).unwrap();
+            assert_eq!(whole.ordinary_slice_budget.as_ref().unwrap().renewals(), 0);
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 30, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut sliced = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_standard_resource_limits(limits);
+            let resumed = sliced.run_update(&world, &input, &defaults).unwrap();
+            assert!(sliced.ordinary_slice_budget.as_ref().unwrap().renewals() > 1, "{body}");
+            assert_eq!(reference.work_cost.cost_table, resumed.work_cost.cost_table);
+            assert_eq!(reference.work_cost.counters, resumed.work_cost.counters);
+            assert_eq!(reference.display_outputs, resumed.display_outputs);
+            assert_eq!(format!("{:?}", reference.patch.ops), format!("{:?}", resumed.patch.ops));
+        }
+    }
+    #[test]
+    fn registered_pause_value_requires_the_actual_source_catalog() {
+        use super::paused_view::PausedViewSource;
+        use super::value_bridge::save_paused_runtime_value;
+        let source = "명찰:이름씨 := { 이름:글. }. ((이름=\"철수\")인 명찰) 보여주기.";
+        let mut program = DdnProgram::from_v25_source(source, "registered-source.ddn").unwrap();
+        program.prepare_temporary_source_execution().unwrap();
+        let expression = program.program.root_stmts.iter().find_map(|statement| match statement {
+            Stmt::Show { expr, .. } => Some(expr),
+            _ => None,
+        }).expect("actual source-owned constructor");
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let mut context = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+        let value = context.eval_expr(&mut ValueBindings::default(), expression).unwrap();
+        assert!(matches!(value, Value::NominalValueV1(_)));
+        let saved = save_paused_runtime_value(&value).unwrap();
+        let owner = PausedViewSource { program: Some(&program), ordinary: false, assets: None, subject: None };
+        assert_eq!(owner.restore(&saved).unwrap(), value);
+        assert!(PausedViewSource::default().restore(&saved).is_err());
+        let mut other = DdnProgram::from_v25_source(
+            "명찰:이름씨 := { 번호:바른수. }. 표 := (번호=3)인 명찰.", "registered-source.ddn",
+        ).unwrap();
+        other.prepare_temporary_source_execution().unwrap();
+        let foreign = PausedViewSource { program: Some(&other), ordinary: false, assets: None, subject: None };
+        assert!(foreign.restore(&saved).is_err());
+    }
+
+    #[test]
+    fn registered_values_without_subjects_survive_work_slice_handoffs() {
+        let prefix = r#"
+            명찰:이름씨 := { 이름:글. }.
+            (명찰값:명찰) 포장:묶음씨 := {}.
+            (처음:바른수) 더하기:바른수:셈씨 := {
+                (항목) 차림[1,2,3]에 대해 {
+                    길잇값:바른수 := ((("abcdefgh", 20) 되풀이하기) 코드점수).
+                }.
+                더하기 <- 처음 + 3.
+            }.
+        "#;
+        let cases = [
+            "표:명찰 := (이름=\"철수\")인 명찰. ((처음=1) 더하기) 보여주기. 표.이름 보여주기.",
+            "매마디:움직씨 := { 표:명찰 := (이름=\"철수\")인 명찰. 묶음 := (명찰값=표) 포장. ((처음=1) 더하기) 보여주기. 묶음.명찰값.이름 보여주기. }.",
+            "매마디:움직씨 := { 이름표 := #철수. ((처음=1) 더하기) 보여주기. 이름표 보여주기. }.",
+        ];
+        for body in cases {
+            let source = format!("{prefix}\n{body}");
+            let mut program = DdnProgram::from_v25_source(&source, "registered-slice.ddn").unwrap();
+            program.prepare_temporary_source_execution().unwrap();
+            assert!(program.temporary_subject_bootstrap.is_none());
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = empty_input();
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let reference = DdnRunner::new(program.clone(), DEFAULT_UPDATE_NAME).run_update(&world, &input, &defaults).unwrap();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 30, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut sliced = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_standard_resource_limits(limits);
+            let mut pauses = 0;
+            let output = loop {
+                if let Some(candidate) = sliced.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    break sliced.commit_prepared_update(candidate, None).unwrap();
+                }
+                pauses += 1;
+                assert!(pauses < 300);
+                assert_eq!(world.state_hash(), parent);
+            };
+            assert!(pauses > 1);
+            assert_eq!(reference.display_outputs, output.display_outputs);
+            assert_eq!(reference.work_cost.cost_table, output.work_cost.cost_table);
+            assert_eq!(reference.work_cost.counters, output.work_cost.counters);
+            assert_eq!(format!("{:?}", reference.patch.ops), format!("{:?}", output.patch.ops));
+        }
+    }
+
+    #[test]
+    fn subject_frozen_view_and_retirement_survive_work_slice_handoffs() {
+        let prefix = r#"
+            병사:임자 := { 이름:글. }.
+            (처음:바른수) 더하기:바른수:셈씨 := {
+                (항목) 차림[1,2,3]에 대해 {
+                    길잇값:바른수 := ((("abcdefgh", 20) 되풀이하기) 코드점수).
+                }.
+                더하기 <- 처음 + 3.
+            }.
+        "#;
+        for retire in ["", "(대상=표적) 폐기하기."] {
+            let source = format!(r#"{prefix}
+                매마디:움직씨 := {{
+                    철수:병사 := (이름="철수")인 병사.
+                    표적:(병사)가리킴 := 철수 가리키기.
+                    읽은것:(병사,가리킴안됨)맺음 := 표적 읽기.
+                    {retire}
+                    읽은것에 따라 {{
+                        (병사,가리킴안됨)맺음.$잘됨(값)이면 {{ ((처음=1) 더하기) 보여주기. 값.이름 보여주기. }}.
+                        (병사,가리킴안됨)맺음.$안됨(까닭)이면 {{ "실패" 보여주기. }}.
+                    }}.
+                }}.
+            "#);
+            let mut program = DdnProgram::from_v25_source(&source, "subject-slice.ddn").unwrap();
+            program.prepare_temporary_source_execution().unwrap();
+            let world = NuriWorld::new();
+            let parent = world.state_hash();
+            let input = empty_input();
+            let defaults = HashMap::new();
+            let parameters = BTreeMap::new();
+            let reference = DdnRunner::new(program.clone(), DEFAULT_UPDATE_NAME).run_update(&world, &input, &defaults).unwrap();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 30, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut sliced = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_standard_resource_limits(limits);
+            let mut pauses = 0;
+            let output = loop {
+                if let Some(candidate) = sliced.poll_ordinary_update_for_host(&world, &input, &defaults, &parameters).unwrap() {
+                    break sliced.commit_prepared_update(candidate, None).unwrap();
+                }
+                pauses += 1;
+                assert!(pauses < 300);
+                assert_eq!(world.state_hash(), parent);
+            };
+            assert!(pauses > 1);
+            assert_eq!(reference.display_outputs, output.display_outputs);
+            assert_eq!(reference.work_cost.cost_table, output.work_cost.cost_table);
+            assert_eq!(reference.work_cost.counters, output.work_cost.counters);
+            assert_eq!(format!("{:?}", reference.patch.ops), format!("{:?}", output.patch.ops));
+        }
+    }
+
+    #[test]
+    fn source_provider_reference_survives_one_or_many_work_slices() {
+        let prefix = r#"
+            (처음:바른수) 더하기:바른수:셈씨 := {
+                (항목) 차림[1,2,3]에 대해 {
+                    길잇값:바른수 := ((("abcdefgh", 20) 되풀이하기) 코드점수).
+                }.
+                더하기 <- 처음 + 3.
+            }.
+        "#;
+        let cases = [
+            "((고정본=(() 원문고정본.현재), 자리=((처음=1) 더하기)) 원문고정본.바이트) 보여주기.",
+            "((자리=((처음=1) 더하기), 고정본=(() 원문고정본.현재)) 원문고정본.바이트) 보여주기.",
+            "((고정본=(() 원문고정본.현재)) 원문고정본.바이트길이) 보여주기. ((처음=1) 더하기) 보여주기.",
+        ];
+        for body in cases {
+            let source = format!("{prefix}\n{body}");
+            let program = DdnProgram::from_v25_source(&source, "source-provider-slice.ddn").unwrap();
+            let world = NuriWorld::new();
+            let input = empty_input();
+            let defaults = HashMap::new();
+            let mut whole = DdnRunner::new(program.clone(), DEFAULT_UPDATE_NAME);
+            let reference = whole.run_update(&world, &input, &defaults).unwrap();
+            let limits = StandardResourceLimitsV1 { slice_work_cost: 30, ..StandardResourceLimitsV1::CANDIDATE };
+            let mut sliced = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_standard_resource_limits(limits);
+            let resumed = sliced.run_update(&world, &input, &defaults).unwrap();
+            assert!(sliced.ordinary_slice_budget.as_ref().unwrap().renewals() > 1, "{body}");
+            assert_eq!(reference.work_cost.cost_table, resumed.work_cost.cost_table);
+            assert_eq!(reference.work_cost.counters, resumed.work_cost.counters);
+            assert_eq!(reference.display_outputs, resumed.display_outputs);
+            assert_eq!(format!("{:?}", reference.patch.ops), format!("{:?}", resumed.patch.ops));
+        }
+    }
+
     #[test]
     fn equation_inputs_same_helper_checks_both_sides_and_constants() {
         let helper=include_str!("../../tests/fixtures/lib/tool/student_equation_helper.ddn");
@@ -70,7 +265,7 @@
         let output=reopened.run_update(&restored,&empty_input(),&HashMap::new()).unwrap();
         assert!(output.display_outputs.last().unwrap().text.contains("값=1/3"));
         let value=world.world().get_resource_value("결과").unwrap();
-        let unrelated=SavedTupleRestorePlan{plan:crate::tuple_saved_type_plan::TupleSavedTypePlan::default()};
+        let unrelated=SavedTupleRestorePlan{plan:crate::tuple_saved_type_plan::TupleSavedTypePlan::default(),source_records:Vec::new()};
         assert!(unrelated.admit_resource("결과",&value).is_err());
         let mut altered=equation_saved_value::decode(&value).unwrap();
         let Value::Pack(fields)=&mut altered else{panic!("result")};
@@ -106,7 +301,7 @@
     const EXACT_FORMULA_STUDENT_HELPER:&str=r#"
 (관계:묶음~을) 풀어검산하다{풀어검산하기}:묶음:셈씨 := {
     결과 := (관계) 방정식풀기.
-    { 결과.__풀이결과종류 == "성공" }이면 {
+    (결과.__풀이결과종류 == "성공")이면 {
         확인 := (관계.왼쪽 해서 (x=결과.값) 풀기) == (관계.오른쪽 해서 () 풀기).
         풀어검산하다 <- (풀이: 결과, 검산: 확인).
     } 아니면 {
@@ -126,6 +321,99 @@
             let text=&output.display_outputs.last().unwrap().text;
             assert!(text.contains("검산: 참"),"{text}");
             assert!(text.contains(&format!("값={answer}")),"{text}");
+        }
+    }
+    #[test]
+    fn a_formula_takes_an_exact_number() {
+        let run = |body: &str| DdnProgram::from_v25_source(body, "exact-number-formula.ddn").map_err(|error| error.to_string())
+            .and_then(|program| DdnRunner::new(program, DEFAULT_UPDATE_NAME)
+                .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).map_err(|error| format!("{error:?}")))
+            .map(|output| output.display_outputs.last().unwrap().text.trim_end_matches("/1").to_string());
+        for (body, expected) in [
+            ("((x=((2) 제곱근)) 수식{x + 1}) 보여주기.", "1 + √(2)"),
+            ("((x=((4) 제곱근)) 수식{x + 1}) 보여주기.", "3"),
+            ("((x=((2) 제곱근)) 수식{x^2}) 보여주기.", "2"),
+            ("((x=((2) 제곱근), y=((8) 제곱근)) 수식{x * y}) 보여주기.", "4"),
+            ("((x=((2) 제곱근)) 수식{round(x)}) 보여주기.", "1"),
+            ("((x=(0 - ((2) 제곱근))) 수식{abs(x)}) 보여주기.", "√(2)"),
+            ("ㄱ:정확수 := 3. ((x=ㄱ) 수식{x/2}) 보여주기.", "3/2"),
+            ("((x=5) 수식{abs(x)/7}) 보여주기.", "5/7"),
+            ("((x=(1 - ((2) 제곱근))) 수식{abs(x)}) 보여주기.", "-1 + √(2)"),
+            ("((2 - ((2) 제곱근)) 절댓값) 보여주기.", "2 - √(2)"),
+            ("((x=((4) 제곱근), y=2) 수식{sqrt(x*y)}) 보여주기.", "2"),
+        ] { assert_eq!(run(body).as_deref(), Ok(expected), "{body}"); }
+        assert!(run("((x=((2) 제곱근)) 수식{x^x}) 보여주기.").unwrap_err().contains("셈수로"));
+        assert!(run("((x=((2) 제곱근), y=1/3) 수식{sin(x)*y}) 보여주기.").unwrap_err().contains("셈수로"));
+    }
+
+    #[test]
+    fn a_long_integer_literal_fits_an_exact_place() {
+        for (body, expected) in [
+            ("ㄱ:정확수 := 3000000000. ㄱ 보여주기.", "3000000000"),
+            ("ㄱ:정확수 := 1. ㄱ <- 3000000000. ㄱ 보여주기.", "3000000000"),
+            ("(ㄱ:정확수) 두배:정확수:셈씨 := { 두배 <- ㄱ * 2. }. ((ㄱ=3000000000) 두배) 보여주기.", "6000000000"),
+            ("(ㄱ:정확수) 두배:정확수:셈씨 := { 두배 <- ㄱ * 2. }. ((ㄱ=3000000000/7) 두배) 보여주기.", "6000000000/7"),
+            ("(ㄱ:정확수) 두배:정확수:셈씨 := { 두배 <- ㄱ * 2. }. ((ㄱ=(0 - 2147483648)) 두배) 보여주기.", "-4294967296"),
+        ] {
+            let program = DdnProgram::from_v25_source(body, "long-integer.ddn").unwrap_or_else(|error| panic!("{body}: {error}"));
+            let output = DdnRunner::new(program, DEFAULT_UPDATE_NAME)
+                .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap_or_else(|error| panic!("{body}: {error}"));
+            assert_eq!(output.display_outputs.last().unwrap().text.trim_end_matches("/1"), expected, "{body}");
+        }
+        // A long integer is still not a 셈수.
+        assert!(DdnProgram::from_v25_source("ㄱ:셈수 := 3000000000. ㄱ 보여주기.", "long-integer.ddn").is_err()
+            || DdnRunner::new(DdnProgram::from_v25_source("ㄱ:셈수 := 3000000000. ㄱ 보여주기.", "long-integer.ddn").unwrap(), DEFAULT_UPDATE_NAME)
+                .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn formula_of_known_exact_inputs_answers_exactly() {
+        for (body,expected) in [
+            ("((x=10) 수식{x*0.1}) 보여주기.","1/1"),
+            ("((x=1000000000) 수식{x*0.1}) 보여주기.","100000000/1"),
+            ("((x=2) 수식{x/5}) 보여주기.","2/5"),
+            ("((x=1) 수식{x/3}) 보여주기.","1/3"),
+            ("((x=2, y=0.1) 수식{x*y}) 보여주기.","1/5"),
+            ("ㄱ := 3. ((x=ㄱ) 수식{x*0.1}) 보여주기.","3/10"),
+            ("ㄱ := 3. ㄴ <- ((x=ㄱ) 수식{x/7}). ㄴ 보여주기.","3/7"),
+            // The written formula decides the kind, whatever the value is.
+            ("((x=3) 수식{x/2}) 보여주기.","3/2"),
+            ("ㄴ <- ((x=3) 수식{x*2}). ㄴ 보여주기.","6"),
+            ("ㄴ <- 차림[((x=3) 수식{x/2})]. ㄴ 보여주기.","차림[3/2]"),
+            ("ㄴ <- 차림[((x=3) 수식{x*0.1}), 1]. ㄴ 보여주기.","차림[3/10, 1/1]"),
+            ("ㄴ <- (() 수식{3/2}). ㄴ 보여주기.","3/2"),
+            ("ㄴ <- (((x=3) 수식{x/2}) 절댓값). ㄴ 보여주기.","3/2"),
+            ("ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ) 수식{x*2}) 보여주기.","3/1"),
+            ("ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ) 수식{sqrt(x)}) 보여주기.","1.224745"),
+            ("ㄱ:수 := 3. ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ, z=ㄱ) 수식{x*z}) 보여주기.","4.5"),
+            ("ㅅ := 수식{x*0.1}. (ㅅ 해서 (x=10) 풀기) 보여주기.","1/1"),
+            ("ㅅ := 수식{x/2}. ㄴ <- (ㅅ 해서 (x=3) 풀기). ㄴ 보여주기.","3/2"),
+            ("ㅅ := 수식{x/7}. ㄴ <- (ㅅ 해서 (x=3) 풀기). ㄴ 보여주기.","3/7"),
+            ("ㄴ := 1. (((x=3) 수식{x*0.1}, ㄴ) 최댓값) 보여주기.","1/1"),
+            ("ㄴ <- (((x=3) 수식{x/2}), 1) 최댓값. ㄴ 보여주기.","3/2"),
+            ("ㄴ := 차림[1]. ㄴ <- (ㄴ, ((x=3) 수식{x/2})) 추가. ㄴ 보여주기.","차림[1/1, 3/2]"),
+            ("(참)이면 { ㄴ <- ((x=3) 수식{x*2}). } 아니면 { ㄴ <- ((x=3) 수식{x/2}). }. ㄴ 보여주기.","6/1"),
+            ("ㄴ <- ((x=3) 수식{x*2}). ㄴ <- ((x=3) 수식{x/2}). ㄴ 보여주기.","3/2"),
+            ("ㄴ := 1. (((x=30) 수식{x*0.1}, ㄴ) 최솟값) 보여주기.","1/1"),
+            ("(참)이면 { ㄴ <- ((x=3) 수식{x/2}). } 아니면 { ㄴ <- 1. }. ㄴ 보여주기.","3/2"),
+            ("(거짓)이면 { ㄴ <- ((x=3) 수식{x/2}). } 아니면 { ㄴ <- 0.5. }. ㄴ 보여주기.","1/2"),
+            ("(((x=3) 수식{x/7}, 1) 최솟값) 보여주기.","3/7"),
+            ("ㄱ := ((x=3) 수식{x/7}). ㄴ := ((x=3) 수식{x*2}). (ㄱ < ㄴ) 보여주기.","참"),
+            ("ㄱ := ((x=3) 수식{x*0.1}). ㄴ := ((x=6) 수식{x*0.05}). (ㄱ == ㄴ) 보여주기.","참"),
+            ("ㄱ := ((x=1) 수식{x/3}). ㄴ := ((x=3333333333) 수식{x/10000000000}). (ㄱ > ㄴ) 보여주기.","참"),
+            ("((x=3) 수식{x*2}) 보여주기.","6"),
+            ("((x=4) 수식{sqrt(x)/2}) 보여주기.","1"),
+            ("((x=-9) 수식{pow(0.1, x)}) 보여주기.","1000000000/1"),
+            ("((x=2291) 수식{x % 0.1}) 보여주기.","0/1"),
+            ("((x=2, y=3) 수식{pow(x, y)}) 보여주기.","8/1"),
+            ("((x=4) 수식{pow(x, 0.5)}) 보여주기.","2"),
+            // An approximate input keeps its approximate arithmetic.
+            ("ㄱ:수 := 3. ((x=ㄱ) 수식{x*0.1}) 보여주기.","0.3"),
+        ] {
+            let program=DdnProgram::from_v25_source(body,"exact-formula-known.ddn").unwrap_or_else(|error|panic!("{body}: {error}"));
+            let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME)
+                .run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap_or_else(|error|panic!("{body}: {error}"));
+            assert_eq!(output.display_outputs.last().unwrap().text,expected,"{body}");
         }
     }
     #[test]
@@ -168,9 +456,9 @@
         let mut ctx=EvalContext::new(&program,&world,&defaults,None,InputState::new(0,0),0,0,None);
         let mut nested=Value::FrozenSubjectViewV1(view.clone());
         for _ in 0..20_000{nested=Value::List(vec![nested]);}
-        let captured=Value::Lambda(LambdaValue{ captured_sources:Default::default(), anonymous_target:None,named_target:None,id:0,param:"값".into(),body:Expr::new(0,ddonirang_lang::Span{start:0,end:0},ExprKind::Literal(Literal::Bool(true))),
+        let captured=Value::Lambda(LambdaValue{ captured_sources:Default::default(), captured_storage:Default::default(), anonymous_target:None,named_target:None,id:0,param:"값".into(),body:Expr::new(0,ddonirang_lang::Span{start:0,end:0},ExprKind::Literal(Literal::Bool(true))),
             captured:HashMap::from([("보관".into(),Value::FrozenSubjectViewV1(view.clone()))])});
-        let source_captured=Value::Lambda(LambdaValue{captured_sources:Arc::new(BTreeMap::from([(0,Value::FrozenSubjectViewV1(view))])),anonymous_target:None,named_target:None,id:1,param:"값".into(),body:Expr::new(0,ddonirang_lang::Span{start:0,end:0},ExprKind::Literal(Literal::Bool(true))),captured:HashMap::new()});
+        let source_captured=Value::Lambda(LambdaValue{captured_sources:Arc::new(BTreeMap::from([(0,Value::FrozenSubjectViewV1(view))])),captured_storage:Default::default(),anonymous_target:None,named_target:None,id:1,param:"값".into(),body:Expr::new(0,ddonirang_lang::Span{start:0,end:0},ExprKind::Literal(Literal::Bool(true))),captured:HashMap::new()});
         for value in [nested,captured,source_captured] {
             assert!(value.contains_transient_subject_view());
             let error=ctx.set_source_resource("보관",value,0).unwrap_err();
@@ -211,6 +499,66 @@
         }
         let source="계산:바른수:셈씨 := { 값 <- 없음. 값 <- 1. 값 <- 1.5. 계산 <- 값. }. (() 계산) 보여주기.";
         assert!(DdnProgram::from_v25_source(source,"first-none-conflict.ddn").is_err(),"later canonical kinds must not be retagged");
+    }
+
+    #[test]
+    fn bounded_recursion_failed_madi_does_not_publish_a_patch() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let source = r#"
+                    (남은:바른수) 내려가기:바른수:셈씨 := {
+                      (남은 > 0)이면 { 내려가기 <- ((남은=(남은 - 1)) 내려가기). } 아니면 { 내려가기 <- 0. }.
+                    }.
+                    채비 { 값:바른수 := 0. }.
+                    (시작)할때 { 값 <- 10. }.
+                    (매마디)마다 {
+                      값 <- 값 + 1.
+                      값 보여주기.
+                      (값 == 12)이면 { ((남은=512) 내려가기) 보여주기. } 아니면 { ((남은=0) 내려가기) 보여주기. }.
+                    }.
+                "#;
+                let program = DdnProgram::from_supported_source_profile_with_mode(
+                    source, "bounded-recursion.ddn", ParseMode::Strict, SupportedSourceProfile::V1CoreV25,
+                ).unwrap();
+                let limits = StandardResourceLimitsV1 {
+                    call_depth: 8,
+                    ..StandardResourceLimitsV1::CANDIDATE
+                };
+                let mut runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME).with_standard_resource_limits(limits);
+                let mut world = DetNuri::new();
+                let mut input = empty_input();
+                input.dt = crate::input_receipt::alpha_host_dt();
+                let mut signals = ddonirang_core::signals::VecSignalSink::default();
+                let defaults = HashMap::new();
+
+                let first = runner.run_update_diagnostic(world.world(), &input, &defaults).unwrap();
+                let output: Vec<_> = first.display_outputs.iter().map(|row| row.text.as_str()).collect();
+                assert_eq!(output, ["11", "0"]);
+                world.apply_patch(&first.patch, input.tick_id, &mut signals);
+                let committed_hash = world.world().state_hash();
+                let committed_resources = crate::runtime_surface::serialize_world_resources(world.world());
+                let committed_madi = runner.work_cost_receipt().counters.committed_madi;
+
+                input.tick_id += 1;
+                for _ in 0..2 {
+                    let error = runner.run_update_diagnostic(world.world(), &input, &defaults)
+                        .err().expect("the second madi must not publish an output patch");
+                    assert_eq!(
+                        error.diagnostic_parts().0,
+                        crate::work_cost::E_STANDARD_RESOURCE_LIMIT_EXCEEDED_CANDIDATE,
+                    );
+                    let receipt = runner.work_cost_receipt();
+                    assert_eq!(receipt.counters.call_depth_current, 0);
+                    assert_eq!(receipt.counters.call_depth_peak, 8);
+                    assert_eq!(receipt.counters.committed_madi, committed_madi);
+                    assert_eq!(world.world().state_hash(), committed_hash);
+                    assert_eq!(crate::runtime_surface::serialize_world_resources(world.world()), committed_resources);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -267,8 +615,8 @@
         let prepared="프레임수 보여주기. 채비 { 프레임수:수 := 0. }.";
         let output=DdnRunner::new(hosted(prepared).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
         assert_eq!(output.display_outputs[0].text,"0");
-        for bad in ["{ 참 }이면 { 프레임수 <- 0.5. }. 프레임수 보여주기.",
-            "{ 참 }이면 { 채비 { 프레임수:수 := 0.5. }. }. 프레임수 보여주기."] {
+        for bad in ["(참)이면 { 프레임수 <- 0.5. }. 프레임수 보여주기.",
+            "(참)이면 { 채비 { 프레임수:수 := 0.5. }. }. 프레임수 보여주기."] {
             assert!(hosted(bad).is_err(),"incompatible possible world source must not borrow a host kind: {bad}");
         }
         assert!(hosted("값:바른수 := 2147483648. 값 보여주기.").is_err(),"constant overflow must fail before a saturating carrier constructor");
@@ -278,16 +626,84 @@
         assert!(DdnRunner::new(hosted(source).unwrap(),DEFAULT_UPDATE_NAME).run_update(maximal.world(),&empty_input(),&defaults).is_err());assert_eq!(maximal.world().state_hash(),before);
         let good="그림:장면요소값:셈씨 := { n <- 0. t <- n/10. 그림 <- (중심=차림[t,0],반지름=1) 표준장면.원. }. (() 그림) 보여주기.";
         DdnRunner::new(hosted(good).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
-        for bad in [
-            "값:나눔수 := 1. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.",
-            "n:바른수 := 1. t <- n/10. ((중심=차림[t,0],반지름=1) 표준장면.원) 보여주기.",
-        ] {assert!(hosted(bad).is_err(),"{bad}");}
         let good="계산:바른수:셈씨 := { 결과 <- (차림=차림[0],시작=0,끝=0) 토막내기. 결과 <- (결과,1) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.";
         let output=DdnRunner::new(hosted(&good).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();assert_eq!(output.display_outputs.last().unwrap().text,"2");
         for bad in [
             "계산:바른수:셈씨 := { 결과 <- () 차림. 결과 <- (결과,1) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.",
             "계산:바른수:셈씨 := { 근사:셈수 := 1. 결과 <- (차림=차림[0],시작=0,끝=0) 토막내기. 결과 <- (결과,근사) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.",
         ] {assert!(hosted(bad).is_err(),"independent source T required: {bad}");}
+    }
+
+    #[test]
+    fn rounding_the_root_of_a_loop_element_is_a_whole_number() {
+        let run=|source:&str|{
+            let program=DdnProgram::from_supported_source_profile_with_mode(source,"rounded-root.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25)?;
+            DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).map_err(|error|error.to_string())
+        };
+        for (source,shown) in [
+            ("(ㄴ) 5..=6에 대해 { ((((ㄴ) 제곱근) 바닥) + 1) 보여주기. }.",vec!["3","3"]),
+            ("(ㄴ) 5..=6에 대해 { ((((ㄴ) 제곱근) 천장) + 1) 보여주기. }.",vec!["4","4"]),
+            ("(ㄴ) 5..=6에 대해 { ((((ㄴ) 제곱근) 반올림) * ㄴ) 보여주기. }.",vec!["10","12"]),
+            ("(ㄴ) 5..=6에 대해 { (ㄷ) 2..=(((ㄴ) 제곱근) 바닥)에 대해 { (ㄴ + ㄷ) 보여주기. }. }.",vec!["7","8"]),
+            ("(ㄴ) (2..=7)에 대해 { 나뉨 <- 0. (ㄷ) (2..=((ㄴ) 제곱근) 바닥)에 대해 { (ㄴ % ㄷ == 0)이면 { 나뉨 <- 1. }. }. (나뉨 == 0)이면 { ㄴ 보여주기. }. }.",vec!["2","3","5","7"]),
+        ] {
+            let output=run(source).unwrap_or_else(|error|panic!("{source}: {error}"));
+            assert_eq!(output.display_outputs.iter().map(|output|output.text.as_str()).collect::<Vec<_>>(),shown,"{source}");
+        }
+        assert!(run("(ㄴ) 차림[\"가\", \"나\"]에 대해 { ((((ㄴ) 제곱근) 바닥) + 1) 보여주기. }.").is_err());
+    }
+
+    #[test]
+    fn the_root_of_a_loop_element_is_read_by_sine_and_cosine() {
+        for (source,shown) in [
+            ("(ㄴ) 5..=6에 대해 { (((ㄴ) 제곱근) 사인) 보여주기. }.",["0.786749","0.638158"]),
+            ("(ㄴ) 5..=6에 대해 { (((ㄴ) 제곱근) 코사인) 보여주기. }.",["-0.617273","-0.769906"]),
+            ("(ㄴ) 차림[0.5, 1.5]에 대해 { (((ㄴ) 제곱근) 사인) 보여주기. }.",["0.649637","0.940719"]),
+            ("(ㄴ) 5..=6에 대해 { ((ㄴ) 제곱근) 보여주기. }.",["√(5)","√(6)"]),
+        ] {
+            let program=DdnProgram::from_supported_source_profile_with_mode(source,"range-root.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25).unwrap();
+            let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap_or_else(|error|panic!("{source}: {error}"));
+            assert_eq!(output.display_outputs.iter().map(|output|output.text.as_str()).collect::<Vec<_>>(),shown,"{source}");
+        }
+    }
+
+    #[test]
+    fn a_root_is_read_by_tangent_and_the_inverse_functions() {
+        let run=|source:&str|{
+            let program=DdnProgram::from_supported_source_profile_with_mode(source,"root-inverse.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25)?;
+            DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).map_err(|error|error.to_string())
+                .map(|output|output.display_outputs.iter().map(|output|output.text.clone()).collect::<Vec<_>>())
+        };
+        for (source,shown) in [
+            ("(((5) 제곱근) atan) 보여주기.",vec!["1.150262"]),
+            ("ㄱ := ((5) 제곱근). ((ㄱ) 탄젠트) 보여주기. ㄱ 보여주기.",vec!["-1.274556","√(5)"]),
+            ("(((1/2) 제곱근) asin) 보여주기. (((1/2) 제곱근) acos) 보여주기.",vec!["0.785398","0.785398"]),
+            ("(ㄴ) 5..=6에 대해 { (((ㄴ) 제곱근) atan) 보여주기. }.",vec!["1.150262","1.1832"]),
+            ("(ㄴ) 차림[5, 6]에 대해 { (((ㄴ) 제곱근) 탄젠트) 보여주기. }.",vec!["-1.274556","-0.828878"]),
+        ] {assert_eq!(run(source).unwrap_or_else(|error|panic!("{source}: {error}")),shown,"{source}");}
+        for source in ["((0.5) atan) 보여주기.","((1/2) 탄젠트) 보여주기."] {assert!(run(source).is_err(),"{source}");}
+    }
+
+    #[test]
+    fn scene_reads_fractions_and_leaves_the_kind_of_each_name() {
+        let run=|source:&str|{
+            let mut defaults=HashMap::new();crate::runtime_surface::seed_bogae_defaults(&mut defaults);
+            let program=DdnProgram::from_supported_source_profile_with_mode(source,"scene-fraction.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25)?;
+            DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).map_err(|error|error.to_string())
+        };
+        for (source,kept) in [
+            ("값:나눔수 := 1/3. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기. (값 * 3 == 1) 보여주기.","참"),
+            ("n:바른수 := 1. t <- n/10. ((중심=차림[t,0],반지름=1) 표준장면.원) 보여주기. (t * 30 == 3) 보여주기.","참"),
+            ("값:나눔수 := 1/3. ((중심=차림[0,0],반지름=값) 표준장면.원) 보여주기. (값 * 3 == 1) 보여주기.","참"),
+            ("값:나눔수 := 1/3. ((중심=차림[(값 * 2),((1) 코사인)],반지름=1) 표준장면.원) 보여주기. (값 * 3 == 1) 보여주기.","참"),
+            ("값:나눔수 := 1/3. 어림:셈수 := (0.5) 셈수로. ((처음=차림[어림,0],끝=차림[값,어림]) 표준장면.선분) 보여주기. (값 * 3 == 1) 보여주기.","참"),
+        ] {
+            let output=run(source).unwrap_or_else(|error|panic!("{source}: {error}"));
+            assert_eq!(output.display_outputs.last().unwrap().text,kept,"{source}");
+        }
+        // Only a pair written inside the scene call may mix kinds.
+        assert!(run("값:나눔수 := 0.5. 점들 <- 차림[차림[값,0]]. ((중심=점들[0],반지름=1) 표준장면.원) 보여주기.").is_err());
+        assert!(run("값:나눔수 := 10000000000/3. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.").err().unwrap().contains("E_SCENE_COORDINATE_RANGE"));
     }
 
     #[test]
@@ -299,9 +715,7 @@
         assert!(program.numeric_constraint_plan.as_ref().unwrap().bindings.values().any(|kind|kind==&TypeRef::Named("바른수".into())));
         DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
         for bad in [
-            "값:큰바른수 := 1. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.",
             "값 <- 1@m. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.",
-            "값:나눔수 := 0.5. 점들 <- 차림[차림[값,0]]. 점들 <- (점들,차림[0,값]) 추가. 번호:바른수 := 1. ((중심=점들[번호],반지름=1) 표준장면.원) 보여주기.",
             "값 <- 1@m. 점들 <- 차림[차림[값,0]]. 점들 <- (점들,차림[0,값]) 추가. 번호:바른수 := 1. ((중심=점들[번호],반지름=1) 표준장면.원) 보여주기.",
             "그림:장면요소값:셈씨 := { 번호 <- 0. 자료 <- 차림[1]. 자료[번호] 보여주기. x <- 번호+0. 그림 <- (중심=차림[x,0],반지름=1) 표준장면.원. }. (() 그림) 보여주기.",
         ] {
@@ -324,7 +738,7 @@
             let error=DdnRunner::new(hosted(&source).unwrap(),DEFAULT_UPDATE_NAME).run_update(&world,&empty_input(),&HashMap::new()).err().expect("slice must not clip or publish");
             assert!(error.contains("E_SELECTION_BOUNDS"),"{error}");assert_eq!(world.state_hash(),before);
         }
-        let bad="계산:바른수:셈씨 := { 값 <- (차림=차림[0],시작=0,끝=0) 토막내기. 근사:셈수 := 1. { 참 }이면 { 값 <- (값,근사) 추가. }. 계산 <- 값[0]. }. (() 계산) 보여주기.";
+        let bad="계산:바른수:셈씨 := { 값 <- (차림=차림[0],시작=0,끝=0) 토막내기. 근사:셈수 := 1. (참)이면 { 값 <- (값,근사) 추가. }. 계산 <- 값[0]. }. (() 계산) 보여주기.";
         assert!(hosted(bad).is_err(),"all possible incoming element owners must match, not just the initial seed");
     }
 
@@ -341,7 +755,7 @@
     #[test]
     fn b01_r1_2_collection_flow_survives_alias_branch_and_cached_call() {
         for source in [
-            "계산:참거짓:셈씨 := { 근사:셈수 := 1. 값 <- 차림[1]. 별칭 <- 값. { 참 }이면 { 값 <- (값,근사) 추가. }. 위치:바른수 := 0. 계산 <- 별칭[위치] == 1. }. (() 계산) 보여주기.",
+            "계산:참거짓:셈씨 := { 근사:셈수 := 1. 값 <- 차림[1]. 별칭 <- 값. (참)이면 { 값 <- (값,근사) 추가. }. 위치:바른수 := 0. 계산 <- 별칭[위치] == 1. }. (() 계산) 보여주기.",
             "(자료:차림, 위치:바른수) 검사:참거짓:셈씨 := { 검사 <- 자료[위치] == 1. }. 근사:셈수 := 1. 처음 <- 차림[1]. (처음,0) 검사 보여주기. 다음 <- (처음,근사) 추가. (다음,1) 검사 보여주기.",
             "계산:참거짓:셈씨 := { 근사:셈수 := 1. 값 <- 차림[1]. 위치:바른수 := 0. 앞 <- 값[위치]. 값 <- (값,근사) 추가. 계산 <- 앞 == 1. }. (() 계산) 보여주기.",
         ] {
@@ -440,6 +854,80 @@
     }
 
     #[test]
+    fn composite_display_intents_preserve_structured_text_and_occurrences() {
+        use ddonirang_core::saved_rational::{ExactDisplayIntent, NormalizedRationalValueV1};
+        let half = |intent| Value::Rational(NormalizedRationalValueV1::from_ratio_with_intent(
+            BigRational::new(1.into(), 2.into()), intent));
+        let value = Value::Tuple(vec![half(ExactDisplayIntent::Decimal),
+            Value::List(vec![half(ExactDisplayIntent::Fraction), Value::String("1/2".into())]),
+            half(ExactDisplayIntent::Legacy)]);
+        let (structured, human) = super::value_bridge::format_value_display(&value, false, true);
+        assert_eq!(structured, "(1/2, 차림[1/2, 1/2], 1/2)");
+        assert_eq!(human.as_deref(), Some("(0.5, 차림[1/2, 1/2], 1/2)"));
+        assert_eq!(super::value_bridge::format_value_display(&value, false, false), (structured, None));
+    }
+
+    #[test]
+    fn exact_root_product_preserves_static_number_and_conversion_contract() {
+        for (source, expected) in [
+            ("(√(9/4) + 5) 보여주기.", "13/2"),
+            ("값:정확수 := (√(9/4) + 5). 값 보여주기.", "13/2"),
+            ("((√(9/4) + 5) 나눔수로) 보여주기.", "13/2"),
+            ("(√2 * √2) 보여주기.", "2"),
+            ("(√(7/3) == √21/3) 보여주기.", "참"),
+            ("값:정확수 := 13/2. 값 보여주기.", "13/2"),
+            ("값:바른수 := √4 바른수로. 값 보여주기.", "2"),
+        ] {
+            let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+                source, "exact-root-contract.ddn", Some(1), Some("v1-core-v25"),
+            ).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(summary["output_log_texts"], serde_json::json!([expected]), "{source}");
+        }
+        for (source, expected) in [
+            ("((√21/3 + 5) 나눔수로) 보여주기.", "E_EXACT_TO_RATIONAL_IRRATIONAL"),
+            ("((√2 + √3) 나눔수로) 보여주기.", "E_EXACT_TO_RATIONAL_UNDECIDABLE"),
+            ("(√(-1)) 보여주기.", "E_EXACT_SQRT_NEGATIVE"),
+            ("((√(9/4)+5) 바른수로) 보여주기.", "E_EXACT_TO_INTEGER_NONINTEGER"),
+            ("((√2+√3) 바른수로) 보여주기.", "E_EXACT_TO_INTEGER_UNDECIDABLE"),
+        ] {
+            let error = crate::runtime_surface::run_summary_from_supported_source_profile(
+                source, "exact-root-rejection.ddn", Some(1), Some("v1-core-v25"),
+            ).expect_err(source);
+            assert!(error.to_string().contains(expected), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn research107_mean_preserves_exact_values_and_existing_approximate_owner() {
+        for (source, expected) in [
+            ("((차림[0,0,1]) 평균) 보여주기.", vec!["1/3"]),
+            ("((차림[0.00000000001,0.00000000003]) 평균) 보여주기.", vec!["1/50000000000"]),
+            ("((차림[0.1@m,0.2@m]) 평균) 보여주기.", vec!["3/20@m"]),
+            ("(((차림[0.1@m,0.2@m]) 평균) + 0.1@m) 보여주기.", vec!["1/4@m"]),
+            ("자료 <- 차림[0.1@m,0.2@m]. 결과 <- (자료) 평균. (결과 + 0.1@m) 보여주기.", vec!["1/4@m"]),
+            ("(((차림[0.1@m,0.2@m]) 합계) + 0.1@m) 보여주기.", vec!["2/5@m"]),
+            ("차림[5.05,5.15,5.25,5.15] -> 자료. ((자료) 합계) / 4 보여주기.", vec!["103/20"]),
+            ("차림[4,5,6] -> 자료. ((자료) 평균) >= 5 보여주기.", vec!["참"]),
+            ("((차림[((2) 제곱근),((3) 제곱근)]) 평균) 보여주기.", vec!["(√(1/2) + √(3/4))"]),
+            ("((차림[((4) 제곱근),((9) 제곱근)]) 평균) 보여주기.", vec!["5/2"]),
+            ("((차림[1,2,3]) 합계) 보여주기.", vec!["6"]),
+        ] {
+            let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+                source, "research107-mean.ddn", Some(1), Some("v1-core-v25"),
+            ).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(summary["output_log_texts"], serde_json::json!(expected), "{source}");
+        }
+        for source in [
+            "자료:(바른수)차림 := 차림[]. ((자료) 평균) >= 5 보여주기.",
+            "자료:(나눔수)차림 := 차림[]. ((자료) 합계) == 0 보여주기.",
+        ] {
+            assert!(crate::runtime_surface::run_summary_from_supported_source_profile(
+                source, "research107-empty.ddn", Some(1), Some("v1-core-v25"),
+            ).is_err(), "{source}");
+        }
+    }
+
+    #[test]
     fn b01_exact_expected_decimal_uses_original_digits_and_retains_rational_owner() {
         let source = "채비 { 합:나눔수 := 0.1+0.2. 자리:나눔수 := 0.10000000001. 정수몫:나눔수 := 4/2. }. 합 보여주기. 자리 보여주기. 정수몫 보여주기.";
         let output = DdnRunner::new(DdnProgram::from_v25_source(source,"b01-exact.ddn").unwrap(), DEFAULT_UPDATE_NAME)
@@ -488,7 +976,7 @@
             "(원값:나눔수) 정확값:나눔수:셈씨 := { 정확값 <- 원값. }. 정확:나눔수 := 0.5. 근사:셈수 := 0.5. (((원값=정확) 정확값) == 근사) 보여주기.",
             "정수:바른수 := 1. 근사:셈수 := 1.0. 묶음 <- (정수,근사). (묶음[0] == 묶음[1]) 보여주기.",
             "근사:셈수 := 0.5. (((1,2) 나눔수) == 근사) 보여주기.",
-            "(((2,1) 나눔수) == ((\"2\") 큰바른수)) 보여주기.",
+            "(((2,1) 나눔수) == ((\"2\") 바른수)) 보여주기.",
         ] {
             let diagnostic=DdnProgram::from_v25_source(source,"compare-owner.ddn")
                 .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME)
@@ -555,7 +1043,7 @@
         for source in [
             "정수:바른수 := 1. 근사:셈수 := 1. 가방 <- (0,차림[정수,근사]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
             "가방 <- (0,차림[1]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. 결과:셈수 := 뽑음.값.",
-            "가방 <- (0,차림[1]) 무작위가방.만들기. { 거짓 }이면 { 가방 <- (0,차림[0.5]) 무작위가방.만들기. }. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
+            "가방 <- (0,차림[1]) 무작위가방.만들기. (거짓)이면 { 가방 <- (0,차림[0.5]) 무작위가방.만들기. }. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
             "채비 { 가방:무작위가방. }. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
             "뽑음 <- (값:1,가방:없음). (뽑음.값+1) 보여주기.",
             "가방 <- (0,차림[1]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. 근사:셈수 := 1. (뽑음.값==근사) 보여주기.",
@@ -590,15 +1078,23 @@
     fn b01_static_plan_registered_unit_owner_keeps_dimensioned_overloads() {
         for (source,expected) in [
             ("면적 <- 2@m * 3@m. 면적 보여주기.",vec!["6@m^2"]),
-            ("각 <- 0@rad. (각) sin 보여주기.",vec!["0"]),
-            ("면적 <- 4@m * 4@m. (면적) sqrt 보여주기.",vec!["4@m"]),
-            ("비율 <- 1@m / 1@m. 비율 보여주기.",vec!["1"]),
+            ("각 <- (0@rad 셈수로). (각) sin 보여주기.",vec!["0.0"]),
+            ("면적 <- 4@m * 4@m. ((면적 셈수로)) sqrt 보여주기.",vec!["4.0@m"]),
+            ("비율 <- 1@m / 1@m. 비율 보여주기.",vec!["1/1"]),
+            ("비율:나눔수 := 6@m / 4@m. 비율 보여주기.",vec!["3/2"]),
+            ("면적 <- 2@m * 3@m. 길이 <- 면적 / 3@m. 비율 <- 길이 / 2@m. 비율 보여주기.",vec!["1/1"]),
         ] {
             let result=crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-unit-owner.ddn",Some(1),Some("v1-core-v25")).unwrap_or_else(|error|panic!("{source}: {error}"));
             assert_eq!(result["output_display"]["texts"],serde_json::json!(expected),"{source}");
         }
-        for source in ["(1@m) sin 보여주기.","(1@m) sqrt 보여주기.","값:나눔수 := (0@rad) sin."] {
+        for source in ["((1@m 셈수로)) sin 보여주기.","((1@m 셈수로)) sqrt 보여주기.","값:나눔수 := (0@rad) sin."] {
             assert!(crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-unit-wrong.ddn",Some(1),Some("v1-core-v25")).is_err(),"{source}");
+        }
+        let root=crate::runtime_surface::run_summary_from_supported_source_profile("면적 <- 4@m * 4@m. (면적) sqrt 보여주기.","n1-unit-root.ddn",Some(1),Some("v1-core-v25")).unwrap();
+        assert_eq!(root["output_display"]["texts"],serde_json::json!(["(4)@m"]));
+        for source in ["각 <- 0@rad. (각) sin 보여주기."] {
+            let error = crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-unit-exact.ddn",Some(1),Some("v1-core-v25")).unwrap_err();
+            assert!(error.contains("E_TYPE_MISMATCH") && error.contains("셈수로"), "{source}: {error}");
         }
     }
 
@@ -841,7 +1337,7 @@
         let source = r#"
             (원값:바른수) 정수전달:바른수:셈씨 := { 정수전달 <- 원값. }.
             (원값:셈수) 실수전달:셈수:셈씨 := { 실수전달 <- 원값. }.
-            정수:바른수 := 7. 실수:셈수 := 7. 글값:글 := "가".
+            정수:바른수 := 7. 실수:셈수 := (7 셈수로). 글값:글 := "가".
             정수묶음 <- ((원값=정수) 정수전달,글값).
             소수묶음 <- ((원값=실수) 실수전달,글값).
             복사묶음 <- 정수묶음[0..2].
@@ -856,10 +1352,12 @@
         let a = world.world().get_resource_value("정수묶음").unwrap();
         let b = world.world().get_resource_value("소수묶음").unwrap();
         let (ResourceValue::Tuple { element_types: a_types, items: a_items }, ResourceValue::Tuple { element_types: b_types, items: b_items }) = (&a, &b) else { panic!("typed call Tuple"); };
-        assert_eq!(a_items, b_items);
+        assert_eq!(a_items[0], ResourceValue::Fixed64(Fixed64::from_i64(7)));
+        assert!(matches!(&b_items[0], ResourceValue::Binary64V1(value) if value.number_text() == "7.0"));
+        assert_eq!(&a_items[1..], &b_items[1..]);
         assert_ne!(a_types, b_types);
         assert_eq!(a_types[0], ddonirang_core::platform::RecordFieldType::Named { name: "바른수".into() });
-        assert_eq!(b_types[0], ddonirang_core::platform::RecordFieldType::Named { name: "셈수".into() });
+        assert_eq!(b_types[0], ddonirang_core::platform::RecordFieldType::Named { name: "8셈수".into() });
         let bad = source.replace("정수묶음[0] <- (원값=정수) 정수전달", "정수묶음[0] <- (원값=실수) 실수전달");
         let before = world.world().state_hash();
         let error=DdnProgram::from_v25_source(&bad, "tuple-wrong-call.ddn")
@@ -884,7 +1382,7 @@
     fn vc13_tuple_source_declared_types_reach_world_without_shape_inference() {
         // A separately authored runnable product example, not a lowering of
         // the design fixture (whose standalone `가` is NAME-LINT-01).
-        let source = "채비 { 정수:바른수 := 7. 실수:셈수 := 7. 글값:글 := \"가\". 논값:참거짓 := 참. 정수묶음 := (정수,글값,논값). 소수묶음 := (실수,글값,논값). 빈묶음 := (). 중첩묶음 := (정수묶음,소수묶음). 범위묶음 := 정수묶음[0..2]. 선택묶음 := (정수묶음[1],논값). }. 정수묶음 <- (정수,글값,논값).";
+        let source = "채비 { 정수:바른수 := 7. 실수:셈수 := (7 셈수로). 글값:글 := \"가\". 논값:참거짓 := 참. 정수묶음 := (정수,글값,논값). 소수묶음 := (실수,글값,논값). 빈묶음 := (). 중첩묶음 := (정수묶음,소수묶음). 범위묶음 := 정수묶음[0..2]. 선택묶음 := (정수묶음[1],논값). }. 정수묶음 <- (정수,글값,논값).";
         let program = DdnProgram::from_v25_source(source, "tuple-source.ddn").unwrap();
         let plan = crate::tuple_saved_type_plan::TupleSavedTypePlan::compile(&program.program, Some(DEFAULT_UPDATE_NAME), true, &program.top_level_decl_names, &program.record_schemas, program.numeric_constraint_plan.as_deref(),&program.nominal_type_ids());
         assert!(plan.expected("정수묶음").is_some(), "{plan:#?}; functions={:?}; declarations={:?}", program.functions.keys(), program.top_level_decl_names);
@@ -895,7 +1393,9 @@
         let a = world.world().get_resource_value("정수묶음").unwrap();
         let b = world.world().get_resource_value("소수묶음").unwrap();
         let (ResourceValue::Tuple { element_types: a_types, items: a_items }, ResourceValue::Tuple { element_types: b_types, items: b_items }) = (&a, &b) else { panic!("typed tuples"); };
-        assert_eq!(a_items, b_items);
+        assert_eq!(a_items[0], ResourceValue::Fixed64(Fixed64::from_i64(7)));
+        assert!(matches!(&b_items[0], ResourceValue::Binary64V1(value) if value.number_text() == "7.0"));
+        assert_eq!(&a_items[1..], &b_items[1..]);
         assert_ne!(a_types, b_types);
         let mut a_bytes = Vec::new(); a.encode_canon(&mut a_bytes);
         let mut b_bytes = Vec::new(); b.encode_canon(&mut b_bytes);
@@ -907,7 +1407,7 @@
     fn vc13_tuple_saved_project_restore_requires_same_source_type_and_is_atomic() {
         use crate::authored_project::{ProjectArtifact, SourceSnapshot, SourceFile};
         let root = "(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"app/main.ddn\", 원문=\"app/main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.\n";
-        let body = "정수:바른수 := 7. 실수:셈수 := 7. 글값:글 := \"가\". 논값:참거짓 := 참. 정수묶음 := (정수,글값,논값). 소수묶음 := (실수,글값,논값). 실행:움직씨 := { 정수묶음[0] <- 정수. 정수묶음[1] 보여주기. }.\n";
+        let body = "정수:바른수 := 7. 실수:셈수 := (7 셈수로). 글값:글 := \"가\". 논값:참거짓 := 참. 정수묶음 := (정수,글값,논값). 소수묶음 := (실수,글값,논값). 실행:움직씨 := { 정수묶음[0] <- 정수. 정수묶음[1] 보여주기. }.\n";
         let artifact = ProjectArtifact::create("v1-core-v25".into(), SourceSnapshot {
             root_path: Some("root.ddn".into()), entry_path: "app/main.ddn".into(), files: vec![
                 SourceFile { path: "root.ddn".into(), text: root.into() },
@@ -959,12 +1459,14 @@
             PatchOp::SetResourceValue { tag, value: ResourceValue::Tuple { items, .. } } if tag == "상태묶음" => Some(items), _ => None,
         }).unwrap();
         assert_eq!(last, &vec![ResourceValue::Fixed64(Fixed64::from_i64(8))]);
+        let absolute = DdnProgram::from_v25_source("묶음값 <- ((4) abs, \"가\").", "tuple-absolute.ddn").unwrap();
+        let absolute = DdnRunner::new(absolute, DEFAULT_UPDATE_NAME)
+            .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
+        assert!(absolute.patch.ops.iter().any(|op| matches!(op, PatchOp::SetResourceValue { tag, value: ResourceValue::Tuple { element_types, items } }
+            if tag == "묶음값" && element_types[0] == ddonirang_core::platform::RecordFieldType::Named { name: "바른수".into() }
+                && items[0] == ResourceValue::Fixed64(Fixed64::from_i64(4)))));
         for (source,code) in [
-            // The literal case now has an approved source supplier. A sealed
-            // builtin result still cannot borrow an ordinary declaration's
-            // type, so retain the missing-evidence negative on that boundary.
-            ("묶음값 <- ((4) abs, \"가\").","E_TUPLE_PERSISTENCE_UNBOUND"),
-            ("채비 { 원정수:바른수 := 7. 원수:셈수 := 7. 글값:글 := \"가\". 묶음값 := (원정수,글값). }. 묶음값 <- (원수,글값).","E_TYPE_MISMATCH"),
+            ("채비 { 원정수:바른수 := 7. 원수:셈수 := (7 셈수로). 글값:글 := \"가\". 묶음값 := (원정수,글값). }. 묶음값 <- (원수,글값).","E_TYPE_MISMATCH"),
         ] {
             let world = NuriWorld::new(); let before = world.state_hash();
             let error=DdnProgram::from_v25_source(source, "tuple-unsupported.ddn")
@@ -1016,6 +1518,25 @@
     }
 
     #[test]
+    fn vc13_tuple_conditional_selection_write_keeps_source_bound_positions() {
+        let source = r#"채비 { 정수:바른수 := 7. 글값:글 := "가". 위치값 := (정수, 글값). }.
+            실행:움직씨 := { (참)이면 { 위치값[(1.5 - 0.5)] <- "나". } 아니면 { 위치값[0] <- 8. }. }."#;
+        let program = DdnProgram::from_v25_source(source, "tuple-conditional-write.ddn").unwrap();
+        let mut runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME);
+        runner.configure_project_entry("실행").unwrap();
+        let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
+        assert_eq!(output.resources["위치값"], Value::Tuple(vec![
+            Value::Fixed64(Fixed64::from_i64(7)), Value::String("나".into()),
+        ]));
+        assert!(output.patch.ops.iter().any(|op| matches!(op,
+            PatchOp::SetResourceValue { tag, value: ResourceValue::Tuple { element_types, .. } }
+                if tag == "위치값" && element_types == &vec![
+                    ddonirang_core::platform::RecordFieldType::Named { name: "바른수".into() },
+                    ddonirang_core::platform::RecordFieldType::Named { name: "글".into() },
+                ])));
+    }
+
+    #[test]
     fn vc13_tuple_rejects_dynamic_wrong_type_and_unbound_persistence() {
         for (body,code) in [
             ("위치 <- 0. 값 <- (1, \"글\"). 검사 <- 값[위치].","E_CHECK_TUPLE_SELECTION"),
@@ -1023,7 +1544,7 @@
             ("값 <- (1, \"글\"). 값[0..2] <- (2, 참). 검사 <- 1.","E_TUPLE_REPLACEMENT"),
             ("값 <- (1, \"글\"). 검사 <- 값[2].","E_CHECK_TUPLE_SELECTION"),
         ] {
-            let source=format!("검사:수:셈씨 := {{ {body} }}. 결과 <- () 검사.");
+            let source=format!("검사:바른수:셈씨 := {{ {body} }}. 결과 <- () 검사.");
             let world=NuriWorld::new();let before=world.state_hash();
             let error=DdnProgram::from_v25_source(&source,"vc13-error.ddn").and_then(|program|
                 DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&world,&empty_input(),&HashMap::new()))
@@ -1328,7 +1849,7 @@
             assert!(context.owns_pure_local_bindings());
             let initial=make_big_int_pack_from_bigint(&BigInt::from(1));
             context.declare_binding_type("값", &inferred_binding_type(&initial));
-            let mut locals = HashMap::from([
+            let mut locals = ValueBindings::from([
                 ("값".into(), initial),
                 ("판".into(), Value::List(vec![Value::List(vec![Value::Fixed64(Fixed64::ZERO); 10]); 20])),
             ]);
@@ -1385,7 +1906,7 @@
             ("값 <- 1 / 0.", true), // ordinary Err; never a successful abort
             ("값 <- (차림[1,2]) 길이.", false),
             ("값[0] <- 1.", false),
-            ("{ 참 }이면 { 값 <- 1. }.", false),
+            ("(참)이면 { 값 <- 1. }.", false),
             ("{ 참 }인 동안 { 멈추기. }.", false),
             ("값 보여주기.", false),
         ] {
@@ -1461,12 +1982,12 @@
     }
 
     #[test]
-    fn wo09_resource_bindings_snapshot_replace_remove_restore_matches_deep_map() {
+    fn wo09_value_bindings_snapshot_replace_remove_restore_matches_deep_map() {
         let mut original = HashMap::from([
             ("output_log".to_string(), Value::List(vec![Value::String("prefix".into())])),
             ("값".to_string(), Value::Fixed64(Fixed64::from_i64(1))),
         ]);
-        let mut shared = ResourceBindings::from(original.clone());
+        let mut shared = ValueBindings::from(original.clone());
         let old_deep = original.clone();
         let old_shared = shared.clone();
         assert!(Arc::ptr_eq(shared.0.get("output_log").unwrap(), old_shared.0.get("output_log").unwrap()));
@@ -1480,8 +2001,9 @@
         new_list.push(Value::String("next".into()));
         original.insert("output_log".into(), Value::List(old_list));
         shared.insert("output_log".into(), Value::List(new_list));
-        original.insert("값".into(), Value::Fixed64(Fixed64::from_i64(2)));
-        shared.insert("값".into(), Value::Fixed64(Fixed64::from_i64(2)));
+        let previous = original.insert("값".into(), Value::Fixed64(Fixed64::from_i64(2)));
+        let shared_previous = shared.replace("값".into(), Value::Fixed64(Fixed64::from_i64(2)));
+        assert_eq!(previous, shared_previous);
         let canonical = |values: &HashMap<String, Value>| values.iter().map(|(key, value)|
             (key.clone(), resource_value_from_value(value).unwrap())).collect::<BTreeMap<_, _>>();
         assert_eq!(canonical(&original), canonical(&shared.clone().into_owned()));
@@ -1495,7 +2017,7 @@
     // Separate deep-storage tests and the official baseline cover old bytes.
     fn wo09_output_snapshot_replay_body(
         ctx: &mut EvalContext<'_>,
-        locals: &mut HashMap<String, Value>,
+        locals: &mut ValueBindings,
         body: &Body,
     ) -> Result<FlowControl, EvalError> {
         if ctx.aborted { return Ok(FlowControl::Continue); }
@@ -1529,11 +2051,11 @@
         for ctx in [&mut fast, &mut legacy] {
             ctx.resources = initial.clone().into();
             *ctx.work_cost.borrow_mut() = WorkCostMeter::from_receipt_parts(
-                counters.clone(), StandardResourceLimitsV1::CANDIDATE, false,
+                counters.clone(), StandardResourceLimitsV1::CANDIDATE, false, false,
             );
         }
-        let mut fast_locals = HashMap::new();
-        let mut legacy_locals = HashMap::new();
+        let mut fast_locals = ValueBindings::default();
+        let mut legacy_locals = ValueBindings::default();
         // This comparator feeds the program root statement list, not a lexical child block.
         let fast_error = fast.eval_body_unscoped(&mut fast_locals, body).err().map(|e| e.message());
         let legacy_error = wo09_output_snapshot_replay_body(&mut legacy, &mut legacy_locals, body)
@@ -1548,7 +2070,7 @@
             (key.clone(), resource_value_from_value(value).expect("test scalar/list resource"))
         ).collect::<BTreeMap<_, _>>();
         assert_eq!(convert(&fast.resources.clone().into_owned()), convert(&legacy.resources.clone().into_owned()));
-        assert_eq!(convert(&fast_locals), convert(&legacy_locals));
+        assert_eq!(convert(&fast_locals.clone().into_owned()), convert(&legacy_locals.clone().into_owned()));
         let mut fast_world = DetNuri::new();
         let mut legacy_world = DetNuri::new();
         fast_world.apply_patch(&Patch { ops: fast.patch_ops.clone().into_owned(), ..Patch::default() }, 0,
@@ -1607,7 +2129,7 @@
         let world = NuriWorld::new();
         let defaults = HashMap::new();
         let mut ctx = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
-        let mut locals = HashMap::new();
+        let mut locals = ValueBindings::default();
         ctx.append_output_log(Value::String("19.019999999".into())).unwrap();
         let saved = ctx.capture_frame_snapshot(&locals);
         ctx.append_output_log(Value::Fixed64(Fixed64::parse_decimal_exact("19.02").unwrap())).unwrap();
@@ -1724,7 +2246,7 @@
         let program = DdnProgram::from_v25_source("7 보여주기.", "wo09-patch-guard.ddn").unwrap();
         let world = NuriWorld::new(); let defaults = HashMap::new();
         let mut ctx = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
-        let mut locals = HashMap::new();
+        let mut locals = ValueBindings::default();
         ctx.eval_body(&mut locals, &wo09_output_snapshot_body(&program)).unwrap();
         let deep_prefix = ctx.patch_ops.clone().into_owned();
         let snapshot = ctx.capture_frame_snapshot(&locals);
@@ -1754,7 +2276,7 @@
             let world = NuriWorld::new(); let defaults = HashMap::new();
             let mut ctx = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
             ctx.resources.insert("입력키".to_string(), Value::String("ArrowLeft".to_string()));
-            let mut locals = HashMap::new();
+            let mut locals = ValueBindings::default();
             ctx.eval_body(&mut locals, &wo09_output_snapshot_body(&program)).unwrap();
             let prefix = ctx.patch_ops.clone();
             let old_bytes = wo09_patch_bytes(prefix.clone().into_owned());
@@ -1866,7 +2388,7 @@
             InputState::new(0, 0), 0, 0, None);
         context.resources.insert("입력키".into(), Value::String("ArrowLeft".into()));
         // 내장 보개 값 해소의 내부 자원 읽기. 새 테스트 전용 접근 경로를 만들지 않는다.
-        let value = context.parse_bogae_value_token(&mut HashMap::new(), "입력키");
+        let value = context.parse_bogae_value_token(&mut ValueBindings::default(), "입력키");
         assert!(matches!(value, Some(Value::String(ref value)) if value == "ArrowLeft"));
         assert!(crate::input_receipt::validate_tape_v1_reads(&context.input_reads.borrow()).is_err());
     }
@@ -1887,10 +2409,74 @@
         assert!(!finish.resources.contains_key("중력"));
     }
 
+    fn answers_over_ticks(source: &str, name: &str) -> Vec<RuntimeValue> {
+        let program = DdnProgram::from_v25_source(source, "ticks.ddn").expect(source);
+        let mut runner = DdnRunner::new(program, "매마디");
+        let mut world = DetNuri::new();
+        (0..4).map(|tick_id| {
+            let mut input = empty_input(); input.tick_id = tick_id;
+            let output = runner.run_update(world.world(), &input, &HashMap::new()).expect(source);
+            let mut sink = ddonirang_core::signals::VecSignalSink::default();
+            world.apply_patch(&output.patch, tick_id, &mut sink);
+            output.resources[name].clone()
+        }).collect()
+    }
+
+    #[test]
+    fn the_possessive_particle_reaches_the_only_pin() {
+        let define = "(값:바른수) 두배:바른수:셈씨 := { 두배 <- 값 * 2. }.\n";
+        for truth in ["(3의 두배) == 6", "((-3)의 두배) == (-6)", "((-7)의 절댓값) == 7", "((-7)을 절댓값) == 7", "((7.5)의 반올림) == 8",
+            "((차림[4, 5])의 첫번째) == ((차림[4, 5]) 첫번째)", "((차림[4, 5])의 마지막) == ((차림[4, 5]) 마지막)"] {
+            let source = format!("{define}채비 {{ 답:참거짓 := 거짓. }}.\n(매마디)마다 {{ 답 <- ({truth}). }}.");
+            assert_eq!(answers_over_ticks(&source, "답"), vec![Value::Bool(true); 4], "{source}");
+        }
+    }
+
+    #[test]
+    fn an_untyped_pack_stays_a_pack_through_the_saved_world() {
+        use ddonirang_core::platform::ResourceValue;
+        let pack = Value::Pack([("가로".into(), Value::Bool(true)), ("이름".into(), Value::String("가".into()))].into());
+        let nested = Value::List(vec![pack.clone(), Value::Pack([("안".into(), pack.clone())].into())]);
+        let set = Value::Set([(map_key_canon(&pack), pack.clone())].into());
+        for value in [pack.clone(), nested, set] {
+            let saved = resource_value_from_value(&value).unwrap();
+            assert_eq!(value_from_resource_value(&saved), value);
+            let mut bytes = Vec::new();
+            saved.encode_canon(&mut bytes);
+            assert_eq!(crate::unit_wire::decode_saved_resource_value(&bytes).unwrap(), saved);
+            let json = crate::unit_wire::resource_value_to_detjson(&saved);
+            assert_eq!(crate::unit_wire::resource_value_from_detjson(&json).unwrap(), saved);
+        }
+        // Reading the saved bytes again must order a 모음 by the same text.
+        let saved = resource_value_from_value(&pack).unwrap();
+        assert_eq!(saved.canon_key(), map_key_canon(&pack));
+        assert!(matches!(&saved, ResourceValue::Record { field_types, .. } if field_types.is_empty()));
+        // A 짝맞춤 with the same names is still a 짝맞춤.
+        let rows = saved.pack_rows().into_owned();
+        assert!(matches!(value_from_resource_value(&rows), Value::Map(_)));
+    }
+
+    #[test]
+    fn a_kept_pack_equals_the_same_pack_on_every_tick() {
+        for (pack, other) in [
+            ("(가로:1, 세로:2)", "(가로:1, 세로:3)"),
+            ("(겉:(가로:1, 세로:2), 이름:\"가\")", "(겉:(가로:1, 세로:3), 이름:\"가\")"),
+            ("차림[(가로:1), (가로:2)]", "차림[(가로:1), (가로:3)]"),
+            ("(가로:1/3, 세로:2)", "(가로:2/3, 세로:2)"),
+            ("(가로:100000000000000000000001)", "(가로:100000000000000000000002)"),
+            ("(겉:(가로:1/3), 이름:\"가\")", "(겉:(가로:1/2), 이름:\"가\")"),
+            ("차림[(가로:1/3), (가로:2)]", "차림[(가로:1/2), (가로:2)]"),
+        ] {
+            let source = format!("채비 {{ 물 := {pack}. 답:참거짓 := 거짓. 다른답:참거짓 := 참. }}.\n(매마디)마다 {{ 답 <- (물 == {pack}). 다른답 <- (물 == {other}). }}.");
+            assert_eq!(answers_over_ticks(&source, "답"), vec![Value::Bool(true); 4], "{source}");
+            assert_eq!(answers_over_ticks(&source, "다른답"), vec![Value::Bool(false); 4], "{source}");
+        }
+    }
+
     #[test]
     fn a3_p12_project_entry_keeps_top_level_setup_across_ticks() {
         let program = DdnProgram::from_v25_source(
-            "채비 { 진행:수 := 0. }. 실행:움직씨 := { (매마디)마다 { 진행 <- 진행 + 1. }. }.",
+            "채비 { 진행:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 진행 <- 진행 + 1. }. }.",
             "project-setup.ddn",
         ).unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
@@ -1908,7 +2494,7 @@
     #[test]
     fn a3_p12_project_setup_does_not_invoke_other_tick_or_callable_locals() {
         let program = DdnProgram::from_v25_source(
-            "채비 { 진행:수 := 0. }. 매마디:움직씨 := { 채비 { 지역값:수 := 9. }. 진행 <- 999. }. 채비 { 뒤값:수 := 7. }. 실행:움직씨 := { 진행 <- 진행 + 뒤값. }.",
+            "채비 { 진행:바른수 := 0. }. 매마디:움직씨 := { 채비 { 지역값:바른수 := 9. }. 진행 <- 999. }. 채비 { 뒤값:바른수 := 7. }. 실행:움직씨 := { 진행 <- 진행 + 뒤값. }.",
             "project-other-tick.ddn",
         ).unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
@@ -1975,7 +2561,7 @@
         let world = NuriWorld::new();
         let defaults = HashMap::new();
         let mut ctx = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
-        let mut locals = HashMap::new();
+        let mut locals = ValueBindings::default();
         ctx.eval_stmt(&mut locals, &program.root_stmts[0]).expect("outer binding");
         // Deliberately corrupt only this private evaluator fixture after
         // static admission. Runtime defenses must restore the outer scope,
@@ -2049,6 +2635,17 @@
             let program = DdnProgram::from_v25_source(source, "wo03.ddn").expect("parse");
             assert!(DdnRunner::new(program, "매마디")
                 .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn research100_exact_formula_condition_does_not_take_false_equivalence_branch() {
+        for formula in ["0.00000000001", "1/(1000000*100000)"] {
+            let source = format!("((수식{{{formula}}}, 수식{{0}}) 동치인가)이면 {{ 3 보여주기. }} 아니면 {{ 0 보여주기. }}.");
+            let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+                &source, "research100-exact-condition.ddn", Some(1), Some("v1-core-v25"),
+            ).expect("exact formula condition");
+            assert_eq!(summary["output_log_texts"], serde_json::json!(["0"]));
         }
     }
 
@@ -2334,38 +2931,57 @@
     }
 
     #[test]
+    fn j1_sum_declaration_keeps_its_profile_during_temporary_registration() {
+        let source = r#"#!日本語
+매마디:手続き := {
+    선택:選択型 := { $예. }.
+    선택.$예 에 따라 { 선택.$예이면 { 7 表示. }. }.
+}.
+"#;
+        let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "j1-sum-registration.ddn", Some(1), Some("v1-core-v25-ja-base-r1"),
+        ).unwrap();
+        assert_eq!(summary["output_log_texts"], serde_json::json!(["7"]));
+        let old_source = source.replace("選択型", "選別種");
+        let err = crate::runtime_surface::run_summary_from_supported_source_profile(
+            &old_source, "j1-sum-registration.ddn", Some(1), Some("v1-core-v25-ja-base-r1"),
+        ).unwrap_err();
+        assert!(err.contains("E_J1_RETIRED_TERM") && err.contains("選択型"), "{err}");
+    }
+
+    #[test]
     fn vc13_sum_original_negative_frontdoor_contracts(){
         for (name,source,code) in [("vc08_duplicate.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $예. }.
 }
 "#,"E_SUM"),
 ("vc08_unknown.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$미지.
 }
 "#,"E_SUM_BRANCH_UNKNOWN"),
 ("vc08_match_duplicate.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$예. 값에 따라 { 선택.$예이면 { }. 선택.$예이면 { }. 아니면 { }. }.
 }
 "#,"E_SUM_MATCH_BRANCH_DUPLICATE"),
 ("vc08_nonexhaustive.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$예. 값에 따라 { 선택.$예이면 { }. }.
 }
 "#,"E_SUM_MATCH_EXHAUSTIVE_REQUIRED"),
 ("vc08_duplicate_default.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$예. 값에 따라 { 선택.$예이면 { }. 아니면 { }. 아니면 { }. }.
 }
 "#,"E_SUM_MATCH"),
 ("vc08_nontrailing.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$예. 값에 따라 { 아니면 { }. 선택.$예이면 { }. }.
 }
 "#,"E_SUM_MATCH"),
 ("vc08_nonsum.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 3. 값에 따라 { 선택.$예이면 { }. 아니면 { }. }.
 }
 "#,"E_SUM_MATCH_SUBJECT_TYPE"),
@@ -2374,17 +2990,17 @@
 }
 "#,"E_SUM_MATCH_OWNER_MISMATCH"),
 ("vc08_payload_type.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$수(값="글").
 }
 "#,"E_RUNTIME_TYPE_MISMATCH"),
 ("vc08_bare.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- $예.
 }
 "#,"E_SUM_BRANCH_OWNER_REQUIRED"),
 ("vc08_split.ddn",r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$ 예.
 }
 "#,"$")]{
@@ -2396,7 +3012,7 @@
     #[test]
     fn vc13_sum_payload_and_match_failures_preserve_the_world(){
         let source=r#"매마디:움직씨 := {
-선택:고름씨 := { $수(받은값:수). }.
+선택:고름씨 := { $수(받은값:바른수). }.
 진행 <- 1. "게시 금지" 보여주기.
 값 <- 선택.$수(받은값=3).
 값에 따라 { 선택.$수(받은값)이면 { 목록 <- 차림[1]. 위치 <- 2. (목록[위치]) 보여주기. }. }.
@@ -2419,6 +3035,39 @@
         }
     }
 
+
+    #[test]
+    fn rd439_source_decrease_does_not_grant_proof_admission() {
+        let source = r#"
+목록꼴:고름씨 := { $빔. $붙임(꼬리:목록꼴). }.
+(되부름=$짜임(기준=앞)) 두고
+(앞:목록꼴~을)
+길이다{길이기}:바른수:셈씨 := {
+    앞에 따라 {
+        목록꼴.$빔이면 { 길이다 <- 0. }.
+        목록꼴.$붙임(꼬리)이면 { 길이다 <- 1 + ((앞=꼬리) 길이기). }.
+    }.
+}.
+자료 <- 목록꼴.$붙임(꼬리=목록꼴.$붙임(꼬리=목록꼴.$빔)).
+((앞=자료) 길이기) 보여주기.
+"#;
+        let product = DdnProgram::from_v25_source(source, "structural-recursion.ddn").unwrap();
+        let seed = product.functions.get("길이기").unwrap();
+        let evidence = ddonirang_lang::checked_structural_recursion(&product.program).unwrap();
+        let [edge] = evidence.as_slice() else { panic!("one certified source edge") };
+        assert_eq!(edge.caller(), seed.id);
+        assert_eq!(edge.callee(), seed.id);
+        let plan = product.numeric_constraint_plan.as_ref().unwrap();
+        let error = crate::function_call_graph::FunctionGraphs::closed_source_definitions(
+            &product.program, seed, plan,
+        ).unwrap_err();
+        assert!(error.contains("E_PROOF_RECURSOR_REQUIRED"), "{error}");
+        assert!(error.contains(&format!("{}..{}", edge.span().start, edge.span().end)), "{error}");
+        let result = DdnRunner::new(product, DEFAULT_UPDATE_NAME)
+            .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
+        assert_eq!(result.display_outputs.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["2"]);
+    }
+
     #[test]
     fn vc13_sum_pattern_binder_restores_its_lexical_value_and_type(){
         let cases:serde_json::Value=serde_json::from_str(include_str!("../../tests/fixtures/lib/tests/fixtures/vc13_sum_pattern_scope_cases.json")).unwrap();
@@ -2439,7 +3088,7 @@
     fn vc13_sum_deep_payload_uses_existing_heap_owners(){
         std::thread::Builder::new().stack_size(128*1024).spawn(||{
             let mut value=Value::Bool(true);
-            for _ in 0..20000 {value=Value::SumBranch{owner:"선택".into(),branch:"다음".into(),payload:BTreeMap::from([("값".into(),value)])};}
+            for _ in 0..20000 {value=Value::SumBranch{owner:"선택".into(),branch:"다음".into(),payload:BTreeMap::from([("값".into(),value)]).into()};}
             let copy=value.clone();assert!(value==copy);
             let key=map_key_canon(&copy);assert!(key.starts_with("선택.$다음(값="));
             let display=value_to_display_text(&copy);assert!(display.starts_with("선택.$다음("));
@@ -2450,15 +3099,15 @@
     #[test]
     fn vc13_sum_value_generation_and_current_match_execute_shared_frontdoor(){
         for (source,expected) in [(r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$수(값=3). 값 보여주기.
 }
 "#,vec!["선택.$수(3)"]),(r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(내용:수). }.
+선택:고름씨 := { $예. $수(내용:바른수). }.
 값 <- 선택.$수(내용=3). 값에 따라 { 선택.$예이면 { "예" 보여주기. }. 선택.$수(내용)이면 { 내용 보여주기. }. }.
 }
 "#,vec!["3"]),(r#"매마디:움직씨 := {
-선택:고름씨 := { $예. $수(값:수). }.
+선택:고름씨 := { $예. $수(값:바른수). }.
 값 <- 선택.$수(값=3). 값에 따라 { 선택.$예이면 { "예" 보여주기. }. 아니면 { "기본" 보여주기. }. }.
 }
 "#,vec!["기본"])]{
@@ -2485,6 +3134,21 @@
         assert_eq!(summary["output_display"]["texts"],serde_json::json!([
             "차림[20, 30]","차림[10, 20, 30, 40]","차림[10, 7, 8, 40]","차림[]","차림[10, 7, 8, 40]",
         ]));
+    }
+
+    #[test]
+    fn a_range_counts_to_an_exact_whole_root_and_rounds_nothing() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(source, "range-root.ddn", Some(1), Some("v1-core-v25"));
+        for source in [
+            "(하나) (1..=(9) 제곱근)에 대해 { 하나 보여주기. }.",
+            "끝 <- (9) 제곱근. (하나) ((1) 제곱근..=끝)에 대해 { 하나 보여주기. }.",
+            "(하나) (1..(16) 제곱근)에 대해 { 하나 보여주기. }.",
+        ] {
+            let root = run(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+            assert_eq!(root["output_display"]["texts"], serde_json::json!(["1", "2", "3"]), "{source}");
+        }
+        let error = run("(하나) (1..=(10) 제곱근)에 대해 { 하나 보여주기. }.").unwrap_err();
+        assert!(error.contains("바닥"), "{error}");
     }
 
     #[test]
@@ -2531,6 +3195,51 @@
                 .err().expect("missing key cannot insert or return None");
             assert!(error.to_string().contains("E_SELECTION_KEY_MISSING"), "{error}");
         }
+    }
+
+    #[test]
+    fn work_cost_range_replacement_charges_nested_text_copies() {
+        let program = DdnProgram::from_v25_source("0 보여주기.", "range-cost.ddn").unwrap();
+        let Stmt::Show { expr: location, .. } = &program.program.root_stmts[0] else {
+            panic!("expected a display expression");
+        };
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let mut context = EvalContext::new(&program, &world, &defaults, None,
+            InputState::new(0, 0), 0, 0, None);
+        let nested = |text: &str| Value::List(vec![Value::List(vec![Value::String(text.into())])]);
+        let result = context.replace_indexed_selection(
+            &mut ValueBindings::default(), nested("가"),
+            &EvaluatedIndexedSelection::Range { start: 0, end: 1, dynamic: false },
+            nested("교체"), location,
+        ).unwrap();
+        assert!(matches!(&result, Value::List(rows) if matches!(rows.as_slice(),
+            [Value::List(row)] if matches!(row.as_slice(), [Value::String(text)] if text == "교체"))));
+        let receipt = context.work_cost.borrow().receipt();
+        assert_eq!(receipt.counters.canonical_utf8_byte_visits, 9);
+        assert_eq!(receipt.counters.collection_tensor_element_visits, 4);
+    }
+
+    #[test]
+    fn work_cost_associative_keys_charge_the_canonical_size_on_lookup() {
+        let utf8_visits = |key: &str, lookup: bool| {
+            let mut source = format!("자료 <- (\"{key}\", 차림[1,2]) 짝맞춤.");
+            if lookup {
+                source.push_str(&format!(" ((자료, \"{key}\") 짝맞춤.값) 보여주기."));
+            }
+            let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+                &source, "associative-key-cost.ddn", Some(1), Some("v1-core-v25"),
+            ).unwrap();
+            if lookup {
+                assert_eq!(summary["output_log_texts"], serde_json::json!(["차림[1, 2]"]));
+            }
+            summary["work_cost_receipt"]["counters"]["canonical_utf8_byte_visits"].as_u64().unwrap()
+        };
+        let incremental = |key| utf8_visits(key, true) - utf8_visits(key, false);
+        let short = "열쇠";
+        let long = "열쇠".repeat(12);
+        assert!(incremental(short) >= short.len() as u64);
+        assert!(incremental(&long) - incremental(short) >= (long.len() - short.len()) as u64);
     }
 
     #[test]
@@ -2614,7 +3323,7 @@
             let mut context=EvalContext::new(&runner.program,&world,&defaults,None,
                 InputState::new(0,0),0,0,None);
             context.tuple_type_plan=Rc::clone(&runner.tuple_type_plan);
-            let mut locals=HashMap::new();
+            let mut locals=ValueBindings::default();
             for statement in &runner.program.program.root_stmts[..2] {
                 context.eval_stmt(&mut locals,statement).unwrap();
             }
@@ -2752,7 +3461,7 @@
         let mut counters = crate::work_cost::WorkCostCounters::default();
         counters.work_cost = u64::MAX;
         let mut meter = WorkCostMeter::from_receipt_parts(
-            counters, StandardResourceLimitsV1::CANDIDATE, false);
+            counters, StandardResourceLimitsV1::CANDIDATE, false, false);
         let error = contains_unresolved_bogae_relation(&Value::Bool(false), &mut meter)
             .err().expect("guard must not ignore accounting failure");
         assert!(error.to_string().contains("E_WORK_COST_OVERFLOW_CANDIDATE"));
@@ -2882,10 +3591,24 @@
         assert_eq!(text, Some("점수: 7"));
     }
 
+    // 메모리를 묶은 프로그램에서만 돌린다. 묶지 않으면 host 메모리를 다 쓸 때까지 늘어난다.
+    #[test]
+    #[ignore = "메모리 한도를 건 프로그램에서만 실행"]
+    fn text_growth_ends_with_the_named_host_failure() {
+        for join in ["글 + 글"] {
+            let source = format!("글 := \"가\". 해 <- 0. {{ 해 < 60 }}인 동안 {{ 글 <- {join}. 해 <- 해 + 1. }}. 해 보여주기.");
+            let program = DdnProgram::from_v25_source(&source, "text_growth.ddn").expect("원문");
+            let error = DdnRunner::new(program, "매마디")
+                .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new())
+                .err().map(|error| format!("{error:?}")).expect("메모리 부족은 실패로 끝난다");
+            assert!(error.contains("E_STANDARD_RESOURCE_PREFLIGHT_REJECTED_CANDIDATE"), "{join}: {error}");
+        }
+    }
+
     #[test]
     fn pg_cli_collection_constructor_executes_in_authored_order() {
         let source = r#"검산:움직씨 := {
-    목록:(수)차림 := 차림[1, 2, 3].
+    목록:(바른수)차림 := 차림[1, 2, 3].
     목록 보여주기.
 }
 "#;
@@ -2934,7 +3657,7 @@
     #[test]
     fn pg_cli_selection_place_rebinds_the_root_once() {
         let source = r#"검산:움직씨 := {
-    목록:(수)차림 := 차림[1, 2, 3].
+    목록:(바른수)차림 := 차림[1, 2, 3].
     목록[1] <- 9.
     목록 보여주기.
 }
@@ -2964,7 +3687,7 @@
     #[test]
     fn pg_cli_selection_place_failure_has_no_partial_root_or_output_publication() {
         let source = r#"검산:움직씨 := {
-    목록:(수)차림 := 차림[1, 2, 3].
+    목록:(바른수)차림 := 차림[1, 2, 3].
     목록[3] <- 9.
     목록 보여주기.
 }
@@ -3043,7 +3766,7 @@
     #[test]
     fn pg_cli_result_flow_updates_a_selection_only_after_the_candidate_is_ready() {
         let source = r#"검산:움직씨 := {
-    판:(수)차림 := 차림[0, 0].
+    판:(바른수)차림 := 차림[0, 0].
     1 -> 판[0].
     판 보여주기.
 }
@@ -3070,7 +3793,7 @@
         assert_eq!(text, Some("차림[1, 0]"));
 
         let invalid = r#"검산:움직씨 := {
-    판:(수)차림 := 차림[0].
+    판:(바른수)차림 := 차림[0].
     1 -> 판[2].
     판 보여주기.
 }
@@ -3167,8 +3890,8 @@
         (program, stmt)
     }
 
-    fn foreach_error_locals() -> HashMap<String, RuntimeValue> {
-        HashMap::from([
+    fn foreach_error_locals() -> ValueBindings {
+        ValueBindings::from([
             (
                 "대상".to_string(),
                 RuntimeValue::List(vec![
@@ -3246,7 +3969,7 @@
             0,
             None,
         );
-        let mut locals = HashMap::from([
+        let mut locals = ValueBindings::from([
             ("횟수".to_string(), RuntimeValue::Fixed64(Fixed64::ZERO)),
             ("값".to_string(), RuntimeValue::Fixed64(Fixed64::ZERO)),
         ]);
@@ -3280,7 +4003,7 @@
                 0,
                 None,
             );
-            let mut locals = HashMap::from([
+            let mut locals = ValueBindings::from([
                 ("횟수".to_string(), RuntimeValue::Fixed64(Fixed64::ZERO)),
                 ("값".to_string(), RuntimeValue::Fixed64(Fixed64::ZERO)),
             ]);
@@ -3609,7 +4332,7 @@
                     0,
                     None,
                 );
-                let mut locals = HashMap::from([("대상".to_string(), container.clone())]);
+                let mut locals = ValueBindings::from([("대상".to_string(), container.clone())]);
                 if had_outer_binding {
                     locals.insert("항목".to_string(), RuntimeValue::String("바깥".to_string()));
                 }
@@ -3679,7 +4402,7 @@
             0,
             None,
         );
-        let mut locals = HashMap::from([(
+        let mut locals = ValueBindings::from([(
             "대상".to_string(),
             RuntimeValue::List(vec![RuntimeValue::String("첫째".to_string())]),
         )]);
@@ -3703,7 +4426,7 @@
             0,
             None,
         );
-        let mut locals = HashMap::from([(
+        let mut locals = ValueBindings::from([(
             "대상".to_string(),
             RuntimeValue::String("순회불가".to_string()),
         )]);
@@ -3767,7 +4490,7 @@
                 0,
                 None,
             );
-            let mut locals = HashMap::from([
+            let mut locals = ValueBindings::from([
                 (
                     "바깥대상".to_string(),
                     RuntimeValue::List(vec![RuntimeValue::String("바깥현재".to_string())]),
@@ -3899,7 +4622,7 @@
     fn a3_rd293_signal_payload_checks_declared_pin_before_reaction() {
         // A3-P4: typed alert admission is independent of whether a provider reads it.
         let source = r#"
-(값:수) 첫알림:알림씨 := { 없음. }.
+(값:바른수) 첫알림:알림씨 := { 없음. }.
 관제탑:임자 := {
   (받은:첫알림) 첫반응:움직씨 {첫알림을 받으면} := { 성공 <- 7. }.
 }.
@@ -3916,7 +4639,7 @@
             let error = run(&invalid).err().expect("wrong payload must fail before dispatch");
             assert!(error.contains("E_TYPE_MISMATCH"), "{error}");
         }
-        let text_pin = source.replace("값:수", "값:글").replace("값=3", "값=\"정상\"");
+        let text_pin = source.replace("값:바른수", "값:글").replace("값=3", "값=\"정상\"");
         assert!(run(&text_pin).is_ok());
         assert!(run(&text_pin.replace("값=\"정상\"", "값=3")).is_err());
     }
@@ -3925,8 +4648,8 @@
     fn a3_rd445_authored_providers_share_snapshot_and_fail_on_conflict() {
         // A3-P4 provisional header placement; actual V25 product parse/run.
         let source=r#"
-채비 { 합계:수 := 2. 관찰값:수 := 0. 수신값:수 := 0. }.
-(값:수) 첫알림:알림씨 := { 없음. }.
+채비 { 합계:바른수 := 2. 관찰값:바른수 := 0. 수신값:바른수 := 0. }.
+(값:바른수) 첫알림:알림씨 := { 없음. }.
 관제탑:임자 := {
   (받은:첫알림) 첫반응:움직씨 {첫알림을 받으면} := { 합계 <- 합계 + 받은.값. }.
   (받은:첫알림) 둘반응:움직씨 {첫알림을 받으면} := { 관찰값 <- 합계 + 10. }.
@@ -3946,6 +4669,10 @@
         assert_eq!(run(&repeated).unwrap().resources,output.resources,"one provider's sequential writes are not cross-provider conflicts");
         let conflict=source.replace("관찰값 <- 합계 + 10","합계 <- 합계 + 10");
         assert!(run(&conflict).err().unwrap().contains("E_REACTION_PATCH_CONFLICT"));
+        let equal=source.replace("관찰값 <- 합계 + 10","합계 <- 합계 + 받은.값");
+        assert!(run(&equal).err().unwrap().contains("E_REACTION_PATCH_CONFLICT"),"equal values are still two writes");
+        let printed=source.replace("관찰값 <- 합계 + 10","\"하나\" 보여주기").replace("합계 <- 합계 + 받은.값","\"하나\" 보여주기");
+        assert!(run(&printed).is_ok(),"the print log is not an authored resource");
         let failure=source.replace("관찰값 <- 합계 + 10","관찰값 <- 1 / 0");
         assert!(run(&failure).is_err());
         let combined=source.replace("관제탑:임자 := {", "관제탑:임자 := { (받은:첫알림)를 받으면 { 수신값 <- 합계 + 20. }.");
@@ -4029,7 +4756,7 @@
         ]);
         assert_eq!(context.pending_async_signals.len(), 2);
         assert_eq!(context.pending_async_signals.waiting_len(), 1);
-        let mut locals = HashMap::new();
+        let mut locals = ValueBindings::default();
         let error = context.drain_async_queue(&mut locals).expect_err("unknown receiver");
         assert!(error.to_string().contains("E_ASYNC_ENDPOINT_RECEIVER_UNKNOWN"));
         assert!(context.pending_async_signals.is_empty());
@@ -4332,7 +5059,7 @@
     #[test]
     fn v25_pure_callable_bindings_do_not_leak_to_same_named_world_resources() {
         let source = r#"
-(값:수) 지역계산:수:셈씨 := {
+(값:바른수) 지역계산:바른수:셈씨 := {
     값 <- 값 + 1.
     임시 <- 20.
     임시 <- 임시 + 1.
@@ -4359,7 +5086,7 @@
     #[test]
     fn v25_resultless_pure_callable_bindings_remain_local() {
         let source = r#"
-(값:수) 지역계산:셈씨 := { 값 <- 값 + 1. 임시 <- 20. }.
+(값:바른수) 지역계산:셈씨 := { 값 <- 값 + 1. 임시 <- 20. }.
 (시작)할때 { 값 <- 100. 임시 <- 300. }.
 (매마디)마다 { (값=2) 지역계산. }.
 "#;
@@ -4380,7 +5107,7 @@
     #[test]
     fn v25_result_flow_to_ordinary_pin_is_not_world_alias() {
         let source = r#"
-(판:(수)차림) 지역계산:수:셈씨 := { 7 -> 판[0]. 지역계산 <- 판[0]. }.
+(판:(바른수)차림) 지역계산:바른수:셈씨 := { 7 -> 판[0]. 지역계산 <- 판[0]. }.
 (시작)할때 { 판 <- 차림[100,300]. }.
 (매마디)마다 { 결과 <- (판=차림[2,3]) 지역계산. }.
 "#;
@@ -4403,7 +5130,7 @@
     fn v25_definition_binding_initializes_top_level_state_for_periodic_hook() {
         let source = r#"
 채비 {
-  t: 수 := 0.
+  t: 바른수 := 0.
 }.
 
 (매마디)마다 {
@@ -4765,7 +5492,7 @@
             0,
             None,
         );
-        let mut preview_locals = HashMap::new();
+        let mut preview_locals = ValueBindings::default();
         preview_locals.insert(
             "bob_x".to_string(),
             RuntimeValue::Fixed64(Fixed64::from_f64_lossy(0.5)),
@@ -5515,6 +6242,8 @@
             ("asin", Fixed64::from_i64(2)),
             ("acos", Fixed64::from_i64(2)),
             ("acosh", Fixed64::ZERO),
+            ("acosh", Fixed64::from_i64(-9330)),
+            ("acosh", Fixed64::from_raw_i64(Fixed64::ONE_RAW - 1)),
             ("atanh", Fixed64::ONE),
         ] {
             let error = eval_formula_func(
@@ -5895,17 +6624,7 @@
             Some(RuntimeValue::String(value)) => assert_eq!(value, "x"),
             other => panic!("미지수 must be string, got {:?}", other),
         }
-        let Some(RuntimeValue::Pack(value_pack)) = output.resources.get("값") else {
-            panic!("값 must be exact numeric pack");
-        };
-        assert_eq!(
-            value_pack.get("__수타입"),
-            Some(&RuntimeValue::String("큰바른수".to_string()))
-        );
-        assert_eq!(
-            value_pack.get("값"),
-            Some(&RuntimeValue::String("2".to_string()))
-        );
+        assert_eq!(output.resources.get("값"), Some(&make_integer_value(&BigInt::from(2))));
     }
 
     #[test]
@@ -5952,17 +6671,11 @@
         }
         assert_eq!(
             output.get("하한"),
-            Some(&unit_value_to_value(UnitValue {
-                value: Fixed64::from_i64(3),
-                dim: UnitDim::NONE,
-            }))
+            Some(&make_rational_pack_from_big_rational(&BigRational::from_integer(3.into())))
         );
         assert_eq!(
             output.get("상한"),
-            Some(&unit_value_to_value(UnitValue {
-                value: Fixed64::from_i64(4),
-                dim: UnitDim::NONE,
-            }))
+            Some(&make_rational_pack_from_big_rational(&BigRational::from_integer(4.into())))
         );
         assert_eq!(output.get("하한포함"), Some(&RuntimeValue::Bool(true)));
         assert_eq!(output.get("상한포함"), Some(&RuntimeValue::Bool(true)));
@@ -5985,6 +6698,24 @@
             Some(RuntimeValue::String(value)) => assert_eq!(value, "공집합"),
             other => panic!("상태 must be string, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn linear_inequality_degree_and_order_are_exact() {
+        let solve = |rows: Vec<RuntimeValue>| eval_linear_inequality_solve(
+            &[Value::List(rows), Value::String("x".to_string())], &Rc::new(RefCell::new(WorkCostMeter::default())));
+        let row = linear_inequality_test_condition;
+        // The three points 0, 1 and 2 lie on a line, but the cubic does not.
+        let error = solve(vec![row("x*(x-1)*(x-2) + x", "미만", 10)]).expect_err("cubic");
+        assert!(error.to_string().contains("E_LINEAR_INEQUALITY_NONLINEAR"));
+        let field = |value: RuntimeValue, name: &str| { let Value::Pack(ref fields) = value else { panic!("pack") }; fields[name].clone() };
+        assert_eq!(field(solve(vec![row("x/3", "미만", 1)]).expect("x/3"), "상한"),
+            make_rational_pack_from_big_rational(&BigRational::from_integer(3.into())));
+        assert_eq!(field(solve(vec![row("3*x", "미만", 1)]).expect("3x"), "상한"),
+            make_rational_pack_from_big_rational(&BigRational::new(1.into(), 3.into())));
+        // Endpoints that share one carrier value are still ordered exactly.
+        assert_eq!(field(solve(vec![row("679752703*x", "이상", 615825679), row("893032208*x", "이하", 809047413)]).expect("empty"), "상태"),
+            Value::String("공집합".to_string()));
     }
 
     #[test]
@@ -7250,6 +7981,100 @@
     }
 
     #[test]
+    fn std_grid_that_cannot_be_held_is_a_named_error() {
+        let script = "매틱:움직씨 = {\n    판 <- (2000000000, 2000000000, 0) 격자.만들기.\n}\n";
+        let program = DdnProgram::from_source(script, "std_grid_capacity.ddn").expect("parse");
+        let error = DdnRunner::new(program, "매틱")
+            .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new())
+            .err()
+            .expect("a grid of 4e18 cells cannot be held");
+        assert!(format!("{error:?}").contains("grid_capacity"), "{error:?}");
+    }
+
+    #[test]
+    fn key_state_words_refuse_a_key_they_cannot_read() {
+        let run = |call: &str, keys_pressed: u64| {
+            let program = DdnProgram::from_v25_source(&format!("({call}) 보여주기."), "key-name.ddn").expect("parse");
+            let mut input = empty_input();
+            input.keys_pressed = keys_pressed;
+            DdnRunner::new(program, "매마디").run_update(&NuriWorld::new(), &input, &HashMap::new())
+        };
+        for word in ["눌렸나", "막눌렸나"] {
+            for key in ["w", "ArrowLeft", "right"] {
+                run(&format!("(\"{key}\") {word}"), ddonirang_core::KEY_A).unwrap_or_else(|error| panic!("{key} {word}: {error:?}"));
+            }
+            for key in ["Space", "Enter", "왼쪽화살표", "아무거나", ""] {
+                let error = run(&format!("(\"{key}\") {word}"), 1 << 4).err().unwrap_or_else(|| panic!("{key} {word}"));
+                assert!(format!("{error:?}").contains("E_INPUT_KEY_UNSUPPORTED"), "{error:?}");
+            }
+        }
+        // The action map keeps its own aliases, readable or not.
+        run("((() 입력사상.만들기), \"확인\") 입력사상.동작", 1 << 4).expect("action map");
+        let old = Value::String("Space".into());
+        assert!(super::builtin_calls::pollable_key(&old, ddonirang_lang::SourceEpoch::PreV25).is_ok());
+    }
+
+    #[test]
+    fn stream_counts_are_compared_before_they_are_narrowed() {
+        assert!(stream_new(0).is_err());
+        assert!(stream_new(1 + (1_i64 << 32)).is_err());
+        assert_eq!(stream_new(3).expect("stream").capacity, 3);
+    }
+
+    #[test]
+    fn moved_grid_coordinate_stays_within_a_stored_number() {
+        let (low, high) = (i64::from(i32::MIN), i64::from(i32::MAX));
+        assert_eq!(moved_grid_coordinate(0, low).ok(), Some(low));
+        assert_eq!(moved_grid_coordinate(1, high - 1).ok(), Some(high));
+        for (from, by) in [(0, low - 1), (1, high), (1, i64::MAX), (-1, i64::MIN)] {
+            assert!(moved_grid_coordinate(from, by).is_err(), "{from} {by}");
+        }
+    }
+
+    #[test]
+    fn std_block_piece_move_keeps_every_cell_or_overflows() {
+        let overflow = Err(EvalError::from(ddonirang_core::ArithmeticFaultKind::Overflow).to_string());
+        let moved = |first: &str, second: &str| falling_piece_result(&format!(
+            "    먼저 <- (조각, {first}, 0) 블록조각.이동.\n    답 <- ((먼저, {second}, 0) 블록조각.이동) 블록조각.칸목록.\n"));
+        assert_eq!(moved("-2147483647", "-2"), Ok("차림[차림[-2147483648, 0]]".to_string()));
+        assert_eq!(moved("-2147483647", "-3"), overflow);
+        assert_eq!(moved("2147483645", "1"), Ok("차림[차림[2147483647, 0]]".to_string()));
+        assert_eq!(moved("2147483645", "2"), overflow);
+    }
+
+    fn falling_piece_result(body: &str) -> Result<String, String> {
+        let script = format!("매틱:움직씨 = {{\n    조각 <- (((1, 0) 차림) 차림) 블록조각.만들기.\n{body}}}\n");
+        let program = DdnProgram::from_source(&script, "std_falling_piece.ddn").expect("parse");
+        let defaults = HashMap::from([("답".to_string(), RuntimeValue::None)]);
+        DdnRunner::new(program, "매틱")
+            .run_update(&NuriWorld::new(), &empty_input(), &defaults)
+            .map(|output| value_to_string(output.resources.get("답").expect("답")))
+    }
+
+    #[test]
+    fn std_falling_piece_move_and_placement_keep_every_cell_or_overflow() {
+        let overflow = Err(EvalError::from(ddonirang_core::ArithmeticFaultKind::Overflow).to_string());
+        let moved = |first: &str, second: &str, read: &str| falling_piece_result(&format!(
+            "    낙 <- (조각, 0, 0) 낙하조각.만들기.\n    먼저 <- (낙, {first}, 0) 낙하조각.이동.\n    답 <- ((먼저, {second}, 0) 낙하조각.이동) 낙하조각.{read}.\n"));
+        assert_eq!(moved("-2147483647", "-1", "위치"), Ok("차림[-2147483648, 0]".to_string()));
+        assert_eq!(moved("-2147483647", "-2", "위치"), overflow);
+        assert_eq!(moved("2147483645", "1", "배치"), Ok("차림[차림[2147483647, 0]]".to_string()));
+        assert_eq!(moved("2147483645", "2", "배치"), overflow);
+    }
+
+    #[test]
+    fn std_grid_game_ghost_of_a_piece_without_cells_is_an_error() {
+        let ghost = |piece: &str| falling_piece_result(&format!(
+            "    격 <- (4, 4, \".\") 격자.만들기.\n    가방 <- (0, (\"O\", \"I\") 차림) 무작위가방.만들기.\n    \
+             진행 <- () 격자게임상태.초기화.\n    점 <- () 격자게임점수.초기화.\n    \
+             낙 <- ({piece}, 0, 0) 낙하조각.만들기.\n    세션 <- (격, 가방, 진행, 점, 낙) 격자게임세션.만들기.\n    \
+             답 <- ((세션, (\"X\") 차림) 격자게임보기.유령조각) 낙하조각.위치.\n"));
+        assert_eq!(ghost("조각"), Ok("차림[0, 3]".to_string()));
+        let error = ghost("((() 차림) 블록조각.만들기)").expect_err("an empty piece has no place to land");
+        assert!(error.contains("유령조각을 찾으려면"), "{error}");
+    }
+
+    #[test]
     fn std_block_piece_geometry_moves_and_rotates() {
         let script = r#"
 매틱:움직씨 = {
@@ -8144,14 +8969,14 @@
     #[test]
     fn numeric_family_constructors_render_and_normalize() {
         let script = r#"
-매틱:움직씨 = {
-    큰 <- ("123456789012345678901234567890") 큰바른수.
+매틱:움직씨 := {
+    큰 <- ("123456789012345678901234567890") 바른수.
     나눔 <- (2, 4) 나눔수.
     곱 <- (84) 곱수.
     요약 <- (큰=큰, 나눔=나눔, 곱=곱) 글무늬{"{큰}|{나눔}|{곱}"}.
 }
 "#;
-        let program = DdnProgram::from_source(script, "numeric_family_ctor.ddn").expect("parse");
+        let program = DdnProgram::from_v25_source(script, "numeric_family_ctor.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -8173,17 +8998,17 @@
     #[test]
     fn numeric_family_alias_constructors_are_supported() {
         let script = r#"
-매틱:움직씨 = {
+매틱:움직씨 := {
     수값 <- ("3.25") fixed64.
     정 <- ("3") int.
-    큰 <- ("9007199254740993") bigint.
+    큰 <- ("9007199254740993") 바른수.
     나눔 <- (6, 9) rational.
     곱 <- (72) factor.
     요약 <- (수값=수값, 정=정, 큰=큰, 나눔=나눔, 곱=곱) 글무늬{"{수값}|{정}|{큰}|{나눔}|{곱}"}.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_alias_ctor.ddn").expect("parse");
+            DdnProgram::from_v25_source(script, "numeric_family_alias_ctor.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -10854,7 +11679,7 @@
         );
         assert_eq!(
             fields.get(RELATION_SOLVE_VALUE_FIELD),
-            Some(&make_big_int_pack_from_bigint(&BigInt::from(2)))
+            Some(&make_integer_value(&BigInt::from(2)))
         );
     }
 
@@ -10893,11 +11718,11 @@
         };
         assert_eq!(
             bindings.get("x"),
-            Some(&make_big_int_pack_from_bigint(&BigInt::from(3)))
+            Some(&make_integer_value(&BigInt::from(3)))
         );
         assert_eq!(
             bindings.get("y"),
-            Some(&make_big_int_pack_from_bigint(&BigInt::from(2)))
+            Some(&make_integer_value(&BigInt::from(2)))
         );
     }
 
@@ -11012,7 +11837,7 @@
 채비 {
     실수형:fixed64 <- 1.5.
     정수형:int64 <- 7.
-    큰:bigint <- ("9007199254740993") 큰바른수.
+    큰:바른수 <- ("9007199254740993") 바른수.
     유리:rational <- (6, 9) 나눔수.
     인수:factorized <- (72) 곱수.
 }.
@@ -11756,16 +12581,16 @@
     #[test]
     fn numeric_family_exact_infix_bigint_multiplication_and_division() {
         let script = r#"
-매틱:움직씨 = {
-    a <- ("10000000000000000000") 큰바른수.
-    b <- ("3") 큰바른수.
+매틱:움직씨 := {
+    a <- ("10000000000000000000") 바른수.
+    b <- ("3") 바른수.
     mul <- a * b.
     rat <- a / b.
     요약 <- (mul=mul, rat=rat) 글무늬{"{mul}|{rat}"}.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_exact_bigint_ops.ddn").expect("parse");
+            DdnProgram::from_v25_source(script, "numeric_family_exact_bigint_ops.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -11788,15 +12613,15 @@
     #[test]
     fn numeric_family_exact_infix_bigint_over_i128_boundary() {
         let script = r#"
-매틱:움직씨 = {
-    a <- ("340282366920938463463374607431768211456") 큰바른수.
-    b <- ("1") 큰바른수.
+매틱:움직씨 := {
+    a <- ("340282366920938463463374607431768211456") 바른수.
+    b <- ("1") 바른수.
     c <- a + b.
     요약 <- (c=c) 글무늬{"{c}"}.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_bigint_over_i128.ddn").expect("parse");
+            DdnProgram::from_v25_source(script, "numeric_family_bigint_over_i128.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -11848,7 +12673,7 @@
     fn numeric_family_factor_constructor_accepts_bigint_within_i64() {
         let script = r#"
 매틱:움직씨 = {
-    n <- ("84") 큰바른수.
+    n <- ("84") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     경로 <- f.분해경로.
@@ -11880,17 +12705,17 @@
         let huge = format!("1{}", "0".repeat(160));
         let script = format!(
             r#"
-매틱:움직씨 = {{
-    a <- ("84") 큰바른수.
+매틱:움직씨 := {{
+    a <- ("84") 바른수.
     fa <- (a) 곱수.
-    b <- ("{huge}") 큰바른수.
+    b <- ("{huge}") 바른수.
     fb <- (b) 곱수.
-    c <- ("16000000064000000063") 큰바른수.
+    c <- ("16000000064000000063") 바른수.
     fc <- (c) 곱수.
 }}
 "#
         );
-        let program = DdnProgram::from_source(&script, "numeric_family_factor_route_metrics.ddn")
+        let program = DdnProgram::from_v25_source(&script, "numeric_family_factor_route_metrics.ddn")
             .expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
@@ -11958,15 +12783,15 @@
     #[test]
     fn numeric_family_factor_route_metrics_diag_event_is_emitted() {
         let script = r#"
-매틱:움직씨 = {
-    a <- ("84") 큰바른수.
+매틱:움직씨 := {
+    a <- ("84") 바른수.
     fa <- (a) 곱수.
-    c <- ("16000000064000000063") 큰바른수.
+    c <- ("16000000064000000063") 바른수.
     fc <- (c) 곱수.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_factor_route_metrics_diag.ddn")
+            DdnProgram::from_v25_source(script, "numeric_family_factor_route_metrics_diag.ddn")
                 .expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
@@ -12033,8 +12858,8 @@
         let huge = format!("1{}", "0".repeat(160));
         let script = format!(
             r#"
-매틱:움직씨 = {{
-    n <- ("{huge}") 큰바른수.
+매틱:움직씨 := {{
+    n <- ("{huge}") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     원인 <- f.지연사유.
@@ -12045,7 +12870,7 @@
 "#
         );
         let program =
-            DdnProgram::from_source(&script, "numeric_family_factor_from_bigint_overflow.ddn")
+            DdnProgram::from_v25_source(&script, "numeric_family_factor_from_bigint_overflow.ddn")
                 .expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
@@ -12111,8 +12936,8 @@
         let n = "9223372036854775809";
         let script = format!(
             r#"
-매틱:움직씨 = {{
-    n <- ("{n}") 큰바른수.
+매틱:움직씨 := {{
+    n <- ("{n}") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     원인 <- f.지연사유.
@@ -12121,7 +12946,7 @@
 }}
 "#
         );
-        let program = DdnProgram::from_source(
+        let program = DdnProgram::from_v25_source(
             &script,
             "numeric_family_factor_from_bigint_factor_failed.ddn",
         )
@@ -12172,8 +12997,8 @@
         let n = "9223372036854775809";
         let script = format!(
             r#"
-매틱:움직씨 = {{
-    n <- ("{n}") 큰바른수.
+매틱:움직씨 := {{
+    n <- ("{n}") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     경로 <- f.분해경로.
@@ -12181,7 +13006,7 @@
 }}
 "#
         );
-        let program = DdnProgram::from_source(
+        let program = DdnProgram::from_v25_source(
             &script,
             "numeric_family_factor_from_bigint_trial_fallback.ddn",
         )
@@ -12213,8 +13038,8 @@
         let n = "510423550381407695195061911147652317181";
         let script = format!(
             r#"
-매틱:움직씨 = {{
-    n <- ("{n}") 큰바른수.
+매틱:움직씨 := {{
+    n <- ("{n}") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     경로 <- f.분해경로.
@@ -12222,7 +13047,7 @@
 }}
 "#
         );
-        let program = DdnProgram::from_source(
+        let program = DdnProgram::from_v25_source(
             &script,
             "numeric_family_factor_from_bigint_small_prime_strip.ddn",
         )
@@ -12253,8 +13078,8 @@
         let n = "16000000064000000063";
         let script = format!(
             r#"
-매틱:움직씨 = {{
-    n <- ("{n}") 큰바른수.
+매틱:움직씨 := {{
+    n <- ("{n}") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     경로 <- f.분해경로.
@@ -12262,7 +13087,7 @@
 }}
 "#
         );
-        let program = DdnProgram::from_source(
+        let program = DdnProgram::from_v25_source(
             &script,
             "numeric_family_factor_from_bigint_pollard_route.ddn",
         )
@@ -12361,8 +13186,8 @@
     fn numeric_family_i64_path_accepts_bigint_in_range() {
         let script = r#"
 매틱:움직씨 = {
-    최소 <- ("1") 큰바른수.
-    최대 <- ("3") 큰바른수.
+    최소 <- ("1") 바른수.
+    최대 <- ("3") 바른수.
     값 <- (최소, 최대) 무작위정수.
     유효 <- (값 >= 최소) 그리고 (값 <= 최대).
 }
@@ -12386,49 +13211,25 @@
     }
 
     #[test]
-    fn numeric_family_factor_deferred_value_participates_exact_infix() {
-        let huge = format!("1{}", "0".repeat(160));
-        let script = format!(
-            r#"
-매틱:움직씨 = {{
-    n <- ("{huge}") 큰바른수.
-    f <- (n) 곱수.
-    next <- f + ("1") 큰바른수.
-    요약 <- (next=next) 글무늬{{"{{next}}"}}.
-}}
-"#
-        );
-        let program =
-            DdnProgram::from_source(&script, "numeric_family_factor_deferred_exact_infix.ddn")
-                .expect("parse");
-        let mut runner = DdnRunner::new(program, "매틱");
-        let world = NuriWorld::new();
-        let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
-        defaults.insert("n".to_string(), RuntimeValue::None);
-        defaults.insert("f".to_string(), RuntimeValue::None);
-        defaults.insert("next".to_string(), RuntimeValue::None);
-        defaults.insert("요약".to_string(), RuntimeValue::String(String::new()));
-        let output = runner
-            .run_update(&world, &empty_input(), &defaults)
-            .expect("run update");
-        let expected_next = format!("1{}1", "0".repeat(159));
-        match output.resources.get("요약") {
-            Some(RuntimeValue::String(text)) => assert_eq!(text, expected_next.as_str()),
-            other => panic!("요약 must be string, got {:?}", other),
-        }
+    fn numeric_family_factor_deferred_value_participates_exact_infix_kernel() {
+        let huge = BigInt::from(10u8).pow(160);
+        let (factor, _) = make_factor_value(&make_integer_value(&huge)).expect("factor");
+        let result = eval_exact_numeric_infix("+", &factor, &make_integer_value(&BigInt::from(1)))
+            .expect("exact infix").expect("exact result");
+        assert_eq!(value_to_string(&result), (&huge + BigInt::from(1)).to_string());
     }
 
     #[test]
     fn numeric_family_factor_constructor_handles_bigint_over_i128_when_prime() {
         let script = r#"
-매틱:움직씨 = {
-    n <- ("170141183460469231731687303715884105727") 큰바른수.
+매틱:움직씨 := {
+    n <- ("170141183460469231731687303715884105727") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     요약 <- (표식=표식, f=f) 글무늬{"{표식}|{f}"}.
 }
 "#;
-        let program = DdnProgram::from_source(
+        let program = DdnProgram::from_v25_source(
             script,
             "numeric_family_factor_from_bigint_over_i128_prime.ddn",
         )
@@ -12455,15 +13256,15 @@
     #[test]
     fn numeric_family_factor_constructor_handles_bigint_over_i128_when_factorable() {
         let script = r#"
-매틱:움직씨 = {
-    n <- ("1361129467683753853853498429727072845824") 큰바른수.
+매틱:움직씨 := {
+    n <- ("1361129467683753853853498429727072845824") 바른수.
     f <- (n) 곱수.
     표식 <- f.분해상태.
     요약 <- (표식=표식, f=f) 글무늬{"{표식}|{f}"}.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_factor_from_bigint_over_i128.ddn")
+            DdnProgram::from_v25_source(script, "numeric_family_factor_from_bigint_over_i128.ddn")
                 .expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
@@ -12485,14 +13286,14 @@
     #[test]
     fn numeric_family_i64_path_rejects_bigint_out_of_range() {
         let script = r#"
-매틱:움직씨 = {
-    최소 <- ("9223372036854775808") 큰바른수.
-    최대 <- ("9223372036854775810") 큰바른수.
+매틱:움직씨 := {
+    최소 <- ("9223372036854775808") 바른수.
+    최대 <- ("9223372036854775810") 바른수.
     값 <- (최소, 최대) 무작위정수.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_i64_path_overflow.ddn").expect("parse");
+            DdnProgram::from_v25_source(script, "numeric_family_i64_path_overflow.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -12513,9 +13314,9 @@
     #[test]
     fn numeric_family_exact_infix_comparison_and_equality() {
         let script = r#"
-매틱:움직씨 = {
-    a <- ("10000000000000000000") 큰바른수.
-    b <- ("9999999999999999999") 큰바른수.
+매틱:움직씨 := {
+    a <- ("10000000000000000000") 바른수.
+    b <- ("9999999999999999999") 바른수.
     r1 <- (1, 3) 나눔수.
     r2 <- (2, 5) 나눔수.
     같음 <- (2, 1) 나눔수 == (4, 2) 나눔수.
@@ -12525,7 +13326,7 @@
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_exact_compare.ddn").expect("parse");
+            DdnProgram::from_v25_source(script, "numeric_family_exact_compare.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -12549,15 +13350,15 @@
     #[test]
     fn numeric_family_exact_infix_modulo_for_integer_family() {
         let script = r#"
-매틱:움직씨 = {
-    a <- ("10000000000000000003") 큰바른수.
-    b <- ("7") 큰바른수.
+매틱:움직씨 := {
+    a <- ("10000000000000000003") 바른수.
+    b <- ("7") 바른수.
     m <- a % b.
     요약 <- (m=m) 글무늬{"{m}"}.
 }
 "#;
         let program =
-            DdnProgram::from_source(script, "numeric_family_exact_modulo.ddn").expect("parse");
+            DdnProgram::from_v25_source(script, "numeric_family_exact_modulo.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
         let mut defaults: HashMap<String, RuntimeValue> = HashMap::new();
@@ -12601,15 +13402,15 @@
     #[test]
     fn numeric_family_grouped_integer_strings_are_supported() {
         let script = r#"
-매틱:움직씨 = {
-    큰 <- ("9_223_372_036_854_775_808") 큰바른수.
-    다음 <- 큰 + ("1") 큰바른수.
+매틱:움직씨 := {
+    큰 <- ("9_223_372_036_854_775_808") 바른수.
+    다음 <- 큰 + ("1") 바른수.
     나눔 <- ("1_000", "4") 나눔수.
     곱 <- ("84_000") 곱수.
     요약 <- (다음=다음, 나눔=나눔, 곱=곱) 글무늬{"{다음}|{나눔}|{곱}"}.
 }
 "#;
-        let program = DdnProgram::from_source(script, "numeric_family_grouped_integer_strings.ddn")
+        let program = DdnProgram::from_v25_source(script, "numeric_family_grouped_integer_strings.ddn")
             .expect("parse");
         let mut runner = DdnRunner::new(program, "매틱");
         let world = NuriWorld::new();
@@ -12624,7 +13425,7 @@
             .expect("run update");
         match output.resources.get("요약") {
             Some(RuntimeValue::String(text)) => {
-                assert_eq!(text, "9223372036854775809|250/1|2^5 * 3 * 5^3 * 7")
+                assert_eq!(text, "9223372036854775809|250|2^5 * 3 * 5^3 * 7")
             }
             other => panic!("요약 must be string, got {:?}", other),
         }
@@ -12634,7 +13435,7 @@
     fn numeric_family_grouped_integer_string_rejects_invalid_format() {
         let script = r#"
 매틱:움직씨 = {
-    큰 <- ("1__000") 큰바른수.
+    큰 <- ("1__000") 바른수.
 }
 "#;
         let program = DdnProgram::from_source(script, "numeric_family_grouped_integer_invalid.ddn")
@@ -13268,8 +14069,8 @@
     fn work_cost_exact_numeric_charges_constructor_and_infix_operand_result_bytes() {
         let source = r#"
 매틱:움직씨 = {
-  a <- ("1000") 큰바른수.
-  b <- ("1") 큰바른수.
+  a <- ("1000") 바른수.
+  b <- ("1") 바른수.
   c <- a + b.
 }
 "#;
@@ -13280,14 +14081,15 @@
             .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new())
             .expect("run update");
 
-        // 큰바른수(1000): operand 3 + result 3, 큰바른수(1): 2 + 2,
-        // exact infix: operands 3 + 2, result 3.
+        // The textual constructors issue compact 바른수 values, charging
+        // 3 + 2 encoded bytes. Their small integer addition uses fixed-size
+        // arithmetic, with no additional big integer byte visits.
         assert_eq!(
             output
                 .work_cost
                 .counters
                 .bigint_rational_signed_magnitude_byte_visits,
-            18
+            5
         );
         assert_eq!(output.work_cost.counters.call_depth_current, 0);
         assert_eq!(output.work_cost.counters.call_depth_peak, 1);
@@ -13524,4 +14326,424 @@ include!("../../tests/bogae_xy/static_image_call.rs");
             .expect("start runtime regression thread")
             .join()
             .expect("runtime regression thread");
+    }
+
+    #[test]
+    fn research106_nested_iteration_preserves_rational_position_owners() {
+        let source = "(영점) 차림[0.2, 0.4]에 대해 { (흔들림) 차림[0.05, 0.1]에 대해 { 7.2 + 영점 + 흔들림 -> 처음물. 처음물 보여주기. }. }.";
+        let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "nested-iteration.ddn", Some(1), Some("v1-core-v25"),
+        ).expect("nested iteration retains each exact rational position owner");
+        assert_eq!(summary["output_log_texts"], serde_json::json!(["149/20", "15/2", "153/20", "77/10"]));
+    }
+
+    fn v141_texts(source: &str) -> Result<serde_json::Value, String> {
+        crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "v141.ddn", Some(1), Some("v1-core-v25"),
+        ).map(|summary| summary["output_log_texts"].clone()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn v141_square_keeps_the_kind_of_an_undecided_or_iterated_base() {
+        for (source, expected) in [
+            ("물 := 3. (((물) 제곱) + 1) 보여주기.", vec!["10"]),
+            ("(((-3) 제곱) + 1) 보여주기.", vec!["10"]),
+            ("(((1/2) 제곱) + 1) 보여주기.", vec!["5/4"]),
+            ("물 := 2. (((물, 3) 거듭제곱) + 1) 보여주기.", vec!["9"]),
+            ("(번) 차림[1,2,3]에 대해 { (((번) 제곱) + 1) 보여주기. }.", vec!["2", "5", "10"]),
+            ("표 := 차림[1,2,3]. (((표[1]) 제곱) + 1) 보여주기.", vec!["5"]),
+            // A shown square does not settle its list; the list may change kind.
+            ("표 := 차림[1,2]. ((표[1]) 제곱) 보여주기. 표 <- 차림[0.5]. ((표[0]) 제곱) 보여주기.", vec!["4", "1/4"]),
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(expected), "{source}");
+        }
+        assert!(v141_texts("(((2) 제곱) + \"글\") 보여주기.").is_err());
+    }
+
+    #[test]
+    fn v15_collection_and_map_results_supply_their_element_kind() {
+        for (source, expected) in [
+            ("표 := (\"가\", 80) 짝맞춤. (표[\"가\"] + 1) 보여주기.", vec!["81"]),
+            ("표 := (\"가\", 1/2) 짝맞춤. (((표, \"가\") 짝맞춤.필수값) + 1) 보여주기.", vec!["3/2"]),
+            ("표 := (\"가\", 0) 짝맞춤. (하나) 차림[1,2,3]에 대해 { 표[\"가\"] <- 표[\"가\"] + 1. }. 표[\"가\"] 보여주기.", vec!["3"]),
+            ("고른 := (차림[1,3]) 뒤집기. (고른[0] + 1) 보여주기.", vec!["4"]),
+            ("값들 := 차림[1,2]. 값들 <- (값들) 뒤집기. (값들[0] + 1) 보여주기.", vec!["3"]),
+            ("고른 := (차림[차림[4], 차림[1]]) 펼치기. (고른[0] + 1) 보여주기.", vec!["5"]),
+            ("고른 := (\"3,4\", \",\") 자르기. (고른[0] + \"ㄱ\") 보여주기.", vec!["3ㄱ"]),
+            // Only a consumer needs one kind; a mixed map can still be shown.
+            ("표 := (\"이름\", \"빵\", \"수\", 3) 짝맞춤. 표[\"이름\"] 보여주기. 표[\"수\"] 보여주기.", vec!["빵", "3"]),
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(expected), "{source}");
+        }
+        for source in [
+            "표 := (\"가\", \"빵\") 짝맞춤. (표[\"가\"] + 1) 보여주기.",
+            // A later write, also later in the loop body, is another source.
+            "표 := (\"가\", 3) 짝맞춤. (하나) 차림[1,2]에 대해 { (표[\"가\"] + 1) 보여주기. 표 <- (\"가\", \"글\") 짝맞춤. }.",
+            "표 := (\"가\", 1) 짝맞춤. 표[\"가\"] <- 표[\"가\"] / 2.",
+        ] {
+            assert!(v141_texts(source).unwrap_err().contains("TYPE_MISMATCH"), "{source}");
+        }
+    }
+
+    #[test]
+    fn v141_fraction_first_written_in_a_block_has_a_saved_type() {
+        for (source, expected) in [
+            ("(1 == 1)이면 { 평균 <- 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
+            ("(1 == 2)이면 { 평균 <- 1/2. 평균 보여주기. } 아니면 { 평균 <- 1/3. 평균 보여주기. }.", vec!["1/3"]),
+            ("번 <- 0. { 번 < 1 }인 동안 { 번 <- 번 + 1. 평균 <- 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
+            ("(하나값) 차림[1, 2]에 대해 { (하나값 > 1)이면 { 평균 <- 90 / 4. 평균 보여주기. }. }.", vec!["45/2"]),
+            ("(매마디)마다 { (1 == 1)이면 { 평균 <- 90 / 4. 평균 보여주기. }. }.", vec!["45/2"]),
+            ("합 <- 0. 번 <- 0. { 번 < 3 }인 동안 { 번 <- 번 + 1. 합 <- 합 + 0.5. }. 합 보여주기.", vec!["3/2"]),
+            ("(1 == 1)이면 { 평균 := 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(expected), "{source}");
+        }
+        for source in [
+            "(1 == 1)이면 { 평균 <- 1/2. }. 평균 보여주기.",
+            "(1 == 1)이면 { 평균 <- 1/2. 평균 <- \"가\". }.",
+            "채비 { 물값:바른수 := 1. }. (1 == 1)이면 { 물값 <- 1/2. }.",
+        ] {
+            assert!(v141_texts(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn v141_blocks_and_later_writes_share_one_fraction_slot() {
+        for (source, expected) in [
+            ("수 <- 4. (수 > 0)이면 { 평균 <- 90 / 수. 평균 보여주기. } 아니면 { 평균 <- 0. 평균 보여주기. }.", vec!["45/2"]),
+            ("수 <- 4. (수 == 0)이면 { 평균 <- 0. } 아니면 { 평균 <- 90 / 수. 평균 보여주기. }.", vec!["45/2"]),
+            ("(참)이면 { 평균 <- 1/2. }. 평균 <- 1/3. 평균 보여주기.", vec!["1/3"]),
+            ("(거짓)이면 { 평균 <- 1/2. }. 평균 <- 1/3. 평균 보여주기.", vec!["1/3"]),
+            ("(참)이면 { 평균 <- 2. }. 평균 <- 1/2. 평균 보여주기.", vec!["1/2"]),
+            ("(거짓)이면 { 자리 <- 1/2. } 아니면 { 자리 <- 1. ((차림[\"가\", \"나\"])[자리]) 보여주기. }.", vec!["나"]),
+            // An integer that is needed as an integer keeps its kind.
+            ("(참)이면 { 칸 <- 3. (하나) 1..=칸에 대해 { 하나 보여주기. }. } 아니면 { 칸 <- 1/2. }.", vec!["1", "2", "3"]),
+            ("(참)이면 { 칸 <- 2. 다음 <- 칸 + 1. ((\"가\", 다음) 되풀이하기) 보여주기. } 아니면 { 칸 <- 1/2. }.", vec!["가가가"]),
+            ("(참)이면 { 칸 <- 3. 덤:바른수 := 1. 칸 보여주기. } 아니면 { 칸 <- 1/2. }.", vec!["3"]),
+            ("(참)이면 { 칸 <- 2. 몫 <- 1/2. ((\"가\", 칸) 되풀이하기) 보여주기. } 아니면 { 칸 <- 1/2. 몫 <- 0. }.", vec!["가가"]),
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn v141_guidance_names_the_replacement_and_a_split_arrow_only_warns() {
+        for (source, expected) in [
+            ("첫거리 <- 3. 첫거리 보여줘.", "`보여주기`를 쓰세요"),
+            ("(3 + 4) 출력.", "`보여주기`를 쓰세요"),
+            ("3 보여주기。", "`。`를 `.`로 바꿔 주세요"),
+            ("（3 + 4） 보여주기.", "`（`를 `(`로 바꿔 주세요"),
+            ("접수계획:일묶음씨 := { 3 보여주기. }.", "아직 지원하지 않습니다"),
+        ] {
+            let error = v141_texts(source).expect_err(source);
+            assert!(error.contains(expected), "{source}\n{error}");
+        }
+        // An authored name with the same spelling is not touched.
+        assert_eq!(v141_texts("출력 <- 3. 출력 보여주기.").unwrap(), serde_json::json!(["3"]));
+        for (source, warned) in [
+            ("첫거리 <- 1. 첫거리 < - 5. 첫거리 보여주기.", true),
+            ("첫거리 <- 1. 첫거리 <- - 5. 첫거리 보여주기.", false),
+            ("첫거리 <- 1. (첫거리 < - 5) 보여주기.", false),
+            ("첫거리 <- 1. (첫거리 < -5)이면 { 1 보여주기. }.", false),
+        ] {
+            let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
+                source, "v141.ddn", Some(1), Some("v1-core-v25"),
+            ).unwrap_or_else(|error| panic!("{source}\n{error}"));
+            assert_eq!(summary["parse_warnings"].to_string().contains("W_SPLIT_ARROW"), warned, "{source}");
+        }
+    }
+
+    #[test]
+    fn v141_setup_ignores_quotes_and_braces_in_comments() {
+        for source in [
+            "채비 {\n높이:바른수 := 3. // \"큰 높이\n}.\n높이 보여주기.",
+            "채비 {\n높이:바른수 := 3. // } 닫는 괄호\n}.\n높이 보여주기.",
+            "채비 { 말:글 := \"가\\\\\". 높이:바른수 := 3. }. 높이 보여주기.",
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(["3"]), "{source}");
+        }
+    }
+
+    #[test]
+    fn v141_setup_rejects_a_name_already_in_the_top_level() {
+        for source in [
+            "채비 { 첫값:바른수 := 3. 첫값:바른수 := 4. }.",
+            "채비 { 첫값:바른수 := 3. }. 채비 { 첫값:바른수 := 4. }.",
+            "첫값 := 1. 채비 { 첫값 := 1 + 1. }.",
+        ] {
+            assert!(v141_texts(source).expect_err(source).contains("같은 이름을 중복"), "{source}");
+        }
+        assert_eq!(v141_texts("채비 { 첫값:바른수 := 3. }. (1 == 1)이면 { 첫값 := 5. }. 첫값 보여주기.").unwrap(), serde_json::json!(["3"]));
+    }
+
+    #[test]
+    fn v141_true_and_false_cannot_be_defined_or_written() {
+        for source in [
+            "참 := 거짓.",
+            "참 <- 거짓.",
+            "채비 { 참:바른수 := 3. }.",
+            "(참:바른수) 두배:바른수:셈씨 := { 두배 <- 참 * 2. }.",
+            "(참) 차림[1,2]에 대해 { 참 보여주기. }.",
+            "(매마디)마다 { 거짓 <- 1. }.",
+        ] {
+            assert!(v141_texts(source).expect_err(source).contains("값이라서 이름으로 쓸 수 없습니다"), "{source}");
+        }
+        assert_eq!(v141_texts("맞음 <- 참. 참외 <- 3. 맞음 보여주기. 참외 보여주기.").unwrap(), serde_json::json!(["참", "3"]));
+    }
+
+    #[test]
+    fn v141_unknown_type_names_are_rejected_before_running() {
+        for (source, message) in [
+            ("첫거리:바른스 := 3.", "`바른스`라는 씨는 없습니다"),
+            ("(물:바른수) 두배:바른손:셈씨 := { 두배 <- 물. }.", "`바른손`이라는 씨는 없습니다"),
+            ("계획:없는계획씨 := { 3 보여주기. }.", "`없는계획씨`라는 씨는 없습니다"),
+            ("값들:(바른스)차림 := 차림[1].", "`바른스`라는 씨는 없습니다"),
+            ("높이:글 := \"가\". 다른:높이 := 3.", "`높이`라는 씨는 없습니다"),
+            ("(물:바른수) 두배:바른수:셈씨 := { 두배 <- 물 * 2. }. 다른:두배 := 3.", "`두배`라는 씨는 없습니다"),
+            ("(원소:씨자리)두고 (물:원소) 그대로:원소:셈씨 := { 그대로 <- 물. }. 다른:원소 := 3.", "`원소`라는 씨는 없습니다"),
+        ] {
+            let error = v141_texts(source).expect_err(source);
+            assert!(error.contains(message), "{source}\n{error}");
+        }
+        assert_eq!(v141_texts("값들:(바른수)차림 := 차림[1]. 거리:나눔수@m := 3@m. 장부:이름씨 := { 단가:바른수. }. 첫장부:장부 := (단가=3)인 장부. 첫장부.단가 보여주기.").unwrap(), serde_json::json!(["3"]));
+    }
+
+    #[test]
+    fn sized_number_names_are_refused_in_every_type_slot() {
+        for name in ["셈수2", "셈수4", "셈수8", "fixed64", "sim_num"] {
+            for source in [
+                format!("무게:{name} := (1.5 셈수로). 3 보여주기."),
+                format!("채비 {{ 무게:{name} := (1.5 셈수로). }}. 3 보여주기."),
+                format!("(양:{name}) 두배:바른수:셈씨 := {{ 두배 <- 2. }}. 3 보여주기."),
+                format!("(양:바른수) 두배:{name}:셈씨 := {{ 두배 <- (양 셈수로). }}. 3 보여주기."),
+                format!("장부:이름씨 := {{ 단가:{name}. }}. 3 보여주기."),
+                format!("값들:({name})차림 := 차림[]. 3 보여주기."),
+                format!("표:(글, {name})짝맞춤 := () 짝맞춤. 3 보여주기."),
+                format!("길이:{name}@m := (1.5@m 셈수로). 3 보여주기."),
+            ] {
+                let error = v141_texts(&source).expect_err(&source);
+                assert!(error.contains("없는 이름입니다. `셈수`나 `8셈수`로 적으세요"), "{source}\n{error}");
+            }
+        }
+        // 값의 이름은 막지 않는다.
+        assert_eq!(v141_texts("셈수8 := 3. 셈수8 보여주기.").unwrap(), serde_json::json!(["3"]));
+    }
+
+    #[test]
+    fn canonical_text_of_a_declared_number_is_read_again() {
+        use ddonirang_lang::normalizer::{NormalizationLevel, Normalizer};
+        let source = "(양:수) 두배:수:셈씨 := { 두배 <- 양 * 2. }. 채비 { 무게:수 := 1. }. 값들:(수)차림 := 차림[1]. ((양=무게) 두배) 보여주기.";
+        let program = ddonirang_lang::parse_v25(source, "수.ddn").expect("program");
+        let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
+        assert_eq!(v141_texts(&text).unwrap(), v141_texts(source).unwrap(), "{text}");
+    }
+
+    #[test]
+    fn canonical_text_keeps_a_grouped_comparison() {
+        use ddonirang_lang::normalizer::{NormalizationLevel, Normalizer};
+        let source = "((5 == 5) == 참) 보여주기. (참 == (5 != 5)) 보여주기. ((1 < 2) != 거짓) 보여주기.";
+        let program = ddonirang_lang::parse_v25(source, "견줌.ddn").expect("program");
+        let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
+        assert_eq!(v141_texts(&text).unwrap(), serde_json::json!(["참", "거짓", "참"]), "{text}");
+    }
+
+    #[test]
+    fn reactions_to_one_signal_keep_every_shown_line_in_each_tick() {
+        const HEAD: &str = "(값:바른수) 첫알림:알림씨 := { 없음. }. 관제탑:임자 := { (받은:첫알림) 나반응:움직씨 {첫알림을 받으면} := { \"같음\" 보여주기. }. (받은:첫알림) 가반응:움직씨 {첫알림을 받으면} := { \"같음\" 보여주기. }. }. ";
+        // 그 마디의 첫 줄이 반응 안에서 나와도 앞 마디의 줄이 섞이지 않는다.
+        for (lead, rows) in [("\"시작\" 보여주기. ", vec!["시작", "같음", "같음"]), ("", vec!["같음", "같음"])] {
+            let source = format!("{HEAD}매마디:움직씨 := {{ {lead}(철수)의 ((값=7) 첫알림) ~> 관제탑. }}.");
+            let shown = crate::runtime_surface::run_summary_from_supported_source_profile(
+                &source, "reactions.ddn", Some(3), Some("v1-core-v25"),
+            ).unwrap_or_else(|error| panic!("{source}\n{error}"))["output_log_texts"].clone();
+            assert_eq!(shown, serde_json::json!(rows.repeat(3)), "{source}");
+        }
+    }
+
+    #[test]
+    fn unit_types_are_read_after_the_number_type() {
+        const TWICE: &str = "(ㅁ:나눔수@kg) 겹:나눔수@kg:셈씨 := { 겹 <- ㅁ * 2. }. ";
+        for (source, shown) in [
+            (format!("{TWICE}((ㅁ=2@kg) 겹) 보여주기."), "4@kg"),
+            (format!("{TWICE}((ㅁ=2.5@kg) 겹) 보여주기."), "5@kg"),
+            (format!("{TWICE}((ㅁ=2000@g) 겹) 보여주기."), "4@kg"),
+            ("속도:나눔수@m/s := 3@m/s. 속도 보여주기.".into(), "3@m/s"),
+            ("힘:나눔수@kg*m/s^2 := (3@kg) * (2@m/s^2). 힘 보여주기.".into(), "6@N"),
+            ("사과:바른수@kg := 2000@g. 사과 보여주기.".into(), "2@kg"),
+            ("사과:바른수@g := 0.5@kg. (사과 * 2) 보여주기.".into(), "1@kg"),
+            ("힘:나눔수@N := (3@kg) * (2@m/s^2). 힘 보여주기.".into(), "6@N"),
+            ("넓이:나눔수@m^2 := (3@m) * (2@m). 넓이 보여주기.".into(), "6@m^2"),
+            ("상수:나눔수@m^3/(kg*s^2) := (3@m) * (1@m) * (1@m) / (1@kg) / (1@s) / (1@s). (상수 * (2@kg) / (1@m) / (1@m)) 보여주기.".into(), "6@m/s^2"),
+            ("거리:나눔수@km := 3@m. 거리 보여주기.".into(), "3@m"),
+            ("무게:셈수@kg := (2@kg) 셈수로. 무게 보여주기.".into(), "2.0@kg"),
+            ("변:정확수@m := ((2@m) * (1@m)) 제곱근. 변 보여주기.".into(), "(√(2))@m"),
+            ("길이들:(나눔수@m)차림 := 차림[1@m, 2@m]. (길이들[1]) 보여주기.".into(), "2@m"),
+            ("채비 { 거리:나눔수@m := 3@m. }. 거리 <- 거리 + 1@m. 거리 보여주기.".into(), "4@m"),
+        ] {
+            assert_eq!(v141_texts(&source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!([shown]), "{source}");
+        }
+    }
+
+    #[test]
+    fn unit_types_refuse_other_units_and_the_retired_form() {
+        for (source, message) in [
+            ("거리:나눔수@m := 3@s. 거리 보여주기.", "나눔수@m"),
+            ("거리:나눔수@m := 3. 거리 보여주기.", "나눔수@m"),
+            ("속도:나눔수@m/s := 3@m/s^2. 속도 보여주기.", "나눔수@m/s"),
+            ("거리:나눔수@m := (3@m) 셈수로. 거리 보여주기.", "나눔수@m"),
+            ("무게:셈수@kg := 2@kg. 무게 보여주기.", "8셈수@kg"),
+            ("사과:바른수@kg := 2.5@kg. 사과 보여주기.", "바른수@kg"),
+            ("사과:바른수@kg := 500@g. 사과 보여주기.", "바른수@kg"),
+            ("사과:(kg)바른수 := 2@kg. 사과 보여주기.", "`바른수@kg`처럼"),
+            ("거리:나눔수 := 3@m. 거리 보여주기.", "나눔수"),
+            ("(ㅁ:나눔수@kg) 겹:나눔수@kg:셈씨 := { 겹 <- ㅁ * 2. }. ((ㅁ=2@s) 겹) 보여주기.", "나눔수@kg"),
+            ("(ㅁ:나눔수@kg) 겹:나눔수@m:셈씨 := { 겹 <- ㅁ * 2. }. ((ㅁ=2@kg) 겹) 보여주기.", "나눔수@m"),
+            ("거리:(m)수 := 3@m. 거리 보여주기.", "`나눔수@m`처럼"),
+            ("거리:(m)나눔수 := 3@m. 거리 보여주기.", "`나눔수@m`처럼"),
+            ("거리:(m)정확수 := 3@m. 거리 보여주기.", "`정확수@m`처럼"),
+            ("거리:(m)셈수 := 3@m. 거리 보여주기.", "`셈수@m`처럼"),
+            ("(ㅁ:(kg)수) 겹:(kg)수:셈씨 := { 겹 <- ㅁ * 2. }. 3 보여주기.", "`나눔수@kg`처럼"),
+            ("값:나눔수@원 := 3. 값 보여주기.", "E_UNIT_UNKNOWN"),
+            ("값:나눔수@m^3/kg*s^2 := 3. 값 보여주기.", "E_UNIT_DENOMINATOR"),
+            ("값:나눔수@ := 3. 값 보여주기.", "`나눔수@kg`"),
+            ("이름:글@kg := \"가\". 이름 보여주기.", "E_TYPE_UNIT_KIND"),
+        ] {
+            let error = v141_texts(source).expect_err(source);
+            assert!(error.contains(message), "{source}\n{error}");
+        }
+    }
+
+    #[test]
+    fn exact_input_guidance_shows_how_to_write_the_approximate_value() {
+        for source in ["((0.5) 탄젠트) 보여주기.", "((1/2) asin) 보여주기.", "((0.5) acos) 보여주기.",
+            "ㅁ := 0.5. ((ㅁ) atan) 보여주기."] {
+            let error = v141_texts(source).expect_err(source);
+            assert!(error.contains("셈수가 필요합니다. `(((0.5) 셈수로) "), "{source}\n{error}");
+        }
+        let error = v141_texts("((0.5, 1) atan2) 보여주기.").expect_err("atan2");
+        assert!(error.contains("`((((0.5) 셈수로), ((2) 셈수로)) 방향각)`"), "{error}");
+        let error = v141_texts("(\"가\") atan 보여주기.").expect_err("text");
+        assert!(!error.contains("셈수로"), "{error}");
+        for (source, shown) in [
+            ("(((0.5) 셈수로) 아크탄젠트) 보여주기.", "0.4636476090008061"),
+            ("((((0.5) 셈수로), ((2) 셈수로)) 방향각) 보여주기.", "0.24497866312686414"),
+        ] {
+            assert_eq!(v141_texts(source).unwrap(), serde_json::json!([shown]), "{source}");
+        }
+        for (source, shown) in [("((1) atan) 보여주기.", "0.785398"), ("((1, 2) atan2) 보여주기.", "0.46364")] {
+            let texts = v141_texts(source).unwrap();
+            assert!(texts[0].as_str().is_some_and(|text| text.starts_with(shown)), "{source} {texts}");
+        }
+    }
+
+    #[test]
+    fn exact_input_guidance_offers_a_unit_type_that_can_hold_the_value() {
+        let error = v141_texts("사과:바른수@kg := 500@g. 사과 보여주기.").expect_err("half");
+        assert!(error.contains("`나눔수@kg`") && error.contains("`바른수@g`"), "{error}");
+        let error = v141_texts("길이:바른수@m := 2.5@m. 길이 보여주기.").expect_err("m");
+        assert!(error.contains("`나눔수@m`") && !error.contains("바른수@g"), "{error}");
+        let error = v141_texts("사과:바른수@kg := 3@m. 사과 보여주기.").expect_err("other dimension");
+        assert!(!error.contains("나눔수@kg"), "{error}");
+    }
+
+    #[test]
+    fn unit_types_are_read_in_japanese_source() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "単位.ddn", Some(1), Some("v1-core-v25-ja-base-r1"),
+        ).map(|summary| summary["output_log_texts"].clone()).map_err(|error| error.to_string());
+        assert_eq!(run("#!日本語\n速さ:有理数@m/s := 3@m/s. 速さ 表示.").unwrap(), serde_json::json!(["3@m/s"]));
+        let error = run("#!日本語\n重さ:(kg)数 := 3@kg. 重さ 表示.").expect_err("retired form");
+        assert!(error.contains("`有理数@kg`"), "{error}");
+    }
+
+    #[test]
+    fn unit_types_keep_their_text_and_saved_identity() {
+        use ddonirang_lang::{normalizer::{NormalizationLevel, Normalizer}, runtime::record_type_identity, TypeRef};
+        let source = "속도:나눔수@m^3/(kg*s^2) := (3@m) * (1@m) * (1@m) / (1@kg) / (1@s) / (1@s).\n";
+        let program = ddonirang_lang::parse_v25(source, "단위.ddn").expect("program");
+        let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
+        assert!(text.contains("나눔수@m^3/(kg*s^2)"), "{text}");
+        let identity = |kind: TypeRef| record_type_identity(&kind, &Default::default()).expect("identity");
+        let old = TypeRef::Applied { name: "수".into(), args: vec![TypeRef::Named("kg".into())] };
+        assert_eq!(identity(TypeRef::Named("나눔수@kg".into())), identity(old));
+        assert_eq!(identity(TypeRef::Named("나눔수@g".into())), identity(TypeRef::Named("나눔수@kg".into())));
+    }
+
+    #[test]
+    fn v141_text_of_an_integral_ratio_has_no_denominator() {
+        assert_eq!(v141_texts("((144 / 2) 글로) 보여주기. ((-6 / 3) 글로) 보여주기. ((1/3) 글로) 보여주기. \"6/1\" 보여주기.").unwrap(),
+            serde_json::json!(["72", "-2", "1/3", "6/1"]));
+    }
+
+    #[test]
+    fn v141_labels_without_a_registered_name_are_rejected() {
+        for source in [
+            r#"((끝="c", 글="abc") 끝나나) 보여주기."#,
+            "((dt=3, 속도=2, 위치=0) 물리1d.위치갱신) 보여주기.",
+            "((값=4) 제곱근) 보여주기.",
+            "((엉뚱=2) 표준시간.고정마디) 보여주기.",
+            "((번호=2) 표준시간.상대마디) 보여주기.",
+            "((엉뚱=참) 아님) 보여주기.",
+            "((엉뚱=참) 아니다) 보여주기.",
+            "((엉뚱=3) 셈수) 보여주기.",
+            "((엉뚱=3) 있는가) 보여주기.",
+        ] {
+            assert!(v141_texts(source).expect_err(source).contains("E_CALL_PIN_UNKNOWN"), "{source}");
+        }
+        assert_eq!(v141_texts("((값=거짓) 아님) 보여주기. ((번호=2) 표준시간.고정마디) 보여주기. ((3) 있는가) 보여주기.").unwrap(),
+            serde_json::json!(["참", "<보개시간값:고정마디:2>", "참"]));
+        assert_eq!(v141_texts(r#"(("abc", "c") 끝나나) 보여주기. ((수=4) 제곱) 보여주기. ((조각="b", 글="abc") 포함하나) 보여주기. ((x=2)인 (#ascii) 수식{x + 3} 풀기) 보여주기."#).unwrap(),
+            serde_json::json!(["참", "16", "참", "5"]));
+    }
+
+    #[test]
+    fn rounding_a_quantity_asks_for_the_unit_instead_of_using_metres() {
+        for source in [
+            "(14.6@cm) 반올림 보여주기.", "(499@g) 반올림 보여주기.", "(14.6@cm) 바닥 보여주기.",
+            "(14.6@cm) 천장 보여주기.", "(14.6@m) 반올림 보여주기.", "(수=14.678@cm, 소수아래=2) 반올림 보여주기.",
+        ] {
+            assert!(v141_texts(source).expect_err(source).contains("E_ROUND_UNIT"), "{source}");
+        }
+        // The named way uses a unit of the same dimension.
+        for (source, unit) in [("(14.6@cm) 반올림 보여주기.", "1@cm"), ("(499@g) 바닥 보여주기.", "1@g"), ("(1234.5@KRW) 천장 보여주기.", "1@KRW")] {
+            assert!(v141_texts(source).expect_err(source).contains(unit), "{source}");
+        }
+        for (source, shown) in [
+            ("길이 <- 14.6@cm. ((길이 / 1@cm) 반올림 * 1@cm) 보여주기.", "3/20@m"),
+            ("길이 <- 14.6@cm. ((길이 / 1@cm) 바닥 * 1@cm) 보여주기.", "7/50@m"),
+            ("((14.6@cm) / (1@cm)) 천장 보여주기.", "15"),
+            ("(14.6) 반올림 보여주기.", "15"),
+            ("값 <- 1234.5@KRW. ((값 / 1@KRW) 반올림 * 1@KRW) 보여주기.", "1235@KRW"),
+        ] {
+            assert_eq!(v141_texts(source).expect(source), serde_json::json!([shown]), "{source}");
+        }
+    }
+
+    #[test]
+    fn an_exact_number_receives_an_integer_literal_of_any_size() {
+        let double = "(값:정확수) 두배:정확수:셈씨 := { 두배 <- 값 * 2. }.\n";
+        for (source, shown) in [
+            ("ㄱ:정확수 := 2147483647. ㄱ 보여주기.".to_string(), "2147483647"),
+            ("ㄱ:정확수 := 2147483648. ㄱ 보여주기.".to_string(), "2147483648"),
+            ("ㄱ:정확수 := 28382112863442260015610972286/5. ㄱ 보여주기.".to_string(), "28382112863442260015610972286/5"),
+            ("ㄱ:정확수 := (0 - 2147483648). ㄱ 보여주기.".to_string(), "-2147483648"),
+            (format!("{double}((값=2147483648) 두배) 보여주기."), "4294967296"),
+            (format!("{double}((값=2147483648 + 1) 두배) 보여주기."), "4294967298"),
+            ("ㄱ:정확수 := √2. ㄱ <- 2147483648. ㄱ 보여주기.".to_string(), "2147483648"),
+            ("ㄱ := 2147483648. ㄱ 보여주기.".to_string(), "2147483648"),
+        ] {
+            assert_eq!(v141_texts(&source).expect(&source), serde_json::json!([shown]), "{source}");
+        }
+    }
+
+    #[test]
+    fn v141_a_fraction_beside_an_integer_stays_exact() {
+        for (source, shown) in [
+            ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. ((고른[0] + 1/3) == 10/3) 보여주기.", "참"),
+            ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. ((1/2 + 고른[0]) == 7/2) 보여주기.", "참"),
+            ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. (고른[0] + 1) 보여주기.", "4"),
+            ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. (차림[1, 2, 3, 4, 5][고른[0] + 2/2]) 보여주기.", "5"),
+        ] {
+            assert_eq!(v141_texts(source).expect(source), serde_json::json!([shown]), "{source}");
+        }
     }

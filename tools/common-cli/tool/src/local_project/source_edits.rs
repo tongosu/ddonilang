@@ -123,7 +123,7 @@ pub(super) fn build_bind_sealed_dataset_plan(
                 "봉인 자료를 연결할 DDN 파일이 프로젝트에 없습니다",
             )
         })?;
-    if entry.role != "ddn_source" || !entry.path.ends_with(".ddn") {
+    if entry.role != "ddn_source" || !is_ddn_source_path(&entry.path) {
         return Err(LocalProjectError::with_path(
             "E_PROJECT_ENTRY_ROLE",
             entry.path.clone(),
@@ -168,7 +168,7 @@ pub(super) fn build_bind_sealed_dataset_plan(
     let modified_path = entry.path.clone();
     let modified_text = entry.utf8_text.clone();
     validate_linked_entry_source(&modified_text, &modified_path, &binding_name)?;
-    build_project_prepare_link(source.clone(), "앱", true, false)?;
+    build_project_prepare_link(source.clone(), "앱", true, true)?;
     let after_hash = virtual_project_source_sha256(&source)?;
     Ok(ProjectEditPlan {
         schema: PROJECT_EDIT_PLAN_SCHEMA,
@@ -405,7 +405,7 @@ pub(super) fn build_rename_file_plan(
     let mut affected_files = BTreeSet::new();
     let mut affected_references = Vec::new();
     for file in &mut source.files {
-        if file.path.ends_with(".ddn") {
+        if is_ddn_source_path(&file.path) {
             let block_names: &[&str] = if file.path == source.root_path { &["얽음"] } else { &[] };
             for block_name in block_names {
                 let edits = work_root_path_edits(&file.utf8_text, &source.root_path, &from_path, &to_path)?;
@@ -474,9 +474,9 @@ pub(super) fn build_add_module_plan(
 ) -> Result<ProjectEditPlan, LocalProjectError> {
     use ddonirang_lang::work_root::{parse_work_root, RootField};
     let path = normalize_project_path(path)?;
-    if !path.ends_with(".ddn") {
+    if !is_ddn_source_path(&path) {
         return Err(LocalProjectError::with_path("E_PROJECT_DDN_EXTENSION", path,
-            "모듈 머리 경로는 .ddn으로 끝나야 합니다"));
+            "모듈 머리 경로는 .ddn이나 .또니로 끝나야 합니다"));
     }
     if source.files.iter().any(|file| file.path == path) {
         return Err(LocalProjectError::with_path("E_PROJECT_PATH_DUPLICATE", path,
@@ -518,7 +518,7 @@ pub(super) fn build_add_module_plan(
             "모듈 이름은 따옴표 없는 이름 하나여야 합니다"));
     }
     root_file.utf8_text = updated_root;
-    let text = "(값=값) 드러냄.\n값:수 := 0.\n".to_string();
+    let text = "(값=값) 드러냄.\n값:바른수 := 0.\n".to_string();
     source.files.push(VirtualProjectFileSource {
         path: path.clone(), role: "ddn_source".to_string(), utf8_text: text.clone(),
     });
@@ -547,11 +547,11 @@ pub(super) fn build_add_file_plan(
             "추가할 경로가 이미 존재합니다",
         ));
     }
-    if role == "ddn_source" && !path.ends_with(".ddn") {
+    if role == "ddn_source" && !is_ddn_source_path(&path) {
         return Err(LocalProjectError::with_path(
             "E_PROJECT_DDN_EXTENSION",
             path,
-            "DDN source 파일 경로는 .ddn으로 끝나야 합니다",
+            "DDN source 파일 경로는 .ddn이나 .또니로 끝나야 합니다",
         ));
     }
     source.files.push(VirtualProjectFileSource {
@@ -704,7 +704,7 @@ pub(super) fn build_set_entry_plan(
                 "진입 파일이 프로젝트에 없습니다",
             )
         })?;
-    if candidate.role != "ddn_source" || !path.ends_with(".ddn") {
+    if candidate.role != "ddn_source" || !is_ddn_source_path(&path) {
         return Err(LocalProjectError::with_path(
             "E_PROJECT_ENTRY_ROLE",
             path,

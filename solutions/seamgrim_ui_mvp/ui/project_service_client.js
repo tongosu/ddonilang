@@ -40,9 +40,14 @@ export function parseProjectCapabilityFragment(hash = "") {
   };
 }
 
+// 저장소를 막은 브라우저에서는 이름을 읽기만 해도 오류가 난다. 없는 것으로 보고 이어 간다.
+export function tabStorage() {
+  try { return globalThis.sessionStorage; } catch (_) { return null; }
+}
+
 export function captureProjectCapabilityFromLocation({
   location = globalThis.location,
-  sessionStorage = globalThis.sessionStorage,
+  sessionStorage = tabStorage(),
   history = globalThis.history,
 } = {}) {
   const captured = parseProjectCapabilityFragment(location?.hash ?? "");
@@ -61,7 +66,7 @@ export function captureProjectCapabilityFromLocation({
   return captured;
 }
 
-export function readProjectCapabilitySession({ sessionStorage = globalThis.sessionStorage } = {}) {
+export function readProjectCapabilitySession({ sessionStorage = tabStorage() } = {}) {
   try {
     const raw = sessionStorage?.getItem?.(PROJECT_CAPABILITY_SESSION_KEY) ?? "";
     const parsed = JSON.parse(raw);

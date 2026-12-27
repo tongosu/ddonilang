@@ -34,6 +34,16 @@ impl WindowsRootGrantStoreV1 {
         if Self::read_transition_record(grant)?.as_ref()!=Some(next){return Err(Failure::RereadMismatch);}
         Ok(())
     }
+    fn write_transition_release(grant:&Grant2,consumed:&super::source_transition::Record,
+        ready:&super::source_transition::Record)->Result<(),Failure>{
+        if ready.nonce!=grant.base.nonce||ready.generation!=grant.base.generation
+            ||Self::read_transition_record(grant)?.as_ref()!=Some(consumed){return Err(Failure::CustodyConflict);}
+        ready.check_released(consumed)?;
+        let mut bytes=ready.encode()?;
+        let result=Self::write_plaintext(Namespace::SourceTransition,&grant.base.nonce,&bytes,false);bytes.fill(0);result?;
+        if Self::read_transition_record(grant)?.as_ref()!=Some(ready){return Err(Failure::RereadMismatch);}
+        Ok(())
+    }
     fn write_next_source_pending(grant:&Grant2,previous:&AttemptRecord,pending:&AttemptRecord)->Result<(),Failure>{
         if Self::read_source_grant(&grant.base.nonce)?!=*grant||grant.base.lifecycle!=Lifecycle::Active
             ||!matches!(grant.state,FirstUse::Started(_))||Self::read_attempt(&grant.base)?!=*previous
@@ -272,6 +282,24 @@ impl FirstSourceWorldPermitV2 {
             return Err(Failure::CustodyConflict);
         }
         WindowsRootGrantStoreV1::require_no_source_attempt(&self.grant.record)
+    }
+    /// Give the unused first permit back after a run that stopped before its
+    /// save began, as a new run does. The owner proves again that this source
+    /// is the closed head with no attempt, no transition and no world; then
+    /// the record returns to the bytes it had before the first use. Any doubt,
+    /// or an earlier retry, leaves it Started, as after a kill.
+    pub(crate) fn release_before_world(mut self,adapter:&super::super::SqliteAdapterV1)->Result<(),Failure>{
+        self.verify_before_world(adapter)?;
+        let project=self.source.project().to_vec();
+        let expected=self.source.artifact().map_err(|_|Failure::CustodyConflict)?;
+        let closed=self.grant.failed_first_source(adapter,&project)?;
+        if closed.artifact().map_err(|_|Failure::CustodyConflict)?!=expected{return Err(Failure::CustodyConflict);}
+        let unused=self.grant.record.unused_candidate()?;
+        WindowsRootGrantStoreV1::consume_source_grant(&self.grant.record,&unused)?;
+        self.grant.record=unused;
+        let current=self.grant.current_source(adapter,&project)?;
+        if current.artifact().map_err(|_|Failure::CustodyConflict)?!=expected{return Err(Failure::CustodyConflict);}
+        Ok(())
     }
 }
 

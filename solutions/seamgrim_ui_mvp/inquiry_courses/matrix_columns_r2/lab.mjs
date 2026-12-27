@@ -29,9 +29,9 @@ choice.addEventListener('change',async()=>{
   const next=choice.value,ticket=++epoch;busy=true;run.disabled=true;choice.disabled=true;clear();status.textContent='원문 수정 중';
   try{
     const source_snapshot=structuredClone(JSON.parse(artifact).source_snapshot);
-    const main=source_snapshot.files.find(file=>file.path==='main.ddn'),needle=`나칸:셈수 := ${b}.0.`;
+    const main=source_snapshot.files.find(file=>file.path==='main.ddn'),needle=`나칸:셈수 := (${b}.0 셈수로).`;
     if(!['0','1'].includes(next)||main.text.split(needle).length!==2)throw new Error('이 수업의 수정 자리를 찾지 못했습니다.');
-    main.text=main.text.replace(needle,`나칸:셈수 := ${next}.0.`);
+    main.text=main.text.replace(needle,`나칸:셈수 := (${next}.0 셈수로).`);
     const updated=await bridge.authoredProjectOperation({operation:'update',text:JSON.stringify({original_json:artifact,source_snapshot})});
     if(disposed||epoch!==ticket)return;
     artifact=updated;b=next;status.textContent='아직 계산하지 않음';

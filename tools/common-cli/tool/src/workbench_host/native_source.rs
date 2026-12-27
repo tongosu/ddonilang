@@ -668,6 +668,12 @@ fn dispatch_inner(text:&str,retained:&mut BTreeMap<String,crate::runtime_surface
     }
     if current_text!=authored {
         if !is_save{return Err("E_NATIVE_SOURCE_SOURCE_CHANGED: 원문을 먼저 갱신 저장하세요".into());}
+        // A work that has never run carries no selected head, so the source
+        // the editor started from is the only sign that another window saved
+        // first. It is compared with the saved text, never trusted as a head.
+        if let Request::Save{previous_authored_project_json_utf8:Some(previous),..}=&request {
+            if previous!=current_text{return Err("E_NATIVE_SOURCE_SOURCE_CHANGED: 다른 곳에서 먼저 저장했습니다. 저장된 원문은 그대로 두었습니다. 현재 저장 원문을 다시 여세요".into());}
+        }
         actual=runtime::update_authored_source_native(authored,&revision()?,&path,&identity(&project)?,&source.grant_locator,
             &actual.revision_identity,&actual.revision_integrity)?;
     }
@@ -895,6 +901,75 @@ mod tests{
                 assert!(call(operation,&original,fields).unwrap_err().contains("SOURCE_CHANGED"));
             }
             selected=committed["authoring_selection"].clone();previous=edited;
+        }
+    }
+    #[test]
+    #[cfg(windows)]
+    fn actual_controller_never_run_work_refuses_a_save_from_a_stale_source(){
+        use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
+        let body=|text:&str|format!("실행:움직씨 := {{ (매마디)마다 {{ {text} 보여주기. }}. }}.");
+        let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
+            SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
+            SourceFile{path:"main.ddn".into(),text:body("0")}]};
+        let original=ProjectArtifact::create("v1-core-v25".into(),source.clone(),String::new()).unwrap().save().unwrap();
+        let edit=|from:&str,text:&str|{let mut changed=source.clone();changed.files[1].text=body(text);
+            crate::authored_project::operate("update",&serde_json::json!({"original_json":from,"source_snapshot":changed}).to_string()).unwrap()};
+        let controller=NativeSourceController::start();
+        let call=|operation:&str,authored:&str,fields:serde_json::Value|{
+            let mut request=fields;request["operation"]=operation.into();request["authored_project_json_utf8"]=authored.into();
+            controller.call(request.to_string()).map(|s|serde_json::from_str::<serde_json::Value>(&s).unwrap())
+        };
+        let from=|previous:&str|serde_json::json!({"previous_authored_project_json_utf8":previous,"authoring_selection":null});
+        call("save_source",&original,serde_json::json!({})).unwrap();
+        // The other window saves 77 first; this window still holds the original.
+        let other=edit(&original,"77");let late=edit(&original,"1");
+        assert_eq!(call("save_source",&other,from(&original)).unwrap()["kind"],"native_source_saved");
+        let cause=call("save_source",&late,from(&original)).unwrap_err();
+        assert!(cause.contains("E_NATIVE_SOURCE_SOURCE_CHANGED"),"{cause}");
+        assert!(call("load",&late,serde_json::json!({})).is_err(),"the late text was not stored");
+        assert_eq!(call("load",&other,serde_json::json!({})).unwrap()["authored_project_json_utf8"],other,"the first save is kept");
+        // The same window saving again and again is an ordinary chain.
+        let next=edit(&other,"78");
+        assert_eq!(call("save_source",&next,from(&other)).unwrap()["kind"],"native_source_saved");
+        assert_eq!(call("save_source",&next,from(&other)).unwrap()["kind"],"native_source_saved","the same text again is no change");
+        // After reopening, the late window saves from what is stored now.
+        let reopened=call("load",&next,serde_json::json!({})).unwrap()["authored_project_json_utf8"].as_str().unwrap().to_owned();
+        assert_eq!(reopened,next);
+        let merged=edit(&reopened,"1");
+        assert_eq!(call("save_source",&merged,from(&reopened)).unwrap()["kind"],"native_source_saved");
+        assert_eq!(call("connect",&merged,serde_json::json!({})).unwrap()["first_frame_pending"],true);
+    }
+    #[test]
+    #[cfg(windows)]
+    fn actual_controller_first_run_error_leaves_the_work_saveable(){
+        use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
+        for (bad,told) in [("영 := 0. (1 / 영) 보여주기.","0으로 나눌 수 없습니다"),
+            ("사건들 := () 입력사상.사건들. 1 보여주기.","E_LOGICAL_INPUT_PROFILE_REQUIRED")] {
+            let body=|text:&str|format!("실행:움직씨 := {{ (매마디)마다 {{ {text} }}. }}.");
+            let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
+                SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
+                SourceFile{path:"main.ddn".into(),text:body(bad)}]};
+            let original=ProjectArtifact::create("v1-core-v25".into(),source.clone(),String::new()).unwrap().save().unwrap();
+            let controller=NativeSourceController::start();
+            let call=|operation:&str,authored:&str,fields:serde_json::Value|{
+                let mut request=fields;request["operation"]=operation.into();request["authored_project_json_utf8"]=authored.into();
+                controller.call(request.to_string()).map(|s|serde_json::from_str::<serde_json::Value>(&s).unwrap())
+            };
+            call("save_source",&original,serde_json::json!({})).unwrap();
+            for _ in 0..2 {
+                let cause=call("connect",&original,serde_json::json!({})).unwrap_err();
+                assert!(cause.contains(told),"{cause}");
+                assert_eq!(call("save_source",&original,serde_json::json!({})).unwrap()["kind"],"native_source_saved","the same source is still the saved one");
+            }
+            let opened=call("load",&original,serde_json::json!({})).unwrap();
+            assert!(opened.get("first_failure_recovery").is_none(),"nothing is left to recover: {opened}");
+            let mut changed=source.clone();changed.files[1].text=body("7 보여주기.");
+            let fixed=crate::authored_project::operate("update",&serde_json::json!({"original_json":original,"source_snapshot":changed}).to_string()).unwrap();
+            assert_eq!(call("save_source",&fixed,serde_json::json!({})).unwrap()["kind"],"native_source_saved");
+            let first=call("connect",&fixed,serde_json::json!({})).unwrap();
+            assert_eq!(first["first_frame_pending"],true);
+            let next=call("run_to",&fixed,serde_json::json!({"next_tick":"2"})).unwrap();
+            assert_eq!(next["summary"]["output_display"]["texts"],serde_json::json!(["7","7"]));
         }
     }
     #[test]

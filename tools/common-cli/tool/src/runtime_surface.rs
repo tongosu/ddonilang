@@ -777,7 +777,7 @@ impl VerifiedGeneralNativeRun {
         let layout=crate::unit_wire::ResumableCompleteStateLayoutV2 {world,supplies:std::array::from_fn(|i|supplies[i].as_slice())};
         complete::rebuild_general_complete_state_source_candidate(&layout,context).map_err(reject)?;
         let definition=self.owned.definition_identity().as_bytes();
-        complete::check_boundary_supply_v1(&layout,complete::GENERAL_XOR_RNG_PROFILE,definition,definition,&self.execution.runner.work_cost_receipt()).map_err(reject)?;
+        complete::check_boundary_supply_v1(&layout,complete::GENERAL_RNG_PROFILE,definition,definition,&self.execution.runner.work_cost_receipt()).map_err(reject)?;
         let catalog=if context.world_frame().is_some(){self.owned.registration().map(|r|r.saved_nominal_catalog(&self.owned)).transpose()?}else{None};
         let snapshot=if context.world_frame().is_some(){layout.encode_canonical_with_catalog(catalog.as_ref())}else{layout.encode_canonical()}.map_err(reject)?;
         let envelope:JsonValue=serde_json::from_slice(context.revision_envelope()).map_err(|_|"E_PROJECT_RUNTIME_REVISION")?;
@@ -838,6 +838,13 @@ fn source_readback_projection(source:&crate::unit_wire::project_runtime_attachme
         revision_integrity:*source.integrity(),pesi:*source.pesi(),
         project_payload_utf8:std::str::from_utf8(source.payload()).map_err(|_|"E_SOURCE_REVISION_UTF8")?.into(),
         revision_envelope:source.envelope().to_vec(),grant_locator:None})
+}
+/// Within one command an already verified source is decoded once. Storage rows,
+/// permits and headers are still read every time, as in the Workbench host.
+#[cfg(windows)]
+pub fn native_source_command_scope()->impl Sized{
+    (crate::snapshot_v2_durable_transaction::native::SqliteAdapterV1::source_readback_scope(),
+        crate::ddn_runtime::SavedProgramRebuildScope::begin())
 }
 #[cfg(not(target_arch="wasm32"))]
 pub fn save_initial_authored_source_native(artifact:&str,revision:&[u8],storage_root:&std::path::Path)
@@ -1517,7 +1524,7 @@ fn rebuild_general_native_history_with_evidence(
             return Err("E_PROJECT_RUNTIME_GENERAL_REPLAY: 저장 이력의 실제 입력·세계·정체가 다릅니다".into());
         }
         let definition=owned.definition_identity().as_bytes();
-        complete::check_boundary_supply_v1(&request.layout,complete::GENERAL_XOR_RNG_PROFILE,
+        complete::check_boundary_supply_v1(&request.layout,complete::GENERAL_RNG_PROFILE,
             definition,definition,&run.execution.runner.work_cost_receipt()).map_err(reject)?;
         if index<candidate.prior_durable_receipts.len() {run.receipts.push(candidate.prior_durable_receipts[index].to_vec());}
         previous_parent=payload.binding.expected_parent.clone();previous_revision=payload.binding.new_revision.clone();
@@ -1722,7 +1729,7 @@ fn resume_saved_project_artifact_with_general_result(
     for _ in 0..ticks{
         let frame=InputSnapshot{tick_id:next_tick,dt,keys_pressed:input.keys_pressed,last_key_name:input.last_key_name.clone(),
             pointer_x_i32:input.pointer_x_i32,pointer_y_i32:input.pointer_y_i32,ai_injections:Vec::new(),net_events:Vec::new(),
-            frame_source:InputSource::Person,rng_seed:input.rng_seed^next_tick};
+            frame_source:InputSource::Person,rng_seed:ddonirang_core::deterministic_mix::tick_seed(input.rng_seed,next_tick)};
         let output=runner.run_update_diagnostic_with_control_edges(world.world(),&frame,&defaults,None,Some(&params))
             .map_err(|error|execution_error_diagnostic(error,&sources.preparation().target_path).to_json_value().to_string())?;
         let receipt=crate::input_receipt::receipt(&frame,&output.input_reads);
@@ -1953,11 +1960,11 @@ fn build_execution_envelope(
             "dt": input_dt.to_string(),
             "frame_source": InputSource::Person.label(),
             "frame_source_code": InputSource::Person.code_u8(),
-            "rng_base_seed": rng_base_seed
+            "rng_base_seed": crate::input_receipt::exact_u64_text(rng_base_seed)
         },
         "frame_source": InputSource::Person.label(),
         "frame_source_code": InputSource::Person.code_u8(),
-        "rng_seed": rng_base_seed,
+        "rng_seed": crate::input_receipt::exact_u64_text(rng_base_seed),
         "dt": input_dt.to_string(),
         "configured_madi": configured_madi,
         "execution_mode_decision": execution_mode_decision_json(execution_mode_decision),
@@ -2367,13 +2374,60 @@ pub fn run_summary_for_human_output(
     requested_ticks: Option<u32>,
     source_profile_identity: &str,
 ) -> Result<(JsonValue, BTreeMap<i64, String>), String> {
+    run_summary_for_human_output_with_input(
+        source, file_path, requested_ticks, source_profile_identity, None, None,
+    )
+}
+
+/// Recorded input changes what the run reads, not how its answers are spoken.
+pub fn run_summary_for_human_output_with_input_tape(
+    source: &str,
+    file_path: &str,
+    requested_ticks: Option<u32>,
+    source_profile_identity: &str,
+    input_tape: &InputTape,
+) -> Result<(JsonValue, BTreeMap<i64, String>), String> {
+    run_summary_for_human_output_with_input(
+        source, file_path, requested_ticks, source_profile_identity, Some(input_tape), None,
+    )
+}
+
+/// Live counterpart of [`run_summary_for_human_output_with_input_tape`].
+pub fn run_summary_for_human_output_with_live_input<F>(
+    source: &str,
+    file_path: &str,
+    requested_ticks: Option<u32>,
+    source_profile_identity: &str,
+    madi_hz: u32,
+    mut next_mask: F,
+) -> Result<(JsonValue, BTreeMap<i64, String>), String>
+where
+    F: FnMut(u64) -> Result<InputRecord, String>,
+{
+    if madi_hz == 0 {
+        return Err("E_SAM_BAD_MADI_HZ --초당-마디(--madi-hz)는 0보다 커야 합니다".into());
+    }
+    run_summary_for_human_output_with_input(
+        source, file_path, requested_ticks, source_profile_identity, None,
+        Some(LiveInputRuntime { madi_hz, next_mask: &mut next_mask, on_commit: None }),
+    )
+}
+
+fn run_summary_for_human_output_with_input(
+    source: &str,
+    file_path: &str,
+    requested_ticks: Option<u32>,
+    source_profile_identity: &str,
+    input_tape: Option<&InputTape>,
+    live_input: Option<LiveInputRuntime<'_>>,
+) -> Result<(JsonValue, BTreeMap<i64, String>), String> {
     let profile = resolve_supported_source_profile(Some(source_profile_identity)).map_err(|error| {
         run_summary_diagnostic(error.code, error.message, file_path, "source_profile").to_json_value().to_string()
     })?;
     let mut display = BTreeMap::new();
     let summary = run_summary_with_general_input_supplier(
         source, file_path, requested_ticks, None, None, None, Some(profile),
-        None, 0, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None, None,
+        input_tape, 0, DEFAULT_UPDATE_NAME, live_input, false, None, None, None, None, None, None, None,
         None, None, LegacyCliEvidence::None, None, None, Some(&mut display), None,
     ).map_err(|error| error.to_json_value().to_string())?;
     Ok((summary, display))
@@ -2633,7 +2687,7 @@ impl GeneralSuccessfulInputPrefix {
             world,supplies:std::array::from_fn(|i|supplies[i].as_slice())};
         complete::rebuild_general_complete_state_source_candidate(&layout,context).map_err(reject)?;
         let definition=self.owned.definition_identity().as_bytes();
-        let checked=complete::check_boundary_supply_v1(&layout,complete::GENERAL_XOR_RNG_PROFILE,
+        let checked=complete::check_boundary_supply_v1(&layout,complete::GENERAL_RNG_PROFILE,
             definition,definition,&self.execution.runner.work_cost_receipt()).map_err(reject)?;
         if checked.base_seed!=self.base_seed || checked.next_tick!=self.execution.next_tick {
             return Err("E_PROJECT_RUNTIME_NATIVE: 난수·다음 마디 공급이 다릅니다".into());
@@ -3383,7 +3437,7 @@ impl BogaeHostNumericSupply {
 mod view_projection;
 use view_projection::*;
 pub use view_projection::{seed_bogae_defaults, serialize_world_resources, collect_columns_and_row};
-pub(crate) use view_projection::{runtime_state_snapshot, resource_value_patch_json, serialize_input_snapshot, resource_value_to_json, derive_graph_from_points};
+pub(crate) use view_projection::{published_patch_ops, map_bogae_kind, resource_value_to_number, resource_value_to_scalar, runtime_state_snapshot, resource_value_patch_json, serialize_input_snapshot, resource_value_to_json, derive_graph_from_points};
 
 #[cfg(test)]
 mod tests;

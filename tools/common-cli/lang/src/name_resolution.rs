@@ -213,6 +213,74 @@ impl Resolver<'_> {
         });
         key
     }
+    // 참, 거짓 and 없음 are values. A definition or a write with that name would
+    // change what the word means in the rest of the source.
+    fn reject_value_word(&mut self, name: &str, at: Span) {
+        let message = match name {
+            "참" => "`참`은 값이라서 이름으로 쓸 수 없습니다",
+            "거짓" => "`거짓`은 값이라서 이름으로 쓸 수 없습니다",
+            "없음" => "`없음`은 값이라서 이름으로 쓸 수 없습니다",
+            _ => return,
+        };
+        let at = self.declaration_span(name, at, true).unwrap_or(at);
+        self.facts.errors.push((at, message));
+    }
+    fn reject_value_words(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            // `{ … }하고` runs where it stands, also where a value is read.
+            // A value body (`{ … }한것`) keeps what it binds itself; only a
+            // `{ … }하고` wrapped inside it is checked.
+            for (_, kind, body) in crate::effect_blocks::inplace_bodies(stmt) {
+                match kind {
+                    crate::effect_blocks::InPlace::Effect => self.reject_value_words(&body.stmts),
+                    crate::effect_blocks::InPlace::Value =>
+                        for inner in crate::effect_blocks::effect_bodies_within(body) { self.reject_value_words(&inner.stmts); },
+                }
+            }
+            match stmt {
+                Stmt::Definition { name, span, .. } | Stmt::DerivedBinding { name, span, .. } => self.reject_value_word(name, *span),
+                Stmt::DeclBlock { items, .. } => for item in items { self.reject_value_word(&item.name, item.span); },
+                Stmt::Mutate { target, .. } => if let ExprKind::Var(name) = &target.kind { self.reject_value_word(name, target.span); },
+                Stmt::ForEach { item, span, body, .. } => {
+                    self.reject_value_word(item, *span);
+                    self.reject_value_words(&body.stmts);
+                }
+                Stmt::If { then_body, else_body, .. } => {
+                    self.reject_value_words(&then_body.stmts);
+                    if let Some(body) = else_body { self.reject_value_words(&body.stmts); }
+                }
+                Stmt::Choose { branches, else_body, .. } => {
+                    for branch in branches { self.reject_value_words(&branch.body.stmts); }
+                    self.reject_value_words(&else_body.stmts);
+                }
+                Stmt::While { body, .. } | Stmt::Guard { body, .. } | Stmt::Repeat { body, .. }
+                | Stmt::Quantifier { body, .. } | Stmt::Hook { body, .. } | Stmt::HookWhenBecomes { body, .. }
+                | Stmt::HookWhile { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. }
+                | Stmt::LifecycleBlock { body, .. } | Stmt::Try { body, .. } => self.reject_value_words(&body.stmts),
+                Stmt::SumMatch { arms, default_body, .. } => {
+                    for arm in arms {
+                        for binder in &arm.binder { self.reject_value_word(&binder.pin, binder.span); }
+                        self.reject_value_words(&arm.body.stmts);
+                    }
+                    if let Some(body) = default_body { self.reject_value_words(&body.stmts); }
+                }
+                Stmt::Contract { then_body, else_body, .. } => {
+                    if let Some(body) = then_body { self.reject_value_words(&body.stmts); }
+                    self.reject_value_words(&else_body.stmts);
+                }
+                Stmt::Receive { binding, span, body, .. } => {
+                    if let Some(name) = binding { self.reject_value_word(name, *span); }
+                    self.reject_value_words(&body.stmts);
+                }
+                // `식 -> 이름.` is refused where the target is read.
+                // The rest hold no body and bind no name. Every statement is
+                // named on purpose: a new kind must say where its body goes.
+                Stmt::ResultFlow { .. } | Stmt::SumDefinition { .. } | Stmt::Send { .. } | Stmt::Expr { .. } | Stmt::Show { .. }
+                | Stmt::Inspect { .. } | Stmt::PublicObservation { .. } | Stmt::MetaBlock { .. } | Stmt::Pragma { .. }
+                | Stmt::Finish { .. } | Stmt::Return { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}
+            }
+        }
+    }
     fn note(&mut self, node: NodeId, span: Span, state: BindingState) {
         let Some(token) = self.tokens_in(span).find(|t| {
             t.span.start == span.start && t.span.end == span.end && self.source_name_token(t)
@@ -804,6 +872,43 @@ fn resolve_with_call_candidates(
                 }
             }
             _ => {}
+        }
+    }
+    for TopLevelItem::SeedDef(seed) in &program.items {
+        r.reject_value_word(&seed.canonical_name, seed.span);
+        for param in &seed.params { r.reject_value_word(&param.pin_name, param.span); }
+        if let Some(body) = &seed.body { r.reject_value_words(&body.stmts); }
+    }
+    r.reject_value_words(&program.root_stmts);
+    // Top-level setup and top-level definitions share one scope. A setup name
+    // that is already defined there is a duplicate, as it is for a definition.
+    let mut top_level = Vec::new();
+    for TopLevelItem::SeedDef(seed) in &program.items {
+        for statement in seed.body.iter().flat_map(|body| &body.stmts) {
+            if let Stmt::DeclBlock { items, .. } = statement {
+                if seed.is_relocated_top_level_setup(statement) {
+                    top_level.extend(items.iter().map(|item| (item.span, item.name.as_str(), true)));
+                }
+            }
+        }
+    }
+    for statement in &program.root_stmts {
+        match statement {
+            Stmt::DeclBlock { items, .. } => top_level.extend(items.iter().map(|item| (item.span, item.name.as_str(), true))),
+            Stmt::Definition { name, span, .. } => top_level.push((*span, name.as_str(), false)),
+            _ => {}
+        }
+    }
+    top_level.sort_by_key(|(span, ..)| (span.start, span.end));
+    top_level.dedup_by_key(|(span, name, _)| (span.start, span.end, *name));
+    let mut first_setup: HashMap<&str, bool> = HashMap::new();
+    for (span, name, setup) in top_level {
+        match first_setup.get(name) {
+            Some(first) if *first || setup => {
+                let at = r.declaration_span(name, span, true).unwrap_or(span);
+                r.facts.errors.push((at, "같은 지역 범위에 같은 이름을 중복 결속할 수 없습니다"));
+            }
+            _ => { first_setup.insert(name, setup); }
         }
     }
     let mut setup_blocks = Vec::new();

@@ -9,7 +9,7 @@ pub(super) fn collect_stream_sidecars(
         let Some((base, kind)) = parse_stream_sidecar_tag(&tag) else {
             continue;
         };
-        let numeric = u64::try_from(value.raw_i64()).ok();
+        let numeric = whole_number_to_u64(value);
         out.entry(base).or_default().set_from_kind(kind, numeric);
     }
     for (tag, value) in world.resource_value_entries() {
@@ -70,39 +70,30 @@ pub(super) fn parse_stream_sidecar_tag(tag: &str) -> Option<(String, &'static st
     None
 }
 
-pub(super) fn is_stream_resource(tag: &str, value: &ResourceValue, sidecar: Option<&StreamMeta>) -> bool {
-    if sidecar.copied().unwrap_or_default().has_any() {
-        return matches!(value, ResourceValue::List(_) | ResourceValue::Map(_));
-    }
-    let lower = tag.to_ascii_lowercase();
-    if lower.contains("stream") || tag.contains("흐름") {
-        return matches!(value, ResourceValue::List(_) | ResourceValue::Map(_));
-    }
+/// Only a value made by `흐름.만들기` carries this schema. Ordinary names and
+/// fields such as 용량 or 길이 never turn a value into a stream.
+pub(super) fn is_stream_resource(value: &ResourceValue) -> bool {
     let ResourceValue::Map(entries) = value else {
         return false;
     };
-    let mut has_buffer = false;
-    let mut has_meta = false;
-    for entry in entries.values() {
-        let key = resource_key_to_string(&entry.key);
-        match key.as_str() {
-            "buffer" | "버퍼" => has_buffer = true,
-            "capacity" | "stream_capacity" | "용량" | "head" | "머리" | "len" | "length"
-            | "길이" => has_meta = true,
-            _ => {}
-        }
-    }
-    has_buffer || has_meta
+    entries.values().any(|entry| {
+        resource_key_to_string(&entry.key) == "__schema"
+            && matches!(&entry.value, ResourceValue::String(schema) if schema == "ddn.stream.v1")
+    })
 }
 
+/// Display never grows a buffer past the runtime's own stream capacity limit.
+const STREAM_DISPLAY_CAPACITY_MAX: u64 = 1_000_000;
+
 pub(super) fn extract_ring_buffer(value: &ResourceValue, sidecar: Option<&StreamMeta>) -> Option<JsonValue> {
-    match value {
+    match value.pack_rows().as_ref() {
         ResourceValue::List(items) => {
             let side = sidecar.copied().unwrap_or_default();
             let mut buffer = items.iter().map(resource_value_to_json).collect::<Vec<_>>();
             let capacity = side
                 .capacity
                 .unwrap_or(items.len() as u64)
+                .min(STREAM_DISPLAY_CAPACITY_MAX)
                 .max(items.len() as u64);
             if buffer.len() < capacity as usize {
                 buffer.resize(capacity as usize, JsonValue::Null);
@@ -166,7 +157,7 @@ pub(super) fn extract_ring_buffer(value: &ResourceValue, sidecar: Option<&Stream
             }
 
             let mut buffer = buffer_json.unwrap_or_default();
-            let cap = capacity.unwrap_or(buffer.len() as u64);
+            let cap = capacity.unwrap_or(buffer.len() as u64).min(STREAM_DISPLAY_CAPACITY_MAX);
             let cap_clamped = cap.max(buffer.len() as u64);
             if buffer.len() < cap_clamped as usize {
                 buffer.resize(cap_clamped as usize, JsonValue::Null);
@@ -188,10 +179,14 @@ pub(super) fn extract_ring_buffer(value: &ResourceValue, sidecar: Option<&Stream
     }
 }
 
+fn whole_number_to_u64(value: Fixed64) -> Option<u64> {
+    (value.frac_part() == 0).then(|| u64::try_from(value.int_part()).ok()).flatten()
+}
+
 pub(super) fn resource_value_to_u64(value: &ResourceValue) -> Option<u64> {
     match value {
-        ResourceValue::Fixed64(v) => u64::try_from(v.raw_i64()).ok(),
-        ResourceValue::Unit(v) => u64::try_from(v.value.raw_i64()).ok(),
+        ResourceValue::Fixed64(v) => whole_number_to_u64(*v),
+        ResourceValue::Unit(v) => whole_number_to_u64(v.value),
         ResourceValue::Bool(v) => Some(if *v { 1 } else { 0 }),
         ResourceValue::String(s) => s.parse::<u64>().ok(),
         _ => None,

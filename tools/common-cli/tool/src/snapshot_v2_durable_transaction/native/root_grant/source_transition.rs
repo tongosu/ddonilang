@@ -17,6 +17,14 @@ pub(in crate::snapshot_v2_durable_transaction::native) struct Record {
     pub bound_digest: [u8;32], pub first_bound_epoch: u64,
 }
 impl Record {
+    /// The one backward step: a consumed permit whose run ended before any
+    /// save began. Kept out of `check_successor`, so ordinary ordering still
+    /// refuses it; only the live permit owner may ask for it.
+    pub(super) fn check_released(&self,consumed:&Self)->Result<(),Failure>{
+        self.validate()?;consumed.validate()?;
+        let mut expected=consumed.clone();expected.phase=Phase::Ready;
+        if consumed.phase!=Phase::Consumed||self!=&expected{return Err(Failure::CustodyConflict);}Ok(())
+    }
     /// Record ordering only. This does not establish an authoring base or
     /// manufacture a run permit from decoded bytes.
     pub(super) fn check_successor(&self,previous:Option<&Self>)->Result<(),Failure>{
@@ -132,6 +140,9 @@ mod tests {
         let mut consumed=ready.clone();consumed.phase=Phase::Consumed;consumed.check_successor(Some(&ready)).unwrap();
         let mut bound=consumed.clone();bound.phase=Phase::Bound;bound.bound_digest=[12;32];bound.first_bound_epoch=6;bound.check_successor(Some(&consumed)).unwrap();
         assert!(ready.check_successor(Some(&consumed)).is_err());assert!(consumed.check_successor(None).is_err());
+        ready.check_released(&consumed).unwrap();
+        for other in [&prepared,&ready,&bound]{assert!(ready.check_released(other).is_err());}
+        let mut foreign=ready.clone();foreign.source_revision=vec![21];assert!(foreign.check_released(&consumed).is_err());
         let mut edit=ready.clone();edit.phase=Phase::Prepared;edit.ordinal=2;edit.parent_kind=0;edit.parent_revision=ready.source_revision.clone();edit.parent_integrity=ready.source_integrity;edit.source_revision=vec![20];edit.check_successor(Some(&ready)).unwrap();
         edit.anchor_epoch+=1;assert!(edit.check_successor(Some(&ready)).is_err());
     }

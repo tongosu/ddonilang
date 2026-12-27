@@ -97,7 +97,7 @@ function detectLegacyBlockingReason(sourceText = "") {
       matched: true,
       user_category: USER_CATEGORY_INPUT,
       user_cause: "DDN 내용이 비어 있습니다.",
-      manual_example: "기본 초안을 넣고 다시 실행하세요. 예: 채비 { 값:수 <- 0. }.",
+      manual_example: "기본 초안을 넣고 다시 실행하세요. 예: 채비 { 값:나눔수 <- 0. }.",
     };
   }
   if (includesAny(source, ["보개장면"])) {

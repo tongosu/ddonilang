@@ -571,7 +571,7 @@ impl SceneHistory {
 mod tests {
     use super::*;
     fn source_derived_prefix_input()->(Json,Vec<Json>,String,String) {
-        let source="채비 { 값:수 := 0. }. (매마디)마다 { 값 <- 값 + 1. (값:값) 내보임. }. 표 := () 표준보기.결과표. 처음 := (보기=표,시간=((번호=0) 표준시간.고정마디)) 표준보개.으뜸. 현재 := (보기=표,자리=#오른쪽) 표준보개.곁. 보기 := (관계들=차림[처음,현재]) 표준보개.짜임.";
+        let source="채비 { 값:바른수 := 0. }. (매마디)마다 { 값 <- 값 + 1. (값:값) 내보임. }. 표 := () 표준보기.결과표. 처음 := (보기=표,시간=((번호=0) 표준시간.고정마디)) 표준보개.으뜸. 현재 := (보기=표,자리=#오른쪽) 표준보개.곁. 보기 := (관계들=차림[처음,현재]) 표준보개.짜임.";
         let summary=crate::runtime_surface::run_summary_with_bogae_entry(source,"frame-binding.ddn",Some(3),"v1-core-v25","보기").unwrap();
         let trace=&summary["public_observation_trace"];
         // Test-only reconstruction of the existing debug-frame DTO from real
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn a3_rd136_actual_native_table_uses_selected_committed_prefix() {
         // A3-TIME-P1: no harness rewrite; this is the public V25 source frontdoor.
-        let source="채비 { 값:수 := 0. }. (매마디)마다 { 값 <- 값 + 1. (값:값) 내보임. }. 보기 := () 표준보기.결과표. 현재 := (보기=보기) 표준보개.으뜸. 처음 := (보기=보기,자리=#오른쪽,시간=((번호=0) 표준시간.고정마디)) 표준보개.곁. 짜임 := (관계들=차림[현재,처음]) 표준보개.짜임.";
+        let source="채비 { 값:바른수 := 0. }. (매마디)마다 { 값 <- 값 + 1. (값:값) 내보임. }. 보기 := () 표준보기.결과표. 현재 := (보기=보기) 표준보개.으뜸. 처음 := (보기=보기,자리=#오른쪽,시간=((번호=0) 표준시간.고정마디)) 표준보개.곁. 짜임 := (관계들=차림[현재,처음]) 표준보개.짜임.";
         let summary=crate::runtime_surface::run_summary_with_bogae_entry(source,"table-time.ddn",Some(3),"v1-core-v25","짜임").unwrap();
         let projection=&summary["bogae_projection"];
         let relations=&projection["candidates"][0]["artifact"]["relations"];

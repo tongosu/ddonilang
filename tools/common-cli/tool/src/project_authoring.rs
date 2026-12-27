@@ -1234,6 +1234,165 @@ fn rename_edit(
     })
 }
 
+/// 바꾸기를 얹은 원문을 다시 묶어, 모든 이름이 바꾸기 앞과 같은 정의를 가리키는지 본다.
+/// 하나라도 다르거나 확인할 수 없으면 `ready`를 주지 않는다.
+fn rename_binding_problem(
+    request: &ProjectAuthoringRenameRequest,
+    before: &ProjectAuthoringSnapshot,
+    renamed: Option<&AuthoringDefinition>,
+    files: &[AuthoringRenameFilePatch],
+) -> Option<(&'static str, String)> {
+    if let Some(definition) = renamed {
+        if let Some(path) = unbound_rename_use(request, before, definition, files) {
+            return Some(("unavailable", format!(
+                "{path}에 같은 이름을 쓰는 곳이 더 있으나 어느 정의인지 확정하지 못해 어떤 파일도 바꾸지 않았습니다"
+            )));
+        }
+    }
+    let mut source = request.source.clone();
+    for patch in files {
+        let file = source.files.iter_mut().find(|file| file.path == patch.path)?;
+        for edit in patch.edits.iter().rev() {
+            file.utf8_text.replace_range(edit.range.start..edit.range.end, &edit.new_text);
+        }
+    }
+    let conflict = || ("conflict", "새 이름이 다른 이름의 뜻을 바꾸므로 어떤 파일도 바꾸지 않았습니다".to_string());
+    // 잠금은 원문의 지문을 담는다. 바꾼 원문의 뜻만 보려고 같은 가지로 다시 만든다.
+    if source.files.iter().any(|file| file.path == "ddn.lock") {
+        let lock = serde_json::to_string(&source).ok()
+            .and_then(|json| local_project::build_project_gaji_lock_json(&json).ok());
+        let Some(lock) = lock else { return Some(conflict()) };
+        source.files.iter_mut().filter(|file| file.path == "ddn.lock")
+            .for_each(|file| file.utf8_text = lock.clone());
+    }
+    let Ok(after) = build_project_authoring_snapshot(ProjectAuthoringSnapshotRequest {
+        schema: PROJECT_AUTHORING_SNAPSHOT_REQUEST_SCHEMA.to_string(),
+        source,
+        source_version: request.source_version.clone(),
+    }) else { return Some(conflict()) };
+    let moved = |path: &str, at: usize| {
+        files.iter().filter(|patch| patch.path == path).flat_map(|patch| &patch.edits)
+            .filter(|edit| edit.range.end <= at)
+            .fold(at, |at, edit| at + edit.new_text.len() - edit.old_text.len())
+    };
+    let same = |_: &str, at: usize| at;
+    let errors = |snapshot: &ProjectAuthoringSnapshot| snapshot.diagnostics.iter()
+        .filter(|row| row.severity == "error").map(|row| row.code.clone()).collect::<BTreeSet<_>>();
+    if rename_bindings(before, &moved) != rename_bindings(&after, &same)
+        || !errors(&after).is_subset(&errors(before)) {
+        return Some(conflict());
+    }
+    None
+}
+
+type RenameBindings = BTreeSet<(String, usize, bool, Option<(bool, String, usize)>)>;
+
+/// 이름을 쓴 자리마다 가리키는 정의의 자리. 정의도 자기 자리를 가리키는 줄로 넣는다.
+fn rename_bindings(
+    snapshot: &ProjectAuthoringSnapshot,
+    at: &dyn Fn(&str, usize) -> usize,
+) -> RenameBindings {
+    let definitions = snapshot.definitions.iter()
+        .map(|row| (row.id.as_str(), (false, row.path.clone(), at(&row.path, row.range.start))))
+        .collect::<BTreeMap<_, _>>();
+    let imports = snapshot.imports.iter()
+        .filter_map(|row| row.alias_range.as_ref().map(|range|
+            (row.id.as_str(), (true, row.importer_path.clone(), at(&row.importer_path, range.start)))))
+        .collect::<BTreeMap<_, _>>();
+    let mut rows = snapshot.references.iter().map(|row| {
+        let target = row.definition_id.as_deref().and_then(|id| definitions.get(id))
+            .or_else(|| row.import_id.as_deref().and_then(|id| imports.get(id))).cloned();
+        (row.path.clone(), at(&row.path, row.range.start), row.write, target)
+    }).collect::<BTreeSet<_>>();
+    rows.extend(definitions.values().map(|target| (target.1.clone(), target.2, true, Some(target.clone()))));
+    rows
+}
+
+/// 바꿀 이름과 철자가 같은데 고칠 목록에도, 다른 정의의 참조에도 없는 자리를 찾는다.
+fn unbound_rename_use(
+    request: &ProjectAuthoringRenameRequest,
+    snapshot: &ProjectAuthoringSnapshot,
+    definition: &AuthoringDefinition,
+    files: &[AuthoringRenameFilePatch],
+) -> Option<String> {
+    // 채비의 상태와 그 상태를 바꾸는 움직씨의 이름이 다른 정의로 잡히면, 한쪽만 바꾸게 된다.
+    let in_seed = |scope: &str| snapshot.scopes.iter().any(|row| row.id == scope && row.kind == "seed");
+    if definition.kind == "variable" && snapshot.definitions.iter().any(|row| row.kind == "variable"
+        && row.path == definition.path && row.normalized_name == definition.normalized_name
+        && row.scope_id != definition.scope_id
+        && (in_seed(&row.scope_id) || in_seed(&definition.scope_id))) {
+        return Some(definition.path.clone());
+    }
+    let owns_label = matches!(definition.kind, "record_field" | "parameter");
+    let owner = project_source_text(&request.source, &definition.path)
+        .and_then(|text| Lexer::new(text).tokenize().ok())
+        .and_then(|tokens| {
+            let index = tokens.iter().position(|token| token.span.start == definition.range.start)?;
+            name_after_enclosing_parenthesis(&tokens, index)
+        });
+    for file in &request.source.files {
+        let own_file = file.path == definition.path;
+        let importer = snapshot.imports.iter().any(|row| row.importer_path == file.path);
+        if !local_project::is_ddn_source_path(&file.path) || file.path.starts_with("vendor/") || !(own_file || importer) {
+            continue;
+        }
+        let Ok(tokens) = Lexer::new(&file.utf8_text).tokenize() else { return Some(file.path.clone()) };
+        for (index, token) in tokens.iter().enumerate() {
+            if token_name(token).is_none_or(|name| name.nfc().collect::<String>() != definition.normalized_name) {
+                continue;
+            }
+            let inside = |start: usize, end: usize| start <= token.span.start && token.span.end <= end;
+            let edited = files.iter().filter(|patch| patch.path == file.path).flat_map(|patch| &patch.edits)
+                .any(|edit| inside(edit.range.start, edit.range.end));
+            let other = snapshot.references.iter().any(|row| row.path == file.path
+                    && row.definition_id.is_some() && inside(row.range.start, row.range.end))
+                || snapshot.definitions.iter().any(|row| row.path == file.path
+                    && inside(row.range.start, row.range.end));
+            if edited || other {
+                continue;
+            }
+            let previous = index.checked_sub(1).map(|at| &tokens[at]);
+            let after_dot = previous.is_some_and(|dot| matches!(dot.kind, TokenKind::Dot)
+                && dot.span.end == token.span.start && index >= 2 && tokens[index - 2].span.end == dot.span.start
+                && (token_name(&tokens[index - 2]).is_some()
+                    || matches!(tokens[index - 2].kind, TokenKind::RParen | TokenKind::RBracket)));
+            let label = previous.is_some_and(|row| matches!(row.kind, TokenKind::LParen | TokenKind::Comma))
+                && tokens.get(index + 1).is_some_and(|row| matches!(row.kind, TokenKind::Equals | TokenKind::Colon));
+            let relevant = if after_dot {
+                let qualifier = token_name(&tokens[index - 2]);
+                definition.kind == "record_field"
+                    || !own_file && !definition.export_names.is_empty() && snapshot.imports.iter().any(|row|
+                        row.importer_path == file.path && Some(row.alias.as_str()) == qualifier)
+            } else if label {
+                owns_label && owner.is_some() && owner == name_after_enclosing_parenthesis(&tokens, index)
+            } else {
+                own_file && !owns_label
+            };
+            if relevant {
+                return Some(file.path.clone());
+            }
+        }
+    }
+    None
+}
+
+/// `(핀, …) 이름`에서 괄호 안의 자리로 괄호 뒤의 이름을 찾는다. `별칭.이름`이면 이름이다.
+fn name_after_enclosing_parenthesis(tokens: &[Token], index: usize) -> Option<String> {
+    let mut depth = 0usize;
+    let close = tokens.iter().enumerate().skip(index).find_map(|(at, token)| match token.kind {
+        TokenKind::LParen => { depth += 1; None }
+        TokenKind::RParen if depth == 0 => Some(at),
+        TokenKind::RParen => { depth -= 1; None }
+        _ => None,
+    })?;
+    let mut name = tokens.get(close + 1)?;
+    if matches!(tokens.get(close + 2)?.kind, TokenKind::Dot)
+        && tokens.get(close + 3).is_some_and(|row| row.span.start == tokens[close + 2].span.end && token_name(row).is_some()) {
+        name = &tokens[close + 3];
+    }
+    token_name(name).map(|name| name.nfc().collect())
+}
+
 fn build_project_authoring_rename_preview(
     request: ProjectAuthoringRenameRequest,
 ) -> Result<ProjectAuthoringRenamePlan, LocalProjectError> {
@@ -1473,6 +1632,11 @@ fn build_project_authoring_rename_preview(
             expected_source_sha256: sha256_hex(source_text.as_bytes()),
             edits,
         });
+    }
+    let renamed = symbol_id.as_deref()
+        .and_then(|id| snapshot.definitions.iter().find(|definition| definition.id == id));
+    if let Some((status, message)) = rename_binding_problem(&request, &snapshot, renamed, &files) {
+        return Ok(rename_plan_base(&snapshot, status, request.new_name, message));
     }
     let plan_material = serde_json::to_vec(&(
         &snapshot.project_source_sha256,
@@ -2148,6 +2312,8 @@ pub(crate) struct ModuleLinkOccurrence {
 }
 pub(crate) struct ModuleLinkFacts {
     pub local_bindings: BTreeSet<String>,
+    /// 이 파일의 문장에서 읽히는 안쪽 이름. 묶음씨의 칸은 이름표일 뿐이라 들지 않는다.
+    pub readable_locals: BTreeSet<String>,
     pub globals:BTreeSet<String>, pub occurrences:Vec<ModuleLinkOccurrence>, pub unsupported:bool,
     pub free_calls: Vec<(String, Span)>,
     pub type_names:BTreeSet<String>,
@@ -2170,6 +2336,20 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
     let local_bindings = definitions.iter()
         .filter(|definition| Some(definition.scope_id.as_str()) != file_scope
             && definition.kind != "record_field")
+        .map(|definition| definition.normalized_name.clone())
+        .collect();
+    let schema_ranges = program.items.iter().filter_map(|item| {
+        let TopLevelItem::SeedDef(seed) = item;
+        (matches!(seed.seed_kind, SeedKind::Product)
+            && seed.params.iter().all(|param| param.default_value.is_none())
+            && seed.body.as_ref().is_none_or(|body| body.stmts.is_empty()))
+            .then_some((seed.span.start, seed.span.end))
+    }).collect::<Vec<_>>();
+    let readable_locals = definitions.iter()
+        .filter(|definition| Some(definition.scope_id.as_str()) != file_scope
+            && definition.kind != "record_field"
+            && !(definition.kind == "parameter" && schema_ranges.iter().any(|(start, end)|
+                *start <= definition.range.start && definition.range.end <= *end)))
         .map(|definition| definition.normalized_name.clone())
         .collect();
     let mut globals=definitions.iter().filter(|d|Some(d.scope_id.as_str())==file_scope).map(|d|d.normalized_name.clone()).collect::<BTreeSet<_>>();
@@ -2209,7 +2389,7 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
             if token_name(t).is_some_and(|n|seed.alternate_forms.iter().any(|a|a==n)) {result.push(ModuleLinkOccurrence{name:seed.canonical_name.clone(),start:t.span.start,end:t.span.end,surface:token_name(t).unwrap().into(),label:None});}
         }
     }
-    Ok(ModuleLinkFacts{local_bindings,globals,occurrences:result,unsupported,free_calls,type_names,type_occurrences,unmapped_type_names})
+    Ok(ModuleLinkFacts{local_bindings,readable_locals,globals,occurrences:result,unsupported,free_calls,type_names,type_occurrences,unmapped_type_names})
 }
 
 struct DefinitionCollector<'a> {
@@ -3246,7 +3426,7 @@ fn seed_kind_label(kind: &SeedKind) -> &'static str {
 }
 
 fn is_ddn_source(path: &str, role: &str) -> bool {
-    path.ends_with(".ddn") && matches!(role, "ddn_source" | "entry" | "root")
+    local_project::is_ddn_source_path(path) && matches!(role, "ddn_source" | "entry" | "root")
 }
 
 fn diagnostic_from_local_error(
@@ -4235,6 +4415,36 @@ mod tests {
         )
         .expect_err("stale identity must fail");
         assert_eq!(stale.code, "E_PROJECT_AUTHORING_STALE");
+    }
+
+    #[test]
+    fn a_ttoni_source_has_the_same_definitions_and_renames_as_a_ddn_source() {
+        let text = "실행:움직씨 := { ㄱ값:수 := 5. (ㄱ값 + 1) 보여주기. }.\n";
+        let mut counts = Vec::new();
+        for ext in ["ddn", "또니"] {
+            let (root, app) = (format!("뿌리.{ext}"), format!("앱.{ext}"));
+            let root_text = format!("(글판=\"v25\", 모듬=차림[(이름=앱,머리=\"{app}\",원문=\"{app}\")], 시작=(모듈=앱,정의=실행)) 얽음.");
+            let mut source = project(vec![(&root, "root", &root_text), (&app, "ddn_source", text)], &app);
+            source.root_path = root.clone();
+            let snapshot = build_project_authoring_snapshot(ProjectAuthoringSnapshotRequest {
+                schema: PROJECT_AUTHORING_SNAPSHOT_REQUEST_SCHEMA.to_string(),
+                source: source.clone(),
+                source_version: "1".to_string(),
+            }).expect("snapshot");
+            let plan = build_project_authoring_rename_preview(ProjectAuthoringRenameRequest {
+                schema: PROJECT_AUTHORING_RENAME_REQUEST_SCHEMA.to_string(),
+                source,
+                source_version: "1".to_string(),
+                expected_project_source_sha256: snapshot.project_source_sha256.clone(),
+                expected_snapshot_sha256: snapshot.snapshot_sha256.clone(),
+                path: app,
+                byte_offset: text.find("ㄱ값").unwrap(),
+                new_name: "ㄷ값".to_string(),
+            }).expect("rename plan");
+            assert_eq!(plan.status, "ready", "{ext}: {}", plan.message);
+            counts.push((snapshot.definitions.len(), snapshot.references.len(), plan.affected_reference_count));
+        }
+        assert_eq!(counts[0], counts[1]);
     }
 
     #[test]

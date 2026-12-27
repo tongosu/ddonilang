@@ -1,7 +1,7 @@
 //! Intersection of linear inequalities, independent of Fixed64 policy.
 use std::cmp::Ordering::{Greater, Less};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Bound<T> {
     pub value: T,
     pub inclusive: bool,
@@ -33,7 +33,7 @@ impl LinearIntervalError {
     }
 }
 
-impl<T: Copy + Ord> LinearInterval<T> {
+impl<T: Ord> LinearInterval<T> {
     pub fn constrain(
         &mut self,
         zero: T,
@@ -42,30 +42,28 @@ impl<T: Copy + Ord> LinearInterval<T> {
         comparison: &str,
         divide: impl FnOnce(T, T) -> Option<T>,
     ) -> Result<(), LinearIntervalError> {
-        let relation = match comparison {
-            "<=" | "이하" => Some((Less, true)),
-            "<" | "미만" => Some((Less, false)),
-            ">=" | "이상" => Some((Greater, true)),
-            ">" | "초과" => Some((Greater, false)),
-            _ => None,
+        let (order, inclusive) = match comparison {
+            "<=" | "이하" => (Less, true),
+            "<" | "미만" => (Less, false),
+            ">=" | "이상" => (Greater, true),
+            ">" | "초과" => (Greater, false),
+            _ => return Err(LinearIntervalError::Comparison),
         };
         if slope == zero {
-            let satisfied = relation.is_some_and(|(order, inclusive)| {
-                zero.cmp(&rhs) == order || (inclusive && zero == rhs)
-            });
+            let satisfied = zero.cmp(&rhs) == order || (inclusive && zero == rhs);
             self.impossible |= !satisfied;
             return Ok(());
         }
 
+        let rising = slope > zero;
         let value = divide(rhs, slope).ok_or(LinearIntervalError::Division)?;
-        let (order, inclusive) = relation.ok_or(LinearIntervalError::Comparison)?;
-        let upper = (order == Less) == (slope > zero);
+        let upper = (order == Less) == rising;
         let (slot, tighter) = if upper {
             (&mut self.upper, Less)
         } else {
             (&mut self.lower, Greater)
         };
-        if slot.is_none_or(|prior| {
+        if slot.as_ref().is_none_or(|prior| {
             value.cmp(&prior.value) == tighter
                 || (value == prior.value && !inclusive && prior.inclusive)
         }) {
@@ -76,7 +74,7 @@ impl<T: Copy + Ord> LinearInterval<T> {
 
     pub fn is_empty(&self) -> bool {
         self.impossible || matches!(
-            (self.lower, self.upper),
+            (&self.lower, &self.upper),
             (Some(lower), Some(upper)) if lower.value > upper.value
                 || (lower.value == upper.value && (!lower.inclusive || !upper.inclusive))
         )

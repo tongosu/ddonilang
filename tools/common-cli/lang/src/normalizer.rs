@@ -8,6 +8,7 @@
 // - N3: 완전 정본 (빌드/증명)
 
 use crate::ast::*;
+use ddonirang_core::Fixed64;
 use std::collections::{BTreeMap,BTreeSet,HashMap};
 
 /// 정규화 레벨
@@ -33,6 +34,8 @@ pub struct Normalizer {
     legacy_ddl_call_rendering: bool,
     source_epoch: SourceEpoch,
     render_authored_type_names: bool,
+    /// Authored bytes, present only while rendering source for reparsing.
+    authored_source: Option<String>,
     registered_sum_pins:Option<BTreeMap<NodeId,[u8;32]>>,
     registered_sum_seen:BTreeSet<NodeId>,
     registered_sum_failure:Option<(Span,&'static str)>,
@@ -49,6 +52,7 @@ impl Normalizer {
             legacy_ddl_call_rendering: false,
             source_epoch: SourceEpoch::PreV25,
             render_authored_type_names: false,
+            authored_source: None,
             registered_sum_pins:None,
             registered_sum_seen:BTreeSet::new(),
             registered_sum_failure:None,
@@ -82,6 +86,7 @@ impl Normalizer {
         self.call_signatures = collect_call_signatures(program);
         self.authored_argument_order = program.origin.authored_argument_order.clone();
         if self.render_authored_type_names {
+            self.authored_source = Some(program.origin.source.clone());
             if let Ok(notes) = crate::lexer::Lexer::authoring_note_spans(&program.origin.source) {
                 for span in notes {
                     self.write(&program.origin.source[span.start..span.end]);
@@ -418,7 +423,7 @@ impl Normalizer {
             {
                 // Authored 셈수 now parses as binary64. This historical alias
                 // reparses as the same Q31.32 descriptor.
-                self.write("fixed64");
+                self.write("수");
             }
             TypeRef::Named(name) => self.write(name),
             TypeRef::Applied { name, args } => {
@@ -580,7 +585,15 @@ impl Normalizer {
                             DeclKind::Gureut => self.write(" <- "),
                             DeclKind::Butbak => self.write(" = "),
                         }
-                        self.normalize_expr(value);
+                        match self.authored_range_control(item, value) {
+                            Some(control) => {
+                                self.write("(");
+                                self.normalize_expr(value);
+                                self.write(") ");
+                                self.write(&control);
+                            }
+                            None => self.normalize_expr(value),
+                        }
                     }
                     self.write(".");
                     self.write("\n");
@@ -798,7 +811,7 @@ impl Normalizer {
             Stmt::Try { action, mode, body, .. } => {
                 self.normalize_expr(action);
                 match mode {
-                    TryMode::Probe => self.write(" ???: "),
+                    TryMode::Probe => self.write(" 해보고: "),
                     TryMode::Recovery { cause_span } => {
                         self.write(" 해보고 안되면 ");
                         if cause_span.is_some() { self.write("까닭에 따라 "); }
@@ -812,7 +825,7 @@ impl Normalizer {
                 else_body,
                 ..
             } => {
-                self.write("???:\n");
+                self.write("고르기:\n");
                 self.indent += 1;
                 for branch in branches {
                     self.write_indent();
@@ -822,7 +835,7 @@ impl Normalizer {
                     self.write("\n");
                 }
                 self.write_indent();
-                self.write("???: ");
+                self.write("아니면: ");
                 self.normalize_body(else_body);
                 self.indent -= 1;
             }
@@ -1091,7 +1104,10 @@ impl Normalizer {
             },
             ExprKind::Var(name) => self.write(name),
             ExprKind::FieldAccess { target, field, .. } => {
+                let grouped = !matches!(&target.kind, ExprKind::Var(_) | ExprKind::FieldAccess { .. } | ExprKind::MultiAxisSelection(_));
+                if grouped { self.write("("); }
                 self.normalize_expr(target);
+                if grouped { self.write(")"); }
                 self.write(".");
                 self.write(field);
             }
@@ -1136,6 +1152,23 @@ impl Normalizer {
                     }
                     self.write(") 범위짓기)");
                     return;
+                }
+                if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                    && func == "표준.범위" && args.len() == 3
+                {
+                    // Only the `..` and `..=` forms carry their flag as Fixed64.
+                    let inclusive = match &args[2].expr.kind {
+                        ExprKind::Literal(Literal::Fixed64(flag)) => Some(*flag != Fixed64::ZERO),
+                        _ => None,
+                    };
+                    if let Some(inclusive) = inclusive {
+                        self.write("(");
+                        self.normalize_range_end(&args[0].expr);
+                        self.write(if inclusive { "..=" } else { ".." });
+                        self.normalize_range_end(&args[1].expr);
+                        self.write(")");
+                        return;
+                    }
                 }
                 if func == SUBJECT_FILTER_FORM {
                     let [subject, predicate] = args.as_slice() else { unreachable!("typed subject filter") };
@@ -1354,6 +1387,13 @@ impl Normalizer {
         }
     }
 
+    fn normalize_range_end(&mut self, expr: &Expr) {
+        let plain = matches!(expr.kind, ExprKind::Literal(_) | ExprKind::Var(_));
+        if !plain { self.write("("); }
+        self.normalize_expr(expr);
+        if !plain { self.write(")"); }
+    }
+
     fn normalize_bound_call(&mut self, args: &[ArgBinding], func: &str) -> bool {
         let rendered = self.render_bound_call_args(args, func);
         if rendered.is_empty() {
@@ -1389,7 +1429,7 @@ impl Normalizer {
         } = &arg.expr.kind
         {
             self.write("(");
-            if self.source_epoch == SourceEpoch::V25 && crate::stdlib::vc17::course_export(nested_func).is_some() {
+            if self.renders_nested_call_as_source(nested_func) {
                 self.normalize_expr(&arg.expr);
             } else {
                 self.normalize_nested_positional_call(args, nested_func);
@@ -1412,6 +1452,13 @@ impl Normalizer {
         }
     }
 
+    /// Source text for reparsing keeps labels and conversion forms at every
+    /// depth. The execution canonical text is an identity input and is unchanged.
+    fn renders_nested_call_as_source(&self, func: &str) -> bool {
+        self.source_epoch == SourceEpoch::V25
+            && (self.render_authored_type_names || crate::stdlib::vc17::course_export(func).is_some())
+    }
+
     fn normalize_nested_positional_call(&mut self, args: &[ArgBinding], func: &str) {
         self.write("(");
         let mut first = true;
@@ -1429,7 +1476,7 @@ impl Normalizer {
             } = &arg.expr.kind
             {
                 self.write("(");
-                if self.source_epoch == SourceEpoch::V25 && crate::stdlib::vc17::course_export(nested_func).is_some() {
+                if self.renders_nested_call_as_source(nested_func) {
                     self.normalize_expr(&arg.expr);
                 } else {
                     self.normalize_nested_positional_call(args, nested_func);
@@ -1482,7 +1529,10 @@ impl Normalizer {
             return arg.resolved_pin.as_ref().map(|pin| format!("{fixed_expr}:{pin}"));
         }
         if let Some(josa) = self.preferred_param_josa(func, arg) {
-            if let Some(pin) = arg.resolved_pin.as_deref() {
+            // A resolved V25 name never carries its josa: `마을` is not `마` + `을`.
+            // The identity rendering keeps its stored form.
+            let resolved_name = self.render_authored_type_names && self.source_epoch == SourceEpoch::V25;
+            if let Some(pin) = arg.resolved_pin.as_deref().filter(|_| !resolved_name) {
                 expr = self.strip_existing_param_josa(func, pin, &expr);
             }
             return Some(format!("{expr}~{josa}"));
@@ -1505,6 +1555,17 @@ impl Normalizer {
             .iter()
             .find(|candidate| self.is_unique_param_josa(params, pin, candidate))
             .map(|candidate| candidate.as_str())
+    }
+
+    /// The `매김 { … }` that follows a declared value. The syntax tree does not
+    /// hold it, so it is copied from the authored text. The name check guards
+    /// against a span that belongs to another module's text.
+    fn authored_range_control(&self, item: &DeclItem, value: &Expr) -> Option<String> {
+        let source = self.authored_source.as_deref()?;
+        if !source.get(item.span.start..item.span.end)?.starts_with(item.name.as_str()) { return None; }
+        let rest = source.get(value.span.end..item.span.end)?
+            .trim_start_matches(|ch: char| ch == ')' || ch.is_whitespace());
+        rest.starts_with("매김").then(|| rest.trim_end().trim_end_matches('.').trim_end().to_owned())
     }
 
     fn strip_existing_param_josa(&self, func: &str, pin: &str, expr: &str) -> String {
@@ -1687,7 +1748,9 @@ impl Normalizer {
         let value_expr = &args[0].expr;
         let pack_expr = &args[1].expr;
         // 흐름값은 파이프가 공급하는 내부 항이므로 원문 이름으로 내보내지 않는다.
-        if func == "풀기" && matches!(value_expr.kind, ExprKind::FlowValue) {
+        if (func == "풀기" || func == "채우기" && self.render_authored_type_names)
+            && matches!(value_expr.kind, ExprKind::FlowValue)
+        {
             if let ExprKind::Pack { fields } = &pack_expr.kind {
                 self.normalize_injection_fields(fields);
             } else {
@@ -1695,7 +1758,8 @@ impl Normalizer {
                 self.normalize_expr(pack_expr);
                 self.write(")");
             }
-            self.write(" 풀기");
+            self.write(" ");
+            self.write(func);
             return true;
         }
         let ExprKind::Pack { fields } = &pack_expr.kind else {
@@ -1744,14 +1808,9 @@ impl Normalizer {
     fn normalize_if_chain(&mut self, mut stmt: &Stmt) {
         while let Stmt::If { condition, then_body, else_body, else_is_chain, .. } = stmt {
             if self.source_epoch == SourceEpoch::V25 {
-                if let ExprKind::Eval { thunk, mode: ThunkEvalMode::Bool } = &condition.kind {
-                    self.normalize_expr(thunk);
-                } else {
-                    self.write("{ ");
-                    self.normalize_expr(condition);
-                    self.write(" }");
-                }
-                self.write("이면 ");
+                self.write("(");
+                self.normalize_expr(if_condition_value(condition));
+                self.write(")이면 ");
             } else {
                 self.write("만약 ");
                 self.normalize_expr(condition);
@@ -1810,6 +1869,16 @@ impl Normalizer {
     }
 }
 
+/// The expression inside `(조건)이면`, without the block that evaluates it.
+fn if_condition_value(condition: &Expr) -> &Expr {
+    if let ExprKind::Eval { thunk, mode: ThunkEvalMode::Bool } = &condition.kind {
+        if let ExprKind::Thunk(body) = &thunk.kind {
+            if let [Stmt::Expr { expr, .. }] = body.stmts.as_slice() { return expr; }
+        }
+    }
+    condition
+}
+
 fn escape_string_literal(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -1843,6 +1912,8 @@ fn infix_operand_needs_group(operand: &Expr, parent: &str, right: bool) -> bool 
         "^" => 7,
         _ => 0,
     };
+    // A comparison takes two sides only, so `(a == b) == c` keeps its grouping.
+    if matches!(child.as_str(), "==" | "!=") && matches!(parent, "==" | "!=") { return true; }
     let (child, parent_precedence) = (precedence(child), precedence(parent));
     child == 0 || parent_precedence == 0 || child < parent_precedence
         || (right && child == parent_precedence && parent != "^")
@@ -2375,5 +2446,21 @@ mod rd251_authoring_note_tests {
         let reparsed = parse(&formatted);
         assert_eq!(normalize(&baseline, NormalizationLevel::N1), normalize(&reparsed, NormalizationLevel::N1));
         assert_eq!(formatted, Normalizer::normalize_reparseable_source(&reparsed, NormalizationLevel::N1));
+    }
+
+    #[test]
+    fn choose_and_probe_statements_reparse_from_their_canonical_text() {
+        let source = "ㄱ <- 1.\n고르기: { ㄱ == 1 }인것: { 1 보여주기. } 아니면: { 2 보여주기. }.\n\
+            (ㄴ:바른수) 일:(바른수,글)맺음:움직씨 := { 일 <- (바른수,글)맺음.$잘됨(값=ㄴ). 마침. }.\n\
+            (5) 일 해보고: { 1 보여주기. }.\n";
+        let canon = |text: &str| normalize(
+            &crate::parse_v25_with_mode(text, "choose.ddn", crate::ParseMode::Strict).unwrap(),
+            NormalizationLevel::N1,
+        );
+        let first = canon(source);
+        for word in ["고르기:", "아니면:", "해보고:"] {
+            assert!(first.contains(word), "{first}");
+        }
+        assert_eq!(canon(&first), first);
     }
 }

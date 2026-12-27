@@ -31,6 +31,10 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
         "E_PARSE" if message.contains("파싱 실패: )") => "閉じ括弧「)」がありません。括弧の内側の式を確認してください。",
         "E_PARSE" if message.contains(ddonirang_lang::parser::MISSING_STMT_PERIOD_MESSAGE) =>
             "文末のピリオド「.」が抜けているようです。",
+        "E_PARSE" | "E_RUNTIME_EXECUTION" if message.contains("값을 보이려면 `表示`를 쓰세요") =>
+            "値を表示するには「表示」を使ってください。",
+        "E_PARSE" if message.contains("라는 씨는 없습니다. 씨 이름을 확인하세요") =>
+            "この名前の型はありません。型の名前を確認してください。",
         "E_PARSE" if message.contains("문장 종결") => "文末のピリオド「.」がありません。",
         "E_PARSE" if message.contains("문자열이 닫히지") => "文字列を閉じる引用符がありません。",
         "E_PARSE" if detail == "표현식" || detail.starts_with("표현식 (") => "この位置には値か式が必要です。",
@@ -60,7 +64,7 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "所有者から読み取った一時的な値を最上位の定義に保持できません。現在の実行内で使ってください。",
         "E_PARSE" if detail.starts_with("E_PACK_MIXED_SHAPE:") && detail.contains("위치형 값꾸러미에는") =>
             "位置ごとに型が異なる値の組に助詞や固定の引数名を混ぜることはできません。値の組と呼び出しを区別してください。",
-        "E_PARSE" if detail.starts_with("E_V25_DEFINITION_BINDING_CATEGORY:") && detail.contains("이름 도입") =>
+        "E_PARSE" if detail.contains("`채비`의 이름 도입에는 `:=`") =>
             "準備ブロックで名前を初めて定義するときは「:=」、定義済みの名前に値を入れ直すときは「<-」を使ってください。",
         "E_PARSE" if detail.starts_with("`그릇채비:`는 더 이상 허용하지 않습니다.") =>
             "旧式の宣言ブロック見出し「그릇채비:」は使えません。現在の「채비」を使用してください。",
@@ -130,7 +134,7 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "封印されたソースのバイト範囲を超えています。",
         "E_WORK_COST_REGISTRY_MISSING_CANDIDATE" =>
             "この処理に必要な作業量の規則が登録されていません。元の診断に示された処理を確認してください。",
-        "E_TYPE_MISMATCH" if message.contains("정확한 값은 (값 셈수로)로 바꿔 주세요.") =>
+        "E_TYPE_MISMATCH" if message.contains("에는 셈수가 필요합니다. ") =>
             "この関数には近似数が必要です。値を明示的に変換してください。例えば「(0.5 셈수로)」と書きます。",
         "E_TYPE_MISMATCH" if message.starts_with("E_TYPE_MISMATCH: 하나의 수 결속에 서로 다른 씨가 요구됩니다:") && message.contains("(값 나눔수로)") =>
             "正確な数と近似数の型が一致しません。近似数には「(値 셈수로)」、正確な数には「(値 나눔수로)」で明示的に変換するか、同じ数の型を使ってください。",
@@ -142,6 +146,12 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "位置ごとに型が異なる値の組では、範囲内で実行前に確定できる整数の位置、または終点を含まない範囲を指定してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("E_TYPE_MISMATCH: 셈수 리터럴에는 명시 셈수로가 필요합니다") =>
             "近似数の型には明示的な変換が必要です。数値リテラルを近似数に変換してください。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("값을 넣을 때는 `<-`를 씁니다") =>
+            "値を代入するときは「<-」を使います。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("같은지 볼 때는 `==`") =>
+            "等しいかどうかを調べるときは「==」を使います。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("처음 정할 때는 `:=`") || message.contains("처음 정의할 때는 `:=`") =>
+            "名前や定義を初めて定めるときは「:=」を使います。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("V25 정의에는 `:=`가 필요") =>
             "V25の定義には「:=」が必要です。旧式の「=」を使ったソースは明示的な移行の対象です。",
         "E_RUNTIME_EXECUTION" if message.starts_with("E_SYMBOLIC_FORMULA_UNSUPPORTED:")
@@ -159,6 +169,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "列の合計・平均には、正確な数または同じ次元の単位を持つ値を入れてください。",
         "E_TYPE_MISMATCH" if message.starts_with("E_TYPE_MISMATCH: 수 종류의 정적 공급을 확정할 수 없습니다:") =>
             "数の型を実行前に確定できません。候補の値や呼び出す関数の引数の型を確認してください。自動変換はされません。",
+        "E_RUNTIME_EXECUTION" if message.starts_with("범위의 처음과 끝에는 정수가 필요합니다") =>
+            "範囲の始まりと終わりには整数が必要です。平方根が整数にならないときは、整数に変えてから書いてください。",
         "E_RUNTIME_EXECUTION" if message == "수치가 필요합니다" =>
             "数値が必要です。渡した値の型を確認してください。",
         "E_PARTICLE_NAME_AMBIGUOUS" =>
@@ -271,6 +283,8 @@ mod tests {
             ("E_RUNTIME_EXECUTION", "차림의 합계·평균에는 정확한 수 또는 같은 차원의 단위값을 넣어 주세요", "合計・平均"),
             ("E_TYPE_MISMATCH", "E_TYPE_MISMATCH: 수 종류의 정적 공급을 확정할 수 없습니다: 상세", "実行前"),
             ("E_RUNTIME_EXECUTION", "수치가 필요합니다", "数値"),
+            ("E_TYPE_MISMATCH", "아크탄젠트에는 셈수가 필요합니다. `(((0.5) 셈수로) 아크탄젠트)`처럼 쓰세요.", "近似数が必要"),
+            ("E_RUNTIME_EXECUTION", "범위의 처음과 끝에는 정수가 필요합니다. 상세", "整数"),
             ("E_RUNTIME_EXECUTION", "정의되지 않은 변수: それぞれ", "定義されていない名前"),
             ("E_PARSE_HOOK_EVERY_N_MADI_INTERVAL_INVALID", "간격", "1以上"),
             ("E_PARSE_HOOK_EVERY_N_MADI_UNIT_UNSUPPORTED", "단위", "ステップ"),

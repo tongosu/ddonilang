@@ -15,7 +15,8 @@ pub use restart::{begin_new_authored_source_native,NativeRestartSourceWorldSessi
 pub(crate) use logical::{resume_logical_source_world,resume_logical_source_world_with_result,save_continued_logical_source_world,verify_native_logical_current_receipt};
 
 /// Consumes the real Native session. Not Clone, serde, or constructible from
-/// a successful JSON response; failed VM execution never resets Started.
+/// a successful JSON response. A run that stops before its save begins gives
+/// the first permit back; an owner that simply disappears leaves it Started.
 pub struct NativeFirstSourceWorldExecution {
     session:NativeFirstSourceWorldSession,
     run:GeneralSuccessfulInputPrefix,
@@ -299,8 +300,23 @@ fn resume_first_saved_source_world_with_retained_owner(artifact:&str,parent:&[u8
     Ok((result,VerifiedGeneralNativeRun{owned:verified_owned,execution,rows,base,age,receipts}))
 }
 impl NativeFirstSourceWorldSession {
+    /// A source error must not lock the project, on its first run as on a
+    /// new run: nothing has been saved yet, so the permit goes back and the
+    /// author can correct the source. If the permit owner cannot prove that,
+    /// the record stays Started. The run's own error is always the one reported.
+    pub(super) fn stopped_before_save(self,cause:String)->String{
+        let _=self.permit.release_before_world(&self.adapter);
+        cause
+    }
     pub fn execute(self,ticks:u32,base_seed:u64,input_snapshots:Option<&[InputSnapshot]>,input_tape:Option<&InputTape>)
         ->Result<NativeFirstSourceWorldExecution,String>{
+        match self.run_general(ticks,base_seed,input_snapshots,input_tape){
+            Ok(run)=>Ok(NativeFirstSourceWorldExecution{session:self,run}),
+            Err(cause)=>Err(self.stopped_before_save(cause)),
+        }
+    }
+    fn run_general(&self,ticks:u32,base_seed:u64,input_snapshots:Option<&[InputSnapshot]>,input_tape:Option<&InputTape>)
+        ->Result<GeneralSuccessfulInputPrefix,String>{
         self.permit.verify_before_world(&self.adapter)
             .map_err(|cause|format!("E_SOURCE_FIRST_WORLD_BEFORE_VM: {cause:?}"))?;
         let owned=self.permit.source().recorded_execution_owner()?;
@@ -310,11 +326,17 @@ impl NativeFirstSourceWorldSession {
             crate::ddn_runtime::default_age_target(),subject_bootstrap.as_ref(),Some(self.permit.source()))?;
         self.permit.verify_before_world(&self.adapter)
             .map_err(|cause|format!("E_SOURCE_FIRST_WORLD_AFTER_VM: {cause:?}"))?;
-        Ok(NativeFirstSourceWorldExecution{session:self,run})
+        Ok(run)
     }
 }
 impl NativeFirstSourceWorldExecution {
     pub fn prepare(self,revision:&[u8])->Result<NativeFirstSourceWorldPrepared,String>{
+        match self.check_prepared(revision){
+            Ok((artifact,request))=>Ok(NativeFirstSourceWorldPrepared{session:self.session,run:self.run,artifact,request}),
+            Err(cause)=>Err(self.session.stopped_before_save(cause)),
+        }
+    }
+    fn check_prepared(&self,revision:&[u8])->Result<(String,ActualPreparedRequestV1),String>{
         let parent=self.session.permit.source().revision();
         self.session.permit.verify_before_world(&self.session.adapter)
             .map_err(|cause|format!("E_SOURCE_FIRST_WORLD_PREPARE: {cause:?}"))?;
@@ -343,7 +365,7 @@ impl NativeFirstSourceWorldExecution {
         let request=ActualPreparedRequestV1::from_general(&self.run,&source,parent,revision)?;
         self.session.permit.check_actual_world_request(&self.session.adapter,&source,&request)
             .map_err(|cause|format!("E_SOURCE_FIRST_WORLD_BINDING: {cause:?}"))?;
-        Ok(NativeFirstSourceWorldPrepared{session:self.session,run:self.run,artifact,request})
+        Ok((artifact,request))
     }
 }
 impl NativeFirstSourceWorldPrepared {
@@ -763,7 +785,7 @@ mod tests {
     #[test]
     fn vc04_actual_subject_stage_hash_rollback_and_tombstone(){
         use ddonirang_core::{platform::{ResourceValue,SubjectWorldStateV1},nominal::NominalSlotTableV1};
-        let raw="병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 복제 <- 표적. { 횟수 == 2 }이면 { (1 / 0) 보여주기. }. 표적 보여주기. }. }.";
+        let raw="병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 복제 <- 표적. (횟수 == 2)이면 { (1 / 0) 보여주기. }. 표적 보여주기. }. }.";
         let (root,_,saved)=fixture(raw);
         let session=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),
             &saved.revision_identity,&saved.revision_integrity).unwrap();
@@ -901,7 +923,7 @@ mod tests {
 채비 { 횟수:바른수 := 0. }.
 실행:움직씨 := { (매마디)마다 {
     횟수 <- 횟수 + 1.
-    { 횟수 == 2 }이면 {
+    (횟수 == 2)이면 {
         이전표적:(병사)가리킴 := 표적.
         이전:(병사,가리킴안됨)맺음 := 이전표적 읽기.
         이전에 따라 {
@@ -1023,7 +1045,7 @@ mod tests {
     }
     #[test]
     fn vc04_nominal_world_save_cold_resume_matches_continuous(){
-        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표:명찰 := (이름=\"처음\")인 명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. { 횟수 == 1 }이면 { 이름표 <- (이름=\"첫마디\")인 명찰. }아니면 { 이름표 <- (이름=\"다음마디\")인 명찰. }. 이름표 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표:명찰 := (이름=\"처음\")인 명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. (횟수 == 1)이면 { 이름표 <- (이름=\"첫마디\")인 명찰. }아니면 { 이름표 <- (이름=\"다음마디\")인 명찰. }. 이름표 보여주기. }. }.";
         assert_nominal_world_actual_cold(source);
     }
     #[test]
@@ -1251,11 +1273,15 @@ mod tests {
         std::fs::write(root.join("cold-result.json"),serde_json::to_vec(&result).unwrap()).unwrap();
     }
     #[test]
-    fn vc04_first_world_vm_failure_does_not_undo_consumed_first_use(){
+    fn vc04_first_world_vm_failure_gives_the_first_use_back(){
         let (root,_,saved)=fixture("명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { 값 <- 1 / 0. }.");
         let locator=saved.grant_locator.as_deref().unwrap();
         let session=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap();
         assert!(session.execute(1,53,None,None).is_err());
+        // Nothing was saved, so the source is not locked (first_release_tests).
+        // An owner that ends without an answer still leaves it consumed.
+        let again=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap();
+        drop(again);
         assert!(begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).is_err());
     }
     #[test]
@@ -1286,4 +1312,8 @@ mod wo22_crash_tests;
 #[cfg(all(test,windows))]
 mod authoring_crash_tests;
 #[cfg(all(test,windows))]
+mod restart_release_tests;
+#[cfg(all(test,windows))]
 mod first_failure_recovery_tests;
+#[cfg(all(test,windows))]
+mod first_release_tests;

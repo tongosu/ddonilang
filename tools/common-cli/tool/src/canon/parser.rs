@@ -173,14 +173,21 @@ impl Parser {
             return self.parse_manyak_if_stmt();
         }
 
+        if !self.teul_projection && self.is_parenthesized_if_start() {
+            self.expect(TokenKind::LParen)?;
+            self.skip_newlines();
+            let expr = self.parse_expr()?;
+            self.skip_newlines();
+            self.expect(TokenKind::RParen)?;
+            self.skip_newlines();
+            self.advance(); // 정확한 `이면`
+            return self.parse_if_stmt_from_condition(Condition {
+                expr, style: ConditionStyle::Current, negated: false,
+            });
+        }
+
         if self.peek_is(|k| matches!(k, TokenKind::LBrace)) {
             let condition = self.parse_condition_expr(false)?;
-            if !self.teul_projection
-                && self.peek_is(|k| matches!(k, TokenKind::Ident(name) if name == "이면"))
-            {
-                self.advance();
-                return self.parse_if_stmt_from_condition(condition);
-            }
             if self.peek_is(|k| matches!(k, TokenKind::Ilttae)) {
                 return self.parse_if_stmt(condition);
             }
@@ -1968,6 +1975,26 @@ impl Parser {
         })
     }
 
+    fn is_parenthesized_if_start(&self) -> bool {
+        if !self.peek_is(|k| matches!(k, TokenKind::LParen)) { return false; }
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.tokens[index + 1..].iter()
+                            .find(|next| !matches!(next.kind, TokenKind::Newline))
+                            .is_some_and(|next| matches!(&next.kind, TokenKind::Ident(name) if name == "이면"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub(super) fn find_if_else_lookahead(&self) -> Option<usize> {
         let mut lookahead = self.pos;
         while self
@@ -2304,7 +2331,10 @@ impl Parser {
         if !self.teul_projection && !require_thunk
             && self.peek_is(|k| matches!(k, TokenKind::Ident(name) if name == "이면"))
         {
-            return Ok(Condition { expr, style: ConditionStyle::Current, negated: false });
+            return Err(CanonError::new(
+                "E_V25_IF_SURFACE",
+                "조건은 중괄호가 아니라 소괄호로 적습니다. `(조건)이면 { ... }`처럼 고치세요.",
+            ));
         }
         let name = self.expect_ident()?;
         if !self.teul_projection && self.peek_is(|k| matches!(k, TokenKind::During)) {

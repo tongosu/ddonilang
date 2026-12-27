@@ -533,6 +533,12 @@ a.기준점 <- b.꼭짓점.
         ));
     }
 
+    // The public summary entry requires a source profile; these older sources
+    // exercise only the shared observation projection.
+    fn run_without_profile(source: &str, path: &str, ticks: u32) -> Result<String, String> {
+        runtime_surface::run_summary_from_source(source, path, Some(ticks)).map(|summary| summary.to_string())
+    }
+
     #[test]
     fn wasm_run_summary_emits_ordered_successor_public_observation_trace() {
         let source = r#"
@@ -547,7 +553,7 @@ a.기준점 <- b.꼭짓점.
   (시간: 시간 * 1@s, 각도: 각도 * 1@rad, 각속도: 각속도) 내보임.
 }.
 "#;
-        let text = wasm_run_summary_json(source, "pack/ddn_boim_open_value_pack_w1/main.ddn", 2, None)
+        let text = run_without_profile(source, "pack/ddn_boim_open_value_pack_w1/main.ddn", 2)
             .expect("wasm run summary");
         let summary: JsonValue = serde_json::from_str(&text).expect("summary json");
         let trace = &summary["public_observation_trace"];
@@ -639,7 +645,7 @@ a.기준점 <- b.꼭짓점.
 }.
 "#;
         let text =
-            wasm_run_summary_json(source, "app/main.ddn", 1, None).expect("multiple observation summary");
+            run_without_profile(source, "app/main.ddn", 1).expect("multiple observation summary");
         let summary: JsonValue = serde_json::from_str(&text).expect("summary json");
         let trace = &summary["public_observation_trace"];
         assert_eq!(trace["samples"].as_array().map(Vec::len), Some(3));
@@ -795,6 +801,72 @@ a.기준점 <- b.꼭짓점.
             Some(("가격흐름".to_string(), "len"))
         );
         assert_eq!(parse_stream_sidecar_tag("plain_value"), None);
+    }
+
+    #[test]
+    fn ordinary_capacity_values_never_become_streams() {
+        let entry = |key: &str, value: ResourceValue| (key.to_string(), ResourceMapEntry {
+            key: ResourceValue::String(key.to_string()), value,
+        });
+        let half = Fixed64::from_raw_i64(Fixed64::ONE_RAW / 2);
+        let bottle = ResourceValue::Map(BTreeMap::from([entry("용량", ResourceValue::Fixed64(half))]));
+        assert!(!is_stream_resource(&bottle));
+        let stream = ResourceValue::Map(BTreeMap::from([
+            entry("__schema", ResourceValue::String("ddn.stream.v1".to_string())),
+            entry("용량", ResourceValue::Fixed64(Fixed64::from_i64(3))),
+        ]));
+        assert!(is_stream_resource(&stream));
+        assert_eq!(resource_value_to_u64(&ResourceValue::Fixed64(half)), None);
+        assert_eq!(resource_value_to_u64(&ResourceValue::Fixed64(Fixed64::from_i64(3))), Some(3));
+        assert_eq!(extract_ring_buffer(&stream, None).unwrap()["capacity"], 3);
+    }
+
+    #[test]
+    fn decimal_params_keep_the_written_value() {
+        let fifth = exact_decimal_param("0.2").unwrap();
+        let Value::Rational(fifth) = &fifth else { panic!("0.2 must stay exact") };
+        assert_eq!(fifth.ratio().to_string(), "1/5");
+        assert!(matches!(exact_decimal_param("2.0"), Some(Value::Fixed64(value)) if value == Fixed64::from_i64(2)));
+        assert!(matches!(exact_decimal_param("3000000000"), Some(Value::Integer(_))));
+        assert!(exact_decimal_param("가").is_none());
+    }
+
+    #[test]
+    fn number_params_take_the_kind_of_their_name() {
+        let raw = |decimal: f64| Value::Fixed64(Fixed64::from_raw_i64((decimal * 4_294_967_296.0).round() as i64));
+        let bind = |kind: &str, first: &str, value: &Value| {
+            let source = format!("채비 {{ 값{kind} := ({first}) 매김 {{ 범위: 0..20. 간격: 0.1. }}. }}.\n(매마디)마다 {{ 값 보여주기. }}.\n");
+            let program = DdnProgram::from_v25_source(&source, "a.ddn").expect(kind);
+            let runner = DdnRunner::new(program, "매마디");
+            let mut world = ddonirang_core::platform::NuriWorld::new();
+            apply_param_value(&mut world, &runner, "값", value).map(|_| world.get_resource_value("값")
+                .map(|value| format!("{value:?}")).unwrap_or_else(|| world.get_resource_fixed64("값").unwrap().to_string()))
+        };
+        for (decimal, text) in [(0.1, "0.1"), (2.5, "2.5"), (5.0, "5")] {
+            let written = decimal_param_carrier(exact_decimal_param(text).unwrap());
+            assert_eq!(written, raw(decimal), "{text}");
+            for (kind, first, carrier) in [("", "1", ""), (":수", "1", ""), (":나눔수", "1", "RationalV1"),
+                (":정확수", "1", "ExactNumberV1"), (":셈수", "(1) 셈수로", "Binary64V1")] {
+                let saved = bind(kind, first, &written).expect(kind);
+                assert!(saved.starts_with(carrier) && (!carrier.is_empty() || saved == text), "{kind} {text}: {saved}");
+            }
+        }
+        assert_eq!(bind(":바른수", "1", &raw(5.0)).unwrap(), "5");
+        assert!(bind(":바른수", "1", &raw(2.5)).unwrap_err().contains("바른수라서 정수가 아닌 2.5"));
+    }
+
+    #[test]
+    fn exact_numbers_keep_their_graph_and_row_values() {
+        let number = |text: &str| match &exact_decimal_param(text).unwrap() {
+            Value::Integer(value) => ResourceValue::IntegerV1(value.clone()),
+            Value::Rational(value) => ResourceValue::RationalV1(value.clone()),
+            _ => unreachable!("exact carrier"),
+        };
+        assert_eq!(resource_value_to_number(&number("3000000000")), Some(3_000_000_000.0));
+        assert_eq!(resource_value_to_number(&number("0.2")), Some(0.2));
+        assert_eq!(resource_value_to_scalar(&number("3000000000")), Some(("num".into(), json!(3_000_000_000.0))));
+        assert_eq!(resource_value_to_scalar(&number("12345678901234567891")),
+            Some(("str".into(), json!("12345678901234567891"))));
     }
 
     #[test]
@@ -1201,6 +1273,26 @@ a.기준점 <- b.꼭짓점.
     }
 
     #[test]
+    fn published_patch_keeps_only_the_last_output_log() {
+        let mut patch = Patch::default();
+        let log = |length: i64| PatchOp::SetResourceValue {
+            tag: "output_log".into(),
+            value: ResourceValue::List((0..length)
+                .map(|n| ResourceValue::Fixed64(Fixed64::from_i64(n))).collect()),
+        };
+        patch.ops.push(log(1));
+        patch.ops.push(PatchOp::SetResourceFixed64 { tag: "값".into(), value: Fixed64::from_i64(7) });
+        patch.ops.push(log(2));
+        patch.ops.push(PatchOp::RemoveResource { tag: "옛값".into() });
+        let rows = serialize_patch(&patch);
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.iter().map(|row| row["tag"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["값", "output_log", "옛값"]);
+        assert_eq!(rows[1]["value_json"].as_array().unwrap().len(), 2);
+        assert_eq!(patch.ops.len(), 4);
+    }
+
+    #[test]
     fn wo09_shared_patch_projection_preserves_both_payload_paths() {
         let mut patch = Patch::default();
         for length in 0..4 {
@@ -1324,6 +1416,8 @@ a.기준점 <- b.꼭짓점.
         assert_eq!(map_bogae_kind("다각형"), "polygon");
         assert_eq!(map_bogae_kind("화살표"), "arrow");
         assert_eq!(map_bogae_kind("#보개/2D.Rect"), "rect");
+        assert_eq!(map_bogae_kind("#보개/2D.Text"), "text");
+        assert_eq!(map_bogae_kind("#보개/2D.Sprite"), "rect");
 
         for unsupported in [
             "prefix-line",
@@ -1456,7 +1550,7 @@ a.기준점 <- b.꼭짓점.
                     "last_key_name": "m",
                     "pointer_x_i32": 2,
                     "pointer_y_i32": 3,
-                    "rng_base_seed": 4,
+                    "rng_base_seed": "4",
                     // 입력 기록 identity 변경: 옛 raw/text 혼용이 아닌 정확 정본 기록.
                     // 이 fixture의 목적(restore 원자성/자원 보존)은 유지한다.
                     "input_encoding": crate::input_receipt::SNAPSHOT_ENCODING,

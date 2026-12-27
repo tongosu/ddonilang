@@ -74,12 +74,23 @@ pub(crate) fn value_to_display_text(value: &Value) -> String {
 pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
     let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
         | Value::SumBranch { .. } | Value::Pack(_));
-    format_value(value, true, legacy_pack_display, capture_intents && composite)
+    format_value(value, true, legacy_pack_display, (capture_intents && composite).then_some(exact_leaf_intention as LeafText))
 }
 
 pub(super) fn format_value_text(value: &Value, display_only: bool) -> String {
-    format_value(value, display_only, false, false).0
+    format_value(value, display_only, false, None).0
 }
+
+/// `글로`의 글. 저장과 열쇠의 글은 `6/1`을 그대로 쓰므로 그 길과 나눈다.
+pub(super) fn value_to_readable_text(value: &Value) -> String {
+    let (structured, readable) = format_value(value, false, false, Some(|leaf| match leaf {
+        Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
+        _ => None,
+    }));
+    readable.unwrap_or(structured)
+}
+
+type LeafText = fn(&Value) -> Option<String>;
 
 #[derive(Default)]
 struct ValueText {
@@ -108,7 +119,7 @@ impl ValueText {
     }
 }
 
-fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
+fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, leaf_text: Option<LeafText>) -> (String, Option<String>) {
     // Restored saved values can be much deeper than the host call stack.
     // Preserve existing display spelling/rounding, but traverse containers
     // and the existing equation/solver carriers through heap jobs.
@@ -195,7 +206,7 @@ fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, ca
             }
             Job::Value(value, display) => {
                 let structured = format_value_leaf_text(value, display);
-                let human = capture_intents.then(|| exact_leaf_intention(value)).flatten();
+                let human = leaf_text.and_then(|text| text(value));
                 out.push_leaf(&structured, human);
             }
         }
@@ -796,6 +807,25 @@ pub(super) fn runtime_value_contains_tuple(root: &Value) -> bool {
     false
 }
 
+/// Whether every exact value here can be saved without a kind from the source.
+/// Entries of one 짝맞춤 may differ in kind, so the source gives them no common
+/// kind. A 정확수 names its own kind wherever it is.
+pub(super) fn exact_only_in_entries(root: &Value) -> bool {
+    let mut pending = vec![(root, false)];
+    while let Some((value, entry)) = pending.pop() {
+        match value {
+            Value::Tuple(_) => return false,
+            Value::Rational(_) | Value::Integer(_) if !entry => return false,
+            Value::List(items) => pending.extend(items.iter().map(|item| (item, entry))),
+            Value::Set(fields) | Value::Record { fields, .. } => pending.extend(fields.values().map(|item| (item, entry))),
+            Value::Pack(fields) => pending.extend(fields.values().map(|item| (item, true))),
+            Value::Map(items) => for item in items.values() { pending.push((&item.key, true)); pending.push((&item.value, true)); },
+            _ => {},
+        }
+    }
+    true
+}
+
 pub(crate) fn resource_value_from_typed_value(value: &Value, kind: &ddonirang_core::platform::RecordFieldType) -> Result<ResourceValue, EvalError> {
     resource_value_from_typed_value_with_output(value,kind,None)
 }
@@ -828,7 +858,7 @@ pub(crate) fn resource_value_from_typed_value_with_output(value:&Value,kind:&ddo
                 built.push(resource_value_from_value(value)?);
             }
             Job::Pair(Value::ExactNumber(value), R::Named { name }) if name == &value.type_name() => {
-                let saved = value.saved().ok_or_else(|| EvalError::from("E_EXACT_STORAGE_UNSUPPORTED: 현재 저장 형식에는 이 복합 정확식을 담을 수 없습니다".to_string()))?;
+                let saved = value.saved().ok_or_else(|| EvalError::from("E_EXACT_STORAGE_UNSUPPORTED: 현재 저장 형식에는 이 복합 정확식을 담을 수 없습니다. 근삿값으로 담으려면 `(값 셈수로)`를 쓰고, 이름의 처음 값도 `(0) 셈수로`처럼 적으세요".to_string()))?;
                 built.push(ResourceValue::ExactNumberV1(saved.clone()));
             }
             Job::Pair(Value::ExactNumber(_), _) => return Err(unbound()),
@@ -1680,6 +1710,11 @@ fn resource_value_from_value_inner(value: &Value, frame_value: bool) -> Result<R
             }
             Job::Pack(keys) => {
                 let values = built.0.split_off(built.0.len() - keys.len());
+                // Values the engine marks itself keep their existing saved rows.
+                if !keys.iter().any(|key| key.starts_with("__")) {
+                    built.0.push(ResourceValue::untyped_pack(keys.into_iter().zip(values).collect()));
+                    continue;
+                }
                 let entries = keys.into_iter().zip(values).map(|(key, value)| {
                     let key = ResourceValue::String(key);
                     (key.canon_key(), ResourceMapEntry { key, value })
@@ -1702,7 +1737,7 @@ fn resource_value_from_value_inner(value: &Value, frame_value: bool) -> Result<R
         Value::Rational(value) if frame_value => Ok(ResourceValue::RationalV1(value.clone())),
         Value::Integer(value) if frame_value => Ok(ResourceValue::IntegerV1(value.clone())),
         Value::ExactNumber(value) if frame_value => value.saved().cloned().map(ResourceValue::ExactNumberV1)
-            .ok_or_else(|| "E_EXACT_STORAGE_UNSUPPORTED: 복합 정확식의 이어가기 저장 형식은 아직 공급되지 않았습니다".to_string().into()),
+            .ok_or_else(|| "E_EXACT_STORAGE_UNSUPPORTED: 현재 저장 형식에는 이 복합 정확식을 담을 수 없습니다. 근삿값으로 담으려면 `(값 셈수로)`를 쓰고, 이름의 처음 값도 `(0) 셈수로`처럼 적으세요".to_string().into()),
         Value::ExactNumber(_) => Err("E_EXACT_NUMBER_SOURCE_TYPE_REQUIRED: 정확수 저장에는 원문에 결속된 씨가 필요합니다".to_string().into()),
         Value::Integer(_) => Err("E_INTEGER_SOURCE_TYPE_REQUIRED: 바른수 저장에는 원문에 결속된 씨가 필요합니다".to_string().into()),
         Value::Rational(_) => Err("E_RATIONAL_SOURCE_TYPE_REQUIRED: 나눔수 저장에는 원문에 결속된 씨가 필요합니다".to_string().into()),
@@ -1971,6 +2006,11 @@ pub(super) fn try_value_from_resource_value(value: &ResourceValue) -> Result<Val
         ResourceValue::BasicTensorV1(carrier) => Value::Tensor(
             crate::unit_wire::tensor_from_carrier(carrier)
                 .map_err(|cause| format!("E_RESOURCE_SNAPSHOT_INVALID: {cause}"))?),
+        ResourceValue::Record { fields, .. } if value.is_untyped_pack() => {
+            pending.push(Job::Pack(fields.keys().cloned().collect()));
+            pending.extend(fields.values().rev().map(Job::Value));
+            continue;
+        }
         ResourceValue::Record { field_types, fields } => {
             pending.push(Job::Record(field_types, fields.keys().cloned().collect()));
             pending.extend(fields.values().rev().map(Job::Value));
@@ -2283,7 +2323,7 @@ fn format_template_value(
         if matches!(value, Value::None) {
             return Err("채우기: 자리표시자 값이 없습니다".to_string().into());
         }
-        return Ok(value_to_string(value));
+        return Ok(value_to_readable_text(value));
     };
     let (number, suffix) = match value {
         Value::Fixed64(v) => {
@@ -2312,6 +2352,38 @@ fn format_template_value(
         Value::None => {
             return Err("채우기: 자리표시자 값이 없습니다".to_string().into());
         }
+        Value::ExactNumber(value) if value.dim().is_dimensionless() => {
+            if format.unit.is_some() {
+                return Err("글무늬 포맷 단위는 단위 값에만 적용됩니다"
+                    .to_string()
+                    .into());
+            }
+            let out = format_exact_number_with_precision(value.number(), format.precision.unwrap_or(0))?;
+            return Ok(match format.width {
+                Some(width) => apply_width(out, width, format.zero_pad),
+                None => out,
+            });
+        }
+        // The answer of a formula with a quotient or a decimal is a 나눔수.
+        // Its digits come from the exact value, as those of a 정확수 do. A 셈수
+        // gives the exact value of the binary number it holds.
+        Value::Rational(_) | Value::Binary64(_) => {
+            let ratio = match value {
+                Value::Rational(value) => value.ratio().clone(),
+                Value::Binary64(value) if value.dim().is_dimensionless() => value.exact_ratio(),
+                _ => return Err("글무늬 포맷은 수치에만 적용됩니다".to_string().into()),
+            };
+            if format.unit.is_some() {
+                return Err("글무늬 포맷 단위는 단위 값에만 적용됩니다"
+                    .to_string()
+                    .into());
+            }
+            let out = format_ratio_with_precision(&ratio, format.precision.unwrap_or(0));
+            return Ok(match format.width {
+                Some(width) => apply_width(out, width, format.zero_pad),
+                None => out,
+            });
+        }
         _ => {
             return Err("글무늬 포맷은 수치에만 적용됩니다".to_string().into());
         }
@@ -2326,6 +2398,35 @@ fn format_template_value(
         out.push_str(&unit);
     }
     Ok(out)
+}
+
+/// The digits of a 정확수, rounded from its exact value. A tie goes to the even
+/// digit, as for the other numbers in a 글무늬.
+fn format_exact_number_with_precision(
+    number: &ddonirang_core::exact_statistics::ExactNumber, precision: u8,
+) -> Result<String, EvalError> {
+    use num_rational::BigRational;
+    let grid = |ratio: &BigRational| ddonirang_numeric::round_ratio_to_decimal_grid(ratio, u32::from(precision), true);
+    let ratio = match number.to_rational() {
+        Ok(ratio) => ratio,
+        Err(_) => number.grid_representative(grid, |_, _| Ok::<(), std::convert::Infallible>(()))
+            .map_err(|_| EvalError::ExactNumeric { code: "E_EXACT_ROUND_UNDECIDABLE",
+                message: "현재 계산으로는 이 정확식의 반올림 격자 위치를 판정할 수 없습니다".into() })?,
+    };
+    Ok(format_ratio_with_precision(&ratio, precision))
+}
+
+/// The digits of an exact fraction. A tie goes to the even digit.
+fn format_ratio_with_precision(ratio: &num_rational::BigRational, precision: u8) -> String {
+    use num_bigint::BigInt; use num_rational::BigRational; use num_traits::Signed;
+    let places = u32::from(precision);
+    let rounded = ddonirang_numeric::round_ratio_to_decimal_grid(ratio, places, true);
+    let scaled = (rounded.abs() * BigRational::from_integer(BigInt::from(10).pow(places))).to_integer().to_string();
+    let width = precision as usize;
+    let digits = format!("{scaled:0>least$}", least = width + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - width);
+    let sign = if ratio.is_negative() { "-" } else { "" };
+    if width == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
 }
 
 fn format_fixed64_with_precision(value: Fixed64, precision: u8) -> String {

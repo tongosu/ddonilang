@@ -156,7 +156,7 @@ fn observe_runner(mut runner: DdnRunner, source: &str, path: &str, model: Option
         ai_injections: vec![],
         net_events: vec![],
         frame_source: InputSource::Person,
-        rng_seed: 0,
+        rng_seed: ddonirang_core::deterministic_mix::tick_seed(0, 0),
     };
     let out = runner.run_update(&NuriWorld::new(), &input, &HashMap::new())?;
     observe_output(out, source, path, model)

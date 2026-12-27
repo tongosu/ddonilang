@@ -26,12 +26,13 @@ export function diagnosticWordsKo(d,context){
  if(row.id==='37')pin??=capture(/알 수 없는 풀기 고정 핀: ([^\s]+)/);
  if(pin)facts.push(['받는자리',pin]);
  if(row.id==='09'){const value=capture(/피연산자 형식이 맞지 않습니다: (.+?)(?: \(|$)/);if(value)facts.push(['들어온 씨',value]);}
- if(row.id==='07'){const name=capture(/정의되지 않은 이름입니다: ([^\s]+)/);if(name)what=`‘${name}’라는 이름을 찾지 못했습니다.`;}
+ if(row.id==='07'){const name=capture(/정의되지 않은 이름입니다: ([^\s]+)/);if(name)what=`이름을 찾지 못했습니다: ‘${name}’.`;}
  if(['15','21','22'].includes(row.id)){const p=pin??capture(row.id==='15'?/필수 인자 '([^']+)'/:/핀 '([^']+)'/);if(p&&!pin)facts.push(['받는자리',p]);if(p&&row.id==='21')what=`받는자리 ‘${p}’를 찾지 못했습니다.`;if(p&&row.id==='22')what=`받는자리 ‘${p}’에 값이 두 번 있습니다.`;}
  if(row.id==='16'){const value=capture(/조사 '([^']+)'/);if(value)facts.push(['확인할 조사',value]);}
  if(row.id==='25'){const name=capture(/`([^`]+)` 갈래가 선언되지/);if(name)what=`선언에 없는 갈래입니다: ‘${name}’.`;}
  if(row.id==='31'){const value=capture(/단위 '([^']+)'/);if(value)facts.push(['확인할 단위',value]);}
  if(row.id==='05'&&fragment&&!fragment.includes('\n'))what=`또니랑에서 쓰지 않는 기호입니다: ‘${fragment}’.`;
+ if(row.id==='05'){const hint=capture(/(`[^`]+`[을를] `[^`]+`(?:으)?로 바꿔 주세요)/);if(hint)how=hint.replace(/`([^`]+)`/g,'‘$1’')+'.';}
  if(row.id==='14'){const value=capture(/resource=runtime_builtin:([^,;\s]+)/);if(value)facts.push(['확인할 호출',value]);}
  if(row.id==='19'){const value=capture(/선언씨 ([^,\s)]+)/);if(value)facts.push(['확인할 씨',value]);}
  if(row.id==='33'){const value=capture(/위치 ([^\s]+)가 범위 밖/);if(value)what=`자리 번호 ‘${value}’가 차림 범위를 벗어났습니다.`;}

@@ -1,4 +1,4 @@
-import { sharedCourseName } from './screen_r1_course_names.mjs';
+import { courseName, sharedCourseName } from './screen_r1_course_names.mjs';
 import { readWorkShareLink } from './work_share_link.mjs';
 import { mountTemporaryEditorRun } from './co_creation/temporary_run.mjs';
 
@@ -36,7 +36,9 @@ async function openLink() {
   try {
     const { path, source, profile } = await readWorkShareLink(hash);
     const course = await sharedCourseName(path, source);
-    const title = course?.title ?? path;
+    // 원문이 수업과 다르면 수업 이름만 쓰지 않는다. 작업대의 이름과 같은 꼴이다.
+    const edited = course ? null : courseName(path);
+    const title = course?.title ?? (edited ? edited.title + ' · 고친 것' : path);
     if (id !== generation) return;
     document.querySelector('[data-share-source]').value = source;
     player = mountTemporaryEditorRun(run, {

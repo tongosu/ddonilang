@@ -2,7 +2,7 @@
 //! No spelling/category inference, constant-folding exemption, or world state.
 use crate::ast::*;
 use crate::parser::ParseError;
-use std::collections::{HashMap,HashSet,VecDeque};
+use std::collections::{HashMap,HashSet};
 
 fn reject(span:Span,code:&str,reason:&str)->ParseError {ParseError{span,message:format!("{code}: {reason}")}}
 #[derive(Default)]
@@ -234,12 +234,11 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
 }
 pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
     if program.source_epoch!=SourceEpoch::V25{return Ok(());}
-    let mut summaries=HashMap::new();let mut pure=Vec::new();let mut aliases=HashMap::new();
+    let mut summaries:HashMap<NodeId,Effects>=HashMap::new();let mut pure=Vec::new();let mut call_targets:HashMap<NodeId,Vec<(Span,Vec<NodeId>)>>=HashMap::new();
     let mut output_sites=HashMap::new();
     let mut output_calls=HashMap::new();
     for TopLevelItem::SeedDef(seed) in &program.items {
         if seed.seed_kind.is_schema(){continue;}
-        for surface in seed.callable_surface_names(){aliases.insert(surface,seed.canonical_name.clone());}
         if matches!(seed.seed_kind,SeedKind::Semssi|SeedKind::ValueFunc) {pure.push(seed);}
         let effect=scan(program,seed.body.as_ref(),&[],&seed.params)?;
         if seed.proof_header.is_none() {
@@ -254,7 +253,17 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
             }).collect::<Vec<_>>();
             output_calls.insert(seed.id,targets);
         }
-        summaries.insert(seed.canonical_name.clone(),effect);
+        // Two definitions may share a name. Keep each definition's own effects,
+        // and follow a call only to the definitions it can still reach.
+        let targets=effect.calls.iter().filter_map(|(name,span,node)| {
+            let candidates=node.and_then(|node|program.origin.authored_call_candidates.get(&node).cloned())
+                .filter(|candidates|!candidates.is_empty())
+                .unwrap_or_else(||program.items.iter().filter_map(|TopLevelItem::SeedDef(target)|
+                    (!target.seed_kind.is_schema()&&target.callable_surface_names().contains(name)).then_some(target.id)).collect());
+            (!candidates.is_empty()).then_some((*span,candidates))
+        }).collect();
+        call_targets.insert(seed.id,targets);
+        summaries.insert(seed.id,effect);
     }
     // Only propagate actual authored call owners. An overloaded family is
     // known to output at this stage when every remaining candidate does.
@@ -275,24 +284,23 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
         }
     }
     let root=scan(program,None,&program.root_stmts,&[])?;
-    let mut reverse:HashMap<&str,Vec<&str>>=HashMap::new();let mut writes=HashSet::new();let mut ready=VecDeque::new();
-    for (owner,effect) in &summaries {
-        if effect.write.is_some(){writes.insert(owner.as_str());ready.push_back(owner.as_str());}
-        for (call,_,_) in &effect.calls {if let Some(target)=aliases.get(call){reverse.entry(target).or_default().push(owner);}}
-    }
-    while let Some(target)=ready.pop_front(){if let Some(callers)=reverse.get(target){for caller in callers {if writes.insert(*caller){ready.push_back(*caller);}}}}
-    for seed in &pure {if writes.contains(seed.canonical_name.as_str()){
-        let effect=&summaries[&seed.canonical_name];
-        let span=effect.write.or_else(||effect.calls.iter().find_map(|(call,span,_)|aliases.get(call).filter(|owner|writes.contains(owner.as_str())).map(|_|*span))).unwrap_or(seed.span);
-        return Err(reject(span,"E_VC04_PURE_WORLD_WRITE","셈씨에서는 임자 생성·폐기를 직접 또는 간접으로 실행할 수 없습니다"));
+    // As with output above, an overloaded call counts when every definition it can reach does.
+    let spread=|direct:fn(&Effects)->Option<Span>|->HashMap<NodeId,Span> {
+        let mut found:HashMap<NodeId,Span>=summaries.iter().filter_map(|(id,effect)|direct(effect).map(|span|(*id,span))).collect();
+        loop {
+            let discovered=call_targets.iter().filter(|(owner,_)|!found.contains_key(owner)).filter_map(|(owner,calls)|
+                calls.iter().find(|(_,targets)|targets.iter().all(|target|found.contains_key(target))).map(|(span,_)|(*owner,*span))).collect::<Vec<_>>();
+            if discovered.is_empty(){return found;}
+            found.extend(discovered);
+        }
+    };
+    let writes=spread(|effect|effect.write);
+    for seed in &pure {if let Some(span)=writes.get(&seed.id){
+        return Err(reject(*span,"E_VC04_PURE_WORLD_WRITE","셈씨에서는 임자 생성·폐기를 직접 또는 간접으로 실행할 수 없습니다"));
     }}
-    let mut reads=HashSet::new();let mut ready=VecDeque::new();
-    for (owner,effect) in &summaries {if effect.read.is_some(){reads.insert(owner.as_str());ready.push_back(owner.as_str());}}
-    while let Some(target)=ready.pop_front(){if let Some(callers)=reverse.get(target){for caller in callers {if reads.insert(*caller){ready.push_back(*caller);}}}}
-    for seed in pure {if reads.contains(seed.canonical_name.as_str()){
-        let effect=&summaries[&seed.canonical_name];
-        let span=effect.read.or_else(||effect.calls.iter().find_map(|(call,span,_)|aliases.get(call).filter(|owner|reads.contains(owner.as_str())).map(|_|*span))).unwrap_or(seed.span);
-        return Err(reject(span,"E_VC04_PURE_SUBJECT_READ","셈씨에는 가리키기·읽기의 읽기·권한 효과가 배정되지 않았습니다"));
+    let reads=spread(|effect|effect.read);
+    for seed in pure {if let Some(span)=reads.get(&seed.id){
+        return Err(reject(*span,"E_VC04_PURE_SUBJECT_READ","셈씨에는 가리키기·읽기의 읽기·권한 효과가 배정되지 않았습니다"));
     }}
     for (node,selector) in root.policy_sides.iter().chain(summaries.values().flat_map(|effect|effect.policy_sides.iter())) {
         let occurrence=program.origin.atom_value_occurrences.get_mut(node)

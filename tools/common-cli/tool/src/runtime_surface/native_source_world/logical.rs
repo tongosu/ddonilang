@@ -18,6 +18,13 @@ pub(crate) struct NativeLogicalSourceWorldPrepared {
 
 impl NativeFirstSourceWorldSession {
     pub(crate) fn execute_logical(self,input:&LogicalRecordRequest)->Result<NativeLogicalSourceWorldExecution,String>{
+        match self.run_logical(input){
+            Ok((owned,run))=>Ok(NativeLogicalSourceWorldExecution{session:self,owned,run}),
+            Err(cause)=>Err(self.stopped_before_save(cause)),
+        }
+    }
+    fn run_logical(&self,input:&LogicalRecordRequest)
+        ->Result<(crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,crate::replay_evidence::LogicalRecordingRunV1),String>{
         self.permit.verify_before_world(&self.adapter).map_err(reject)?;
         let owned=self.permit.source().recorded_execution_owner()?;
         let mut run=CheckpointedLogicalRunV1::fresh(&owned,input.binding.clone(),crate::ddn_runtime::default_age_target()).map_err(reject)?;
@@ -25,7 +32,7 @@ impl NativeFirstSourceWorldSession {
         let mut run=crate::replay_evidence::LogicalRecordingRunV1::begin(run)?;
         for snapshot in &input.snapshots {run.step(snapshot)?;}
         self.permit.verify_before_world(&self.adapter).map_err(reject)?;
-        Ok(NativeLogicalSourceWorldExecution{session:self,owned,run})
+        Ok((owned,run))
     }
 }
 pub(super) fn reject(cause:impl std::fmt::Debug)->String {
@@ -43,6 +50,12 @@ impl NativeLogicalSourceWorldExecution {
         }Ok(())
     }
     pub(crate) fn prepare(self,revision:&[u8])->Result<NativeLogicalSourceWorldPrepared,String>{
+        match self.check_prepared(revision){
+            Ok((artifact,request,plan))=>Ok(NativeLogicalSourceWorldPrepared{execution:self,artifact,request,_replay_plan:plan}),
+            Err(cause)=>Err(self.session.stopped_before_save(cause)),
+        }
+    }
+    fn check_prepared(&self,revision:&[u8])->Result<(String,ActualPreparedRequestV1,crate::replay_evidence::PlannedFirstReplayCheckpointV1),String>{
         let parent=self.session.permit.source().revision();
         self.session.permit.verify_before_world(&self.session.adapter).map_err(reject)?;
         let artifact={let _timing=crate::storage_observation::Span::start("first.serialize_attachment");self.run.export_saved_artifact_native(parent,revision,reject)?};
@@ -55,7 +68,7 @@ impl NativeLogicalSourceWorldExecution {
         let plan={let _timing=crate::storage_observation::Span::start("first.plan_replay");crate::replay_evidence::PlannedFirstReplayCheckpointV1::from_produced_source_prepare(
             &produced,self.session.permit.source(),&context,&self.session.adapter,scope)?};
         let request=produced.into_request();
-        Ok(NativeLogicalSourceWorldPrepared{execution:self,artifact,request,_replay_plan:plan})
+        Ok((artifact,request,plan))
     }
 }
 impl NativeLogicalSourceWorldPrepared {

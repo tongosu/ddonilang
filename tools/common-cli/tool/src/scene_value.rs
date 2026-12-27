@@ -70,22 +70,49 @@ fn polygon(vertices: &[Value],math:&mut GeometryMath<'_>) -> Result<PlaneElement
     Ok(PlaneElement::Polygon{vertices:points})
 }
 
+/// Read a unitless 정확수 as 수 at one place. The exact value keeps its kind.
+pub(crate) fn exact_number_to_fixed64(value: &ddonirang_core::exact_number::RuntimeExactNumber) -> Option<Fixed64> {
+    if !value.dim().is_dimensionless() { return None; }
+    let bits = value.number().nearest_binary64_bits(|_, _| Ok::<(), std::convert::Infallible>(())).ok()?.ok()?;
+    let nearest = ddonirang_core::binary64::Binary64Value::from_bits(bits, ddonirang_core::UnitDim::NONE).ok()?;
+    ddonirang_numeric::round_scaled_ratio_to_i64(&nearest.exact_ratio(), Fixed64::ONE_RAW as u64).map(Fixed64::from_raw_i64)
+}
+
 fn display_coordinate(value: &Value) -> Result<Fixed64, String> {
     match value {
         Value::Fixed64(value) => Ok(*value),
         Value::Binary64(value) if value.dim().is_dimensionless() => {
             // A scene stores its existing renderer coordinates in Q31.32.
             // Project the explicitly approximate value without changing its
-            // type or precision in the program or its stored world.
+            // type or precision in the program or its stored world. A value
+            // smaller than the renderer can hold is drawn at zero.
             let raw = ddonirang_numeric::round_scaled_ratio_to_i64(
                 &value.exact_ratio(),
                 Fixed64::ONE_RAW as u64,
-            ).filter(|raw| *raw != 0 || value.bits() == 0)
-                .ok_or("E_SCENE_COORDINATE_RANGE: 장면 좌표가 표시할 수 있는 범위를 벗어났습니다")?;
+            ).ok_or("E_SCENE_COORDINATE_RANGE: 장면 좌표가 표시할 수 있는 범위를 벗어났습니다")?;
             Ok(Fixed64::from_raw_i64(raw))
         }
+        // An exact value is projected here only and keeps its own kind. The
+        // quotient truncates like the 셈수 division that used to supply it.
+        Value::Rational(value) => i64::try_from((value.ratio().numer() << Fixed64::FRAC_BITS as usize) / value.ratio().denom())
+            .map(Fixed64::from_raw_i64)
+            .map_err(|_| "E_SCENE_COORDINATE_RANGE: 장면 좌표가 표시할 수 있는 범위를 벗어났습니다".into()),
+        Value::ExactNumber(value) => exact_number_to_fixed64(value)
+            .ok_or_else(|| "E_SCENE_COORDINATE_RANGE: 장면 좌표가 표시할 수 있는 범위를 벗어났습니다".into()),
         _ => Err("E_SCENE_COORDINATE: 유한한 무단위 바른수 또는 셈수가 필요합니다".into()),
     }
+}
+
+/// A positive radius below the renderer's smallest step is drawn at that step,
+/// so a shrinking circle does not stop the program. Zero stays refused.
+fn display_radius(value: &Value) -> Result<Fixed64, String> {
+    let radius = display_coordinate(value)?;
+    let positive = radius == Fixed64::ZERO && match value {
+        Value::Binary64(value) => value.exact_ratio() > num_rational::BigRational::from_integer(0.into()),
+        Value::Rational(value) => value.ratio() > &num_rational::BigRational::from_integer(0.into()),
+        _ => false,
+    };
+    Ok(if positive { Fixed64::from_raw_i64(1) } else { radius })
 }
 
 fn pair(value: &Value) -> Result<[Fixed64; 2], String> {
@@ -149,7 +176,7 @@ pub fn construct_with_meter(name: &str, args: &[Value],mut meter:Option<&mut cra
             Ok(Value::SceneElement(PlaneElement::Segment { start: pair(start)?, end: pair(end)? }))
         }
         ("표준장면.원", [center, radius]) => {
-            let radius = display_coordinate(radius)?;
+            let radius = display_radius(radius)?;
             if radius <= Fixed64::ZERO { return Err("E_SCENE_RADIUS: 원 반지름은 양수여야 합니다".into()); }
             Ok(Value::SceneElement(PlaneElement::Circle { center: pair(center)?, radius }))
         }
@@ -218,6 +245,19 @@ mod tests {
         assert!(construct("표준장면.원",&[pair_value(0,0),Value::Fixed64(Fixed64::ZERO)]).unwrap_err().contains("E_SCENE_RADIUS"));
         assert!(construct("표준장면.평면",&[Value::List(vec![]),pair_value(1,1),pair_value(0,2)]).unwrap_err().contains("E_SCENE_BOUNDS"));
         assert!(construct("표준보기.장면",&[Value::Pack(Default::default())]).is_err());
+    }
+    #[test]
+    fn values_below_the_renderer_step_are_drawn_and_zero_radius_is_refused() {
+        let value=|x:f64|Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits(x.to_bits(),ddonirang_core::UnitDim::NONE).unwrap());
+        for tiny in [1e-12,-1e-12,1e-300] {
+            assert_eq!(pair(&Value::List(vec![value(tiny),value(1.0)])).unwrap(),[Fixed64::ZERO,Fixed64::from_i64(1)]);
+        }
+        let Value::SceneElement(PlaneElement::Circle{radius,..})=construct("표준장면.원",&[pair_value(0,0),value(1e-12)]).unwrap() else {panic!("circle")};
+        assert_eq!(radius.raw_i64(),1);
+        for radius in [0.0,-1e-12,-1.0] {
+            assert!(construct("표준장면.원",&[pair_value(0,0),value(radius)]).unwrap_err().contains("E_SCENE_RADIUS"));
+        }
+        assert!(pair(&Value::List(vec![value(1e300),value(0.0)])).unwrap_err().contains("E_SCENE_COORDINATE_RANGE"));
     }
     #[test]
     fn polygon_preserves_order_and_rejects_crossing_degeneracy_and_foldback() {

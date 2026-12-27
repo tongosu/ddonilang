@@ -1,6 +1,15 @@
 import {diagnosticPresentation, labels} from './messages.js';
 
 import {textareaSelectionForUtf8Span} from './source_selection.js';
+import {extractHumanOutputTextsFromState} from '../../seamgrim_runtime_state.js';
+// 기록용 글(1/1)이 아니라 사람 글(1)을 보인다. 엔진이 사람 글을 주지 않았거나 줄 수가 다르면 기록용 글 그대로다. 글을 화면에서 지어내지 않는다.
+export function readableTexts(reply) {
+  const texts = reply?.output_log_texts, human = reply?.human_output_texts;
+  return Array.isArray(texts) && Array.isArray(human) && human.length === texts.length && human.every(line => typeof line === 'string') ? human : texts;
+}
+export function readableStateTexts(state) {
+  return state?.human_output_display ? extractHumanOutputTextsFromState(state) : state?.output_display?.texts;
+}
 
 
 
@@ -151,9 +160,9 @@ export function mountMultilangPanel(root, controller, {technicalDetails = false,
 
       });
 
-      const texts = (item.document?.projectPreparation===true || item.document?.limitedRole==='consumer') ? item.result?.output_log_texts
+      const texts = (item.document?.projectPreparation===true || item.document?.limitedRole==='consumer') ? readableTexts(item.result)
 
-        :item.result?.engine_state?.output_display?.texts;
+        :readableStateTexts(item.result?.engine_state);
 
       if (Array.isArray(texts) && texts.every(value => typeof value === 'string')) lines.push(...texts);
 

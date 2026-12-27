@@ -129,7 +129,19 @@ fn prepare_v25_assertion(
     }
     let body = owner.functions.get(&entry).and_then(|seed| seed.body.clone())
         .ok_or("세움 본문이 비어 있습니다")?;
+    // 세움의 답은 약속 문장이 정한다. 맨 식의 값은 버리므로, 약속이 하나도 없으면
+    // `세움{ 무게 > 10. }`이 거짓일 때도 통과한다. 부르는 셈씨 안의 약속도 약속으로 본다.
+    let promised = owner.program.items.iter().any(|TopLevelItem::SeedDef(seed)|
+        seed.body.as_ref().is_some_and(has_contract));
+    if !promised {
+        return Err("E_ASSERTION_CONTRACT_REQUIRED: 세움에 약속 문장이 없어 살필 것이 없습니다. `{ 조건 }인것 바탕으로(물림) 아니면 { 없음. }.`처럼 적으세요".to_owned());
+    }
     Ok((owner, body))
+}
+
+fn has_contract(body: &Body) -> bool {
+    body.stmts.iter().any(|stmt| matches!(stmt, Stmt::Contract { .. })
+        || super::persistent_dependencies::nested_bodies(stmt).into_iter().any(has_contract))
 }
 
 fn append_assertion_callables(source: &mut String, body: &Body, outer: &DdnProgram) -> Result<usize, String> {

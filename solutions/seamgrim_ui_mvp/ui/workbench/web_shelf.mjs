@@ -1,5 +1,5 @@
 import { DISPLAY_LOCALES, DISPLAY_STORAGE_KEY, uiMessage } from './display_locale.js';
-import { deleteShelfWork, importShelfFile, listShelf, renameShelfWork, shelfFile } from './web_shelf_store.mjs';
+import { deleteShelfWork, importShelfFile, listShelf, renameShelfWork, shelfFile, shelfPreview } from './web_shelf_store.mjs';
 
 const list = document.querySelector('ul');
 const status = document.querySelector('[role=status]');
@@ -18,7 +18,7 @@ for (const node of document.querySelectorAll('[data-display-key]')) node.textCon
 for (const node of document.querySelectorAll('[data-display-aria-key]')) node.setAttribute('aria-label', text(node.dataset.displayAriaKey));
 const back = document.querySelector('a');
 back.href = './index.html?ui=' + encodeURIComponent(locale);
-const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
+const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
 const fold = value => value.normalize('NFC').toLocaleLowerCase('ko');
 const newest = row => row.lastOpenedAt ?? 0;
 let rows = [];
@@ -105,7 +105,16 @@ function renderList() {
       remove.querySelector('[data-cancel]').focus();
     });
     controls.append(open, change, download, erase);
-    item.append(heading, modified, controls);
+    const preview = document.createElement('p'), seen = shelfPreview(row, rows);
+    preview.dataset.testid = 'shelf-preview';
+    preview.append(text('shelf.lines', {count: seen.count}));
+    if (seen.line) {
+      const code = document.createElement('code');
+      code.textContent = seen.line;
+      preview.append(' · ', code);
+    }
+    preview.style.overflowWrap = 'anywhere';
+    item.append(heading, modified, preview, controls);
     list.append(item);
   }
 }

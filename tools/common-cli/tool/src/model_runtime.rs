@@ -2003,11 +2003,11 @@ fn validate_exact_type_value(
     }
     let authored = &quantity.base_value / &quantity.authored_scale;
     charge_model_ratio_operation(&[&quantity.base_value,&quantity.authored_scale],&[&authored],span,context)?;
-    if !authored.denom().is_one() || authored.is_negative() {
+    if !authored.denom().is_one() {
         return Err(arithmetic_failure(
             "E_MODEL_EXACT_TYPE_DOMAIN_CANDIDATE",
             format!(
-                "'{}'에는 0 이상의 exact 정수만 넣을 수 있습니다",
+                "'{}'에는 정수만 넣을 수 있습니다. 분수나 소수를 담으려면 씨를 '나눔수'로 적으세요",
                 declaration.name
             ),
             span,
@@ -2071,14 +2071,20 @@ fn quantity_json(
         let factor = BigRational::from_integer(BigInt::from(Fixed64::ONE_RAW));
         let scaled = &authored * &factor;
         charge_model_ratio_operation(&[&authored,&factor],&[&scaled],declaration.identity.span,context)?;
-        Some(scaled.numer().to_i64().ok_or_else(|| {
-            arithmetic_failure(
-                "E_MODEL_ARITHMETIC_OVERFLOW_CANDIDATE",
-                "셈수 raw 값 범위를 벗어났습니다",
-                declaration.identity.span,
-                context,
-            )
-        })?)
+        // The base value fits Q32.32, but the authored unit may not: 1@m is
+        // 1/1000@km. Such a value has no raw form, so it is left empty.
+        if scaled.denom().is_one() {
+            Some(scaled.numer().to_i64().ok_or_else(|| {
+                arithmetic_failure(
+                    "E_MODEL_ARITHMETIC_OVERFLOW_CANDIDATE",
+                    "셈수 raw 값 범위를 벗어났습니다",
+                    declaration.identity.span,
+                    context,
+                )
+            })?)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -2103,8 +2109,10 @@ fn exact_integer(quantity: &ExactQuantity,span:ModelSpan,context:&ReceiptContext
     if quantity.dimension != UnitDim::NONE {
         return Ok(None);
     }
-    let value = &quantity.base_value / &quantity.authored_scale;
-    charge_model_ratio_operation(&[&quantity.base_value,&quantity.authored_scale],&[&value],span,context)?;
+    // The units have cancelled, so the base value is the number itself:
+    // `2@cm/1@m` is 1/50, not 2.
+    let value = &quantity.base_value;
+    charge_model_ratio_operation(&[value,&quantity.authored_scale],&[value],span,context)?;
     Ok(value.denom().is_one().then(|| value.numer().to_i32()).flatten())
 }
 
@@ -2959,6 +2967,30 @@ mod tests {
     }
 
     #[test]
+    fn an_integer_declaration_holds_negative_values_and_refuses_fractions() {
+        let source = |kind: &str, expression: &str, inputs: &str| format!("장부 = 모형 {{\n 오늘:{kind} :: (들임, 내줌).\n 어제:{kind} :: (들임).\n 차이값:{kind} :: (그자리, 내줌).\n 차이값::구함.\n 차이값 =:= {expression}.\n}}.\n답 <- (대상=장부, 들임=({inputs}), 내줌=(차이값, 오늘)) 풀기.\n");
+        for (kind, expression, inputs, difference, today) in [
+            ("바른수", "오늘 - 어제", "오늘: 7, 어제: 8", "-1", "7"),
+            ("바른수", "오늘 - 어제", "오늘: -3, 어제: -5", "2", "-3"),
+            ("바른수@m", "오늘 - 어제", "오늘: 7@m, 어제: 8@m", "-1@m", "7@m"),
+            ("바른수", "오늘 - 어제", "오늘: 8, 어제: 8", "0", "8"),
+        ] {
+            let report = execute_source(&source(kind, expression, inputs)).expect("integer model");
+            let fields = &report["result_pack"]["ordered_fields"];
+            assert_eq!(fields[0]["value_canon"], difference);
+            assert_eq!(fields[1]["value_canon"], today);
+            let stored = serde_json::from_str::<JsonValue>(&report.to_string()).expect("stored report");
+            let verified = verify_execution_report(&stored);
+            assert_eq!(verified["ok"], true, "{verified}");
+        }
+        for inputs in ["오늘: 7, 어제: 8", "오늘: -7, 어제: 8"] {
+            let error = execute_source(&source("바른수", "오늘 / 2 - 어제", inputs)).expect_err("fraction");
+            assert_eq!(error.candidate_code, "E_MODEL_EXACT_TYPE_DOMAIN_CANDIDATE");
+            assert!(error.message.contains("정수만") && error.message.contains("나눔수"), "{}", error.message);
+        }
+    }
+
+    #[test]
     fn exact_prelude_bindings_feed_the_single_run_in_source_order() {
         let source = r#"
 입력자료 <- 5.
@@ -3261,6 +3293,32 @@ mod tests {
             "E_MODEL_EXACT_VALUE_UNREPRESENTABLE_CANDIDATE"
         );
         assert_eq!(error.pre_state_hash, error.post_state_hash);
+    }
+
+    /// A value that has no Q32.32 form in its authored unit reports no raw
+    /// number. It used to report the numerator of an unreduced fraction.
+    #[test]
+    fn a_value_without_a_raw_form_in_its_unit_reports_no_raw_number() {
+        for (unit, input, canon, raw) in [
+            ("km", "1@m", "1/1000@km", None),
+            ("min", "10@s", "1/6@min", None),
+            ("km", "1500@m", "3/2@km", Some(3i64 << 31)),
+            ("m", "1@m", "1@m", Some(1i64 << 32)),
+        ] {
+            let source = format!("셈 = 모형 {{ ㄱ:셈수@{unit} :: (들임, 내줌). }}.\n결과 <- (대상=셈, 들임=(ㄱ: {input}), 내줌=(ㄱ)) 풀기.\n(ㄱ: 결과.ㄱ) 내보임.\n");
+            let whole = crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(
+                &source,
+                "raw-form.ddn",
+                Some(1),
+                Some(crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY),
+            )
+            .unwrap();
+            let report = &whole["model_execution"];
+            let field = &report["result_pack"]["ordered_fields"][0];
+            assert_eq!(field["value_canon"], canon);
+            assert_eq!(field["q32_raw"], json!(raw), "{input} in {unit}");
+            assert_eq!(verify_execution_report(report)["ok"], true);
+        }
     }
 
     #[test]

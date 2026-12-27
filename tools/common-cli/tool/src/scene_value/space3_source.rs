@@ -9,7 +9,7 @@ fn vector(value:&Value,metres:bool)->Result<[Fixed64;3],String>{
  let [a,b,c]=values.as_slice() else{return Err("E_SPACE3_COORDINATE: 성분 수는3이어야 합니다".into())};
  let scalar=|v:&Value|match (metres,v){
   (true,Value::Unit(q)) if q.dim==UnitDim::LENGTH=>Ok(q.value),
-  (false,Value::Fixed64(n))=>Ok(*n),
+  (false,Value::Fixed64(_)|Value::Rational(_)|Value::ExactNumber(_))=>super::display_coordinate(v),
   _=>Err("E_SPACE3_UNIT: 자리는 m, 위 벡터는 무단위의 실제 Fixed64 값이어야 합니다".to_string()),
  };
  Ok([scalar(a)?,scalar(b)?,scalar(c)?])
@@ -23,7 +23,8 @@ pub(super) fn construct(name:&str,args:&[Value],mut meter:Option<&mut crate::wor
    let checked=CheckedFace3::check(vertices,meter)?;
    Ok(Value::SceneElement(PlaneElement::Face3{vertices:checked.source_vertices().to_vec(),source:None}))
   },
-  ("표준장면.카메라",[position,look_at,up,Value::String(projection),Value::Fixed64(fov)])=>{
+  ("표준장면.카메라",[position,look_at,up,Value::String(projection),fov @ (Value::Fixed64(_)|Value::Rational(_)|Value::ExactNumber(_))])=>{
+   let fov=&super::display_coordinate(fov)?;
    if projection!="원근"{return Err("E_SPACE3_PROJECTION_UNSUPPORTED: 첫 공간 R1은 #원근만 지원합니다".into())}
    let checked=CheckedCameraBasis3::check(vector(position,true)?,vector(look_at,true)?,vector(up,false)?,*fov,meter)?;
    let (position,look_at,up,fov)=checked.source_values();

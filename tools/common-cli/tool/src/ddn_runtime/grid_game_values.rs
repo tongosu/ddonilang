@@ -51,7 +51,12 @@ fn std_grid_game_state_error(message: &str) -> EvalError {
     EvalError::from(message.to_string())
 }
 
-pub(super) fn make_std_grid(width: i64, height: i64, default_value: Value) -> Result<Value, EvalError> {
+pub(super) fn make_std_grid(
+    width: i64,
+    height: i64,
+    default_value: Value,
+    capacity_error: impl FnOnce() -> EvalError,
+) -> Result<Value, EvalError> {
     if width <= 0 || height <= 0 {
         return Err(std_grid_error("격자 크기는 1 이상이어야 합니다"));
     }
@@ -59,6 +64,9 @@ pub(super) fn make_std_grid(width: i64, height: i64, default_value: Value) -> Re
         .checked_mul(height)
         .and_then(|count| usize::try_from(count).ok())
         .ok_or_else(|| std_grid_error("격자 크기가 너무 큽니다"))?;
+    let mut cells = Vec::new();
+    cells.try_reserve_exact(cell_count).map_err(|_| capacity_error())?;
+    cells.resize(cell_count, default_value);
     let mut fields = BTreeMap::new();
     fields.insert(
         "__kind".to_string(),
@@ -66,10 +74,7 @@ pub(super) fn make_std_grid(width: i64, height: i64, default_value: Value) -> Re
     );
     fields.insert("너비".to_string(), fixed_value(width));
     fields.insert("높이".to_string(), fixed_value(height));
-    fields.insert(
-        "칸들".to_string(),
-        Value::List(vec![default_value; cell_count]),
-    );
+    fields.insert("칸들".to_string(), Value::List(cells));
     Ok(Value::Pack(fields))
 }
 
@@ -485,6 +490,30 @@ pub(super) fn std_falling_piece_parts(value: &Value) -> Result<(Value, i64, i64)
         .ok_or_else(|| std_grid_game_error("낙하조각 y가 없습니다"))
         .and_then(value_to_i64)?;
     Ok((piece, x, y))
+}
+
+/// A grid coordinate is stored as a 수, whose whole part has 32 bits.
+pub(super) fn moved_grid_coordinate(from: i64, by: i64) -> Result<i64, EvalError> {
+    from.checked_add(by)
+        .filter(|to| i32::try_from(*to).is_ok())
+        .ok_or_else(|| ddonirang_core::ArithmeticFaultKind::Overflow.into())
+}
+
+pub(super) fn moved_grid_cells(
+    cells: Vec<(i64, i64)>,
+    dx: i64,
+    dy: i64,
+) -> Result<Vec<(i64, i64)>, EvalError> {
+    cells
+        .into_iter()
+        .map(|(x, y)| Ok((moved_grid_coordinate(x, dx)?, moved_grid_coordinate(y, dy)?)))
+        .collect()
+}
+
+/// The placed cells as a value the program keeps, so none may be cut.
+pub(super) fn std_falling_piece_placement(value: &Value) -> Result<Vec<(i64, i64)>, EvalError> {
+    let (piece, x, y) = std_falling_piece_parts(value)?;
+    moved_grid_cells(std_block_piece_cells(&piece)?, x, y)
 }
 
 pub(super) fn std_falling_piece_cells(value: &Value) -> Result<Vec<(i64, i64)>, EvalError> {
@@ -930,6 +959,9 @@ pub(super) fn std_grid_game_ghost_piece(session: &Value, blocked: &Value) -> Res
     let falling = std_session_field(session_fields, "낙하조각")?;
     if !std_grid_game_placeable(&falling, &grid, blocked)? {
         return Ok(falling);
+    }
+    if std_falling_piece_cells(&falling)?.is_empty() {
+        return Err(std_grid_game_error("유령조각을 찾으려면 낙하조각에 칸이 하나 이상 있어야 합니다"));
     }
     let mut current = falling;
     loop {

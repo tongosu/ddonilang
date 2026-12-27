@@ -97,10 +97,17 @@ fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Opti
  if row.id=="14"{if let Some(v)=capture(r"resource=runtime_builtin:([^,;\s]+)",m){facts.push(("확인할 호출",v));}}
  if row.id=="19"{if let Some(v)=capture(r"선언씨 ([^,\s)]+)",m){facts.push(("확인할 씨",v));}}
  if row.id=="33"{if let Some(v)=capture(r"위치 ([^\s]+)가 범위 밖",m){what=format!("자리 번호 ‘{v}’가 차림 범위를 벗어났습니다.");}}
+ // The engine names the exact replacement for these; do not hide it behind the general words.
+ let (mut why,mut how)=(row.why.clone(),row.how.clone());
+ if let Some(hint)=capture(r"(?:알 수 없는 문자|문장 종결): (.*`[^`]+`(?:로 바꿔 주세요|를 쓰세요))",m){
+  if row.id=="03"{what="이 말은 값을 보이는 문장으로 읽히지 않습니다.".into();why.clear();}
+  how=hint;
+ }
+ if row.id=="07"{if let Some(hint)=capture(r"정의되지 않은 이름입니다: [^\s]+ \((.+)\)$",m){why.clear();how=hint;}}
  let mut lines=vec![if row.category.is_empty(){what}else{format!("{} · {what}",row.category)}];
- if !row.why.is_empty(){lines.push(format!("이유 · {}",row.why));}
+ if !why.is_empty(){lines.push(format!("이유 · {why}"));}
  for (label,value) in facts{lines.push(format!("{label} · {value}"));}
- if !row.how.is_empty(){lines.push(format!("고침 제안 · {}",row.how));}
+ if !how.is_empty(){lines.push(format!("고침 제안 · {how}"));}
  if let Some(fragment)=fragment.filter(|s|!s.is_empty()){lines.push(format!("이 자리\n{fragment}\n^"));}
  Some(lines.join("\n"))
 }

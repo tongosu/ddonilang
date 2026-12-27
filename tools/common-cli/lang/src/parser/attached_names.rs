@@ -13,6 +13,7 @@ fn attached_type_ref(kind: &TypeRef) -> StaticType {
         let canonical = match crate::stdlib::canonicalize_type_alias(name) {
             "有理数" | "곱수" => "수",
             "真偽" => "참거짓",
+            "整数" => "바른수",
             other => other,
         };
         if name != canonical {
@@ -89,7 +90,113 @@ pub(super) struct AttachedNames {
     legacy_alternatives: usize,
 }
 
+type WrittenNames<'a> = std::collections::BTreeMap<&'a str, Vec<&'a Expr>>;
+
+/// Names that every normally ending branch of a condition writes, with the
+/// values written, or `None` when no branch ends normally.
+pub(super) fn names_after(condition: &Stmt) -> Option<WrittenNames<'_>> {
+    let mut exits: Vec<Option<WrittenNames<'_>>> = match condition {
+        Stmt::If { then_body, else_body, .. } => vec![
+            names_written(&then_body.stmts),
+            else_body.as_ref().map_or(Some(WrittenNames::new()), |body| names_written(&body.stmts)),
+        ],
+        Stmt::Choose { branches, else_body, .. } => branches.iter().map(|branch| &branch.body).chain([else_body])
+            .map(|body| names_written(&body.stmts)).collect(),
+        _ => return Some(WrittenNames::new()),
+    };
+    let mut ending = exits.drain(..).flatten();
+    let mut common = ending.next()?;
+    for mut branch in ending {
+        common.retain(|name, values| branch.remove(name).map(|more| values.extend(more)).is_some());
+    }
+    Some(common)
+}
+
+fn names_written(statements: &[Stmt]) -> Option<WrittenNames<'_>> {
+    let mut written = WrittenNames::new();
+    for statement in statements {
+        match statement {
+            Stmt::Mutate { target, value, deferred: false, keep_on_failure: None, .. } => {
+                if let ExprKind::Var(name) = &target.kind { written.entry(name).or_default().push(value); }
+            }
+            Stmt::Break { .. } | Stmt::ContinueLoop { .. } | Stmt::Return { .. } | Stmt::Finish { .. } => return None,
+            Stmt::If { .. } | Stmt::Choose { .. } => for (name, values) in names_after(statement)? {
+                written.entry(name).or_default().extend(values);
+            },
+            _ => {}
+        }
+    }
+    Some(written)
+}
+
 impl Parser {
+    /// Spellings bound by an assignment or declaration outside the body of a
+    /// named definition. Hook, loop, branch and setup bodies are included.
+    pub(super) fn scan_program_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        if self.source_epoch != SourceEpoch::V25 { return names; }
+        let (mut depth, mut definition, mut parens) = (0usize, None, 0usize);
+        for (index, token) in self.tokens.iter().enumerate() {
+            match token.kind {
+                TokenKind::LBrace => {
+                    depth += 1;
+                    let defines = index.checked_sub(1).is_some_and(|before|
+                        matches!(self.tokens[before].kind, TokenKind::Define));
+                    if definition.is_none() && defines { definition = Some(depth); }
+                }
+                TokenKind::RBrace => {
+                    if definition == Some(depth) { definition = None; }
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::LParen | TokenKind::LBracket => parens += 1,
+                TokenKind::RParen | TokenKind::RBracket => parens = parens.saturating_sub(1),
+                TokenKind::Ident(_) if definition.is_none() && parens == 0 => {
+                    let field = index.checked_sub(1).map(|before| &self.tokens[before]).is_some_and(|before|
+                        matches!(before.kind, TokenKind::Dot) && before.span.end == token.span.start);
+                    if field { continue; }
+                    let mut next = index + 1;
+                    let mut end = token.span.end;
+                    if let Some(suffix) = self.tokens.get(next).filter(|suffix|
+                        matches!(suffix.kind, TokenKind::Josa(_)) && suffix.span.start == end) {
+                        end = suffix.span.end;
+                        next += 1;
+                    }
+                    if self.binds_value(next) {
+                        if let Some(raw) = self.source.get(token.span.start..end) {
+                            names.insert(raw.nfc().collect());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    fn binds_value(&self, mut next: usize) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map(|token| &token.kind);
+        if matches!(kind(next), Some(TokenKind::Colon)) {
+            // `이름:씨 := 값.` has one type spelling before its operator.
+            next += 1;
+            while matches!(kind(next), Some(TokenKind::Ident(_) | TokenKind::Josa(_) | TokenKind::At | TokenKind::Slash)) {
+                next += 1;
+            }
+        }
+        match kind(next) {
+            Some(TokenKind::Arrow | TokenKind::PlusArrow | TokenKind::MinusArrow
+                | TokenKind::PlusEqual | TokenKind::MinusEqual) => true,
+            Some(TokenKind::Define) => !matches!(kind(next + 1), Some(TokenKind::LBrace)),
+            _ => false,
+        }
+    }
+
+    /// A definition or hook body runs after later statements have bound their
+    /// names, so such a name is a possible reading there too.
+    pub(super) fn name_may_be_bound(&self, name: &str) -> bool {
+        self.pattern_name_is_bound(name)
+            || ((self.hook_depth > 0 || !self.seed_kind_stack.is_empty()) && self.program_names.contains(name))
+    }
+
     fn attached_name_type(&self, name: &str) -> TypeEvidence {
         if let Some((scope, declarations)) = self.declared_scopes.iter().zip(&self.declared_type_scopes)
             .rev().find(|(scope, _)| scope.explicit.contains(name) || scope.ordinary.contains(name))
@@ -291,7 +398,7 @@ impl Parser {
         let legacy_alternatives = alternatives.iter().filter(|entry|
             STANDARD_SUFFIXES.contains(&entry.particle.as_deref().unwrap_or_default())
         ).count();
-        if self.pattern_name_is_bound(&whole) {
+        if self.name_may_be_bound(&whole) {
             alternatives.push(Alternative {
                 kind: self.attached_name_type(&whole),
                 name: whole,
@@ -358,9 +465,9 @@ impl Parser {
             span,
             message: "E_PARTICLE_NAME_AMBIGUOUS: 이름과 받는자리 경계가 둘 이상입니다. '~'로 경계를 표시하세요".into(),
         };
-        let mut owners = self.authored_call_candidates.get(&call).into_iter().flatten()
+        let owners = self.authored_call_candidates.get(&call).into_iter().flatten()
             .filter_map(|owner| self.registered_definitions.get(owner))
-            .map(|seed| seed.params.as_slice()).peekable();
+            .map(|seed| self.callable_pins(seed)).collect::<Vec<_>>();
         let Some(fallback) = signatures.get(callable) else {
             // A whole-only candidate comes from the new parser admission, so
             // require an actual single-pin public builtin if there is no authored
@@ -383,7 +490,7 @@ impl Parser {
             }
             return Ok(());
         };
-        let choices: Vec<_> = if owners.peek().is_some() { owners.collect() } else { vec![fallback.as_slice()] };
+        let choices: Vec<_> = if owners.is_empty() { vec![fallback.as_slice()] } else { owners.iter().map(|pins| pins.as_ref()).collect() };
         let counts: Vec<_> = attached.iter().map(|item| item.map_or(1, |entry| entry.alternatives.len())).collect();
         let total = counts.iter().try_fold(1usize, |total, count| total.checked_mul(*count));
         let Some(total) = total.filter(|n| n.saturating_mul(choices.len()) <= 4096) else {

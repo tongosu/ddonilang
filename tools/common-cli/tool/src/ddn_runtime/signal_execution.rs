@@ -50,13 +50,13 @@ impl<'a> EvalContext<'a> {
             .or_else(|| self.current_seed_name.clone())
             .unwrap_or_else(|| "누리".to_string());
         let (event_kind, event_payload) = self.build_signal_payload(locals, payload_expr)?;
-        self.dispatch_signal_to_receiver(
-            locals,
+        self.with_receiver_frame(locals, |context, receiver| context.dispatch_signal_to_receiver(
+            receiver,
             &receiver_name,
             &event_kind,
             &sender_name,
             event_payload,
-        )
+        ))
     }
 
     pub(super) fn dispatch_async_send(
@@ -118,7 +118,10 @@ impl<'a> EvalContext<'a> {
         }
         let mut result = Ok(());
         while let Some(signal) = self.pending_async_signals.pop_front() {
-            if let Err(err) = self.dispatch_async_to_endpoint(locals, signal) {
+            let delivered = self.with_receiver_frame(locals, |context, receiver| {
+                context.dispatch_async_to_endpoint(receiver, signal)
+            });
+            if let Err(err) = delivered {
                 self.pending_async_signals.clear();
                 result = Err(err);
                 break;
@@ -372,7 +375,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn dispatch_logical_input_reactions(&mut self)->Result<(),EvalError> {
         // A3-P4: source explicitly names every channel/nominal alert/receiver.
-        let mut bindings=BTreeMap::<String,(String,String,ddonirang_lang::Span)>::new();
+        let mut bindings=BTreeMap::<String,(String,String,ddonirang_lang::Span,Vec<String>)>::new();
         for stmt in &self.program.root_stmts {
             let Stmt::Expr {expr,..}=stmt else {continue};
             let ExprKind::Call {func,args}=&expr.kind else {continue};
@@ -394,19 +397,25 @@ impl<'a> EvalContext<'a> {
             }
             let names=slots.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| EvalError::from("E_LOGICAL_REACTION_BINDING: 채널·알림씨·받는이를 명시하세요".to_string()))?;
             // F5-GA[SIGNAL_NAMES]: 고정3칸 모두 Some일 때만 collect가 성공하므로 아래 0/1/2번 이름은 존재한다.
-            if bindings.insert(names[0].clone(),(names[1].clone(),names[2].clone(),expr.span)).is_some() {
-                return Err("E_LOGICAL_REACTION_BINDING_DUPLICATE: 같은 채널의 알림 결속이 중복되었습니다".to_string().into());
-            }
             let Some(alert)=self.program.functions.get(&names[1]) else {return Err("E_LOGICAL_REACTION_ALERT: 선언된 알림씨가 없습니다".to_string().into())};
             if !matches!(&alert.seed_kind,SeedKind::Named(kind) if kind=="알림씨") {
                 return Err("E_LOGICAL_REACTION_ALERT: 결속 대상은 알림씨여야 합니다".to_string().into());
             }
             // These pins consume the canonical type owner. The source alias
             // `수` is normalized to `셈수` before this admission boundary.
+            // A pin written with an alias word (`사건` for `알림`) keeps that
+            // spelling, and the delivered value uses the same field names.
             let required=[("채널","글"),("알림","글"),("순서","셈수"),("마디번호","셈수")];
-            if alert.params.len()!=required.len() || required.iter().any(|(name,ty)|
-                !alert.params.iter().any(|pin|pin.pin_name==*name&&pin.type_ref==TypeRef::Named((*ty).into())&&!pin.optional&&pin.default_value.is_none())) {
+            let dialect=ddonirang_lang::dialect::DialectConfig::from_source("");
+            let pins=required.iter().map(|(name,ty)|alert.params.iter().find(|pin|
+                (pin.pin_name==*name||dialect.canonicalize_keyword(&pin.pin_name)==Some(*name))
+                    &&pin.type_ref==TypeRef::Named((*ty).into())&&!pin.optional&&pin.default_value.is_none())
+                .map(|pin|pin.pin_name.clone())).collect::<Option<Vec<_>>>().filter(|_|alert.params.len()==required.len());
+            let Some(pins)=pins else {
                 return Err("E_LOGICAL_REACTION_ALERT: 알림씨는 채널:글·알림:글·순서:셈수·마디번호:셈수 받는자리를 명시해야 합니다".to_string().into());
+            };
+            if bindings.insert(names[0].clone(),(names[1].clone(),names[2].clone(),expr.span,pins)).is_some() {
+                return Err("E_LOGICAL_REACTION_BINDING_DUPLICATE: 같은 채널의 알림 결속이 중복되었습니다".to_string().into());
             }
         }
         if bindings.is_empty() {return Ok(())}
@@ -417,7 +426,7 @@ impl<'a> EvalContext<'a> {
         let result = (|| -> Result<(),EvalError> {
         for (index,event) in input.events().iter().enumerate() {
             self.work_cost.borrow_mut().charge_element_visits(1)?;
-            let Some((alert,receiver,span))=bindings.get(&event.channel) else {continue};
+            let Some((alert,receiver,span,pins))=bindings.get(&event.channel) else {continue};
             let prefix = self.logical_input.as_mut().expect("active logical input");
             let visited = prefix.advance_event_prefix(index + 1).map_err(|_| {
                 EvalError::from("E_LOGICAL_INPUT_STATE: 반응에는 이전 확정 눌림 상태가 필요합니다".to_string())
@@ -437,9 +446,9 @@ impl<'a> EvalContext<'a> {
             self.dispatch_async_to_endpoint(&mut locals,PendingAsyncSignal {
                 receiver_name:receiver.clone(),event_kind:alert.clone(),sender_name:"입력사상".into(),source_span:*span,
                 event_payload:Value::Pack(BTreeMap::from([
-                    ("채널".into(),Value::String(event.channel.clone())),("알림".into(),Value::String(kind.into())),
-                    ("순서".into(),Value::Fixed64(Fixed64::from_i64(ordinal))),
-                    ("마디번호".into(),Value::Fixed64(Fixed64::from_i64(madi))),
+                    (pins[0].clone(),Value::String(event.channel.clone())),(pins[1].clone(),Value::String(kind.into())),
+                    (pins[2].clone(),Value::Fixed64(Fixed64::from_i64(ordinal))),
+                    (pins[3].clone(),Value::Fixed64(Fixed64::from_i64(madi))),
                 ])),
             })?;
             self.drain_async_queue(&mut locals)?;
@@ -497,6 +506,8 @@ impl<'a> EvalContext<'a> {
             providers.insert(format!("route::{}",signal.receiver_name),route);
         }
         if providers.is_empty() {return Err("E_REACTION_UNHANDLED: 이 알림씨에 반응하는 정의가 없습니다".to_string().into());}
+        // 앞 마디의 보임 기록은 처음 쓸 때 세계에서 온다. 먼저 불러야 반응이 새로 늘린 줄만 센다.
+        if !self.resources.contains_key("output_log") {let _=self.get_resource("output_log");}
         let base=self.capture_frame_snapshot(locals);
         let previous_owner=self.current_owner_identity.clone();
         let previous_seed=self.current_seed_name.clone();
@@ -507,6 +518,14 @@ impl<'a> EvalContext<'a> {
         let mut observations=Vec::new();let mut displays=Vec::new();
         let mut result_emissions=crate::replay_evidence::StagedResultEmissionsV1::default();
         let mut final_rng=None;
+        // 보여준 줄은 반응들이 다투는 값이 아니다. 저마다 늘린 줄을 반응의 차례대로 잇는다.
+        fn shown(resources:&ValueBindings)->&[Value] {
+            match resources.0.get("output_log").map(|value|value.as_ref()) {
+                Some(Value::List(rows))=>rows,_=>&[],
+            }
+        }
+        let shown_before=shown(&self.resources).len();
+        let mut shown_rows=Vec::<Value>::new();
         let result=(|| {
             for (_identity,(binding,provider_body)) in providers {
                 self.restore_frame_snapshot(locals,&base);self.rng_state=initial_rng;
@@ -537,10 +556,12 @@ impl<'a> EvalContext<'a> {
                 for (key,shared) in self.resources.0.iter() {
                     // Lazy reads may cache defaults in resources; only an
                     // emitted write is a candidate, not a newly cached read.
-                    if !written_tags.contains(key.as_str()) {continue;}
+                    if key=="output_log" || !written_tags.contains(key.as_str()) {continue;}
                     let value=shared.as_ref();
-                    if resource_writes.get(key).is_some_and(|old|old!=value) {
-                        return Err(format!("E_REACTION_PATCH_CONFLICT: 반응들이 같은 자원에 서로 다른 값을 썼습니다: {key}").into());
+                    // RD-058/RD-077: equal values from two providers are still two writes.
+                    // The draw list is written by the engine, not the author; it keeps the older rule. Shown lines are joined below.
+                    if resource_writes.get(key).is_some_and(|old|key!="보개_그림판_목록"||old!=value) {
+                        return Err(format!("E_REACTION_PATCH_CONFLICT: 반응 둘이 같은 자원에 값을 썼습니다: {key}. 한 반응에서만 쓰세요").into());
                     }
                     resource_writes.insert(key.clone(),value.clone());
                 }
@@ -552,19 +573,26 @@ impl<'a> EvalContext<'a> {
                         PatchOp::SetComponentJson{entity,tag,..}|PatchOp::RemoveComponent{entity,tag}=>Some(format!("component:{entity:?}:{tag:?}")),
                         _=>None,
                     };
+                    if key.as_deref()==Some("resource:output_log") {continue;}
                     if let Some(key)=key {
                         provider_ops.insert(key,op.clone());
                     } else {output_ops.push(op.clone());}
                 }
                 for (key,op) in provider_ops {
-                    if merged.get(&key).is_some_and(|old|old!=&op) {
+                    if merged.get(&key).is_some_and(|old|key!="resource:보개_그림판_목록"||old!=&op) {
                         return Err(format!("E_REACTION_PATCH_CONFLICT: 반응 결과가 충돌합니다: {key}").into());
                     }
                     merged.insert(key,op);
                 }
                 // F5-GA[SIGNAL_PREFIX]: 각 provider는 base의 출력/관찰/후보 prefix를 clone 복원한 뒤 append한다. 성공 분기만 합치고, 중첩 rollback/상태 전이도 prefix를 가진 로컬 snapshot/child를 되돌려 이 시작 길이보다 짧아지지 않는다.
                 observations.extend_from_slice(&self.public_observations[base.public_observations.len()..]);
-                displays.extend_from_slice(&self.display_outputs[base.display_outputs.len()..]);
+                let earlier=shown_rows.len() as i64;
+                shown_rows.extend(shown(&self.resources).iter().skip(shown_before).cloned());
+                for display in &self.display_outputs[base.display_outputs.len()..] {
+                    let mut display=display.clone();
+                    display.structured.line_no+=earlier;
+                    displays.push(display);
+                }
                 result_emissions.extend_since(&self.result_emissions,base.result_emissions.len());
                 if self.rng_state!=initial_rng {
                     if final_rng.is_some_and(|old|old!=self.rng_state) {return Err("E_REACTION_PATCH_CONFLICT: 난수 상태가 충돌합니다".to_string().into());}
@@ -579,6 +607,19 @@ impl<'a> EvalContext<'a> {
         result?;
         for (key,value) in resource_writes {self.resources.insert(key,value);}
         for op in merged.into_values().chain(output_ops) {self.patch_ops.push(op);}
+        if !shown_rows.is_empty() {
+            let line_key=super::map_key_canon(&Value::String("line_no".into()));
+            let mut rows=self.take_list_resource("output_log");
+            for mut row in shown_rows {
+                if let Value::Map(fields)=&mut row {
+                    if let Some(entry)=fields.get_mut(&line_key) {
+                        entry.value=Value::Fixed64(Fixed64::from_i64(rows.len() as i64+1));
+                    }
+                }
+                rows.push(row);
+            }
+            self.set_resource("output_log",Value::List(rows))?;
+        }
         self.public_observations.extend(observations);self.display_outputs.extend(displays);
         self.result_emissions.extend_since(&result_emissions,0);
         self.rng_state=final_rng.unwrap_or(initial_rng);

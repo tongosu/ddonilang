@@ -163,7 +163,7 @@ pub fn run_load_sim_with_writer(
         "ssot_version": SSOT_VERSION,
         "clients": opts.clients,
         "ticks": opts.ticks,
-        "seed": opts.seed,
+        "seed": crate::input_receipt::exact_u64_text(opts.seed),
         "events_total": events_total,
         "throughput_events_per_sec": throughput_events_per_sec,
         "order_rule": "sender_seq",
@@ -808,7 +808,7 @@ fn build_load_source_provenance(opts: &LoadSimOptions) -> Result<(String, JsonVa
         JsonValue::Number(opts.clients.into()),
     );
     provenance.insert("ticks".to_string(), JsonValue::Number(opts.ticks.into()));
-    provenance.insert("seed".to_string(), JsonValue::Number(opts.seed.into()));
+    provenance.insert("seed".to_string(), JsonValue::String(crate::input_receipt::exact_u64_text(opts.seed)));
     provenance.insert("realms".to_string(), JsonValue::Number(opts.realms.into()));
     provenance.insert(
         "tick_hz".to_string(),

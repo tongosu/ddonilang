@@ -686,6 +686,7 @@ pub fn canonicalize(program: &mut CanonProgram) -> Result<CanonicalizeReport, Pa
     for stmt in &mut program.root_stmts {
         canonicalize_stmt(stmt, &signatures, &mut warnings)?;
     }
+    warnings.retain(|warning| warning.code != W_SPLIT_ARROW || authored_split_arrow(&program.origin.source, warning.span));
     let known_seeds = collect_known_seeds(program);
     let stdlib_names = collect_stdlib_names();
     let mut tailless = Vec::new();
@@ -697,6 +698,20 @@ pub fn canonicalize(program: &mut CanonProgram) -> Result<CanonicalizeReport, Pa
     lint_deprecated_block_header_colon(program, &mut warnings);
     lint_redundant_top_level_chaebi_reassign(program, &mut warnings);
     Ok(CanonicalizeReport { warnings })
+}
+
+const W_SPLIT_ARROW: &str = "W_SPLIT_ARROW";
+
+/// `이름 < - 5.` or `이름 < -5.`: the comparison starts the statement and a
+/// spaced `-` follows its `<`. Only the authored text shows the spacing.
+fn authored_split_arrow(source: &str, span: Span) -> bool {
+    source.get(span.start..span.end)
+        .and_then(|text| text.split_once('<'))
+        .is_some_and(|(_, right)| right.starts_with([' ', '\t']) && right.trim_start().starts_with('-'))
+        && !source[..span.start].trim_end().ends_with('(')
+        // `(이름 < -5)이면` holds the comparison as its value, without a period.
+        // The value may end with its own closing parentheses.
+        && source[span.end..].trim_start_matches([')', ' ', '\t', '\r', '\n']).starts_with('.')
 }
 
 fn lint_deprecated_block_header_colon(program: &CanonProgram, warnings: &mut Vec<LintWarning>) {
@@ -923,7 +938,19 @@ fn canonicalize_stmt(
             canonicalize_expr(producer, signatures, warnings)?;
             canonicalize_expr(destination, signatures, warnings)?;
         }
-        Stmt::Expr { expr, .. } => canonicalize_expr(expr, signatures, warnings)?,
+        Stmt::Expr { expr, .. } => {
+            canonicalize_expr(expr, signatures, warnings)?;
+            if let ExprKind::Infix { left, op, right } = &expr.kind {
+                if op == "<" && (matches!(left.kind, ExprKind::Var(_) | ExprKind::MultiAxisSelection(_) | ExprKind::FieldAccess { .. })
+                    || matches!(&left.kind, ExprKind::Call { func, .. } if func == "차림.값")) {
+                    warnings.push(LintWarning {
+                        code: W_SPLIT_ARROW,
+                        span: left.span.merge(&right.span),
+                        message: "`<`와 `-`를 띄어 써서 크기를 견주는 식으로 읽었고, 그 결과는 쓰이지 않습니다. 값을 담으려면 `<-`를 붙여 쓰세요".into(),
+                    });
+                }
+            }
+        }
         Stmt::Receive {
             condition, body, ..
         } => {
@@ -1740,7 +1767,7 @@ mod declared_su_alias_tests {
         assert_eq!(seed.params[0].type_ref,TypeRef::Named("셈수".into()));
         assert_eq!(seed.result_type,Some(TypeRef::Named("셈수".into())));
         let output=crate::Normalizer::normalize_reparseable_source(&program,crate::NormalizationLevel::N1);
-        assert!(output.contains("(fixed64) 차림"),"{output}");
+        assert!(output.contains("(수) 차림"),"{output}");
         let mut reparsed=crate::parse_v25(&output,"declared-su.ddn").unwrap();
         canonicalize(&mut reparsed).unwrap();
         let roundtrip=crate::Normalizer::normalize_reparseable_source(&reparsed,crate::NormalizationLevel::N1);
@@ -1795,9 +1822,9 @@ pub(crate) fn resolve_j1_type_roles(program:&mut CanonProgram)->Result<(),ParseE
     fn types(root:&mut TypeRef,declared:&std::collections::HashSet<String>)->Result<(),ParseError>{
         let mut pending=vec![root];
         while let Some(ty)=pending.pop(){match ty{
-            TypeRef::Named(name) if matches!(name.as_str(),"有理数"|"真偽")=>{
+            TypeRef::Named(name) if matches!(name.as_str(),"有理数"|"真偽"|"整数")=>{
                 if declared.contains(name){return Err(ParseError{span:Span::new(0,0),message:"E_J1_TYPE_ROLE_AMBIGUOUS: 선언 형식과 기본 타입 역할이 충돌합니다".into()});}
-                *name=if name=="有理数"{"나눔수"}else{"참거짓"}.into();
+                *name=match name.as_str(){"有理数"=>"나눔수","整数"=>"바른수",_=>"참거짓"}.into();
             },
             TypeRef::Applied{args,..}|TypeRef::Tuple(args)|TypeRef::PropositionConjunction(args)=>pending.extend(args.iter_mut()),
             TypeRef::Tensor{element,..}=>pending.push(element),

@@ -10,6 +10,7 @@ performance.mark('seamgrim:module-evaluate');
 let cleanupShell=null;
 let refreshOwnedSourceMenu=()=>{};
 import {mountWorkerInitializationUi} from './worker_initialization_ui.mjs';
+import { mountFullView } from './full_view.mjs';
 let workerInitializationUi=null;
 import { createCoCreation } from './co_creation/co_creation.mjs';
 import { createCompletedRunSelection } from './co_creation/completed_run_selection.mjs';
@@ -65,10 +66,23 @@ import { createSourceReadinessModel } from "./source_readiness_model.js";
 import { createProjectNavigation } from "./project_navigation.js";
 import { createWorkbenchProjectCatalog } from "./project_catalog.js";
 import { createRuntimeBridgeV1 } from "../runtime/runtime_bridge.js";
+import { withViewSwitch } from './bogae/view_switch.mjs';
 import { mountCourseOutputView } from './course_output_view.mjs';
+import { mountTestimonyView } from './bogae/testimony_view/view.mjs';
+import { mountMotionView } from './bogae/motion_view/view.mjs';
+import { mountEventCompare } from './bogae/event_compare/view.mjs';
+import { createWorkCopies } from './work_copies.mjs';
+import { createCopyResults } from './work_copy_results.mjs';
 import { customLearningStart, firstCourseProjectId, mountLearningFlow } from './learning_web_flow.mjs';
 import { mountInquiryComparison } from './inquiry_comparison.mjs';
+import { mountContinueEdit } from './continue_edit.mjs';
+import { mountMyWorks } from './my_works.mjs';
+import { mountSaveMenu } from './save_menu.mjs';
+import { createPastResult } from './past_result.mjs';
+import { mountOpenAnyFile, tellNotOpened } from './open_any_file.mjs';
+import { importShelfFile } from './web_shelf_store.mjs';
 import { mountWorkShare } from './work_share_link.mjs';
+import { rememberShelfRow, shelfState, shelfTime } from './shelf_memory.mjs';
 import {mountTemporaryEditorRun} from './co_creation/temporary_run.mjs';
 import {mountPngProductHost} from './bogae/xy/png_product_host.mjs';
 let pngProductHost=null;
@@ -108,15 +122,17 @@ function currentLogicalPresentation() {
   return workbenchLogicalPresentationState.logicalPanel?.logicalExecution.ownsCurrentSource()
     && workbenchLogicalPresentationState.logicalPresentation?.projectId === state.projectId ? workbenchLogicalPresentationState.logicalPresentation : null;
 }
+let shownMadi=[null,null];
 function renderCurrentMadi(value, fallback = null) {
+  shownMadi=[value,fallback];
   const countText=String(value?.madi_count??'');
   const count=/^\d{1,20}$/u.test(countText)?BigInt(countText):null;
   const index=value?.frame?.input?.madi??value?.frames?.at(-1)?.input?.madi
     ??(count!==null&&count>0n?String(count-1n):fallback);
-  els.currentMadi.textContent=`마디: ${index??'-'}`;
+  els.currentMadi.textContent=uiMessage('work.madi.now',{madi:index??'-'});
   els.currentMadi.title=count!==null
-    ?`0부터 세는 마디 번호입니다. 지금까지 ${countText}마디를 처리했습니다.`
-    :'마디 번호는 0부터 셉니다.';
+    ?uiMessage('work.madi.nowCount',{count:countText})
+    :uiMessage('work.madi.nowHelp');
 }
 
 async function stepWithHostStop(vm, options) {
@@ -660,7 +676,16 @@ els.sourceEditor.addEventListener('input',()=>{
     :sourceFromTextarea(state.fileTexts.get(state.activeFilePath)??'',els.sourceEditor.value);
   editRecoveryGuard.saveEditor(state.activeFilePath,text);
 },{capture:true});
-window.addEventListener('error',event=>editRecoveryGuard.fault(event.error??event.message));
+// 임시 글을 두는 자리는 작품마다 하나라, 두 탭이 같은 작품을 고치면 나중에 고친 글만 남는다. 말없이 잃지 않게 알린다.
+window.addEventListener('storage',event=>{
+  if(editRecoveryGuard.otherTabWrote(event.key,event.newValue))
+    renderEditRecoveryNotice({visible:true,canRestore:false,canOpen:false,messageKey:'work.recovery.otherTab',message:''});
+});
+window.addEventListener('error',event=>{
+  // 칸 크기 알림이 한 박자 밀렸다는 브라우저의 말이다. 오류 객체가 없고 화면도 원문도 멀쩡하다.
+  if(!event.error&&/^ResizeObserver loop/u.test(event.message??''))return;
+  editRecoveryGuard.fault(event.error??event.message);
+});
 window.addEventListener('unhandledrejection',event=>editRecoveryGuard.fault(event.reason));
 
 function activeRun() {
@@ -691,8 +716,26 @@ function applyExecutionEvent(event, payload = {}) {
   if (result.accepted) {
     state.executionLifecycle = result.lifecycle;
     syncExecutionLifecycleCompatibility();
+    // 한 번에 끝나는 작품은 RUNTIME_DONE 없이 PREPARED에서 바로 끝난다.
+    if (event === EXECUTION_EVENTS.RUNTIME_DONE || result.lifecycle.reason === 'oneshot_committed' && event === EXECUTION_EVENTS.PREPARED) queueMicrotask(noteLiveRunDone);
   }
   return result;
+}
+
+// 지난 마디에서 앞으로 간다. 끝 마디에 닿으면 읽기 전용이 풀린다.
+function moveTowardLatest(toLatest) {
+  const last = (activeRun()?.frames.length ?? 0) - 1;
+  if (state.runtimeBusy || last < 0 || state.executionLifecycle.status !== EXECUTION_STATES.HISTORY_READONLY) return false;
+  state.cursorIndex = toLatest ? last : Math.min(last, state.cursorIndex + 1);
+  if (state.cursorIndex === last) {
+    applyExecutionEvent(EXECUTION_EVENTS.HISTORY_CLOSED, { atLatestCursor: true });
+    state.diagnostics = state.diagnostics.filter(row => row.code !== 'W_RUN_HISTORY_READ_ONLY');
+  }
+  renderAll();
+  return true;
+}
+async function stepForward() {
+  return state.executionLifecycle.status === EXECUTION_STATES.HISTORY_READONLY ? moveTowardLatest(false) : executeStepForward();
 }
 
 function executionGenerationIsCurrent(generation, projectId) {
@@ -840,8 +883,6 @@ const { displayedProjectTitle, renderGlobalNav, setProjectRailOpen, readMyWorkIn
 
 const { defaultOneFileDdnSource, readOneFileDraft, writeOneFileDraft, writePortableProjectCatalog, normalizePortableTextArray, localProjectTreePayloadFromSnapshot, projectRunLineageFromPayload, localProjectRunEvidenceFromProject, importedProjectRunEvidenceFromProject, gajiIdsFromLocalProjectPayload, filesFromLocalProjectPayload, portableProjectFromArtifact, loadPortableProjectCatalog, rememberPortableProject, buildOneFileProject, ddnQuotedText, nativeProjectFiles, buildNativeProject, createNativeProject, allProjects } = createWorkbenchProjectRegistry({ nativeSourceAvailable, currentProject, FIRST_STEPS_PROJECTS, localProjectEntryPath, ONE_FILE_DDN_DRAFT_KEY, ONE_FILE_DDN_PROJECT_ID, PORTABLE_PROJECT_CATALOG_KEY, PROJECTS, pushDiagnostic, rememberMyWorkProject, renderAll, selectProject, selectUnversionedDocumentProfile, SOURCE_ANALYSIS_PROFILE_IDENTITY, stableCanonicalJson, stableHash, state, workbenchProjectRegistryState, writeNativeProjectCatalog, readPortableProjectCatalog });
 
-let editedLessonName = "";
-
 function currentPortableMetadata(project = currentProject()) {
   const metadata = readPortableMetadata(project);
   if (project.id !== state.projectId || state.serverProject.projectId
@@ -850,10 +891,8 @@ function currentPortableMetadata(project = currentProject()) {
     return metadata;
   }
   const original = metadataDraftFromProject(project);
-  if (!metadata.title || metadata.title === original.title) {
-    editedLessonName ||= nextScreenWorkName();
-    metadata.title = editedLessonName;
-  }
+  // 원본과 헷갈리지 않게 "고친 것"을 붙이되, 무엇을 배우던 중인지는 지우지 않는다.
+  if (!metadata.title || metadata.title === original.title) metadata.title = uiMessage('lesson.editedTitle', {title: original.title});
   if (metadata.summary === original.summary) metadata.summary = "";
   return metadata;
 }
@@ -928,7 +967,7 @@ function renderExecutionControls() {
   workbenchLogicalPresentationState.logicalPanel?.logicalExecution.refreshCoursePlay();
   const policy = executionControlPolicy(state.executionLifecycle, executionLifecycleContext());
   const primary = document.querySelector("[data-testid='lifecycle-run']");
-  const changed = activeRunSourceChanged();
+  const changed = activeRunSourceChanged() || setupMovedSinceRun();
   const action = policy.canPause ? "pause" : policy.canResume && !changed ? "resume" : "start";
   const locale = document.documentElement.dataset.displayLocale ?? 'ko';
   const labelKey = action === "pause" ? "pause" : action === "resume" ? "resume" : changed && policy.canResume ? "runChanged" : "run";
@@ -939,7 +978,7 @@ function renderExecutionControls() {
   primary.setAttribute("aria-label", label);
   primary.disabled = Boolean(state.projectLoadError || state.runtimeBusy || state.sourceAnalysisInFlight)
     || (!policy.canPause && Boolean(state.livePump.inFlight))
-    || !(policy.canPause || policy.canResume || policy.canStart);
+    || !(policy.canPause || policy.canResume || policy.canStart || policy.canReturn);
   const blockConcurrentCommand = Boolean(state.runtimeBusy);
   const bogaeEntryInput=document.querySelector('[data-testid="bogae-entry"]');
   if(bogaeEntryInput) bogaeEntryInput.disabled=blockConcurrentCommand || policy.canPause || policy.canResume;
@@ -1014,13 +1053,42 @@ function renderExecutionControls() {
     primary.disabled = true;
   }
   if (primary.textContent !== renderedRunLabel) primary.textContent = renderedRunLabel;
+  if (setupMovedSinceRun()) els.runStatus.textContent = displayMessage('runDirty', locale).text;
   waterLedger?.paintRunStatus();
 }
 
 document.addEventListener('ddn-display-locale-change', renderExecutionControls);
+document.addEventListener('ddn-display-locale-change', () => renderCurrentMadi(...shownMadi));
 onRuntimePrefetchProgress(renderExecutionControls);
 
+// 실행 기록과 이어지지 않은 실패도 엔진이 준 까닭을 그대로 보인다. 새 까닭을 짓지 않는다.
 function currentFailedRunDiagnostics() {
+  const exact = boundFailedRunDiagnostics();
+  if (exact.length) return exact;
+  // 고친 원문이라도 방금 실행한 바로 그 글이면 입력 실행이 준 까닭을 숨기지 않는다.
+  const opened = sourceMatchesOpenedProject();
+  if (!opened && inputAttempt !== inputAttemptKey()) return exact;
+  if (opened && state.executionLifecycle.status === 'failed') {
+    const failed = state.diagnostics.filter(item => item?.severity === 'error' && item.message);
+    if (failed.length) return failed.slice(-1);
+  }
+  const inputFailure = workbenchLogicalPresentationState.logicalPanel?.logicalExecution?.failureMessage?.()
+    || (inputStartFailure?.project === currentProject().id ? inputStartFailure.message : '');
+  if (inputFailure) return [{ code: inputFailure.match(/^E_[A-Z0-9_]+/)?.[0] ?? 'E_RUN', severity: 'error', message: inputFailure.replace(/^E_[A-Z0-9_]+:s*/, '') }];
+  const graph = opened ? state.projectGraph?.error : null;
+  return graph?.message && state.executionLifecycle.status === 'failed'
+    ? [{ ...graph, severity: 'error' }] : [];
+}
+/** 시작하다 실패한 까닭과 그때의 원문. 원문이나 작품이 바뀌면 쓰지 않는다. */
+let startFailure = null;
+function startFailureDiagnostics() {
+  if (!startFailure || state.executionLifecycle.status !== 'failed' || state.executionLifecycle.reason !== 'prepare_failed'
+      || startFailure.projectId !== state.projectId || startFailure.source !== els.sourceEditor.value) return [];
+  const { code, message } = startFailure;
+  return [{ code, severity: 'error', message: /Maximum call stack|too much recursion|memory access out of bounds|\bunreachable\b/iu.test(message)
+    ? uiMessage('work.temp.engineStopped') : message }];
+}
+function boundFailedRunDiagnostics() {
   const preparationFailure = state.projectExecution.failure;
   if (state.executionLifecycle.status === 'failed' && state.executionLifecycle.reason === 'prepare_failed'
       && preparationFailure?.source_hash && preparationFailure.diagnostic
@@ -1031,7 +1099,7 @@ function currentFailedRunDiagnostics() {
   const run = context?.run;
   if (!run || context.projectId !== state.projectId || context.editEpoch !== coCreationEditEpoch
       || !state.runs.includes(run) || run.project_id !== state.projectId
-      || state.executionLifecycle.status !== 'failed' || state.executionLifecycle.run_id !== run.run_id) return [];
+      || state.executionLifecycle.status !== 'failed' || state.executionLifecycle.run_id !== run.run_id) return startFailureDiagnostics();
   const sourceHash = currentVirtualProjectSourceHash(currentProject())
     || `candidate:fnv1a32:${stableHash(activeRuntimeSourceText(currentProject()))}`;
   return run.source_hash === sourceHash && run.failure ? [{...run.failure, severity: 'error'}] : [];
@@ -1049,18 +1117,160 @@ function isPortableJ1Tree(project, projectSource) {
     && (projectSource ?? currentVirtualProjectSource(project))?.root_path);
 }
 
+// Only a slider moved for this source counts. A reopened run keeps its own values.
+function setupMovedSinceRun() {
+  const run = activeRun(), model = state.projectControls;
+  return Boolean(run && run.project_id === state.projectId && shownSetupControls(currentProject())
+    ?.some(({ name, value }) => value !== (run.setup?.values?.[name]
+      ?? model.controls.find(control => control.name === name)?.value)));
+}
+
+let workCopies = null;
+const releaseText = () => document.querySelector('[data-testid="browser-release-notice"]')?.textContent.trim() ?? '';
+const pastResult = createPastResult({ projectId: () => state.projectId });
+document.addEventListener('ddn-project-changed', pastResult.paint);
+document.addEventListener('ddn-display-locale-change', pastResult.paint);
+const copyResults = createCopyResults({ version: releaseText, finished: pastResult.finished });
+let pastResultIsLive = false;
+/** 지난 결과의 칸은 하나다. 지금 보이는 결과가 있는 쪽으로 옮긴다. */
+function placePastResult(live) {
+  pastResultIsLive = live;
+  document.querySelector(live ? '[data-testid="bogae-text-output"]' : '[data-testid="temporary-editor-run"] [data-temp="madi-bar"]')
+    ?.[live ? 'after' : 'before'](pastResult.panel);
+}
+function noteLiveRunDone() {
+  const run = activeRun(), project = currentProject();
+  if (!run?.frames.length || run.read_only_branch || project.waterLedger || activeRunSourceChanged()) return;
+  const projectSource = currentVirtualProjectSource(project);
+  const record = { id: run.run_id, completedMadi: run.frames.length,
+    frames: run.frames.map(frame => ({ ...frame.wasm_state, state_hash: frame.state_hash, tick_id: frame.madi })),
+    context: { projectId: project.id, documentId: activeFile().path, source: els.sourceEditor.value, profile: workbenchSourceProfile(project),
+      projectSource: projectSource?.root_path ? projectSource : null,
+      controls: Array.isArray(run.setup?.controls) ? run.setup.controls : [] } };
+  placePastResult(true);
+  copyResults.observe({ ...record, status: 'running' });
+  copyResults.observe({ ...record, status: 'completed' });
+}
+/** 이전 마디를 보거나 원문을 고치면 지난 결과도 그에 맞춘다. */
+function syncLivePastResult() {
+  if (!pastResultIsLive) return;
+  const run = activeRun(), last = (run?.frames.length ?? 0) - 1;
+  pastResult.show({ madi: last >= 0 && state.cursorIndex >= 0 && state.cursorIndex < last ? run.frames[state.cursorIndex].madi : null,
+    fresh: Boolean(run) && !activeRunSourceChanged() && !setupMovedSinceRun() });
+}
+async function readWorkForCopy(reason) {
+  const project = currentProject();
+  const stamp = () => JSON.stringify([state.projectId, state.projectEditGeneration, state.completionDocumentVersion,
+    [...state.fileTexts].filter(([path]) => path !== 'ddn.lock'), els.sourceEditor.value]);
+  const source = currentVirtualProjectSource(project);
+  let lock = { present: Boolean(source?.files.some(file => file.path === 'ddn.lock')), matched: false };
+  // 실행할 때 새로 만들 잠금글을 먼저 만들어, 원문과 맞는 짝을 남긴다. 못 만들면 맞는다고 하지 않는다.
+  if (lock.present && reason === 'run') {
+    const refreshed = await refreshGeneratedProjectLockForRun(source).catch(() => null);
+    lock.matched = Boolean(refreshed && refreshed !== source);
+  }
+  // 지금 원문으로 잠금글을 새로 셈해 글자까지 같을 때만 맞는다고 한다. 여기서는 아무것도 바꾸지 않는다.
+  if (lock.present && !lock.matched) {
+    const now = currentVirtualProjectSource(project);
+    const fresh = await runtimeBridge.projectGajiLock({ ...now, files: now.files.filter(file => file.path !== 'ddn.lock') }, { allowMissing: true }).catch(() => null);
+    lock.matched = Boolean(fresh) && fresh.trimEnd() === String(state.fileTexts.get('ddn.lock') ?? '').trimEnd();
+  }
+  return { projectId: project.id, title: currentWorkTitle(project), profile: workbenchSourceProfile(project),
+    root: source?.root_path ?? '', entry: localProjectEntryPath(project),
+    files: project.files.map(file => ({ path: file.path, role: file.role, source: String(state.fileTexts.get(file.path) ?? '') })),
+    lock, missing: pngProductHost?.state().hasInput ? ['PNG'] : [], version: releaseText(),
+    edited: !project.waterLedger && !els.sourceEditor.readOnly && !sourceMatchesOpenedProject(), stamp: stamp() };
+}
+
+/** 저장본이 아닌 한 파일 입력 작품. 임시 실행에는 입력이 없으므로, 고친 뒤에도 지금 원문에 입력 계약을 다시 잇는다. */
+function usesOpenInputSource() {
+  const project = currentProject(), panel = workbenchAuthoredPanelAccess.current;
+  return project.files.length === 1 && !currentVirtualProjectSource(project)?.root_path
+    && !panel?.hasNativeSourceContext() && !panel?.hasSourceEdits();
+}
+
 function useTransportInput() {
   return currentProject().id !== 'ten_madi_transport'
     || /입력사용\s*:\s*참거짓\s*:=\s*참\s*\./u.test(els.sourceEditor.value);
 }
 
+/** 그냥 글 안에 {이름}으로 쓰인, 원문에 있는 이름. 없으면 null. */
+function nameInPlainText(source) {
+  const text = source.replace(/^\s*\/\/.*$/gmu, '');
+  const names = new Set([...text.replace(/"(?:[^"\\]|\\.)*"/gu, '""').matchAll(/([\p{L}_][\p{L}\p{N}_]*)\s*(?::\s*[\p{L}_][\p{L}\p{N}_]*\s*)?(?::=|<-)/gu)].map(found => found[1]));
+  for (const [, pattern, words] of text.matchAll(/(글무늬\s*\{\s*)?"((?:[^"\\]|\\.)*)"/gu)) {
+    if (pattern) continue;
+    for (const [, name] of words.matchAll(/\{\s*([\p{L}_][\p{L}\p{N}_]*)\s*\}/gu)) if (names.has(name)) return name;
+  }
+  return null;
+}
+/** 채비 밖에서 처음 값을 주고 매마디 안에서 제 값에 이어 쓰는 이름. 엔진은 마디마다 처음 값으로 되돌린다. 없으면 null. */
+function nameRestartedEachStep(source) {
+  // 글과 덧말을 같은 길이의 빈칸으로 바꿔 괄호만 센다.
+  const text = source.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*/gu, found => ' '.repeat(found.length));
+  const starts = new Map(), open = [];
+  let from = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const mark = text[at];
+    if (mark === '{') {
+      const head = text.slice(from, at).trim();
+      open.push(/\(\s*매마디\s*\)\s*마다$/u.test(head) ? 'step' : /(?:^|\s|\}|\))(?:이면|아니면|고르기)$/u.test(head) ? 'branch' : 'other');
+      from = at + 1;
+    } else if (mark === '}') { open.pop(); from = at + 1; }
+    else if (mark === '.' && !/\d/u.test(text[at + 1] ?? '')) {
+      const line = text.slice(from, at).trim(); from = at + 1;
+      const found = /^([\p{L}_][\p{L}\p{N}_]*)\s*(:\s*[\p{L}\p{N}_]+\s*)?(<-|:=)\s*([\s\S]+)$/u.exec(line);
+      if (!found) continue;
+      const [, name, kind, , value] = found;
+      if (!open.length) { if (/^-?\d+(?:\.\d+)?$/u.test(value)) starts.set(name, { line: `${line}.`, example: `채비 { ${name}${kind?.trim() ?? ''} := ${value}. }.` }); else starts.delete(name); }
+      else if (open[0] === 'step' && open.slice(1).every(kind => kind === 'branch') && starts.has(name)
+        && new RegExp(`(?<![\\p{L}\\p{N}_.])${name}(?![\\p{L}\\p{N}_])`, 'u').test(value)) return starts.get(name);
+    }
+  }
+  return null;
+}
+let plainTextNotice = null;
+function clearPlainTextNotice() {
+  if (plainTextNotice && els.sourceEditor.dataset.completionNotice === plainTextNotice.text) els.sourceEditor.dataset.completionNotice = '';
+  plainTextNotice = null;
+}
+function notePlainTextName() {
+  clearPlainTextNotice();
+  const source = els.sourceEditor.value, name = nameInPlainText(source), restarted = name ? null : nameRestartedEachStep(source);
+  if (restarted) {
+    plainTextNotice = { project: currentProject().id, source, text: uiMessage('work.run.restarted', restarted) };
+    els.sourceEditor.dataset.completionNotice = plainTextNotice.text;
+  }
+  if (name) {
+    plainTextNotice = { project: currentProject().id, source, text: uiMessage('work.run.plainName', { shown: `{${name}}`, example: `(${name}=${name}) 글무늬{"{${name}}"} 보여주기.` }) };
+    els.sourceEditor.dataset.completionNotice = plainTextNotice.text;
+  }
+  document.dispatchEvent(new CustomEvent('ddn-completion-notice'));
+}
+let inputStartFailure = null, inputAttempt = '';
+function inputAttemptKey() { return JSON.stringify([state.projectId, activeFile().path, els.sourceEditor.value]); }
+const usesEditorRun=panel=>Boolean(pngProductHost?.state().hasInput||currentProject().directDdnWork||isPortableJ1Tree(currentProject())||(currentProject().sourceOnlyFreshExecution&&!workbenchLogicalPresentationState.logicalPanel?.logicalExecution.ownsCurrentSource())||panel.hasSourceEdits()||(currentProject().nativeSaveOnFirstUse&&!panel.hasNativeSourceContext()));
 async function primaryExecutionCommand() {
+  if (cleanupShell && !temporaryEditorRunning && !currentProject().waterLedger && !els.sourceEditor.readOnly && !els.sourceEditor.value.trim()) {
+    // 같은 말을 다시 할 때도 보이게 먼저 비운다.
+    els.sourceEditor.dataset.completionNotice = '';
+    document.dispatchEvent(new CustomEvent('ddn-completion-notice'));
+    els.sourceEditor.dataset.completionNotice = uiMessage('work.run.empty');
+    document.dispatchEvent(new CustomEvent('ddn-completion-notice'));
+    els.sourceEditor.focus({ preventScroll: true });
+    return false;
+  }
   if(currentProject().waterLedger) return waterLedger?.run() ?? false;
   if(cleanupShell&&temporaryEditorRunning){temporaryEditorRun.cancel();renderExecutionControls();cleanupShell.refresh();return false;}
-  if(useTransportInput()&&currentProject().logicalInput&&workbenchLogicalPresentationState.logicalPanel&&logicalEditorSourceSnapshot()){
+  if (cleanupShell) notePlainTextName();
+  if(workCopies&&!state.runtimeBusy&&state.runtimeStatus!=='running'&&!workbenchLogicalPresentationState.logicalPanel?.logicalExecution.status().running
+    &&!await workCopies.before('run'))return false;
+  if(useTransportInput()&&currentProject().logicalInput&&workbenchLogicalPresentationState.logicalPanel&&(logicalEditorSourceSnapshot()||usesOpenInputSource())){
     const logical=workbenchLogicalPresentationState.logicalPanel.logicalExecution;
     if(logical.status().busy)return false;
-    if(!logical.ownsCurrentSource())await selectProjectInputContract(currentProject());
+    inputStartFailure=null;inputAttempt=inputAttemptKey();
+    try{if(!logical.ownsCurrentSource())await selectProjectInputContract(currentProject());}
+    catch(error){inputStartFailure={project:currentProject().id,message:String(error?.message??error)};renderExecutionControls();cleanupShell?.refresh();return false;}
     return logical.command('primary');
   }
   const logical=workbenchLogicalPresentationState.logicalPanel?.logicalExecution;
@@ -1094,7 +1304,7 @@ async function primaryExecutionCommand() {
       }
     }
     // Other editor-local execution retains its existing A/B/C isolation.
-    if(!selectedNativeSource&&(pngProductHost?.state().hasInput||currentProject().directDdnWork||isPortableJ1Tree(currentProject())||(currentProject().sourceOnlyFreshExecution&&!workbenchLogicalPresentationState.logicalPanel?.logicalExecution.ownsCurrentSource())||panel.hasSourceEdits()||(currentProject().nativeSaveOnFirstUse&&!panel.hasNativeSourceContext()))){
+    if(!selectedNativeSource&&usesEditorRun(panel)){
       const lessonRun = sourceMatchesOpenedProject() ? currentProject().lessonRun : null;
       const count = currentLessonMadiLimit() ?? temporaryEditorRun.readRequestedMadi();
       const view = lessonRun?.view ?? temporaryRunRoot.querySelector('[data-temp="view"]').value;
@@ -1109,9 +1319,10 @@ async function primaryExecutionCommand() {
     try{await saveProjectSnapshot();}catch{return false;}
   }
   if (workbenchLogicalPresentationState.logicalPanel && (workbenchLogicalPresentationState.logicalPanel.logicalExecution.ownsCurrentSource() || workbenchLogicalPresentationState.logicalPanel.logicalExecution.status().started)) return workbenchLogicalPresentationState.logicalPanel.logicalExecution.command('primary');
+  if (state.executionLifecycle.status === EXECUTION_STATES.HISTORY_READONLY && !moveTowardLatest(true)) return false;
   const policy = executionControlPolicy(state.executionLifecycle, executionLifecycleContext());
   if (policy.canPause) return pauseRun();
-  if (policy.canResume && !activeRunSourceChanged()) return resumeRun();
+  if (policy.canResume && !activeRunSourceChanged() && !setupMovedSinceRun()) return resumeRun();
   if (policy.canResume && !await stopRun()) return false;
   return startRun();
 }
@@ -1599,6 +1810,9 @@ function logicalInputRequired(code, message) {
 }
 let space3RunNotice = null;
 function pushDiagnostic(code, message, severity = "warning") {
+  if (severity === 'error' && state.executionLifecycle.status === 'failed' && state.executionLifecycle.reason === 'prepare_failed') {
+    startFailure = { projectId: state.projectId, source: els.sourceEditor.value, code, message: String(message) };
+  }
   if (logicalInputRequired(code, message)) {
     message += "\n이 원문은 논리 행동 입력이 필요합니다. 아래 ‘알파2 논리 입력 실행’에서 입력 계약을 선택하고 ‘현재 원문으로 새로 시작’을 누르세요.";
     const panel = document.querySelector('#logical-input-panel');
@@ -1655,7 +1869,7 @@ function blocksReadOnlyFirstFrame() {
   return true;
 }
 
-const { clearFailedExecutionOutput, startRun:executeStartRun, commitNextLiveStep, stepForward, pauseRun, resumeRun, stopRun, backOneMadi, branchFromCursor } = createExecutionController({ activeFrame, activeRun, activeRuntimeSourceText, activeSourceText, alpha2HostPacing, appendFrame, applyExecutionEvent, applyRunRecipeToWasm, assertExecutionGeneration, beginCommittedLiveStep, buildCurrentProjectRunEvidence, buildFrame, buildRunId, cancelLivePump, clearDiagnostics, createServerRunArchive:archiveRunWithComparisonContext, currentProject, currentVirtualProjectSource, els, EXECUTION_EVENTS, EXECUTION_STATES, executionControlPolicy, executionGenerationIsCurrent, executionLifecycleContext, finalizeActiveRun, finalizeFailedRunArchive, finalizeRunRecord, inputSnapshotRequestBinding, livePumpToken, livePumpTokenIsCurrent, localProjectEntryPath, logicalInputRequired, makeSnapshot, markCurrentProjectExecutionStale, openProgressiveDialog, persistRunCheckpoint, prepareCurrentProjectLink, projectDiagnosticFromError, projectExecutionPlanFromPrepared, pushDiagnostic, queuedInputBindingValid, readStateHash, recipeHash, recordVerifiedProjectLockTrust, refreshAuthoritativeSourceReadiness, refreshGeneratedProjectLockForRun, readSourceAdmissionContext, renderSourceAdmission:()=>{renderRunMetadata(currentProject());renderExecutionControls();}, renderAll, requireParsedExecutionModeDecision, resetLivePumpMetricsForRun, runReachedDone, runtimeBridge, scheduleLivePump, sha256HexUtf8, sharedRunSummaryBindingValid, SOURCE_READINESS_DIAGNOSTIC_CODE, sourceReadinessRunOutcome, stableHash, state, stepWithHostStop, virtualProjectSourceHash, workbenchAuthoredPanelAccess, workbenchHostExecutionState, workbenchSourceProfile, blocksReadOnlyFirstFrame });
+const { clearFailedExecutionOutput, startRun:executeStartRun, commitNextLiveStep, stepForward:executeStepForward, pauseRun, resumeRun, stopRun, backOneMadi, branchFromCursor } = createExecutionController({ activeFrame, activeRun, activeRuntimeSourceText, activeSourceText, alpha2HostPacing, appendFrame, applyExecutionEvent, applyRunRecipeToWasm, assertExecutionGeneration, beginCommittedLiveStep, buildCurrentProjectRunEvidence, buildFrame, buildRunId, cancelLivePump, clearDiagnostics, createServerRunArchive:archiveRunWithComparisonContext, currentProject, currentVirtualProjectSource, els, EXECUTION_EVENTS, EXECUTION_STATES, executionControlPolicy, executionGenerationIsCurrent, executionLifecycleContext, finalizeActiveRun, finalizeFailedRunArchive, finalizeRunRecord, inputSnapshotRequestBinding, livePumpToken, livePumpTokenIsCurrent, localProjectEntryPath, logicalInputRequired, makeSnapshot, markCurrentProjectExecutionStale, openProgressiveDialog, persistRunCheckpoint, prepareCurrentProjectLink, projectDiagnosticFromError, projectExecutionPlanFromPrepared, pushDiagnostic, queuedInputBindingValid, readStateHash, recipeHash, recordVerifiedProjectLockTrust, refreshAuthoritativeSourceReadiness, refreshGeneratedProjectLockForRun, readSourceAdmissionContext, renderSourceAdmission:()=>{renderRunMetadata(currentProject());renderExecutionControls();}, renderAll, requireParsedExecutionModeDecision, resetLivePumpMetricsForRun, runReachedDone, runtimeBridge, scheduleLivePump, sha256HexUtf8, sharedRunSummaryBindingValid, SOURCE_READINESS_DIAGNOSTIC_CODE, sourceReadinessRunOutcome, stableHash, state, stepWithHostStop, virtualProjectSourceHash, workbenchAuthoredPanelAccess, workbenchHostExecutionState, workbenchSourceProfile, blocksReadOnlyFirstFrame });
 
 const { captureRuntimeStorageContext, restoredRuntimeCandidate, saveCurrentRuntimeProject, reopenCurrentRuntimeProject, exportCurrentRuntimeProject } = createRuntimePersistence({ activeFrame, activeRun, activeRunSourceChanged, alpha2HostPacing, buildFrame, buildRunId, commitRuntimeProject, currentProject, currentVirtualProjectSource, drawPreview, EXECUTION_EVENTS, hostBridge, loadRuntimeProject, nativeSourceAvailable, nativeSourceRequest, newRuntimeRevisionHex, projectExecutionPlanFromPrepared, readStateHash, recipeHash, renderAll, runtimeBridge, runtimeStorageRecord, state, syncExecutionLifecycleCompatibility, transitionExecutionLifecycle, virtualProjectSourceHash, workbenchAuthoredPanelAccess, workbenchHostExecutionState, workbenchLogicalPresentationState, workbenchSourceProfile });
 
@@ -1677,13 +1891,30 @@ window.addEventListener('pagehide',()=>workerInitializationUi.dispose(),{once:tr
 async function startRun(options) {
   if(state.projectLoadError||state.runtimeBusy||state.sourceAnalysisInFlight)return false;
   if(workerInitializationUi&&!await workerInitializationUi.beforeExplicitRun())return false;
-  return executeStartRun(options);
+  const model=state.projectControls;
+  if(shownSetupControls(currentProject())){
+    state.recipeVersion+=1;
+    state.pendingRecipe=buildSetupRecipe(model,model.control_values);
+  }
+  const moves=setupMoves;
+  const started=await executeStartRun(options);
+  // A started run puts the sliders back to the source values. Show the values it used.
+  const used=activeRun()?.setup?.values;
+  if(started&&used&&state.projectControls===model&&model.project_id===state.projectId){
+    // A slider moved while the run was starting keeps its new value for the next run.
+    model.control_values={...model.control_values,...used,...(setupMoves===moves?null:Object.fromEntries([...els.setupControlList.querySelectorAll('input[data-control-name]')].map(input=>[input.dataset.controlName,input.valueAsNumber])))};
+    movedSetupEpoch=coCreationEditEpoch;
+    renderAll();
+  }
+  return started;
 }
 
 function renderAll() {
   // Publish the current editor source before any observer reads strict context.
   const project = currentProject();
   renderSource(project);
+  if (plainTextNotice && (plainTextNotice.project !== project.id || plainTextNotice.source !== els.sourceEditor.value)) clearPlainTextNotice();
+  syncLivePastResult();
   refreshOwnedSourceMenu();
   pngProductHost?.contextChanged();
   syncPngSelector();
@@ -1782,7 +2013,7 @@ async function selectProjectInputContract(project) {
   await workbenchLogicalPresentationState.logicalPanel.logicalExecution.selectContract({bindingJson,actionsJson,capacity:project.logicalInput.capacity,reveal:false});
 }
 
-async function selectProject(projectId, { preserveServerSession = false, selectedFilePath = "", deferFirstCourseAnalysis = false } = {}) {
+async function selectProject(projectId, { preserveServerSession = false, selectedFilePath = "", deferFirstCourseAnalysis = false, copied = false } = {}) {
   // Only built-in lesson metadata may open a document. Imported projects do
   // not obtain navigation behavior, and the active execution remains intact.
   const documentLesson = FIRST_STEPS_PROJECTS.find(item => item.id === projectId && item.documentOnly === true);
@@ -1792,6 +2023,7 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
     window.open(target.href, "_blank", "noopener");
     return;
   }
+  if(!copied&&workCopies&&projectId!==state.projectId&&!await workCopies.before('open'))return;
   if(projectId!==state.projectId){
     temporaryEditorRun?.retireForContextChange();
     invalidateCoCreation('context');
@@ -1818,7 +2050,9 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
       pushDiagnostic("E_RUN_ARCHIVE_FINALIZE_FAILED", String(archiveErr?.message ?? archiveErr), "error");
     }
     notebookHost?.invalidate();
+    const changed = state.projectId !== project.id;
     state.projectId = project.id;
+    if (changed) document.dispatchEvent(new CustomEvent('ddn-project-changed'));
     clearDiagnostics();
     state.projectControlsGeneration += 1;
     state.projectControls = emptyProjectControlModel(project.id, "loading");
@@ -1866,7 +2100,6 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
     state.persistenceStatus = null;
     state.lastPortableExport = null;
     state.portableMetadataDraft = metadataDraftFromProject(project);
-    editedLessonName = "";
     if (!preserveServerSession) {
       state.capabilitySession = null;
       clearWorkbenchCapabilitySession();
@@ -2428,6 +2661,12 @@ async function requestProjectEdit(operation) {
 }
 
 async function applyVirtualProjectSource(source, { rememberUndo = true } = {}) {
+  if(workCopies){
+    // 묻거나 남기는 동안 원문이 바뀌었으면, 앞서 세운 계획으로 덮지 않는다.
+    const planned=()=>JSON.stringify([state.projectId,state.projectEditGeneration,[...state.fileTexts]]),before=planned();
+    if(!await workCopies.before('change'))throw new Error(uiMessage('copies.stopped'));
+    if(planned()!==before)throw new Error(uiMessage('copies.changed'));
+  }
   invalidateCoCreation();
   const currentProjectValue=currentProject();
   const authored=Boolean(currentProjectValue.authoredArtifact?.source_snapshot?.root_path);
@@ -3194,6 +3433,8 @@ async function openProjectFromServerSession() {
 
 function openProgressiveDialog(dialog) {
   const menu = document.querySelector("[data-testid='project-more-menu']");
+  // 누른 단추는 더보기가 닫히면 사라진다. 창을 닫을 때 돌아올 자리로 더보기를 남긴다.
+  if (menu?.open && menu.contains(document.activeElement)) menu.querySelector('summary')?.focus();
   if (menu) menu.open = false;
   if (dialog && !dialog.open) dialog.showModal();
 }
@@ -3264,7 +3505,9 @@ const authoredProjectPanel = installAuthoredProjectPanel({
       files=projected.files.map(file=>({path:file.path,role:file.role,fallback:file.utf8_text}));
     }else files=snapshot.files.map(file=>({path:file.path,role:'main',fallback:file.text}));
     const project={id,title,kind:'내 작업',summary:'명시 정체를 가진 원문입니다. 등록한 보개짜임은 저장된 정체로 실행합니다.',tags:['내 작업'],primaryView:'line',viewGrade:'output-only',viewPolicy:{primary:'원문 결과',side:'',overlay:'',magnifier:''},sourceProfileIdentity:artifact.source_profile,files,authoredArtifact:artifact,sourceOnlyFreshExecution:projectContext.sourceOnlyFreshExecution===true};
-    if(projectContext.logicalInput) {project.logicalInput={...projectContext.logicalInput};}
+    // A saved edit of the same work keeps its input contract, like its title.
+    const logicalInput=projectContext.logicalInput??previous?.logicalInput;
+    if(logicalInput) {project.logicalInput={...logicalInput};}
     if(snapshot.root_path) project.portableSnapshot={source_profile_identity:artifact.source_profile,local_package_payload:{kind:'seamgrim.local_project_tree.v0',root_path:snapshot.root_path,entry_path:snapshot.entry_path,files:files.map(file=>({path:file.path,role:file.role,utf8_text:file.fallback}))}};
     workbenchProjectRegistryState.receivedPortableProjects=[project,...workbenchProjectRegistryState.receivedPortableProjects.filter(row=>row.id!==id)];
     // An acknowledged update of this same work must not navigate from the
@@ -3320,9 +3563,6 @@ document.querySelector("[data-testid='project-save']")?.addEventListener("click"
   if (state.persistenceOperation?.phase === "saving") return;
   saveProjectSnapshot({allowBrowserDownload:true}).catch(() => renderAll());
 });
-document.querySelector("[data-testid='project-reopen']")?.addEventListener("click", () => {
-  reopenProjectSnapshot().catch(() => renderAll());
-});
 document.addEventListener("click", (event) => {
   const target = event.target?.nodeType === Node.TEXT_NODE ? event.target.parentElement : event.target;
   if (!target?.closest?.("[data-testid='portable-project-export']")) return;
@@ -3338,12 +3578,26 @@ els.portableImport?.addEventListener("click", () => {
 const sourceFileInput=document.querySelector('[data-testid="source-file-input"]');
 const japaneseFileProfile = 'v1-core-v25-ja-base-r1';
 let sourceFileProfile = SOURCE_ANALYSIS_PROFILE_IDENTITY;
-function openSourceFile(profile) {
-  sourceFileProfile = profile;
-  sourceFileInput.click();
-}
-document.querySelector('[data-testid="source-file-open"]')?.addEventListener('click', () => openSourceFile(SOURCE_ANALYSIS_PROFILE_IDENTITY));
-document.querySelector('[data-testid="source-file-open-j1"]')?.addEventListener('click', () => openSourceFile(japaneseFileProfile));
+document.addEventListener('ddn-water-file-failed', event => { pushDiagnostic('E_SOURCE_FILE_OPEN', event.detail, 'error'); renderAll(); tellNotOpened(event.detail); });
+mountOpenAnyFile({
+  opener: document.querySelector('[data-testid="source-file-open"]'),
+  openSource: (language, hand) => {
+    sourceFileProfile = language === 'ja' ? japaneseFileProfile : SOURCE_ANALYSIS_PROFILE_IDENTITY;
+    hand(sourceFileInput);
+  },
+  openMany: () => { ddnWorkOpen.open(); return document.querySelector('[data-testid="ddn-work-open"] [data-work="input"]'); },
+  openShelfFile: async file => {
+    const row = await importShelfFile(file);
+    await openStandaloneSource(row.name, row.snapshot, id => rememberShelfRow(id, row));
+  },
+  openCopyFile: file => workCopies.openFile(file),
+  waterInput: () => document.querySelector('[data-water-file-input="reopen"]'),
+  projectInput: els.portableImportInput,
+  fail: error => {
+    const text = error.copyCode ? uiMessage('copies.fileBroken') : String(error?.message ?? error);
+    pushDiagnostic('E_SOURCE_FILE_OPEN', text, 'error'); renderAll(); tellNotOpened(text);
+  },
+});
 function downloadCurrentSource() {
   const c=coCreationAdapter.read();
   const name=c.documentId.split(/[\\/]/u).at(-1);
@@ -3402,7 +3656,7 @@ const ddnWorkOpen=installDdnWorkOpen({bridge:runtimeBridge,
     if(JSON.stringify(coCreationAdapter.read())!==expected)throw Error('작품·원문이 바뀌어 열기를 취소했습니다.');
     const id=`opened_v25_work_${Date.now().toString(36)}_${++sourceFileRequest}`;
     const files=projected.files.map(f=>({path:f.path,role:f.role,fallback:f.utf8_text}));
-    const project={...buildOneFileProject(' '),id,title:projected.root_path,kind:'직접 연 DDN 작품',directDdnWork:true,
+    const project={...buildOneFileProject(' '),id,title:opened.folder||projected.root_path,kind:'직접 연 DDN 작품',directDdnWork:true,
       summary:'선택한 DDN 원문을 공통 검사기로 확인했습니다. 열기만으로 실행·저장하지 않습니다.',files,
       sourceProfileIdentity:opened.profile,directDdnArtifactText:opened.artifactText??null,
       portableSnapshot:{source_profile_identity:opened.profile,local_package_payload:{
@@ -3426,7 +3680,7 @@ els.portableImportInput?.addEventListener("change", async () => {
     }
   }catch(error) {
     els.portableImportInput.value='';
-    pushDiagnostic('E_PROJECT_IMPORT',sourceStorageErrorMessage(error),'error');renderAll();return;
+    const text=sourceStorageErrorMessage(error);pushDiagnostic('E_PROJECT_IMPORT',text,'error');renderAll();tellNotOpened(text);return;
   }
   openProgressiveDialog(els.portableDialog);
   previewPortableProjectFile(file).catch(() => renderAll());
@@ -4019,9 +4273,14 @@ multilangOpenButton.addEventListener('click',()=>{
 });
 document.querySelector('[data-testid="multilang-close"]').addEventListener('click',()=>multilangDialog.close());
 window.addEventListener('pagehide',()=>multilangHost.dispose(),{once:true});
+let logicalPictureShown = false;
 workbenchLogicalPresentationState.logicalPanel = createLogicalPresentationPanel({ installLogicalInputPanel, activeSourceText, workbenchAuthoredPanelAccess, nativeSourceAvailable, nativeSourceRequest, renderExecutionControls:()=>{
     renderExecutionControls();notifySelectedTableHost();
-    if (document.querySelector('[data-testid="course-play"]')?.hidden === false) cleanupShell?.refresh();
+    const hasPicture = Boolean(currentLogicalPresentation());
+    if (hasPicture !== logicalPictureShown || document.querySelector('[data-testid="course-play"]')?.hidden === false) {
+      logicalPictureShown = hasPicture;
+      cleanupShell?.refresh();
+    }
   }, els, workbenchLogicalPresentationState, state, renderViewPolicy, currentProject, drawPreview, renderSemanticObservations, createNativeProject, prepareLogicalEditorSource, logicalEditorSourceKey, prepareCoursePlay: () => selectProjectInputContract(currentProject()) });
 document.querySelector('[data-testid="logical-record-open"]').addEventListener('click', () => {
   const drawer = document.querySelector('[data-testid="logical-record-drawer"]');
@@ -4033,7 +4292,17 @@ document.querySelector('[data-testid="logical-record-close"]').addEventListener(
   if(workbenchLogicalPresentationState.logicalPanel?.logicalExecution.status().started)workbenchLogicalPresentationState.logicalPanel.logicalExecution.closeViewDialog(dialog);
   else dialog.close();
 });
-document.querySelector('[data-testid="project-files-open"]').addEventListener('click', () => openProgressiveDialog(document.querySelector('[data-testid="project-files-dialog"]')));
+document.querySelector('[data-testid="project-files-open"]').addEventListener('click', () => {
+  // 구조를 고칠 수 있는 것은 설치판에서 연 작품뿐이다(requestProjectEdit). 안 되는 단추를 켜 두지 않는다.
+  const editable = workbenchProjectRegistryState.nativeProjects.some(item => item.id === state.projectId);
+  const actions = document.querySelector('[data-testid="file-actions"]');
+  for (const id of ['file-add', 'module-add', 'gaji-bundle-open']) actions.querySelector(`[data-testid="${id}"]`).disabled = !editable;
+  let why = actions.querySelector('[data-testid="file-actions-why"]');
+  if (!why) { why = document.createElement('p'); why.dataset.testid = 'file-actions-why'; why.dataset.displayKey = 'files.add.installedOnly'; actions.append(why); }
+  why.textContent = uiMessage('files.add.installedOnly');
+  why.hidden = editable;
+  openProgressiveDialog(document.querySelector('[data-testid="project-files-dialog"]'));
+});
 document.querySelector('[data-testid="project-files-close"]').addEventListener('click', () => document.querySelector('[data-testid="project-files-dialog"]').close());
 
 document.querySelector('[data-testid="first-steps-input-contract"]').addEventListener('click',async()=>{
@@ -4137,6 +4406,16 @@ els.sourceEditor.closest('section')?.append(coCreationRoot);
 const temporaryRunRoot=document.createElement('details');
 temporaryRunRoot.style.cssText='margin:12px 0;padding:12px;border:1px solid var(--line,#ccc);max-width:100%;overflow-wrap:anywhere';
 document.querySelector('[data-testid="workbench-layout"]').after(temporaryRunRoot);
+// "편집판만 임시 실행"과 설정값 실행은 실행 단추를 거치지 않으므로 여기서 먼저 남긴다.
+let copiedForClick = null;
+document.addEventListener('click', async event => {
+  const action = event.target.closest?.('[data-temp="start"],[data-testid="inquiry-run"]');
+  if (!action || !workCopies || copiedForClick === action) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  if (action.disabled || !await workCopies.before('run')) return;
+  copiedForClick = action;
+  try { action.click(); } finally { copiedForClick = null; }
+}, true);
 document.querySelector('[data-testid="editor-run"]').onclick=()=>{
   temporaryRunRoot.open=true;
   temporaryRunRoot.querySelector('[data-temp="start"]').click();
@@ -4148,12 +4427,34 @@ document.querySelector('[data-testid="editor-run"]').onclick=()=>{
   // Mobile result navigation is performed by the shell after completion.
 };
 let oneRunControls = null;
+// The value shown on a setup slider is the value of the next run. A slider moved before
+// the source was edited is not used: the source then decides the value again.
+let movedSetupEpoch = null, setupMoves = 0;
+const shownSetupControls = project => {
+  const model = state.projectControls;
+  if (movedSetupEpoch !== coCreationEditEpoch || model?.project_id !== project.id || !model.controls?.length) return null;
+  return buildSetupRecipe(model, model.control_values)?.controls ?? null;
+};
+const changedSetupValues = controls => controls.filter(({ name, value }) =>
+  state.projectControls?.controls?.find(control => control.name === name)?.value !== value);
+els.setupControlList?.addEventListener('input', () => {
+  movedSetupEpoch = coCreationEditEpoch;
+  setupMoves += 1;
+  temporaryEditorRun?.contextChanged();
+  if (activeRun()) {
+    syncLivePastResult();
+    renderRunMetadata(currentProject());
+    renderExecutionControls();
+    cleanupShell?.refresh();
+  }
+});
 const readTemporaryEditorContext=()=>{
   const project=currentProject(),documentId=activeFile().path,source=state.fileTexts.get(documentId);
   if(typeof source!=='string'||coCreationDisplayText(source)!==els.sourceEditor.value)throw Error('화면과 실제 원문이 다릅니다.');
   if(state.nextInput&&!queuedInputBindingValid(state.nextInput,inputSnapshotRequestBinding(project,source)))throw Error('E_INPUT_SNAPSHOT_BINDING_REQUIRED');
   const projectSource=currentVirtualProjectSource(project);
   const recipe=state.pendingRecipe?.project_id===project.id&&state.pendingRecipe?.authoring_plan_hash===state.projectControls?.authoring_plan_hash?state.pendingRecipe:null;
+  const controls = oneRunControls ?? shownSetupControls(project) ?? recipe?.controls ?? [];
   const panel = workbenchAuthoredPanelAccess.current;
   const nominalSourceArtifactText = panel.getNominalSourceArtifact();
   const registeredSourceArtifactText = workbenchSourceProfile(project)==='v1-core-v25-ja-base-r1'
@@ -4167,8 +4468,9 @@ const readTemporaryEditorContext=()=>{
     registeredProjectArtifactText:registeredSourceArtifactText?panel.getArtifactText():'',
     projectArtifactText:savedProjectArtifactText||(project.directDdnArtifactText??(project.sourceOnlyFreshExecution&&project.authoredArtifact?.source_snapshot?.root_path?JSON.stringify(project.authoredArtifact):null)),
     revision:JSON.stringify([coCreationEditEpoch,project.id,documentId,source,projectSource,nominalSourceArtifactText]),
+    setupValues:JSON.stringify(changedSetupValues(controls)),
     initialInput:state.nextInput?{keys:state.nextInput.keys,lastKey:state.nextInput.lastKey,px:state.nextInput.px,py:state.nextInput.py,dt:state.nextInput.dt,dtText:state.nextInput.dtText}:null,
-    controls:oneRunControls??recipe?.controls??[],bogaeEntry:document.querySelector('[data-testid="bogae-entry"]').value.trim(),
+    controls,bogaeEntry:document.querySelector('[data-testid="bogae-entry"]').value.trim(),
     running:Boolean(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running')};
   captured.binaryInput=pngProductHost?.captureFor(captured)??null;return captured;
 };
@@ -4187,9 +4489,17 @@ modelCompareOpen.onclick=()=>{
 };
 let showCourseOutput = () => {};
 let showInquiry = () => {};
+let showEventCompare = () => {};
+let showMotion = () => {};
+let showTestimony = () => {};
 temporaryEditorRun=mountTemporaryEditorRun(temporaryRunRoot,{readCourseLimit:currentLessonMadiLimit,onChanged:record=>{
+  if (record && pastResultIsLive) placePastResult(false);
+  copyResults.observe(record);
   showCourseOutput(record);
   showInquiry(record);
+  showEventCompare(record);
+  showMotion(record);
+  showTestimony(record);
   const stopNotice = document.querySelector('[data-testid="temporary-stop-notice"]');
   stopNotice.textContent = record?.currentEditorDifferent ? '' : record?.watchdogNotice ?? '';
   stopNotice.hidden = !stopNotice.textContent;
@@ -4222,11 +4532,21 @@ temporaryEditorRun=mountTemporaryEditorRun(temporaryRunRoot,{readCourseLimit:cur
 },readContext:readTemporaryEditorContext});
 showCourseOutput = mountCourseOutputView(temporaryRunRoot);
 showInquiry = mountInquiryComparison(temporaryRunRoot);
+showTestimony = withViewSwitch(temporaryRunRoot, 'testimony-view', mountTestimonyView(temporaryRunRoot));
+showMotion = withViewSwitch(temporaryRunRoot, 'motion-view', mountMotionView(temporaryRunRoot));
+showEventCompare = withViewSwitch(temporaryRunRoot, 'event-compare', mountEventCompare(temporaryRunRoot));
 document.querySelector('[data-testid="workbench-layout"]').before(els.setupControls);
 document.querySelector('[data-testid="inquiry-run"]').addEventListener('click', async event => {
   const action = event.currentTarget;
   const model = state.projectControls;
   if (action.disabled || temporaryEditorRunning || model.project_id !== state.projectId || !model.controls.length) return;
+  if (activeRun()?.frames?.length || !usesEditorRun(workbenchAuthoredPanelAccess.current)) {
+    if (state.runtimeBusy || state.runtimeStatus === 'running') return;
+    movedSetupEpoch = coCreationEditEpoch;
+    if (executionControlPolicy(state.executionLifecycle, executionLifecycleContext()).canResume) await stopRun();
+    await startRun();
+    return;
+  }
   const values = Object.fromEntries([...els.setupControlList.querySelectorAll('input[data-control-name]')]
     .map(input => [input.dataset.controlName, input.valueAsNumber]));
   const recipe = buildSetupRecipe(model, values);
@@ -4247,16 +4567,21 @@ document.querySelector('[data-testid="inquiry-run"]').addEventListener('click', 
     action.disabled = false;
   }
 });
+mountSaveMenu({ readFile: () => ({ name: activeFile().path.split('/').at(-1), count: currentProject().files.length }) });
 mountWorkShare(() => {
   const project = currentProject();
   if (project.files.length !== 1 || project.directDdnArtifactText || project.authoredArtifact) {
-    throw new Error("한 파일로 실행하는 v25 원문만 링크로 나눌 수 있습니다.");
+    throw new Error(uiMessage('share.oneFile'));
   }
   const context = coCreationAdapter.read();
-  return { key: context.revision, payload: { source: context.source, path: context.documentId,
+  return { key: context.revision, payload: { source: context.source,
+    path: project.id.startsWith('새작품_') ? sourceDownloadName(context.documentId, project) : context.documentId,
     profile: workbenchSourceProfile(project) } };
 });
 temporaryRunRoot.querySelector('[data-temp="status"]').after(modelCompareOpen);
+temporaryRunRoot.querySelector('[data-temp="madi-bar"]').before(pastResult.panel);
+temporaryRunRoot.addEventListener('ddn-shown-madi', event => pastResult.show(event.detail));
+temporaryRunRoot.addEventListener('ddn-view-madi', event => pastResult.look(event.detail));
 window.addEventListener('pagehide',()=>{currentModelComparison.dispose();completedSceneHost.clear();temporaryEditorRun.dispose();},{once:true});
 const pngRoot=document.createElement('details');pngRoot.dataset.testid='png-product-host';
 const pngSummary=document.createElement('summary');pngSummary.dataset.displayKey='work.view.raw';pngSummary.textContent=uiMessage('work.view.raw');pngRoot.append(pngSummary);pngRoot.style.cssText='flex:0 1 auto;min-height:0;max-height:60%;overflow:auto;padding:8px;box-sizing:border-box';document.querySelector('[data-testid="bogae-panel"]').append(pngRoot);
@@ -4393,12 +4718,17 @@ function currentTemporaryExecutionDiagnostics() {
   return [{...diagnostic,path,span:{...span,encoding:'utf-8-byte'},severity:'error'}];
 }
 
+function currentShelfState() {
+  const kept = shelfState(state.projectId, currentProject().files.map(file => ({ path: file.path, source: state.fileTexts.get(file.path) ?? '' })));
+  return kept && { same: kept.same, time: shelfTime(kept.at, document.documentElement.lang || 'ko') };
+}
+
 // WO17 common shell; dedicated producers/math components keep their ownership.
 const requestedLesson = new URLSearchParams(location.search).get("lesson");
 cleanupShell=installWorkbenchCleanup({
  openLessonOnStartup: customLearningStart || requestedLesson === state.projectId
    && FIRST_STEPS_PROJECTS.some(lesson => lesson.id === requestedLesson && !lesson.documentOnly),
- read:()=>({project:state.projectId,editGeneration:state.projectEditGeneration,sourceRevision:state.completionDocumentVersion,courseLimit:currentLessonMadiLimit(),lessonGoal:sourceMatchesOpenedProject()&&FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)?currentProject().summary:'',sourceDescription:(!FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)||currentPortableMetadata().summary!==currentProject().summary)?currentPortableMetadata().summary:'',title:currentWorkTitle(),fileName:sourceDownloadName(activeFile().path),path:activeFile().path,mode:state.mode,diagnostics:[...((state.projectLoadError||activeRun()&&!activeRunSourceChanged())?state.diagnostics:
+ read:()=>({project:state.projectId,editGeneration:state.projectEditGeneration,sourceRevision:state.completionDocumentVersion,courseLimit:currentLessonMadiLimit(),lessonEdited:!sourceMatchesOpenedProject(),lessonGoal:FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)?currentProject().summary:'',sourceDescription:(!FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)||currentPortableMetadata().summary!==currentProject().summary)?currentPortableMetadata().summary:'',shelf:currentShelfState(),title:currentWorkTitle(),fileName:sourceDownloadName(activeFile().path),path:activeFile().path,mode:state.mode,diagnostics:[...((state.projectLoadError||activeRun()&&!activeRunSourceChanged())?state.diagnostics:
    currentFailedRunDiagnostics().length ? currentFailedRunDiagnostics() :
    space3RunNotice?.projectId===state.projectId&&space3RunNotice.sourceHash
      &&space3RunNotice.sourceHash===currentVirtualProjectSourceHash()&&state.diagnostics.includes(space3RunNotice.diagnostic)
@@ -4407,9 +4737,9 @@ cleanupShell=installWorkbenchCleanup({
  openDdnWork:()=>ddnWorkOpen.open(),
  projects:allProjects,lanes:()=>({learning:FIRST_STEPS_PROJECTS.map(p=>p.id),examples:PROJECTS.map(p=>p.id)}),
  openProject:projectId=>selectProject(projectId,{deferFirstCourseAnalysis:!state.capabilitySession?.project_id}),
- newProject:async()=>{const project={...buildOneFileProject(' '),id:`새작품_${Date.now()}`,title:nextScreenWorkName(),summary:'원문을 쓰고 실행해 보세요.',
+ newProject:async()=>{if(workCopies&&!await workCopies.before('open'))return;const project={...buildOneFileProject(' '),id:`새작품_${Date.now()}`,title:nextScreenWorkName(),summary:'원문을 쓰고 실행해 보세요.',
    files:[{path:'새작품.또니',role:'main',fallback:''}],viewGrade:'source-only',sourceProfileIdentity:SOURCE_ANALYSIS_PROFILE_IDENTITY};
-   workbenchProjectRegistryState.customOneFileProject=project;await selectProject(project.id);},
+   workbenchProjectRegistryState.customOneFileProject=project;await selectProject(project.id,{copied:true});},
  readSavedLocator:()=>{const panel=workbenchAuthoredPanelAccess.current;
    if(panel.hasNativeSourceContext()){try{const locator=panel.getNativeSourceLocator(),id=JSON.parse(locator).native_source_project_id;
      const row=readMyWorkIndex().find(r=>r.project_id===id&&r.origin_kind==='native_source');if(row)return {kind:'native_source',id};}catch{}}
@@ -4466,22 +4796,77 @@ sourceMobile.addEventListener('change', syncSourceViewport);
 sourceViewport?.addEventListener('resize', syncSourceViewport);
 
 window.addEventListener('pagehide',()=>cleanupShell.dispose(),{once:true});
-mountLearningFlow({
+let openStandaloneSource = null;
+mountMyWorks({ newWork: () => document.querySelector('[data-testid="cleanup-new"]').click() });
+mountContinueEdit({
+  // 여러 파일 작품은 뿌리를 알 수 없어 이 줄로 열지 않는다.
+  pending: () => { const ids = allProjects().map(project => project.id);
+    return editRecoveryGuard.pendingWorks(ids).filter(work => ids.includes(work.project_id) || work.files.length === 1); },
+  titleOf: id => allProjects().find(project => project.id === id)?.title ?? '',
+  openKnown: id => selectProject(id),
+  openSource: (title, snapshot) => openStandaloneSource(title, snapshot),
+  restore: () => editRecoveryGuard.restore(),
+  showWork: () => cleanupShell.showWork(),
+});
+let gajiPicker;
+document.querySelector('[data-testid="gaji-picker-open"]')?.addEventListener('click', async () => {
+  try {
+    if (!gajiPicker) {
+      const { createGajiPicker } = await import('./gaji_picker.mjs');
+      gajiPicker ??= createGajiPicker({
+        bridge: runtimeBridge,
+        read: () => {
+          const project = currentProject(), path = localProjectEntryPath(project), source = currentVirtualProjectSource(project);
+          return { title: currentWorkTitle(project), korean: workbenchSourceProfile(project) === 'v1-core-v25',
+            source: source?.root_path ? source : null, path, text: state.fileTexts.get(path) ?? '' };
+        },
+        open: async (title, source) => {
+          if (state.runtimeBusy || temporaryEditorRunning || state.livePump?.in_flight || state.runtimeStatus === 'running') throw new Error(uiMessage('shelf.restore.running'));
+          if (!await workCopies.before('open')) return false;
+          await openStandaloneSource(title, { profile: 'v1-core-v25', root: source.root_path, entry: source.entry_path,
+            files: source.files.map(file => ({ path: file.path, role: file.role, source: file.utf8_text })) });
+          return true;
+        },
+      });
+    }
+    await gajiPicker.show();
+  } catch (error) { const text = String(error?.message ?? error); pushDiagnostic('E_GAJI_PICKER', text, 'error'); renderAll(); tellNotOpened(text); }
+});
+let openStoredWork;
+workCopies = createWorkCopies({ noteCopy: copyResults.noteCopy, describe: copyResults.describe, readWork: readWorkForCopy, openWork: (...work) => openStoredWork(...work) });
+workCopies.mount(document.querySelector('[data-testid="save-menu-actions"]'));
+mountLearningFlow({ drafts: editRecoveryGuard,
+  workCopies,
   firstCourseOpened: directFirstCourse && state.projectId === firstCourseProjectId
     && state.fileTexts.get(state.activeFilePath) === firstCourseOriginals.get(firstCourseProjectId),
   readEditable: () => !els.sourceEditor.readOnly && !els.sourceEditor.disabled,
   readCurrent: () => {
     const project = currentProject();
-    return { title: currentWorkTitle(project), snapshot: {
+    return { id: project.id, title: currentWorkTitle(project), snapshot: {
       profile: workbenchSourceProfile(project), entry: localProjectEntryPath(project),
       root: currentVirtualProjectSource(project)?.root_path ?? '',
       files: project.files.map(file => ({ path: file.path, role: file.role, source: state.fileTexts.get(file.path) })),
     }};
   },
-  openWork: async (title, snapshot) => {
+  reopenSaved: async () => {
+    try { return Boolean(await reopenProjectSnapshot()); }
+    catch (error) { renderAll(); throw error; }
+  },
+  replaceFiles: files => {
+    if (state.runtimeBusy || temporaryEditorRunning || state.livePump?.in_flight || state.runtimeStatus === 'running')
+      throw new Error(uiMessage('shelf.restore.running'));
+    for (const file of files) state.fileTexts.set(file.path, file.source);
+    state.completionDocumentVersion += 1; state.completionGeneration += 1; closeCompletionPopup();
+    markCurrentProjectExecutionStale('shelf_restored'); state.lastPortableExport = null;
+    syncNativeProjectFromState(); renderAll();
+    editRecoveryGuard.saveEditor(activeFile().path, state.fileTexts.get(activeFile().path));
+    temporaryEditorRun?.contextChanged?.();
+  },
+  openWork: openStandaloneSource = openStoredWork = async (title, snapshot, opening) => {
     const { entry, files, profile, root } = snapshot;
     const id = 'learning_shelf_' + crypto.randomUUID();
-    const project = { ...buildOneFileProject(' '), id, title, kind: '한 파일 또는 여러 원문',
+    await opening?.(id);
+    const project = { ...buildOneFileProject(' '), id, title, summary: '', kind: '한 파일 또는 여러 원문',
       sourceOnlyFreshExecution: true, directDdnWork: true, sourceProfileIdentity: profile,
       nativeStandaloneSource: files.length === 1,
       files: files.map(file => ({ path: file.path, role: file.role, fallback: file.source })),
@@ -4539,8 +4924,12 @@ waterLedger=mountWaterLedger({layout:document.querySelector('[data-testid="workb
   const project=currentProject();if(!project.waterLedger||state.runtimeBusy||state.projectLoadError)return null;
   const request=currentVirtualProjectSource(project);return request?{id:project.id,request}:null;
 },openProject:name=>openWaterLedger(name).catch(error=>pushDiagnostic('E_WATERLEDGER_OPEN',String(error.message??error),'error')),openFile:path=>selectFile(path),readPageContext:()=>JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]),openRestored:request=>{if(editRecoveryGuard.hasPendingEdit()&&!window.confirm('저장하지 않은 편집이 있습니다. 저장본을 열까요?'))return false;return installWaterLedger('저장본',request);}});
+const showEventCompareStyle=document.createElement('link');showEventCompareStyle.rel='stylesheet';showEventCompareStyle.href=new URL('./bogae/event_compare/event_compare.css',import.meta.url);document.head.append(showEventCompareStyle);
+const showMotionStyle=document.createElement('link');showMotionStyle.rel='stylesheet';showMotionStyle.href=new URL('./bogae/motion_view/motion_view.css',import.meta.url);document.head.append(showMotionStyle);
+const showTestimonyStyle=document.createElement('link');showTestimonyStyle.rel='stylesheet';showTestimonyStyle.href=new URL('./bogae/testimony_view/testimony_view.css',import.meta.url);document.head.append(showTestimonyStyle);
 const waterStyle=document.createElement('link');waterStyle.rel='stylesheet';waterStyle.href=new URL('./waterledger.css',import.meta.url);document.head.append(waterStyle);
 const waterLedgerDirect=new URLSearchParams(location.search).get('waterledger');
 if(waterLedgerDirect)await openWaterLedger(waterLedgerDirect);
 
+mountFullView({ panel: document.querySelector('[data-testid="bogae-panel"]'), canvas: els.canvas, readTitle: () => document.querySelector('[data-testid="cleanup-title-text"]')?.textContent.trim() ?? '' });
 performance.mark('seamgrim:workbench-ready');

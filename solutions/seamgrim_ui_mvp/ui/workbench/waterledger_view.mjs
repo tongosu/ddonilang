@@ -1,9 +1,17 @@
 import {createResultGate} from './waterledger_result_gate.mjs';
+import {uiMessage as launchText} from './display_locale.js';
 let engineIdentity=null;
 const dataPath='data/물장부.csv';
 const sha=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),n=>n.toString(16).padStart(2,'0')).join('');
 const jsonEqual=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const diagnosticText=error=>{const code=error?.code??'',message=String(error?.message??error);return code&&!message.startsWith(code+':')?`${code} ${message}`:message;};
+// 화면에 보이는 까닭. 자료와 등록이 어긋난 것은 무엇을 할지 말하고, 엔진이 준 부호는 뒤에 그대로 둔다.
+const failureText=error=>{
+  const text=diagnosticText(error);
+  if(error?.code==='합계 보류')return String(error.message);
+  if(!/RESOURCE_HASH_MISMATCH/u.test(text))return text;
+  return launchText('water.mismatch',{text});
+};
 const file=(request,path)=>request?.files.find(row=>row.path===path)?.utf8_text;
 function binding(current) {
   const request=current?.request;if(!request||!engineIdentity)return null;
@@ -28,25 +36,36 @@ async function resultFrom(request,response,engine) {
   const sourceFiles=Object.fromEntries(await Promise.all(request.files.map(async x=>[x.path,await sha(x.utf8_text)])));
   return {rows,totalDisplay:cells[2].value_text,total:cells[2],rawRows,stateHash:response.runtime_state_hash,runId:trace.run_id,traceHash:response.project_observation_trace_hash,sourceIdentity:trace.source_identity,revisionIdentity:trace.revision_identity,graphHash:response.project_graph_sha256??null,linkedSourceHash:response.linked_execution_source_sha256??null,lockHash:response.lock_sha256,dataHash:registered.hash,dataSha256:sourceFiles[dataPath],sourceFiles,engine};
 }
+const fill=root=>{
+  for(const node of root.querySelectorAll('[data-display-key]'))node.textContent=launchText(node.dataset.displayKey);
+  for(const node of root.querySelectorAll('[data-display-label-key]'))node.setAttribute('aria-label',launchText(node.dataset.displayLabelKey));
+};
 export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRestored,readPageContext}) {
   const doc=layout.ownerDocument,source=layout.querySelector('[data-testid="source-panel"]'),bogae=layout.querySelector('[data-testid="bogae-panel"]'),originalNext=bogae.nextSibling;
   const panel=doc.createElement('section');panel.dataset.testid='waterledger-result';panel.hidden=true;
-  panel.innerHTML='<h2>물장부</h2><p role="status" data-water-status></p><p data-water-failure role="alert" hidden></p><section data-water-current hidden><h3>주민별 물 사용량</h3><table><thead><tr><th>주민</th><th>합계</th><th>근거 자료행</th></tr></thead><tbody data-water-rows></tbody></table><p>전체 <strong data-water-total></strong></p><div data-water-bars role="img" aria-label="주민별 물 사용량 막대"></div><h3>근거 자료</h3><table><thead><tr><th>행</th><th>주민</th><th>물</th><th>단위</th><th>상태</th></tr></thead><tbody data-water-evidence></tbody></table><button type="button" data-water-export>현재 결과 받기</button> <button type="button" data-water-save>작품 저장 파일 받기</button> <p role="status" data-water-save-status></p> <button type="button" data-water-note>탐구 노트에서 기록 읽기</button></section>';
+  panel.innerHTML='<h2 data-display-key="water.title"></h2><p role="status" data-water-status></p><p data-water-failure role="alert" hidden></p><section data-water-current hidden><h3 data-display-key="water.perPerson"></h3><table><thead><tr><th data-display-key="water.resident"></th><th data-display-key="water.sum"></th><th data-display-key="water.rowsUsed"></th></tr></thead><tbody data-water-rows></tbody></table><p><span data-display-key="water.all"></span> <strong data-water-total></strong></p><div data-water-bars role="img" data-display-label-key="water.bars"></div><h3 data-display-key="water.evidence"></h3><table><thead><tr><th data-display-key="water.row"></th><th data-display-key="water.resident"></th><th data-display-key="water.amount"></th><th data-display-key="water.unit"></th><th data-display-key="water.state"></th></tr></thead><tbody data-water-evidence></tbody></table><button type="button" data-water-export data-display-key="water.export"></button> <button type="button" data-water-save data-display-key="water.save"></button> <p role="status" data-water-save-status></p> <button type="button" data-water-note data-display-key="water.note"></button></section>';fill(panel);
   bogae.append(panel);const $=selector=>panel.querySelector(selector);
   const input=doc.createElement('details');input.dataset.testid='waterledger-input';input.open=true;input.hidden=true;
-  input.innerHTML='<summary>원자료 확인</summary><p data-water-input-info></p><button type="button" data-water-open-csv>CSV 원문 열기</button> <button type="button" data-water-open-manifest>자료 등록 열기</button><table><thead><tr><th>행</th><th>주민</th><th>물</th><th>단위</th></tr></thead><tbody data-water-input-rows></tbody></table>';
+  input.innerHTML='<summary data-display-key="water.raw"></summary><p data-water-input-info></p><button type="button" data-water-open-csv data-display-key="water.openCsv"></button> <button type="button" data-water-open-manifest data-display-key="water.openManifest"></button><table><thead><tr><th data-display-key="water.row"></th><th data-display-key="water.resident"></th><th data-display-key="water.amount"></th><th data-display-key="water.unit"></th></tr></thead><tbody data-water-input-rows></tbody></table>';fill(input);
   source.querySelector('.panel-header').after(input);
   input.querySelector('[data-water-open-csv]').onclick=()=>openFile(dataPath);
   input.querySelector('[data-water-open-manifest]').onclick=()=>openFile('ddn.asset.json');
 
-  const note=doc.createElement('section');note.dataset.testid='waterledger-note';note.hidden=true;note.innerHTML='<h2>물장부 실행 기록</h2><p data-water-note-status></p><pre data-water-note-record></pre><button type="button" data-water-note-close>기록 닫기</button>';
+  const note=doc.createElement('section');note.dataset.testid='waterledger-note';note.hidden=true;note.innerHTML='<h2 data-display-key="water.record"></h2><p data-water-note-status></p><pre data-water-note-record></pre><button type="button" data-water-note-close data-display-key="water.closeRecord"></button>';fill(note);
   const dialog=doc.querySelector('[data-testid="math-notebook-dialog"]');dialog.append(note);
   // Existing notebook dialog, read-only record reference. Opening never runs or saves.
   note.querySelector('[data-water-note-close]').onclick=()=>{dialog.close();$('[data-water-note]').focus();};
   dialog.addEventListener('close',()=>{note.hidden=true;delete dialog.dataset.waterledgerRecord;});
-  const launch=doc.createElement('div');launch.className='waterledger-launch';launch.setAttribute('aria-label','물장부 예제');
-  for(const [title,key] of [['물장부 열기','무단위/원본'],['물장부 열기 (kg)','kg명시/원본']]){const button=doc.createElement('button');button.type='button';button.textContent=title;button.onclick=()=>openProject(key);launch.append(button);}
-  doc.querySelector('[data-testid="cleanup-browser-heading"]').after(launch);
+  const card=doc.createElement('div'),cardTitle=doc.createElement('strong'),cardText=doc.createElement('span'),launch=doc.createElement('div');
+  card.className='sg-card waterledger-card';card.dataset.testid='waterledger-card';
+  for(const [node,key] of [[cardTitle,'water.title'],[cardText,'water.cardText']]){node.dataset.displayKey=key;node.textContent=launchText(key);}
+  launch.className='waterledger-launch sg-card-links';launch.dataset.displayLabelKey='water.example';launch.setAttribute('aria-label',launchText('water.example'));card.append(cardTitle,cardText,launch);
+  for(const [title,key] of [['water.open','무단위/원본'],['water.openKg','kg명시/원본']]){const button=doc.createElement('button');button.type='button';button.dataset.displayKey=title;button.textContent=launchText(title);button.onclick=()=>openProject(key);launch.append(button);}
+  // 첫 분류의 끝에 두고, 찾는 말이 있으면 맞을 때만 보인다. 카드 목록이 다시 그려질 때마다 제자리에 온다.
+  const place=({tab,word})=>{const squeeze=text=>text.toLocaleLowerCase().replace(/\s+/gu,'');
+    if(word?word.split(/\s+/u).every(part=>squeeze(cardTitle.textContent+cardText.textContent).includes(squeeze(part))):tab===0)doc.querySelector('[data-testid="cleanup-cards"]').append(card);};
+  doc.addEventListener('ddn-browse-cards',event=>place(event.detail));
+  place({tab:[...doc.querySelectorAll('[data-testid="cleanup-browser-tabs"] button')].findIndex(button=>button.getAttribute('aria-pressed')==='true'),word:doc.querySelector('[data-testid="cleanup-search"]').value.trim()});
   let worker=null,sequence=0,loading=false;
   const narrow=matchMedia('(max-width:720px)');
   const gate=createResultGate(()=>binding(readCurrent()),render);
@@ -57,30 +76,30 @@ export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRe
     if(!active){if(dialog.dataset.waterledgerRecord){dialog.close();note.hidden=true;delete dialog.dataset.waterledgerRecord;}delete layout.dataset.waterledgerActive;delete layout.dataset.waterledgerState;reorder(false);return;}
     layout.dataset.waterledgerActive='true';const result=state.current??state.previous;
     const data=readData(live.request),tbody=input.querySelector('[data-water-input-rows]');tbody.replaceChildren();
-    input.querySelector('[data-water-input-info]').textContent=`원자료 ${data.rows.length}행 · ${data.columns.join(' · ')}`;
+    input.querySelector('[data-water-input-info]').textContent=launchText('water.info',{count:data.rows.length,columns:data.columns.join(' · ')});
     input.querySelector('[data-water-open-manifest]').disabled=file(live.request,'ddn.asset.json')===undefined;
     for(const row of data.rows)addRow(tbody,[row.ordinal,row.fields.이름,row.fields.물,row.fields.단위??'']);
 
     layout.dataset.waterledgerState=state.current?'current':state.previous?'previous':state.running?'running':state.failure?'failed':'empty';
-    $('[data-water-status]').textContent=state.current?'현재 결과':state.previous?'지난 결과 · 다시 실행 필요':state.running?'계산 중':state.failure?(state.failure.diagnostic.code==='합계 보류'?'현재 합계 보류':'실행 거부'):'원자료를 확인한 뒤 계산하세요.';
-    $('[data-water-failure]').hidden=!state.failure;$('[data-water-failure]').textContent=state.failure?diagnosticText(state.failure.diagnostic):'';
+    $('[data-water-status]').textContent=launchText('water.'+(state.current?'current':state.previous?'previous':state.running?'running':state.failure?(state.failure.diagnostic.code==='합계 보류'?'held':'refused'):'first'));
+    $('[data-water-failure]').hidden=!state.failure;$('[data-water-failure]').textContent=state.failure?failureText(state.failure.diagnostic):'';
     $('[data-water-current]').hidden=!result;$('[data-water-export]').disabled=!state.canExport;$('[data-water-save]').disabled=!state.canExport;
-    paintRunStatus(state);reorder(narrow.matches&&!!result);
+    paintRunStatus(state);reorder(narrow.matches&&!!(result||state.failure));
     const rows=$('[data-water-rows]'),bars=$('[data-water-bars]'),evidence=$('[data-water-evidence]');rows.replaceChildren();bars.replaceChildren();evidence.replaceChildren();$('[data-water-total]').textContent='';
     if(!result)return;
     $('[data-water-total]').textContent=result.totalDisplay;
     const amounts=result.rows.map(row=>Number(row.canonical.split('@')[0]));const maximum=Math.max(1,...amounts);
     result.rows.forEach((row,i)=>{addRow(rows,[row.label,row.display,row.dataRows.map(id=>id.ordinal).join('·')]);const line=doc.createElement('div'),label=doc.createElement('span'),track=doc.createElement('div'),bar=doc.createElement('div');line.className='water-bar-row';label.textContent=`${row.label} ${row.display}`;track.className='water-bar-track';bar.className='water-bar';bar.style.width=`${amounts[i]/maximum*100}%`;bar.dataset.value=row.canonical;track.append(bar);line.append(label,track);bars.append(line);});
-    for(const row of result.rawRows)addRow(evidence,[row.ordinal,row.fields.이름,row.fields.물,row.fields.단위??'',row.excluded?`제외 · ${row.reason}`:'포함']);
-    if(dialog.dataset.waterledgerRecord){note.querySelector('[data-water-note-status]').textContent=state.current?'현재 기록':'지난 기록 · 다시 실행 필요';note.querySelector('[data-water-note-record]').textContent=JSON.stringify({runId:result.runId,stateHash:result.stateHash,dataHash:result.dataHash,rows:result.rows,total:result.totalDisplay},null,2);}
+    for(const row of result.rawRows)addRow(evidence,[row.ordinal,row.fields.이름,row.fields.물,row.fields.단위??'',row.excluded?launchText('water.excluded',{reason:row.reason}):launchText('water.included')]);
+    if(dialog.dataset.waterledgerRecord){note.querySelector('[data-water-note-status]').textContent=launchText(state.current?'water.noteCurrent':'water.notePrevious');note.querySelector('[data-water-note-record]').textContent=JSON.stringify({runId:result.runId,stateHash:result.stateHash,dataHash:result.dataHash,rows:result.rows,total:result.totalDisplay},null,2);}
   }
   function paintRunStatus(state) {
     if(!readCurrent())return;
     const status=doc.querySelector('[data-testid="run-status"]');
-    status.textContent=state.running?'계산 중':state.failure?(state.failure.diagnostic.code==='합계 보류'?'합계 보류':'실행 거부'):state.current?'끝났어요':state.previous?'바뀜 · 다시 실행':'실행 전';
+    status.textContent=launchText(state.running?'water.running':state.failure?(state.failure.diagnostic.code==='합계 보류'?'water.heldShort':'water.refused'):state.current?'work.run.done':state.previous?'water.changed':'work.run.ready');
     const primary=doc.querySelector('[data-testid="lifecycle-run"]');
-    primary.disabled=state.running||loading;primary.textContent=loading?'준비 중':state.running?'계산 중':'▶ 실행';
-    primary.setAttribute('aria-label',state.running?'계산 중':'실행');
+    primary.disabled=state.running||loading;primary.textContent=loading?launchText('water.preparing'):state.running?launchText('water.running'):'▶ '+launchText('run');
+    primary.setAttribute('aria-label',launchText(state.running?'water.running':'run'));
   }
   function refresh(){gate.contextChanged();}
   function newWorker(){return new Worker(new URL('./waterledger_worker.mjs',import.meta.url),{type:'module'});}
@@ -97,7 +116,7 @@ export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRe
   async function run(){const current=readCurrent();if(!current||loading||gate.snapshot().running)return false;const captured=JSON.stringify(current);loading=true;paintRunStatus(gate.snapshot());let token,capturedBinding;
     try{const target=await ready();if(JSON.stringify(readCurrent())!==captured)return false;loading=false;capturedBinding=binding(current);token=gate.begin();if(token===null)return false;
       const data=await call(target,'run',{request:current.request});if(!sameEngine(data.engine))throw Error('실행판이 다릅니다.');const result=await resultFrom(current.request,data.result,data.engine);if(result.failure)gate.fail(token,capturedBinding,result.failure);else gate.complete(token,capturedBinding,result);return true;
-    }catch(error){const diagnostic={code:error.code??'E_WATERLEDGER_BINDING',message:String(error.message??error)};if(token!=null)gate.fail(token,capturedBinding,diagnostic);else{if(worker)worker.terminate();worker=null;engineIdentity=null;const fault=$('[data-water-failure]');fault.hidden=false;fault.textContent=diagnosticText(diagnostic);}return false;}finally{loading=false;paintRunStatus(gate.snapshot());}}
+    }catch(error){const diagnostic={code:error.code??'E_WATERLEDGER_BINDING',message:String(error.message??error)};if(token!=null)gate.fail(token,capturedBinding,diagnostic);else{if(worker)worker.terminate();worker=null;engineIdentity=null;const fault=$('[data-water-failure]');fault.hidden=false;fault.textContent=failureText(diagnostic);reorder(narrow.matches);}return false;}finally{loading=false;paintRunStatus(gate.snapshot());}}
   $('[data-water-save]').onclick=()=>gate.exportCurrent(async result=>{const captured=binding(readCurrent());const status=$('[data-water-save-status]');status.textContent='저장 자료 확인 중';try{
     const data=await call(worker,'save',{runId:result.runId});if(!sameEngine(data.engine)||data.archive.recorded_state_hash!==result.stateHash||!jsonEqual(binding(readCurrent()),captured)||gate.snapshot().current?.runId!==result.runId||!jsonEqual(data.archive.source.files.map(f=>({path:f.path,text:f.text})),readCurrent().request.files.map(f=>({path:f.path,text:f.utf8_text}))))throw Error('원문 또는 실행이 바뀌어 저장하지 않았습니다.');
     download(data.saved,'물장부_저장본.json');status.textContent='작품 저장 파일을 내려받기 요청했습니다.';
@@ -110,10 +129,11 @@ export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRe
     if(mode==='inspect'){const data=await call(candidate,'inspect',{raw});if(readPageContext()!==origin)throw Error('화면이 바뀌어 열람을 취소했습니다.');showArchive(data.archive);fileStatus.textContent='저장본을 읽기 전용으로 열었습니다.';return;}
     const data=await call(candidate,'reopen',{raw});if(readPageContext()!==origin)throw Error('화면이 바뀌어 열기를 취소했습니다.');const result=await resultFrom(data.request,data.result,data.engine);if(result.failure)throw Error('저장된 물장부 결과를 확인할 수 없습니다.');
     if(!await openRestored(data.request))throw Error('저장본 열기를 취소했습니다.');const previous=worker;worker=candidate;candidate=null;previous?.terminate();engineIdentity=data.engine;const current=readCurrent(),captured=binding(current),token=gate.begin();if(!jsonEqual(current.request,data.request)||!gate.complete(token,captured,result))throw Error('다시 연 원문과 기록이 다릅니다.');fileStatus.textContent='작품 저장본을 다시 열었습니다. 실행하지 않았습니다.';$('[data-water-save-status]').textContent=fileStatus.textContent;
-  }catch(error){fileStatus.textContent=`열지 못했습니다. ${diagnosticText(error)}`;}finally{candidate?.terminate();}}
-  for(const [label,mode] of [['물장부 저장본 다시 열기','reopen'],['옛 저장본 보기','inspect']]){const b=doc.createElement('button'),picker=doc.createElement('input');b.type='button';b.textContent=label;b.dataset.waterFileMode=mode;picker.type='file';picker.accept='.json,application/json';picker.hidden=true;picker.dataset.waterFileInput=mode;launch.append(b,picker);b.onclick=()=>picker.click();picker.onchange=()=>{const f=picker.files[0];picker.value='';if(f)readFile(f,mode);};}
+  }catch(error){fileStatus.textContent=`열지 못했습니다. ${diagnosticText(error)}`;if(!fileStatus.checkVisibility())doc.dispatchEvent(new CustomEvent('ddn-water-file-failed',{detail:fileStatus.textContent}));}finally{candidate?.terminate();}}
+  for(const [label,mode] of [['water.reopen','reopen'],['water.inspect','inspect']]){const b=doc.createElement('button'),picker=doc.createElement('input');b.type='button';b.dataset.displayKey=label;b.textContent=launchText(label);b.dataset.waterFileMode=mode;picker.type='file';picker.accept='.json,application/json';picker.hidden=true;picker.dataset.waterFileInput=mode;doc.body.append(picker);if(mode==='inspect')launch.append(b);/* 다시 열기는 "파일로 열기"가 맡는다. */b.onclick=()=>picker.click();picker.onchange=()=>{const f=picker.files[0];picker.value='';if(f)readFile(f,mode);};}
   $('[data-water-export]').onclick=()=>gate.exportCurrent(result=>{const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=doc.createElement('a');a.href=url;a.download='물장부_현재결과.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
   $('[data-water-note]').onclick=()=>{const state=gate.snapshot(),result=state.current??state.previous;if(!result)return;note.hidden=false;dialog.dataset.waterledgerRecord='true';render(state);if(!dialog.open)dialog.showModal();note.querySelector('[data-water-note-close]').focus();};
-  narrow.addEventListener('change',refresh);window.addEventListener('pagehide',()=>worker?.terminate(),{once:true});
+  narrow.addEventListener('change',refresh);
+  doc.addEventListener('ddn-display-locale-change',()=>render(gate.snapshot()));window.addEventListener('pagehide',()=>worker?.terminate(),{once:true});
   return {run,refresh,paintRunStatus:()=>paintRunStatus(gate.snapshot())};
 }

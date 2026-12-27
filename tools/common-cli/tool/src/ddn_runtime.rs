@@ -48,7 +48,7 @@ use ddonirang_core::{
 };
 use ddonirang_lang::runtime::{
     check_value_type, input_just_pressed, input_pressed, list_add, list_len, list_new, list_nth,
-    list_remove, map_get, map_key_canon, string_concat, string_contains, string_ends, string_join,
+    list_remove, map_get, map_key_canon, string_contains, string_ends, string_join,
     string_len, string_split, string_starts, string_to_number, value_type_name, InputState,
     LambdaValue, MapEntry, RuntimeError, Value,
 };
@@ -199,6 +199,7 @@ mod w1c2_i2_ddnrunner_dispatch_tests {
 }
 mod grid_game_values;
 use grid_game_values::{
+    moved_grid_cells, moved_grid_coordinate, std_falling_piece_placement,
     STD_GRID_KIND,
     STD_BLOCK_PIECE_KIND,
     STD_RANDOM_BAG_KIND,
@@ -248,7 +249,6 @@ use grid_game_values::{
     std_grid_line_clear,
     make_std_falling_piece,
     std_falling_piece_parts,
-    std_falling_piece_cells,
     std_falling_piece_block,
     std_falling_piece_rotate,
     make_std_grid_game_score,
@@ -552,6 +552,8 @@ pub struct DdnProgram {
     root_stmts: Vec<ddonirang_lang::Stmt>,
     derived_plan: Arc<persistent_dependencies::DerivedPlan>,
     top_level_decl_names: HashSet<String>,
+    root_world_names: std::sync::OnceLock<Arc<std::collections::BTreeSet<String>>>,
+    root_branch_names: std::sync::OnceLock<Arc<crate::branch_names::BranchNames>>,
     #[allow(dead_code)]
     file_meta: FileMeta,
     parse_warnings: Vec<DdnParseWarning>,
@@ -827,6 +829,7 @@ impl SavedTupleRestorePlan {
     }
     pub(crate) fn admit_resource(&self, tag: &str, value: &ResourceValue) -> Result<(), String> {
         if self.plan.equation_result(tag) { return equation_saved_value::validate_saved(value); }
+        if self.plan.written_without_kind(tag) && crate::unit_wire::saved_exact_only_in_entries(value) { return Ok(()); }
         let kind = self.plan.storage_expected(tag).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 저장 원문의 유일한 자원 결속·위치씨를 확인할 수 없습니다")?;
         crate::unit_wire::validate_saved_value_type(value, kind)
             .map_err(|_| "E_TUPLE_PERSISTENCE_UNBOUND: 복원 값이 원문에 결속된 위치씨와 다릅니다".to_owned())
@@ -1241,8 +1244,9 @@ mod alpha3_chaebi_lifetime_tests {
         let result = crate::runtime_surface::run_summary_from_supported_source_profile(
             source, "chaebi-once.ddn", Some(3), Some("v1-core-v25"),
         ).expect("a retained initial value must not re-evaluate division on madi two");
-        assert_eq!(result["output_display"]["texts"], serde_json::json!(["1", "1", "1"]));
-        assert_eq!(result["resources"]["fixed64"]["분모"], "0");
+        assert_eq!(result["output_display"]["texts"], serde_json::json!(["1/1", "1/1", "1/1"]));
+        // The denominator is a 나눔수 now; this is the saved form of 0/1.
+        assert_eq!(result["resources"]["value"]["분모"], "rational-v1:EERETi1SQVRJT05BTC1TQVZFRC1WMQAAAQAAAAAAAAAAAAAAAAAAAAABAQ");
     }
 
     #[test]
@@ -1444,6 +1448,14 @@ impl EvalError {
                 );
                 if expected == "나눔수" && actual == "수@m^3/kg*s^2" {
                     message.push_str(GRAVITATIONAL_CONSTANT_MIGRATION);
+                }
+                if let (Some(unit), Some(found)) = (expected.strip_prefix("바른수@"), actual.strip_prefix("수@")) {
+                    let dim = ddonirang_core::units::unit_expression_dim(unit);
+                    if dim.is_some() && dim == ddonirang_core::units::unit_expression_dim(found) {
+                        message.push_str(&format!(
+                            ". `{unit}`로 세면 정수가 아닙니다. `나눔수@{unit}`로 적거나 더 작은 단위의 바른수로 적으세요"));
+                        if unit == "kg" { message.push_str("(예: `바른수@g`)"); }
+                    }
                 }
                 message
             },
@@ -1678,6 +1690,7 @@ impl From<RuntimeError> for EvalError {
     fn from(err: RuntimeError) -> Self {
         match err {
             RuntimeError::TypeMismatch { expected } => Self::Message(format!("타입 오류: {expected}")),
+            RuntimeError::NumberOutOfRange => Self::Message("E_NUMBER_RANGE: 숫자로가 읽을 수 있는 범위를 넘는 수입니다".to_string()),
             RuntimeError::IndexOutOfRange => Self::CharimIndexOutOfRange { original_span: None, bounds: None },
         }
     }
@@ -2268,6 +2281,8 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Rational(a), Value::Rational(b)) => a == b,
         (Value::Integer(a), Value::Integer(b)) => a == b,
         (Value::ExactNumber(a), Value::ExactNumber(b)) => a == b,
+        (Value::Binary64(a), Value::Binary64(b)) => a.dim() == b.dim() && a.exact_ratio() == b.exact_ratio(),
+        (Value::ExactUnit(a), Value::ExactUnit(b)) => a.compare(b).is_ok_and(|order| order.is_eq()),
         (Value::SumBranch {..},Value::SumBranch {..}) => left==right,
         (Value::Tuple(_),Value::Tuple(_)) => left == right,
         (Value::Tensor(a), Value::Tensor(b)) => a == b,
@@ -2402,6 +2417,13 @@ use numeric_analysis::*;
 
 mod numeric_values;
 mod piecewise_calculation;
+/// The 정확수 that a declaration would hold for this written number.
+#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+pub(crate) fn bind_param_exact_number(ratio: &num_rational::BigRational) -> Result<Value, String> {
+    numeric_values::bind_declared_exact_number(
+        numeric_values::make_rational_with_intent(ratio, ddonirang_core::saved_rational::ExactDisplayIntent::Neutral), &TypeRef::Named("정확수".into()))
+        .map_err(|error| error.to_string())
+}
 use numeric_values::{make_integer_value, make_numeric_pack, numeric_pack_kind, numeric_pack_approx, value_to_fixed64_coerce, value_to_i64_strict, parse_bigint_text, factor_policy_summary_text, make_big_int_value, make_rational_value, make_factor_value, eval_exact_numeric_infix, eval_exact_numeric_compare_infix, is_exact_numeric_family_value, exact_numeric_from_value, exact_cmp, make_big_int_pack_from_bigint, make_rational_pack_from_big_rational};
 #[cfg(test)]
 use numeric_values::{swap_factor_pollard_max_iters_for_test, swap_factor_trial_fallback_limit_for_test};
@@ -2443,6 +2465,8 @@ fn value_to_i64(value: &Value) -> Result<i64, EvalError> {
 
 fn value_to_index(value: &Value) -> Result<usize, EvalError> {
     match value {
+        Value::Fixed64(n) if n.frac_part() != 0 => Err("인덱스는 정수여야 합니다".to_string().into()),
+        Value::Unit(unit) if unit.value.frac_part() != 0 => Err("인덱스는 정수여야 합니다".to_string().into()),
         Value::Fixed64(n) => {
             let idx = n.int_part();
             if idx < 0 {
@@ -2623,17 +2647,19 @@ fn stream_to_value(stream: &RuntimeStream) -> Value {
     Value::Map(entries)
 }
 
-fn stream_new(capacity: usize) -> Result<RuntimeStream, EvalError> {
-    if capacity == 0 {
+fn stream_new(capacity: i64) -> Result<RuntimeStream, EvalError> {
+    if capacity <= 0 {
         return Err("흐름 용량은 1 이상이어야 합니다".to_string().into());
     }
-    if capacity > STREAM_CAPACITY_MAX {
+    // Compare before narrowing: usize has 32 bits on the web target.
+    if capacity > STREAM_CAPACITY_MAX as i64 {
         return Err(format!(
             "흐름 용량이 너무 큽니다 (최대 {}): {}",
             STREAM_CAPACITY_MAX, capacity
         )
         .into());
     }
+    let capacity = capacity as usize;
     Ok(RuntimeStream {
         capacity,
         head: 0,
@@ -2860,7 +2886,7 @@ mod signal_execution;
 mod bogae_projection;
 mod statement_execution;
 mod formula_values;
-pub(crate) use formula_values::closed_public_binary64_formula;
+pub(crate) use formula_values::{closed_public_binary64_formula, formula_arithmetic, formula_exponents, FormulaArithmetic};
 use formula_values::{
     ParsedFormula,
     FormulaTransformOptions,

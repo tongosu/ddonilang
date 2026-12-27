@@ -200,15 +200,15 @@ pub(super) fn serialize_input_state(vm: &DdnWasmVm) -> JsonValue {
         "dt": crate::input_receipt::exact_dt_text(vm.input_dt),
         "frame_source": InputSource::Person.label(),
         "frame_source_code": InputSource::Person.code_u8(),
-        "rng_seed": vm.rng_seed,
-        "rng_base_seed": vm.rng_seed,
+        "rng_seed": crate::input_receipt::exact_u64_text(vm.rng_seed),
+        "rng_base_seed": crate::input_receipt::exact_u64_text(vm.rng_seed),
         "pending_ai_injection_count": vm.pending_ai_injections.len(),
     })
 }
 
 pub(super) fn serialize_patch(patch: &Patch) -> JsonValue {
     let mut items = Vec::new();
-    for op in &patch.ops {
+    for op in crate::runtime_surface::published_patch_ops(patch) {
         match op {
             PatchOp::SetResourceJson { tag, json } => {
                 items.push(json!({ "op": "set_resource_json", "tag": tag, "value": json }));
@@ -314,16 +314,6 @@ pub(super) fn json_text_to_scalar(text: &str) -> Option<(String, JsonValue)> {
     Some(("str".to_string(), JsonValue::String(text.to_string())))
 }
 
-pub(super) fn resource_value_to_scalar(value: &ResourceValue) -> Option<(String, JsonValue)> {
-    match value {
-        ResourceValue::Bool(v) => Some(("bool".to_string(), JsonValue::Bool(*v))),
-        ResourceValue::Fixed64(v) => Some(("num".to_string(), json!(fixed64_to_f64(*v)))),
-        ResourceValue::Unit(v) => Some(("num".to_string(), json!(fixed64_to_f64(v.value)))),
-        ResourceValue::String(v) => Some(("str".to_string(), JsonValue::String(v.clone()))),
-        _ => None,
-    }
-}
-
 pub(super) fn js_scalar_to_runtime_value(value: &JsValue) -> Option<Value> {
     if value.as_f64().is_some() {
         return None;
@@ -334,33 +324,129 @@ pub(super) fn js_scalar_to_runtime_value(value: &JsValue) -> Option<Value> {
     value.as_string().map(Value::String)
 }
 
+pub(super) fn exact_decimal_param(decimal: &str) -> Option<Value> {
+    use ddonirang_core::saved_rational::{ExactDisplayIntent, NormalizedLargeIntegerV1, NormalizedRationalValueV1};
+    use ddonirang_numeric::exact_decimal::{parse_exact_decimal, ExactDecimalLimits};
+    use num_traits::ToPrimitive;
+    let ratio = parse_exact_decimal(decimal.trim(), ExactDecimalLimits::arbitrary_precision()).ok()?;
+    if !ratio.is_integer() {
+        return Some(Value::Rational(NormalizedRationalValueV1::from_ratio_with_intent(ratio, ExactDisplayIntent::Decimal)));
+    }
+    let integer = ratio.to_integer();
+    match integer.to_i32() {
+        Some(small) => Some(Value::Fixed64(Fixed64::from_i32(small))),
+        None => NormalizedLargeIntegerV1::from_integer(integer).ok().map(Value::Integer),
+    }
+}
+
+/// The shortest decimal that a slider sends as this Fixed64: raw 429496730 is
+/// 0.1, not its nearest binary fraction. Ten places always round back.
+fn shortest_decimal(value: Fixed64) -> num_rational::BigRational {
+    use num_bigint::BigInt;
+    let raw = BigInt::from(value.raw_i64());
+    let one = BigInt::from(Fixed64::ONE_RAW);
+    let mut scale = BigInt::from(1);
+    for _ in 0..10 {
+        let digits = num_rational::BigRational::new(&raw * &scale, one.clone()).round().to_integer();
+        let candidate = num_rational::BigRational::new(digits, scale.clone());
+        if (&candidate * num_rational::BigRational::from_integer(one.clone())).round().to_integer() == raw {
+            return candidate;
+        }
+        scale *= 10;
+    }
+    num_rational::BigRational::new((num_rational::BigRational::new(raw * &scale, one)).round().to_integer(), scale)
+}
+
+/// Both number setters keep the same carrier for the same decimal, so a saved
+/// Fixed64 parameter and a written decimal bind to one value.
+pub(super) fn decimal_param_carrier(value: Value) -> Value {
+    if let Value::Rational(rational) = &value {
+        if let Some(raw) = ddonirang_numeric::round_scaled_ratio_to_i64(rational.ratio(), Fixed64::ONE_RAW as u64) {
+            let fixed = Fixed64::from_raw_i64(raw);
+            if &shortest_decimal(fixed) == rational.ratio() { return Value::Fixed64(fixed); }
+        }
+    }
+    value
+}
+
+/// Reads a parameter with the number kind that the source gives its name, as
+/// an assignment in the source does. A name without such a kind is unchanged.
+fn bind_param_value(runner: &DdnRunner, key: &str, value: &Value) -> Result<Value, String> {
+    use ddonirang_core::saved_rational::{ExactDisplayIntent, NormalizedLargeIntegerV1, NormalizedRationalValueV1};
+    use num_traits::ToPrimitive;
+    let ratio = match value {
+        Value::Fixed64(fixed) => shortest_decimal(*fixed),
+        Value::Rational(rational) => rational.ratio().clone(),
+        Value::Integer(integer) => integer.ratio().clone(),
+        _ => return Ok(value.clone()),
+    };
+    let Some((kind, declared)) = runner.param_number_kind(key) else { return Ok(value.clone()) };
+    match kind.as_str() {
+        "바른수" if ratio.is_integer() => {
+            let integer = ratio.to_integer();
+            match integer.to_i32() {
+                Some(small) => Ok(Value::Fixed64(Fixed64::from_i32(small))),
+                None => NormalizedLargeIntegerV1::from_integer(integer).map(Value::Integer)
+                    .map_err(|_| format!("{key}에 넣을 바른수가 너무 큽니다")),
+            }
+        }
+        // An undeclared name only looks like an integer because of its first value.
+        "바른수" if declared => Err(format!(
+            "{key}은(는) 바른수라서 정수가 아닌 {} 값을 넣을 수 없습니다", param_decimal_text(&ratio))),
+        "나눔수" => Ok(Value::Rational(NormalizedRationalValueV1::from_ratio_with_intent(ratio, ExactDisplayIntent::Decimal))),
+        "정확수" => crate::ddn_runtime::bind_param_exact_number(&ratio).map_err(|error| format!("{key}: {error}")),
+        // The compiler names the written `셈수` "8셈수" and the written `수` "셈수".
+        "8셈수" => ddonirang_core::binary64::Binary64Value::from_exact(&ratio, ddonirang_core::UnitDim::NONE)
+            .map(Value::Binary64).map_err(|error| format!("{key}: {error:?}")),
+        // `수` and an undeclared name keep a fraction as the nearest Fixed64.
+        "수" | "셈수" | "바른수" if !ratio.is_integer() => Ok(ddonirang_numeric::round_scaled_ratio_to_i64(&ratio, Fixed64::ONE_RAW as u64)
+            .map(|raw| Value::Fixed64(Fixed64::from_raw_i64(raw))).unwrap_or_else(|| value.clone())),
+        _ => Ok(value.clone()),
+    }
+}
+
+fn param_decimal_text(ratio: &num_rational::BigRational) -> String {
+    use num_traits::ToPrimitive;
+    ratio.to_f64().filter(|value| value.is_finite()).map(|value| value.to_string()).unwrap_or_else(|| ratio.to_string())
+}
+
 pub(super) fn apply_param_value(
     world: &mut ddonirang_core::platform::NuriWorld,
+    runner: &DdnRunner,
     key: &str,
     value: &Value,
 ) -> Result<(), String> {
     world.validate_typed_resource_lanes().map_err(str::to_string)?;
-    let fixed=matches!(value,Value::Fixed64(_));
-    if world.get_resource_handle(key).is_some()
-        || (fixed && world.get_resource_value(key).is_some())
-        || (!fixed && world.get_resource_fixed64(key).is_some()) {
+    let bound = bind_param_value(runner, key, value)?;
+    let saved = match &bound {
+        Value::Fixed64(_) => None,
+        Value::Bool(v) => Some(ResourceValue::Bool(*v)),
+        Value::String(v) => Some(ResourceValue::String(v.clone())),
+        Value::Integer(v) => Some(ResourceValue::IntegerV1(v.clone())),
+        Value::Rational(v) => Some(ResourceValue::RationalV1(v.clone())),
+        Value::Binary64(v) => Some(ResourceValue::Binary64V1(*v)),
+        Value::ExactNumber(v) => Some(ResourceValue::ExactNumberV1(v.saved()
+            .ok_or("set_param: 이 정확수는 저장할 수 없습니다")?.clone())),
+        _ => return Err("set_param: 수/참거짓/글 스칼라만 허용됩니다".to_string()),
+    };
+    // A number may move between the small and the exact carrier of its own
+    // name. Any other change of lane is still a different resource.
+    let number = |value: &ResourceValue| matches!(value, ResourceValue::IntegerV1(_)
+        | ResourceValue::RationalV1(_) | ResourceValue::Binary64V1(_) | ResourceValue::ExactNumberV1(_));
+    let crosses = match &saved {
+        None => world.get_resource_value(key).map(|old| number(&old)),
+        Some(next) => world.get_resource_fixed64(key).map(|_| number(next)),
+    };
+    if world.get_resource_handle(key).is_some() || crosses == Some(false) {
         return Err("같은 자원 이름이 여러 저장 통로에 있습니다".into());
     }
-    match value {
-        Value::Fixed64(v) => {
-            world.set_resource_fixed64(key.to_string(), *v);
-            Ok(())
-        }
-        Value::Bool(v) => {
-            world.set_resource_value(key.to_string(), ResourceValue::Bool(*v));
-            Ok(())
-        }
-        Value::String(v) => {
-            world.set_resource_value(key.to_string(), ResourceValue::String(v.clone()));
-            Ok(())
-        }
-        _ => Err("set_param: 수/참거짓/글 스칼라만 허용됩니다".to_string()),
+    if crosses == Some(true) { world.remove_resource(key); }
+    match (saved, bound) {
+        (Some(saved), _) => world.set_resource_value(key.to_string(), saved),
+        (None, Value::Fixed64(v)) => world.set_resource_fixed64(key.to_string(), v),
+        _ => unreachable!("only Fixed64 has no saved value"),
     }
+    Ok(())
 }
 
 pub(super) fn handle_to_string(handle: ResourceHandle) -> String {
@@ -470,7 +556,7 @@ pub(super) fn points_from_resource_value(value: &ResourceValue) -> Option<Vec<(f
 }
 
 pub(super) fn resource_value_to_point(value: &ResourceValue) -> Option<(f64, f64)> {
-    match value {
+    match value.pack_rows().as_ref() {
         ResourceValue::Map(entries) => {
             let mut x = None;
             let mut y = None;
@@ -500,18 +586,9 @@ pub(super) fn resource_value_to_point(value: &ResourceValue) -> Option<(f64, f64
     }
 }
 
-pub(super) fn resource_value_to_number(value: &ResourceValue) -> Option<f64> {
-    match value {
-        ResourceValue::Fixed64(v) => Some(fixed64_to_f64(*v)),
-        ResourceValue::Unit(v) => Some(fixed64_to_f64(v.value)),
-        ResourceValue::Bool(v) => Some(if *v { 1.0 } else { 0.0 }),
-        ResourceValue::String(s) => s.parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
 pub(super) fn resource_value_to_draw_item(value: &ResourceValue) -> Option<JsonValue> {
-    let ResourceValue::Map(entries) = value else {
+    let rows = value.pack_rows();
+    let ResourceValue::Map(entries) = rows.as_ref() else {
         return None;
     };
     let mut obj = Map::new();
@@ -590,22 +667,7 @@ pub(super) fn resource_value_to_json(value: &ResourceValue) -> JsonValue {
     crate::runtime_surface::resource_value_to_json(value)
 }
 
-pub(super) fn map_bogae_kind(raw: &str) -> String {
-    // A draw kind is an existing typed projection identity.  Do not infer it
-    // from a display label, case-folded spelling, or a substring: unknown
-    // values are deliberately preserved for the projection boundary to reject.
-    match raw {
-        "rect" | "사각형" | "#보개/2D.Rect" => "rect".to_string(),
-        "text" | "글" => "text".to_string(),
-        "circle" | "원" => "circle".to_string(),
-        "polygon" | "다각형" => "polygon".to_string(),
-        "polyline" | "선들" => "polyline".to_string(),
-        "line" | "선" => "line".to_string(),
-        "point" | "점" => "point".to_string(),
-        "arrow" | "화살표" => "arrow".to_string(),
-        _ => raw.to_string(),
-    }
-}
+pub(super) use crate::runtime_surface::{map_bogae_kind, resource_value_to_number, resource_value_to_scalar};
 
 pub(super) fn fixed64_to_f64(value: Fixed64) -> f64 {
     value.raw_i64() as f64 / Fixed64::ONE_RAW as f64

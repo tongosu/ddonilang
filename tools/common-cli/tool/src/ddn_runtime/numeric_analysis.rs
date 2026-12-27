@@ -660,12 +660,21 @@ pub(super) fn linear_inequality_pack_formula_field(
     }
 }
 
-pub(super) fn linear_inequality_pack_unit_field(
+/// 바른수 and 나눔수 keep their exact value; an older carrier keeps what it holds.
+pub(super) fn linear_inequality_pack_boundary_field(
     fields: &BTreeMap<String, Value>,
     field: &str,
-) -> Result<UnitValue, EvalError> {
+) -> Result<BigRational, EvalError> {
     match fields.get(field) {
-        Some(value) => unit_value_from_value(value),
+        Some(Value::Rational(value)) => Ok(value.ratio().clone()),
+        Some(Value::Integer(value)) => Ok(value.ratio().clone()),
+        Some(value) => {
+            let boundary = unit_value_from_value(value)?;
+            if boundary.dim != UnitDim::NONE {
+                return Err(unit_error(UnitError::DimensionMismatch { left: UnitDim::NONE, right: boundary.dim }));
+            }
+            Ok(ExactNumeric::from_fixed64(boundary.value).value)
+        }
         None => Err(format!("선형부등식 조건에 {field} 필드가 필요합니다").into()),
     }
 }
@@ -699,63 +708,29 @@ pub(super) fn eval_linear_inequality_solve(
             .into());
     }
 
-    let mut interval = ddonirang_numeric::linear_interval::LinearInterval::default();
+    let mut interval = ddonirang_numeric::linear_interval::LinearInterval::<BigRational>::default();
+    // Every endpoint is a 나눔수, whatever its value is. The range is as before.
+    let published = |value: &BigRational| -> Result<Value, EvalError> {
+        super::numeric_values::ratio_to_fixed64(value).ok_or(ArithmeticFaultKind::Overflow)?;
+        Ok(super::numeric_values::make_rational_pack_from_big_rational(value))
+    };
     for condition in conditions {
         let Value::Pack(fields) = condition else {
             return Err("선형부등식 조건은 묶음이어야 합니다".to_string().into());
         };
         let formula = linear_inequality_pack_formula_field(fields, "식")?;
         let compare = linear_inequality_pack_string_field(fields, "비교")?;
-        let boundary = linear_inequality_pack_unit_field(fields, "경계")?;
+        let boundary = linear_inequality_pack_boundary_field(fields, "경계")?;
         let prepared = prepare_numeric_formula(&formula, &var_name, "선형부등식.풀기")?;
-        let y0 = eval_numeric_formula_at_metered(
-            &prepared,
-            UnitValue {
-                value: Fixed64::from_i64(0),
-                dim: UnitDim::NONE,
-            },
-            "선형부등식.풀기",
-            work_cost,
-        )?;
-        let y1 = eval_numeric_formula_at_metered(
-            &prepared,
-            UnitValue {
-                value: Fixed64::from_i64(1),
-                dim: UnitDim::NONE,
-            },
-            "선형부등식.풀기",
-            work_cost,
-        )?;
-        let y2 = eval_numeric_formula_at_metered(
-            &prepared,
-            UnitValue {
-                value: Fixed64::from_i64(2),
-                dim: UnitDim::NONE,
-            },
-            "선형부등식.풀기",
-            work_cost,
-        )?;
-        for rhs in [y1, y2, boundary] {
-            if y0.dim != rhs.dim {
-                return Err(unit_error(UnitError::DimensionMismatch {
-                    left: y0.dim,
-                    right: rhs.dim,
-                }));
-            }
-        }
-        let slope01 = y1.value.checked_sub(y0.value)?;
-        let slope12 = y2.value.checked_sub(y1.value)?;
-        if slope01 != slope12 {
-            return Err(
-                "E_LINEAR_INEQUALITY_NONLINEAR: V1은 1변수 선형 부등식만 지원합니다"
-                    .to_string()
-                    .into(),
-            );
-        }
-        let rhs = boundary.value.checked_sub(y0.value)?;
-        interval.constrain(Fixed64::ZERO, slope01, rhs, compare.trim(), |rhs, slope| {
-            rhs.try_div(slope).ok()
-        }).map_err(|error| error.message().to_owned())?;
+        // The exact polynomial decides the degree and the order of the endpoints.
+        let expression = super::formula_values::format_symbolic_formula_expr(&prepared.parsed.expr);
+        let Some((slope, constant)) = ddonirang_symbolic::linear_coefficients(&expression, &var_name).ok().flatten() else {
+            return Err("E_LINEAR_INEQUALITY_NONLINEAR: V1은 1변수 선형 부등식만 지원합니다".to_string().into());
+        };
+        work_cost.borrow_mut().charge_bigint_rational_primitive(
+            &[slope.numer(), slope.denom(), constant.numer(), constant.denom(), boundary.numer(), boundary.denom()], &[])?;
+        interval.constrain(BigRational::zero(), slope, boundary - constant, compare.trim(), |rhs, slope| Some(rhs / slope))
+            .map_err(|error| error.message().to_owned())?;
     }
 
     let mut fields = BTreeMap::new();
@@ -788,20 +763,14 @@ pub(super) fn eval_linear_inequality_solve(
         if let Some(lower) = interval.lower {
             fields.insert(
                 "하한".to_string(),
-                unit_value_to_value(UnitValue {
-                    value: lower.value,
-                    dim: UnitDim::NONE,
-                }),
+                published(&lower.value)?,
             );
             fields.insert("하한포함".to_string(), Value::Bool(lower.inclusive));
         }
         if let Some(upper) = interval.upper {
             fields.insert(
                 "상한".to_string(),
-                unit_value_to_value(UnitValue {
-                    value: upper.value,
-                    dim: UnitDim::NONE,
-                }),
+                published(&upper.value)?,
             );
             fields.insert("상한포함".to_string(), Value::Bool(upper.inclusive));
         }

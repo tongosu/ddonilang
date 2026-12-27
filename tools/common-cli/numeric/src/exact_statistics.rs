@@ -4,6 +4,8 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Signed, Zero};
 
+mod root_products;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatisticsError<E> {
     TooFewSamples,
@@ -149,8 +151,12 @@ impl RationalConversionError {
     }
 }
 
-/// The versioned rational/single-root payload. Exact expressions beyond a
-/// single root remain with their MathIR owner.
+/// The versioned payload of a rational, or of a rational plus one square root
+/// (RD v25.172.0). Exact expressions beyond a single root remain with their
+/// MathIR owner. The tag follows the header:
+/// 0 rational, 1 and 2 a positive or negative root alone, 3 and 4 a nonzero
+/// rational plus a positive or negative root. Tags 3 and 4 hold the length of
+/// the rational as a big-endian u64, the rational, then the radicand.
 const EXACT_ROOT_HEADER: &[u8] = b"DDN-EXACT-ROOT\0\x01";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,6 +229,25 @@ impl ExactNumber {
                     Ok(Self { value: ExactValue::Radical { offset, negative: *a, square } })
                 }
             }
+            // √8 is 2√2: roots whose ratio is a rational square are one root.
+            (ExactValue::Radical { offset: left, negative: a, square: x },
+             ExactValue::Radical { offset: right, negative: b, square: y }) => {
+                let ratio = arithmetic(y, x, '/', &mut charge)?;
+                let factor = match rational_square_root(&ratio, &mut charge) {
+                    Ok(factor) => factor,
+                    Err(StatisticsError::IrrationalResult) =>
+                        return Ok(Self { value: ExactValue::Sum(Box::new(self.clone()), Box::new(other.clone())) }),
+                    Err(error) => return Err(error),
+                };
+                let offset = arithmetic(left, right, '+', &mut charge)?;
+                let one = BigRational::one();
+                // Both signs are taken relative to the left root.
+                let coefficient = arithmetic(&one, &factor, if a == b { '+' } else { '-' }, &mut charge)?;
+                if coefficient.is_zero() { return Ok(Self::from_rational(offset)); }
+                let squared = arithmetic(&coefficient, &coefficient, '*', &mut charge)?;
+                let square = arithmetic(x, &squared, '*', &mut charge)?;
+                Ok(Self { value: ExactValue::Radical { offset, negative: *a != coefficient.is_negative(), square } })
+            }
             _ => Ok(Self { value: ExactValue::Sum(Box::new(self.clone()), Box::new(other.clone())) }),
         }
     }
@@ -231,22 +256,32 @@ impl ExactNumber {
     pub fn scale<E>(&self, factor: &BigRational,
         mut charge: impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
     ) -> Result<Self, StatisticsError<E>> {
+        self.scale_charged(factor, &mut charge)
+    }
+
+    fn scale_charged<E>(&self, factor: &BigRational,
+        charge: &mut impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
+    ) -> Result<Self, StatisticsError<E>> {
         if factor.is_zero() {
             charge(&[factor.numer(), factor.denom()], &[]).map_err(StatisticsError::Resource)?;
             return Ok(Self::from_rational(BigRational::zero()));
         }
         match &self.value {
             ExactValue::Rational(value) =>
-                Ok(Self::from_rational(arithmetic(value, factor, '*', &mut charge)?)),
+                Ok(Self::from_rational(arithmetic(value, factor, '*', charge)?)),
             ExactValue::Radical { offset, negative, square } => {
-                let offset = arithmetic(offset, factor, '*', &mut charge)?;
-                let factor_square = arithmetic(factor, factor, '*', &mut charge)?;
-                let square = arithmetic(square, &factor_square, '*', &mut charge)?;
+                let offset = arithmetic(offset, factor, '*', charge)?;
+                let factor_square = arithmetic(factor, factor, '*', charge)?;
+                let square = arithmetic(square, &factor_square, '*', charge)?;
                 Ok(Self { value: ExactValue::Radical {
                     offset, negative: *negative != factor.is_negative(), square,
                 } })
             }
-            ExactValue::Sum(..) => Err(StatisticsError::UndecidableOperation),
+            // A rational multiplies every term, so the sum stays exact.
+            ExactValue::Sum(left, right) => Ok(Self { value: ExactValue::Sum(
+                Box::new(left.scale_charged(factor, charge)?),
+                Box::new(right.scale_charged(factor, charge)?),
+            ) }),
         }
     }
 
@@ -262,7 +297,7 @@ impl ExactNumber {
                 let square = arithmetic(x, y, '*', &mut charge)?;
                 signed_root(&square, *left != *right, charge)
             }
-            _ => Err(StatisticsError::UndecidableOperation),
+            _ => root_products::multiply(self, other, &mut charge),
         }
     }
 
@@ -287,7 +322,7 @@ impl ExactNumber {
                 let square = arithmetic(&numerator, square, '/', &mut charge)?;
                 signed_root(&square, a.is_negative() != *negative, charge)
             }
-            _ => Err(StatisticsError::UndecidableOperation),
+            _ => root_products::divide(self, other, &mut charge),
         }
     }
 
@@ -304,6 +339,122 @@ impl ExactNumber {
         if self == other { return Some(true); }
         if matches!(self.value, ExactValue::Sum(..)) || matches!(other.value, ExactValue::Sum(..)) { return None; }
         Some(false)
+    }
+
+    /// The value as one rational plus rational multiples of square roots, with
+    /// no two roots a rational multiple of each other. Such roots and 1 are
+    /// linearly independent over the rationals, so the value is zero exactly
+    /// when the rational is zero and no root is left.
+    fn independent_roots<E>(&self, minus: Option<&Self>,
+        charge: &mut impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
+    ) -> Result<(BigRational, Vec<(BigRational, BigRational)>), StatisticsError<E>> {
+        let mut offset = BigRational::zero();
+        let mut roots = Vec::<(BigRational, BigRational)>::new();
+        let mut pending = vec![(self, false)];
+        pending.extend(minus.map(|value| (value, true)));
+        while let Some((node, subtract)) = pending.pop() {
+            let (part, negative, square) = match &node.value {
+                ExactValue::Rational(value) => (value, false, None),
+                ExactValue::Radical { offset, negative, square } => (offset, *negative, Some(square)),
+                ExactValue::Sum(left, right) => {
+                    pending.push((right, subtract)); pending.push((left, subtract));
+                    continue;
+                }
+            };
+            offset = arithmetic(&offset, part, if subtract { '-' } else { '+' }, charge)?;
+            let Some(square) = square else { continue; };
+            let mut coefficient = BigRational::one();
+            if negative != subtract { coefficient = -coefficient; }
+            let mut merged = false;
+            for (known, root) in &mut roots {
+                let quotient = arithmetic(square, root, '/', charge)?;
+                match rational_square_root(&quotient, &mut *charge) {
+                    Ok(factor) => {
+                        let scaled = arithmetic(&coefficient, &factor, '*', charge)?;
+                        *known = arithmetic(known, &scaled, '+', charge)?;
+                        merged = true;
+                        break;
+                    }
+                    Err(StatisticsError::IrrationalResult) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if !merged { roots.push((coefficient, square.clone())); }
+        }
+        roots.retain(|(coefficient, _)| !coefficient.is_zero());
+        Ok((offset, roots))
+    }
+
+    /// Rational bounds around the value. Each root is off by at most one unit
+    /// in the last of `bits` binary places, before its coefficient.
+    fn enclose<E>(offset: &BigRational, roots: &[(BigRational, BigRational)], bits: usize,
+        charge: &mut impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
+    ) -> Result<(BigRational, BigRational), StatisticsError<E>> {
+        let (mut low, mut high) = (offset.clone(), offset.clone());
+        for (coefficient, square) in roots {
+            charge(&[square.numer(), square.denom()], &[]).map_err(StatisticsError::Resource)?;
+            let scaled: BigInt = (square.numer() * square.denom()) << (2 * bits);
+            charge(&[&scaled], &[]).map_err(StatisticsError::Resource)?;
+            let floor = scaled.sqrt();
+            let denominator: BigInt = square.denom() << bits;
+            let below = BigRational::new(floor.clone(), denominator.clone());
+            let above = BigRational::new(floor + BigInt::one(), denominator);
+            let a = arithmetic(coefficient, &below, '*', charge)?;
+            let b = arithmetic(coefficient, &above, '*', charge)?;
+            let (a, b) = if coefficient.is_negative() { (b, a) } else { (a, b) };
+            low = arithmetic(&low, &a, '+', charge)?;
+            high = arithmetic(&high, &b, '+', charge)?;
+        }
+        Ok((low, high))
+    }
+
+    /// Exact order of two values. The bounds separate every nonzero difference
+    /// at some precision; `UndecidableOperation` only reports the fixed limit.
+    pub fn exact_order<E>(&self, other: &Self,
+        mut charge: impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
+    ) -> Result<std::cmp::Ordering, StatisticsError<E>> {
+        let (offset, roots) = self.independent_roots(Some(other), &mut charge)?;
+        if roots.is_empty() { return Ok(offset.cmp(&BigRational::zero())); }
+        for bits in Self::PRECISIONS {
+            let (low, high) = Self::enclose(&offset, &roots, bits, &mut charge)?;
+            if low.is_positive() { return Ok(std::cmp::Ordering::Greater); }
+            if high.is_negative() { return Ok(std::cmp::Ordering::Less); }
+        }
+        Err(StatisticsError::UndecidableOperation)
+    }
+
+    const PRECISIONS: [usize; 6] = [64, 256, 1024, 4096, 16384, 65536];
+
+    /// Nearest binary64 of the exact value, ties to even. No intermediate
+    /// binary64 is formed: both exact bounds must round to the same result.
+    pub fn nearest_binary64_bits<E>(&self,
+        mut charge: impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
+    ) -> Result<Result<u64, crate::binary64_conversion::Binary64ConversionError>, StatisticsError<E>> {
+        use crate::binary64_conversion::round_ratio_to_binary64_bits as round;
+        let (offset, roots) = self.independent_roots(None, &mut charge)?;
+        if roots.is_empty() { return Ok(round(&offset)); }
+        for bits in Self::PRECISIONS {
+            let (low, high) = Self::enclose(&offset, &roots, bits, &mut charge)?;
+            if low.is_positive() == high.is_positive() && !low.is_zero() && !high.is_zero() {
+                let nearest = round(&low);
+                if nearest == round(&high) { return Ok(nearest); }
+            }
+        }
+        Err(StatisticsError::UndecidableOperation)
+    }
+
+    /// A rational that lies on the same side of every step of `grid` as the
+    /// exact value. `grid` must be monotone and constant between its steps.
+    pub fn grid_representative<E>(&self, grid: impl Fn(&BigRational) -> BigRational,
+        mut charge: impl FnMut(&[&BigInt], &[&BigInt]) -> Result<(), E>,
+    ) -> Result<BigRational, StatisticsError<E>> {
+        let (offset, roots) = self.independent_roots(None, &mut charge)?;
+        if roots.is_empty() { return Ok(offset); }
+        for bits in Self::PRECISIONS {
+            let (low, high) = Self::enclose(&offset, &roots, bits, &mut charge)?;
+            if grid(&low) == grid(&high) { return Ok(low); }
+        }
+        Err(StatisticsError::UndecidableOperation)
     }
 
     /// Count all exact magnitudes before creating an execution value. Unlike a
@@ -352,16 +503,17 @@ impl ExactNumber {
         key
     }
 
-    /// Magnitude bytes of the normalized rational or single radical payload.
+    /// Magnitude bytes of the normalized payload. A rational beside a root
+    /// counts together with it.
     /// A general exact expression requires its own MathIR storage authority.
     pub fn root_magnitude_bytes(&self) -> Result<u64, ExactRootWireError> {
-        let value = match &self.value {
-            ExactValue::Rational(value) => value,
-            ExactValue::Radical { offset, square, .. } if offset.is_zero() => square,
-            _ => return Err(ExactRootWireError::UnsupportedPayload),
-        };
-        value.numer().bits().div_ceil(8).checked_add(value.denom().bits().div_ceil(8))
-            .ok_or(ExactRootWireError::Component(crate::exact_components::ComponentError::Limit))
+        let size = |value: &BigRational| value.numer().bits().div_ceil(8).checked_add(value.denom().bits().div_ceil(8));
+        match &self.value {
+            ExactValue::Rational(value) => size(value),
+            ExactValue::Radical { offset, square, .. } if offset.is_zero() => size(square),
+            ExactValue::Radical { offset, square, .. } => size(offset).zip(size(square)).and_then(|(offset, square)| offset.checked_add(square)),
+            ExactValue::Sum(..) => return Err(ExactRootWireError::UnsupportedPayload),
+        }.ok_or(ExactRootWireError::Component(crate::exact_components::ComponentError::Limit))
     }
 
     pub fn encode_root(&self) -> Result<Vec<u8>, ExactRootWireError> {
@@ -370,17 +522,28 @@ impl ExactNumber {
 
     pub fn encode_root_bounded(&self, max_bytes: u64) -> Result<Vec<u8>, ExactRootWireError> {
         use crate::exact_components::{ComponentError, ExactComponents, ExactKind};
-        let (tag, value) = match &self.value {
-            ExactValue::Rational(value) => (0, value),
+        let (tag, offset, value) = match &self.value {
+            ExactValue::Rational(value) => (0, None, value),
             ExactValue::Radical { offset, negative, square } if offset.is_zero() => {
-                (if *negative { 2 } else { 1 }, square)
+                (if *negative { 2 } else { 1 }, None, square)
             }
-            _ => return Err(ExactRootWireError::UnsupportedPayload),
+            ExactValue::Radical { offset, negative, square } => (if *negative { 4 } else { 3 }, Some(offset), square),
+            ExactValue::Sum(..) => return Err(ExactRootWireError::UnsupportedPayload),
         };
         let mut out = EXACT_ROOT_HEADER.to_vec();
         out.push(tag);
-        let remaining = max_bytes.checked_sub(out.len() as u64).ok_or(ComponentError::Limit)?;
-        out.extend(ExactComponents::from_ratio_bounded(ExactKind::Rational, value, max_bytes)?.encode_for_storage(remaining, max_bytes)?);
+        let ratio = |value: &BigRational, used: usize| {
+            let remaining = max_bytes.checked_sub(used as u64).ok_or(ComponentError::Limit)?;
+            ExactComponents::from_ratio_bounded(ExactKind::Rational, value, max_bytes)?.encode_for_storage(remaining, max_bytes)
+        };
+        if let Some(offset) = offset {
+            if self.root_magnitude_bytes()? > max_bytes { return Err(ComponentError::Limit.into()); }
+            let offset = ratio(offset, out.len() + 8)?;
+            out.extend((offset.len() as u64).to_be_bytes());
+            out.extend(offset);
+        }
+        let value = ratio(value, out.len())?;
+        out.extend(value);
         Ok(out)
     }
 
@@ -388,20 +551,36 @@ impl ExactNumber {
         use crate::exact_components::{ExactComponents, ExactKind};
         let (tag, payload) = bytes.strip_prefix(EXACT_ROOT_HEADER)
             .and_then(|payload| payload.split_first()).ok_or(ExactRootWireError::NonCanonical)?;
-        let components = ExactComponents::decode(payload, max_bytes)?;
-        if components.kind() != ExactKind::Rational {
-            return Err(ExactRootWireError::NonCanonical);
-        }
-        let value = components.to_ratio(max_bytes)?;
+        let ratio = |payload: &[u8]| -> Result<BigRational, ExactRootWireError> {
+            let components = ExactComponents::decode(payload, max_bytes)?;
+            if components.kind() != ExactKind::Rational {
+                return Err(ExactRootWireError::NonCanonical);
+            }
+            Ok(components.to_ratio(max_bytes)?)
+        };
+        let root = |square: &BigRational, negative: bool| {
+            signed_root(square, negative, |_, _| Ok::<(), ()>(())).ok()
+                .filter(|root| matches!(root.value, ExactValue::Radical { .. }))
+                .ok_or(ExactRootWireError::NonCanonical)
+        };
         let result = match tag {
-            0 => Self::from_rational(value),
-            1 | 2 => {
-                let root = signed_root(&value, *tag == 2, |_, _| Ok::<(), ()>(()))
-                    .map_err(|_| ExactRootWireError::NonCanonical)?;
-                if !matches!(root.value, ExactValue::Radical { .. }) {
+            0 => Self::from_rational(ratio(payload)?),
+            1 | 2 => root(&ratio(payload)?, *tag == 2)?,
+            3 | 4 => {
+                let (length, rest) = payload.split_first_chunk::<8>().ok_or(ExactRootWireError::NonCanonical)?;
+                let (offset, square) = usize::try_from(u64::from_be_bytes(*length)).ok()
+                    .and_then(|length| rest.split_at_checked(length)).ok_or(ExactRootWireError::NonCanonical)?;
+                let offset = ratio(offset)?;
+                // A root alone has its own tag, so one value has one payload.
+                if offset.is_zero() { return Err(ExactRootWireError::NonCanonical); }
+                let ExactValue::Radical { negative, square, .. } = root(&ratio(square)?, *tag == 4)?.value else {
                     return Err(ExactRootWireError::NonCanonical);
+                };
+                let value = Self { value: ExactValue::Radical { offset, negative, square } };
+                if value.root_magnitude_bytes()? > max_bytes {
+                    return Err(crate::exact_components::ComponentError::Limit.into());
                 }
-                root
+                value
             }
             _ => return Err(ExactRootWireError::NonCanonical),
         };
@@ -417,11 +596,21 @@ impl std::fmt::Display for ExactNumber {
         match &self.value {
             ExactValue::Rational(value) => write!(formatter, "{value}"),
             ExactValue::Radical { offset, negative, square } => {
-                if !offset.is_zero() { write!(formatter, "{offset} + ")?; }
-                if *negative { formatter.write_str("-")?; }
+                match (offset.is_zero(), *negative) {
+                    (true, false) => {}
+                    (true, true) => formatter.write_str("-")?,
+                    (false, false) => write!(formatter, "{offset} + ")?,
+                    (false, true) => write!(formatter, "{offset} - ")?,
+                }
                 write!(formatter, "√({square})")
             }
-            ExactValue::Sum(left, right) => write!(formatter, "({left} + {right})"),
+            ExactValue::Sum(left, right) => {
+                let right = right.to_string();
+                match right.strip_prefix('-') {
+                    Some(right) => write!(formatter, "({left} - {right})"),
+                    None => write!(formatter, "({left} + {right})"),
+                }
+            }
         }
     }
 }
@@ -474,6 +663,30 @@ mod tests {
     fn work(_: &[&BigInt], _: &[&BigInt]) -> Result<(), ()> { Ok(()) }
     fn ratio(n: i64,d: i64) -> BigRational { BigRational::new(n.into(),d.into()) }
     #[test]
+    fn exact_order_and_nearest_binary64_decide_sums_of_roots() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let root = |n, d| exact_square_root(&ratio(n, d), work).unwrap();
+        let whole = |n| ExactNumber::from_rational(ratio(n, 1));
+        let sum = |a: &ExactNumber, b: &ExactNumber| a.add(b, work).unwrap();
+        assert_eq!(root(2, 1).exact_order(&whole(1), work), Ok(Greater));
+        assert_eq!(root(2, 1).exact_order(&root(3, 1), work), Ok(Less));
+        assert_eq!(sum(&root(2, 1), &root(8, 1)).exact_order(&root(18, 1), work), Ok(Equal));
+        assert_eq!(sum(&root(2, 1), &root(3, 1)).exact_order(&root(10, 1), work), Ok(Less));
+        assert_eq!(sum(&root(1, 2), &root(1, 8)).exact_order(&root(9, 8), work), Ok(Equal));
+        // sqrt(10^40 + 1) exceeds 10^20 by about 5e-21.
+        let big = BigInt::from(10).pow(20);
+        let near = exact_square_root(&BigRational::from_integer(&big * &big + 1), work).unwrap();
+        assert_eq!(near.exact_order(&ExactNumber::from_rational(BigRational::from_integer(big)), work), Ok(Greater));
+        for value in [2i64, 3, 5, 7, 10, 12345] {
+            assert_eq!(root(value, 1).nearest_binary64_bits(work), Ok(Ok((value as f64).sqrt().to_bits())));
+        }
+        let golden = sum(&whole(1), &root(5, 1)).scale(&ratio(1, 2), work).unwrap();
+        assert_eq!(golden.nearest_binary64_bits(work), Ok(Ok(1.618033988749895f64.to_bits())));
+        let less = whole(0).add(&root(2, 1).scale(&ratio(-1, 1), work).unwrap(), work).unwrap();
+        assert_eq!(less.nearest_binary64_bits(work), Ok(Ok((-(2f64.sqrt())).to_bits())));
+    }
+
+    #[test]
     fn t24_single_radical_preserves_exact_sign_and_equality() {
         let a = values(&[1,2,3]);
         let b = values(&[1,2,4]);
@@ -489,6 +702,26 @@ mod tests {
         assert_eq!(exact_standard_deviation(&ratio(4,9), work).unwrap(), ExactNumber::from_rational(ratio(2,3)));
         let constant = paired_moments(&a, &values(&[5,5,5]), work).unwrap();
         assert_eq!(exact_correlation(&constant, work), Err(StatisticsError::UndefinedCorrelation));
+    }
+
+    #[test]
+    fn roots_with_a_square_ratio_add_to_one_root() {
+        let root = |n: i64, d: i64, sign: i64| exact_square_root(&ratio(n, d), work).unwrap().scale(&ratio(sign, 1), work).unwrap();
+        let mut total = root(2, 1, 1);
+        for step in 2..=5 {
+            total = total.add(&root(2, 1, 1), work).unwrap();
+            assert_eq!(total, root(2 * step * step, 1, 1));
+            assert!(total.encode_root().is_ok());
+        }
+        assert_eq!(root(2, 1, 1).add(&root(8, 1, -1), work).unwrap(), root(2, 1, -1));
+        assert_eq!(root(8, 1, -1).add(&root(2, 1, 1), work).unwrap(), root(2, 1, -1));
+        assert_eq!(root(8, 1, 1).add(&root(2, 1, -1), work).unwrap(), root(2, 1, 1));
+        assert_eq!(root(1, 2, 1).add(&root(2, 1, 1), work).unwrap(), root(9, 2, 1));
+        // 1 + √2 and 3 - √2 meet at 4, and √2 + √3 stays a sum of two roots.
+        let left = root(2, 1, 1).add_rational(&ratio(1, 1), work).unwrap();
+        let right = root(2, 1, -1).add_rational(&ratio(3, 1), work).unwrap();
+        assert_eq!(left.add(&right, work).unwrap(), ExactNumber::from_rational(ratio(4, 1)));
+        assert!(root(2, 1, 1).add(&root(3, 1, 1), work).unwrap().encode_root().is_err());
     }
 
     #[test]
@@ -533,6 +766,10 @@ mod tests {
         let sum = sqrt_two.add(&exact_square_root(&ratio(3, 1), work).unwrap(), work).unwrap();
         assert_eq!(sum.to_rational(), Err(RationalConversionError::Undecidable));
         assert_ne!(sum.expression_key(), shifted.expression_key());
+        let half = sum.divide(&ExactNumber::from_rational(ratio(2, 1)), work).unwrap();
+        assert_eq!(half.to_string(), "(√(1/2) + √(3/4))");
+        assert_eq!(half.add(&half, work).unwrap().exact_order(&sum, work), Ok(std::cmp::Ordering::Equal));
+        assert_eq!(sum.scale(&ratio(0, 1), work).unwrap().to_rational(), Ok(ratio(0, 1)));
     }
 
     #[test]
@@ -557,6 +794,52 @@ mod tests {
         invalid.push(1);
         invalid.extend(ExactComponents::from_ratio(ExactKind::Rational, &ratio(9,4)).unwrap().encode().unwrap());
         assert_eq!(ExactNumber::decode_root(&invalid, 4096), Err(ExactRootWireError::NonCanonical));
+    }
+
+    #[test]
+    fn a_rational_beside_one_root_has_one_payload() {
+        use crate::exact_components::{ExactComponents, ExactKind};
+        let root = |value: BigRational| exact_square_root(&value, work).unwrap();
+        let part = |value: BigRational| ExactComponents::from_ratio(ExactKind::Rational, &value).unwrap().encode().unwrap();
+        let wire = |tag: u8, offset: BigRational, square: BigRational| {
+            let offset = part(offset);
+            [EXACT_ROOT_HEADER, &[tag], &(offset.len() as u64).to_be_bytes(), &offset, &part(square)].concat()
+        };
+        // (1+√5)/2 and 1/2+√(5/4) are the same value with the same payload.
+        let golden = root(ratio(5, 1)).add_rational(&ratio(1, 1), work).unwrap().scale(&ratio(1, 2), work).unwrap();
+        let written = root(ratio(5, 4)).add_rational(&ratio(1, 2), work).unwrap();
+        assert_eq!(golden.encode_root(), written.encode_root());
+        assert_eq!(golden.encode_root().unwrap(), wire(3, ratio(1, 2), ratio(5, 4)));
+        let below = root(ratio(2, 1)).scale(&ratio(-2, 1), work).unwrap().add_rational(&ratio(3, 1), work).unwrap();
+        assert_eq!(below.encode_root().unwrap(), wire(4, ratio(3, 1), ratio(8, 1)));
+        assert_eq!(below.to_string(), "3 - √(8)");
+        for value in [golden, below] {
+            let bytes = value.encode_root().unwrap();
+            assert_eq!(ExactNumber::decode_root(&bytes, 4096), Ok(value));
+            for length in 0..bytes.len() { assert!(ExactNumber::decode_root(&bytes[..length], 4096).is_err(), "{length}"); }
+            assert!(ExactNumber::decode_root(&[bytes.as_slice(), &[0]].concat(), 4096).is_err());
+        }
+        // A zero rational, a radicand that has no root or a rational one, a
+        // wrong length and an unknown tag are refused.
+        for bytes in [wire(3, ratio(0, 1), ratio(2, 1)), wire(4, ratio(0, 1), ratio(2, 1)), wire(3, ratio(1, 1), ratio(0, 1)),
+            wire(3, ratio(1, 1), ratio(-2, 1)), wire(4, ratio(1, 1), ratio(9, 4)), wire(5, ratio(1, 1), ratio(2, 1))] {
+            assert_eq!(ExactNumber::decode_root(&bytes, 4096), Err(ExactRootWireError::NonCanonical));
+        }
+        let mut long = wire(3, ratio(1, 1), ratio(2, 1));
+        let at = EXACT_ROOT_HEADER.len() + 1;
+        long[at] = 0xff;
+        assert_eq!(ExactNumber::decode_root(&long, 4096), Err(ExactRootWireError::NonCanonical));
+        // The root alone keeps the payload that it had before.
+        assert_eq!(root(ratio(8, 1)).encode_root().unwrap(), [EXACT_ROOT_HEADER, &[1], &part(ratio(8, 1))].concat());
+        // Both parts count toward one limit.
+        let wide = root(BigRational::from_integer(BigInt::from(2) << 800)).add_rational(&BigRational::from_integer((BigInt::one() << 800) + 1), work).unwrap();
+        let size = wide.root_magnitude_bytes().unwrap();
+        assert!(size > 200);
+        assert_eq!(wide.encode_root_bounded(size - 1), Err(crate::exact_components::ComponentError::Limit.into()));
+        // Two different roots are still not stored.
+        let two = root(ratio(2, 1)).add(&root(ratio(3, 1)), work).unwrap();
+        assert_eq!(two.encode_root(), Err(ExactRootWireError::UnsupportedPayload));
+        assert_eq!(two.add(&root(ratio(3, 1)).scale(&ratio(-1, 1), work).unwrap(), work).unwrap().encode_root(), Err(ExactRootWireError::UnsupportedPayload));
     }
 
     #[test]

@@ -5,7 +5,20 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-pub const SNAPSHOT_ENCODING: &str = "ddn.input_snapshot.exact_fixed64.v1";
+pub const SNAPSHOT_ENCODING: &str = "ddn.input_snapshot.exact_u64_text.v2";
+
+/// 64비트 씨앗은 JSON 숫자로 적지 않는다. JavaScript가 2^53보다 큰 수를
+/// 읽고 다시 쓰면 값이 바뀌어 같은 기록이 다른 기록이 되기 때문이다.
+pub fn exact_u64_text(value: u64) -> String {
+    value.to_string()
+}
+
+/// 정본 꼴의 십진 글만 받는다. 숫자, 부호, 앞자리 0, 빈칸은 거부한다.
+pub fn parse_exact_u64_text(value: &Value) -> Option<u64> {
+    let text = value.as_str()?;
+    let number = text.parse::<u64>().ok()?;
+    (exact_u64_text(number) == text).then_some(number)
+}
 
 /// Owner D12: Alpha1 host step; real-time madi rate is an Alpha2 decision.
 pub fn alpha_host_dt() -> ddonirang_core::Fixed64 {
@@ -38,7 +51,7 @@ pub fn parse_receipt_snapshot(value: &Value) -> Result<InputSnapshot, String> {
             .and_then(|n| i32::try_from(n).ok()).ok_or_else(invalid)?,
         pointer_y_i32: fields.get("pointer_y_i32").and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok()).ok_or_else(invalid)?,
-        rng_seed: fields.get("rng_seed").and_then(Value::as_u64).ok_or_else(invalid)?,
+        rng_seed: fields.get("rng_seed").and_then(parse_exact_u64_text).ok_or_else(invalid)?,
         frame_source: ddonirang_core::InputSource::Person,
         ai_injections: vec![], net_events: vec![],
     };
@@ -67,7 +80,7 @@ pub fn record_sha256(inputs: &[InputSnapshot]) -> String {
 
 pub fn parse_recorded_dt(input: &Value) -> Result<ddonirang_core::Fixed64, String> {
     if input.get("input_encoding").and_then(Value::as_str) != Some(SNAPSHOT_ENCODING) {
-        return Err("E_INPUT_RECORD_LEGACY_UNSUPPORTED: 옛 입력 기록은 정확한 dt를 확인할 수 없어 재현하지 않습니다".into());
+        return Err("E_INPUT_RECORD_LEGACY_UNSUPPORTED: 이전 판에서 만든 입력 기록입니다. 기록을 적는 방법이 달라 다시 계산하지 않았습니다. 원본은 바뀌지 않았습니다".into());
     }
     let text = input.get("dt").and_then(Value::as_str).ok_or_else(||
         "E_INPUT_RECORD_DT_INVALID: dt는 정확한 정본 글이어야 합니다".to_string())?;
@@ -158,7 +171,7 @@ pub fn encode_tape_v1_from_receipts(receipts: &Value, madi_hz: u32) -> Result<Ve
         if input.dt != alpha_host_dt() {
             return Err("E_INPUT_TAPE_V1_DT_UNSUPPORTED: Tape V1은 알파1의 고정 dt=1 실행만 저장합니다".into());
         }
-        if input.rng_seed != input.tick_id {
+        if input.rng_seed != ddonirang_core::deterministic_mix::tick_seed(0, input.tick_id) {
             return Err("E_INPUT_TAPE_V1_SEED_UNSUPPORTED: 바꾼 난수 씨앗은 Tape V1만으로 재현할 수 없어 저장하지 않습니다".into());
         }
         let mask = crate::input_tape::runtime_keys_to_tape_mask(input.keys_pressed);
@@ -206,7 +219,7 @@ mod tests {
                 let records: Vec<_> = (0..3).map(|tick| {
                     let mut delivered = input();
                     delivered.tick_id = tick;
-                    delivered.rng_seed = tick;
+                    delivered.rng_seed = ddonirang_core::deterministic_mix::tick_seed(0, tick);
                     delivered.dt = dt;
                     receipt(&delivered, &BTreeSet::new())
                 }).collect();
@@ -337,6 +350,56 @@ mod tests {
         }
     }
 
+    /// JavaScript의 JSON.parse와 JSON.stringify처럼 모든 숫자를 f64로 거친다.
+    fn through_javascript(value: &Value) -> Value {
+        match value {
+            Value::Number(number) => {
+                let float = number.as_f64().unwrap();
+                if float.fract() == 0.0 && float >= 0.0 { json!(float as u64) }
+                else if float.fract() == 0.0 { json!(float as i64) }
+                else { json!(float) }
+            }
+            Value::Array(items) => Value::Array(items.iter().map(through_javascript).collect()),
+            Value::Object(fields) => Value::Object(fields.iter()
+                .map(|(key, value)| (key.clone(), through_javascript(value))).collect()),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn i1_receipt_survives_javascript_json_round_trip_with_large_seed() {
+        let mut inputs = Vec::new();
+        for (tick, seed) in [(0, ddonirang_core::deterministic_mix::tick_seed(0, 0)),
+            (1, ddonirang_core::deterministic_mix::tick_seed(0, 1)), (2, u64::MAX), (3, (1 << 53) + 1), (4, 0)] {
+            let mut delivered = input();
+            delivered.tick_id = tick;
+            delivered.rng_seed = seed;
+            inputs.push(delivered);
+        }
+        assert!(inputs[0].rng_seed > 1 << 53);
+        for delivered in &inputs {
+            let record = receipt(delivered, &BTreeSet::new());
+            let returned = through_javascript(&record);
+            assert_eq!(returned, record);
+            assert_eq!(parse_receipt_snapshot(&returned).unwrap(), *delivered);
+        }
+    }
+
+    #[test]
+    fn i1_seed_is_only_accepted_as_canonical_text() {
+        let record = receipt(&input(), &BTreeSet::new());
+        for seed in [json!(0), json!("00"), json!("+0"), json!("-0"), json!(" 0"), json!("0.0"), json!(""),
+            json!("18446744073709551616"), Value::Null] {
+            let mut changed = record.clone();
+            changed["input_snapshot"]["input"]["rng_seed"] = seed.clone();
+            assert!(parse_receipt_snapshot(&changed).unwrap_err().starts_with("E_INPUT_RECEIPT_INVALID:"), "{seed}");
+        }
+        let mut previous = record.clone();
+        previous["input_snapshot"]["input"]["input_encoding"] = json!("ddn.input_snapshot.exact_fixed64.v1");
+        previous["input_snapshot"]["input"]["rng_seed"] = json!(0);
+        assert!(parse_receipt_snapshot(&previous).unwrap_err().starts_with("E_INPUT_RECORD_LEGACY_UNSUPPORTED:"));
+    }
+
     #[test]
     fn i1_old_or_rounded_input_record_is_not_silently_replayed() {
         assert!(parse_recorded_dt(&json!({"dt": "0.016666"})).unwrap_err()
@@ -350,6 +413,7 @@ mod tests {
     fn i1_tape_v1_export_checks_actual_reads_and_preserves_existing_wire() {
         let mut delivered = input();
         delivered.dt = alpha_host_dt();
+        delivered.rng_seed = ddonirang_core::deterministic_mix::tick_seed(0, 0);
         delivered.last_key_name = "ArrowLeft".into();
         delivered.pointer_x_i32 = 12;
         delivered.keys_pressed = crate::input_tape::tape_mask_to_runtime_keys(1);

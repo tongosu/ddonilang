@@ -143,6 +143,10 @@ impl StaticTypeOwner {
                         Node::Sum{template:builtin_sum_definition(&name)?,args:Vec::new()}
                     } else if matches!(name.as_str(), "값" | "묶음" | "정확수") {
                         named_leaf(&name, None)
+                    } else if let Some((base @ ("나눔수" | "바른수" | "정확수" | "8셈수"), unit)) = name.split_once('@') {
+                        let dim = ddonirang_core::units::unit_expression_dim(unit)
+                            .ok_or_else(|| fail("단위 형식의 차원을 알 수 없습니다"))?;
+                        named_leaf(&format!("{base}@{}", dim.format()), None)
                     } else {leaf(match name.as_str() {
                         "바른수"=>Scalar::Integer,"큰바른수"=>Scalar::BigInteger,"셈수"=>Scalar::Approximate,"8셈수"=>Scalar::Binary64,"나눔수"=>Scalar::Rational,"참거짓"=>Scalar::Bool,"글"=>Scalar::Text,"바이트열"=>Scalar::Bytes,
                         _=>return Err(format!("E_R3_TYPE_OWNER_UNRESOLVED: `{name}`의 실제 닫힌 형식 소유자가 없습니다 @{}..{}",at.start,at.end)),

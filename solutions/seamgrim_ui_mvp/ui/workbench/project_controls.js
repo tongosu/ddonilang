@@ -1,3 +1,4 @@
+import { uiMessage } from './display_locale.js';
 import { workbenchSourceProfile } from "./persistence/project_adapter.js";
 
 // Existing authored-source control discovery and rendering; accepted inputs and timing unchanged.
@@ -128,12 +129,12 @@ function renderProjectControls() {
       input.addEventListener("input", () => {
         model.control_values[control.name] = input.valueAsNumber;
         value.textContent = input.value;
-        els.setupStatus.textContent = "다시 실행하면 이 초기값을 적용합니다.";
+        els.setupStatus.textContent = uiMessage("work.setup.apply");
       });
       input.dataset.controlName = control.name;
       input.dataset.controlSourcePath = control.source_path;
       input.dataset.testid = setupControlTestId(control.name);
-      input.setAttribute("aria-label", `${control.label} 채비 조절값`);
+      input.setAttribute("aria-label", uiMessage("work.setup.slider", { name: control.label }));
       label.append(input, value);
       els.setupControlList.appendChild(label);
     }
@@ -146,8 +147,8 @@ function renderProjectControls() {
       button.type = "button";
       button.dataset.actionId = action.action_id;
       button.dataset.testid = `action-${action.action_id}`;
-      button.title = `${action.label} 입력`;
-      button.setAttribute("aria-label", `${action.label} 입력`);
+      button.title = uiMessage("work.action.input", { name: action.label });
+      button.setAttribute("aria-label", uiMessage("work.action.input", { name: action.label }));
       const glyph = document.createElement("span");
       glyph.setAttribute("aria-hidden", "true");
       glyph.textContent = action.glyph;
@@ -159,17 +160,18 @@ function renderProjectControls() {
   }
 
   els.setupStatus.textContent = state.pendingRecipe?.project_id === state.projectId
-    ? "다음 실행에 적용할 초기값을 저장했습니다."
+    ? uiMessage("work.setup.saved")
     : controls.length
-      ? `조절 가능한 초기값 ${controls.length}개`
+      ? uiMessage("work.setup.count", { count: controls.length })
       : model.status === "error"
-        ? "조절값을 읽지 못했습니다."
-        : "이 프로젝트에는 조절값이 없습니다.";
+        ? uiMessage("work.setup.unread")
+        : uiMessage("work.setup.none");
   const queuedAction = actions.find((action) => action.action_id === state.nextInput?.action_id);
   els.actionStatus.textContent = state.nextInput
-    ? `다음 마디 입력: ${queuedAction?.label ?? state.nextInput.intent}`
-    : "대기 중인 입력이 없습니다.";
+    ? uiMessage("work.action.next", { name: queuedAction?.label ?? state.nextInput.intent })
+    : uiMessage("work.action.none");
 }
 
+  globalThis.document?.addEventListener?.("ddn-display-locale-change", renderProjectControls);
   return { currentProjectDdnSources, declaredActionMapFromProject, refreshProjectControls, scheduleProjectControlsRefresh, setupControlTestId, renderProjectControls };
 }

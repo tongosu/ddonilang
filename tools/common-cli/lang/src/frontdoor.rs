@@ -424,7 +424,7 @@ pub fn validate_no_legacy_root_surface(source: &str) -> Result<(), String> {
             "E_SALIM_REMOVED"
         };
         return Err(format!(
-            "{code} line={line} key={key} fix=`채비 {{ x:수 <- ... }}`에 선언한 뒤 `x`만 사용하세요"
+            "{code} line={line} key={key} fix=`채비 {{ x:바른수 <- ... }}`에 선언한 뒤 `x`만 사용하세요"
         ));
     }
     Ok(())

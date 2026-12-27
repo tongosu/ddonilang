@@ -171,7 +171,7 @@ fn build_evolving_universe(
     .map_err(|e| format!("E_EVUNIV_CERT_PARSE {}", e))?;
 
     let deployment_hash = stable_hash(&json!({
-        "seed": seed,
+        "seed": crate::input_receipt::exact_u64_text(seed),
         "deploy_madi": policy.deploy_madi,
         "program_hash": evolve_result.best_program_canon_hash,
         "cert_signature": cert_doc.get("signature").and_then(|v| v.as_str()).unwrap_or(""),
@@ -194,7 +194,7 @@ fn build_evolving_universe(
     let report_seed = json!({
         "schema": REPORT_SCHEMA,
         "policy_hash": format!("sha256:{}", sha256_hex(&policy_bytes)),
-        "master_seed": seed,
+        "master_seed": crate::input_receipt::exact_u64_text(seed),
         "cycle": ["w89_evolve", "w94_evaluate", "w95_cert", "w90_deploy", "w97_recover"],
         "new_rules": new_rules,
         "new_entities": new_entities,

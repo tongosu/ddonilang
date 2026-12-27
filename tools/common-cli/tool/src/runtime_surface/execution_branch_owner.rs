@@ -208,7 +208,7 @@ impl OwnedExecutionBranch {
             return Err("E_EXECUTION_BRANCH_INPUT: 기본 사람 입력만 이어갈 수 있습니다".into());
         }
         input.tick_id=self.run.execution.next_tick;
-        input.rng_seed=self.run.base_seed^input.tick_id;
+        input.rng_seed=ddonirang_core::deterministic_mix::tick_seed(self.run.base_seed,input.tick_id);
         if let Some((keys,last_key,x,y))=delivered {
             input.keys_pressed=keys;input.last_key_name=last_key;input.pointer_x_i32=x;input.pointer_y_i32=y;
         }
@@ -237,7 +237,7 @@ impl OwnedExecutionBranch {
     }
 
     fn step_candidate(&mut self,input:&InputSnapshot)->Result<JsonValue,String> {
-        if input.tick_id!=self.run.execution.next_tick || input.rng_seed!=self.run.base_seed^input.tick_id
+        if input.tick_id!=self.run.execution.next_tick || input.rng_seed!=ddonirang_core::deterministic_mix::tick_seed(self.run.base_seed,input.tick_id)
             || input.frame_source!=InputSource::Person || !input.ai_injections.is_empty() || !input.net_events.is_empty() {
             return Err("E_EXECUTION_BRANCH_INPUT: 갈래의 다음 실제 입력 경계가 다릅니다".into());
         }
@@ -329,6 +329,25 @@ mod tests {
         assert_eq!(child.frames.len(),2);
         assert!(result["bogae_projection"].is_object());
         println!("BRANCH_ACTUAL_OWNER_RAW {}",result);
+    }
+    #[test] fn branch_continues_with_the_parents_random_draws() {
+        use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
+        let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
+            SourceFile{path:"root.ddn".into(),text:r#"(글판="v25",모듬=차림[(이름=앱,머리="main.ddn",원문="main.ddn")],시작=(모듈=앱,정의=실행)) 얽음."#.into()},
+            SourceFile{path:"main.ddn".into(),text:"채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- ((1, 1000000) 무작위정수). 값 보여주기. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.".into()}]};
+        let artifact=ProjectArtifact::create("v1-core-v25".into(),source,String::new()).unwrap().save().unwrap();
+        let parent=run_authored_general_input_prefix_with_age(&artifact,4,7,None,None,crate::ddn_runtime::default_age_target()).unwrap();
+        let frames=&parent.summary["engine_state"]["state"]["snapshot_v2"]["public_observation_frames"];
+        let mut child=parent.branch_from_committed(1).unwrap();let mut seen=Vec::new();
+        for madi in 2..4 {
+            let step=child.advance_person(None).unwrap();
+            assert_eq!(step["state_hash"],frames[madi]["state_hash"]);
+            seen.push(step["display_outputs"][0]["text"].clone());
+        }
+        assert_ne!(seen[0],seen[1]);
+        // The earlier rule's seed is not a valid next boundary for this run.
+        let mut old=parent.branch_from_committed(1).unwrap();let mut input=parent.rows[2].input.clone();input.rng_seed=7^2;
+        assert!(old.step(&input).unwrap_err().contains("E_EXECUTION_BRANCH_INPUT"));
     }
     #[test] fn boundary_mismatch_and_aborted_child_do_not_change_parent_or_committed_world() {
         let parent=parent();assert!(parent.branch_from_committed(99).is_err());

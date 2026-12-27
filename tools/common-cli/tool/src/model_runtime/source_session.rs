@@ -324,6 +324,29 @@ impl ModelSourceSession {
 "#;
 
     #[test]
+    fn negative_integers_reopen_at_every_pause() {
+        let source="장부 = 모형 {\n가진물:바른수 :: (들임, 내줌).\n빚:바른수@m :: (들임, 처음::고정=0@m - 2@m, 처음받음, 내줌).\n차이값:바른수 :: (그자리, 내줌).\n차이값::구함.\n차이값 =:= 가진물 - 8.\n}.\n답 <- (대상=장부, 들임=(가진물: -7), 처음=(빚: -3@m), 내줌=(차이값, 가진물, 빚)) 풀기.\n(차이: 답.차이값) 내보임.\n";
+        let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
+        let whole=crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(
+            source,"negative.ddn",Some(1),Some(V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY),
+        ).unwrap();
+        let start=||ModelSourceSession::prepare(source,"negative.ddn",SupportedSourceProfile::V1CoreV25).unwrap();
+        let mut current=start();current.begin_execution(Some(limits));
+        let mut phases=std::collections::BTreeSet::new();let mut pauses=0;
+        while !current.poll().unwrap(){
+            pauses+=1;assert!(pauses<=128);
+            let (packet,seal)=current.hand_off().unwrap();let wire:Value=serde_json::from_slice(&packet).unwrap();
+            phases.insert(wire["phase"].as_str().unwrap().to_string());
+            let mut next=start();next.accept_handoff_with_limits(&packet,&seal,limits).unwrap();current=next;
+        }
+        assert!(phases.contains("Preparation")&&phases.contains("Solver"),"{phases:?}");
+        assert_eq!(current.state()["state_hash"],whole["state_hash"]);
+        assert_eq!(current.state()["public_observation_trace_hash"],whole["public_observation_trace_hash"]);
+        let fields=&current.state()["model_execution"]["result_pack"]["ordered_fields"];
+        assert_eq!([&fields[0]["value_canon"],&fields[1]["value_canon"],&fields[2]["value_canon"]],["-15","-7","-3@m"],"{fields}");
+    }
+
+    #[test]
     fn exact_preparation_prefix_reopens_all_source_ordered_stages() {
         let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
         let expected=super::super::finish_model_future(crate::runtime_surface::model_run_summary_async(
@@ -485,6 +508,29 @@ impl ModelSourceSession {
             .replace("푸는법=고정시간방법,","처음=(위치: 2@m),\n    푸는법=고정시간방법,")
             .replace("내줌간격: 0.125@s","내줌간격: 0.015625@s").replace("끝=4@s","끝=0.015625@s");
         format!("첫자료 <- 1@m.\n질량자료 <- 1@kg.\n{source}")
+    }
+
+    /// Source data may share a name with the model's own value. `처음=(ㅅ: ㅅ)`
+    /// starts from the data, and a run reopened at every pause agrees.
+    #[test]
+    fn source_data_sharing_a_model_name_reopens_and_supplies_the_initial_value() {
+        let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
+        let time="ㅅ <- 5.\n셈 = 모형 {\n 시간:셈수@s :: (축, 처음::고정=0@s, 내줌).\n ㅅ:셈수 :: (이어감, 처음::고정=0, 처음받음, 내줌).\n ㅅ' =:= 1/1@s.\n}.\n방법값 <- (방식: #고정RK4, 간격: 0.25@s, 내줌간격: 1@s).\n결과 <- (대상=셈, 처음=(ㅅ: ㅅ), 푸는법=방법값, 내줌=(시간, ㅅ), 끝=1@s) 풀기.\n(ㅅ: 결과.ㅅ) 내보임.\n";
+        let exact="ㄱ <- 5.\n셈 = 모형 {\n ㄱ:나눔수 :: (들임, 내줌).\n ㄴ:나눔수 :: (그자리, 내줌).\n ㄴ::구함.\n ㄴ =:= ㄱ * 2.\n}.\n방법값 <- (방식: #정밀).\n결과 <- (대상=셈, 들임=(ㄱ: ㄱ + 1), 푸는법=방법값, 내줌=(ㄴ)) 풀기.\n(ㄴ: 결과.ㄴ) 내보임.\n";
+        for (source,answers) in [(time,&["5","6"][..]),(exact,&["12"][..])] {
+            let whole=crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(source,"same-name.ddn",Some(1),Some(V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY)).unwrap();
+            let seen=whole["model_execution"]["public_observations"].as_array().unwrap().iter().map(|seen|seen["value_canon"].as_str().unwrap()).collect::<Vec<_>>();
+            assert_eq!(seen,answers);
+            let start=||ModelSourceSession::prepare(source,"same-name.ddn",SupportedSourceProfile::V1CoreV25).unwrap();
+            let mut current=start();current.begin_execution(Some(limits));let mut kept_apart=false;let mut pauses=0;
+            while !current.poll().unwrap(){
+                pauses+=1;assert!(pauses<=256);
+                let (packet,seal)=current.hand_off().unwrap();kept_apart|=std::str::from_utf8(&packet).unwrap().contains("자료::");
+                let mut next=start();next.accept_handoff_with_limits(&packet,&seal,limits).unwrap();current=next;
+            }
+            assert!(kept_apart);assert_eq!(current.state()["state_hash"],whole["state_hash"]);
+            assert_eq!(current.state()["public_observation_trace_hash"],whole["public_observation_trace_hash"]);
+        }
     }
 
     #[test]

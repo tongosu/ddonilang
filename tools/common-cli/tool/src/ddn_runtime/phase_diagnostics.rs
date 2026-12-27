@@ -1,6 +1,6 @@
 //! C33: diagnostic-only provenance. Never evaluates source or mutates canon.
 use std::collections::{BTreeMap, BTreeSet};
-use ddonirang_lang::ast::{CanonProgram, DeclKind, Expr, ExprKind, Literal, Stmt, TopLevelItem};
+use ddonirang_lang::ast::{ArgBinding, CanonProgram, DeclKind, Expr, ExprKind, Literal, Stmt, TopLevelItem};
 use super::DdnParseWarning;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -23,12 +23,28 @@ fn joined(a: &Domain, b: &Domain) -> Domain {
 
 struct Collector<'a> { program: &'a CanonProgram, warnings: Vec<DdnParseWarning> }
 impl Collector<'_> {
+    /// A standard callable with one pin gives the same value whatever particle follows its operand; `~의` is the advised one.
+    fn advise_possessive(&mut self, func: &str, args: &[ArgBinding]) {
+        let [ArgBinding { expr, josa: Some(particle), .. }] = args else { return };
+        let name = ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
+        let authored = self.program.items.iter().any(|item| { let TopLevelItem::SeedDef(seed) = item; seed.canonical_name == func });
+        // Conversions (`글로`) and yes/no words (`있는가`) read without a particle.
+        if particle == "의" || authored || name.ends_with(['로', '나', '님', '다', '가'])
+            || !ddonirang_lang::stdlib::minimal_stdlib_sigs().iter().any(|sig| sig.name == name && sig.params.len() == 1) { return }
+        self.warnings.push(DdnParseWarning {
+            code: "W_PARTICLE_POSSESSIVE_ADVISED".into(),
+            message: format!("받는자리가 하나인 셈씨는 `~의`로 쓰기를 권합니다. `{particle}` 대신 `의`를 쓰세요. 값은 같습니다."),
+            span_start: expr.span.start, span_end: expr.span.end,
+        });
+    }
+
     fn expression(&mut self, expr: &Expr, env: &mut Env) -> Domain {
         match &expr.kind {
             ExprKind::Literal(Literal::String(text)) => Domain::Text([text.clone()].into_iter().collect()),
             ExprKind::Var(name) => env.get(name).map(|b| b.domain.clone()).unwrap_or(Domain::Unknown),
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call { args, func } => {
                 for arg in args { self.expression(&arg.expr, env); }
+                self.advise_possessive(func, args);
                 let admitted = self.program.origin.manipulation_phase_calls.get(&expr.id)
                     .is_some_and(|b| b.definition == "B1.DEF.INPUT_PHASE.R1"
                         && b.ordinal_pin == "B1.PIN.INPUT_PHASE.ORDINAL.R1");
@@ -219,6 +235,20 @@ mod tests {
         let found=program.parse_warnings().iter().filter(|w|w.code=="W_INPUT_PHASE_COMPARE_OUTSIDE_DOMAIN").collect::<Vec<_>>();
         assert_eq!(found.len(),1);
         assert_eq!(&source[found[0].span_start..found[0].span_end],"\"중간\"");
+    }
+    #[test]
+    fn a_one_pin_standard_callable_advises_the_possessive_particle() {
+        for (source, count) in [
+            ("((-7)을 절댓값) 보여주기.", 1),
+            ("((-7)의 절댓값) 보여주기.", 0),
+            ("((-7) 절댓값) 보여주기.", 0),
+            ("((9를 제곱근)을 절댓값) 보여주기.", 2),
+            ("(9를 글로) 보여주기.", 0),
+        ] {
+            let program = super::super::DdnProgram::from_v25_source(source, "particle.ddn").unwrap();
+            let found = program.parse_warnings().iter().filter(|w| w.code == "W_PARTICLE_POSSESSIVE_ADVISED").collect::<Vec<_>>();
+            assert_eq!(found.len(), count, "{source}");
+        }
     }
     #[test]
     fn phase_warning_does_not_bind_an_authored_homonym() {

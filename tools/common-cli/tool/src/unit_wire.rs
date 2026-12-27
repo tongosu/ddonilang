@@ -27,6 +27,8 @@ pub(crate) use resource_snapshot::{restore_world_resources_snapshot,parse_param_
 pub(crate) use resource_snapshot::restore_world_resources_with_tuple_plan;
 pub(crate) use resource_snapshot::stage_resource_snapshot_with_complete_frame;
 pub(crate) use saved_resource_value::check_saved_type as validate_saved_value_type;
+#[cfg(test)]
+pub(crate) use saved_resource_value::decode_saved_resource_value;
 pub(crate) use saved_resource_value::decode_recorded_field_type;
 pub(crate) use saved_resource_value::decode_result_output_field_type;
 pub(crate) fn read_registered_nominal_slots(
@@ -47,6 +49,7 @@ pub(crate) fn decode_paused_registered_resource(
     decode_saved_resource_value_with_catalog(bytes, &mut ValueDecodeBudget::new(), contracts, None, catalog, false)
 }
 pub(crate) use tuple_value::requires_source_type as saved_resource_contains_tuple;
+pub(crate) use tuple_value::exact_only_in_entries as saved_exact_only_in_entries;
 pub(crate) use complete_state_frame::{check_complete_state_frame_v1, CompleteStateFrameV1, CompleteStateValueTablesV1};
 pub(crate) use complete_state_frame::{check_resumable_complete_state_layout_v2, ResumableCompleteStateLayoutV2};
 
@@ -1222,6 +1225,7 @@ fn resource_value_from_admitted_detjson_with_catalog(payload:&JsonValue,budget:&
             Job::Record(field_types, rows) => {
                 let values = built.split_off(built.len() - rows.len());
                 let fields: BTreeMap<_, _> = rows.iter().map(|row| row["name"].as_str().expect("validated record name").to_owned()).zip(values).collect();
+                if field_types.is_empty() && !fields.is_empty() { built.push(ResourceValue::untyped_pack(fields)); continue; }
                 if !field_types.keys().eq(fields.keys()) { return Err(record_bad()); }
                 let value = ResourceValue::Record { field_types, fields };
                 let runtime = crate::ddn_runtime::value_from_resource_value(&value);

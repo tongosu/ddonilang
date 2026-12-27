@@ -497,7 +497,7 @@ pub fn encode_run_manifest<'a>(
     let mut manifest = json!({
         "kind": "run_manifest_v1",
         "entry": input.entry,
-        "seed": input.seed,
+        "seed": crate::input_receipt::exact_u64_text(input.seed),
         "ticks": input.ticks,
         "ssot_version": input.lineage.ssot_version,
         "ssot_bundle_hash": input.lineage.ssot_bundle_hash,

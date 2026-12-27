@@ -235,7 +235,8 @@ pub fn build_gaji_lifecycle_plan(
                 };
                 if imports.iter()
                     .any(|item| {
-                        item.alias == alias
+                        // 모듬 이름으로 쓰는 작품에서는 별칭이 무엇이든 가리키는 모듬을 본다.
+                        (if cfg!(feature = "v2-shared-modules") { item.source == alias } else { item.alias == alias })
                             || resolve_import_source_path(&file.path, &item.source)
                                 .is_ok_and(|path| path.starts_with(&format!("vendor/{old_id}/")))
                     })
@@ -499,6 +500,32 @@ pub(super) fn v25_installed_gaji_aliases(
     Ok(aliases)
 }
 
+/// 모듬에서 `alias` 줄만 빼고 새 줄을 끝에 더한다. 남는 줄이 없으면 `None`이다.
+fn patch_module_row(root: &ddonirang_lang::work_root::RootDirective, text: &str, alias: &str, row: Option<&str>)
+    -> Option<String> {
+    use ddonirang_lang::TokenKind;
+    let field = root.field(ddonirang_lang::work_root::RootField::Modules)?;
+    let modules = root.typed_modules().ok()?;
+    let mut removed = Vec::new();
+    if let Some(index) = modules.iter().position(|module| module.name == alias) {
+        let span = modules[index].span;
+        let mut commas = field.tokens.iter().filter(|token| matches!(token.kind, TokenKind::Comma));
+        let comma = if index + 1 < modules.len() { commas.find(|token| token.span.start >= span.end) }
+            else { commas.filter(|token| token.span.end <= span.start).last() };
+        removed.push((span.start, span.end));
+        removed.push(comma.map(|token| (token.span.start, token.span.end))?);
+    }
+    let mut edits = removed.iter().map(|(start, end)| (*start, *end, String::new())).collect::<Vec<_>>();
+    if let Some(row) = row {
+        let closing = field.tokens.last().filter(|token| matches!(token.kind, TokenKind::RBracket))?;
+        edits.push((closing.span.start, closing.span.start, format!(",{row}")));
+    }
+    edits.sort();
+    let mut next = text.to_string();
+    for (start, end, value) in edits.into_iter().rev() { next.replace_range(start..end, &value); }
+    Some(next)
+}
+
 fn set_v25_gaji_module(source: &mut VirtualProjectSource, alias: &str, path: Option<&str>)
     -> Result<(), LocalProjectError> {
     use ddonirang_lang::work_root::{parse_work_root, RootField};
@@ -525,16 +552,24 @@ fn set_v25_gaji_module(source: &mut VirtualProjectSource, alias: &str, path: Opt
         let quoted = |value: &str| serde_json::to_string(value).expect("closed string");
         format!("(이름={}, 머리={}, 원문=차림[{}])", module.name, quoted(&module.head),
             module.sources.iter().map(|value| quoted(value)).collect::<Vec<_>>().join(","))
-    }).collect::<Vec<_>>().join(",");
+    }).collect::<Vec<_>>();
+    let expected = modules.iter().map(|m| (&m.name, &m.head, &m.sources)).collect::<Vec<_>>();
+    let same = |checked: &[ddonirang_lang::work_root::ModuleDeclaration]|
+        checked.iter().map(|m| (&m.name, &m.head, &m.sources)).collect::<Vec<_>>() == expected;
+    // 다른 모듬 줄과 풀이글은 작가가 쓴 그대로 둔다.
+    let patched = patch_module_row(&root, original, alias, path.and(rows.last()).map(String::as_str))
+        .filter(|next| parse_work_root(next).and_then(|root| root.typed_modules()).is_ok_and(|checked| same(&checked)));
+    if let Some(next) = patched {
+        source.files[root_index].utf8_text = next;
+        return Ok(());
+    }
     let span = root.field(RootField::Modules).ok_or_else(|| LocalProjectError::new(
         "E_PROJECT_MODULE_DECLARATION", "모듬이 없습니다"))?.span;
     let mut next = original.clone();
-    next.replace_range(span.start..span.end, &format!("차림[{rows}]"));
+    next.replace_range(span.start..span.end, &format!("차림[{}]", rows.join(",")));
     let checked = parse_work_root(&next).and_then(|root| root.typed_modules())
         .map_err(|e| LocalProjectError::new("E_GAJI_ALIAS_INVALID", e.message))?;
-    let expected = modules.iter().map(|m| (&m.name, &m.head, &m.sources)).collect::<Vec<_>>();
-    let actual = checked.iter().map(|m| (&m.name, &m.head, &m.sources)).collect::<Vec<_>>();
-    if actual != expected {
+    if !same(&checked) {
         return Err(LocalProjectError::new("E_GAJI_ALIAS_INVALID", "작성한 모듈 결속이 요청과 다릅니다"));
     }
     source.files[root_index].utf8_text = next;
@@ -911,7 +946,117 @@ pub fn verify_local_gaji_artifact(artifact: &LocalGajiArtifact) -> Result<(), Lo
             ));
         }
     }
+    if !gaji_artifact_content_matches(artifact)? {
+        return Err(LocalProjectError::new(
+            "E_GAJI_MANIFEST_CONTENT_HASH",
+            "적힌 내용 지문이 가지 원문에서 다시 센 지문과 다릅니다",
+        ));
+    }
     Ok(())
+}
+
+pub(super) fn gaji_content_sha256(
+    gaji_id: &str,
+    version: &str,
+    files: &[GajiExtractionFile],
+    public_symbols: &[GajiPublicSymbol],
+    external_gaji_dependencies: &BTreeMap<String, String>,
+    dependency_pins: &BTreeMap<String, String>,
+) -> String {
+    let mut hash_input = json!({
+        "schema": "ddn.gaji_extraction_content_hash_input.v1",
+        "gaji_id": gaji_id,
+        "version": version,
+        "files": files,
+        "public_symbols": public_symbols,
+        "external_gaji_dependencies": external_gaji_dependencies,
+    });
+    if !dependency_pins.is_empty() {
+        hash_input["dependency_pins"] = json!(dependency_pins);
+    }
+    sha256_hex(serde_json::to_string(&hash_input).expect("gaji extraction hash input").as_bytes())
+}
+
+/// `(별칭=모듬, …) 쓰임.`에 적힌 모듬 이름.
+fn imported_module_names(text: &str) -> Vec<String> {
+    let Ok(tokens) = Lexer::new(text).tokenize() else { return Vec::new() };
+    let mut names = Vec::new();
+    for (index, _) in tokens.iter().enumerate()
+        .filter(|(_, token)| source_resolution::token_name(token) == Some("쓰임")) {
+        let row = tokens[..index].iter().rposition(|token| matches!(token.kind, TokenKind::LParen))
+            .map_or(&tokens[index..index], |start| &tokens[start..index]);
+        for cells in row.split(|token| matches!(token.kind, TokenKind::Comma | TokenKind::LParen | TokenKind::RParen)) {
+            if let Some(equal) = cells.iter().position(|token| matches!(token.kind, TokenKind::Equals)) {
+                if let (Some(first), Some(last)) = (cells.get(equal + 1), cells.last()) {
+                    names.push(text[first.span.start..last.span.end].trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// 내용 지문에 드는 원문 줄. 경로 차례로 센다.
+pub(super) fn gaji_content_files(artifact: &LocalGajiArtifact) -> Result<Vec<GajiExtractionFile>, LocalProjectError> {
+    let selected = artifact.provenance.extraction_modules.iter()
+        .map(|path| normalize_project_path(path)).collect::<Result<BTreeSet<_>, _>>()?;
+    let mut files = artifact.files.iter().filter_map(|file| {
+        let path = file.path.strip_prefix("ddn/")?;
+        Some(GajiExtractionFile {
+            path: path.to_string(),
+            byte_length: file.byte_length,
+            sha256: file.sha256.clone(),
+            selected: selected.contains(path),
+        })
+    }).collect::<Vec<_>>();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+/// 봉인에 적힌 내용 지문을 봉인의 원문, 공개 이름, 의존 판본에서 다시 센다.
+/// 봉인은 의존 가지를 부른 모듬 이름을 싣지 않으므로 원문의 쓰임에서 찾는다.
+fn gaji_artifact_content_matches(artifact: &LocalGajiArtifact) -> Result<bool, LocalProjectError> {
+    let files = gaji_content_files(artifact)?;
+    let matches = |external: &BTreeMap<String, String>| gaji_content_sha256(
+        &artifact.gaji_id, &artifact.version, &files, &artifact.public_symbols,
+        external, &artifact.dependencies,
+    ) == artifact.content_sha256;
+    if artifact.dependencies.is_empty() {
+        return Ok(matches(&BTreeMap::new()));
+    }
+    let direct = artifact.dependencies.keys()
+        .map(|id| (id.clone(), format!("vendor/{id}"))).collect::<BTreeMap<_, _>>();
+    if matches(&direct) {
+        return Ok(true);
+    }
+    // 설치한 모듬 이름이 가지 이름과 다를 수 있다. 원문에 적힌 이름만 후보로 쓴다.
+    let mut names = BTreeSet::new();
+    for file in artifact.files.iter().filter(|file| file.path.starts_with("ddn/")) {
+        names.extend(imported_module_names(&file.utf8_text));
+        names.extend(parse_imports(&file.utf8_text, &file.path)?.into_iter().map(|item| item.source));
+    }
+    let names = names.into_iter().collect::<Vec<_>>();
+    let ids = artifact.dependencies.keys().cloned().collect::<Vec<_>>();
+    // 모듬 이름마다 "의존 가지 하나" 또는 "가지 안의 모듬"이다.
+    let choices = ids.len() + 1;
+    let total = u32::try_from(names.len()).ok().and_then(|count| choices.checked_pow(count))
+        .filter(|total| *total <= 65_536);
+    let Some(total) = total else {
+        return Err(LocalProjectError::new(
+            "E_GAJI_MANIFEST_CONTENT_HASH",
+            format!("쓰임 이름이 {}개, 의존 가지가 {}개라 내용 지문을 확인하지 못했습니다. 봉인이 손댄 것이라는 뜻은 아닙니다", names.len(), ids.len()),
+        ));
+    };
+    Ok((0..total).any(|mut code| {
+        let mut external = BTreeMap::new();
+        for name in &names {
+            if let Some(id) = ids.get(code % choices) {
+                external.insert(name.clone(), format!("vendor/{id}"));
+            }
+            code /= choices;
+        }
+        external.values().collect::<BTreeSet<_>>().len() == ids.len() && matches(&external)
+    }))
 }
 
 pub(super) fn local_gaji_artifact_file(path: &str, utf8_text: String) -> LocalGajiArtifactFile {
@@ -1102,19 +1247,9 @@ fn build_gaji_extraction_with_pins(
         .filter(|path| !included_set.contains(*path))
         .cloned()
         .collect::<Vec<_>>();
-    let mut hash_input = json!({
-        "schema": "ddn.gaji_extraction_content_hash_input.v1",
-        "gaji_id": request.gaji_id,
-        "version": request.version,
-        "files": files,
-        "public_symbols": public_symbols,
-        "external_gaji_dependencies": external_gaji_dependencies,
-    });
-    if !dependency_pins.is_empty() {
-        hash_input["dependency_pins"] = json!(dependency_pins);
-    }
-    let content_sha256 = sha256_hex(
-        serde_json::to_string(&hash_input).expect("gaji extraction hash input").as_bytes(),
+    let content_sha256 = gaji_content_sha256(
+        &request.gaji_id, &request.version, &files, &public_symbols,
+        &external_gaji_dependencies, &dependency_pins,
     );
     Ok((GajiExtractionPlan {
         schema: GAJI_EXTRACTION_PLAN_SCHEMA,
@@ -1135,3 +1270,31 @@ fn build_gaji_extraction_with_pins(
     }, dependency_pins))
 }
 
+#[cfg(test)]
+mod module_row_tests {
+    use super::patch_module_row;
+
+    #[test]
+    fn installing_keeps_the_notes_and_the_other_rows_of_the_module_list() {
+        let head = "(글판=\"v25\", 모듬=차림[ // 첫 모듬 설명\n  ";
+        let app = "(이름=앱, 머리=\"앱.ddn\", 원문=\"앱.ddn\")";
+        let old = "(이름=ㄴ, 머리=\"vendor/a/ㄴ.ddn\", 원문=차림[\"vendor/a/ㄴ.ddn\"])";
+        let new = "(이름=ㄴ, 머리=\"vendor/b/ㄴ.ddn\", 원문=차림[\"vendor/b/ㄴ.ddn\"])";
+        let tail = "\n], 시작=(모듈=앱, 정의=실행)) 얽음.";
+        for (body, row, names) in [
+            (format!("{app} // 앱 설명"), Some(new), vec!["앱", "ㄴ"]),
+            (format!("{old}, // 앱 설명\n  {app}"), Some(new), vec!["앱", "ㄴ"]),
+            (format!("{app}, // 앱 설명\n  {old}"), Some(new), vec!["앱", "ㄴ"]),
+            (format!("{app}, // 앱 설명\n  {old}"), None, vec!["앱"]),
+            (format!("{old}, // 앱 설명\n  {app}"), None, vec!["앱"]),
+        ] {
+            let text = format!("{head}{body}{tail}");
+            let root = ddonirang_lang::work_root::parse_work_root(&text).unwrap();
+            let next = patch_module_row(&root, &text, "ㄴ", row).unwrap();
+            assert!(next.contains("// 첫 모듬 설명") && next.contains("// 앱 설명") && next.contains(app), "{next}");
+            let modules = ddonirang_lang::work_root::parse_work_root(&next).unwrap().typed_modules().unwrap();
+            assert_eq!(modules.iter().map(|module| module.name.as_str()).collect::<Vec<_>>(), names, "{next}");
+            assert!(!next.contains("vendor/a/"), "{next}");
+        }
+    }
+}

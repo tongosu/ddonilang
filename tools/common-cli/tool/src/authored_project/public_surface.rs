@@ -122,6 +122,8 @@ mod tests {
             ("왼값 + 오른값 + (1,1) 나눔수","add(add(pin:왼값,pin:오른값),rational(1,1))"),
             ("왼값 * (2,4) 나눔수","mul(pin:왼값,rational(1,2))"),
             ("왼값 * (-2,4) 나눔수","mul(pin:왼값,rational(-1,2))"),
+            ("왼값 - 오른값","sub(pin:왼값,pin:오른값)"),
+            ("왼값 + 1","add(pin:왼값,literal(1))"),
         ] {
             let facts=rational_body_facts(expression,"");
             let declaration=facts.declarations.iter().find(|row|row.internal_name=="더하다").unwrap();
@@ -134,7 +136,6 @@ mod tests {
     fn r697_public_rational_body_rejects_other_calls_and_invalid_constants() {
         for expression in [
             "왼값 / 오른값",
-            "왼값 + 1",
             "왼값 + (1,0) 나눔수",
             "왼값 + (0.5,1) 나눔수",
             "왼값 + (1.0000000000001,1) 나눔수",

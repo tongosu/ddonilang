@@ -98,7 +98,7 @@ impl Parser {
                     .then_some((base.to_string(), particle))
             }).collect();
         if candidates.is_empty() { return Ok(()); }
-        if candidates.len() != 1 || self.pattern_name_is_bound(&whole) {
+        if candidates.len() != 1 || self.name_may_be_bound(&whole) {
             return Err(ParseError { span: self.to_ast_span(crate::lexer::Span::new(token.span.start, end)),
                 message: format!("E_PARTICLE_NAME_AMBIGUOUS: '{}'의 이름·조사 결속이 유일하지 않습니다", whole) });
         }
@@ -141,7 +141,7 @@ impl Parser {
         let Some((literal, particle)) = candidate else { return Ok(None); };
         if self.pattern_name_is_bound(literal) { return Ok(None); }
         let end = adjacent.map_or(token.span.end, |next| next.span.end);
-        if self.pattern_name_is_bound(word) || self.pattern_name_is_bound(&whole) {
+        if self.name_may_be_bound(word) || self.name_may_be_bound(&whole) {
             return Err(ParseError { span: self.to_ast_span(crate::lexer::Span::new(token.span.start, end)),
                 message: format!("E_PARTICLE_NAME_AMBIGUOUS: '{}'의 이름·참거짓·조사 결속이 유일하지 않습니다", whole) });
         }
@@ -293,10 +293,17 @@ impl Parser {
     }
     pub(super) fn parse_equality(&mut self) -> Result<Expr, ParseError> {
         let mut l = self.parse_comparison()?;
+        let mut compared = false;
         while matches!(
             self.current().kind,
             TokenKind::RelationEq | TokenKind::EqEq | TokenKind::NotEq
         ) {
+            let same = !matches!(self.current().kind, TokenKind::RelationEq);
+            // `a == b == c` would compare the truth value of `a == b` with `c`.
+            if compared && same && self.source_epoch == SourceEpoch::V25 {
+                return Err(self.error("E_COMPARISON_CHAIN: 견줌은 한 번에 둘씩만 합니다. `가 == 나 그리고 나 == 다`처럼 나눠 적거나, 참거짓끼리 견주려면 괄호로 묶어 주세요"));
+            }
+            compared |= same;
             let op = self.advance().raw.clone();
             let r = self.parse_comparison()?;
             l = Expr::new(
@@ -406,6 +413,49 @@ impl Parser {
     }
 
     pub(super) fn parse_unary(&mut self) -> Result<Expr, ParseError> {
+        let minus = self.check(&TokenKind::Minus).then(|| (self.current().span.start, self.tokens.get(self.pos + 1).cloned()));
+        let expr = self.parse_signed()?;
+        if let Some((start, Some(operand))) = minus {
+            if self.source_epoch == SourceEpoch::V25
+                && matches!(operand.kind, TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::Ident(_))
+            {
+                self.refuse_particle_after_negative(start, operand.span.start, &expr)?;
+            }
+        }
+        Ok(expr)
+    }
+
+    /// `-7의 절댓값` reads as both `(-7)의 절댓값` and `-(7의 절댓값)`.
+    fn refuse_particle_after_negative(&self, minus: usize, operand: usize, expr: &Expr) -> Result<(), ParseError> {
+        let mut call = match &expr.kind {
+            ExprKind::Infix { right, .. } if expr.source_unary_minus => right.as_ref(),
+            _ => expr,
+        };
+        while let ExprKind::Call { args, func } = &call.kind {
+            let Some(first) = args.iter().min_by_key(|arg| arg.expr.span.start) else { break };
+            let leads = first.expr.span.start == operand || first.expr.span.start == minus;
+            if !matches!(first.expr.kind, ExprKind::Call { .. }) && leads {
+                let Some(particle) = &first.josa else { break };
+                // A standard callable with one pin is written with `~의`.
+                let name = crate::stdlib::canonicalize_stdlib_alias(func);
+                let shown = if args.len() == 1 && crate::stdlib::has_sole_required_pin(name) { "의" } else { particle.as_str() };
+                let end = first.expr.span.end;
+                let text = |from: usize, to: usize| self.source.get(from..to).unwrap_or("").trim().to_string();
+                let value = text(minus, end);
+                let written = text(end, call.span.end);
+                let rest = written.trim_start_matches('~').trim_start_matches(particle.as_str()).trim_end_matches(')').trim().to_string();
+                return Err(ParseError {
+                    span: Span::new(minus, call.span.end),
+                    message: format!("E_PARTICLE_NEGATIVE_AMBIGUOUS: `{value}`에 바로 조사를 붙이면 빼기가 어디까지인지 알 수 없습니다. 음수를 넣으려면 `(({value}){shown} {rest})`, 나온 값의 부호를 바꾸려면 `-({}{shown} {rest})`로 쓰세요",
+                        value.trim_start_matches('-').trim()),
+                });
+            }
+            call = &first.expr;
+        }
+        Ok(())
+    }
+
+    fn parse_signed(&mut self) -> Result<Expr, ParseError> {
         if self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::ExactSqrt) {
             let operator = self.advance();
             let mut operand = self.parse_unary()?;
@@ -839,6 +889,9 @@ impl Parser {
                         let span = expr.span.merge(&self.previous_span());
                         if let ExprKind::Thunk(body) = &expr.kind {
                             self.validate_eval_body(body, mode, span)?;
+                            if mode == ThunkEvalMode::Value && self.source_epoch == SourceEpoch::V25 {
+                                if let Some(error) = super::closed_sum_results::valueless_block_end(body) { return Err(error); }
+                            }
                         }
                         expr = Expr::new(
                             self.next_id(),
@@ -1042,6 +1095,12 @@ impl Parser {
                     end = field_token.span.end;
                 }
                 if self.check(&TokenKind::LParen) {
+                    // 온점을 빠뜨리고 다음 줄에 `(조건)이면`을 적은 것은 부름이 아니다.
+                    if self.is_current_if_start() {
+                        if let Some(error) = self.missing_period_after(end, self.current()) {
+                            return Err(error);
+                        }
+                    }
                     return Err(self.error(
                         NAME_FIRST_CALL_ERROR,
                     ));
@@ -1061,11 +1120,25 @@ impl Parser {
                             if !args.is_empty() {
                                 return Err(self.error("E_PACK_MIXED_SHAPE: 위치값·고정 인자와 이름형 값꾸러미 필드를 섞을 수 없습니다"));
                             }
-                            saw_pack = true;
+                            let field = self.pos;
                             let name = self.expect_ident("묶음 필드")?.name().to_owned();
                             self.expect(&TokenKind::Colon, ":")?;
-                            let value = self.parse_expr()?;
-                            pack_fields.push((name, value));
+                            let value = self.parse_expr();
+                            // `(미리:주는이 다솜에게 3을 건네기)`: when no field can end
+                            // here, the leading `이름:핀` may be a labelled argument.
+                            if !saw_pack && (value.is_err() || !matches!(self.current().kind, TokenKind::Comma | TokenKind::RParen)) {
+                                let after_field = self.pos;
+                                self.pos = field;
+                                if let Ok(arg) = self.parse_call_arg() {
+                                    if self.check(&TokenKind::RParen) {
+                                        args.push(arg);
+                                        break;
+                                    }
+                                }
+                                self.pos = after_field;
+                            }
+                            saw_pack = true;
+                            pack_fields.push((name, value?));
                         } else if saw_pack {
                             return Err(self.error("E_PACK_MIXED_SHAPE: 이름형 값꾸러미 필드는 이름:값 형태여야 하며 위치값·고정 인자를 섞을 수 없습니다"));
                         } else {

@@ -180,7 +180,7 @@ fn check_producers(stmts:&[Stmt],targets:&BTreeSet<String>,inherited:&BTreeSet<S
         for body in nested_bodies(stmt){check_producers(&body.stmts,targets,&locals,false)?;}
     }Ok(())
 }
-fn nested_bodies(stmt:&Stmt)->Vec<&Body> {
+pub(super) fn nested_bodies(stmt:&Stmt)->Vec<&Body> {
     match stmt {
         Stmt::SumMatch{arms,default_body,..}=>arms.iter().map(|arm|&arm.body).chain(default_body.iter()).collect(),
         Stmt::If{then_body,else_body,..}=>std::iter::once(then_body).chain(else_body.iter()).collect(),

@@ -302,6 +302,47 @@ mod tests {
     fn wo25_native_finish_preserved_ready_failure_cold_repair_returns_original_without_rerun(){
         controller_flow_inner("채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 횟수 보여주기. }. }.",false,true);
     }
+    #[test]
+    fn restart_release_keyed_work_survives_a_source_error_and_a_cold_controller(){
+        let keyed=|body:&str|format!("채비 {{ 자리:바른수 := 0. }}. 실행:움직씨 := {{ (매마디)마다 {{ {body} 자리 보여주기. }}. }}.");
+        let good="사건들 <- () 입력사상.사건들. ((사건들 길이) > 0)이면 { 자리 <- 자리 - 1. } 아니면 { 자리 <- 자리 + 1. }.";
+        let authored=crate::authored_project::operate("create",&serde_json::json!({"source_profile":"v1-core-v25","module_name":"",
+            "source_snapshot":{"root_path":"root.ddn","entry_path":"main.ddn","files":[
+                {"path":"root.ddn","text":include_str!("../../../../../../solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/root.ddn")},
+                {"path":"main.ddn","text":keyed(good)}]}}).to_string()).unwrap();
+        let mut input:LogicalRecordRequest=serde_json::from_str(include_str!("../../../tests/fixtures/lib/solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/initial-input.json")).unwrap();
+        input.snapshots.truncate(2);
+        let bound=|authored:&str|{let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes()).unwrap();
+            let mut input=input.clone();input.binding.source_revision=runtime::sha256_identity(owned.sources().preparation().source.as_bytes());input};
+        let ask=|host:&NativeSourceController,operation:&str,authored:&str,mut fields:serde_json::Value|{
+            fields["operation"]=operation.into();fields["authored_project_json_utf8"]=authored.into();
+            host.call(fields.to_string()).map(|text|serde_json::from_str::<serde_json::Value>(&text).unwrap())};
+        let save_two=|host:&NativeSourceController,authored:&str|{
+            let two=bound(authored);let mut run=runtime::fresh_authored_logical_run(authored,two.binding.clone()).unwrap();
+            for snapshot in &two.snapshots{run.step(snapshot).unwrap();}
+            ask(host,"logical_save",authored,serde_json::json!({"input_request":two,"state_hash":run.session().summary()["state_hash"]})).unwrap()};
+        let change=|authored:&str,body:&str|{
+            let parsed:crate::authored_project::ProjectArtifact=serde_json::from_str(authored).unwrap();let mut snapshot=parsed.source_snapshot;
+            snapshot.files.iter_mut().find(|f|f.path=="main.ddn").unwrap().text=keyed(body);
+            crate::authored_project::operate("update",&serde_json::json!({"original_json":authored,"source_snapshot":snapshot}).to_string()).unwrap()};
+        let host=NativeSourceController::start();
+        ask(&host,"save_source",&authored,serde_json::json!({})).unwrap();
+        let first=save_two(&host,&authored);
+        let broken=change(&authored,"사건들 <- () 입력사상.사건들. ((사건들 길이) > 0)이면 { 자리 <- 자리 - 1. } 아니면 { 영 := 0. (1 / 영) 보여주기. }.");
+        let saved=ask(&host,"save_source",&broken,serde_json::json!({"previous_authored_project_json_utf8":authored,"authoring_selection":first["authoring_selection"]})).unwrap();
+        let start=|host:&NativeSourceController,authored:&str,selection:&serde_json::Value|{
+            let mut one=bound(authored);one.snapshots.truncate(1);
+            ask(host,"logical_new_run",authored,serde_json::json!({"input_request":one,"authoring_selection":selection}))};
+        assert!(start(&host,&broken,&saved["authoring_selection"]).unwrap_err().contains("0으로 나눌 수 없습니다"));
+        // A new controller has only what was kept on disk.
+        let cold=NativeSourceController::start();
+        let opened=ask(&cold,"load",&broken,serde_json::json!({})).unwrap();
+        assert_eq!(opened["requires_new_run"],true);assert_eq!(opened["authored_project_json_utf8"],broken);
+        let corrected=change(&broken,&format!("{good} 1 보여주기."));
+        let saved=ask(&cold,"save_source",&corrected,serde_json::json!({"previous_authored_project_json_utf8":broken,"authoring_selection":opened["authoring_selection"]})).unwrap();
+        assert_eq!(start(&cold,&corrected,&saved["authoring_selection"]).unwrap()["summary"]["madi_count"],1);
+        assert_eq!(save_two(&cold,&corrected)["summary"]["madi_count"],2);
+    }
     fn controller_flow(main_source:&str){
         controller_flow_inner(main_source,false,false);
     }

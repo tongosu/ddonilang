@@ -443,6 +443,57 @@ pub fn set_unit_registry_symbols(symbols: HashSet<String>) -> Result<(), String>
         .map_err(|_| "단위 곳간은 한 번만 초기화할 수 있습니다".to_string())
 }
 
+/// The dimension of a unit written in a type: a registered symbol, the
+/// canonical text of a dimension, or an expression such as `kg*m/s^2`.
+/// A denominator of several factors needs parentheses, as in `m^3/(kg*s^2)`.
+pub fn unit_expression_dim(text: &str) -> Option<UnitDim> {
+    fn factor(rest: &mut &str, nested: bool) -> Option<UnitDim> {
+        if let Some(inner) = rest.strip_prefix('(') {
+            if nested { return None; }
+            *rest = inner;
+            let dim = product(rest, true)?;
+            *rest = rest.strip_prefix(')')?;
+            return Some(dim);
+        }
+        let end = rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len());
+        let spec = unit_spec_from_symbol(&rest[..end])?;
+        *rest = &rest[end..];
+        let Some(power) = rest.strip_prefix('^') else { return Some(spec.dim); };
+        let end = power.find(|c: char| !c.is_ascii_digit()).unwrap_or(power.len());
+        let count = power[..end].parse::<u8>().ok().filter(|count| (1..=127).contains(count))?;
+        *rest = &power[end..];
+        (1..count).try_fold(spec.dim, |dim, _| dim.checked_combine(spec.dim, false))
+    }
+    fn product(rest: &mut &str, nested: bool) -> Option<UnitDim> {
+        let mut dim = match rest.strip_prefix("1/") {
+            Some(_) => { *rest = &rest[1..]; UnitDim::NONE }
+            None => factor(rest, nested)?,
+        };
+        let mut divided = false;
+        loop {
+            let divide = match rest.chars().next() { Some('*') => false, Some('/') => true, _ => return Some(dim) };
+            // `a/b*c` and `a/b/c` do not say where the denominator ends.
+            if divided { return None; }
+            divided = divide;
+            *rest = &rest[1..];
+            dim = dim.checked_combine(factor(rest, nested)?, divide)?;
+        }
+    }
+    if let Some(spec) = unit_spec_from_symbol(text) { return Some(spec.dim); }
+    if let Some(dim) = UnitDim::parse_canonical(text) { return Some(dim); }
+    let mut rest = text;
+    let dim = product(&mut rest, false)?;
+    rest.is_empty().then_some(dim)
+}
+
+/// Whether a whole number of this unit can be told from the canonical
+/// magnitude: a registered symbol, or an expression of canonical units only.
+pub fn unit_expression_counts(text: &str) -> bool {
+    unit_spec_from_symbol(text).is_some() || text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !word.chars().all(|c| c.is_ascii_digit()))
+        .all(|word| unit_spec_from_symbol(word).is_some_and(|spec| spec.linear_scale_ratio() == Some((1, 1))))
+}
+
 pub fn is_known_unit(symbol: &str) -> bool {
     unit_spec_from_symbol(symbol).is_some()
 }

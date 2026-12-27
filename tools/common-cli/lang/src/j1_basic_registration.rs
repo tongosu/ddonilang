@@ -64,13 +64,16 @@ const J1_BASIC_CALLABLES: &[J1BasicCallable] = &[
     // Stage five: a shared spelling is admitted only through an exact,
     // complete and disjoint named-pin set.
     J1BasicCallable { surface: "連結する", original: "합치기", pins: &[("前", "앞"), ("後", "뒤")], result: "글" },
-    J1BasicCallable { surface: "含む", original: "포함하나", pins: &[("文字列", "글"), ("パターン", "패턴")], result: "참거짓" },
     J1BasicCallable { surface: "含む", original: "들어있나", pins: &[("配列", "차림"), ("値", "값")], result: "참거짓" },
 ];
 
 // The legacy signature list describes these overloads coarsely. Their named
 // pins are owned by the existing immutable VC17 export instead.
 const J1_BASIC_VC17_CALLABLES: &[(vc17::Definition, J1BasicCallable)] = &[
+    (vc17::Definition::Pohamhana, J1BasicCallable {
+        surface: "含む", original: "포함하나",
+        pins: &[("文字列", "글"), ("パターン", "조각")], result: "참거짓",
+    }),
     (vc17::Definition::TextJoin, J1BasicCallable {
         surface: "区切ってつなぐ", original: "붙이기",
         pins: &[("文字列_配列", "글차림"), ("区切り", "사이글")], result: "글",

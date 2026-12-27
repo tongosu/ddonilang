@@ -46,6 +46,7 @@ export const EXECUTION_EVENTS = Object.freeze({
   RUNTIME_DONE: "runtime_done",
   RUNTIME_FAILED: "runtime_failed",
   HISTORY_OPENED: "history_opened",
+  HISTORY_CLOSED: "history_closed",
   SOURCE_EDITED: "source_edited",
   PROJECT_SWITCHED: "project_switched",
   REOPENED: "reopened",
@@ -276,6 +277,18 @@ export function transitionExecutionLifecycle(currentInput, event, payload = {}) 
     });
   }
 
+  // 끝 마디로 돌아오면 지난 마디를 열기 전으로. 돌던 실행은 멈춘 채로 돌아온다.
+  if (event === EXECUTION_EVENTS.HISTORY_CLOSED) {
+    if (status !== EXECUTION_STATES.HISTORY_READONLY || payload.atLatestCursor !== true || !current.history_origin_status) {
+      return reject(current, event, "E_EXECUTION_HISTORY_CLOSE_NOT_ALLOWED");
+    }
+    return accept(current, event, {
+      status: current.history_origin_status === EXECUTION_STATES.RUNNING ? EXECUTION_STATES.PAUSED : current.history_origin_status,
+      reason: "history_closed",
+      history_origin_status: "",
+    });
+  }
+
   return reject(current, event, "E_EXECUTION_EVENT_UNKNOWN");
 }
 
@@ -291,9 +304,11 @@ export function executionControlPolicy(lifecycleInput, context = {}) {
 
   return {
     canStart: [EXECUTION_STATES.IDLE, EXECUTION_STATES.DONE, EXECUTION_STATES.FAILED].includes(status),
+    canReturn: status === EXECUTION_STATES.HISTORY_READONLY && Boolean(lifecycle.history_origin_status) && hasFrame,
     canPause: status === EXECUTION_STATES.RUNNING && mode === "live",
     canResume: status === EXECUTION_STATES.PAUSED && mode === "live" && atLatestCursor,
-    canStep: status === EXECUTION_STATES.PAUSED && mode === "live" && atLatestCursor,
+    canStep: (status === EXECUTION_STATES.PAUSED && mode === "live" && atLatestCursor)
+      || (status === EXECUTION_STATES.HISTORY_READONLY && Boolean(lifecycle.history_origin_status) && hasFrame && !atLatestCursor),
     canBack: hasEarlierFrame && [
       EXECUTION_STATES.RUNNING,
       EXECUTION_STATES.PAUSED,

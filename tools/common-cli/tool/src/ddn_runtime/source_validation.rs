@@ -901,26 +901,39 @@ pub(crate) fn authored_top_level_decl_names(program:&CanonProgram,source:&str) -
     names
 }
 
+/// 엔진이 마디마다 새로 쓰는 이름. 작품이 담으면 담은 값이 말없이 바뀐다.
+pub(super) fn engine_owned_write(program:&CanonProgram) -> Option<(ddonirang_lang::Span,String)> {
+    fn owned(name:&str)->bool {matches!(name,"입력키"|"output_log")}
+    fn visit(stmts:&[Stmt])->Option<(ddonirang_lang::Span,&str)> {
+        stmts.iter().find_map(|stmt|{
+            match stmt {
+                Stmt::DeclBlock{items,..}=>if let Some(item)=items.iter().find(|item|owned(&item.name)) {
+                    return Some((item.span,item.name.as_str()));
+                },
+                Stmt::Mutate{target,..}=>if let ddonirang_lang::ExprKind::Var(name)=&target.kind {
+                    if owned(name) {return Some((target.span,name.as_str()));}
+                },
+                _=>{},
+            }
+            super::persistent_dependencies::nested_bodies(stmt).into_iter().find_map(|body|visit(&body.stmts))
+        })
+    }
+    visit(&program.root_stmts).or_else(||program.items.iter().find_map(|ddonirang_lang::TopLevelItem::SeedDef(seed)|
+        seed.body.as_ref().and_then(|body|visit(&body.stmts))))
+        .map(|(span,name)|(span,format!("E_ENGINE_NAME_WRITE: `{name}`에는 엔진이 마디마다 값을 넣습니다. 담을 이름을 다른 이름으로 바꾸세요")))
+}
+
 fn top_level_decl_ranges(source:&str) -> Vec<std::ops::Range<usize>> {
     let mut ranges=Vec::new();
     let mut depth = 0usize;
     let mut i = 0usize;
-    let mut in_string = false;
     while i < source.len() {
         let rest = &source[i..];
         let Some(ch) = rest.chars().next() else {
             break;
         };
-        if in_string {
-            if ch == '"' && !source[..i].ends_with('\\') {
-                in_string = false;
-            }
-            i += ch.len_utf8();
-            continue;
-        }
-        if ch == '"' {
-            in_string = true;
-            i += ch.len_utf8();
+        if let Some(end) = end_of_text_or_comment(source, i) {
+            i = end;
             continue;
         }
         if depth == 0 && rest.starts_with("채비") && is_ident_boundary(source, i, "채비") {
@@ -971,21 +984,38 @@ fn skip_ws(source: &str, mut idx: usize) -> usize {
     idx
 }
 
+/// The end of the text literal or line comment that starts at `start`. Quotes
+/// and braces inside either one are not source structure.
+fn end_of_text_or_comment(source: &str, start: usize) -> Option<usize> {
+    let rest = &source[start..];
+    if rest.starts_with("//") {
+        return Some(start + rest.find('\n').unwrap_or(rest.len()));
+    }
+    if !rest.starts_with('"') {
+        return None;
+    }
+    let mut escaped = false;
+    for (offset, ch) in rest.char_indices().skip(1) {
+        match ch {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(start + offset + 1),
+            _ => {}
+        }
+    }
+    Some(source.len())
+}
+
 fn find_matching_brace(source: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
-    let mut in_string = false;
     let mut i = open;
     while i < source.len() {
-        let ch = source[i..].chars().next()?;
-        if in_string {
-            if ch == '"' && !source[..i].ends_with('\\') {
-                in_string = false;
-            }
-            i += ch.len_utf8();
+        if let Some(end) = end_of_text_or_comment(source, i) {
+            i = end;
             continue;
         }
+        let ch = source[i..].chars().next()?;
         match ch {
-            '"' => in_string = true,
             '{' => depth += 1,
             '}' => {
                 depth = depth.saturating_sub(1);
@@ -1016,6 +1046,8 @@ fn collect_decl_names_from_block(block: &str, names: &mut HashSet<String>) {
     }
 }
 pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
+    // 글과 주석 속의 `설정`은 설정이 아니다. 자리와 줄은 그대로 두고 빈칸으로 가린다.
+    let source = &blank_text_and_comments(source);
     let mut search_start = 0;
     while let Some(rel_idx) = source[search_start..].find("설정") {
         let setting_start = search_start + rel_idx;
@@ -1039,6 +1071,21 @@ pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
         search_start = after_name;
     }
     Ok(None)
+}
+
+fn blank_text_and_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while let Some(ch) = source[i..].chars().next() {
+        if let Some(end) = end_of_text_or_comment(source, i) {
+            out.extend(source[i..end].chars().map(|ch| if matches!(ch, '\n' | '\r') { ch } else { ' ' }));
+            i = end;
+        } else {
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 fn extract_braced_body(source: &str, open_brace_idx: usize) -> Option<(&str, usize)> {
@@ -1074,9 +1121,13 @@ fn parse_madi_from_setting_body(body: &str) -> Result<Option<u64>, String> {
     let raw_value = after_colon
         .split(|ch| ch == '.' || ch == '\n' || ch == '\r' || ch == '}')
         .next()
-        .unwrap_or("")
-        .trim();
-    if raw_value.is_empty()
+        .unwrap_or("");
+    // `2.5`의 점은 문장의 끝이 아니다.
+    let fraction = after_colon[raw_value.len()..].strip_prefix('.')
+        .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit()));
+    let raw_value = raw_value.trim();
+    if fraction
+        || raw_value.is_empty()
         || raw_value.starts_with('-')
         || !raw_value.chars().all(|ch| ch.is_ascii_digit())
     {
@@ -1093,11 +1144,12 @@ fn find_setting_key<'a>(body: &'a str, key: &str) -> Option<(usize, &'a str)> {
     let mut search_start = 0;
     while let Some(rel_idx) = body[search_start..].find(key) {
         let key_idx = search_start + rel_idx;
-        let before = body[..key_idx].chars().rev().find(|ch| !ch.is_whitespace());
+        let lead = body[..key_idx].trim_end();
+        let before = if body[lead.len()..key_idx].contains(['\n', '\r']) { None } else { lead.chars().last() };
         let after_key = &body[key_idx + key.len()..];
         let after_ws = after_key.trim_start();
         let key_boundary = match before {
-            Some(ch) => ch == '.' || ch == '{' || ch == '\n' || ch == '\r',
+            Some(ch) => ch == '.' || ch == '{',
             None => true,
         };
         if key_boundary && after_ws.starts_with(':') {

@@ -389,11 +389,11 @@ pub(super) fn rewrite_alias_refs_in_mapped_source_selected(mapped:MappedSourceTe
         )
     })?;
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
-    for window in tokens.windows(3) {
+    for (index, window) in tokens.windows(3).enumerate() {
         let [left, dot, right] = window else {
             continue;
         };
-        if !matches!(dot.kind, TokenKind::Dot) {
+        if !matches!(dot.kind, TokenKind::Dot) || follows_field_dot(&tokens, index) {
             continue;
         }
         let Some(alias) = token_name(left) else {
@@ -471,6 +471,64 @@ pub(super) fn token_name(token: &Token) -> Option<&str> {
     }
 }
 
+/// `묶음.별칭.이름`의 `별칭`은 앞 값의 칸이지 쓰임 별칭이 아니다. 문장을 끝내는
+/// 마침표와 가르려고, 앞 값에 바로 붙고 뒤 이름에도 바로 붙은 점만 칸의 점으로 본다.
+pub(super) fn follows_field_dot(tokens: &[Token], index: usize) -> bool {
+    let Some([owner, dot]) = index.checked_sub(2).and_then(|start| tokens.get(start..index)) else {
+        return false;
+    };
+    matches!(dot.kind, TokenKind::Dot)
+        && owner.span.end == dot.span.start
+        && dot.span.end == tokens[index].span.start
+        && match owner.kind {
+            TokenKind::RParen => !closes_fieldless_group(&tokens[..index - 1]),
+            TokenKind::RBracket => true,
+            _ => token_name(owner).is_some(),
+        }
+}
+
+/// 셈, 이름 없는 묶음, 수·글·참거짓을 싼 괄호에는 칸이 없다. 파서도 그 뒤의 점을
+/// 문장의 끝으로 읽는다. `tokens`는 닫는 괄호로 끝난다.
+fn closes_fieldless_group(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    let open = tokens.iter().rposition(|token| {
+        match token.kind {
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth += 1,
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    });
+    let Some(inner) = open.and_then(|open| tokens.get(open + 1..tokens.len() - 1)) else { return false };
+    let (mut comma, mut pin, mut operation) = (false, false, false);
+    let mut group_end = None;
+    for (at, token) in inner.iter().enumerate() {
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 { group_end.get_or_insert(at); }
+            }
+            _ if depth > 0 => {}
+            TokenKind::Comma => comma = true,
+            TokenKind::Equals | TokenKind::Colon => pin = true,
+            TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash | TokenKind::Percent
+            | TokenKind::Caret | TokenKind::EqEq | TokenKind::NotEq | TokenKind::Lt | TokenKind::Gt
+            | TokenKind::LtEq | TokenKind::GtEq | TokenKind::And | TokenKind::Or => operation = true,
+            _ => {}
+        }
+    }
+    if pin { return false; }
+    if comma || operation { return true; }
+    match inner {
+        [only] => matches!(only.kind, TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::StringLit(_))
+            || token_name(only).is_some_and(|name| matches!(name, "참" | "거짓")),
+        [first, .., last] if matches!(first.kind, TokenKind::LParen) && matches!(last.kind, TokenKind::RParen)
+            && group_end == Some(inner.len() - 1) => closes_fieldless_group(inner),
+        _ => false,
+    }
+}
+
 pub(super) fn is_whitespace_only(text: &str, start: usize, end: usize) -> bool {
     start <= end && text[start..end].chars().all(char::is_whitespace)
 }
@@ -505,6 +563,52 @@ pub(super) fn json_scalar_to_output_text(value: &JsonValue) -> String {
 pub fn build_project_gaji_lock(
     source: VirtualProjectSource,
     require_existing_lock: bool,
+) -> Result<LocalGajiLock, LocalProjectError> {
+    resolve_project_gaji_lock(source, require_existing_lock, true)
+}
+
+/// 실행할 때의 잠금. 가지의 고정은 늘 견주고, 내 원문까지 든 작품 해시는 잠금검사에서만 견준다.
+fn build_project_run_lock(
+    source: VirtualProjectSource,
+    inspect_lock: bool,
+) -> Result<LocalGajiLock, LocalProjectError> {
+    resolve_project_gaji_lock(source, true, inspect_lock)
+}
+
+fn gaji_lock_sha256(project_graph_sha256: &str, packages: &[LocalGajiPin], ddl_selections: &JsonValue) -> String {
+    let mut input = json!({
+        "schema": "ddn.local_gaji_lock.hash_input.v1",
+        "project_graph_sha256": project_graph_sha256,
+        "packages": packages,
+    });
+    if ddl_selections.as_array().is_some_and(|rows| !rows.is_empty()) {
+        input["schema"] = "ddn.local_gaji_lock.hash_input.v2".into();
+        input["ddl_selections"] = ddl_selections.clone();
+    }
+    let input = serde_json::to_string(&input).expect("local gaji lock hash input serialization");
+    sha256_hex(input.as_bytes())
+}
+
+/// 적힌 잠금이 작품 해시만 다르고 나머지는 지금 만든 잠금과 글자까지 같은지 본다.
+fn lock_differs_only_in_project_graph(existing: &str, lock: &LocalGajiLock) -> bool {
+    // DDL 묶음의 잠금은 작품 그래프에도 묶이므로(v25.161.0) 느슨하게 보지 않는다.
+    if !lock.ddl_selections.is_empty() {
+        return false;
+    }
+    let recorded = serde_json::from_str::<JsonValue>(existing).ok()
+        .and_then(|value| value["project_graph_sha256"].as_str().map(str::to_string))
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+    let Some(recorded) = recorded else { return false };
+    let mut expected = lock.clone();
+    expected.lock_sha256 = gaji_lock_sha256(&recorded, &lock.packages, &json!(lock.ddl_selections));
+    expected.project_graph_sha256 = recorded;
+    existing.trim_end() == to_canonical_json_line(&expected).trim_end()
+}
+
+fn resolve_project_gaji_lock(
+    source: VirtualProjectSource,
+    require_existing_lock: bool,
+    check_project_graph: bool,
 ) -> Result<LocalGajiLock, LocalProjectError> {
     let mut graph_source = source.clone();
     graph_source.files.retain(|file| {
@@ -571,18 +675,7 @@ pub fn build_project_gaji_lock(
     if let Some(text) = text_by_path.get(&graph.entry_path) {
         super::gaji_ddl_lock::checked_j1_consumer(&graph.entry_path, text, &ddl_selections)?;
     }
-    let mut lock_hash_input = json!({
-        "schema": "ddn.local_gaji_lock.hash_input.v1",
-        "project_graph_sha256": graph.project_graph_sha256,
-        "packages": packages,
-    });
-    if !ddl_selections.is_empty() {
-        lock_hash_input["schema"] = "ddn.local_gaji_lock.hash_input.v2".into();
-        lock_hash_input["ddl_selections"] = json!(ddl_selections);
-    }
-    let lock_hash_input = serde_json::to_string(&lock_hash_input)
-        .expect("local gaji lock hash input serialization");
-    let lock_sha256 = sha256_hex(lock_hash_input.as_bytes());
+    let lock_sha256 = gaji_lock_sha256(&graph.project_graph_sha256, &packages, &json!(ddl_selections));
     let lock = LocalGajiLock {
         schema: LOCAL_GAJI_LOCK_SCHEMA,
         lock_format: if ddl_selections.is_empty() { "ddn.lock.v0-local" } else { "ddn.lock.v1-local-ddl" },
@@ -598,7 +691,8 @@ pub fn build_project_gaji_lock(
     let canonical = to_canonical_json_line(&lock);
     match text_by_path.get("ddn.lock") {
         Some(existing) => {
-            if existing.trim_end() != canonical.trim_end() {
+            if existing.trim_end() != canonical.trim_end()
+                && (check_project_graph || !lock_differs_only_in_project_graph(existing, &lock)) {
                 return Err(LocalProjectError::with_path(
                     "E_LOCK_HASH_MISMATCH",
                     "ddn.lock",
@@ -741,10 +835,10 @@ pub fn build_project_prepare_link(
             format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
         )
     })?;
-    // Lock validation is an admission gate in every build. Inspection only
-    // controls the reported view, never whether stale/missing input is accepted.
+    // Missing locks and changed gaji pins are rejected in every build. The hash
+    // of the author's own sources is compared only when the lock is inspected.
     let lock_required = !graph.gaji_aliases.is_empty() || super::gaji_ddl_lock::has_j1_entry(&source, &graph);
-    let verified_lock = lock_required.then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
+    let verified_lock = lock_required.then(|| build_project_run_lock(source.clone(), inspect_lock)).transpose()?;
     let registered = verified_lock.as_ref().map(|lock| super::gaji_ddl_lock::link(&source, &graph, lock))
         .transpose()?.flatten();
     let linked = match registered {
@@ -957,7 +1051,7 @@ pub(super) fn build_project_run_summary_internal(
         )
     })?;
     let lock_required = !graph.gaji_aliases.is_empty() || super::gaji_ddl_lock::has_j1_entry(&source, &graph);
-    let lock = lock_required.then(|| build_project_gaji_lock(source.clone(), true)).transpose()?;
+    let lock = lock_required.then(|| build_project_run_lock(source.clone(), inspect_lock)).transpose()?;
     let registered = lock.as_ref().map(|lock| super::gaji_ddl_lock::link(&source, &graph, lock))
         .transpose()?.flatten();
     let lock_sha256 = lock.as_ref().map(|lock| lock.lock_sha256.clone());
@@ -978,26 +1072,27 @@ pub(super) fn build_project_run_summary_internal(
     // legacy project-run default makes a valid `:=` module reach an old
     // execution path with no V25 update wrapper.
     let v25_named_target = graph.start_definition.is_some();
+    // 마디 수는 정하지 않고 넘긴다. 원문의 `설정 { 마디수 }`를 따르고, 없으면 한 마디다.
     let runtime = if v25_named_target {
         let entry = linked.entry_source.clone().ok_or_else(|| LocalProjectError::with_path(
             "E_SOURCE_SNAPSHOT_ENTRY_REQUIRED", &target_path, "검증한 작품 입구 원문이 없습니다",
         ))?;
         runtime_surface::run_summary_from_linked_project_entry(
-            &linked.execution_source, &target_path, Some(1), source_profile,
+            &linked.execution_source, &target_path, None, source_profile,
             target, project_asset_registry, entry,
         )
     } else { match project_asset_registry {
         Some(registry) => runtime_surface::run_summary_from_supported_source_profile_with_project_assets_diagnostic(
                 &linked.execution_source,
                 &target_path,
-                Some(1),
+                None,
                 Some(source_profile),
                 registry,
             ),
         None => runtime_surface::run_summary_from_supported_source_profile_diagnostic(
                 &linked.execution_source,
                 &target_path,
-                Some(1),
+                None,
                 Some(source_profile),
             ),
     }}
@@ -1511,6 +1606,11 @@ fn read_disk_project_text(root: &Path, path: &str, limit: usize) -> Result<Strin
         LocalProjectError::with_path("E_PROJECT_FILE_READ", path, error.to_string()))
 }
 
+/// 원문 파일의 확장자는 `.ddn`과 `.또니` 둘이다.
+pub(crate) fn is_ddn_source_path(path: &str) -> bool {
+    path.ends_with(".ddn") || path.nfc().collect::<String>().ends_with(".또니")
+}
+
 pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mut BTreeSet<String>, visited: &mut usize)
     -> Result<(), LocalProjectError> {
     *visited += 1;
@@ -1529,7 +1629,7 @@ pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mu
         children.sort_by_key(|entry| entry.file_name());
         for child in children {
             let child_path = child.path();
-            if child_path.is_dir() || child_path.extension().is_some_and(|extension| extension == "ddn") {
+            if child_path.is_dir() || child_path.to_str().is_some_and(is_ddn_source_path) {
                 collect_declared_disk_sources(root, &child_path, paths, visited)?;
             }
         }
@@ -2662,5 +2762,29 @@ mod r20_mask_header_caller_tests {
         assert_eq!(seed.canonical_name, "총액합하다");
         assert_eq!(seed.params.len(), 2);
         assert!(source.get(seed.span.start..seed.span.end).unwrap().contains("총액합하다"));
+    }
+}
+
+#[cfg(test)]
+mod field_dot_tests {
+    use super::*;
+
+    fn qualifier_is_field(text: &str) -> bool {
+        let tokens = Lexer::new(text).tokenize().unwrap();
+        let index = tokens.iter().position(|token| token_name(token) == Some("곳")).unwrap();
+        follows_field_dot(&tokens, index)
+    }
+
+    #[test]
+    fn a_point_after_a_fieldless_group_ends_the_sentence() {
+        for text in ["ㄹ := (1 + 3).곳.값 보여주기.", "ㄹ := ((1 + 3)).곳.값 보여주기.", "ㄹ := (3).곳.값 보여주기.",
+            "ㄹ := (1, 2).곳.값 보여주기.", "ㄹ := (ㄱ == 2).곳.값 보여주기.", "ㄹ := (참).곳.값 보여주기.",
+            "ㄹ := 3.곳.값 보여주기.", "ㄷ 보여주기. 곳.값 보여주기."] {
+            assert!(!qualifier_is_field(text), "{text}");
+        }
+        for text in ["(내것.곳.값) 보여주기.", "((내것).곳.값) 보여주기.", "(((값=5) 상자).곳.값) 보여주기.",
+            "((ㄱ:(값:5)).곳.값) 보여주기.", "(내것[0].곳.값) 보여주기.", "(((1 + 2) 셈).곳.값) 보여주기."] {
+            assert!(qualifier_is_field(text), "{text}");
+        }
     }
 }

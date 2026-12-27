@@ -803,7 +803,7 @@ impl LogicalInputSession {
         if expected.is_some_and(|expected| expected != &frame) {
             return Err(error(
                 "E_LOGICAL_INPUT_WORLD_MISMATCH",
-                "재생 입력 또는 세계 결과가 기록과 다릅니다",
+                "재생 입력 또는 세계 결과가 기록과 다릅니다. 난수(`무작위`)를 쓰는 작품이라면 난수를 정하는 방법이 다른 이전 판에서 만든 기록일 수 있습니다. 그 기록은 만든 판에서 열어 주세요",
             ));
         }
         // 표시 투영도 마디 전체가 성공했을 때만 게시한다. 기록 바이트와
@@ -1403,7 +1403,7 @@ mod tests {
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         use crate::unit_wire::resumable_complete_state as complete;
         let root="(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"app/main.ddn\", 원문=차림[\"app/main.ddn\"])], 시작=(모듈=앱, 정의=실행)) 얽음.\n";
-        let body="채비 { 값:수 := 0. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. (값:값) 내보임. }. }. 짜임 := (관계들=차림[(보기=(() 표준보기.결과표)) 표준보개.으뜸]) 표준보개.짜임.";
+        let body="채비 { 값:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. (값:값) 내보임. }. }. 짜임 := (관계들=차림[(보기=(() 표준보기.결과표)) 표준보개.으뜸]) 표준보개.짜임.";
         let blobs=[SavedSourceBlobV1{path:"root.ddn",role:"root",bytes:root.as_bytes()},
             SavedSourceBlobV1{path:"app/main.ddn",role:"ddn_source",bytes:body.as_bytes()}];
         let sources=std::sync::Arc::new(seal_saved_v25_sources(collect_saved_source_supply(
@@ -1466,7 +1466,7 @@ mod tests {
         for (madi, input) in inputs.iter().enumerate() {
             assert_eq!(input.tick_id, madi as u64);
             assert_eq!(input.dt.raw_i64(), request.binding.dt_raw);
-            assert_eq!(input.rng_seed, request.binding.initial_rng);
+            assert_eq!(input.rng_seed, ddonirang_core::deterministic_mix::tick_seed(request.binding.initial_rng, madi as u64));
             assert_eq!(input.frame_source, ddonirang_core::InputSource::Person);
             assert_eq!(input.keys_pressed, 0);
             assert!(input.last_key_name.is_empty());
@@ -1938,7 +1938,7 @@ mod tests {
             계산값 <- 2.
             사건들 <- () 입력사상.사건들.
             사건들마다 {
-                { 사건들.채널 == "더함" }이면 { 계산값 <- 계산값 + 1. }
+                (사건들.채널 == "더함")이면 { 계산값 <- 계산값 + 1. }
                 아니면 { 계산값 <- 계산값 * 2. }.
             }.
             같은사건들 <- () 입력사상.사건들.
@@ -1967,11 +1967,11 @@ mod tests {
 
     fn a3_p4_reaction_source() -> &'static str {
         r#"
-            채비 { 계산값:수 := 2. }.
+            채비 { 계산값:바른수 := 2. }.
             (채널:글, 사건:글, 순서:수, 마디번호:수) 조작알림:알림씨 := { 없음. }.
             계산받는이:임자 := {
                 (받은:조작알림) 계산반응:움직씨 {조작알림을 받으면} := {
-                    { 받은.채널 == "더함" }이면 { 계산값 <- 계산값 + 1. }
+                    (받은.채널 == "더함")이면 { 계산값 <- 계산값 + 1. }
                     아니면 { 계산값 <- 계산값 * 2. }.
                 }.
             }.
@@ -2134,7 +2134,7 @@ mod tests {
             (매마디)마다 {
                 사건들 <- () 입력사상.사건들.
                 사건들마다 {
-                    { 사건들.채널 == "곱함" }이면 { 값 <- 1 % 0. }.
+                    (사건들.채널 == "곱함")이면 { 값 <- 1 % 0. }.
                 }.
             }.
             짜임 := (관계들=차림[(보기=(() 표준보기.결과표)) 표준보개.으뜸]) 표준보개.짜임.

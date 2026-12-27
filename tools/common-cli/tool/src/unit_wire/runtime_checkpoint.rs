@@ -97,7 +97,8 @@ fn parse_input(payload:Option<&JsonValue>)->Result<RestoredInputState,String>{
         pointer_x_i32:i("pointer_x_i32")?,pointer_y_i32:i("pointer_y_i32")?,
         // A processed frame's rng_seed may already be tick-derived. It cannot
         // replace the recorded base seed used to derive subsequent frames.
-        rng_seed:u("rng_base_seed")?.ok_or_else(||missing("rng_base_seed"))?,dt:crate::input_receipt::parse_recorded_dt(payload)?})
+        rng_seed:object.get("rng_base_seed").ok_or_else(||missing("rng_base_seed")).and_then(|v|
+            crate::input_receipt::parse_exact_u64_text(v).ok_or_else(||"E_WASM_STATE_INPUT_INVALID: state.input.rng_base_seed는 정확한 정본 글이어야 합니다".to_string()))?,dt:crate::input_receipt::parse_recorded_dt(payload)?})
 }
 // Owned checkpoint data must identify the numeric rules that will run
 // after restore. Wire tags alone describe the saved values, not those rules.
@@ -269,7 +270,7 @@ mod tests {
             assert!(stage_runtime_state(&payload,"main.ddn","source","canon").err().unwrap()
                 .starts_with("E_WASM_STATE_INPUT_INVALID"));
             assert_eq!(payload.compact_text(),rejected_before);
-            payload.value_mut()["state"]["input"]["rng_base_seed"]=json!(7);
+            payload.value_mut()["state"]["input"]["rng_base_seed"]=json!("7");
             payload.value_mut()["state"]["snapshot_v2"]["public_observation_frames"][0]["public_observations"][0]
                 .as_object_mut().unwrap().remove("value_canon");
             assert!(stage_runtime_state(&payload,"main.ddn","source","canon").is_err());
@@ -316,7 +317,7 @@ mod tests {
     fn input()->JsonValue { json!({
         "keys_pressed":u64::MAX,"last_key_name":"왼쪽",
         "pointer_x_i32":i32::MIN,"pointer_y_i32":i32::MAX,
-        "rng_base_seed":u64::MAX,"input_encoding":crate::input_receipt::SNAPSHOT_ENCODING,"dt":"1",
+        "rng_base_seed":u64::MAX.to_string(),"input_encoding":crate::input_receipt::SNAPSHOT_ENCODING,"dt":"1",
     }) }
     #[test]
     fn beta1_saved_input_never_defaults_missing_processed_fields(){
@@ -333,13 +334,16 @@ mod tests {
         assert_eq!(restored.pointer_x_i32,i32::MIN);assert_eq!(restored.pointer_y_i32,i32::MAX);
         assert_eq!(restored.rng_seed,u64::MAX);
         let mut zero=original.clone();
-        for key in ["keys_pressed","pointer_x_i32","pointer_y_i32","rng_base_seed"]{zero[key]=json!(0);}
+        for key in ["keys_pressed","pointer_x_i32","pointer_y_i32"]{zero[key]=json!(0);}zero["rng_base_seed"]=json!("0");
         zero["last_key_name"]=json!("");
         let restored=parse_input(Some(&zero)).unwrap();assert_eq!(restored.rng_seed,0);assert_eq!(restored.keys_pressed,0);
         // Per-frame seeds do not reconstruct a missing base seed.
-        zero.as_object_mut().unwrap().remove("rng_base_seed");zero["rng_seed"]=json!(19);
+        zero.as_object_mut().unwrap().remove("rng_base_seed");zero["rng_seed"]=json!("19");
         assert!(parse_input(Some(&zero)).is_err());
-        zero["rng_base_seed"]=json!(23);assert_eq!(parse_input(Some(&zero)).unwrap().rng_seed,23);
+        for number in [json!(23),json!("023"),json!("+23"),json!(" 23"),json!("18446744073709551616")]{
+            zero["rng_base_seed"]=number;assert!(parse_input(Some(&zero)).is_err());
+        }
+        zero["rng_base_seed"]=json!("23");assert_eq!(parse_input(Some(&zero)).unwrap().rng_seed,23);
         zero["rng_base_seed"]=JsonValue::Null;assert!(parse_input(Some(&zero)).is_err());
     }
 }

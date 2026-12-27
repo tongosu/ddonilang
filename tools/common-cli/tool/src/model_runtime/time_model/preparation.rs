@@ -32,25 +32,25 @@ fn restore_values(snapshot:&PreparationSnapshot,program:&ModelProgram,definition
     if cursor.stage==PreparationStage::Required || cursor.next>stage_length(cursor.stage,program,definition,request){return Err(reject());}
     let mut owners=BTreeMap::new();
     for binding in &program.ir.exact_prelude_bindings[..cursor.prefix(PreparationStage::Prelude,program.ir.exact_prelude_bindings.len())] {
-        owners.insert(binding.name.as_str(),None);
+        owners.insert(shared::source_key(&binding.name,declarations),None);
     }
     for decl in &definition.declarations[..cursor.prefix(PreparationStage::Fixed,definition.declarations.len())] {
-        if matches!(decl.initialization,Initialization::Fixed(_)){owners.insert(decl.name.as_str(),Some(decl));}
+        if matches!(decl.initialization,Initialization::Fixed(_)){owners.insert(decl.name.clone(),Some(decl));}
     }
     for field in &request.input_bindings[..cursor.prefix(PreparationStage::Inputs,request.input_bindings.len())] {
         let decl=declarations.get(field.name.as_str()).ok_or_else(reject)?;
         if decl.role!=PrimaryRole::Input || decl.unknown{return Err(reject());}
-        owners.insert(field.name.as_str(),Some(*decl));
+        owners.insert(field.name.clone(),Some(*decl));
     }
     for field in &request.initial_overrides[..cursor.prefix(PreparationStage::Overrides,request.initial_overrides.len())] {
         let decl=declarations.get(field.name.as_str()).ok_or_else(reject)?;
         if !decl.accepts_initial_override || decl.unknown{return Err(reject());}
-        owners.insert(field.name.as_str(),Some(*decl));
+        owners.insert(field.name.clone(),Some(*decl));
     }
     let values=snapshot.decode_values(context,definition.span)?;
     if values.len()!=owners.len(){return Err(reject());}
     for (name,owner) in owners {
-        let quantity=values.get(name).ok_or_else(reject)?;
+        let quantity=values.get(&name).ok_or_else(reject)?;
         // Time-model input expressions use exact arithmetic until admission,
         // even when the declared model output kind is Fixed64.
         if quantity.numeric_kind!=NumericKind::Exact{return Err(reject());}
@@ -104,8 +104,10 @@ pub(super) async fn prepare_values(program:&ModelProgram,definition:&ModelDefini
         let span=match cursor.stage {
             PreparationStage::Prelude=>{
                 let binding=&program.ir.exact_prelude_bindings[cursor.next];charge_model_elements(context,binding.span,1)?;
-                let node=binding.value.node.as_ref().ok_or_else(||time_error("자료 값의 typed 식이 없습니다",binding.span,context))?;
-                exact.insert(binding.name.clone(),eval_node(node,&exact,Some(NumericKind::Exact),binding.span,context)?);binding.span
+                let expression=shared::outside_expression(&binding.value,&exact);
+                let node=expression.node.as_ref().ok_or_else(||time_error("자료 값의 typed 식이 없습니다",binding.span,context))?;
+                let quantity=eval_node(node,&exact,Some(NumericKind::Exact),binding.span,context)?;
+                exact.insert(shared::source_key(&binding.name,declarations),quantity);binding.span
             }
             PreparationStage::Fixed=>{
                 let decl=&definition.declarations[cursor.next];let span=decl.identity.span;charge_model_elements(context,span,1)?;
@@ -120,13 +122,13 @@ pub(super) async fn prepare_values(program:&ModelProgram,definition:&ModelDefini
                 let field=&request.input_bindings[cursor.next];charge_model_elements(context,field.span,1)?;
                 let decl=declarations.get(field.name.as_str()).ok_or_else(||time_error("다른 소유자의 들임입니다",field.span,context))?;
                 if decl.role!=PrimaryRole::Input||decl.unknown{return Err(time_error("이 선언은 들임 권한이 없습니다",field.span,context));}
-                exact.insert(field.name.clone(),exact_value(&field.value,decl,&exact,context)?);field.span
+                exact.insert(field.name.clone(),exact_value(&shared::outside_expression(&field.value,&exact),decl,&exact,context)?);field.span
             }
             PreparationStage::Overrides=>{
                 let field=&request.initial_overrides[cursor.next];charge_model_elements(context,field.span,1)?;
                 let decl=declarations.get(field.name.as_str()).ok_or_else(||time_error("다른 소유자의 처음 값입니다",field.span,context))?;
                 if !decl.accepts_initial_override||decl.unknown{return Err(time_error("이 선언은 처음받음 권한이 없습니다",field.span,context));}
-                exact.insert(field.name.clone(),exact_value(&field.value,decl,&exact,context)?);field.span
+                exact.insert(field.name.clone(),exact_value(&shared::outside_expression(&field.value,&exact),decl,&exact,context)?);field.span
             }
             PreparationStage::Admit=>{
                 let decl=&definition.declarations[cursor.next];let span=decl.identity.span;charge_model_elements(context,span,1)?;

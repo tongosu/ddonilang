@@ -22,9 +22,9 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <pre><code>길이들 &lt;- 차림[2, 4, 6].
 전체합 &lt;- (길이들) 합계.
 전체합 보여주기.
-첫점 := (중심=차림[1,길이들[0]],반지름=0.25) 표준장면.원.
-둘째점 := (중심=차림[2,길이들[1]],반지름=0.25) 표준장면.원.
-셋째점 := (중심=차림[3,길이들[2]],반지름=0.25) 표준장면.원.
+첫점 := (중심=차림[1,길이들[0]],반지름=(0.25 셈수로)) 표준장면.원.
+둘째점 := (중심=차림[2,길이들[1]],반지름=(0.25 셈수로)) 표준장면.원.
+셋째점 := (중심=차림[3,길이들[2]],반지름=(0.25 셈수로)) 표준장면.원.
 그림 := (요소들=차림[첫점,둘째점,셋째점],가로범위=차림[0,4],세로범위=차림[0,10]) 표준장면.평면.
 중심보기 := (보기=((장면=그림) 표준보기.장면)) 표준보개.으뜸.
 합계짜임 := (관계들=차림[중심보기]) 표준보개.짜임.</code></pre>
@@ -59,7 +59,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h3>5단계. 바꾼 차림의 값을 그림에 쓰기 (보충)</h3>
 <pre><code>길이들 &lt;- 차림[2, 4, 6].
 길이들 &lt;- (길이들, 2, 8) 차림.바꾼값.
-셋째점 := (중심=차림[3,((길이들[2]) 바른수)],반지름=0.25) 표준장면.원.
+셋째점 := (중심=차림[3,((길이들[2]) 바른수)],반지름=(0.25 셈수로)) 표준장면.원.
 길이들[2] 보여주기.</code></pre>
 <p>실행 결과: <samp>8</samp></p>
 <p>보충 원문의 그림 줄은 <code>((길이들[2]) 바른수)</code>처럼 값을 바른수로 밝혀 씁니다. 바꾼 차림에서 꺼낸 값은 셈그림이 어떤 수인지 스스로 정하지 않습니다. 밝히지 않으면 실행 전에 ‘수 종류의 정적 공급을 확정할 수 없습니다’라는 오류가 납니다.</p>
@@ -75,10 +75,10 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>한 분야 고르기</h2>
 <p class="activity-guide">네 분야는 같은 계산을 다른 이야기로 쓴 것입니다. 익숙한 하나만 골라 끝까지 그 원문으로 합니다.</p>
 <ul>
-<li><a href="./물리_이은구간.또니" download>물리: 이은 구간</a>. 길이 2, 4, 6cm 중 마지막을 8cm로 바꿉니다.</li>
-<li><a href="./경제_영수증.또니" download>경제: 영수증</a>. 가격 3, 5, 2천 원 중 마지막을 1천 원으로 바꿉니다.</li>
-<li><a href="./수학_세수의합.또니" download>수학: 세 수의 합</a>. 수 1, 7, 3 중 마지막을 6으로 바꿉니다.</li>
-<li><a href="./게임_세차례점수.또니" download>게임: 세 차례의 점수</a>. 점수 4, 1, 5점 중 마지막을 2점으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSwUrDQBCGX2XJKYVtSGLroZgnqUGkVBTElqq9iJBDKpUKtlixaFoq1tRiDqGNmEOeaHf6Dk6yNsRSDz3tMv8_38zs7JVUb9SOTk6rUklqavlKrVHNN_WiRKX64cUxBrkXcdc7gGEAQ4t9ecy3FT7o8k4bPee1y0YlTmVhiA7-MCF7eQL-B3ejsk5JgZJdU9k_g7EN82D5OItlOTXnCIbYwv7j4IsAnjx4i1jox8L8E8ZdUjKIDJMedDzjF6_RlFNWTZNyfwBTi7u2IauKXiTQakN7wF-dHJbpOTCxYPTOZ4ECL13k8h7aw81oPYPWtkdDq_MveieD1rdHs-8QKYL73IebO-Ss0OKlaDoYTfswKfMtZPJ5Hxx75VdpwaRghxsETTXXyi_vb-MDh0vGwSXhepI-xNWQZeE0RIurdKEqQstlo76jgBNxJ0So-AYwdWBkJ1AWWBjIDpcpa65jkjzESNc_fU-lWc8CAAA" target="_blank" rel="noopener">물리: 이은 구간 열기</a> <small>(<a href="./물리_이은구간.또니" download>파일로 받기</a>)</small>. 길이 2, 4, 6cm 중 마지막을 8cm로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSUUvCUBTHv8plTxOuY5v5Iu2T2CVCjILIsPIlggUzDIOUlEbdxMg0y2DMQXuwL7R7_A4dd1Om2INPd5z___z-5-zeC-WkXNo_PCoqOaVipAulcjFdMbMKVU72zg6wGPk_0OW74F5BzYX-sybchqjX0HBaOi8XZn3T9pf4GEaeHflDsp0m4L2L_iSfoSRLicm0nWPoOuAH03Ysq0l_imA1GjtLJjEO4GEEr5Mo9GaC_wndBslZRIVeE-oj6y_BoElUXmeMCs-FgS36jqXqmpklUK3h3OKFpzCpyaFnQ-dNDAMNnhqIFk20h-vp5jLd2JwO1fq_9Mwy3dycHn2HCJLoxxZc34r73pwufxldrEcXozCKicgUfgu4M_frdItRcMI1gqGzlfjp3c3swP3ijfC28J7iOeSnparSackR5-1S1aSWSlY9rgGfCB4iVL4HGHDoODE0CmwsJJdLxLJVTNyHGOXyF-lwZxrbAgAA" target="_blank" rel="noopener">경제: 영수증 열기</a> <small>(<a href="./경제_영수증.또니" download>파일로 받기</a>)</small>. 가격 3, 5, 2천 원 중 마지막을 1천 원으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WRwUrDQBCGX2XJKYVtSFKLUMyT1EWkVBTElqi9iJBDKpEKtlix6loq1tZiDyENmEOfKDt9BydZUmqph552d_5_vpnZuVLqdu3o5LSqlJSGka_U7Gq-YRYVqtQPL44xCF5v8fh8AG6EN3jDx0QTvbZoeeg5r13alSRVymQvT8D_EqN52aBkl5IC0_bPYOBCEGJeIqvSmSP4jmfuH1nMQniawsc8jvxECL5h0CYlC5OGHWhNrSVbQso6Y1T4PRg7YuRaqq6ZRQJNDyXxznNYo8Nh6ED_U0xCDV7bCBUdtEebuWbGNbbnQrP1L7eQcc3tufFPhAgJfenCzZ14GGZc-UF0ORJdNsFo7DvIFEEXuJv5dbrDklY2CIbO1sov7m-TAydLZ8Hd4FbSPuTVUlXptGSLWbpUNanlVqM-14DPBY8QKrcPYw59N4XGoYOB1eFWyrJ1TJqHGOX6FzQMf4jAAgAA" target="_blank" rel="noopener">수학: 세 수의 합 열기</a> <small>(<a href="./수학_세수의합.또니" download>파일로 받기</a>)</small>. 수 1, 7, 3 중 마지막을 6으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSz2rCQBDGX2XJKcIaklQv0jyJXUoRSwulim29lEIOsaQoVKml0i6i1PqHeggx0Bx8ouz4Dp1kq0SxB0-bne-b38xk9l6p1irnl1dlpaDUjWypUitn62ZeoUr17PYCg5Hfgr5zCk4I3lQMbRi0we1potcWTRdtN5W7WinOTsvkOEvi-3hZzFFiUJJn2sk1DBzwg9XrLJbVtD9DMBotnC2TWATwNofPZRR6seB_o5kULEwddaA5t_4qGDSNKuqMUeH1YGKLsWOpumbmCTRclMSQZ7BSh8PIhv6XmAUafLQRLTpoD_fTzW26cTgdGs1_6UfbdPNwevQTIkii37vw2BIvozVd_jK6GY9uWmE08mxkCr8L3Fn7dZpjFDe9RzB0tlN-9fwUHzhfMhFuC_eU9CE_LVWVTku2uE6Xqia1TDrqcQ34UvAQofI9wITj40ugUWBjID1cqizbxSR5iFEefgE-wK9F4QIAAA" target="_blank" rel="noopener">게임: 세 차례의 점수 열기</a> <small>(<a href="./게임_세차례점수.또니" download>파일로 받기</a>)</small>. 점수 4, 1, 5점 중 마지막을 2점으로 바꿉니다.</li>
 </ul>
 <p><code>차림</code>은 값을 순서대로 모읍니다. 원문은 차림 하나를 이미 있는 <code>합계</code> 함수에 줍니다. 그림의 점 세 개는 각 항목을 나타내고, 출력에 표시되는 숫자는 세 항목의 합계입니다.</p>
 <h2>예측</h2>
@@ -88,7 +88,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>한 항목만 바꿔 비교하기</h2>
 <p class="activity-guide">원문에서 한 곳만 고치고 다시 실행합니다. 두 곳을 함께 고치면 무엇 때문에 달라졌는지 알 수 없습니다.</p>
 <ol>
-<li>Windows 셈그림의 <strong>원문 열기</strong>에서 내려받은 파일을 엽니다. 웹 셈그림에서는 <a id="open-workbench" href="../../../../ui/workbench/" target="_blank" rel="noopener">별도 작업대</a>를 열고 작품 제목 메뉴에서 <strong>DDN 열기</strong>를 선택합니다.</li>
+<li>위에서 고른 분야의 <strong>열기</strong>를 누르면 웹 셈그림의 새 탭에 원문이 바로 열립니다. 파일로 받았다면 웹 셈그림에서는 <a id="open-workbench" href="../../../../ui/workbench/" target="_blank" rel="noopener">별도 작업대</a>의 <strong>파일로 열기</strong>를, Windows 설치형에서는 <strong>원문 열기</strong>를 씁니다.</li>
 <li>직접 실행해 합계를 적습니다.</li>
 <li>그림만 보이고 글을 고치는 칸이 안 보이면 <strong>원문 중심</strong>을 누릅니다. 첫 줄 <code>차림</code>의 마지막 값만 바꾸고 다시 직접 실행합니다. 숫자와 점의 높이를 함께 비교합니다.</li>
 </ol>

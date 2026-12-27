@@ -53,6 +53,8 @@ pub fn fixed_named_builtin_pins(name: &str, args: &[crate::ast::ArgBinding]) -> 
         return Some(contract.roles);
     }
     Some(match canonical {
+        // 묶여 나가는 가지(json, csv)가 서명의 이름으로 부른다. 새 정체는 만들지 않는다.
+        "정렬" => &["차림", "기준"],
         builtin::표본분산 | builtin::표준편차 | builtin::표준편차셈수 => &["자료"],
         builtin::상관계수 | builtin::상관계수셈수 | builtin::짝자료통계 | builtin::짝자료통계셈수 => &["왼자료", "오른자료"],
         builtin::짝맞춤_값 | builtin::짝맞춤_필수값 => &["짝맞춤", "열쇠"],
@@ -77,6 +79,96 @@ pub struct FixedNamedPinError {
     pub code: &'static str,
     pub message: String,
     pub argument: Option<usize>,
+}
+
+/// 받는자리 이름이 등록되지 않은 표준 셈씨에 이름표를 붙이면 거부한다.
+/// 전에는 이름표를 버리고 적은 차례로 넣어 말없이 다른 답이 나왔다.
+/// 이름표를 스스로 읽는 셈씨와 `풀기`·`채우기`의 변수는 여기서 보지 않는다.
+pub(crate) fn unregistered_pin(name: &str, written: &str, args: &[crate::ast::ArgBinding]) -> Option<(usize, String)> {
+    let canonical = canonicalize_stdlib_alias(name);
+    // 이름표가 하나뿐인 셈씨. 다른 이름은 받지 않는다.
+    let only_pin = match canonical {
+        "절댓값" | "제곱근" | "제곱" | "바닥" | "천장" => Some("수"),
+        "아님" | "아니다" => Some("값"),
+        "표준시간.고정마디" => Some("번호"),
+        "표준시간.상대마디" => Some("차이"),
+        "표준보개.짜임" => Some("관계들"),
+        _ => None,
+    };
+    let (index, pin) = args.iter().enumerate().find_map(|(index, arg)|
+        arg.resolved_pin.as_deref().filter(|pin| only_pin != Some(*pin)).map(|pin| (index, pin)))?;
+    let reads_pins = matches!(canonical, "추가" | "토막내기" | "묶음값" | "살피기" | "풀기" | "채우기"
+            | "증명하기" | "방정식풀기" | "조작단계" | "입력사상.알림결속" | "입력사상.만들기"
+            | "씨에스브이.읽기" | "씨에스브이.쓰기" | "제이슨.읽기" | "제이슨.쓰기")
+        || ["결정난수.", "표준보기.", "표준장면.", "표준보개.", "표준시간."].iter()
+            .any(|owner| canonical.starts_with(owner))
+        // 등록된 이름을 쓴 `붙이기`는 여기 오기 전에 풀린다. 남은 이름은 아무도 읽지 않는다.
+        || (vc17::is_surface(canonical) && canonical != "붙이기")
+        || source_snapshot::resolve(canonical).is_some()
+        || crate::bytes::BytesConversion::from_registered_surface(canonical).is_some()
+        || fixed_named_builtin_pins(canonical, args).is_some();
+    // 서명표에는 없지만 원문에서 부를 수 있는 셈씨.
+    let known = matches!(canonical, "셈수" | "있는가" | "없는가")
+        || minimal_stdlib_sigs().iter().any(|sig| sig.name == canonical);
+    if (reads_pins && only_pin.is_none()) || !known { return None; }
+    let joined = |word: &str| if word.chars().last().is_some_and(crate::type_names::has_final_consonant) { "이" } else { "" };
+    let guide = if let Some(only) = only_pin { format!("`{only}`{}라고 쓰거나 이름표를 빼세요", joined(only)) }
+        else if canonical == "붙이기" { "`앞차림`과 `뒤차림`, 또는 `글차림`과 `사이글`이라고 쓰거나 이름표를 빼세요".into() }
+        else { "이름표를 빼고 값만 차례로 쓰세요".into() };
+    Some((index, format!("E_CALL_PIN_UNKNOWN: `{written}`에는 `{pin}`{}라는 이름표가 없습니다. {guide}", joined(pin))))
+}
+
+/// A standard callable that needs exactly one value, whatever it may also take.
+pub fn has_sole_required_pin(canonical: &str) -> bool {
+    minimal_stdlib_sigs().iter().any(|sig| sig.name == canonical
+        && sig.params.iter().filter(|pin| !pin.ends_with('?')).count() == 1)
+}
+
+/// `((30도) 사인)`의 `도`는 조사로 읽혀 말없이 30라디안이 되었다. 수를 바로 적고 `도`를 붙인
+/// 꼴만 거부하고, 이 판에서 도는 라디안 식을 알려 준다. 이름에 붙은 조사는 건드리지 않는다.
+pub(crate) fn degree_argument(name: &str, written: &str, value: &str, particle: Option<&str>) -> Option<String> {
+    if particle != Some("도")
+        || !matches!(canonicalize_stdlib_alias(name), builtin::SIN | builtin::COS | builtin::TAN) { return None; }
+    let number = value.trim_matches(|ch: char| ch.is_whitespace() || ch == '(' || ch == ')');
+    let digits = number.strip_prefix('-').unwrap_or(number).trim_start();
+    if !digits.starts_with(|ch: char| ch.is_ascii_digit())
+        || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.') { return None; }
+    Some(format!("E_CALL_PARTICLE_UNREGISTERED: `{number}도`는 각도로 읽지 않습니다. `{written}`에는 라디안을 넣습니다. `(({number} * 3.141592653589793 / 180) 셈수로) {written}`처럼 고치세요"))
+}
+
+/// 받는자리가 둘 이상인 표준 셈씨를 조사로 부르면 거부한다. 표준 셈씨에는 조사가 등록되지
+/// 않아 전에는 조사를 버리고 적은 차례로 넣었다. `(10으로 2를 거듭제곱)`이 100이 되었다.
+/// 조사를 스스로 읽는 `제이슨.읽기`는 그대로 둔다. `범위짓기`는 파서가 따로 읽어 여기 오지 않는다.
+pub(crate) fn unregistered_particle(name: &str, written: &str, args: &[crate::ast::ArgBinding]) -> Option<(usize, String)> {
+    let index = args.iter().position(|arg| arg.josa.is_some())?;
+    let canonical = canonicalize_stdlib_alias(name);
+    if canonical == builtin::제이슨_읽기 { return None; }
+    let signatures = minimal_stdlib_sigs();
+    let mut forms = signatures.iter().filter(|sig| sig.name == canonical).peekable();
+    forms.peek()?;
+    let forms = forms.collect::<Vec<_>>();
+    // 받는자리가 하나인 꼴에는 바뀔 차례가 없다.
+    if args.len() == 1 && forms.iter().any(|sig| sig.params.len() == 1) { return None; }
+    // `(7.5의 반올림)`: only one pin must be given, so `~의` can mean nothing else.
+    let sole = args.len() == 1 && has_sole_required_pin(canonical);
+    if sole && args[index].josa.as_deref() == Some("의") { return None; }
+    let pins = fixed_named_builtin_pins(canonical, args).filter(|pins| pins.len() > 1)
+        .or_else(|| forms.iter().map(|sig| sig.params).find(|pins| pins.len() == args.len()))
+        .or_else(|| forms.iter().map(|sig| sig.params).max_by_key(|pins| pins.len()))?;
+    let labels = pins.iter().map(|pin| pin.trim_end_matches('?')).collect::<Vec<_>>();
+    let named = args.iter().zip(&labels).map(|(arg, pin)| {
+        let mut arg = arg.clone();
+        arg.josa = None;
+        arg.resolved_pin = Some((*pin).to_owned());
+        arg
+    }).collect::<Vec<_>>();
+    let guide = if sole { format!("`(값의 {written})`처럼 `의`로 쓰세요") }
+        else if labels.len() < 2 { format!("조사를 빼고 `(값, 값) {written}`처럼 값만 차례로 쓰세요") }
+        else if unregistered_pin(canonical, written, &named).is_none() {
+            format!("`({}) {written}`처럼 받는자리 이름을 쓰세요", labels.iter().map(|pin| format!("{pin}=값")).collect::<Vec<_>>().join(", "))
+        } else { format!("조사를 빼고 `({}) {written}`의 차례로 값만 쓰세요", labels.join(", ")) };
+    let particle = args[index].josa.as_deref().unwrap_or("");
+    Some((index, format!("E_CALL_PARTICLE_UNREGISTERED: `{written}`에는 조사 `{particle}`의 받는자리가 정해져 있지 않습니다. {guide}")))
 }
 
 /// Return the canonical slot order without changing authored evaluation order.

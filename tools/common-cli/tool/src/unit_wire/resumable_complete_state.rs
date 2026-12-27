@@ -46,11 +46,17 @@ impl<'a> Cursor<'a> {
 }
 
 const CORE_INPUT_PROFILE: &[u8] = b"ddn.resume.core-input-frames.person.v1";
-const LOGICAL_FIXED_SEED_PROFILE: &[u8] = b"ddn.resume.logical-fixed-seed.v1";
+const LOGICAL_RNG_PROFILE: &[u8] = b"ddn.resume.logical-per-madi-mix.v1";
 const GENERAL_INPUT_PROFILE: &[u8] = b"ddn.resume.core-input-frames.general-person.v1";
 // Product-private discriminator of the observed ordinary runner strategy.
 // This is not an RNG resource identity or a new execution-profile issuer.
-pub(crate) const GENERAL_XOR_RNG_PROFILE:&[u8]=b"ddn.resume.rng.per-madi-xor.v1";
+/// Records whose madis were seeded by the earlier rules. They are named to the
+/// reader as a previous edition and never recomputed with the current rule.
+fn rng_supply_is_previous_edition(rng: &[u8]) -> bool {
+    [&b"ddn.resume.logical-fixed-seed.v1"[..], &b"ddn.resume.rng.per-madi-xor.v1"[..]]
+        .iter().any(|name| rng.get(7..).is_some_and(|rest| rest.starts_with(name)))
+}
+pub(crate) const GENERAL_RNG_PROFILE:&[u8]=b"ddn.resume.rng.per-madi-mix.v1";
 
 /// Owner-approved field0d v3. These rows are candidates, not provenance or
 /// continuation admission. Preserve absent edges independently of held keys.
@@ -72,7 +78,7 @@ pub(crate) fn encode_general_processed_inputs(
         let input = &row.input;
         let tick = initial_tick.checked_add(u64::try_from(index).map_err(|_| Failure::LimitExceeded)?)
             .ok_or(Failure::LimitExceeded)?;
-        if input.tick_id != tick || input.rng_seed != base_seed ^ tick {
+        if input.tick_id != tick || input.rng_seed != ddonirang_core::deterministic_mix::tick_seed(base_seed, tick) {
             return Err(Failure::CustodyConflict);
         }
         if input.frame_source != ddonirang_core::InputSource::Person
@@ -297,14 +303,14 @@ pub(crate) fn encode_general_boundary_supplies(
         || runner.configured_saved_start()!=Some(owned.sources().entry_declaration().name()) {
         return Err(Failure::CustodyConflict);
     }
-    let mut rng=vec![0,1,1];append_bytes32(&mut rng,GENERAL_XOR_RNG_PROFILE)?;
-    for value in [base,next,base^next,0] {append_supply(&mut rng,&value.to_be_bytes())?;}
+    let mut rng=vec![0,1,1];append_bytes32(&mut rng,GENERAL_RNG_PROFILE)?;
+    for value in [base,next,ddonirang_core::deterministic_mix::tick_seed(base,next),0] {append_supply(&mut rng,&value.to_be_bytes())?;}
     let definition=owned.definition_identity().as_bytes();
     let mut position=vec![0,1,1];append_supply(&mut position,&next.to_be_bytes())?;
     for _ in 0..2 {append_bytes32(&mut position,definition)?;}
     append_supply(&mut position,&[0])?;
     let work=encode_work_receipt_supply(&receipt)?;
-    decode_boundary_sections(&rng,&position,&work,next,GENERAL_XOR_RNG_PROFILE,
+    decode_boundary_sections(&rng,&position,&work,next,GENERAL_RNG_PROFILE,
         definition,definition,&receipt)?;
     Ok([rng,position,work])
 }
@@ -713,7 +719,7 @@ impl CheckpointedLogicalRunV1 {
         let session=replay_complete_state_candidate(&request.layout,context,expected)?;
         check_carrier_world(context,&session)?;
         let definition=owned.definition_identity().as_bytes();
-        let boundary=check_boundary_supply_v1(&request.layout,LOGICAL_FIXED_SEED_PROFILE,
+        let boundary=check_boundary_supply_v1(&request.layout,LOGICAL_RNG_PROFILE,
             definition,definition,&session.reconstructed_work_cost())?;
         if boundary.base_seed!=expected.initial_rng {return Err(Failure::CustodyConflict);}
         let prior=&candidate.prior_durable_receipts;
@@ -754,7 +760,7 @@ impl CheckpointedLogicalRunV1 {
             }
             let old_session=replay_processed_input_candidate(old_request.layout.supplies[4],old_candidate,owned,expected)?;
             check_replayed_world_candidate(&old_request.layout.world,&old_session)?;
-            let old_boundary=check_boundary_supply_v1(&old_request.layout,LOGICAL_FIXED_SEED_PROFILE,
+            let old_boundary=check_boundary_supply_v1(&old_request.layout,LOGICAL_RNG_PROFILE,
                 definition,definition,&old_session.reconstructed_work_cost())?;
             if old_boundary.base_seed!=expected.initial_rng {return Err(Failure::CustodyConflict);}
             let old_inputs=old_session.retained_core_inputs().map_err(|_|Failure::InvalidInput)?;
@@ -830,7 +836,7 @@ impl CheckpointedLogicalRunV1 {
         }
         check_processed_input_supply(request.layout.supplies[4],&self.session)?;
         let definition=owned.definition_identity().as_bytes();
-        let boundary=check_boundary_supply_v1(&request.layout,LOGICAL_FIXED_SEED_PROFILE,
+        let boundary=check_boundary_supply_v1(&request.layout,LOGICAL_RNG_PROFILE,
             definition,definition,&self.session.reconstructed_work_cost())?;
         if boundary.base_seed!=self.provenance.initial_binding.initial_rng {
             return Err(Failure::CustodyConflict);
@@ -1218,12 +1224,12 @@ pub(crate) fn encode_logical_accepted_rng_content(session:&crate::logical_input_
     let next=u64::try_from(frames.len()).map_err(|_|Failure::LimitExceeded)?;
     if inputs.len()!=frames.len(){return Err(Failure::CustodyConflict);}
     for (i,input) in inputs.iter().enumerate() {
-        if input.tick_id!=u64::try_from(i).map_err(|_|Failure::LimitExceeded)? || input.rng_seed!=binding.initial_rng {
+        if input.tick_id!=u64::try_from(i).map_err(|_|Failure::LimitExceeded)? || input.rng_seed!=ddonirang_core::deterministic_mix::tick_seed(binding.initial_rng,input.tick_id) {
             return Err(Failure::CustodyConflict);
         }
     }
-    let mut out=vec![0,1,3];append_bytes32(&mut out,LOGICAL_FIXED_SEED_PROFILE)?;
-    for value in [binding.initial_rng,next,binding.initial_rng,0] {append_supply(&mut out,&value.to_be_bytes())?;}
+    let mut out=vec![0,1,3];append_bytes32(&mut out,LOGICAL_RNG_PROFILE)?;
+    for value in [binding.initial_rng,next,ddonirang_core::deterministic_mix::tick_seed(binding.initial_rng,next),0] {append_supply(&mut out,&value.to_be_bytes())?;}
     Ok(out)
 }
 
@@ -1245,7 +1251,7 @@ pub(crate) fn encode_logical_execution_contract_supply(
     let mut out=encode_execution_contract_supply(owned,runner)?;
     out[..2].copy_from_slice(&3u16.to_be_bytes());
     append_supply(&mut out,&[3])?;
-    append_bytes32(&mut out,LOGICAL_FIXED_SEED_PROFILE)?;
+    append_bytes32(&mut out,LOGICAL_RNG_PROFILE)?;
     Ok(out)
 }
 
@@ -1503,15 +1509,15 @@ fn decode_boundary_sections(
     if rng_profile.is_empty()||entry.is_empty()||resume.is_empty(){return Err(Failure::InvalidInput);}
     let mut rng=Cursor{bytes:rng,offset:0};rng.version()?;
     // The expected strategy belongs to the caller's trusted execution owner.
-    // Mode02 remains unsupported; mode01 retains its original XOR meaning.
+    // Mode02 remains unsupported; both supported modes start each madi from tick_seed.
     let mode=rng.byte()?;
-    let expected_mode=if rng_profile==LOGICAL_FIXED_SEED_PROFILE {3}else{1};
+    let expected_mode=if rng_profile==LOGICAL_RNG_PROFILE {3}else{1};
     if mode!=expected_mode{return Err(Failure::InvalidInput);}
     if rng.bytes32()?!=rng_profile{return Err(Failure::CustodyConflict);}
     let base_seed=rng.u64()?;
     let rng_next=rng.u64()?;let progress=rng.u64()?;let draws=rng.u64()?;
     rng.finish()?;
-    let expected_progress=if mode==3 {base_seed}else{base_seed^next_tick};
+    let expected_progress=ddonirang_core::deterministic_mix::tick_seed(base_seed,next_tick);
     if rng_next!=next_tick||progress!=expected_progress||draws!=0{
         return Err(Failure::CustodyConflict);
     }
@@ -2332,7 +2338,7 @@ mod tests{
         let request=serde_json::json!({"source_profile":"v1-core-v25","module_name":"",
             "source_snapshot":{"root_path":"root.ddn","entry_path":"main.ddn","files":[
                 {"path":"root.ddn","text":include_str!("../../../../../solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/root.ddn")},
-                {"path":"main.ddn","text":"채비 { 값:수 := 0. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. 값 보여주기. }. }."}]}});
+                {"path":"main.ddn","text":"채비 { 값:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. 값 보여주기. }. }."}]}});
         let authored=crate::authored_project::operate("create",&request.to_string()).unwrap();
         let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes()).unwrap();
         let mut binding:crate::logical_input_tape::LogicalInputBinding=serde_json::from_str(
@@ -2414,7 +2420,7 @@ mod tests{
             tick_id: tick, dt: ddonirang_core::Fixed64::ONE, keys_pressed: 3,
             last_key_name: "왼쪽".into(), pointer_x_i32: -17, pointer_y_i32: 23,
             ai_injections: Vec::new(), net_events: Vec::new(),
-            frame_source: ddonirang_core::InputSource::Person, rng_seed: 7 ^ tick,
+            frame_source: ddonirang_core::InputSource::Person, rng_seed: ddonirang_core::deterministic_mix::tick_seed(7, tick),
         }, edges };
         for rows in [vec![], vec![make(0, None)], vec![make(0, Some((0,0))), make(1, Some((2,1)))]] {
             let bytes = encode_general_processed_inputs(&rows,0,7).unwrap();
@@ -2586,10 +2592,22 @@ mod tests{
     }
     fn bytes32(out:&mut Vec<u8>,bytes:&[u8]){out.extend((bytes.len() as u32).to_be_bytes());out.extend(bytes);}
     #[test]
+    fn earlier_rng_rules_are_recognized_as_a_previous_edition() {
+        for name in [&b"ddn.resume.logical-fixed-seed.v1"[..], b"ddn.resume.rng.per-madi-xor.v1"] {
+            let mut old=vec![0,1,3];bytes32(&mut old,name);old.extend([0;32]);
+            assert!(rng_supply_is_previous_edition(&old));
+        }
+        for name in [LOGICAL_RNG_PROFILE,GENERAL_RNG_PROFILE] {
+            let mut current=vec![0,1,3];bytes32(&mut current,name);current.extend([0;32]);
+            assert!(!rng_supply_is_previous_edition(&current));
+        }
+        assert!(!rng_supply_is_previous_edition(&[]));
+    }
+    #[test]
     fn exact_boundary_sections_preserve_progress_and_reject_reset_or_hidden_state(){
         let expected=crate::work_cost::WorkCostMeter::default().receipt();
         let mut rng=vec![0,1,1];bytes32(&mut rng,b"verified-profile");
-        for value in [9u64,3,9^3,0]{rng.extend(value.to_be_bytes());}
+        for value in [9u64,3,ddonirang_core::deterministic_mix::tick_seed(9,3),0]{rng.extend(value.to_be_bytes());}
         let mut position=vec![0,1,1];position.extend(3u64.to_be_bytes());
         bytes32(&mut position,b"entry");bytes32(&mut position,b"resume");position.push(0);
         let mut work = WORK_SUPPLY_VERSION.to_vec();
@@ -2616,10 +2634,10 @@ mod tests{
         previous_version[1] = 2;
         assert!(matches!(check(&rng,&position,&previous_version),Err(Failure::InvalidInput)));
         // R2 mode03 has identical framing but a distinct trusted strategy.
-        let mut logical=vec![0,1,3];bytes32(&mut logical,LOGICAL_FIXED_SEED_PROFILE);
-        for value in [7u64,3,7,0] {logical.extend(value.to_be_bytes());}
+        let mut logical=vec![0,1,3];bytes32(&mut logical,LOGICAL_RNG_PROFILE);
+        for value in [7u64,3,ddonirang_core::deterministic_mix::tick_seed(7,3),0] {logical.extend(value.to_be_bytes());}
         let logical_check=|r:&[u8]|decode_boundary_sections(r,&position,&work,3,
-            LOGICAL_FIXED_SEED_PROFILE,b"entry",b"resume",&expected);
+            LOGICAL_RNG_PROFILE,b"entry",b"resume",&expected);
         assert_eq!(logical_check(&logical).unwrap().base_seed,7);
         assert!(check(&logical,&position,&work).is_err());
         assert!(logical_check(&rng).is_err());
@@ -2629,12 +2647,12 @@ mod tests{
         }
         let mut trailing=logical.clone();trailing.push(0);
         assert!(logical_check(&trailing).is_err());
-        let mut vector=vec![0,1,3];bytes32(&mut vector,LOGICAL_FIXED_SEED_PROFILE);
-        for value in [7u64,2,7,0] {vector.extend(value.to_be_bytes());}
-        assert_eq!(vector.len(),71);
+        let mut vector=vec![0,1,3];bytes32(&mut vector,LOGICAL_RNG_PROFILE);
+        for value in [7u64,2,ddonirang_core::deterministic_mix::tick_seed(7,2),0] {vector.extend(value.to_be_bytes());}
+        assert_eq!(vector.len(),73);
         use sha2::Digest;
         assert_eq!(hex::encode(sha2::Sha256::digest(&vector)),
-            "46736a9211b9ddefbb400a20a2ec5756d0ef0fecd7fe73aea42d5e1e43757382");
+            "966fc5da2b2681469ed582c52c7bf05b77b88c6fd136484ec4f91831f21342f6");
         assert_eq!(result.base_seed,9);assert_eq!(result.next_tick,3);
         assert_eq!(result.counters,expected.counters);assert_eq!(result.limits,expected.limits);
         assert!(!result.rd206_resource_capability);

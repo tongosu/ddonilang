@@ -316,7 +316,7 @@ fn apply_mutation(
             if insert_name_declared {
                 return Ok((out, Some(value)));
             }
-            out.statements.push(format!("삽입값:수 := {value}."));
+            out.statements.push(format!("삽입값:바른수 := {value}."));
         }
         "statement_delete" => {
             if out.statements.len() > 1 {
@@ -366,8 +366,8 @@ fn render_program(
     };
     let mut body = String::new();
     body.push_str("채비 {\n");
-    body.push_str(&format!("  산출:수 := {value}.\n"));
-    body.push_str(&format!("  점수:수 := {score}.\n"));
+    body.push_str(&format!("  산출:바른수 := {value}.\n"));
+    body.push_str(&format!("  점수:바른수 := {score}.\n"));
     body.push_str(&format!("  상수들:글 := \"{constants}\".\n"));
     body.push_str(&format!("  연산:글 := \"{}\".\n", ast.operator));
     body.push_str(&format!("  변이:글 := \"{trace}\".\n"));

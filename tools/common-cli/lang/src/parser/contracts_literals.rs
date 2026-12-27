@@ -16,6 +16,18 @@ impl Parser {
             ThunkEvalMode::Pipe => "}해서",
         };
         if matches!(mode, ThunkEvalMode::Bool | ThunkEvalMode::Not) {
+            // Only the last sentence gives the truth value. A sentence before it
+            // that only computes a value would be dropped without a word. A display
+            // still shows its value, so it may come first.
+            if self.source_epoch == SourceEpoch::V25
+                && body.stmts.split_last().is_some_and(|(_, earlier)| earlier.iter().any(|stmt| matches!(stmt,
+                    Stmt::Expr { .. } | Stmt::PublicObservation { .. })))
+            {
+                return Err(ParseError {
+                    span,
+                    message: "E_CONDITION_SINGLE: 조건에는 참거짓을 내는 식을 하나만 적습니다. 둘 다 살피려면 `그리고`로 이어 주세요".to_string(),
+                });
+            }
             if self.body_has_mutation(body) {
                 return Err(ParseError {
                     span,
@@ -712,10 +724,7 @@ impl Parser {
         if !is_known_unit(&unit) {
             return Err(ParseError {
                 span: Span::new(at_end, self.previous_span().end),
-                message: format!(
-                    "E_UNIT_UNKNOWN: 단위 '{}'를 알 수 없습니다. 핀 고정은 값:핀을 사용하세요",
-                    unit
-                ),
+                message: unknown_unit_message(&unit),
             });
         }
         Ok(AtSuffix::Unit(unit))
@@ -795,14 +804,36 @@ impl Parser {
         let obsolete_asset_label = self.check_ident()
             && term_map::find_fatal_term(&self.current().raw)
                 .is_some_and(|entry| entry.code == "TERM-FATAL-001");
+        let static_image_call = obsolete_asset_label && self.enclosing_call_is_static_image();
         self.expect_ident("핀").map_err(|mut error| {
-            // The call target is not resolved here. A word-map replacement
-            // cannot stand in for the declaration's actual pin name.
-            if obsolete_asset_label {
+            // A word-map replacement cannot stand in for the declaration's
+            // actual pin name; name it only when the call target is visible.
+            if static_image_call {
+                error.message = "TERM-LINT-01: 치명 금지어 '자산'(TERM-FATAL-001)은 받는자리 이름으로 사용할 수 없습니다. 표준장면.그림의 첫 받는자리는 '그림쓸감='입니다".into();
+            } else if obsolete_asset_label {
                 error.message = "TERM-LINT-01: 치명 금지어 '자산'(TERM-FATAL-001)은 받는자리 이름으로 사용할 수 없습니다. 이 호출에 등록된 받는자리 이름을 확인하세요".into();
             }
             error
         })
+    }
+
+    /// Whether the argument list being read ends in `) 표준장면.그림`.
+    fn enclosing_call_is_static_image(&self) -> bool {
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.raw.as_str() {
+                "(" => depth += 1,
+                ")" if depth > 0 => depth -= 1,
+                ")" => {
+                    let target: Vec<_> =
+                        self.tokens[index + 1..].iter().take(3).map(|next| next.raw.as_str()).collect();
+                    return target.first() == Some(&"표준장면.그림")
+                        || target == ["표준장면", ".", "그림"];
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// A number already fixes the value boundary. A contiguous Japanese
@@ -1911,4 +1942,15 @@ impl Parser {
         })
     }
 
+}
+
+pub(super) fn unknown_unit_message(unit: &str) -> String {
+    let particle = if unit.chars().last().is_some_and(crate::type_names::has_final_consonant) { "을" } else { "를" };
+    let lower = unit.to_lowercase();
+    let guide = if is_known_unit(&lower) {
+        format!("`@{lower}`처럼 적으세요")
+    } else {
+        format!("단위 이름을 확인하세요. 돈이나 개수처럼 단위가 없는 것이면 `@{unit}` 부분을 빼세요")
+    };
+    format!("E_UNIT_UNKNOWN: 단위 '{unit}'{particle} 알 수 없습니다. {guide}")
 }

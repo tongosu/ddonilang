@@ -137,6 +137,9 @@ pub struct OriginMap {
     pub(crate) authored_pin_label_spans: HashMap<NodeId,Span>,
     pub(crate) authored_particle_spans: HashMap<NodeId,Span>,
     pub(crate) lexical_names: Option<crate::name_resolution::NameResolutionFacts>,
+    /// 원문에 처음 나오는 없는 씨 이름과 안내. 실행 준비가 거부한다.
+    /// 씨를 등록하는 길은 자기 검사를 따로 가진다.
+    pub(crate) unknown_type_name: Option<(Span, String)>,
     /// RD706 source facts only; no mathematical owner, admission or proof.
     pub piecewise_definitions: HashMap<NodeId, PiecewiseDefinition>,
     pub file_path: String,
@@ -1337,6 +1340,7 @@ impl OriginMap {
         }).collect()
     }
 
+    pub fn unknown_type_name(&self) -> Option<&(Span, String)> { self.unknown_type_name.as_ref() }
     pub fn name_resolution(&self) -> Option<&crate::name_resolution::NameResolutionFacts> { self.lexical_names.as_ref() }
     pub fn algebra_operation(&self,node:NodeId)->Option<&StaticAlgebraBinding> {self.static_algebra_calls.get(&node)}
 }

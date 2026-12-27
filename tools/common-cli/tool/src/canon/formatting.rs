@@ -133,7 +133,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String, style: ProjectionSt
             else_body,
         } => {
             if style == ProjectionStyle::Common && matches!(condition.style, ConditionStyle::Current) {
-                out.push_str(&format!("{}{{ {} }}이면 {{\n", pad, format_if_condition(condition)));
+                out.push_str(&format!("{}({})이면 {{\n", pad, format_if_condition(condition)));
             } else {
                 out.push_str(&format!("{}만약 {} 이라면 {{\n", pad, format_if_condition(condition)));
             }
@@ -712,7 +712,9 @@ pub(super) fn format_expr_prec(expr: &Expr, parent_prec: u8) -> String {
                 BinaryOp::Mod => (4, "%"),
             };
             let left_text = format_expr_prec(left, prec);
-            let right_text = format_expr_prec(right, prec);
+            // 왼쪽부터 묶는 셈이므로 오른쪽의 같은 순위는 괄호가 있어야 뜻이 남는다.
+            let right_prec = if matches!(op, BinaryOp::Or | BinaryOp::And) { prec } else { prec + 1 };
+            let right_text = format_expr_prec(right, right_prec);
             let rendered = format!("{} {} {}", left_text, op_text, right_text);
             if prec < parent_prec {
                 format!("({})", rendered)

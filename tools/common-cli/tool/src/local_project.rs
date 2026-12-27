@@ -1873,7 +1873,7 @@ struct LinkedExecutionSource {
 mod source_resolution;
 use source_resolution::*;
 pub use source_resolution::{build_project_gaji_lock, build_project_prepare_link, build_project_run_summary, build_project_run_summary_with_supported_profile, build_project_run_summary_with_supported_profile_and_host_resources, build_project_run_summary_with_supported_profile_and_prepared_host_resources, discover_virtual_project_root, discover_disk_project_root, build_virtual_project_source_from_disk, normalize_virtual_project_source, normalize_project_path};
-pub(crate) use source_resolution::{mask_module_metadata_blocks, project_asset_registry_from_source, project_asset_registry_from_json, find_named_block_key_spans};
+pub(crate) use source_resolution::{is_ddn_source_path, mask_module_metadata_blocks, project_asset_registry_from_source, project_asset_registry_from_json, find_named_block_key_spans};
 
 fn collect_gaji_dependencies(
     path: &str,
@@ -2835,11 +2835,11 @@ fn collect_alias_symbol_requests_selected(text:&str,j1:Option<ddonirang_lang::dd
         )
     })?;
     let mut requests = Vec::new();
-    for window in tokens.windows(3) {
+    for (index, window) in tokens.windows(3).enumerate() {
         let [left, dot, right] = window else {
             continue;
         };
-        if !matches!(dot.kind, TokenKind::Dot) {
+        if !matches!(dot.kind, TokenKind::Dot) || source_resolution::follows_field_dot(&tokens, index) {
             continue;
         }
         let Some(alias) = token_name(left) else {

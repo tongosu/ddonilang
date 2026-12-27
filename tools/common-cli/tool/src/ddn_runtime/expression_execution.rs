@@ -90,7 +90,6 @@ use super::{
     make_rational_pack_from_big_rational,
     manipulation_phase_text,
     map_get,
-    map_key_canon,
     next_lambda_id,
     numeric_pack_kind,
     resource_value_from_typed_value,
@@ -897,10 +896,12 @@ impl<'expr> ReboundOperand<'expr> {
                         _ => return Err(SnapshotFailure::CustodyConflict),
                     }
                 }
+                let scene_pair = program.numeric_constraint_plan.as_ref()
+                    .is_some_and(|plan| plan.scene_pairs.contains(&expression.id));
                 for (index, key) in prior.into_iter().enumerate() {
                     let slot = key.map_or_else(|| index.to_string(), str::to_owned);
                     let value = value_source.restore(&frame.remove(&format!("{owner}/{remaining}/{slot}")).ok_or(SnapshotFailure::CustodyConflict)?)?;
-                    aggregate.push(key, value).map_err(|_| SnapshotFailure::CustodyConflict)?;
+                    aggregate.push(key, value, scene_pair).map_err(|_| SnapshotFailure::CustodyConflict)?;
                 }
                 PendingExpression::AggregatePayload { expression, aggregate: Box::new(aggregate), key: current_key, producers }
             }
@@ -2920,8 +2921,11 @@ impl<'expr> AggregateArguments<'expr> {
         }
     }
 
-    fn push(&mut self, key: Option<&str>, value: Value) -> Result<(), EvalError> {
+    /// `scene_pair` lets the members of a pair written inside a scene call keep
+    /// their own kinds. The scene projects each of them by itself.
+    fn push(&mut self, key: Option<&str>, value: Value, scene_pair: bool) -> Result<(), EvalError> {
         match self {
+            Self::List { values, .. } if scene_pair => values.push(value),
             Self::List { values, element_type, .. } => {
                 let actual = super::collection_element_type_key(&value);
                 if let Some(expected) = element_type {
@@ -3336,7 +3340,14 @@ impl<'a> EvalContext<'a> {
             .ok_or_else(||EvalError::from("정확 수식의 정적 평가 문맥이 없습니다".to_string()))?.clone();
         // Keep builtin registration, input validation, metering and diagnostic
         // handling on the same product dispatch path as ordinary evaluation.
-        self.eval_call_with_context(locals,"풀기",args.to_vec(),self.source_span_for_expr(expr),Some(integer_inputs),None,None)
+        self.eval_call_with_context(locals,"풀기",args.to_vec(),self.source_span_for_expr(expr),
+            Some(super::formula_values::FormulaCallKind::Required(integer_inputs)),None,None)
+    }
+
+    fn settled_formula_use(&self, expr: &Expr) -> Option<super::formula_values::FormulaCallKind> {
+        self.program.numeric_constraint_plan.as_ref()
+            .and_then(|plan| plan.formula_uses.get(&expr.id))
+            .cloned().map(super::formula_values::FormulaCallKind::Settled)
     }
     pub(super) fn eval_expr_expected(
         &mut self, locals: &mut ValueBindings, expr: &Expr, expected: &TypeRef,
@@ -3424,6 +3435,33 @@ impl<'a> EvalContext<'a> {
             &exact.value, super::numeric_values::value_display_intent(&value)))
     }
 
+    /// The one use that asked for another numeric kind reads it here. The
+    /// producer's own value is unchanged.
+    fn convert_numeric_use(value: Value, kind: crate::numeric_constraint_plan::NumericKind) -> Result<Value, EvalError> {
+        use crate::numeric_constraint_plan::NumericKind;
+        match (kind, &value) {
+            (NumericKind::Rational, Value::Rational(_)) => Ok(value),
+            (NumericKind::Rational, _) => Self::widen_integer_value(value),
+            // The name's saved form is a fraction; this read needs the integer
+            // that its own block wrote.
+            (NumericKind::Integer, Value::Rational(rational)) if rational.ratio().is_integer() =>
+                Ok(super::numeric_values::make_integer_value(&rational.ratio().to_integer())),
+            (NumericKind::Integer, Value::Rational(_)) =>
+                Err("E_TYPE_MISMATCH: 바른수로 읽는 이름에 정수가 아닌 나눔수가 들어 있습니다".to_string().into()),
+            (NumericKind::Exact, _) => super::numeric_values::bind_declared_exact_number(value, &kind.type_ref()),
+            (NumericKind::Approximate, Value::ExactNumber(exact)) => crate::scene_value::exact_number_to_fixed64(exact).map(Value::Fixed64)
+                .ok_or_else(|| "E_NUMERIC_CONVERSION_RANGE: 이 정확수는 수로 나타낼 수 있는 범위를 벗어났습니다".to_string().into()),
+            // The nearest 수, as a written 3/5 and a 수 quotient already give.
+            (NumericKind::Approximate, Value::Rational(rational)) =>
+                ddonirang_numeric::round_scaled_ratio_to_i64(rational.ratio(), Fixed64::ONE_RAW as u64)
+                    .map(|raw| Value::Fixed64(Fixed64::from_raw_i64(raw)))
+                    .ok_or_else(|| ddonirang_core::ArithmeticFaultKind::Overflow.into()),
+            (NumericKind::Approximate, Value::Integer(_)) =>
+                super::numeric_values::value_to_fixed64_coerce(&value).map(Value::Fixed64),
+            _ => Ok(value),
+        }
+    }
+
     fn widen_integer_value(value: Value) -> Result<Value, EvalError> {
         let integer = match value {
             Value::Fixed64(integer) if integer.frac_part() == 0 => BigInt::from(integer.int_part()),
@@ -3499,6 +3537,44 @@ impl<'a> EvalContext<'a> {
             }
         }
         inferred_binding_type(value)
+    }
+
+    fn formula_answer_type(&self, expr: &Expr) -> Option<&ddonirang_core::platform::RecordFieldType> {
+        self.program.numeric_constraint_plan.as_ref()?.formula_answer_types.get(&expr.id)
+    }
+
+    /// Order the answer of a formula by value. It is read as a fraction beside
+    /// other exact numbers, and as the nearest 수 beside a 수.
+    fn align_formula_answers(&self, operands: &mut [(&Expr, &mut Value)]) -> Result<(), EvalError> {
+        use crate::numeric_constraint_plan::NumericKind;
+        if !operands.iter().any(|(expr, _)| self.formula_answer_type(expr).is_some())
+            || !operands.iter().any(|(_, value)| matches!(value, Value::Rational(_)))
+            || !operands.iter().all(|(_, value)| matches!(value, Value::Fixed64(_) | Value::Integer(_) | Value::Rational(_))) { return Ok(()); }
+        let exact = operands.iter().all(|(expr, value)| match &**value {
+            Value::Fixed64(number) => self.formula_answer_type(expr).is_some()
+                || number.frac_part() == 0 && !self.program.numeric_constraint_plan.as_ref()
+                    .and_then(|plan| plan.expressions.get(&expr.id)).and_then(NumericKind::from_type).is_some_and(NumericKind::is_approximate),
+            _ => true,
+        });
+        for (_, value) in operands {
+            if !exact {
+                **value = Self::convert_numeric_use(std::mem::replace(*value, Value::None), NumericKind::Approximate)?;
+            } else if !matches!(&**value, Value::Rational(_)) {
+                let ratio = exact_numeric_from_value(value)?.expect("exact operand").value;
+                **value = super::make_rational_pack_from_big_rational(&ratio);
+            }
+        }
+        Ok(())
+    }
+
+    /// Choose among written operands when one of them is the answer of a
+    /// formula. The kind does not depend on which operand is chosen.
+    fn select_formula_answer(&self, func: &str, args: &[ddonirang_lang::ast::ArgBinding], values: &mut [Value]) -> Result<Option<Value>, EvalError> {
+        use ddonirang_lang::stdlib::builtin_registry as builtin;
+        if args.len() != values.len() || !args.iter().any(|arg| self.formula_answer_type(&arg.expr).is_some()) { return Ok(None); }
+        self.align_formula_answers(&mut args.iter().map(|arg| &arg.expr).zip(values.iter_mut()).collect::<Vec<_>>())?;
+        if func == builtin::CLAMP || !values.iter().all(|value| matches!(value, Value::Rational(_))) { return Ok(None); }
+        self.ordered_number_selection(func, values)
     }
 
     pub(super) fn check_numeric_comparison_owners(&self, locals: &ValueBindings, left: &Expr, right: &Expr, op: &str, values: Option<(&Value, &Value)>) -> Result<(), EvalError> {
@@ -3581,6 +3657,12 @@ impl<'a> EvalContext<'a> {
         expr: &Expr,
         result: Result<Value, EvalError>,
     ) -> Result<Value, EvalError> {
+        let conversion = self.program.numeric_constraint_plan.as_ref()
+            .and_then(|plan| plan.use_conversions.get(&expr.id)).copied();
+        let result = match conversion {
+            Some(kind) => result.and_then(|value| Self::convert_numeric_use(value, kind)),
+            None => result,
+        };
         if expr.required_call
             && matches!(&result, Ok(Value::SumBranch { owner, branch, payload })
                 if owner.starts_with('(') && owner.ends_with(")맺음")
@@ -3811,10 +3893,10 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    fn storage_selection(target: &Value, selection: &EvaluatedIndexedSelection) -> Option<StorageRead> {
+    fn storage_selection(&self, target: &Value, selection: &EvaluatedIndexedSelection) -> Option<StorageRead> {
         match (target, selection) {
-            (Value::Map(_), EvaluatedIndexedSelection::Single { value, .. }) =>
-                Some(StorageRead::MapKey(map_key_canon(value))),
+            (Value::Map(entries), EvaluatedIndexedSelection::Single { value, .. }) =>
+                self.stored_key_name(entries, value).map(StorageRead::MapKey),
             (Value::Tuple(_), EvaluatedIndexedSelection::Single { static_index, .. }) => static_index.map(StorageRead::Index),
             (Value::List(_), EvaluatedIndexedSelection::Single { value, .. }) =>
                 value_to_tensor_index(value).ok().map(StorageRead::Index),
@@ -3858,7 +3940,7 @@ impl<'a> EvalContext<'a> {
                 }
                 if let Value::Map(entries) = &collection {
                     self.work_cost.borrow_mut().charge_element_visits(1)?;
-                    let key = self.metered_map_key(index)?;
+                    let key = self.metered_stored_key(entries, index)?;
                     let entry = entries.get(&key).ok_or_else(|| EvalError::MapSelectionKeyMissing {
                         original_span: self.original_expression_span(location.span),
                     })?;
@@ -3931,7 +4013,7 @@ impl<'a> EvalContext<'a> {
                     return Ok(Value::Tuple(updated));
                 }
                 if let Value::Map(entries) = &collection {
-                    let key = self.metered_map_key(index)?;
+                    let key = self.metered_stored_key(entries, index)?;
                     if !entries.contains_key(&key) {
                         return Err(EvalError::MapSelectionKeyMissing {
                             original_span: self.original_expression_span(location.span),
@@ -3999,7 +4081,7 @@ impl<'a> EvalContext<'a> {
 
     // F4: 호출 전용 임시 값이 모든 재귀 식 프레임을 차지하지 않게 한다.
     #[inline(never)]
-    fn eval_subject_filter(&mut self, expr: &Expr, args: &[ddonirang_lang::ArgBinding]) -> Result<Value, EvalError> {
+    fn eval_subject_filter(&mut self, expr: &Expr, args: &[ddonirang_lang::ast::ArgBinding]) -> Result<Value, EvalError> {
         let [_, predicate] = args else { return Err("임자 조건제시 입력이 다릅니다".to_owned().into()); };
         let ExprKind::SeedLiteral { param, body } = &predicate.expr.kind else {
             return Err("임자 조건제시 판정식이 필요합니다".to_owned().into());
@@ -4188,7 +4270,8 @@ impl<'a> EvalContext<'a> {
                 {
                     return self.eval_admitted_exact_formula_call(locals, expression, &args);
                 }
-                self.eval_call(locals, "풀기", Vec::from(args), self.source_span_for_expr(expression))
+                let settled = self.settled_formula_use(expression);
+                self.eval_call_with_context(locals, "풀기", Vec::from(args), self.source_span_for_expr(expression), settled, None, None)
             }
             _ => Ok(value),
         }
@@ -4779,6 +4862,21 @@ impl<'a> EvalContext<'a> {
             return self.eval_admitted_exact_formula_call(locals,expr,&values)
                 .map(|value| PreparedExpressionCall::Direct(PreparedRuntimeCall::Ready(value)));
         }
+        if let Some(settled) = self.settled_formula_use(expr).filter(|_| !locals.contains_key(func)
+            && !self.resources.contains_key(func)
+            && ddonirang_lang::stdlib::canonicalize_stdlib_alias(func) == "풀기") {
+            return self.eval_call_with_context(locals, "풀기", values, self.source_span_for_expr(expr), Some(settled), None, None)
+                .map(|value| PreparedExpressionCall::Direct(PreparedRuntimeCall::Ready(value)));
+        }
+        if !locals.contains_key(func) && !self.resources.contains_key(func) && !self.program.functions.contains_key(func) {
+            use ddonirang_lang::stdlib::builtin_registry as builtin;
+            let canonical = ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
+            if matches!(canonical, builtin::MIN | builtin::MAX | builtin::CLAMP) {
+                if let Some(value) = self.select_formula_answer(canonical, args, &mut values)? {
+                    return Ok(PreparedExpressionCall::Direct(PreparedRuntimeCall::Ready(value)));
+                }
+            }
+        }
         // PreV25 input maps also accepted explicit authored key assignments
         // as one pack argument. Keep the existing builtin and input gate.
         if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::PreV25
@@ -4826,6 +4924,13 @@ impl<'a> EvalContext<'a> {
         } else {
             None
         };
+        // The same carrier holds 바른수 and legacy 셈수. Only a proven 바른수
+        // input has an exact root.
+        let collection_numeric_kind = if ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)
+            == ddonirang_lang::stdlib::builtin_registry::SQRT {
+            args.first().and_then(|arg| crate::numeric_constraint_plan::NumericKind::from_type(
+                self.program.numeric_constraint_plan.as_ref()?.expressions.get(&arg.expr.id)?))
+        } else { collection_numeric_kind };
         let t24_plan = self.program.numeric_constraint_plan.as_ref().and_then(|plan| plan.t24_calls.get(&expr.id)).cloned();
         let function_map = self.program.numeric_constraint_plan.as_ref()
             .filter(|plan| plan.function_map_sources.contains_key(&expr.id))
@@ -4887,9 +4992,25 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    /// The one comparison of two 셈수, alone or inside a collection.
+    pub(super) fn binary64_order(&self, left: ddonirang_core::binary64::Binary64Value,
+        right: ddonirang_core::binary64::Binary64Value) -> Result<std::cmp::Ordering, EvalError> {
+        let left_ratio = left.exact_ratio();
+        let right_ratio = right.exact_ratio();
+        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+            &[left_ratio.numer(), left_ratio.denom(), right_ratio.numer(), right_ratio.denom()], &[],
+        )?;
+        if left.dim() != right.dim() {
+            return Err(EvalError::Binary64Arithmetic(ddonirang_core::binary64::Binary64ArithmeticError::DimensionMismatch {
+                left: left.dim(), right: right.dim(),
+            }));
+        }
+        Ok(left_ratio.cmp(&right_ratio))
+    }
+
     // F4: 이항식 전용 임시 값은 해당 경로에서만 스택에 둔다.
     fn eval_binary64_infix(&self, expr: &Expr, left: &Expr, l: &Value, op: &str, right: &Expr, r: &Value) -> Result<Value, EvalError> {
-        use ddonirang_core::binary64::{Binary64ArithmeticError, Binary64Operation as Op, Binary64Value};
+        use ddonirang_core::binary64::{Binary64Operation as Op, Binary64Value};
         if expr.source_negated_operand().is_some() {
             if let Value::Binary64(value) = r {
                 return Ok(Value::Binary64(value.negate()));
@@ -4929,23 +5050,18 @@ impl<'a> EvalContext<'a> {
         }};
         let left = operand(left, l)?;
         let right = operand(right, r)?;
-        let left_ratio = left.exact_ratio();
-        let right_ratio = right.exact_ratio();
-        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
-            &[left_ratio.numer(), left_ratio.denom(), right_ratio.numer(), right_ratio.denom()], &[],
-        )?;
         if let Some(operation) = operation {
+            let left_ratio = left.exact_ratio();
+            let right_ratio = right.exact_ratio();
+            self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                &[left_ratio.numer(), left_ratio.denom(), right_ratio.numer(), right_ratio.denom()], &[],
+            )?;
             let value = left.arithmetic(right, operation).map_err(EvalError::Binary64Arithmetic)?;
             let ratio = value.exact_ratio();
             self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[], &[ratio.numer(), ratio.denom()])?;
             return Ok(Value::Binary64(value));
         }
-        if left.dim() != right.dim() {
-            return Err(EvalError::Binary64Arithmetic(Binary64ArithmeticError::DimensionMismatch {
-                left: left.dim(), right: right.dim(),
-            }));
-        }
-        let order = left_ratio.cmp(&right_ratio);
+        let order = self.binary64_order(left, right)?;
         Ok(Value::Bool(match op {
             "==" => order.is_eq(), "!=" => order.is_ne(),
             "<" => order.is_lt(), "<=" => order.is_le(),
@@ -6424,7 +6540,9 @@ impl<'a> EvalContext<'a> {
                                 }
                             }
                         }
-                        let answer = match result.and_then(|value| aggregate.push(key, value)) {
+                        let scene_pair = self.program.numeric_constraint_plan.as_ref()
+                            .is_some_and(|plan| plan.scene_pairs.contains(&expression.id));
+                        let answer = match result.and_then(|value| aggregate.push(key, value, scene_pair)) {
                             Ok(()) => match aggregate.next(self) {
                                 Ok(Some((key, argument))) => {
                                     pending.push(PendingExpression::AggregatePayload {
@@ -6469,7 +6587,7 @@ impl<'a> EvalContext<'a> {
                                     continue 'evaluate;
                                 }
                                 evaluation.finish().and_then(|selection| {
-                                    let selected = Self::storage_selection(&target, &selection);
+                                    let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
                                     let answer = self.read_indexed_selection(locals, target, &selection, expression);
                                     if answer.is_ok() {
                                         storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
@@ -6492,7 +6610,7 @@ impl<'a> EvalContext<'a> {
                                     continue 'evaluate;
                                 }
                                 evaluation.finish().and_then(|selection| {
-                                    let selected = Self::storage_selection(&target, &selection);
+                                    let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
                                     let answer = self.read_indexed_selection(locals, *target, &selection, expression);
                                     if answer.is_ok() {
                                         storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
@@ -6536,10 +6654,10 @@ impl<'a> EvalContext<'a> {
                     PendingExpression::PipeStage { expression, mut remaining, flow_slot, mut last_value_source } => {
                         let answer = match result {
                             Ok(value) => {
-                                if !matches!(value, Value::None) {
-                                    let ExprKind::Pipe { stages } = &expression.kind else { unreachable!("pipe stage source") };
-                                    let current = stages.len() - remaining.len() - 1;
-                                    last_value_source = Some(stages[current].id);
+                                let ExprKind::Pipe { stages } = &expression.kind else { unreachable!("pipe stage source") };
+                                let current = &stages[stages.len() - remaining.len() - 1];
+                                if !matches!(value, Value::None) || self.pipe_stage_has_answer(current) {
+                                    last_value_source = Some(current.id);
                                     self.flow_stack[flow_slot] = Some(value);
                                 }
                                 if let Some(stage) = remaining.next() {
@@ -6742,6 +6860,8 @@ impl<'a> EvalContext<'a> {
             let rational = |expr: &Expr| match self.comparison_operand_type(locals,expr) {
                 Some(ddonirang_core::platform::RecordFieldType::Named { ref name })
                     if ddonirang_lang::stdlib::canonicalize_type_alias(&name)=="나눔수" => Some(TypeRef::Named("나눔수".into())),
+                _ if self.formula_answer_type(expr).is_some_and(|kind| matches!(kind,
+                    ddonirang_core::platform::RecordFieldType::Named { name } if name == "나눔수")) => Some(TypeRef::Named("나눔수".into())),
                 _ => None,
             };
             (rational(right),rational(left))
@@ -6890,6 +7010,7 @@ impl<'a> EvalContext<'a> {
             }
         }
         if comparison {
+            self.align_formula_answers(&mut [(left, &mut l), (right, &mut r)])?;
             self.check_numeric_comparison_owners(locals, left, right, op, Some((&l, &r)))?;
         }
         if matches!(op, "+"|"-"|"*"|"/") && self.program.numeric_constraint_plan.as_ref()
@@ -6993,6 +7114,15 @@ impl<'a> EvalContext<'a> {
             };
             if large || small_overflow {
                 return self.eval_barunsu_infix(op, &l, &r);
+            }
+        }
+        // A division planned as 바른수 must be whole. Its Fixed64 quotient would
+        // otherwise pass on as an approximate value that no source asked for.
+        if integer_result && op == "/" {
+            if let (Value::Fixed64(a), Value::Fixed64(b)) = (&l, &r) {
+                if a.raw_i64().checked_rem(b.raw_i64()).is_some_and(|rest| rest != 0) {
+                    return Err("E_TYPE_MISMATCH: 바른수가 필요한 나눗셈의 몫이 정수가 아닙니다. 정확한 몫에는 나눔수를, 근삿값에는 (값 셈수로)를 쓰세요".to_string().into());
+                }
             }
         }
         let negated_rational = expr.source_negated_operand().is_some()
@@ -7153,7 +7283,10 @@ impl<'a> EvalContext<'a> {
                         return Err("E_TYPE_MISMATCH: 프레임수 host 원천은 바른수 초기 0이며 source 씨/초기화와 충돌합니다".to_string().into());
                     }
                 }
-                if self
+                // A callee's own binding is not the result place of a waiting caller.
+                let own_binding = self.current_seed_name.as_deref() != Some(name.as_str())
+                    && locals.contains_key(name);
+                if !own_binding && self
                     .result_place_frames
                     .iter()
                     .any(|frame| frame.canonical_name == *name)
@@ -7164,7 +7297,7 @@ impl<'a> EvalContext<'a> {
                     )
                     .into())
                 } else if let Some(value) = locals.get(name) {
-                    Ok(value.clone())
+                    self.copy_value(value)
                 } else if name == "참" {
                     Ok(Value::Bool(true))
                 } else if name == "거짓" {
@@ -7173,10 +7306,19 @@ impl<'a> EvalContext<'a> {
                     Ok(Value::None)
                 } else if self.logical_input.is_some() && (name == "입력키" || name.starts_with("샘.키보드.")) {
                     Err("E_LOGICAL_INPUT_PHYSICAL_UNSUPPORTED: 논리 입력 원문은 물리 입력 자원을 읽지 않습니다".to_string().into())
+                } else if let Some(value @ Value::String(_)) = self.resources.get(name).filter(|_| name != "입력키") {
+                    // get_resource의 첫 갈래와 같은 값이다. 글은 메모리를 먼저 잡고 복사한다.
+                    self.copy_value(value)
                 } else if let Some(value) = self.get_resource(name) {
                     Ok(value)
                 } else {
-                    Err(format!("정의되지 않은 변수: {}", name).into())
+                    // 정본 v25.171.0 4절: 옛 되풀이 말은 실행하지 않고 새 이름만 알려 준다.
+                    let renamed=match name.as_str() {
+                        "그침" => " (되풀이를 끝내는 말 `그침`은 `멈추기`로 바뀌었습니다)",
+                        "건너뜀" => " (되풀이의 이번 차례를 넘기는 말 `건너뜀`은 `건너뛰기`로 바뀌었습니다)",
+                        _ => "",
+                    };
+                    Err(format!("정의되지 않은 변수: {name}{renamed}").into())
                 }
             }),
             ExprKind::FieldAccess {
@@ -7214,6 +7356,9 @@ impl<'a> EvalContext<'a> {
                                 && ["문제", "평가수", "작업수"].iter().all(|key| pack.contains_key(*key))
                             {
                                 "적분.심프슨의 새 판에는 원시값이 없습니다. 옛 원시값은 옛 실행기와 가지 판에서 확인해 주세요.".to_owned()
+                            } else if let Some(name) = field.strip_suffix('에').filter(|name| pack.contains_key(*name)) {
+                                // `장터[0].떡에 대해` reads the particle as part of the field name.
+                                format!("묶음에 `{field}` 필드가 없습니다. `{name}` 필드를 쓰려면 `(묶음.{name})에`처럼 괄호로 싸세요")
                             } else {
                                 format!("묶음에 `{field}` 필드가 없습니다")
                             };
@@ -9068,7 +9213,7 @@ mod expression_run_tests {
             let body = if hook { hooked.as_str() } else { ordinary };
             let source = format!(
                 "(남은:바른수) 내려가기:바른수:셈씨 := {{ \
-                   {{ 남은 > 0 }}이면 {{ 내려가기 <- 남은 + ((남은=(남은 - 1)) 내려가기). }} \
+                   (남은 > 0)이면 {{ 내려가기 <- 남은 + ((남은=(남은 - 1)) 내려가기). }} \
                    아니면 {{ 내려가기 <- {base}. }}. }}. \
                  (왼쪽:바른수, 오른쪽:바른수) 보탠합:바른수:셈씨 := {{ 보탠합 <- 왼쪽 + 오른쪽. }}. \
                  실행:움직씨 := {{ {body} }}."
@@ -9687,6 +9832,72 @@ mod expression_run_tests {
     }
 
     #[test]
+    fn pipe_passes_a_none_answer_and_skips_a_stage_without_an_answer() {
+        let world = NuriWorld::default();
+        let defaults = HashMap::new();
+        for (stages, expected) in [
+            ("7 해서 (값표, \"빵\") 찾기", "3"),
+            ("7 해서 (값표, \"떡\") 찾기", ""),
+            ("7 해서 (값표, \"떡\") 찾기 해서 () 빈일", ""),
+            ("7 해서 (값표, \"떡\") 찾기 해서 (값표, \"빵\") 찾기", "3"),
+            ("7 해서 () 빈일", "7"),
+            ("7 해서 () 아홉내다", "9"),
+        ] {
+            let stages = stages.replacen('7', "(() 일곱)", 1);
+            let source = format!("일곱:바른수:셈씨 := {{ 일곱 <- 7. }}. 아홉내다:바른수:움직씨 := {{ 9 돌려줘. }}. 빈일:움직씨 := {{ }}. 실행:움직씨 := {{ 값표 <- (\"빵\", 3) 짝맞춤. ({stages}) 보여주기. }}.");
+            let program = DdnProgram::from_v25_source(&source, "pipe-none.ddn").unwrap_or_else(|error| panic!("{stages}: {error}"));
+            let seed = program.functions.get("실행").unwrap();
+            let new_context = || {
+                let context = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+                *context.work_cost.borrow_mut() = WorkCostMeter::new(crate::work_cost::StandardResourceLimitsV1 {
+                    slice_work_cost: 1, ..crate::work_cost::StandardResourceLimitsV1::CANDIDATE
+                });
+                context
+            };
+            let shown = |context: &EvalContext| context.display_outputs.iter()
+                .map(|row| row.structured.text.clone()).collect::<Vec<_>>();
+            let mut direct = new_context();
+            direct.eval_project_entry(seed).unwrap_or_else(|error| panic!("{stages}: {}", error.to_string()));
+            assert_eq!(shown(&direct), [expected], "{stages}");
+
+            // The answer survives a save at every pause.
+            let mut context = new_context();
+            let EnteredSeedBody::Open(body) = context.begin_seed_execution(seed, Vec::new(), true).unwrap() else { panic!("entry body") };
+            let mut run = ExpressionRun::from_seed(body);
+            let mut locals = ValueBindings::default();
+            let mut budget = WorkSliceBudget::begin(&context.work_cost.borrow());
+            let (execution, parent) = ([1; 32], [2; 32]);
+            let (mut pauses, mut finished) = (0, false);
+            for _ in 0..300 {
+                let slice = LiveMadiSlice { budget: &budget, execution, parent, ordinary: false };
+                match context.poll_host_evaluation(&mut locals, &mut run, slice, None).unwrap() {
+                    HostEvaluationStep::Progress(ExpressionRunProgress::Advanced) => {}
+                    HostEvaluationStep::Progress(ExpressionRunProgress::Complete(value)) => {
+                        value.unwrap_or_else(|error| panic!("{stages}: {}", error.to_string()));
+                        finished = true;
+                        break;
+                    }
+                    HostEvaluationStep::SealedPause(pause) => {
+                        pauses += 1;
+                        let mut reopened = new_context();
+                        let (next_run, next_locals, meter, _, _) = reopened.open_host_evaluation(&pause, &execution, &parent)
+                            .unwrap_or_else(|error| panic!("{stages} pause {pauses}: {error:?}"));
+                        *reopened.work_cost.borrow_mut() = meter;
+                        run = next_run;
+                        locals = next_locals;
+                        context = reopened;
+                        budget = WorkSliceBudget::begin(&context.work_cost.borrow());
+                    }
+                    HostEvaluationStep::RetainedPause => budget = WorkSliceBudget::begin(&context.work_cost.borrow()),
+                    _ => panic!("unexpected pipe progress"),
+                }
+            }
+            assert!(finished && pauses > 3, "{stages}: {pauses}");
+            assert_eq!(shown(&context), [expected], "{stages}");
+        }
+    }
+
+    #[test]
     fn paused_pipe_keeps_actual_nonempty_stage_source() {
         let source = "정수값:바른수:셈씨 := { 정수값 <- 7. }. 근사값:셈수:셈씨 := { 근사값 <- 9 셈수로. }. 빈일:움직씨 := { }. 실행:움직씨 := { ((() 근사값) 해서 (() 정수값) 해서 (() 빈일) 해서 (() 빈일)) 보여주기. ((() 정수값) 해서 (() 근사값) 해서 (() 빈일) 해서 (() 빈일)) 보여주기. }.";
         let program = DdnProgram::from_v25_source(source, "mixed-pipe-role.ddn").unwrap();
@@ -9936,7 +10147,7 @@ mod expression_run_tests {
                 선택씨.$값(받은값="갈래") 에 따라 { 선택씨.$값(받은값)이면 { 받은값 보여주기. }. }.
                 그것:바른수 := 7. (9 셈수로) 해보고: { 그것 보여주기. }. 그것 보여주기.
                 { 그것:셈수 := 7 셈수로. 9 해보고: { 그것 보여주기. }. 그것 보여주기. }하고.
-                ({ { 참 }이면 { 11. }. 12. }한것) 보여주기. }."#;
+                ({ (참)이면 { 11. }. 12. }한것) 보여주기. }."#;
         let program = DdnProgram::from_v25_source(source, "branch-value-tail-roles.ddn").unwrap();
         let seed = program.functions.get("실행").unwrap();
         let world = NuriWorld::default();
@@ -10137,7 +10348,7 @@ mod expression_run_tests {
         for base in ["0", "1 / 0"] {
             let source = format!(
                 "(남은:바른수) 내려가기:바른수:셈씨 := {{ \
-                   {{ 남은 > 0 }}이면 {{ 내려가기 <- ((남은=(남은 - 1)) 내려가기) + 남은. }} \
+                   (남은 > 0)이면 {{ 내려가기 <- ((남은=(남은 - 1)) 내려가기) + 남은. }} \
                    아니면 {{ 내려가기 <- {base}. }}. }}. \
                  실행:움직씨 := {{ 7 보여주기. ((남은=4) 내려가기) 보여주기. 9 보여주기. }}."
             );
@@ -10197,7 +10408,7 @@ mod expression_run_tests {
     #[test]
     fn a_sliced_root_statement_retains_the_pending_output() {
         let source = "(남은:바른수) 합:바른수:셈씨 := { \
-            { 남은 > 0 }이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
+            (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. ((남은=4) 합) 보여주기.";
         let program = DdnProgram::from_v25_source(source, "sliced-root-statement.ddn").unwrap();
         let statement = program.program.root_stmts.last().unwrap();
@@ -10508,7 +10719,7 @@ mod expression_run_tests {
     fn repeat_slice_keeps_continue_and_break_order() {
         let program = DdnProgram::from_v25_source(
             "실행:움직씨 := { 횟수:바른수 := 0. 되풀이 { 횟수 <- 횟수 + 1. \
-             { 횟수 < 3 }이면 { 건너뛰기. }. 멈추기. }. 횟수 보여주기. }.",
+             (횟수 < 3)이면 { 건너뛰기. }. 멈추기. }. 횟수 보여주기. }.",
             "finite-repeat-slice.ddn",
         ).unwrap();
         let seed = program.functions.get("실행").unwrap();
@@ -10559,7 +10770,7 @@ mod expression_run_tests {
         for (base, slice_work_cost) in [("0", 1), ("1 / 0", 1), ("0", 7), ("1 / 0", 7)] {
             let source = format!(
                 "(남은:바른수) 내려가기:바른수:셈씨 := {{ \
-                 {{ 남은 > 0 }}이면 {{ 내려가기 <- ((남은=(남은 - 1)) 내려가기) + 남은. }} \
+                 (남은 > 0)이면 {{ 내려가기 <- ((남은=(남은 - 1)) 내려가기) + 남은. }} \
                  아니면 {{ 내려가기 <- {base}. }}. }}. \
                  ((남은=4) 내려가기) 보여주기."
             );
@@ -10708,4 +10919,21 @@ pub(super) fn anonymous_capture_data_allowed(value:&Value)->bool{
   Value::Lambda(lambda)=>{pending.extend(lambda.captured.values());if seen_sources.insert(Arc::as_ptr(&lambda.captured_sources)){pending.extend(lambda.captured_sources.values());}},
   _=>return false,
  }}true
+}
+
+#[cfg(test)]
+mod numeric_use_tests {
+    use super::*;
+
+    /// A held fraction and a written one reach the same 수.
+    #[test]
+    fn a_fraction_read_as_an_approximation_takes_the_nearest_value() {
+        use crate::numeric_constraint_plan::NumericKind;
+        for (numer, denom, raw) in [(3_i64, 5_i64, 2_576_980_378_i64), (2, 3, 2_863_311_531), (-2, 3, -2_863_311_531), (1, 3, 1_431_655_765)] {
+            let held = super::super::numeric_values::make_rational_with_intent(
+                &BigRational::new(numer.into(), denom.into()), ddonirang_core::saved_rational::ExactDisplayIntent::Neutral);
+            let read = EvalContext::convert_numeric_use(held, NumericKind::Approximate).unwrap();
+            assert!(matches!(read, Value::Fixed64(value) if value.raw_i64() == raw), "{numer}/{denom}");
+        }
+    }
 }

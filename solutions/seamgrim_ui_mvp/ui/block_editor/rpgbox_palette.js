@@ -16,7 +16,7 @@ export const RPGBOX_PALETTE = {
           template: "({fields}) {name}:알림씨 = {\n}.",
           fields: [
             { id: "name", type: "text", default: "피해_받음" },
-            { id: "fields", type: "text", default: "피해량:수" },
+            { id: "fields", type: "text", default: "피해량:바른수" },
           ],
         },
         {

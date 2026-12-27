@@ -1,6 +1,6 @@
 import {createCurrentProjectLanguageSupport} from './current_project_languages.js';
 import {createMultilangController} from './controller.js';
-import {mountMultilangPanel} from './panel.js';
+import {mountMultilangPanel,readableTexts,readableStateTexts} from './panel.js';
 import {ddlEditionLabels,diagnosticPresentation,hostLabels} from './messages.js';
 import {textareaSelectionForUtf8Span} from './source_selection.js';
 import {createAuthoredSourceStorage} from '../persistence/authored_source_save.js';
@@ -165,7 +165,7 @@ export function installMultilangHost({root, runtimeBridge, readContext, remember
           unchanged(captured);const frame=await session.step({n:1,sourceText:value.sourceText});unchanged(captured);
           const texts=frame?.output_display?.texts;
           if(!Array.isArray(texts)||!texts.every(text=>typeof text==='string'))throw new Error('E_MULTILANG_RESULT_OUTPUT_REQUIRED');
-          return {...frame,output_log_texts:structuredClone(texts)};
+          return {...frame,output_log_texts:structuredClone(texts),human_output_texts:structuredClone(readableStateTexts(frame))};
         } finally {await session.close();}
       }
       const raw=await operate('public_callable_source_run',JSON.stringify({source_artifact_utf8:preparation.sourceArtifactText}));
@@ -1220,7 +1220,7 @@ function mountSavedPublicCallable(root,operate,controller,{storage,nativeAvailab
           ||reply.output_log_texts.some(line=>typeof line!=='string')){
         throw new Error('E_DDL_CONSUMER_EXECUTION');
       }
-      consumerMessage={key:'consumerSetupJointDone',output:reply.output_log_texts};
+      consumerMessage={key:'consumerSetupJointDone',output:readableTexts(reply)};
     } catch(error) {
       if(!current())return;
       const diagnostic=error?.diagnostic;
@@ -1254,7 +1254,7 @@ function mountSavedPublicCallable(root,operate,controller,{storage,nativeAvailab
     const reply=JSON.parse(await operate('public_callable_source_run',JSON.stringify({source_artifact_utf8:saved.sourceArtifactText})));
     if(disposed||jointSaved!==saved)return;
     if(reply.source_only!==true||!Array.isArray(reply.output_log_texts)||reply.output_log_texts.some(text=>typeof text!=='string'))throw new Error('E_DDL_CONSUMER_EXECUTION');
-    consumerMessage={key:'consumerSetupJointSavedRunDone',output:reply.output_log_texts};renderConsumerStatus();
+    consumerMessage={key:'consumerSetupJointSavedRunDone',output:readableTexts(reply)};renderConsumerStatus();
   }));
   checkConsumer.addEventListener('click',()=>void perform(async()=>{
     if(!preparedOriginal)return;
@@ -1548,7 +1548,7 @@ function mountSavedPublicCallable(root,operate,controller,{storage,nativeAvailab
     if(disposed)return;
     if(result.source_only!==true||!Array.isArray(result.output_log_texts)||!result.output_log_texts.every(row=>typeof row==='string'))
       throw new Error('E_MULTILANG_RESULT_OUTPUT_REQUIRED');
-    output.textContent=result.output_log_texts.join('\n'); output.hidden=false;
+    output.textContent=readableTexts(result).join('\n'); output.hidden=false;
     setStatus('result');
   }));
   const unsubscribe=controller.subscribe(state=>{

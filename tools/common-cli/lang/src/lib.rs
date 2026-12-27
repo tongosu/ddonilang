@@ -26,7 +26,9 @@ pub mod frontdoor;
 pub mod lexer;
 pub mod migration;
 pub mod model;
+pub mod effect_blocks;
 pub mod name_resolution;
+mod type_names;
 pub mod module_directive;
 pub mod work_root;
 pub mod normalizer;
@@ -375,6 +377,31 @@ mod integration_tests {
         let error = parse(source, "field.ddn").expect_err("non-record field target");
         assert_eq!(error.code(), "E_FIELD_TARGET_TYPE");
         assert_eq!(&source[error.span.start..error.span.end], "이름");
+    }
+
+    #[test]
+    fn rd357_a_point_joined_to_a_selection_reads_its_field_and_never_writes_another_name() {
+        let parse = |tail: &str| parse_v25_with_mode(
+            &format!("떡 := 41. 장터 := 차림[(떡:2),(떡:3)]. {tail}"), "field.ddn", ParseMode::Strict);
+        let read = parse("장터[1].떡 보여주기.").expect("joined read");
+        let split = parse("장터[1]. 떡 보여주기.").expect("two sentences");
+        assert_eq!(split.root_stmts.len(), read.root_stmts.len() + 1);
+        for joined in ["(장터[1]).떡 보여주기.", "(장터[0].떡 + 장터[1].떡) 보여주기."] {
+            assert_eq!(parse(joined).expect(joined).root_stmts.len(), read.root_stmts.len());
+        }
+        for two in ["장터[1]. 떡 <- 9.", "값 := (3).떡 <- 9.", "값 := (3 + 4).떡 보여주기.",
+            "값 := (참).떡 보여주기.", "값 := (1, 2).떡 보여주기."] {
+            assert_eq!(parse(two).expect(two).root_stmts.len(), split.root_stmts.len(), "{two}");
+        }
+        for write in ["장터[1].떡 <- 9.", "장터[1].떡 +<- 9.", "장터[1].떡 := 9.", "장터[0].떡[1] <- 9.", "(장터[1]).떡 <- 9."] {
+            assert_eq!(parse(write).expect_err(write).code(), "E_PARSE_EXPECTED_TARGET");
+        }
+        for apart in ["장터[0] .떡 <- 5.", "장터[0]\n.떡 <- 5.", "장터[0] .떡 보여주기.", "(장터[0]) .떡 <- 5.", "값 := 장터 .떡 <- 5."] {
+            assert_eq!(parse(apart).expect_err(apart).code(), "E_PARSE_UNEXPECTED_TOKEN", "{apart}");
+        }
+        for two in ["장터[0] . 떡 <- 5.", "값 := 3 .떡 <- 9.", "값 := 참 .떡 <- 9."] {
+            assert!(parse(two).is_ok(), "{two}");
+        }
     }
 
     #[test]
@@ -1307,6 +1334,107 @@ mod integration_tests {
     }
 
     #[test]
+    fn standard_calls_refuse_unregistered_particles() {
+        let parse = |source: &str| crate::parse_v25_with_mode(source, "조사.ddn", crate::ParseMode::Strict);
+        for source in ["(10으로 2를 거듭제곱) 보여주기.", "(2를 10으로 거듭제곱) 보여주기.",
+            "(\",\"로 \"a,b\"를 자르기) 보여주기.", "(\"장터\"를 \"여울장터\"에서 포함하나) 보여주기."] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.starts_with("E_CALL_PARTICLE_UNREGISTERED"), "{source}: {}", error.message);
+        }
+        assert!(parse("(10으로 2를 거듭제곱) 보여주기.").unwrap_err().message.contains("(밑=값, 지수=값) 거듭제곱"));
+        for source in ["((2, 10) 거듭제곱) 보여주기.", "((지수=10, 밑=2) 거듭제곱) 보여주기.",
+            "(0부터 5전까지 2씩 범위짓기) 보여주기.", "(7을 절댓값) 보여주기.",
+            "(밑:바른수~을~를, 지수:바른수~으로~로) 올리기:바른수:셈씨 := { 올리기 <- 밑 * 지수. }.\n(10으로 2를 올리기) 보여주기."] {
+            parse(source).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        }
+    }
+
+    #[test]
+    fn a_number_with_the_degree_particle_is_not_an_angle() {
+        let parse = |source: &str| crate::parse_v25_with_mode(source, "각도.ddn", crate::ParseMode::Strict);
+        for (source, fixed) in [
+            ("((30도) 사인) 보여주기.", "((30 * 3.141592653589793 / 180) 셈수로) 사인"),
+            ("((22.5도) 코사인) 보여주기.", "((22.5 * 3.141592653589793 / 180) 셈수로) 코사인"),
+            ("((-45도) 탄젠트) 보여주기.", "((-45 * 3.141592653589793 / 180) 셈수로) 탄젠트"),
+            ("(((30)도) sin) 보여주기.", "((30 * 3.141592653589793 / 180) 셈수로) sin"),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(&format!("`{fixed}`")), "{source}: {}", error.message);
+            parse(&format!("({fixed}) 보여주기.")).unwrap_or_else(|error| panic!("{fixed}: {}", error.message));
+        }
+        for source in ["각도 := 1. ((각도) 사인) 보여주기.", "각 := 1. ((각도) 사인) 보여주기.",
+            "((30도) 제곱근) 보여주기.", "((30은) 사인) 보여주기.",
+            "(각:바른수~도) 사인:바른수:셈씨 := { 사인 <- 각. }. ((30도) 사인) 보여주기."] {
+            parse(source).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        }
+    }
+
+    #[test]
+    fn a_condition_stands_in_parentheses() {
+        let parse = |source: &str| crate::parse_v25_with_mode(source, "조건.ddn", crate::ParseMode::Strict);
+        let kept = "가값 <- 3. (가값 > 5)이면 { 1 보여주기. } 아니면 ((가값 + 1) == (2 * 2))이면 { 2 보여주기. } 아니면 { 3 보여주기. }.";
+        let mut program = parse(kept).unwrap();
+        crate::canonicalize(&mut program).unwrap();
+        let text = crate::normalize(&program, crate::NormalizationLevel::N1);
+        assert!(text.contains(")이면 {") && !text.contains("}이면"), "{text}");
+        let mut again = parse(&text).unwrap();
+        crate::canonicalize(&mut again).unwrap();
+        assert_eq!(crate::normalize(&again, crate::NormalizationLevel::N1), text);
+        for (source, code) in [
+            ("{ 참 }이면 { 1 보여주기. }.", "E_V25_IF_SURFACE"),
+            ("(거짓)이면 { 1 보여주기. } 아니면 { 참 }이면 { 2 보여주기. }.", "E_V25_IF_SURFACE"),
+            ("()이면 { 1 보여주기. }.", "E_CONDITION_SINGLE"),
+            ("(참, 거짓)이면 { 1 보여주기. }.", "E_CONDITION_SINGLE"),
+            ("가값 <- 3. (가값 = 3)이면 { 1 보여주기. }.", "E_V25_DEFINITION_MIGRATION_REQUIRED"),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.starts_with(code), "{source}: {}", error.message);
+        }
+    }
+
+    #[test]
+    fn if_conditions_accept_calls_with_the_possessive_particle() {
+        let parse = |source: &str| crate::parse_v25_with_mode(source, "조건.ddn", crate::ParseMode::Strict);
+        for condition in ["(값들의 길이) > 0", "값들의 길이 > 0", "0 < (값들의 길이)",
+            "((값들의 길이) > 0) 그리고 ((값들의 길이) < 9)", "값들[(값들의 길이) - 1] == 5"] {
+            for source in [format!("값들 := 차림[4, 5].\n({condition})이면 {{ \"큼\" 보여주기. }}."),
+                format!("값들 := 차림[4, 5].\n(거짓)이면 {{ \"가\" 보여주기. }} 아니면 ({condition})이면 {{ \"나\" 보여주기. }}.")] {
+                parse(&source).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+            }
+        }
+        for source in ["값들 := 차림[4, 5].\n((값들의 길이) > 0 참)이면 { 1 보여주기. }.", "(참. 거짓)이면 { 1 보여주기. }."] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn condition_bodies_allow_displays_before_the_truth_value() {
+        let parse = |source: &str| crate::parse_v25_with_mode(source, "조건.ddn", crate::ParseMode::Strict);
+        for source in ["{ \"가\" 보여주기. 참. }인것 보여주기.", "{ 1 톺아보기. 참. }인것 보여주기.",
+            "{ \"가\" 보여주기. 거짓. }아닌것 보여주기."] {
+            parse(source).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        }
+        for source in ["{ 거짓. 참. }인것 보여주기.", "{ \"가\" 보여주기. 거짓. 참. }인것 보여주기."] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.starts_with("E_CONDITION_SINGLE"), "{source}: {}", error.message);
+        }
+    }
+
+    #[test]
+    fn type_aliases_after_type_arguments_stay_types() {
+        for source in ["값들:(바른수) 배열 := 차림[1, 2].", "표:(글, 바른수) 사전 := (\"가\", 1) 짝맞춤.",
+            "표:(바른수) 집합 := 모음{1, 2}.", "채비 { 값들:(바른수) 배열 := 차림[1, 2]. }.",
+            "값들:((바른수) 배열) 배열 := 차림[차림[1, 2]].",
+            "(하나:바른수) 묶기:(바른수) 배열:셈씨 := { 묶기 <- 차림[하나, 2]. }.",
+            "배열 <- 1.\n(값들:(바른수) 배열) 개수셈:바른수:셈씨 := { 개수셈 <- (값들) 길이. }.",
+            "(하나:바른수) 배열:바른수:셈씨 := { 배열 <- 하나 * 2. }.\n((하나=2) 배열) 보여주기.",
+            "배열 := 3.\n빵 := (칸: 배열, 다음: 배열 + 1).", "배열 := 3.\n(값들:배열) 개수셈:바른수:셈씨 := { 개수셈 <- (값들) 길이. }."] {
+            crate::parse_v25_with_mode(source, "씨별칭.ddn", crate::ParseMode::Strict)
+                .unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        }
+    }
+
+    #[test]
     fn test_fixed_pin_ambiguity_emits_conflict_warning() {
         let source = r#"
 (시작:수~에서, 끝:수~에서?) 이동:셈씨 = {
@@ -1322,7 +1450,7 @@ mod integration_tests {
         assert_eq!(report.warnings.len(), 1);
         assert_eq!(report.warnings[0].code, "W_CALL_JOSA_CONFLICT_FIXED");
         let normalized = normalize(&program, NormalizationLevel::N1);
-        assert!(normalized.contains("100@m:처음 없음:끝 이동"), "{normalized}");
+        assert!(normalized.contains("100@m:시작 없음:끝 이동"), "{normalized}");
     }
 
     #[test]
@@ -1657,7 +1785,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_suffix_chain_unit_unknown_suggests_pin() {
+    fn test_suffix_chain_unit_unknown_suggests_plain_number() {
         let source = r#"
 (대상:수~를) 먹어:셈씨 = {
     대상 돌려줘.
@@ -1668,7 +1796,9 @@ mod integration_tests {
 }
 "#;
         let err = parse(source, "test.ddoni").expect_err("unit unknown");
-        assert!(err.message.contains("핀 고정은 값:핀"));
+        assert!(err.message.contains("E_UNIT_UNKNOWN"));
+        assert!(err.message.contains("`@대상` 부분을 빼"));
+        assert!(!err.message.contains("값:핀"));
     }
 
     #[test]
@@ -2498,7 +2628,7 @@ Test:셈씨 = {
 }
 "#;
         let err = parse(source, "test.ddoni").expect_err("decl block none entry must fail");
-        assert!(err.message.contains("채비 항목은 `이름:타입 <- 값.` 형태"));
+        assert!(err.message.contains("채비 항목은 `이름:씨 := 값.` 형태"));
     }
 
     #[test]

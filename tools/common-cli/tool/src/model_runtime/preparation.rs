@@ -10,6 +10,37 @@ use slice_archive::ModelArchivePhase;
 
 pub(super) type Environment = BTreeMap<String, ExactQuantity>;
 
+/// Source data and model values share one table, but not one name. A binding
+/// whose name the model also declares is kept as `자료::이름`, which no model
+/// path can spell. Every other binding keeps its plain name, so an environment
+/// without such a clash is unchanged.
+pub(super) fn source_key(name: &str, declarations: &BTreeMap<&str, &ModelDeclaration>) -> String {
+    if declarations.contains_key(name) { outside_name(name) } else { name.to_owned() }
+}
+fn outside_name(name: &str) -> String { format!("자료::{name}") }
+
+/// The expression as read outside the model: `처음=(위치: 위치)` starts from
+/// the source value `위치`, not from the model's own `위치`.
+pub(super) fn outside_expression<'a>(expr: &'a ModelExpr, values: &Environment) -> std::borrow::Cow<'a, ModelExpr> {
+    fn rename(node: &mut ModelExprNode, values: &Environment) {
+        match node {
+            ModelExprNode::Path(path) => {
+                let outside = outside_name(path);
+                if values.contains_key(&outside) { *path = outside; }
+            }
+            ModelExprNode::Unary { operand, .. } | ModelExprNode::Group(operand) => rename(operand, values),
+            ModelExprNode::Binary { left, right, .. } => { rename(left, values); rename(right, values); }
+            _ => {}
+        }
+    }
+    if !expr.references.iter().any(|name| values.contains_key(&outside_name(name))) {
+        return std::borrow::Cow::Borrowed(expr);
+    }
+    let mut outside = expr.clone();
+    if let Some(node) = &mut outside.node { rename(node, values); }
+    std::borrow::Cow::Owned(outside)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) enum PreparationStage { Prelude, Fixed, Inputs, Required, Overrides, Admit, Complete }
 
@@ -174,28 +205,28 @@ fn exact_snapshot_values(snapshot: &PreparationSnapshot, program: &ModelProgram,
     // The authenticated values are not obtained by rerunning their expressions.
     let mut owners=BTreeMap::new();
     for binding in &program.ir.exact_prelude_bindings[..cursor.prefix(PreparationStage::Prelude,program.ir.exact_prelude_bindings.len())] {
-        if owners.insert(binding.name.as_str(),None).is_some(){return Err(reject());}
+        if owners.insert(source_key(&binding.name,declarations),None).is_some(){return Err(reject());}
     }
     for declaration in &definition.declarations[..cursor.prefix(PreparationStage::Fixed,definition.declarations.len())] {
-        if !declaration.unknown && matches!(declaration.initialization,Initialization::Fixed(_)){owners.insert(declaration.name.as_str(),Some(declaration));}
+        if !declaration.unknown && matches!(declaration.initialization,Initialization::Fixed(_)){owners.insert(declaration.name.clone(),Some(declaration));}
     }
     for field in &request.input_bindings[..cursor.prefix(PreparationStage::Inputs,request.input_bindings.len())] {
         let declaration=declarations.get(field.name.as_str()).ok_or_else(reject)?;
         if declaration.role!=PrimaryRole::Input || declaration.unknown{return Err(reject());}
-        owners.insert(field.name.as_str(),Some(*declaration));
+        owners.insert(field.name.clone(),Some(*declaration));
     }
     for declaration in &definition.declarations[..cursor.prefix(PreparationStage::Required,definition.declarations.len())] {
-        if declaration.role==PrimaryRole::Input && !owners.contains_key(declaration.name.as_str()){return Err(reject());}
+        if declaration.role==PrimaryRole::Input && !owners.contains_key(&declaration.name){return Err(reject());}
     }
     for field in &request.initial_overrides[..cursor.prefix(PreparationStage::Overrides,request.initial_overrides.len())] {
         let declaration=declarations.get(field.name.as_str()).ok_or_else(reject)?;
         if !declaration.accepts_initial_override || declaration.unknown{return Err(reject());}
-        owners.insert(field.name.as_str(),Some(*declaration));
+        owners.insert(field.name.clone(),Some(*declaration));
     }
     let values=snapshot.decode_values(context,definition.span)?;
     if owners.len()!=values.len(){return Err(reject());}
     for (name,owner) in owners {
-        let value=values.get(name).ok_or_else(reject)?;
+        let value=values.get(&name).ok_or_else(reject)?;
         if let Some(declaration)=owner {
             if value.dimension!=declaration.model_type.dimension.unwrap_or(UnitDim::NONE)
                 || value.numeric_kind!=numeric_kind(declaration).map_err(|_|reject())?
@@ -204,7 +235,7 @@ fn exact_snapshot_values(snapshot: &PreparationSnapshot, program: &ModelProgram,
             ensure_fixed_exact(value,declaration.identity.span,context,false).map_err(|_|reject())?;
             if matches!(declaration.model_type.name.as_str(),"바른수"|"큰바른수") {
                 let authored=&value.base_value/&value.authored_scale;
-                if !authored.denom().is_one()||authored.is_negative(){return Err(reject());}
+                if !authored.denom().is_one(){return Err(reject());}
             }
         } else if value.numeric_kind!=NumericKind::Exact {return Err(reject());}
     }
@@ -300,10 +331,12 @@ pub(super) async fn prepare_exact(program:&ModelProgram,definition:&ModelDefinit
             PreparationStage::Prelude=>{
                 let binding=&program.ir.exact_prelude_bindings[cursor.next];
                 charge_model_elements(context,binding.span,1)?;
-                if values.contains_key(&binding.name){return Err(failure("E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE","model_binding_candidate",format!("자료 바인딩 '{}'이 중복되었습니다",binding.name),binding.span,context));}
-                let node=binding.value.node.as_ref().ok_or_else(||failure("E_MODEL_EXACT_PRELUDE_VALUE_CANDIDATE","model_binding_candidate","자료 바인딩은 exact 산술 값이어야 합니다",binding.span,context))?;
+                let key=source_key(&binding.name,&declarations);
+                if values.contains_key(&key){return Err(failure("E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE","model_binding_candidate",format!("자료 바인딩 '{}'이 중복되었습니다",binding.name),binding.span,context));}
+                let expression=outside_expression(&binding.value,&values);
+                let node=expression.node.as_ref().ok_or_else(||failure("E_MODEL_EXACT_PRELUDE_VALUE_CANDIDATE","model_binding_candidate","자료 바인딩은 exact 산술 값이어야 합니다",binding.span,context))?;
                 let quantity=eval_node(node,&values,Some(NumericKind::Exact),binding.span,context)?;
-                values.insert(binding.name.clone(),quantity);binding.span
+                values.insert(key,quantity);binding.span
             }
             PreparationStage::Fixed=>{
                 let declaration=&definition.declarations[cursor.next];
@@ -322,7 +355,7 @@ pub(super) async fn prepare_exact(program:&ModelProgram,definition:&ModelDefinit
                 let field=&request.input_bindings[cursor.next];charge_model_elements(context,field.span,1)?;
                 let declaration=declarations.get(field.name.as_str()).ok_or_else(||failure("E_MODEL_INPUT_EXTRA_CANDIDATE","model_binding_candidate",format!("들임 '{}' 선언이 없습니다",field.name),field.span,context))?;
                 if declaration.role!=PrimaryRole::Input || declaration.unknown{return Err(failure("E_MODEL_INPUT_AUTHORITY_CANDIDATE","model_binding_candidate",format!("'{}'은 들임으로 공급할 수 없습니다",field.name),field.span,context));}
-                let quantity=evaluate_for_declaration(&field.value,declaration,&values,context)?;values.insert(field.name.clone(),quantity);field.span
+                let quantity=evaluate_for_declaration(&outside_expression(&field.value,&values),declaration,&values,context)?;values.insert(field.name.clone(),quantity);field.span
             }
             PreparationStage::Required=>{
                 let declaration=&definition.declarations[cursor.next];let span=declaration.identity.span;
@@ -334,7 +367,7 @@ pub(super) async fn prepare_exact(program:&ModelProgram,definition:&ModelDefinit
                 let field=&request.initial_overrides[cursor.next];charge_model_elements(context,field.span,1)?;
                 let declaration=declarations.get(field.name.as_str()).ok_or_else(||failure("E_MODEL_INITIAL_OVERRIDE_TARGET_CANDIDATE","model_binding_candidate",format!("처음 대상 '{}' 선언이 없습니다",field.name),field.span,context))?;
                 if !declaration.accepts_initial_override || declaration.unknown{return Err(failure("E_MODEL_INITIAL_OVERRIDE_UNAUTHORIZED_CANDIDATE","model_binding_candidate",format!("선언 '{}'에는 처음받음 권한이 없습니다",field.name),field.span,context));}
-                let quantity=evaluate_for_declaration(&field.value,declaration,&values,context)?;values.insert(field.name.clone(),quantity);field.span
+                let quantity=evaluate_for_declaration(&outside_expression(&field.value,&values),declaration,&values,context)?;values.insert(field.name.clone(),quantity);field.span
             }
             PreparationStage::Admit|PreparationStage::Complete=>unreachable!("exact preparation stage"),
         };

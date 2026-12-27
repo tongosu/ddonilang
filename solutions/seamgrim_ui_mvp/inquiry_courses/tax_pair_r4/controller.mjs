@@ -72,9 +72,9 @@ export function createTaxPairController({bridge, artifacts, produce = produceTax
       try {
         const source_snapshot = structuredClone(JSON.parse(item.artifact).source_snapshot);
         const main = source_snapshot.files.find(file => file.path === 'main.ddn');
-        const before = `수요기울기:셈수 := (${item.demand}.0)`;
+        const before = `수요기울기:나눔수 := (${item.demand}.0)`;
         if (!main || main.text.split(before).length !== 2) throw new Error('이 수업의 수정 자리를 정확히 찾지 못했습니다.');
-        main.text = main.text.replace(before, `수요기울기:셈수 := (${value}.0)`);
+        main.text = main.text.replace(before, `수요기울기:나눔수 := (${value}.0)`);
         const artifact = await bridge.authoredProjectOperation({operation: 'update',
           text: JSON.stringify({original_json: item.artifact, source_snapshot})});
         if (!current(slot, version)) return false;

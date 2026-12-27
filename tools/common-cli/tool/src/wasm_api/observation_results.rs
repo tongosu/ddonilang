@@ -329,7 +329,7 @@ pub(super) fn collect_streams(world: &ddonirang_core::platform::NuriWorld) -> Js
     let sidecars = collect_stream_sidecars(world);
     for (tag, value) in world.resource_value_entries() {
         let meta = sidecars.get(&tag).copied();
-        if !is_stream_resource(&tag, &value, meta.as_ref()) {
+        if !is_stream_resource(&value) {
             continue;
         }
         let Some(stream) = extract_ring_buffer(&value, meta.as_ref()) else {

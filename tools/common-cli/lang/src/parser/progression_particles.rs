@@ -35,7 +35,7 @@ impl Parser {
         if self.progression_phrase(self.pos + 1).is_none() {
             return Ok(());
         }
-        if self.pattern_name_is_bound(whole) {
+        if self.name_may_be_bound(whole) {
             return Err(ParseError {
                 span: self.to_ast_span(token.span),
                 message: format!("E_PARTICLE_NAME_AMBIGUOUS: '{whole}'의 이름·조사 결속이 유일하지 않습니다"),
@@ -146,8 +146,8 @@ impl Parser {
         if initial.span.start < span.start {
             let base = &self.source[initial.span.start..span.start];
             let whole = &self.source[initial.span.start..span.end];
-            if self.pattern_name_is_bound(whole)
-                || (initial.raw != base && self.pattern_name_is_bound(&initial.raw))
+            if self.name_may_be_bound(whole)
+                || (initial.raw != base && self.name_may_be_bound(&initial.raw))
             {
                 return Err(ParseError {
                     span: Span::new(initial.span.start, span.end),
@@ -172,7 +172,7 @@ impl Parser {
     pub(super) fn parse_progression_particle_call(&mut self, start: Expr) -> Result<Expr, ParseError> {
         if matches!(start.kind, ExprKind::Var(_)) && start.span.end == self.current().span.start {
             let whole = &self.source[start.span.start..self.current().span.end];
-            if self.pattern_name_is_bound(whole) {
+            if self.name_may_be_bound(whole) {
                 return Err(ParseError {
                     span: Span::new(start.span.start, self.current().span.end),
                     message: format!("E_PARTICLE_NAME_AMBIGUOUS: '{whole}'의 이름·조사 결속이 유일하지 않습니다"),

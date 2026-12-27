@@ -1186,6 +1186,7 @@ impl<'a> Parser<'a> {
             ));
         }
 
+        self.reject_repeated_names()?;
         let source_hash = hash_prefixed(self.source.as_bytes());
         let mut ir = build_ir(
             self.definitions,
@@ -1202,6 +1203,53 @@ impl<'a> Parser<'a> {
             canonical_ddn,
             ir,
         })
+    }
+
+    /// Two values under one name would leave the choice to the reader of the
+    /// program, and different readers chose differently.
+    fn reject_repeated_names(&self) -> Result<(), ModelParseError> {
+        let mut models = HashSet::new();
+        for definition in &self.definitions {
+            if !models.insert(definition.name.as_str()) {
+                return Err(error("E_MODEL_DEFINITION_DUP_CANDIDATE",
+                    format!("모형 '{}'을 두 번 정했습니다", definition.name), definition.span.start, definition.span.end));
+            }
+        }
+        let mut recipes = HashSet::new();
+        for recipe in &self.recipes {
+            if !recipes.insert(recipe.name.as_str()) {
+                return Err(error("E_MODEL_RECIPE_DUP_CANDIDATE",
+                    format!("방법 '{}'을 두 번 정했습니다", recipe.name), recipe.span.start, recipe.span.end));
+            }
+        }
+        for request in &self.requests {
+            let before = self.exact_prelude_bindings.iter()
+                .filter(|binding| binding.span.start < request.span.start)
+                .map(|binding| binding.name.as_str()).collect::<HashSet<_>>();
+            // `처음=(ㄱ: ㄴ, ㄴ: ㄱ)` would read a value the list has just replaced,
+            // so the answer would follow the order the fields are written in.
+            for field in &request.initial_overrides {
+                if let Some(other) = request.initial_overrides.iter().find(|other| {
+                    other.name != field.name && !before.contains(other.name.as_str())
+                        && field.value.references.contains(&other.name)
+                }) {
+                    return Err(error("E_MODEL_INITIAL_OVERRIDE_ORDER_CANDIDATE",
+                        format!("처음 값 '{}'의 식이 함께 바꾸는 '{}'을 읽습니다. 그 값을 풀기 앞에서 자료로 정해 주세요", field.name, other.name),
+                        field.span.start, field.span.end));
+                }
+            }
+            let read = request.input_bindings.iter().chain(&request.initial_overrides)
+                .flat_map(|field| &field.value.references)
+                .map(String::as_str).collect::<HashSet<_>>();
+            for binding in self.exact_prelude_bindings.iter().filter(|binding| binding.span.start > request.span.start) {
+                if before.contains(binding.name.as_str()) || read.contains(binding.name.as_str()) {
+                    return Err(error("E_MODEL_EXACT_PRELUDE_AFTER_RUN_CANDIDATE",
+                        format!("풀기에 넣는 자료 '{}'은 풀기보다 앞에서 정해야 합니다", binding.name),
+                        binding.span.start, binding.span.end));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_model_definition_start(&self) -> bool {
@@ -1653,6 +1701,14 @@ impl<'a> Parser<'a> {
                 )
             },
         )?;
+        if let Some(extra) = tokens.get(close + 1) {
+            return Err(error(
+                "E_MODEL_EVENT_BODY_CANDIDATE",
+                "사건 몸통 뒤에 다른 말을 이어 적을 수 없습니다",
+                extra.span.start,
+                span.end,
+            ));
+        }
         let header = &tokens[..open];
         let has_becomes = header
             .iter()
@@ -1735,6 +1791,28 @@ impl<'a> Parser<'a> {
         } else {
             every_madi_index.expect("checked interval marker") + 1
         };
+        // Every word of the header is read; none may be dropped silently.
+        let header_length = if has_becomes {
+            header.iter().position(|token| token_ident(token) == Some("될때")).map(|at| at + 1)
+        } else if has_while {
+            Some(trigger_end + 2)
+        } else if every_madi_index.is_some() {
+            Some(2)
+        } else {
+            Some(trigger_end + 1)
+        };
+        if header_length != Some(header.len()) {
+            return Err(error(
+                "E_MODEL_EVENT_KIND_CANDIDATE",
+                if every_madi_index.is_some() {
+                    "'N마디마다' 앞뒤에는 다른 말을 적을 수 없습니다. N은 양의 바른수 하나입니다"
+                } else {
+                    "사건을 여는 말 뒤에 다른 말을 이어 적을 수 없습니다"
+                },
+                header[0].span.start,
+                span.end,
+            ));
+        }
         let trigger_tokens = trim_outer_parens(&header[..trigger_end]);
         let trigger = parse_expr_tokens(trigger_tokens, None)?;
         let identity = self.authored_identity(model_name, "event", "event", span);
@@ -3080,6 +3158,8 @@ fn canonical_expr_node(node: &ModelExprNode) -> String {
     }
 }
 
+const POWER_PRECEDENCE: u8 = 3;
+
 struct ModelExprNodeParser<'a> {
     tokens: &'a [Token],
     pos: usize,
@@ -3147,7 +3227,8 @@ impl<'a> ModelExprNodeParser<'a> {
         {
             let operator = token.raw.clone();
             self.pos += 1;
-            let Some(operand) = self.parse_primary()? else {
+            // `-x^2` is `-(x^2)`: a leading sign binds weaker than `^`.
+            let Some(operand) = self.parse_binary(POWER_PRECEDENCE)? else {
                 return Ok(None);
             };
             return Ok(Some(ModelExprNode::Unary {
@@ -3258,7 +3339,8 @@ impl<'a> ModelExprNodeParser<'a> {
             else {
                 break;
             };
-            if operator != "*" && operator != "/" {
+            // `6@m / s` divides by the value `s`; only `6@m/s` is one unit.
+            if (operator != "*" && operator != "/") || !self.operator_is_attached() {
                 break;
             }
             let operator_pos = self.pos;
@@ -3296,13 +3378,21 @@ impl<'a> ModelExprNodeParser<'a> {
         if matches!(
             self.tokens.get(self.pos).map(|token| &token.kind),
             Some(TokenKind::Operator(operator)) if operator == "^"
-        ) && matches!(
+        ) && self.operator_is_attached() && matches!(
             self.tokens.get(self.pos + 1).map(|token| &token.kind),
             Some(TokenKind::Number(_))
         ) {
             self.pos += 2;
         }
         true
+    }
+
+    /// The operator at `pos` touches the tokens on both of its sides.
+    fn operator_is_attached(&self) -> bool {
+        self.pos > 0
+            && self.tokens.get(self.pos - 1..self.pos + 2).is_some_and(|near| {
+                near[0].span.end == near[1].span.start && near[1].span.end == near[2].span.start
+            })
     }
 
     fn current_binary_operator(&self) -> Option<(String, u8, bool)> {
@@ -3313,7 +3403,7 @@ impl<'a> ModelExprNodeParser<'a> {
             "<" | ">" | "<=" | ">=" | "==" | "!=" => (0, false),
             "+" | "-" => (1, false),
             "*" | "/" => (2, false),
-            "^" => (3, true),
+            "^" => (POWER_PRECEDENCE, true),
             _ => return None,
         };
         Some((operator.clone(), precedence, right_associative))
@@ -3790,6 +3880,12 @@ fn algebraic_target_diagnostic(
 ) -> (&'static str, String) {
     let left = direct_unknown_path(&relation.left, explicit_unknowns);
     let right = direct_unknown_path(&relation.right, explicit_unknowns);
+    let alone = match relation.left.references.iter().chain(&relation.right.references)
+        .find(|name| explicit_unknowns.contains(*name))
+    {
+        Some(name) => format!("구할 값 '{name}'을(를) 한쪽에 혼자 두세요: `{name} =:= …`. 관계를 거꾸로 풀지는 않습니다"),
+        None => "구할 값을 `이름::구함.`으로 적고 `이름 =:= …`처럼 한쪽에 혼자 두세요".to_string(),
+    };
     match (left, right) {
         (Some(left), Some(right)) => (
             "E_MODEL_RELATION_TARGET_AMBIGUOUS_CANDIDATE",
@@ -3808,12 +3904,12 @@ fn algebraic_target_diagnostic(
         {
             (
                 "E_MODEL_UNKNOWN_NOT_EXPLICIT_CANDIDATE",
-                "관계 양쪽 중 정확히 한 direct path를 '이름::구함'으로 명시해야 합니다".to_string(),
+                alone,
             )
         }
         _ => (
             "E_MODEL_RELATION_TARGET_SHAPE_CANDIDATE",
-            "관계 양쪽 중 정확히 한쪽에 단일 ::구함 path가 필요합니다".to_string(),
+            alone,
         ),
     }
 }
@@ -5201,6 +5297,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_leading_sign_binds_weaker_than_a_power() {
+        let shape = |text: &str| {
+            let source = format!("셈 = 모형 {{\n ㄱ:나눔수 :: (들임).\n ㄴ:나눔수 :: (그자리).\n ㄴ::구함.\n ㄴ =:= {text}.\n}}.\n");
+            parse_model_program(&source).unwrap().ir.definitions[0].relations[0].right.node.clone().unwrap()
+        };
+        assert!(matches!(shape("-ㄱ^2"), ModelExprNode::Unary { operand, .. } if matches!(*operand, ModelExprNode::Binary { .. })));
+        assert!(matches!(shape("(-ㄱ)^2"), ModelExprNode::Binary { .. }));
+        assert!(matches!(shape("-ㄱ*2"), ModelExprNode::Binary { .. }));
+        assert!(matches!(shape("2^-1"), ModelExprNode::Binary { .. }));
+    }
+
+    #[test]
+    fn repeated_models_and_methods_are_refused() {
+        let model = "셈 = 모형 {\n ㄱ:나눔수 :: (들임).\n}.\n";
+        let method = "방법값 <- (방식: #정밀).\n";
+        assert_eq!(parse_model_program(&format!("{model}{model}")).err().unwrap().candidate_code, "E_MODEL_DEFINITION_DUP_CANDIDATE");
+        assert_eq!(parse_model_program(&format!("{method}{method}{model}")).err().unwrap().candidate_code, "E_MODEL_RECIPE_DUP_CANDIDATE");
+        assert!(parse_model_program(&format!("{method}{model}")).is_ok());
+    }
+
+    #[test]
+    fn initial_values_do_not_depend_on_the_order_of_their_fields() {
+        let source = |data: &str, fields: &str| format!("{data}셈 = 모형 {{\n 시간:셈수@s :: (축, 처음::고정=0@s, 내줌).\n ㄱ:셈수 :: (이어감, 처음::고정=1, 처음받음, 내줌).\n ㄴ:셈수 :: (이어감, 처음::고정=2, 처음받음, 내줌).\n ㄱ' =:= 0/1@s.\n ㄴ' =:= 0/1@s.\n}}.\n방법값 <- (방식: #고정RK4, 간격: 0.25@s, 내줌간격: 1@s).\n결과 <- (대상=셈, 처음=({fields}), 푸는법=방법값, 내줌=(시간, ㄱ, ㄴ), 끝=1@s) 풀기.\n");
+        for fields in ["ㄱ: ㄴ, ㄴ: ㄱ", "ㄴ: ㄱ, ㄱ: ㄴ", "ㄱ: 5, ㄴ: ㄱ + 1"] {
+            assert_eq!(parse_model_program(&source("", fields)).err().expect(fields).candidate_code,
+                "E_MODEL_INITIAL_OVERRIDE_ORDER_CANDIDATE");
+        }
+        for (data, fields) in [("ㄱ <- 7.\nㄴ <- 8.\n", "ㄱ: ㄴ, ㄴ: ㄱ"), ("", "ㄱ: ㄴ"), ("", "ㄱ: ㄱ + 1, ㄴ: 3")] {
+            assert!(parse_model_program(&source(data, fields)).is_ok(), "{data}{fields}");
+        }
+    }
+
+    #[test]
     fn rejects_wrapped_unit_exponents_without_panicking() {
         let source = |unit: &str| {
             format!("계산 = 모형 {{\n 값:수@{unit} :: (그자리).\n 값::구함.\n 값 =:= 1.\n}}.\n")
@@ -5596,6 +5725,20 @@ mod tests {
                     | "E_MODEL_OVERDETERMINED_CANDIDATE"
             )
         }));
+    }
+
+    #[test]
+    fn an_unknown_that_is_not_alone_is_named_in_the_advice() {
+        for (relation, advice) in [
+            ("잔량 =:= 가진물 - 보낼물", "구할 값 '보낼물'을(를) 한쪽에 혼자 두세요: `보낼물 =:= …`"),
+            ("잔량 =:= (보낼물)", "구할 값 '보낼물'을(를) 한쪽에 혼자 두세요: `보낼물 =:= …`"),
+            ("가진물 - 보낼물 =:= 잔량 + 0", "구할 값 '보낼물'을(를) 한쪽에 혼자 두세요: `보낼물 =:= …`"),
+            ("잔량 =:= 가진물", "구할 값을 `이름::구함.`으로 적고"),
+        ] {
+            let source = format!("장부 = 모형 {{ 가진물:나눔수 :: (들임). 잔량:나눔수 :: (들임). 보낼물:나눔수 :: (그자리, 내줌). 보낼물::구함. {relation}. }}.");
+            let program = parse_model_program(&source).expect("structural parse");
+            assert!(program.ir.diagnostics.iter().any(|item| item.message.starts_with(advice)), "{relation}: {:?}", program.ir.diagnostics);
+        }
     }
 
     #[test]

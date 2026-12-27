@@ -64,6 +64,9 @@ use super::{
     type_mismatch_error,
 };
 
+/// The body that a name first written in a branch or loop belongs to.
+enum BranchNameOwner { Root, Body(usize) }
+
 struct SeedInvocationScope {
     previous_seed: Option<String>,
     previous_callable: Option<String>,
@@ -1208,6 +1211,11 @@ pub(super) struct ValueBodyJobs<'body> {
 impl<'body> ValueBodyJobs<'body> {
     pub(super) fn has_scope(&self) -> bool { self.has_scope }
 
+    fn at_result_position(&self) -> bool {
+        self.remaining.peek().is_none() && self.branches.iter()
+            .all(|branch| branch.iteration.is_none() && branch.remaining.peek().is_none())
+    }
+
     pub(super) fn rollback_frames(&self) -> Option<BodyRollbackFrames<&EvalFrameSnapshot>> {
         if self.paused_statement.is_some() || self.branches.iter().any(|branch| branch.contract.is_some()) {
             return None;
@@ -2252,6 +2260,31 @@ impl<'a> EvalContext<'a> {
         true
     }
 
+    /// Whether the running call bound this name itself. The bodies of its
+    /// callers stay on the stack, but their names belong to the callers.
+    pub(super) fn current_call_binds(&self, name: &str) -> bool {
+        let Some(floor) = self.local_body_scopes.last().map(|scope| scope.type_floor) else { return false; };
+        self.local_body_scopes.iter().rev()
+            .take_while(|scope| scope.type_floor == floor)
+            .any(|scope| scope.previous.contains_key(name))
+    }
+
+    /// A receiver starts with no names of its sender. World values that the
+    /// sender also holds are read again after the receiver may have written them.
+    pub(super) fn with_receiver_frame<T>(
+        &mut self, sender: &mut ValueBindings,
+        run: impl FnOnce(&mut Self, &mut ValueBindings) -> Result<T, EvalError>,
+    ) -> Result<T, EvalError> {
+        let world_names = self.resource_backed_caller_names(sender);
+        let patterns = std::mem::take(&mut self.sum_pattern_bindings);
+        self.enter_const_scope();
+        let outcome = self.with_local_body_scope(&mut ValueBindings::default(), true, run);
+        self.exit_const_scope();
+        self.sum_pattern_bindings = patterns;
+        self.refresh_caller_resource_bindings(sender, &world_names);
+        outcome
+    }
+
     fn exit_local_body_scope(&mut self, locals: &mut ValueBindings, callable: bool) {
         let scope = self.local_body_scopes.pop().expect("active local body scope");
         for (name, previous) in Rc::unwrap_or_clone(scope).previous {
@@ -2773,8 +2806,9 @@ impl<'a> EvalContext<'a> {
         }
         if let Some(BodyLoop::ForEach(state)) = &frame.iteration {
             locals.retain(|name, _| state.iteration_locals.contains(name));
+            // World values are not locals, but their declared types outlive an iteration.
             self.current_binding_types_mut()
-                .retain(|name, _| state.iteration_locals.contains(name));
+                .retain(|name, _| state.iteration_locals.contains(name) || state.previous_types.contains_key(name));
         }
     }
 
@@ -2796,6 +2830,7 @@ impl<'a> EvalContext<'a> {
 
     fn finish_body_loop_binding(&mut self, locals: &mut ValueBindings, iteration: Option<BodyLoop<'_>>) {
         if let Some(BodyLoop::ForEach(state)) = iteration {
+            if state.items.position.next_item > 0 { self.leave_loop_name(state.item); }
             restore_local_binding(locals, state.item, state.previous);
             self.restore_foreach_binding_types(state.item, state.previous_types);
             self.root_binding_types.remove(state.item);
@@ -2870,8 +2905,21 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    // The loop name is lexical for the whole iteration, like a pattern binder:
+    // assigning it must not reach a world value with the same spelling.
+    fn enter_loop_name(&mut self, item: &str) {
+        self.sum_pattern_bindings.push(item.to_owned());
+    }
+
+    fn leave_loop_name(&mut self, item: &str) {
+        if self.sum_pattern_bindings.last().is_some_and(|name| name == item) {
+            self.sum_pattern_bindings.pop();
+        }
+    }
+
     fn bind_foreach_item(&mut self, locals: &mut ValueBindings, state: &mut BodyForEach<'_>) {
         let value = state.items.next().expect("a scheduled iteration retains its next item");
+        if state.items.position.next_item == 1 { self.enter_loop_name(state.item); }
         self.root_binding_types.remove(state.item);
         let kind = foreach_item_kind(self.program, state.items.position.statement, state.iterable, state.items.position.next_item - 1)
             .filter(|kind| self.check_value_type(&value, kind).is_ok()).cloned()
@@ -3152,7 +3200,15 @@ impl<'a> EvalContext<'a> {
                     return Ok(ValueBodyStep::Complete(Ok(ThunkResult::Return(Some(result), producer))));
                 }
                 Pending::Expression { snapshot } => {
-                    jobs.last = result?;
+                    let value = result?;
+                    // Only the final display supplies the body's value. An
+                    // earlier one would otherwise be overwritten unseen.
+                    if !self.aborted && !jobs.at_result_position() {
+                        if let Some(Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. }) = jobs.remaining.previous() {
+                            self.emit_expression_display(expr, value.clone())?;
+                        }
+                    }
+                    jobs.last = value;
                     jobs.last_source = jobs.remaining.previous().and_then(value_expression).map(|expr| expr.id);
                     self.restore_aborted_statement(locals, snapshot)?;
                 }
@@ -3740,6 +3796,7 @@ impl<'a> EvalContext<'a> {
                 let previous_types = self.binding_type_scopes.last().unwrap().clone();
                 let previous_root_type = self.root_binding_types.remove(item);
                 self.declare_binding_type(item, &TypeRef::Infer);
+                self.enter_loop_name(item);
                 let outcome = (|| -> Result<ThunkResult, EvalError> {
                     for value in items {
                         if self.aborted {
@@ -3767,6 +3824,7 @@ impl<'a> EvalContext<'a> {
                     }
                     Ok(ThunkResult::Value(Value::None))
                 })();
+                self.leave_loop_name(item);
                 restore_local_binding(locals, item, previous);
                 self.restore_foreach_binding_types(item, previous_types);
                 self.root_binding_types.remove(item);
@@ -3785,9 +3843,13 @@ impl<'a> EvalContext<'a> {
                 }
             }
             Stmt::RequiredBlock { body, .. } => self.eval_body_for_value_inner(locals, body),
+            Stmt::HookWhile { .. } => Err(
+                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이하려면 이 판에서는 `{ 조건 }인 동안 { ... }`으로 적으세요"
+                    .to_string()
+                    .into(),
+            ),
             Stmt::BeatBlock { .. }
-            | Stmt::HookWhenBecomes { .. }
-            | Stmt::HookWhile { .. } => Err(
+            | Stmt::HookWhenBecomes { .. } => Err(
                 "E_RUNTIME_UNSUPPORTED_STMT: 현재 ddonirang-tool 실행기에서는 박자/훅 문장을 지원하지 않습니다"
                     .to_string()
                     .into(),
@@ -4109,8 +4171,7 @@ impl<'a> EvalContext<'a> {
         // local only after the fallible checks. These RHS kinds cannot
         // write locals, so rollback needs metadata but no local copy.
         let local_only_destination = self.owns_pure_local_bindings()
-            || self.local_body_scopes.iter().rev()
-                .any(|scope| scope.previous.contains_key(target_name));
+            || self.current_call_binds(target_name);
         let keep_locals = !(local_only_destination && selection_indices.is_empty()
             && expression_preserves_local_bindings(value));
         let snapshot = Box::new(self.capture_frame_snapshot_with_locals(locals, keep_locals));
@@ -4118,8 +4179,7 @@ impl<'a> EvalContext<'a> {
             self.result_place_frames.last()
                 .filter(|frame| frame.canonical_name == *target_name)
                 .and_then(|frame| frame.result_type.clone())
-                .or_else(|| self.binding_type_scopes.iter().rev()
-                    .find_map(|scope| scope.get(target_name).map(|(kind, _)| kind.clone())))
+                .or_else(|| self.visible_binding_type(target_name).map(|(kind, _)| kind.clone()))
                 .unwrap_or(TypeRef::Infer)
         });
         Ok(Some(PreparedAssignment {
@@ -4212,7 +4272,7 @@ impl<'a> EvalContext<'a> {
 
         let pattern_local = self.sum_pattern_bindings.iter().any(|name|name==root_name);
         let pure_local = self.owns_pure_local_bindings() || pattern_local
-            || self.local_body_scopes.iter().rev().any(|scope|scope.previous.contains_key(root_name));
+            || self.current_call_binds(root_name);
         if let Err(error) = self.check_binding_type(root_name, &replacement) {
             self.restore_frame_snapshot(locals, assignment_snapshot);
             return Err(error);
@@ -4435,7 +4495,9 @@ impl<'a> EvalContext<'a> {
                 EvalError::from("E_CONDITIONAL_REBINDING_RESULT: 해보고에는 같은 맺음 소유자의 값이 필요합니다".to_string())
             })?;
         }
-        if !has_selection
+        let own_binding = self.current_seed_name.as_deref() != Some(target_name.as_str())
+            && locals.contains_key(target_name);
+        if !has_selection && !own_binding
             && self
                 .result_place_frames
                 .iter()
@@ -4470,9 +4532,32 @@ impl<'a> EvalContext<'a> {
         // pin/temp with the same spelling as a world resource must not
         // acquire a world write merely because that resource exists.
         let pattern_local = self.sum_pattern_bindings.iter().any(|name|name==target_name);
-        let pure_local = self.owns_pure_local_bindings() || pattern_local
-            || self.local_body_scopes.iter().rev().any(|scope|scope.previous.contains_key(target_name));
-        if pure_local && self.visible_binding_type(target_name).is_none() {
+        let mut pure_local = self.owns_pure_local_bindings() || pattern_local
+            || self.current_call_binds(target_name);
+        if !pure_local && !has_selection && !keep_on_failure {
+            if let Some(owner) = self.begins_branch_name(locals, target_name, id) {
+                let kind = self.inferred_expression_binding_type(locals, value, &val);
+                // The name and its type outlive the branches it passes through.
+                let types = match owner {
+                    BranchNameOwner::Body(owner) => {
+                        let scope = Rc::make_mut(&mut self.local_body_scopes[owner]);
+                        scope.previous.insert(target_name.clone(), None);
+                        pure_local = true;
+                        scope.scope_index
+                    }
+                    // Later branches and loops must find it like a plain root write.
+                    BranchNameOwner::Root => self.local_body_scopes[0].scope_index - 1,
+                };
+                Rc::make_mut(&mut self.binding_type_scopes[types])
+                    .insert(target_name.clone(), (kind, false));
+            }
+        }
+        // A whole write in a pure callable begins its own binding. The type of
+        // an outer name with the same spelling does not constrain it.
+        let begins_own = !has_selection && self.owns_pure_local_bindings()
+            && self.current_seed_name.as_deref() != Some(target_name.as_str())
+            && !self.current_call_types(target_name);
+        if pure_local && (begins_own || self.visible_binding_type(target_name).is_none()) {
             self.declare_binding_type(target_name, &self.inferred_expression_binding_type(locals, value, &val));
         }
         if let Some(old @ Value::Tuple(_))=locals.get(target_name) {
@@ -4546,6 +4631,13 @@ impl<'a> EvalContext<'a> {
             // Existing VC08 contract: branch values are lexical only;
             // do not create a resource carrier or a JSON fallback.
             locals.insert(target_name.clone(),val);
+        } else if self.current_seed_name.is_some() && !self.resource_exists(target_name)
+            && self.names_root_definition(target_name) {
+            self.restore_frame_snapshot(locals, &assignment_snapshot);
+            return Err(format!(
+                "E_ROOT_DEFINITION_WRITE: '{}'의 값은 맨 위에서 :=로 정했으므로 다른 씨 안에서 바꿀 수 없습니다. 함께 바꿀 값이면 채비에 적으세요",
+                target_name
+            ).into());
         } else {
             match self.set_source_resource(target_name, val, id) {
                 Ok(()) => {}
@@ -4556,6 +4648,34 @@ impl<'a> EvalContext<'a> {
             }
         }
         Ok(FlowControl::Continue)
+    }
+
+    /// Whether a plain write in a branch or loop of the root body creates a name
+    /// of that body. Lifecycle bodies, `채비` and the host still own world values.
+    /// The answer comes from the source alone: a world value of this spelling
+    /// left by an earlier step or by a callee must not change it.
+    /// A name that every branch of a top-level condition writes belongs to the
+    /// root body and stays a world value.
+    fn begins_branch_name(&self, locals: &ValueBindings, name: &str, write: NodeId) -> Option<BranchNameOwner> {
+        if !self.root_program_active || self.current_seed_name.is_some()
+            || self.local_body_scopes.is_empty() || locals.contains_key(name)
+            || self.visible_binding_type(name).is_some()
+            || self.program.top_level_decl_names.contains(name)
+            || self.defaults.contains_key(name)
+            || self.program.root_world_names().contains(name) {
+            return None;
+        }
+        let levels = self.program.root_branch_names().owner_levels(write);
+        Some(self.local_body_scopes.len().checked_sub(levels + 1)
+            .map_or(BranchNameOwner::Root, BranchNameOwner::Body))
+    }
+
+    // A top-level `:=` outside `채비` belongs to the root body alone. Creating a
+    // world value with that spelling from a callee would split the name in two.
+    fn names_root_definition(&self, target: &str) -> bool {
+        !self.program.top_level_decl_names.contains(target)
+            && self.program.program.root_stmts.iter()
+                .any(|statement| matches!(statement, Stmt::Definition { name, .. } if name == target))
     }
 
     fn expected_return_type(&self) -> TypeRef {
@@ -4590,6 +4710,17 @@ impl<'a> EvalContext<'a> {
         } else {
             self.resource_exists(name)
         };
+        // `이름 <- 값` in this same scope already created the world value.
+        // A later `:=` would leave one name with a local and a world value.
+        // A `채비` name shares that scope inside `매마디`, but there `:=` only
+        // hides it for the body, as in any other callable.
+        if !is_top_level_decl && resource_exists
+            && !self.program.top_level_decl_names.contains(name)
+            && self.binding_type_scopes.last().is_some_and(|scope| scope.contains_key(name)) {
+            return Err(format!(
+                "E_V25_DEFINITION_DUPLICATE: 이미 값을 넣은 이름을 다시 정의할 수 없습니다: {}", name
+            ).into());
+        }
         Ok(Some(DefinitionPlan { id, name, type_ref, value, is_top_level_decl, resource_exists }))
     }
 
@@ -4997,6 +5128,7 @@ impl<'a> EvalContext<'a> {
                 let previous_types = self.binding_type_scopes.last().unwrap().clone();
                 let previous_root_type = self.root_binding_types.remove(item);
                 self.declare_binding_type(item, &TypeRef::Infer);
+                self.enter_loop_name(item);
                 let outcome = (|| -> Result<FlowControl, EvalError> {
                     for value in items {
                         if self.aborted {
@@ -5024,6 +5156,7 @@ impl<'a> EvalContext<'a> {
                     }
                     Ok(FlowControl::Continue)
                 })();
+                self.leave_loop_name(item);
                 restore_local_binding(locals, item, previous);
                 self.restore_foreach_binding_types(item, previous_types);
                 self.root_binding_types.remove(item);
@@ -5050,9 +5183,13 @@ impl<'a> EvalContext<'a> {
             Stmt::RequiredBlock { body, single, .. } => in_statement_frame(|| {
                 if *single { self.eval_body_unscoped(locals, body) } else { self.eval_body(locals, body) }
             }),
+            Stmt::HookWhile { .. } => in_statement_frame(|| Err(
+                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이하려면 이 판에서는 `{ 조건 }인 동안 { ... }`으로 적으세요"
+                    .to_string()
+                    .into(),
+            )),
             Stmt::BeatBlock { .. }
-            | Stmt::HookWhenBecomes { .. }
-            | Stmt::HookWhile { .. } => in_statement_frame(|| Err(
+            | Stmt::HookWhenBecomes { .. } => in_statement_frame(|| Err(
                 "E_RUNTIME_UNSUPPORTED_STMT: 현재 ddonirang-tool 실행기에서는 박자/훅 문장을 지원하지 않습니다"
                     .to_string()
                     .into(),
@@ -5208,6 +5345,9 @@ impl<'a> EvalContext<'a> {
                 }
                 Ok(make_integer_value(exact.numer()))
             }
+            K::Exact => super::numeric_values::bind_declared_exact_number(
+                super::numeric_values::make_rational_with_intent(&self.source_literal_exact(expr)?, super::numeric_values::literal_display_intent(expr)),
+                &kind.type_ref()),
             K::Factor => Err("E_TYPE_MISMATCH: 곱수 리터럴의 정적 발급 계약이 공급되지 않았습니다".to_string().into()),
         }
     }
@@ -5470,34 +5610,34 @@ mod lexical_body_scope_tests {
     #[test]
     fn inner_definition_reads_outer_and_restores_only_its_declaration() {
         for (body,expected) in [
-            ("{ 참 }이면 { 지역:수 := 지역 + 1. }.","1"),
-            ("{ 참 }이면 { 지역 <- 지역 + 1. 지역:수 := 지역 + 10. }.","2"),
-            ("{ 참 }이면 { 임시:수 := 9. 지역 <- 지역 + 1. }.","2"),
-            ("{ 참 }이면 { 지역:수 := 지역 + 1. { 참 }이면 { 지역:수 := 지역 + 10. }. }.","1"),
+            ("(참)이면 { 지역:바른수 := 지역 + 1. }.","1"),
+            ("(참)이면 { 지역 <- 지역 + 1. 지역:바른수 := 지역 + 10. }.","2"),
+            ("(참)이면 { 임시:바른수 := 9. 지역 <- 지역 + 1. }.","2"),
+            ("(참)이면 { 지역:바른수 := 지역 + 1. (참)이면 { 지역:바른수 := 지역 + 10. }. }.","1"),
         ] {
-            let source=format!("(입력값:수~을) 범위값:수:셈씨 := {{ 지역:수 := 입력값. {body} 범위값 <- 지역. }}.\n((입력값=1) 범위값) 보여주기.");
+            let source=format!("(입력값:바른수~을) 범위값:바른수:셈씨 := {{ 지역:바른수 := 입력값. {body} 범위값 <- 지역. }}.\n((입력값=1) 범위값) 보여주기.");
             assert_eq!(output(&source).unwrap(),vec![expected.to_string()],"{source}");
         }
     }
 
     #[test]
     fn inner_definition_does_not_escape_and_same_scope_duplicate_stays_rejected() {
-        let missing="(입력값:수~을) 범위값:수:셈씨 := { { 참 }이면 { 임시:수 := 9. }. 범위값 <- 임시. }. ((입력값=1) 범위값) 보여주기.";
+        let missing="(입력값:수~을) 범위값:수:셈씨 := { (참)이면 { 임시:수 := 9. }. 범위값 <- 임시. }. ((입력값=1) 범위값) 보여주기.";
         assert!(output(missing).is_err());
         let duplicate="(입력값:수~을) 범위값:수:셈씨 := { 입력값:수 := 9. 범위값 <- 입력값. }. ((입력값=1) 범위값) 보여주기.";
         assert!(output(duplicate).is_err());
     }
     #[test]
     fn lexical_types_restore_and_outer_assignment_keeps_its_type() {
-        let good="(입력값:수~을) 범위값:수:셈씨 := { 지역:수 := 입력값. { 참 }이면 { 지역:글 := \"안\". 지역 <- \"녕\". }. 범위값 <- 지역. }. ((입력값=1) 범위값) 보여주기.";
+        let good="(입력값:바른수~을) 범위값:바른수:셈씨 := { 지역:바른수 := 입력값. (참)이면 { 지역:글 := \"안\". 지역 <- \"녕\". }. 범위값 <- 지역. }. ((입력값=1) 범위값) 보여주기.";
         assert_eq!(output(good).unwrap(),vec!["1".to_string()]);
-        let bad="(입력값:수~을) 범위값:수:셈씨 := { 지역:수 := 입력값. { 참 }이면 { 지역 <- \"글\". }. 범위값 <- 지역. }. ((입력값=1) 범위값) 보여주기.";
+        let bad="(입력값:바른수~을) 범위값:바른수:셈씨 := { 지역:바른수 := 입력값. (참)이면 { 지역 <- \"글\". }. 범위값 <- 지역. }. ((입력값=1) 범위값) 보여주기.";
         assert!(output(bad).is_err());
     }
 
     #[test]
     fn runtime_error_unwinds_only_successfully_shadowed_bindings() {
-        let source="정리:수:셈씨 := { 지역:수 := 1. { 참 }이면 { 지역 <- 지역 + 1. 지역:수 := 지역 + 10. 없는값 보여주기. }. 정리 <- 지역. }.";
+        let source="정리:수:셈씨 := { 지역:수 := 1. (참)이면 { 지역 <- 지역 + 1. 지역:수 := 지역 + 10. 없는값 보여주기. }. 정리 <- 지역. }.";
         let program=DdnProgram::from_v25_source(source,"scope-error.ddn").unwrap();
         let body=program.functions.get("정리").unwrap().body.as_ref().unwrap();
         let Stmt::If {then_body,..}=&body.stmts[1] else {panic!("if body")};

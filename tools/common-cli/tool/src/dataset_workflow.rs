@@ -229,7 +229,7 @@ fn build_episode_header(
     );
     map.insert("env_id".to_string(), Value::String(env_id.to_string()));
     map.insert("episode_id".to_string(), Value::Number(episode_id.into()));
-    map.insert("seed".to_string(), Value::Number(seed.into()));
+    map.insert("seed".to_string(), Value::String(crate::input_receipt::exact_u64_text(seed)));
     map.insert("madi_start".to_string(), Value::Number(madi_start.into()));
     map.insert("madi_end".to_string(), Value::Number(madi_end.into()));
     map.insert(
@@ -328,7 +328,7 @@ fn build_dataset_header_v1(
         "age_target".to_string(),
         Value::String(age_target.to_string()),
     );
-    map.insert("seed".to_string(), Value::Number(seed.into()));
+    map.insert("seed".to_string(), Value::String(crate::input_receipt::exact_u64_text(seed)));
     map.insert("action_space".to_string(), Value::Object(action_space));
     map.insert(
         "observation_space".to_string(),
@@ -486,7 +486,7 @@ fn build_episode_file_v1(
     );
     episode_header.insert("env_id".to_string(), Value::String(env_id.to_string()));
     episode_header.insert("episode_id".to_string(), Value::Number(1u64.into()));
-    episode_header.insert("seed".to_string(), Value::Number(seed.into()));
+    episode_header.insert("seed".to_string(), Value::String(crate::input_receipt::exact_u64_text(seed)));
     episode_header.insert(
         "step_count".to_string(),
         Value::Number((state_hashes.len() as u64).into()),

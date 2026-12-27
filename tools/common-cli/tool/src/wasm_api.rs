@@ -761,7 +761,11 @@ struct FreshRunInputs {
     #[serde(default)] initial_state: Vec<String>,
     #[serde(default)] seed: Option<String>,
     #[serde(default)] tape_bytes: Option<Vec<u8>>,
+    #[serde(default)] source_profile: Option<String>,
 }
+
+const SOURCE_PROFILE_REQUIRED: &str =
+    "E_SOURCE_PROFILE_REQUIRED: 글판을 함께 넘겨 주세요. 예: v1-core-v25";
 
 #[wasm_bindgen]
 pub fn wasm_diagnostic_display_ja_json(diagnostic_json: &str) -> Result<String, JsValue> {
@@ -782,21 +786,18 @@ pub fn wasm_run_summary_json(
 ) -> Result<String, JsValue> {
     let requested = validate_requested_ticks(requested_ticks)?;
     let source_path = require_wasm_source_path(source_path)?;
-    let summary = match fresh_inputs_json {
-        None => runtime_surface::run_summary_from_source(source, source_path, requested),
-        Some(text) => {
-            let options: FreshRunInputs = serde_json::from_str(&text)
-                .map_err(|error| JsValue::from_str(&format!("E_FRESH_RUN_INPUT_INVALID: {error}")))?;
-            let seed = options.seed.as_deref().map(crate::runtime_initial_state::parse_seed)
-                .transpose().map_err(|error| JsValue::from_str(&error))?.unwrap_or(0);
-            let tape = options.tape_bytes.as_deref().map(crate::input_tape::decode_input_tape)
-                .transpose().map_err(|error| JsValue::from_str(&error))?;
-            crate::native_run_request::execute_from_source(
-                source, source_path, requested, seed, None, tape.as_ref(), &options.initial_state,
-                |_| Err("E_INIT_STATE_FILE_UNAVAILABLE: 이 WASM 입구는 파일 읽기를 공급하지 않습니다".into()),
-            )
-        }
-    };
+    let options: FreshRunInputs = serde_json::from_str(fresh_inputs_json.as_deref().unwrap_or("{}"))
+        .map_err(|error| JsValue::from_str(&format!("E_FRESH_RUN_INPUT_INVALID: {error}")))?;
+    let source_profile = options.source_profile.as_deref()
+        .ok_or_else(|| JsValue::from_str(SOURCE_PROFILE_REQUIRED))?;
+    let seed = options.seed.as_deref().map(crate::runtime_initial_state::parse_seed)
+        .transpose().map_err(|error| JsValue::from_str(&error))?.unwrap_or(0);
+    let tape = options.tape_bytes.as_deref().map(crate::input_tape::decode_input_tape)
+        .transpose().map_err(|error| JsValue::from_str(&error))?;
+    let summary = crate::native_run_request::execute_from_source(
+        source, source_path, requested, seed, Some(source_profile), tape.as_ref(), &options.initial_state,
+        |_| Err("E_INIT_STATE_FILE_UNAVAILABLE: 이 WASM 입구는 파일 읽기를 공급하지 않습니다".into()),
+    );
     summary.map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
         .map_err(|err| JsValue::from_str(&format!("WASM run summary 실패: {err}")))
 }
@@ -1545,6 +1546,9 @@ pub struct DdnWasmVm {
     model_source: Option<crate::model_runtime::source_session::ModelSourceSession>,
     native_source_binding:Option<NativeSourceBinding>,
     runner: DdnRunner,
+    /// False while the installed source was admitted without a source profile.
+    /// Such a source may be parsed but never run under silently chosen old rules.
+    source_profile_selected: bool,
     saved_project_owner: Option<Arc<crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1>>,
     saved_reproduction_status: Option<&'static str>,
     world: DetNuri,
@@ -1783,6 +1787,7 @@ fn update_wasm_logic_with_supported_source_profile(
     vm.parse_warnings = parse_warnings;
     if vm.binary_project_assets.take().is_some() { vm.project_asset_registry = None; }
     vm.runner = runner;
+    vm.source_profile_selected = true;
     vm.j1_human_output = profile == crate::ddn_runtime::SupportedSourceProfile::V1CoreV25JaBaseR1;
     vm.saved_project_owner = None;
     vm.saved_reproduction_status = None;
@@ -1951,9 +1956,8 @@ fn parse_restored_input(payload: Option<&JsonValue>) -> Result<RestoredInputStat
         last_key_name,
         pointer_x_i32: parse_i32("pointer_x_i32")?.unwrap_or(0),
         pointer_y_i32: parse_i32("pointer_y_i32")?.unwrap_or(0),
-        rng_seed: parse_u64("rng_base_seed")?
-            .or(parse_u64("rng_seed")?)
-            .unwrap_or(0),
+        rng_seed: obj.get("rng_base_seed").and_then(crate::input_receipt::parse_exact_u64_text)
+            .ok_or("E_WASM_STATE_INPUT_INVALID: state.input.rng_base_seed는 정확한 정본 글이어야 합니다")?,
         dt,
     })
 }
@@ -1997,6 +2001,7 @@ fn build_wasm_vm_from_program(
         seed_bogae_defaults(&mut defaults);
         Ok(DdnWasmVm {
             runner: new_wasm_source_runner(program, source, source_path)?,
+            source_profile_selected: true,
             saved_project_owner: None,
             saved_reproduction_status: None,
             native_source_binding:None,
@@ -2292,7 +2297,9 @@ impl DdnWasmVm {
         let source_path = "<wasm>";
         let (program, execution_mode_decision) =
             parse_program_for_wasm(source, source_path, ParseMode::Strict)?;
-        build_wasm_vm_from_program(program, source, source_path, execution_mode_decision)
+        let mut vm = build_wasm_vm_from_program(program, source, source_path, execution_mode_decision)?;
+        vm.source_profile_selected = false;
+        Ok(vm)
     }
 
     pub fn new_with_mode(source: &str, mode: &str) -> Result<DdnWasmVm, JsValue> {
@@ -2316,6 +2323,7 @@ impl DdnWasmVm {
         seed_bogae_defaults(&mut defaults);
         Ok(DdnWasmVm {
             runner: new_wasm_source_runner(program, source, source_path)?,
+            source_profile_selected: false,
             saved_project_owner: None,
             saved_reproduction_status: None,
             native_source_binding:None,
@@ -2402,6 +2410,7 @@ impl DdnWasmVm {
         self.parse_warnings = program.parse_warnings().to_vec();
         if self.binary_project_assets.take().is_some() { self.project_asset_registry = None; }
         self.runner = new_wasm_source_runner(program, source, source_path)?;
+        self.source_profile_selected = false;
         self.j1_human_output = false;
         self.saved_project_owner = None;
         self.saved_reproduction_status = None;
@@ -2460,6 +2469,7 @@ impl DdnWasmVm {
         self.parse_warnings = program.parse_warnings().to_vec();
         if self.binary_project_assets.take().is_some() { self.project_asset_registry = None; }
         self.runner = new_wasm_source_runner(program, source, &self.source_path)?;
+        self.source_profile_selected = false;
         self.j1_human_output = false;
         self.saved_project_owner = None;
         self.saved_reproduction_status = None;
@@ -2779,7 +2789,7 @@ impl DdnWasmVm {
                 "Fixed64는 set_param_fixed64_str 또는 versioned raw carrier를 사용해 주세요.",
             )
         })?;
-        apply_param_value(self.world.world_mut(), key, &parsed).map_err(|err| {
+        apply_param_value(self.world.world_mut(), &self.runner, key, &parsed).map_err(|err| {
             wasm_error(
                 "PARAM_APPLY_FAILED",
                 &err,
@@ -2807,7 +2817,7 @@ impl DdnWasmVm {
             ));
         }
         let parsed = Value::Fixed64(Fixed64::from_raw_i64(raw_i64));
-        apply_param_value(self.world.world_mut(), key, &parsed).map_err(|err| {
+        apply_param_value(self.world.world_mut(), &self.runner, key, &parsed).map_err(|err| {
             wasm_error(
                 "PARAM_APPLY_FAILED",
                 &err,
@@ -2822,6 +2832,38 @@ impl DdnWasmVm {
             "raw_i64": raw_i64,
         });
         Ok(JsValue::from_str(&payload.to_string()))
+    }
+
+    /// Same exact value as writing this decimal in the source: 0.2 stays 1/5.
+    /// The Fixed64 setters below can only hold its nearest binary fraction.
+    pub fn set_param_decimal_v1(&mut self, key: &str, decimal: &str) -> Result<JsValue, JsValue> {
+        self.require_ordinary_vm()?;
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(wasm_error(
+                "PARAM_KEY_EMPTY",
+                "set_param_decimal_v1: key가 비어 있습니다",
+                "변수 이름을 입력해 주세요. 예: set_param_decimal_v1(\"속도\", \"0.2\")",
+            ));
+        }
+        let value = exact_decimal_param(decimal).map(decimal_param_carrier).ok_or_else(|| wasm_error(
+            "PARAM_DECIMAL_INVALID",
+            "set_param_decimal_v1: 십진수 글이 아닙니다",
+            "0.2나 -3처럼 적어 주세요.",
+        ))?;
+        apply_param_value(self.world.world_mut(), &self.runner, key, &value).map_err(|err| {
+            wasm_error(
+                "PARAM_APPLY_FAILED",
+                &err,
+                "대상 변수 이름과 타입을 확인해 주세요.",
+            )
+        })?;
+        self.param_overrides.insert(key.to_string(), value);
+        Ok(JsValue::from_str(&json!({
+            "ok": true,
+            "state_hash": current_state_hash(&self.world, &self.view_prefixes),
+            "diag": [],
+        }).to_string()))
     }
 
     pub fn set_param_fixed64_str(&mut self, key: &str, raw_i64: &str) -> Result<JsValue, JsValue> {
@@ -2850,7 +2892,7 @@ impl DdnWasmVm {
             )
         })?;
         let value = Value::Fixed64(Fixed64::from_raw_i64(parsed));
-        apply_param_value(self.world.world_mut(), key, &value).map_err(|err| {
+        apply_param_value(self.world.world_mut(), &self.runner, key, &value).map_err(|err| {
             wasm_error(
                 "PARAM_APPLY_FAILED",
                 &err,
@@ -2909,7 +2951,7 @@ impl DdnWasmVm {
             self.param_overrides.clear();
         } else {
             for (key, value) in &self.param_overrides {
-                apply_param_value(self.world.world_mut(), key, value)
+                apply_param_value(self.world.world_mut(), &self.runner, key, value)
                     .map_err(|err| JsValue::from_str(&err))?;
             }
         }
@@ -2954,7 +2996,7 @@ impl DdnWasmVm {
     }
 
     fn ordinary_input_snapshot(&self) -> InputSnapshot {
-        let tick_seed = self.rng_seed ^ self.tick_id;
+        let tick_seed = ddonirang_core::deterministic_mix::tick_seed(self.rng_seed, self.tick_id);
         let ai_injections = self
             .pending_ai_injections
             .iter()
@@ -3084,6 +3126,9 @@ impl DdnWasmVm {
             }
             self.tick_id = 1;
             return Ok(self.get_state_json());
+        }
+        if !self.source_profile_selected {
+            return Err(JsValue::from_str(SOURCE_PROFILE_REQUIRED));
         }
 
         let native_catalog=if self.native_source_binding.is_some(){self.saved_project_owner.as_ref()
@@ -3381,8 +3426,14 @@ impl DdnWasmVm {
             return Ok(state);
         }
 
+        // As in the Native batch: without an authored End there is nothing to
+        // finish, and running the source once more would add an extra madi.
+        if !self.runner.has_compatibility_finish_hook() {
+            return Ok(state);
+        }
+
         let input = InputSnapshot {
-            tick_id: if self.runner.has_compatibility_finish_hook(){self.tick_id.saturating_sub(1)}else{self.tick_id},
+            tick_id: self.tick_id.saturating_sub(1),
             dt: self.input_dt,
             keys_pressed: self.input_keys_pressed,
             last_key_name: self.input_last_key_name.clone(),
@@ -3391,7 +3442,7 @@ impl DdnWasmVm {
             ai_injections: Vec::new(),
             net_events: Vec::new(),
             frame_source: InputSource::Person,
-            rng_seed: self.rng_seed ^ if self.runner.has_compatibility_finish_hook(){self.tick_id.saturating_sub(1)}else{self.tick_id},
+            rng_seed: ddonirang_core::deterministic_mix::tick_seed(self.rng_seed, self.tick_id.saturating_sub(1)),
         };
         let output = self
             .runner

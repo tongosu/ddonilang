@@ -216,6 +216,7 @@ impl ValueFrame {
             return Ok(ResourceValue::stream_v1_from_ring_buffer(capacity as u64, n.saturating_sub(1) as u64, n as u64, std::mem::take(buffer)));
         }
         if let ResourceValue::Record{field_types,fields}=&self.value.0 {
+            if self.value.0.is_untyped_pack() {return Ok(self.value.take());}
             if !field_types.keys().eq(fields.keys()){return Err(Failure::InvalidInput);}
             let mut pending=field_types.values().collect::<Vec<_>>();let mut resolved_nominal=false;
             while let Some(kind)=pending.pop(){match kind {
@@ -352,7 +353,7 @@ impl<'a> Reader<'a> {
     fn next_value_field(&mut self, frame: &mut ValueFrame, budget: &mut ValueDecodeBudget) -> Result<(), Failure> {
         let ResourceValue::Record { field_types, fields } = &frame.value.0 else { unreachable!("record frame") };
         let name = self.text()?;
-        if name.is_empty() || !field_types.contains_key(name) || fields.last_key_value().is_some_and(|(previous, _)| previous.as_str() >= name) {
+        if name.is_empty() || !field_types.is_empty() && !field_types.contains_key(name) || fields.last_key_value().is_some_and(|(previous, _)| previous.as_str() >= name) {
             return Err(Failure::InvalidInput);
         }
         budget.charge(name.len().checked_mul(2).and_then(|n| n.checked_add(64)).ok_or(Failure::LimitExceeded)?)?;
@@ -597,7 +598,8 @@ impl<'a> Reader<'a> {
                     }
                     0x0a => {
                         let ResourceValue::Record { field_types, .. } = &frame.value.0 else { unreachable!() };
-                        if n != field_types.len() { return Err(Failure::InvalidInput); }
+                        // An empty table is a 묶음 written without a 묶음씨.
+                        if n != field_types.len() && !field_types.is_empty() { return Err(Failure::InvalidInput); }
                         if n != 0 { self.next_value_field(&mut frame, budget)?; }
                     }
                     0x0f => {

@@ -569,6 +569,15 @@ fn connect_modules(
         let imports = &directives[module].imports;
         if imports.is_empty() { continue; }
         for path in &graph.module_sources[module] {
+            // 별칭과 같은 이름을 이 파일이 정하면 `별칭.이름`이 어느 쪽인지 정해지지
+            // 않는다. 남의 값을 읽거나 고치지 않도록 돌리기 전에 거부한다.
+            if let Some(facts) = facts_by_path.get(path) {
+                if let Some(import) = imports.iter().find(|row|
+                    facts.readable_locals.contains(&row.alias) || facts.globals.contains(&row.alias)) {
+                    return Err(LocalProjectError::with_path("E_IMPORT_ALIAS_DUPLICATE", path, format!(
+                        "쓰임 별칭 `{}`와 같은 이름을 이 파일에서 정했습니다. 별칭이나 이름 가운데 하나를 바꾸세요", import.alias)));
+                }
+            }
             let mut uses = Vec::new();
             for request in collect_alias_symbol_requests_selected(&texts[path], j1)? {
                 let Some(import) = imports.iter().find(|row| row.alias == request.alias) else { continue };
@@ -804,14 +813,18 @@ fn connect_modules(
     }
     let mut resolved_start_definition = graph.start_definition.clone();
     if let Some(start_name) = &graph.start_definition {
-        // Root names retain authored bytes. Reuse the lexical normalization
-        // of the actual module definition; never add generated call aliases.
+        // A definition named with an alias word keeps its authored spelling, so
+        // the written name wins. Only a name without such a definition reuses
+        // the lexical normalization; never add generated call aliases.
         let dialect = ddonirang_lang::dialect::DialectConfig::from_source(&texts[&graph.entry_path]);
-        let canonical_start = if j1.is_none() { dialect.canonicalize_keyword(start_name).unwrap_or(start_name) } else { start_name };
         let module = graph.module_paths.iter().find(|(_, head)| **head == graph.entry_path).map(|(name, _)| name).unwrap();
-        let matches = graph.module_sources[module].iter().filter_map(|path| programs.get(path)).flat_map(|program| program.items.iter())
-            .filter_map(|item| { let TopLevelItem::SeedDef(seed) = item; (seed.canonical_name == canonical_start).then_some(seed) })
+        let defined = |name: &str| graph.module_sources[module].iter().filter_map(|path| programs.get(path)).flat_map(|program| program.items.iter())
+            .filter_map(|item| { let TopLevelItem::SeedDef(seed) = item; (seed.canonical_name == name).then_some(seed) })
             .collect::<Vec<_>>();
+        let mut matches = defined(start_name);
+        if matches.is_empty() && j1.is_none() {
+            if let Some(canonical) = dialect.canonicalize_keyword(start_name) { matches = defined(canonical); }
+        }
         let selected = match matches.as_slice() {
             [seed] if seed.seed_kind == ddonirang_lang::SeedKind::Umjikssi
                 && seed.params.is_empty() && seed.body.is_some() => Ok(*seed),

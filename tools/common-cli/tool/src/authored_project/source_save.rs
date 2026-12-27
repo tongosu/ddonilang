@@ -192,7 +192,7 @@ pub(super) fn run_first_callable_product(raw:&str)->Result<String,String>{
     let path=&owned.project().source_snapshot.entry_path;
     let file=owned.project().source_snapshot.files.iter().find(|f|&f.path==path).ok_or("E_DDL_CONSUMER_SOURCE_REQUIRED")?;
     let program=crate::ddn_runtime::DdnProgram::from_first_callable_authored_source(&file.text,path,first.clone())?;
-    let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:Vec::new(),net_events:Vec::new(),frame_source:ddonirang_core::InputSource::Person,rng_seed:0};
+    let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:Vec::new(),net_events:Vec::new(),frame_source:ddonirang_core::InputSource::Person,rng_seed:ddonirang_core::deterministic_mix::tick_seed(0,0)};
     let result=crate::ddn_runtime::DdnRunner::new(program,owned.sources().entry_declaration().name()).run_update(&ddonirang_core::NuriWorld::new(),&input,&std::collections::HashMap::new()).map_err(|e|e.to_string())?;
     serde_json::to_string(&serde_json::json!({"output_log_texts":result.display_outputs.iter().map(|o|o.text.clone()).collect::<Vec<_>>(),
         "source_start_identity_hex":hex::encode(owned.definition_identity().as_bytes()),"original_binding":first.saved_dependency_material()?,"source_only":true})).map_err(|_|"E_MULTILANG_RESULT_ENCODING".into())
@@ -833,7 +833,7 @@ fn consumer(text:&str)->ProjectArtifact{
         let source = snapshot.files.iter_mut().find(|file| file.path == "함수.ddn").unwrap();
         source.text = source.text.replace(
             "(p:나눔수~에, q:나눔수~을) F:나눔수:셈씨 := { F <- p + q. }.",
-            "(p:수~에, q:수~을) F:수:셈씨 := { F <- p / q. }.",
+            "(p:바른수~에, q:바른수~을) F:바른수:셈씨 := { F <- p - q. }.",
         );
         let main = snapshot.files.iter_mut().find(|file| file.path == "main.ddn").unwrap();
         main.text = main.text.replace("q=(3,1) 나눔수, p=(12,1) 나눔수", "q=3, p=12");
@@ -844,7 +844,7 @@ fn consumer(text:&str)->ProjectArtifact{
         surfaces[0].pins[0].1 = "が".into();
         let ddl = DDL.replace(
             "(金額:有理数~に, 税額:有理数~を) F:有理数:",
-            "(が:수~に, 税額:수~を) 刻秒換算:수:",
+            "(が:바른수~に, 税額:바른수~を) 刻秒換算:바른수:",
         );
         let issue = |text: &str| provider.produce_public_callable_ddl(
             &module(&provider), surfaces.clone(), text, "関数.ddl",
@@ -852,9 +852,9 @@ fn consumer(text:&str)->ProjectArtifact{
         let restored = PublicCallablePublicDdl::restore_recorded_original(
             issue(&ddl).unwrap().recorded_original_material().unwrap(),
         ).unwrap();
-        let err = issue(&ddl.replace("刻秒換算:수:", "刻秒換算:有理数:")).err().unwrap();
+        let err = issue(&ddl.replace("刻秒換算:바른수:", "刻秒換算:有理数:")).err().unwrap();
         assert!(err.contains("E_DDL_PUBLIC_RESULT_TYPE"), "{err}");
-        let err = issue(&ddl.replace("税額:수", "税額:셈수")).err().unwrap();
+        let err = issue(&ddl.replace("税額:바른수", "税額:셈수")).err().unwrap();
         assert!(err.contains("E_DDL_PUBLIC_PIN_OWNER"), "{err}");
 
         let call = CALL.replace(
@@ -876,7 +876,7 @@ fn consumer(text:&str)->ProjectArtifact{
             &ddonirang_core::NuriWorld::new(), &input, &std::collections::HashMap::new(),
         ).unwrap();
         let output = result.display_outputs.iter().map(|row| row.text.as_str()).collect::<Vec<_>>();
-        assert_eq!(output, ["4", "8/1"]);
+        assert_eq!(output, ["9", "8/1"]);
     }
     #[test]
     fn r27_recorded_original_keeps_big_integer_identity() {
@@ -1353,7 +1353,7 @@ fn run_public_source_with_diagnostic(
     let artifact=owned.sources().public_callable_artifact().ok_or("E_DDL_V4_RECORDED_CONTEXT_REQUIRED")?;
     let path=artifact.consumer_path();let file=artifact.source_snapshot.files.iter().find(|f|f.path==path).ok_or("E_DDL_CONSUMER_SOURCE_REQUIRED")?;
     let program=crate::ddn_runtime::DdnProgram::from_public_callable_authored_source(&file.text,path,public.clone())?;
-    let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:vec![],net_events:vec![],frame_source:ddonirang_core::InputSource::Person,rng_seed:0};
+    let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:vec![],net_events:vec![],frame_source:ddonirang_core::InputSource::Person,rng_seed:ddonirang_core::deterministic_mix::tick_seed(0,0)};
     let result = crate::ddn_runtime::DdnRunner::new(program, owned.sources().entry_declaration().name())
         .run_update_diagnostic(&ddonirang_core::NuriWorld::new(), &input, &std::collections::HashMap::new())
         .map_err(|error| {

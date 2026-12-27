@@ -61,6 +61,7 @@ impl ReadOnlyGeneralReplayV1{
         restore_general_original_work(field(16)?,&mut runner).map_err(rejected)?;
         let contract=encode_execution_contract_supply(&owned,&runner).map_err(rejected)?;
         let zero=encode_general_boundary_supplies(&owned,&runner,&[],base,0).map_err(rejected)?;
+        if rng_supply_is_previous_edition(field(14)?) {return Err("E_GENERAL_REPLAY_INITIAL_CONTRACT: 난수를 정하는 방법이 다른 이전 판에서 만든 기록입니다. 다시 계산하지 않았습니다. 그 기록을 만든 판에서 열어 주세요".into());}
         if field(12)?!=contract||field(13)?!=encode_general_processed_inputs(&[],0,base).map_err(rejected)?
             ||field(14)?!=zero[0]||field(15)?!=zero[1]||field(16)?!=zero[2]{return Err("E_GENERAL_REPLAY_INITIAL_CONTRACT".into());}
         let mut input_contract=vec![3];input_contract.extend_from_slice(&contract);
@@ -82,7 +83,7 @@ impl ReadOnlyGeneralReplayV1{
         receipts.try_reserve_exact(expected_receipts.len()).map_err(|_|"E_GENERAL_REPLAY_LIMIT")?;
         for (index,(snapshot,receipt)) in snapshots.iter().zip(&expected_receipts).enumerate(){
             let input=crate::input_receipt::parse_receipt_snapshot(receipt)?;
-            if crate::input_receipt::snapshot_value(&input)!=*snapshot||input.tick_id!=index as u64||input.rng_seed!=base^input.tick_id{
+            if crate::input_receipt::snapshot_value(&input)!=*snapshot||input.tick_id!=index as u64||input.rng_seed!=ddonirang_core::deterministic_mix::tick_seed(base,input.tick_id){
                 return Err("E_GENERAL_REPLAY_INPUT_BINDING".into());
             }
             let output=runner.run_update_diagnostic_with_control_edges(world.world(),&input,&defaults,None,None)

@@ -1,5 +1,6 @@
 //! Exact numeric values and factor routes; unchanged implementations.
 use ddonirang_core::{UnitDim, saved_rational::ExactDisplayIntent};
+use num_traits::Signed;
 use super::{
     Integer,
     BTreeMap,
@@ -90,14 +91,23 @@ pub(super) fn numeric_pack_kind(value: &Value) -> Option<&str> {
     (kind != NUMERIC_KIND_RATIONAL).then_some(kind.as_str())
 }
 
+/// Divides before narrowing, so a large numerator or denominator is never cut
+/// on its own. The quotient truncates like `Fixed64`'s own division.
+pub(super) fn ratio_to_fixed64(ratio: &BigRational) -> Option<Fixed64> {
+    ((ratio.numer() << Fixed64::FRAC_BITS as usize) / ratio.denom()).to_i64().map(Fixed64::from_raw_i64)
+}
+
 pub(super) fn numeric_pack_approx(value: &Value) -> Option<Fixed64> {
     if let Value::Rational(value) = value {
-        return Some(Fixed64::from_i64(value.ratio().numer().to_i64()?) / Fixed64::from_i64(value.ratio().denom().to_i64()?));
+        return ratio_to_fixed64(value.ratio());
     }
     let Value::Pack(fields) = value else {
         return None;
     };
     match fields.get(NUMERIC_PACK_APPROX_KEY) {
+        // The stored approximation stops at the end of the range, so there it
+        // no longer stands for the exact number beside it.
+        Some(Value::Fixed64(Fixed64::MAX | Fixed64::MIN)) => None,
         Some(Value::Fixed64(v)) => Some(*v),
         Some(Value::Unit(unit)) if unit.is_dimensionless() => Some(unit.value),
         _ => None,
@@ -110,8 +120,11 @@ pub(super) fn value_to_fixed64_coerce(value: &Value) -> Result<Fixed64, EvalErro
         Value::Unit(unit) if unit.is_dimensionless() => Ok(unit.value),
         Value::String(text) => Fixed64::parse_decimal(text)
             .ok_or_else(|| EvalError::from("수치 값이 필요합니다".to_string())),
-        _ => numeric_pack_approx(value)
-            .ok_or_else(|| EvalError::from("수치 값이 필요합니다".to_string())),
+        _ => match numeric_pack_approx(value) {
+            Some(value) => Ok(value),
+            None if exact_numeric_from_value(value)?.is_some() => Err(ddonirang_core::ArithmeticFaultKind::Overflow.into()),
+            None => Err("수치 값이 필요합니다".to_string().into()),
+        },
     }
 }
 
@@ -350,7 +363,89 @@ fn is_probable_prime_bigint(n: &BigInt) -> bool {
         }
         return false;
     }
-    true
+    // Known composites pass all twelve bases, such as 399165290221 * 798330580441.
+    is_strong_lucas_probable_prime(n)
+}
+
+/// Jacobi symbol of `a` over a positive odd `n`.
+fn jacobi_symbol(a: &BigInt, n: &BigInt) -> i32 {
+    let mut a = a.mod_floor(n);
+    let mut n = n.clone();
+    let low_bits = |value: &BigInt| value.iter_u32_digits().next().unwrap_or(0);
+    let mut sign = 1;
+    while !a.is_zero() {
+        while a.is_even() {
+            a >>= 1;
+            if matches!(low_bits(&n) % 8, 3 | 5) {
+                sign = -sign;
+            }
+        }
+        std::mem::swap(&mut a, &mut n);
+        if low_bits(&a) % 4 == 3 && low_bits(&n) % 4 == 3 {
+            sign = -sign;
+        }
+        a = a.mod_floor(&n);
+    }
+    if n == BigInt::from(1u8) { sign } else { 0 }
+}
+
+/// Strong Lucas test with Selfridge's parameters, for an odd `n` above 101.
+fn is_strong_lucas_probable_prime(n: &BigInt) -> bool {
+    let root = n.sqrt();
+    if &root * &root == *n {
+        // No parameter exists for a square.
+        return false;
+    }
+    let mut d_param = 5i64;
+    loop {
+        match jacobi_symbol(&BigInt::from(d_param), n) {
+            -1 => break,
+            0 if &BigInt::from(d_param.abs()) < n => return false,
+            _ => d_param = if d_param > 0 { -(d_param + 2) } else { -(d_param - 2) },
+        }
+    }
+    let q_param = BigInt::from((1 - d_param) / 4);
+    let d_param = BigInt::from(d_param);
+    let mut odd: BigInt = n + 1;
+    let mut twos = 0u32;
+    while odd.is_even() {
+        odd >>= 1;
+        twos += 1;
+    }
+    let halve = |value: BigInt| {
+        let value = value.mod_floor(n);
+        (if value.is_even() { value } else { value + n }) >> 1
+    };
+    let double_index = |v: &BigInt, q_power: &BigInt| -> BigInt {
+        let squared: BigInt = v * v;
+        let twice: BigInt = q_power * 2;
+        (squared - twice).mod_floor(n)
+    };
+    let mut u = BigInt::from(1u8);
+    let mut v = BigInt::from(1u8);
+    let mut q_power = q_param.mod_floor(n);
+    for bit in odd.to_str_radix(2).bytes().skip(1) {
+        u = (&u * &v).mod_floor(n);
+        v = double_index(&v, &q_power);
+        q_power = (&q_power * &q_power).mod_floor(n);
+        if bit == b'1' {
+            let next_u = halve(&u + &v);
+            v = halve(&d_param * &u + &v);
+            u = next_u;
+            q_power = (&q_power * &q_param).mod_floor(n);
+        }
+    }
+    if u.is_zero() || v.is_zero() {
+        return true;
+    }
+    for _ in 1..twos {
+        v = double_index(&v, &q_power);
+        if v.is_zero() {
+            return true;
+        }
+        q_power = (&q_power * &q_power).mod_floor(n);
+    }
+    false
 }
 
 fn pollard_rho_step(x: &BigInt, c: &BigInt, modulus: &BigInt) -> BigInt {
@@ -798,6 +893,86 @@ impl ExactNumeric {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExactClass { Integer, Rational, Unit, Binary64 }
+
+impl ExactClass {
+    /// The same admission as ordinary arithmetic: 셈수 joins only 셈수 and 바른수.
+    fn joined(self, other: Self) -> Result<Self, EvalError> {
+        use ExactClass::*;
+        Ok(match (self, other) {
+            (Integer, class) | (class, Integer) => class,
+            (Binary64, Binary64) => Binary64,
+            (Binary64, _) | (_, Binary64) => return Err(numeric_type_mix()),
+            (Unit, _) | (_, Unit) => Unit,
+            (Rational, Rational) => Rational,
+        })
+    }
+
+    fn join(operands: &[ExactOperand]) -> Result<Self, EvalError> {
+        operands.iter().try_fold(Self::Integer, |class, operand| class.joined(operand.class))
+    }
+
+    fn value(self, value: BigRational, dim: UnitDim) -> Result<Value, EvalError> {
+        Ok(match self {
+            Self::Integer => make_integer_value(&value.to_integer()),
+            Self::Rational => make_rational_pack_from_big_rational(&value),
+            Self::Unit => Value::ExactUnit(ddonirang_core::exact_unit::ExactUnitValue::from_canonical(value, dim)
+                .map_err(super::numeric_analysis::exact_unit_error)?),
+            Self::Binary64 => Value::Binary64(binary64_result(&value, dim)?),
+        })
+    }
+}
+
+struct ExactOperand { value: BigRational, dim: UnitDim, class: ExactClass }
+
+impl ExactOperand {
+    fn read(value: &Value) -> Result<Self, EvalError> {
+        let (value, dim, class) = match value {
+            Value::Fixed64(number) if number.frac_part() == 0 =>
+                (BigRational::from_integer(BigInt::from(number.int_part())), UnitDim::NONE, ExactClass::Integer),
+            Value::Integer(number) => (number.ratio().clone(), UnitDim::NONE, ExactClass::Integer),
+            Value::Rational(number) => (number.ratio().clone(), UnitDim::NONE, ExactClass::Rational),
+            Value::ExactUnit(number) => (number.magnitude().clone(), number.dim(), ExactClass::Unit),
+            Value::Binary64(number) => (number.exact_ratio(), number.dim(), ExactClass::Binary64),
+            Value::Fixed64(_) | Value::Unit(_) => return Err(numeric_type_mix()),
+            _ => return Err("수치가 필요합니다".to_string().into()),
+        };
+        Ok(Self { value, dim, class })
+    }
+
+    fn require_dimensionless(&self) -> Result<(), EvalError> {
+        if self.dim.is_dimensionless() { return Ok(()); }
+        Err(unit_error(UnitError::DimensionMismatch { left: self.dim, right: UnitDim::NONE }))
+    }
+}
+
+fn has_new_numeric_carrier(values: &[Value]) -> bool {
+    values.iter().any(|value| matches!(value,
+        Value::Integer(_) | Value::Rational(_) | Value::ExactUnit(_) | Value::Binary64(_)))
+}
+
+fn numeric_type_mix() -> EvalError {
+    EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
+        message: "값을 같은 수의 씨로 맞춰 주세요. 필요한 경우 셈수로 또는 나눔수로를 명시하세요.".into() }
+}
+
+/// The legacy carrier's exact value, rounded once to 셈수.
+pub(super) fn fixed_to_binary64(value: Fixed64, dim: UnitDim) -> Result<ddonirang_core::binary64::Binary64Value, EvalError> {
+    ddonirang_core::binary64::Binary64Value::from_exact(&ExactNumeric::from_fixed64(value).value, dim)
+        .map_err(EvalError::Binary64Conversion)
+}
+
+fn binary64_result(value: &BigRational, dim: UnitDim) -> Result<ddonirang_core::binary64::Binary64Value, EvalError> {
+    ddonirang_core::binary64::Binary64Value::from_arithmetic(value, dim)
+        .map_err(|_| EvalError::Binary64Arithmetic(ddonirang_core::binary64::Binary64ArithmeticError::Overflow))
+}
+
+/// No value lies between a lower bound and a smaller upper bound.
+pub(super) fn reversed_clamp_bounds() -> EvalError {
+    "범위에맞추기의 아래 끝이 위 끝보다 큽니다. 아래 끝을 먼저, 위 끝을 뒤에 적으세요".to_string().into()
+}
+
 impl EvalContext<'_> {
     /// The established fixed-point lane owns its original fast path. New
     /// numeric carriers select an existing value without rounding or
@@ -805,6 +980,23 @@ impl EvalContext<'_> {
     pub(super) fn ordered_number_selection(&self, name: &str, args: &[Value]) -> Result<Option<Value>, EvalError> {
         use ddonirang_core::UnitDim;
         use ddonirang_lang::stdlib::builtin_registry as builtin;
+        if args.iter().any(|value| matches!(value, Value::ExactNumber(number) if number.dim().is_dimensionless()))
+            && args.iter().any(|value| !matches!(value, Value::ExactNumber(_))) {
+            let kind = ddonirang_lang::TypeRef::Named("정확수".into());
+            let exact = args.iter().map(|value| bind_declared_exact_number(value.clone(), &kind)).collect::<Result<Vec<_>, _>>()?;
+            return self.ordered_number_selection(name, &exact);
+        }
+        if args.iter().all(|value| matches!(value, Value::ExactNumber(_))) {
+            let less = |first: usize, second: usize|
+                Ok::<_, EvalError>(matches!(self.eval_exact_numeric_infix("<", &args[first], &args[second])?, Value::Bool(true)));
+            let selected = match name {
+                builtin::MIN => if less(1, 0)? { 1 } else { 0 },
+                builtin::MAX => if less(0, 1)? { 1 } else { 0 },
+                _ if less(2, 1)? => return Err(reversed_clamp_bounds()),
+                _ => if less(0, 1)? { 1 } else if less(2, 0)? { 2 } else { 0 },
+            };
+            return Ok(Some(args[selected].clone()));
+        }
         let has_large_integer = args.iter().any(|value| matches!(value, Value::Integer(_)));
         let has_new_carrier = args.iter().any(|value| matches!(value,
             Value::Integer(_) | Value::Rational(_) | Value::ExactUnit(_) | Value::Binary64(_)));
@@ -846,10 +1038,209 @@ impl EvalContext<'_> {
         let selected = match name {
             builtin::MIN => if compare(0, 1)?.is_gt() { 1 } else { 0 },
             builtin::MAX => if compare(0, 1)?.is_lt() { 1 } else { 0 },
+            builtin::CLAMP if compare(1, 2)?.is_gt() => return Err(reversed_clamp_bounds()),
             builtin::CLAMP => if compare(0, 1)?.is_lt() { 1 } else if compare(0, 2)?.is_gt() { 2 } else { 0 },
             _ => unreachable!("checked ordered selection function"),
         };
         Ok(Some(args[selected].clone()))
+    }
+
+    /// A 바른수 range with a bound beyond the small carrier or from an exact root. The whole length is
+    /// charged before any element is made.
+    pub(super) fn large_integer_range(&self, args: &[Value], include_end: bool) -> Result<Option<Value>, EvalError> {
+        if !matches!(args.len(), 2 | 3) || !args.iter().any(|value| matches!(value, Value::Integer(_) | Value::ExactNumber(_))) { return Ok(None); }
+        let mut numbers = Vec::with_capacity(3);
+        for value in args {
+            match value {
+                // An exact root such as `(9) 제곱근` is a whole number here. Others
+                // have no next element to count, so nothing is rounded silently.
+                Value::ExactNumber(number) if number.dim().is_dimensionless() => match number.number().to_rational() {
+                    Ok(ratio) if ratio.is_integer() => numbers.push(ratio.to_integer()),
+                    _ => return Err("범위의 처음과 끝에는 정수가 필요합니다. 제곱근이 정수로 떨어지지 않으면 `((10) 제곱근) 바닥`처럼 정수로 바꾸어 적으세요".to_string().into()),
+                },
+                Value::Integer(number) => numbers.push(number.ratio().to_integer()),
+                Value::Fixed64(number) if number.frac_part() == 0 => numbers.push(BigInt::from(number.int_part())),
+                _ => return Ok(None),
+            }
+        }
+        let step = numbers.get(2).cloned().unwrap_or_else(|| BigInt::from(1));
+        if step.is_zero() { return Err(EvalError::RangeZeroStep { original_span: None }); }
+        let distance = (&numbers[1] - &numbers[0]) * step.signum();
+        let stride = step.abs();
+        let length = if distance.is_negative() { BigInt::from(0) }
+            else if include_end { distance / stride + 1 }
+            else { (distance + &stride - 1) / stride };
+        let length = length.to_usize().unwrap_or(usize::MAX);
+        {
+            let mut meter = self.work_cost.borrow_mut();
+            meter.preflight_exact_number_memory((length as u64).saturating_mul(8))?;
+            meter.charge_element_visits(length)?;
+        }
+        let mut items = Vec::with_capacity(length);
+        let mut current = numbers[0].clone();
+        for _ in 0..length {
+            items.push(make_integer_value(&current));
+            current += &step;
+        }
+        Ok(Some(Value::List(items)))
+    }
+
+    /// Absolute value in the input's own type. `None` keeps the established
+    /// fixed-point lane for legacy carriers.
+    pub(super) fn exact_absolute(&self, source: &Value) -> Result<Option<Value>, EvalError> {
+        use ddonirang_core::exact_statistics::StatisticsError;
+        let charge = |before: &[&BigInt], after: &[&BigInt]|
+            self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after);
+        Ok(Some(match source {
+            // Only v25 has a wider whole number to hold this; older sources keep
+            // their typed overflow.
+            Value::Fixed64(value) if value.frac_part() == 0 && value.raw_i64() == i64::MIN
+                && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 =>
+                make_integer_value(&-BigInt::from(value.int_part())),
+            Value::Integer(value) => {
+                charge(&[value.ratio().numer()], &[])?;
+                make_integer_value(&value.ratio().numer().abs())
+            }
+            Value::Rational(value) => {
+                charge(&[value.ratio().numer(), value.ratio().denom()], &[])?;
+                make_rational_with_intent(&value.ratio().abs(), value.display_intent())
+            }
+            Value::ExactUnit(value) => {
+                charge(&[value.magnitude().numer(), value.magnitude().denom()], &[])?;
+                Value::ExactUnit(ddonirang_core::exact_unit::ExactUnitValue::from_canonical_with_intent(
+                    value.magnitude().abs(), value.dim(), value.saved_magnitude().display_intent(),
+                ).map_err(super::numeric_analysis::exact_unit_error)?)
+            }
+            Value::Binary64(value) => Value::Binary64(if value.bits() >> 63 == 1 { value.negate() } else { *value }),
+            Value::ExactNumber(value) => {
+                let number = value.number();
+                let negative = match (number.radical_parts(), number.to_rational()) {
+                    (Some((negative, _)), _) => negative,
+                    (None, Ok(rational)) => rational.is_negative(),
+                    // A sum such as 1 - √2 has the sign that a comparison with 0 finds.
+                    _ => number.exact_order(&ddonirang_core::exact_statistics::ExactNumber::from_rational(BigRational::from_integer(0.into())), charge)
+                        .map_err(|error| match error {
+                            StatisticsError::Resource(error) => EvalError::from(error),
+                            _ => EvalError::ExactNumeric { code: "E_EXACT_OPERATION_UNDECIDABLE",
+                                message: "현재 계산으로는 이 정확식의 부호를 결정할 수 없습니다".into() },
+                        })?.is_lt(),
+                };
+                if !negative { return Ok(Some(source.clone())); }
+                let positive = number.scale(&BigRational::from_integer((-1).into()), charge).map_err(|error| match error {
+                    StatisticsError::Resource(error) => EvalError::from(error),
+                    _ => EvalError::ExactNumeric { code: "E_EXACT_OPERATION_UNDECIDABLE",
+                        message: "현재 계산으로는 이 정확식의 연산을 결정할 수 없습니다".into() },
+                })?;
+                Value::ExactNumber(std::sync::Arc::new(
+                    ddonirang_core::exact_number::RuntimeExactNumber::from_quantity(positive, value.dim(), 64 * 1024 * 1024)
+                        .map_err(|_| EvalError::ExactNumeric { code: "E_EXACT_NUMBER_RESOURCE_LIMIT",
+                            message: "정확수 표현에 필요한 자원 한도를 넘었습니다".into() })?))
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// `start + (end - start) * t`, exact for exact inputs and rounded once for
+    /// binary64. Integers stay integers; any 나눔수 input makes a 나눔수.
+    pub(super) fn exact_linear_interpolation(&self, args: &[Value]) -> Result<Option<Value>, EvalError> {
+        if !has_new_numeric_carrier(args) { return Ok(None); }
+        let operands = args.iter().map(ExactOperand::read).collect::<Result<Vec<_>, _>>()?;
+        let [start, end, t] = operands.as_slice() else { return Ok(None); };
+        let class = ExactClass::join(&operands)?;
+        if start.dim != end.dim {
+            return Err(unit_error(UnitError::DimensionMismatch { left: end.dim, right: start.dim }));
+        }
+        t.require_dimensionless()?;
+        let value = self.interpolate(&start.value, &end.value, &t.value)?;
+        class.value(value, start.dim).map(Some)
+    }
+
+    fn interpolate(&self, start: &BigRational, end: &BigRational, t: &BigRational) -> Result<BigRational, EvalError> {
+        let mut meter = self.work_cost.borrow_mut();
+        meter.charge_bigint_rational_primitive(
+            &[start.numer(), start.denom(), end.numer(), end.denom(), t.numer(), t.denom()], &[])?;
+        let value = start + (end - start) * t;
+        meter.charge_bigint_rational_primitive(&[], &[value.numer(), value.denom()])?;
+        Ok(value)
+    }
+
+    /// Selects `start` or `end` unchanged after an exact threshold comparison.
+    pub(super) fn exact_step_interpolation(&self, args: &[Value]) -> Result<Option<Value>, EvalError> {
+        if !has_new_numeric_carrier(args) { return Ok(None); }
+        let operands = args.iter().map(ExactOperand::read).collect::<Result<Vec<_>, _>>()?;
+        let [start, end, t, threshold] = operands.as_slice() else { return Ok(None); };
+        if start.class != end.class { return Err(numeric_type_mix()); }
+        ExactClass::join(&operands[2..])?;
+        if start.dim != end.dim {
+            return Err(unit_error(UnitError::DimensionMismatch { left: start.dim, right: end.dim }));
+        }
+        t.require_dimensionless()?;
+        threshold.require_dimensionless()?;
+        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+            &[t.value.numer(), t.value.denom(), threshold.value.numer(), threshold.value.denom()], &[])?;
+        Ok(Some(args[usize::from(t.value >= threshold.value)].clone()))
+    }
+
+    /// Quantile over exact or binary64 elements. The rank is exact, so a
+    /// 나눔수 position never depends on fixed-point rounding.
+    pub(super) fn exact_quantile(&self, args: &[Value]) -> Result<Option<Value>, EvalError> {
+        let [Value::List(items), position, rest @ ..] = args else { return Ok(None); };
+        if rest.len() > 1 || !(has_new_numeric_carrier(items) || has_new_numeric_carrier(std::slice::from_ref(position))) {
+            return Ok(None);
+        }
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            self.work_cost.borrow_mut().charge_element_visits(1)?;
+            values.push((ExactOperand::read(item)?, item));
+        }
+        if let Some((first, _)) = values.first() {
+            for (item, _) in &values[1..] {
+                if item.class != first.class { return Err(numeric_type_mix()); }
+                if item.dim != first.dim {
+                    return Err(unit_error(UnitError::DimensionMismatch { left: first.dim, right: item.dim }));
+                }
+            }
+        }
+        let p = ExactOperand::read(position)?;
+        p.require_dimensionless()?;
+        if p.value.is_negative() || p.value > BigRational::from_integer(1.into()) {
+            return Err(EvalError::QuantileDomain { message: "분위수 p는 0..1 범위여야 합니다", original_span: None });
+        }
+        let mode = match rest.first() {
+            Some(mode) => super::numeric_analysis::parse_percentile_mode(mode)?,
+            None => super::numeric_analysis::PercentileMode::Linear,
+        };
+        let Some((first, _)) = values.first() else { return Ok(Some(Value::None)); };
+        let (element_class, dim) = (first.class, first.dim);
+        super::builtin_calls::sort_metered(&mut values, |a, b| Ok(a.0.value.cmp(&b.0.value)), |a, b| {
+            let mut meter = self.work_cost.borrow_mut();
+            meter.charge_element_visits(1)?;
+            meter.charge_bigint_rational_primitive(
+                &[a.0.value.numer(), a.0.value.denom(), b.0.value.numer(), b.0.value.denom()], &[]).map_err(Into::into)
+        })?;
+        let index = |value: BigInt| value.to_usize().filter(|index| *index < values.len())
+            .ok_or_else(|| EvalError::from("분위수 인덱스가 범위를 벗어났습니다".to_string()));
+        match mode {
+            super::numeric_analysis::PercentileMode::NearestRank => {
+                let rank = &p.value * BigRational::from_integer(BigInt::from(values.len()));
+                // A binary64 product is rounded before the ceiling: 0.1 of ten
+                // elements is the first element, not the second.
+                let rank = if p.class == ExactClass::Binary64 {
+                    binary64_result(&rank, UnitDim::NONE)?.exact_ratio()
+                } else { rank };
+                let rank = rank.ceil().to_integer().max(BigInt::from(1));
+                Ok(Some(values[index(rank - 1)?].1.clone()))
+            }
+            super::numeric_analysis::PercentileMode::Linear => {
+                let class = element_class.joined(p.class)?;
+                let place = &p.value * BigRational::from_integer(BigInt::from(values.len() - 1));
+                let low = place.floor();
+                let base = &values[index(low.to_integer())?].0.value;
+                let next = &values[index(place.ceil().to_integer())?].0.value;
+                let value = self.interpolate(base, next, &(&place - &low))?;
+                class.value(value, dim).map(Some)
+            }
+        }
     }
 
     pub(super) fn evaluate_exact_root(&self, source: &Value) -> Result<Value, EvalError> {
@@ -860,7 +1251,7 @@ impl EvalContext<'_> {
             Value::Rational(value) => (value.ratio().clone(), UnitDim::NONE),
             Value::ExactUnit(value) => (value.magnitude().clone(), value.dim()),
             Value::ExactNumber(value) => (value.number().to_rational().map_err(|_| EvalError::ExactNumeric {
-                code: "E_EXACT_SQRT_UNDECIDABLE", message: "이 정확식의 제곱근 표현을 현재 규칙으로 결정할 수 없습니다".into(),
+                code: "E_EXACT_SQRT_UNDECIDABLE", message: "제곱근이 든 정확한 수에 다시 제곱근을 씌울 수 없습니다. 근삿값으로 이어 가려면 `(값 셈수로)`를 쓰고, 이름의 처음 값도 `(2) 셈수로`처럼 적으세요".into(),
             })?, value.dim()),
             Value::Fixed64(value) if value.frac_part() == 0 =>
                 (BigRational::from_integer(BigInt::from(value.int_part())), UnitDim::NONE),
@@ -923,19 +1314,37 @@ impl EvalContext<'_> {
             if left_dim != right_dim { return Err(EvalError::UnitMismatch { left: left_dim, right: right_dim, legacy_span: None }); }
             left_dim
         };
-        if matches!(op, "==" | "!=") {
-            let equal = a.checked_equal(&b).ok_or_else(|| EvalError::ExactNumeric {
-                code: "E_EXACT_COMPARISON_UNDECIDABLE", message: "현재 계산으로는 두 정확식이 같은지 판정할 수 없습니다".into(),
-            })?;
-            return Ok(Value::Bool(if op == "==" { equal } else { !equal }));
-        }
         let charge = |before: &[&BigInt], after: &[&BigInt]|
             self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after);
+        if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
+            // The two single-root forms compare as they always did.
+            let order = match a.checked_equal(&b) {
+                Some(equal) if matches!(op, "==" | "!=") => return Ok(Value::Bool(equal == (op == "=="))),
+                _ => a.exact_order(&b, charge).map_err(|error| match error {
+                    StatisticsError::Resource(error) => error.into(),
+                    _ => EvalError::ExactNumeric { code: "E_EXACT_COMPARISON_UNDECIDABLE",
+                        message: "두 정확식이 너무 가까워 현재 계산으로는 견줄 수 없습니다".into() },
+                })?,
+            };
+            return Ok(Value::Bool(match op {
+                "==" => order.is_eq(), "!=" => order.is_ne(), "<" => order.is_lt(),
+                "<=" => order.is_le(), ">" => order.is_gt(), _ => order.is_ge(),
+            }));
+        }
         let result = match op {
             "+" => a.add(&b, charge),
             "-" => b.scale(&BigRational::from_integer((-1).into()), charge).and_then(|negated| a.add(&negated, charge)),
             "*" => a.multiply(&b, charge),
             "/" => a.divide(&b, charge),
+            // a - b * trunc(a / b): the sign follows the left side, as for the other numbers.
+            "%" => a.divide(&b, charge).and_then(|quotient| {
+                let side = |ratio: &BigRational| ratio.trunc();
+                let whole = match quotient.to_rational() {
+                    Ok(ratio) => ratio.trunc(),
+                    Err(_) => quotient.grid_representative(side, charge)?.trunc(),
+                };
+                a.add(&b.scale(&-whole, charge)?, charge)
+            }),
             _ => Err(StatisticsError::UndecidableOperation),
         }.map_err(|error| match error {
             StatisticsError::Resource(error) => error.into(),
@@ -972,6 +1381,16 @@ impl EvalContext<'_> {
         use ddonirang_core::binary64::Binary64Value;
         use ddonirang_core::exact_unit::ExactUnitValue;
         let (ratio, dim) = match source {
+            Value::ExactNumber(value) if to_binary64 => {
+                let bits = value.number().nearest_binary64_bits(|before, after|
+                    self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after))
+                    .map_err(|error| match error {
+                        ddonirang_core::exact_statistics::StatisticsError::Resource(error) => error.into(),
+                        _ => EvalError::ExactNumeric { code: "E_EXACT_OPERATION_UNDECIDABLE",
+                            message: "현재 계산으로는 이 정확식을 셈수로 바꿀 수 없습니다".into() },
+                    })?.map_err(EvalError::Binary64Conversion)?;
+                return Binary64Value::from_bits(bits, value.dim()).map(Value::Binary64).map_err(EvalError::Binary64Conversion);
+            }
             Value::ExactNumber(value) if !to_binary64 => (value.number().to_rational().map_err(|error| EvalError::ExactNumeric { code: error.code(), message: error.message().into() })?, value.dim()),
             Value::Binary64(value) if to_binary64 => return Ok(Value::Binary64(*value)),
             Value::Binary64(value) => (value.exact_ratio(), value.dim()),
@@ -1018,6 +1437,33 @@ impl EvalContext<'_> {
         };
         self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[], &[&result])?;
         Ok(make_integer_value(&result))
+    }
+
+    /// A whole power of a value that may hold square roots.
+    pub(super) fn eval_exact_number_power(&self, base: &Value, exponent: i64) -> Result<Value, EvalError> {
+        let one = make_integer_value(&BigInt::from(1));
+        if exponent == 0 {
+            if matches!(self.eval_exact_numeric_infix("==", base, &make_integer_value(&BigInt::from(0)))?, Value::Bool(true)) {
+                return Err("0의 0제곱은 정의되지 않습니다".to_owned().into());
+            }
+            // The kind of a power is the kind of its base.
+            return self.eval_exact_numeric_infix("/", base, base);
+        }
+        let mut factor = if exponent < 0 { self.eval_exact_numeric_infix("/", &one, base)? } else { base.clone() };
+        let mut remaining = exponent.unsigned_abs();
+        let mut result: Option<Value> = None;
+        loop {
+            if remaining & 1 == 1 {
+                result = Some(match result {
+                    Some(value) => self.eval_exact_numeric_infix("*", &value, &factor)?,
+                    None => factor.clone(),
+                });
+            }
+            remaining >>= 1;
+            if remaining == 0 { break; }
+            factor = self.eval_exact_numeric_infix("*", &factor, &factor)?;
+        }
+        Ok(result.expect("nonzero exponent"))
     }
 
     pub(super) fn eval_exact_rational_power(
@@ -1330,4 +1776,61 @@ pub(super) fn binary64_transcendental(
     };
     Binary64Value::from_bits(result.to_bits(), UnitDim::NONE)
         .map_err(|_| EvalError::Binary64Arithmetic(Binary64ArithmeticError::Overflow))
+}
+
+#[cfg(test)]
+mod approximation_tests {
+    use super::*;
+
+    #[test]
+    fn large_exact_numbers_are_divided_before_narrowing_and_never_cut() {
+        let ratio = |numer: i64, denom: i64| make_rational_with_intent(
+            &BigRational::new(numer.into(), denom.into()), ExactDisplayIntent::Neutral);
+        assert_eq!(numeric_pack_approx(&ratio(1, 3)), Some(Fixed64::from_i64(1) / Fixed64::from_i64(3)));
+        assert_eq!(numeric_pack_approx(&ratio(-7, 2)), Some(Fixed64::from_i64(-7) / Fixed64::from_i64(2)));
+        assert_eq!(numeric_pack_approx(&ratio(5_000_000_000, 1_000_000_001)).map(Fixed64::int_part), Some(4));
+        assert_eq!(numeric_pack_approx(&ratio(50_000_000_001, 10)), None);
+        assert_eq!(numeric_pack_approx(&make_big_int_pack_from_bigint(&12.into())), Some(Fixed64::from_i64(12)));
+        for large in [5_000_000_000_i64, -5_000_000_000] {
+            assert_eq!(numeric_pack_approx(&make_big_int_pack_from_bigint(&large.into())), None);
+        }
+        for value in [ratio(50_000_000_001, 10), make_integer_value(&5_000_000_000_i64.into())] {
+            assert!(matches!(value_to_fixed64_coerce(&value), Err(EvalError::ArithmeticFault(ddonirang_core::ArithmeticFaultKind::Overflow))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod probable_prime_tests {
+    use super::*;
+
+    #[test]
+    fn primality_agrees_with_a_sieve_and_rejects_known_strong_pseudoprimes() {
+        const LIMIT: usize = 100_000;
+        let mut prime = vec![true; LIMIT + 1];
+        prime[0] = false;
+        prime[1] = false;
+        for step in 2..=316 {
+            if prime[step] {
+                for multiple in (step * step..=LIMIT).step_by(step) {
+                    prime[multiple] = false;
+                }
+            }
+        }
+        for (n, expected) in prime.iter().enumerate() {
+            assert_eq!(is_probable_prime_bigint(&BigInt::from(n)), *expected, "{n}");
+        }
+        for n in (103..=LIMIT).step_by(2).filter(|n| prime[*n]) {
+            assert!(is_strong_lucas_probable_prime(&BigInt::from(n)), "{n}");
+        }
+        // Strong pseudoprimes to the first 8, 11, 12 and 13 prime bases.
+        for (left, right) in [(10_670_053_i64, 32_010_157_i64), (149_491, 747_451 * 34_233_211),
+            (399_165_290_221, 798_330_580_441), (1_287_836_182_261, 2_575_672_364_521)] {
+            assert!(!is_probable_prime_bigint(&(BigInt::from(left) * BigInt::from(right))), "{left} * {right}");
+        }
+        // Mersenne primes of 89, 127 and 521 bits, and a composite Mersenne number.
+        for (power, expected) in [(89, true), (127, true), (521, true), (101, false)] {
+            assert_eq!(is_probable_prime_bigint(&((BigInt::from(1u8) << power) - 1)), expected, "2^{power} - 1");
+        }
+    }
 }

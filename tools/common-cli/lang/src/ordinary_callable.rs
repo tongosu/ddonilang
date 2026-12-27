@@ -315,6 +315,7 @@ fn runtime_shape(type_ref: &TypeRef) -> Option<&'static str> {
     Some(match name {
         "값" => "any",
         "수" | "셈수" | "바른수" | "큰바른수" | "나눔수" | "정확수" | "곱수" => "number",
+        name if name.split_once('@').is_some_and(|(base, _)| matches!(base, "나눔수" | "바른수" | "8셈수" | "정확수")) => "number",
         "글" => "string",
         "바이트열" => "bytes",
         "참거짓" => "boolean",

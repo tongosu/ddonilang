@@ -738,6 +738,22 @@ impl DdnProgram {
                     diagnostic.span = None;
                 }
                 diagnostic.message = message.clone();
+                // The structured code already identifies these assignment errors.
+                // Keep the source position and correction, without internal parser labels.
+                for prefix in [
+                    "E_V25_DEFINITION_MIGRATION_REQUIRED: ",
+                    "E_V25_DEFINITION_BINDING_CATEGORY: ",
+                ] {
+                    if let Some(guidance) = message.strip_prefix("파싱 실패: ").and_then(|text| text.strip_prefix(prefix)) {
+                        diagnostic.message = guidance.to_owned();
+                        if let Some(cause) = diagnostic.cause.as_mut() {
+                            if let Some(text) = cause.message.strip_prefix(prefix) {
+                                cause.message = text.to_owned();
+                            }
+                        }
+                        break;
+                    }
+                }
                 if !registration_unavailable {
                     diagnostic.phase = "execution_parse";
                 }
@@ -773,11 +789,22 @@ impl DdnProgram {
             parse_with_mode(&prepared, file_path, mode)
         }
         .map_err(&mut parse_failure)?;
+        if let Some((span, message)) = program.origin.unknown_type_name() {
+            return Err(parse_failure(ddonirang_lang::ParseError { span: *span, message: message.clone() }));
+        }
         super::piecewise_calculation::verify_source_partitions(&program)
             .map_err(&mut parse_failure)?;
         let report = canonicalize(&mut program).map_err(&mut parse_failure)?;
         if v25 { top_level_decl_names = authored_top_level_decl_names(&program, &prepared); }
-        if v25 { validate_v25_known_infix_operand_types(&program)?; }
+        if v25 {
+            if let Some((span, message)) = source_validation::engine_owned_write(&program) {
+                return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
+            }
+            if let Some((span, message)) = crate::branch_names::called_inner_name(&program, &prepared, &top_level_decl_names) {
+                return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
+            }
+            validate_v25_known_infix_operand_types(&program)?;
+        }
         let mut parse_warnings: Vec<DdnParseWarning> = report
             .warnings
             .into_iter()
@@ -982,6 +1009,8 @@ impl DdnProgram {
             root_stmts,
             derived_plan,
             top_level_decl_names,
+            root_world_names: Default::default(),
+            root_branch_names: Default::default(),
             file_meta: meta_parse.meta,
             parse_warnings,
             configured_madi,
@@ -1125,6 +1154,16 @@ impl DdnProgram {
 
     pub(crate) fn canonical_program(&self) -> &CanonProgram {
         &self.program
+    }
+
+    /// Names that a branch or loop of the root body must not take as its own
+    /// first binding: lifecycle bodies and derived bindings own them.
+    pub(super) fn root_world_names(&self) -> &std::collections::BTreeSet<String> {
+        self.root_world_names.get_or_init(|| Arc::new(crate::branch_names::root_world_names(&self.program)))
+    }
+
+    pub(super) fn root_branch_names(&self) -> &crate::branch_names::BranchNames {
+        self.root_branch_names.get_or_init(|| Arc::new(crate::branch_names::BranchNames::of_root(&self.program)))
     }
 
     pub(crate) fn has_top_level_declaration(&self, name: &str) -> bool {

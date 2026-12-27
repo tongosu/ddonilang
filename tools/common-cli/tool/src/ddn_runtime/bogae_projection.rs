@@ -52,6 +52,7 @@ impl<'a> EvalContext<'a> {
     ) -> Result<(), EvalError> {
         let mut draw_items = Vec::new();
         for (entry_index, entry) in entries.iter().enumerate() {
+            self.check_bogae_values(locals, entry)?;
             if let Some(mut draw_value) = self.bogae_entry_to_draw_item(locals, entry) {
                 let Value::Map(draw_item) = &mut draw_value else { continue; };
                 // A draw list is a frame-local ordered collection.  Its items
@@ -73,6 +74,28 @@ impl<'a> EvalContext<'a> {
             return Ok(());
         }
         self.set_resource("보개_그림판_목록", Value::List(draw_items))
+    }
+
+    // Defaults stand for omitted values only. A written value that cannot be
+    // read must not silently become the default position, size or colour.
+    fn check_bogae_values(&mut self, locals: &mut ValueBindings, entry: &str) -> Result<(), EvalError> {
+        const READ_NAMES: &[&str] = &[
+            "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "반지름", "크기", "size", "w", "너비", "h", "높이",
+            "색", "선색", "글색", "채움색", "채움", "stroke", "color", "fill", "굵기", "width", "글", "text", "내용",
+            "점들", "좌표들", "points", "층", "레이어", "layer_index", "layer", "z", "z_index",
+            "그룹", "묶음", "group_id", "group", "groupid",
+        ];
+        let Some(shape) = parse_bogae_shape_call(entry) else { return Ok(()); };
+        let named = shape.named.iter().filter(|(name, _)| READ_NAMES.contains(&name.as_str())).map(|(_, value)| value);
+        for token in shape.positional.iter().chain(named) {
+            if self.parse_bogae_value_token(locals, token).is_none() {
+                return Err(format!(
+                    "E_BOGAE_VALUE_UNREADABLE: 모양 '{}'의 값 '{}'을(를) 읽을 수 없습니다. 모양에는 수, 따옴표로 묶은 글, 이미 값이 있는 이름만 적습니다. 셈한 값은 먼저 이름에 담으세요",
+                    entry.trim(), token.trim()
+                ).into());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn emit_public_observation(

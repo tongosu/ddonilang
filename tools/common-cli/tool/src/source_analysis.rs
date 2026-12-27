@@ -210,6 +210,9 @@ struct StaticCallContext<'a> {
     results: BTreeMap<String, StaticType>,
     program: Option<&'a CanonProgram>,
     require_recovery_names: bool,
+    branch_names: &'a crate::branch_names::BranchNames,
+    /// Names that only a branch or loop of the root body writes.
+    inner_names: &'a crate::branch_names::InnerNames,
 }
 impl std::ops::Deref for StaticCallContext<'_> {
     type Target=BTreeMap<String, StaticType>;
@@ -350,7 +353,8 @@ fn infer_expr(
                 .get(name)
                 .cloned()
                 .map(|kind| if unknown_names_allowed && kind == StaticType::None { StaticType::Unknown } else { kind })
-                .or_else(|| (unknown_names_allowed && !call_results.require_recovery_names).then_some(StaticType::Unknown))
+                .or_else(|| (unknown_names_allowed && !call_results.require_recovery_names
+                    && !call_results.inner_names.contains_key(name)).then_some(StaticType::Unknown))
                 .ok_or_else(|| {
                     if let Some(form) = call_results.program.and_then(|program| explicit_niladic_form(program, name)) {
                         return static_error(
@@ -361,7 +365,10 @@ fn infer_expr(
                     }
                     static_error(
                         "E_CHECK_UNKNOWN_NAME",
-                        format!("정의되지 않은 이름입니다: {name}"),
+                        match call_results.inner_names.get(name) {
+                            Some(place) => format!("정의되지 않은 이름입니다: {name} ({})", crate::branch_names::advice(*place)),
+                            None => format!("정의되지 않은 이름입니다: {name}"),
+                        },
                         expr,
                     )
                 }),
@@ -774,6 +781,7 @@ fn validate_root_statements(
                 infer_expr(expr, symbols, call_results, unknown_names_allowed)?;
             }
             Stmt::If {
+                id,
                 condition,
                 then_body,
                 else_body,
@@ -798,6 +806,7 @@ fn validate_root_statements(
                     call_results,
                     unknown_names_allowed,
                 )?;
+                let mut bodies = vec![then_symbols];
                 if let Some(else_body) = else_body {
                     let mut else_symbols = symbols.clone();
                     validate_root_statements(
@@ -806,7 +815,9 @@ fn validate_root_statements(
                         call_results,
                         unknown_names_allowed,
                     )?;
+                    bodies.push(else_symbols);
                 }
+                bind_merged_names(*id, &bodies, symbols, call_results, unknown_names_allowed);
             }
             Stmt::DeclBlock { items, .. } => {
                 for item in items {
@@ -880,10 +891,12 @@ fn validate_root_statements(
                 validate_root_statements(&body.stmts, &mut nested, call_results, true)?;
             }
             Stmt::Choose {
+                id,
                 branches,
                 else_body,
                 ..
             } => {
+                let mut bodies = Vec::new();
                 for branch in branches {
                     infer_expr(
                         &branch.condition,
@@ -891,19 +904,24 @@ fn validate_root_statements(
                         call_results,
                         unknown_names_allowed,
                     )?;
+                    let mut branch_symbols = symbols.clone();
                     validate_root_statements(
                         &branch.body.stmts,
-                        &mut symbols.clone(),
+                        &mut branch_symbols,
                         call_results,
                         true,
                     )?;
+                    bodies.push(branch_symbols);
                 }
+                let mut else_symbols = symbols.clone();
                 validate_root_statements(
                     &else_body.stmts,
-                    &mut symbols.clone(),
+                    &mut else_symbols,
                     call_results,
                     true,
                 )?;
+                bodies.push(else_symbols);
+                bind_merged_names(*id, &bodies, symbols, call_results, unknown_names_allowed);
             }
             Stmt::Try { action, mode, body, .. } => {
                 infer_expr(action, symbols, call_results, unknown_names_allowed)?;
@@ -982,6 +1000,30 @@ fn validate_root_statements(
     Ok(())
 }
 
+/// A name that every normally ending branch writes with one type continues
+/// after the condition. Different known types leave it unbound.
+fn bind_merged_names(
+    condition: ddonirang_lang::NodeId, bodies: &[BTreeMap<String, StaticType>],
+    symbols: &mut BTreeMap<String, StaticType>, calls: &StaticCallContext<'_>, unknown_names_allowed: bool,
+) {
+    for name in calls.branch_names.merged(condition) {
+        if symbols.contains_key(name) { continue; }
+        let mut kinds = bodies.iter().enumerate()
+            .filter(|(branch, _)| calls.branch_names.branch_ends(condition, *branch))
+            .filter_map(|(_, body)| body.get(name));
+        let Some(first) = kinds.next() else { continue; };
+        let mut merged = first.clone();
+        let mut same = true;
+        for kind in kinds {
+            if merged == StaticType::Unknown || *kind == StaticType::Unknown { merged = StaticType::Unknown; }
+            else if !static_types_compatible(&merged, kind) { same = false; }
+        }
+        if same {
+            symbols.insert(name.clone(), if unknown_names_allowed { StaticType::Unknown } else { merged });
+        }
+    }
+}
+
 // Lifecycle bodies can bind world resources before authored root views read
 // them. Admit those names, not arbitrary unknown names or callable locals.
 // Their value/type remains runtime-checked; this does not initialize a resource.
@@ -992,6 +1034,13 @@ pub(crate) fn collect_world_bindings(
 ) {
     let mut locals = locals.clone();
     for statement in statements {
+        // `{ … }하고` runs in place, also where a value is read. `한것`,
+        // `인것`, `아닌것` and `해서` bodies must not write themselves, but a
+        // `{ … }하고` wrapped in one of their expressions does, so they are
+        // entered too; what they define stays theirs. A function value is a
+        // callable whose locals do not become names visible in a root
+        // authored view.
+        for (_, _, body) in inplace_bodies(statement) { collect_world_bindings(&body.stmts, &locals, names); }
         match statement {
             Stmt::Definition { name, .. } => { locals.insert(name.clone()); }
             Stmt::DeclBlock { items, .. } => {
@@ -1022,6 +1071,16 @@ pub(crate) fn collect_world_bindings(
                 for branch in branches { collect_world_bindings(&branch.body.stmts, &locals, names); }
                 collect_world_bindings(&else_body.stmts, &locals, names);
             }
+            // An arm of `에 따라` is a branch like `이면`: a plain write in it
+            // binds the same world name. What the arm receives stays its own.
+            Stmt::SumMatch { arms, default_body, .. } => {
+                for arm in arms {
+                    let mut nested = locals.clone();
+                    nested.extend(arm.binder.iter().map(|binder| binder.pin.clone()));
+                    collect_world_bindings(&arm.body.stmts, &nested, names);
+                }
+                if let Some(body) = default_body { collect_world_bindings(&body.stmts, &locals, names); }
+            }
             Stmt::Try { mode, body, .. } => {
                 let mut nested = locals.clone();
                 match mode {
@@ -1035,12 +1094,30 @@ pub(crate) fn collect_world_bindings(
                 if let Some(body) = then_body { collect_world_bindings(&body.stmts, &locals, names); }
                 collect_world_bindings(&else_body.stmts, &locals, names);
             }
-            // No expression/thunk/callable traversal: their locals do not
-            // become names visible in a root authored view.
-            _ => {}
+            // `식 -> 이름.` binds the name as `이름 <- 식.` does.
+            Stmt::ResultFlow { destination, .. } => {
+                if let ExprKind::Var(name) = &destination.kind {
+                    if !locals.contains(name) { names.insert(name.clone()); }
+                }
+            }
+            // A message handler binds world names; what it receives is its own.
+            Stmt::Receive { binding, body, .. } => {
+                let mut nested = locals.clone();
+                nested.extend(binding.iter().cloned());
+                collect_world_bindings(&body.stmts, &nested, names);
+            }
+            // These statements hold no body and bind no world name by a plain
+            // write. Every statement is named here on purpose: a new kind of
+            // statement must say whether its body is entered before it compiles.
+            Stmt::DerivedBinding { .. } | Stmt::SumDefinition { .. } | Stmt::Send { .. } | Stmt::Expr { .. } | Stmt::Show { .. }
+            | Stmt::Inspect { .. } | Stmt::PublicObservation { .. } | Stmt::MetaBlock { .. } | Stmt::Pragma { .. }
+            | Stmt::Finish { .. } | Stmt::Return { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}
         }
     }
 }
+
+/// The bodies in a statement's expressions that run where they stand.
+pub(crate) use ddonirang_lang::effect_blocks::{inplace_bodies, inplace_children};
 
 fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDiagnostic> {
     if let Some(span) = program.origin.name_resolution()
@@ -1063,7 +1140,13 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
             if *previous != result { *previous = StaticType::Unknown; }
         }).or_insert(result);
     }
-    let call_results=StaticCallContext {results:call_results,program:Some(program),require_recovery_names:false};
+    let branch_names = crate::branch_names::BranchNames::of_root(program);
+    let inner_names = if program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+        crate::branch_names::root_inner_names(program, &branch_names)
+    } else { BTreeMap::new() };
+    let no_names = BTreeMap::new();
+    let call_results=StaticCallContext {results:call_results,program:Some(program),require_recovery_names:false,
+        branch_names:&branch_names,inner_names:&inner_names};
     let mut symbols = BTreeMap::new();
     // The parser relocates authored top-level setup into a tick seed. The
     // runtime executes that setup before root statements; analysis must keep
@@ -1121,6 +1204,7 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
             validate_root_statements(std::slice::from_ref(statement),&mut symbols,&call_results,false)?;
         }
     }
+    let call_results=StaticCallContext {inner_names:&no_names,..call_results};
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
         let mut local = symbols.clone();
@@ -1778,18 +1862,18 @@ mod tests {
     #[test]
     fn declared_collection_does_not_hide_known_mixed_members_as_unknown() {
         for source in [
-            "목록:(수)차림 := 차림[1,\"가\"].",
-            "목록:(수)차림 := 차림[1,2]. 목록 <- 차림[3,\"가\"].",
-            "목록:((수)차림)차림 := 차림[차림[1,\"가\"]].",
-            "목록:((수)차림)차림 := 차림[차림[1,2]]. 목록[0] <- 차림[3,\"가\"].",
+            "목록:(바른수)차림 := 차림[1,\"가\"].",
+            "목록:(바른수)차림 := 차림[1,2]. 목록 <- 차림[3,\"가\"].",
+            "목록:((바른수)차림)차림 := 차림[차림[1,\"가\"]].",
+            "목록:((바른수)차림)차림 := 차림[차림[1,2]]. 목록[0] <- 차림[3,\"가\"].",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "REJECTED", "{source}: {:?}", snapshot.diagnostics);
             assert_eq!(snapshot.diagnostics[0].code, "E_CHECK_TYPE_MISMATCH");
         }
         for source in [
-            "목록:(수)차림 := 차림[1,2]. 목록 <- 차림[3,4].",
-            "목록:((수)차림)차림 := 차림[차림[1,2]]. 목록[0] <- 차림[3,4].",
+            "목록:(바른수)차림 := 차림[1,2]. 목록 <- 차림[3,4].",
+            "목록:((바른수)차림)차림 := 차림[차림[1,2]]. 목록[0] <- 차림[3,4].",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "ACCEPTED", "{source}: {:?}", snapshot.diagnostics);
@@ -1799,13 +1883,13 @@ mod tests {
     #[test]
     fn homogeneous_collection_selection_preserves_element_type() {
         for source in [
-            "목록:(수)차림 := 차림[1,2]. 결과 := 목록[0] + \"가\".",
+            "목록:(바른수)차림 := 차림[1,2]. 결과 := 목록[0] + \"가\".",
             "목록 := 차림[\"가\",\"나\"]. 결과 := 목록[0] * 2.",
             "목록 := 차림[차림[\"가\"]]. 결과 := 목록[0][0] * 2.",
-            "(목록:(수)차림) 계산:수:셈씨 := { 계산 <- 목록[0] + \"가\". }.",
-            "목록:(수)차림 := 차림[\"가\"].",
-            "목록:(수)차림 := 차림[1,2]. 목록[0] <- \"가\".",
-            "목록:(수)차림 := 차림[1,2]. \"가\" -> 목록[0].",
+            "(목록:(바른수)차림) 계산:바른수:셈씨 := { 계산 <- 목록[0] + \"가\". }.",
+            "목록:(바른수)차림 := 차림[\"가\"].",
+            "목록:(바른수)차림 := 차림[1,2]. 목록[0] <- \"가\".",
+            "목록:(바른수)차림 := 차림[1,2]. \"가\" -> 목록[0].",
             "목록 := 차림[1,2]. 부분 := 목록[0..1]. 결과 := 부분[0] + \"가\".",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
@@ -1813,11 +1897,11 @@ mod tests {
             assert_eq!(snapshot.diagnostics[0].code, "E_CHECK_TYPE_MISMATCH");
         }
         for source in [
-            "목록:(수)차림 := 차림[1,2]. 결과 := 목록[0] + 3.",
-            "목록:(수)차림 := () 차림.",
+            "목록:(바른수)차림 := 차림[1,2]. 결과 := 목록[0] + 3.",
+            "목록:(바른수)차림 := () 차림.",
             "목록 := 차림[차림[\"가\"]]. 결과 := 목록[0][0] + \"나\".",
             "목록 := 차림[1,2]. 부분 := 목록[0..1]. 결과 := 부분[0] + 3.",
-            "목록:(수)차림 := 차림[1,2]. 목록[0] <- 3. 4 -> 목록[1].",
+            "목록:(바른수)차림 := 차림[1,2]. 목록[0] <- 3. 4 -> 목록[1].",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "ACCEPTED", "{source}: {:?}", snapshot.diagnostics);
@@ -1905,7 +1989,7 @@ mod tests {
             "결과 := (거짓 && 1).",
             "결과 := (참 || 1).",
             "계산:움직씨 := { 결과 := (거짓 그리고 1). }",
-            "계산:움직씨 := { { 참 }이면 { 결과 := (참 또는 1). }. }",
+            "계산:움직씨 := { (참)이면 { 결과 := (참 또는 1). }. }",
             "(매마디)마다 { 결과 := (거짓 그리고 1). }",
         ] {
             let snapshot = analyze_source(request(
@@ -1981,7 +2065,7 @@ mod tests {
                         func: operator.to_string(),
                     },
                 );
-                let result = infer_expr(&expr, &BTreeMap::new(), &StaticCallContext {results:BTreeMap::new(),program:None,require_recovery_names:false}, false);
+                let result = infer_expr(&expr, &BTreeMap::new(), &StaticCallContext {results:BTreeMap::new(),program:None,require_recovery_names:false,branch_names:&Default::default(),inner_names:&BTreeMap::new()}, false);
                 if accepted {
                     assert_eq!(result.unwrap(), StaticType::Bool);
                 } else {
@@ -2047,7 +2131,7 @@ mod tests {
     #[test]
     fn lifecycle_world_bindings_are_visible_without_callable_local_leaks() {
         for source in [
-            "(시작)할때 { 초기화됨 <- 0. }. (매마디)마다 { { 초기화됨 == 0 }이면 { 시간 <- 0. 초기화됨 <- 1. }. 시간 <- 시간 + 1. x <- 시간 * 2. }. x 보여주기.",
+            "(시작)할때 { 초기화됨 <- 0. }. (매마디)마다 { (초기화됨 == 0)이면 { 시간 <- 0. 초기화됨 <- 1. }. 시간 <- 시간 + 1. x <- 시간 * 2. }. x 보여주기.",
             "(시작)할때 { x <- 1. }. x 보여주기.",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
@@ -2123,7 +2207,7 @@ mod tests {
         // its declaration block into the tick seed. It is not a local name.
         for source in [
             "채비 { r:나눔수 := (6,9) 나눔수. f:곱수 := (72) 곱수. }. r 보여주기. f 보여주기.",
-            "채비 { 값:수 := 2. }. (매마디)마다 { 값 <- 값 + 1. }. 값 보여주기.",
+            "채비 { 값:바른수 := 2. }. (매마디)마다 { 값 <- 값 + 1. }. 값 보여주기.",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "ACCEPTED", "{:?}", snapshot.diagnostics);
@@ -2134,7 +2218,7 @@ mod tests {
     fn root_setup_preserves_types_and_does_not_export_callable_locals() {
         for (source, code) in [
             ("채비 { 값:글 := \"가\". }. (값 + 1) 보여주기.", "E_CHECK_TYPE_MISMATCH"),
-            ("실행:움직씨 := { 채비 { 숨김:수 := 2. }. }. 숨김 보여주기.", "E_CHECK_UNKNOWN_NAME"),
+            ("실행:움직씨 := { 채비 { 숨김:바른수 := 2. }. }. 숨김 보여주기.", "E_CHECK_UNKNOWN_NAME"),
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "REJECTED", "{:?}", snapshot.diagnostics);
@@ -2145,8 +2229,8 @@ mod tests {
     #[test]
     fn current_minimal_root_program_recognizes_runtime_builtin_values() {
         for source in [
-            "{ 참 }이면 { 100 보여주기. } 아니면 { 200 보여주기. }.",
-            "{ 거짓 }이면 { 100 보여주기. } 아니면 { 200 보여주기. }.",
+            "(참)이면 { 100 보여주기. } 아니면 { 200 보여주기. }.",
+            "(거짓)이면 { 100 보여주기. } 아니면 { 200 보여주기. }.",
             "없음 보여주기.",
         ] {
             let snapshot = analyze_source(request(
@@ -2433,7 +2517,7 @@ mod tests {
 
     #[test]
     fn p1a_v1_core_profile_accepts_definition_and_rebinding() {
-        let source = "계산:움직씨 := {\n    값:수 := 1.\n    값 <- 2.\n    값 보여주기.\n}\n";
+        let source = "계산:움직씨 := {\n    값:바른수 := 1.\n    값 <- 2.\n    값 보여주기.\n}\n";
         let snapshot = analyze_source(request(source, 101, P1A_V1_CORE_PROFILE));
         assert_eq!(snapshot.outcome, "ACCEPTED");
         assert!(snapshot.diagnostics.is_empty());

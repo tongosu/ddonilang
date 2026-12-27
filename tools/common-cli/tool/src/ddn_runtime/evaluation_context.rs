@@ -105,6 +105,80 @@ pub(super) fn decode_scope_type(saved: &ResourceValue) -> Result<TypeRef, SliceF
     output.pop().ok_or(SliceFailure::InvalidInput)
 }
 
+/// The number a key means when its stored text can take more than one form.
+fn exact_key_number(value: &Value) -> Option<BigRational> {
+    match value {
+        Value::Fixed64(value) if value.frac_part() == 0 => Some(BigRational::from_integer(BigInt::from(value.int_part()))),
+        Value::Integer(value) => Some(value.ratio().clone()),
+        Value::Rational(value) => Some(value.ratio().clone()),
+        Value::ExactNumber(value) if value.dim().is_dimensionless() => value.number().to_rational().ok(),
+        _ => None,
+    }
+}
+
+/// Whether `value` is a collection with such a number somewhere inside.
+fn holds_key_number(value: &Value) -> bool {
+    let mut pending = vec![(value, false)];
+    while let Some((value, inside)) = pending.pop() {
+        match value {
+            Value::List(items) | Value::Tuple(items) => pending.extend(items.iter().map(|item| (item, true))),
+            Value::Set(items) | Value::Pack(items) | Value::Record { fields: items, .. } => pending.extend(items.values().map(|item| (item, true))),
+            Value::Map(entries) => pending.extend(entries.values().flat_map(|entry| [(&entry.key, true), (&entry.value, true)])),
+            Value::SumBranch { payload, .. } => pending.extend(payload.iter().map(|(_, item)| (item, true))),
+            Value::Fixed64(_) | Value::Integer(_) | Value::Rational(_) | Value::ExactNumber(_) if inside => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The collection keys of one 짝맞춤 or 모음, grouped so that building it does
+/// not compare every pair of keys. A group only narrows the search.
+#[derive(Default)]
+pub(super) struct NumberKeyIndex(Option<BTreeMap<u64, Vec<String>>>);
+
+/// Equal for any two keys `same_collection_key` accepts, and the number of
+/// values visited. The items of a 모음 or 짝맞춤 count without their order.
+fn number_key_group(value: &Value, text: fn(&Value) -> String) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    fn mix(path: u64, part: impl Hash) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut hasher);
+        part.hash(&mut hasher);
+        hasher.finish()
+    }
+    let (mut group, mut visits) = (0u64, 0usize);
+    let mut pending = vec![(value, 0u64)];
+    while let Some((value, path)) = pending.pop() {
+        visits += 1;
+        match value {
+            Value::List(items) | Value::Tuple(items) => {
+                group = group.wrapping_add(mix(path, items.len() as u64));
+                pending.extend(items.iter().enumerate().map(|(index, item)| (item, mix(path, index as u64))));
+            }
+            Value::Pack(items) | Value::Record { fields: items, .. } =>
+                pending.extend(items.iter().map(|(name, item)| (item, mix(path, name)))),
+            Value::SumBranch { branch, payload, .. } => {
+                group = group.wrapping_add(mix(path, branch));
+                pending.extend(payload.iter().map(|(_, item)| (item, mix(path, 0u64))));
+            }
+            Value::Set(items) => {
+                group = group.wrapping_add(mix(path, items.len() as u64));
+                pending.extend(items.values().map(|item| (item, mix(path, 0u64))));
+            }
+            Value::Map(entries) => {
+                group = group.wrapping_add(mix(path, entries.len() as u64));
+                pending.extend(entries.values().flat_map(|entry| [(&entry.key, mix(path, 0u64)), (&entry.value, mix(path, 1u64))]));
+            }
+            _ => group = group.wrapping_add(match exact_key_number(value) {
+                Some(number) => mix(path, number),
+                None => mix(path, text(value)),
+            }),
+        }
+    }
+    (group, visits)
+}
+
 fn slice_index(value: u64) -> ResourceValue {
     ResourceValue::Bytes(ddonirang_core::bytes::ByteSequence::new(value.to_be_bytes().to_vec()))
 }
@@ -224,7 +298,7 @@ fn known_storage_producer(program: &DdnProgram, producer: NodeId) -> bool {
     use crate::numeric_constraint_plan::NumericKind;
     program.numeric_constraint_plan.as_ref().is_some_and(|plan| {
         plan.literals.get(&producer) == Some(&NumericKind::Integer)
-            || plan.position_types.get(&producer).is_some_and(|kind|
+            || plan.stored_type(&producer).is_some_and(|kind|
                 !matches!(kind, R::Named { name } if matches!(name.as_str(), "값" | "수" | "차림" | "모음" | "짝맞춤")))
     })
 }
@@ -237,7 +311,7 @@ fn storage_source_kind(program: &DdnProgram, producer: NodeId) -> Option<ddonira
     if plan.literals.get(&producer) == Some(&NumericKind::Integer) {
         return Some(R::Named { name: "바른수".into() });
     }
-    plan.position_types.get(&producer).cloned()
+    plan.stored_type(&producer).cloned()
 }
 
 fn storage_success_kind(program: &DdnProgram, source: NodeId) -> Option<ddonirang_core::platform::RecordFieldType> {
@@ -1146,6 +1220,16 @@ impl<'a> EvalContext<'a> {
         storage_producer_valid(self.program, &proof).then_some(proof)
     }
 
+    /// Whether 없음 from this `해서` stage is its answer. A callable that declares
+    /// no result has no answer, so the flow keeps the value before it.
+    pub(super) fn pipe_stage_has_answer(&self, stage: &Expr) -> bool {
+        let ExprKind::Call { func, .. } = &stage.kind else { return true; };
+        match self.program.functions.get(func) {
+            Some(seed) => seed.result_type.is_some() || matches!(seed.seed_kind, SeedKind::ValueFunc),
+            None => ddonirang_lang::stdlib::canonicalize_stdlib_alias(func) != "각각돌며",
+        }
+    }
+
     pub(super) fn call_result_storage_producer(&self, call: NodeId, result: &StorageProducer) -> Option<StorageProducer> {
         let StorageProducer::Result { definition, write, call: None, value } = result else { return None; };
         let producer = StorageProducer::Result { definition: *definition, write: *write, call: Some(call), value: value.clone() };
@@ -1154,8 +1238,7 @@ impl<'a> EvalContext<'a> {
 
     fn sequence_write_selector(&self, collection: &Value, selection: &EvaluatedIndexedSelection) -> Option<StorageRead> {
         if let (Value::Map(entries), EvaluatedIndexedSelection::Single { value, .. }) = (collection, selection) {
-            let key = map_key_canon(value);
-            return entries.contains_key(&key).then_some(StorageRead::MapKey(key));
+            return self.stored_key_name(entries, value).map(StorageRead::MapKey);
         }
         let length = match collection { Value::List(items) | Value::Tuple(items) => items.len(), _ => return None };
         let selector = match selection {
@@ -1253,8 +1336,11 @@ impl<'a> EvalContext<'a> {
         proofs: &[Option<StorageProducer>]) -> Option<StorageProducer> {
         let plan = self.program.numeric_constraint_plan.as_ref()?;
         if let Some(source) = plan.map_sources.get(&call) {
+            let mut keys: BTreeMap<String, &Value> = BTreeMap::new();
+            let mut index = NumberKeyIndex::default();
             let mut entries: BTreeMap<String, StorageMapEntry> = if source.update {
                 let Value::Map(actual) = values.first()?.as_ref()? else { return None; };
+                keys.extend(actual.iter().map(|(name, entry)| (name.clone(), &entry.key)));
                 let base = proofs.first()?.as_ref()?;
                 let StorageOwner::Proof(StorageProducer::Map { entries, selected_only: false, .. }) = resolve_storage_owner(plan, StorageOwner::Proof(base))? else { return None; };
                 if !actual.keys().eq(entries.iter().map(|entry| &entry.canonical)) { return None; }
@@ -1263,10 +1349,18 @@ impl<'a> EvalContext<'a> {
             let offset = usize::from(source.update);
             for pair in 0..source.pairs.len() {
                 let key = offset + pair * 2;
-                let canonical = map_key_canon(values.get(key)?.as_ref()?);
+                let value = values.get(key)?.as_ref()?;
+                let written = map_key_canon(value);
+                let canonical = if keys.contains_key(&written) { written.clone() } else {
+                    self.indexed_number_key(&mut index, &keys, value, |key| *key, map_key_canon).ok()?.unwrap_or_else(|| written.clone())
+                };
+                // The entry keeps the key it was first stored under. This call
+                // proves its new value, but not a key in another form.
+                let proved = canonical == written;
+                if proved { keys.entry(written).or_insert(value); }
                 let entry = StorageMapEntry {
                     canonical: canonical.clone(), call, pair, write: None,
-                    key: proofs.get(key)?.clone().map(Arc::new),
+                    key: if proved { proofs.get(key)?.clone().map(Arc::new) } else { None },
                     value: proofs.get(key + 1)?.clone().map(Arc::new),
                 };
                 entries.insert(canonical, entry);
@@ -1278,8 +1372,7 @@ impl<'a> EvalContext<'a> {
             selector: crate::numeric_constraint_plan::StorageReadSelector::MapLookup { target_slot, key_slot, .. }, ..
         }) = plan.storage_reads.get(&call) {
             let Value::Map(entries) = values.get(*target_slot)?.as_ref()? else { return None; };
-            let key = map_key_canon(values.get(*key_slot)?.as_ref()?);
-            if entries.contains_key(&key) {
+            if let Some(key) = self.stored_key_name(entries, values.get(*key_slot)?.as_ref()?) {
                 return self.read_storage_producer(call, StorageRead::MapKey(key), proofs.get(*target_slot)?.clone());
             }
         }
@@ -1373,6 +1466,12 @@ impl<'a> EvalContext<'a> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn current_call_types(&self,name:&str)->bool {
+        let floor=self.local_body_scopes.last().map(|scope|scope.type_floor)
+            .unwrap_or(self.binding_type_scopes.len()-1);
+        self.binding_type_scopes[floor..].iter().any(|scope|scope.contains_key(name))
     }
 
     pub(super) fn visible_binding_type(&self,name:&str)->Option<&(TypeRef,bool)> {
@@ -1644,10 +1743,222 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    /// RD-071 gives 수식 no equality, so it is neither a 짝맞춤 key nor a 모음
+    /// item. Its text would tell `x + 1` from `1 + x` without a word.
+    pub(super) fn refuse_formula_key(key: &Value) -> Result<(), EvalError> {
+        let mut pending = vec![key];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Formula(_) => return Err("E_VALUE_EQUALITY_UNSUPPORTED: 수식은 짝맞춤의 열쇠나 모음의 원소로 쓸 수 없습니다. 수식의 이름을 글로 적어 열쇠로 쓰고, 수식은 값에 담으세요".to_string().into()),
+                Value::List(items) | Value::Tuple(items) => pending.extend(items),
+                Value::Set(items) | Value::Pack(items) | Value::Record { fields: items, .. } => pending.extend(items.values()),
+                Value::Map(entries) => pending.extend(entries.values().flat_map(|entry| [&entry.key, &entry.value])),
+                Value::SumBranch { payload, .. } => pending.extend(payload.iter().map(|(_, item)| item)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn metered_map_key(&self, key: &Value) -> Result<String, EvalError> {
+        Self::refuse_formula_key(key)?;
         let canonical = map_key_canon(key);
         self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&canonical)?;
         Ok(canonical)
+    }
+
+    /// The stored key for `key`. `6/3 == 2`, so an entry written under one form
+    /// of a number is found by its other forms. The stored text never changes.
+    pub(super) fn metered_stored_key(&self, entries: &BTreeMap<String, MapEntry>, key: &Value) -> Result<String, EvalError> {
+        let canonical = self.metered_map_key(key)?;
+        if entries.contains_key(&canonical) { return Ok(canonical); }
+        Ok(self.same_number_key(entries, key, |entry| &entry.key, map_key_canon)?.unwrap_or(canonical))
+    }
+
+    /// The stored key a proof names. The evaluation itself charges the lookup,
+    /// so only the search for another form is charged here.
+    pub(super) fn stored_key_name(&self, entries: &BTreeMap<String, MapEntry>, key: &Value) -> Option<String> {
+        let canonical = map_key_canon(key);
+        if entries.contains_key(&canonical) { return Some(canonical); }
+        self.same_number_key(entries, key, |entry| &entry.key, map_key_canon).ok()?
+    }
+
+    /// Looks for the same exact number under its few other stored forms. A
+    /// collection holding numbers is compared with each stored key instead.
+    pub(super) fn same_number_key<T>(&self, entries: &BTreeMap<String, T>, key: &Value, stored: fn(&T) -> &Value,
+        text: fn(&Value) -> String) -> Result<Option<String>, EvalError> {
+        use ddonirang_core::exact_number::RuntimeExactNumber;
+        use ddonirang_core::exact_statistics::ExactNumber;
+        if entries.is_empty() { return Ok(None); }
+        if holds_key_number(key) {
+            for (name, entry) in entries {
+                if self.same_collection_key(key, stored(entry), text, 0)? { return Ok(Some(name.clone())); }
+            }
+            return Ok(None);
+        }
+        let Some(exact) = exact_key_number(key) else { return Ok(None); };
+        let mut forms = vec![make_rational_pack_from_big_rational(&exact)];
+        if exact.is_integer() { forms.push(make_integer_value(exact.numer())); }
+        if let Ok(number) = RuntimeExactNumber::from_quantity(ExactNumber::from_rational(exact), UnitDim::NONE, 64 * 1024 * 1024) {
+            forms.push(Value::ExactNumber(Arc::new(number)));
+        }
+        for form in &forms {
+            let form = text(form);
+            if entries.contains_key(&form) {
+                self.work_cost.borrow_mut().charge_canonical_utf8_bytes(&form)?;
+                return Ok(Some(form));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `same_number_key` for a caller that looks up many keys in `entries`. The
+    /// caller stores a key that is not found, so the index already names it.
+    pub(super) fn indexed_number_key<T>(&self, index: &mut NumberKeyIndex, entries: &BTreeMap<String, T>, key: &Value,
+        stored: fn(&T) -> &Value, text: fn(&Value) -> String) -> Result<Option<String>, EvalError> {
+        if !holds_key_number(key) { return self.same_number_key(entries, key, stored, text); }
+        let group_of = |value: &Value| -> Result<u64, EvalError> {
+            let (group, visits) = number_key_group(value, text);
+            self.work_cost.borrow_mut().charge_element_visits(visits)?;
+            Ok(group)
+        };
+        if index.0.is_none() {
+            let mut groups: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+            for (name, entry) in entries {
+                let value = stored(entry);
+                if holds_key_number(value) { groups.entry(group_of(value)?).or_default().push(name.clone()); }
+            }
+            index.0 = Some(groups);
+        }
+        let names = index.0.get_or_insert_with(BTreeMap::new).entry(group_of(key)?).or_default();
+        for name in names.iter() {
+            if let Some(entry) = entries.get(name) {
+                if self.same_collection_key(key, stored(entry), text, 0)? { return Ok(Some(name.clone())); }
+            }
+        }
+        names.push(text(key));
+        Ok(None)
+    }
+
+    /// Whether two collections hold the same numbers in the same places. Every
+    /// other leaf, 셈수 and units included, must have the same stored text.
+    fn same_collection_key(&self, left: &Value, right: &Value, text: fn(&Value) -> String, depth: usize) -> Result<bool, EvalError> {
+        // Only a 모음 or 짝맞춤 inside another one recurses.
+        const MAX_NESTED_UNORDERED: usize = 64;
+        let mut pending = vec![(left, right)];
+        while let Some((left, right)) = pending.pop() {
+            self.work_cost.borrow_mut().charge_element_visits(1)?;
+            match (left, right) {
+                (Value::Integer(left), Value::Integer(right)) => if left.integer() != right.integer() { return Ok(false); },
+                (Value::String(left), Value::String(right)) => if left != right { return Ok(false); },
+                (Value::List(left), Value::List(right)) | (Value::Tuple(left), Value::Tuple(right)) => {
+                    if left.len() != right.len() { return Ok(false); }
+                    pending.extend(left.iter().zip(right).rev());
+                }
+                (Value::Pack(left), Value::Pack(right)) => {
+                    if !left.keys().eq(right.keys()) { return Ok(false); }
+                    pending.extend(left.values().zip(right.values()).rev());
+                }
+                (Value::Record { field_types: left_types, fields: left }, Value::Record { field_types: right_types, fields: right }) => {
+                    if left_types != right_types || !left.keys().eq(right.keys()) { return Ok(false); }
+                    pending.extend(left.values().zip(right.values()).rev());
+                }
+                (Value::SumBranch { owner: left_owner, branch: left_branch, payload: left },
+                    Value::SumBranch { owner: right_owner, branch: right_branch, payload: right }) => {
+                    if left_owner != right_owner || left_branch != right_branch || left.len() != right.len() { return Ok(false); }
+                    for ((left_pin, left), (right_pin, right)) in left.iter().zip(right.iter()) {
+                        if left_pin != right_pin { return Ok(false); }
+                        pending.push((left, right));
+                    }
+                }
+                (Value::Set(left), Value::Set(right)) if depth < MAX_NESTED_UNORDERED => {
+                    if left.len() != right.len() { return Ok(false); }
+                    for item in left.values() {
+                        let mut found = false;
+                        for other in right.values() {
+                            if self.same_collection_key(item, other, text, depth + 1)? { found = true; break; }
+                        }
+                        if !found { return Ok(false); }
+                    }
+                }
+                (Value::Map(left), Value::Map(right)) if depth < MAX_NESTED_UNORDERED => {
+                    if left.len() != right.len() { return Ok(false); }
+                    for entry in left.values() {
+                        let mut found = None;
+                        for other in right.values() {
+                            if self.same_collection_key(&entry.key, &other.key, text, depth + 1)? { found = Some(other); break; }
+                        }
+                        let Some(other) = found else { return Ok(false); };
+                        pending.push((&entry.value, &other.value));
+                    }
+                }
+                _ => match (exact_key_number(left), exact_key_number(right)) {
+                    (Some(left), Some(right)) => if left != right { return Ok(false); },
+                    (None, None) => if text(left) != text(right) { return Ok(false); },
+                    _ => return Ok(false),
+                },
+            }
+        }
+        Ok(true)
+    }
+
+    /// Pairs the entries of two collections whose keys are the same numbers in
+    /// different forms. `None` leaves the ordinary comparison to decide.
+    fn same_number_entries<'v, T>(&self, left: &'v BTreeMap<String, T>, right: &'v BTreeMap<String, T>,
+        key: fn(&T) -> &Value, text: fn(&Value) -> String) -> Result<Option<Vec<(&'v T, &'v T)>>, EvalError> {
+        if left.len() != right.len() || left.keys().eq(right.keys()) { return Ok(None); }
+        let mut pairs = Vec::new();
+        let mut index = NumberKeyIndex::default();
+        for (name, entry) in left {
+            let found = match right.get(name) {
+                Some(other) => other,
+                None => match self.indexed_number_key(&mut index, right, key(entry), key, text)? {
+                    Some(name) => &right[&name],
+                    None => return Ok(None),
+                },
+            };
+            pairs.push((entry, found));
+        }
+        Ok(Some(pairs))
+    }
+
+    /// The order `<` gives two sort keys. Text keeps its own order, and numbers
+    /// that `<` cannot compare are refused instead of being sorted as text.
+    pub(super) fn sort_key_order(&self, left: &Value, right: &Value) -> Result<std::cmp::Ordering, EvalError> {
+        use std::cmp::Ordering;
+        enum Job<'v> { Pair(&'v Value, &'v Value), Length(Ordering) }
+        let plain = |value: &Value| matches!(value, Value::Fixed64(_) | Value::Unit(_));
+        let number = value_rank(&Value::Fixed64(Fixed64::ZERO));
+        let mut pending = vec![Job::Pair(left, right)];
+        while let Some(job) = pending.pop() {
+            let (left, right) = match job {
+                Job::Pair(left, right) => (left, right),
+                Job::Length(Ordering::Equal) => continue,
+                Job::Length(order) => return Ok(order),
+            };
+            let order = match (left, right) {
+                (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+                    pending.push(Job::Length(a.len().cmp(&b.len())));
+                    let shared = a.len().min(b.len());
+                    pending.extend(a[..shared].iter().zip(&b[..shared]).rev().map(|(a, b)| Job::Pair(a, b)));
+                    continue;
+                }
+                (Value::Unit(a), Value::Unit(b)) if a.dim != b.dim =>
+                    return Err(unit_error(UnitError::DimensionMismatch { left: a.dim, right: b.dim })),
+                _ if value_rank(left) != number || value_rank(right) != number || (plain(left) && plain(right)) => value_cmp(left, right),
+                (Value::Binary64(a), Value::Binary64(b)) => self.binary64_order(*a, *b)?,
+                (Value::ExactNumber(_) | Value::ExactUnit(_), _) | (_, Value::ExactNumber(_) | Value::ExactUnit(_)) => {
+                    let holds = |op: &str| Ok::<_, EvalError>(matches!(self.eval_exact_numeric_infix(op, left, right)?, Value::Bool(true)));
+                    if holds("<")? { Ordering::Less } else if holds("==")? { Ordering::Equal } else { Ordering::Greater }
+                }
+                _ => match (exact_numeric_from_value(left)?, exact_numeric_from_value(right)?) {
+                    (Some(a), Some(b)) => { self.charge_big_number_parts(&[left, right])?; exact_cmp(&a, &b) }
+                    _ => return Err("E_TYPE_MISMATCH: 정렬할 기준은 같은 씨의 수로 맞춰 주세요. 셈수와 다른 수는 함께 놓을 수 없습니다".to_string().into()),
+                },
+            };
+            if order.is_ne() { return Ok(order); }
+        }
+        Ok(Ordering::Equal)
     }
 
     pub(super) fn charge_map_entry_copies(
@@ -1668,7 +1979,7 @@ impl<'a> EvalContext<'a> {
         map: &BTreeMap<String, MapEntry>,
         key: &Value,
     ) -> Result<Value, EvalError> {
-        let canonical = self.metered_map_key(key)?;
+        let canonical = self.metered_stored_key(map, key)?;
         match map.get(&canonical) {
             Some(entry) if matches!(entry.value, Value::None) => Err(
                 "E_RUNTIME_NESTED_OPTIONAL_UNSUPPORTED: 저장된 없음과 없는 열쇠를 구별하는 선택값은 아직 지원하지 않습니다".to_string().into(),
@@ -1807,7 +2118,11 @@ impl<'a> EvalContext<'a> {
         locals
             .iter()
             .filter(|(name, value)| {
-                !caller_params.contains(name.as_str()) && self.resources.get(*name) == Some(*value)
+                // An equal value does not make a lexical name a world value.
+                !caller_params.contains(name.as_str())
+                    && !self.current_call_binds(name)
+                    && !self.sum_pattern_bindings.contains(*name)
+                    && self.resources.get(*name) == Some(*value)
             })
             .map(|(name, _)| name.clone())
             .collect()
@@ -1831,7 +2146,8 @@ impl<'a> EvalContext<'a> {
         // and meter their additional traversal through the same Rust owner.
         let scalar = |value: &Value| matches!(value,
             Value::None | Value::Bool(_) | Value::Fixed64(_) | Value::Unit(_) | Value::String(_));
-        if scalar(left) && scalar(right) {
+        if (scalar(left) && scalar(right)) || matches!((left, right),
+            (Value::Binary64(_), Value::Binary64(_)) | (Value::ExactUnit(_), Value::ExactUnit(_))) {
             return Ok(values_equal(left, right));
         }
         self.eval_exact_value_equality(left, right)
@@ -1914,6 +2230,29 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    /// 셈수, 단위 있는 수 and 정확수 inside a collection answer exactly as the
+    /// same two values do on their own. `None` leaves every other pair alone.
+    fn nested_number_equality(&self, left: &Value, right: &Value) -> Result<Option<bool>, EvalError> {
+        let number = |value: &Value| matches!(value, Value::Fixed64(_) | Value::Unit(_) | Value::Integer(_)
+            | Value::Rational(_) | Value::ExactUnit(_) | Value::Binary64(_) | Value::ExactNumber(_));
+        if !number(left) || !number(right) { return Ok(None); }
+        match (left, right) {
+            (Value::ExactNumber(_), _) | (_, Value::ExactNumber(_)) =>
+                Ok(Some(matches!(self.eval_exact_numeric_infix("==", left, right)?, Value::Bool(true)))),
+            (Value::Binary64(left), Value::Binary64(right)) => Ok(Some(self.binary64_order(*left, *right)?.is_eq())),
+            (Value::ExactUnit(left), Value::ExactUnit(right)) => {
+                self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+                    &[left.magnitude().numer(), left.magnitude().denom(),
+                      right.magnitude().numer(), right.magnitude().denom()], &[],
+                )?;
+                Ok(Some(left.compare(right).map_err(super::numeric_analysis::exact_unit_error)?.is_eq()))
+            }
+            (Value::Binary64(_) | Value::ExactUnit(_), _) | (_, Value::Binary64(_) | Value::ExactUnit(_)) =>
+                Err("E_NUMERIC_COMPARISON_TYPE_MISMATCH: 차림이나 묶음 안에 씨가 다른 수가 있어 견줄 수 없습니다. 두 쪽을 같은 수의 씨로 맞춰 주세요. 셈수로 맞추려면 값 뒤에 셈수로를 붙입니다".to_string().into()),
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn eval_exact_value_equality(&self, left: &Value, right: &Value) -> Result<bool, EvalError> {
         self.validate_exact_comparison_value(left, "왼쪽")?;
         self.validate_exact_comparison_value(right, "오른쪽")?;
@@ -1924,6 +2263,10 @@ impl<'a> EvalContext<'a> {
                 if !equal { return Ok(false); }
                 continue;
             }
+            if let Some(equal) = self.nested_number_equality(left, right)? {
+                if !equal { return Ok(false); }
+                continue;
+            }
             if let (Some(left), Some(right)) = (numeric_value(left), numeric_value(right)) {
                 if left.dim != right.dim {
                     return Err(unit_error(UnitError::DimensionMismatch { left: left.dim, right: right.dim }));
@@ -1931,7 +2274,19 @@ impl<'a> EvalContext<'a> {
                 if left.value.raw_i64() != right.value.raw_i64() { return Ok(false); }
                 continue;
             }
+            // The same numbers were matched by value, so only map values remain.
             match (left, right) {
+                (Value::Set(left), Value::Set(right)) if self.same_number_entries(left, right, |item| item, value_canon)?.is_some() => continue,
+                (Value::Map(left), Value::Map(right)) => if let Some(pairs) = self.same_number_entries(left, right, |entry| &entry.key, map_key_canon)? {
+                    pending.extend(pairs.into_iter().rev().map(|(left, right)| (&left.value, &right.value)));
+                    continue;
+                },
+                _ => {}
+            }
+            match (left, right) {
+                (Value::Record { field_types: left_types, fields: left }, Value::Record { field_types: right_types, fields: right })
+                    if left_types == right_types && left.keys().eq(right.keys()) =>
+                    pending.extend(left.values().zip(right.values()).rev()),
                 (Value::List(left), Value::List(right)) | (Value::Tuple(left), Value::Tuple(right)) => {
                     if left.len() != right.len() { return Ok(false); }
                     pending.extend(left.iter().zip(right).rev());
@@ -1967,6 +2322,30 @@ impl<'a> EvalContext<'a> {
         Ok(true)
     }
 
+    /// 이은 글을 담을 메모리를 먼저 잡는다. host 메모리가 모자라면 되풀이하기와
+    /// 같은 이름 붙은 실패로 끝내고 엔진을 멈추지 않는다.
+    pub(super) fn concat_text(&self, left: &str, right: &str) -> Result<Value, EvalError> {
+        self.reserved_text(left, right, "text_concat_capacity").map(Value::String)
+    }
+
+    /// 글의 복사도 이은 글과 같은 메모리 검사를 거친다. 다른 값은 그대로 복사한다.
+    pub(super) fn copy_value(&self, value: &Value) -> Result<Value, EvalError> {
+        match value {
+            Value::String(text) => self.reserved_text(text, "", "text_copy_capacity").map(Value::String),
+            _ => Ok(value.clone()),
+        }
+    }
+
+    fn reserved_text(&self, left: &str, right: &str, fact: &'static str) -> Result<String, EvalError> {
+        let host_capacity_error = || self.work_cost.borrow().host_preflight_rejected(fact);
+        let bytes = left.len().checked_add(right.len()).ok_or_else(host_capacity_error)?;
+        let mut output = String::new();
+        output.try_reserve_exact(bytes).map_err(|_| host_capacity_error())?;
+        output.push_str(left);
+        output.push_str(right);
+        Ok(output)
+    }
+
     pub(super) fn eval_infix(&self, op: &str, left: Value, right: Value) -> Result<Value, EvalError> {
         match op {
             "relation_eq" | "=:=" => {
@@ -1983,8 +2362,8 @@ impl<'a> EvalContext<'a> {
                 Ok(make_relation_pack(left_formula.clone(), right_formula.clone()))
             }
             "+" => {
-                if matches!((&left, &right), (Value::String(_), Value::String(_))) {
-                    return string_concat(&left, &right).map_err(runtime_error);
+                if let (Value::String(left), Value::String(right)) = (&left, &right) {
+                    return self.concat_text(left, right);
                 }
                 if let Some(exact) = self.eval_exact_numeric_infix_metered(op, &left, &right)? {
                     return Ok(exact);
@@ -2693,17 +3072,23 @@ impl<'a> EvalContext<'a> {
                 self.world.get_resource_value(name).map(|value| value_from_resource_value(&value))
                     .or_else(|| self.world.get_resource_fixed64(name).map(Value::Fixed64))
             });
+            // A name without one source kind may hold a small number and then a
+            // 정확수, which lives in the value lane.
+            let exact_owner = kind.is_none() && self.tuple_type_plan.written_without_kind(name);
             let crosses_integer_carriers = match (&value, previous.as_ref()) {
                 (Value::Integer(_), Some(Value::Fixed64(v)))
-                | (Value::Fixed64(v), Some(Value::Integer(_))) => v.frac_part() == 0,
+                | (Value::Fixed64(v), Some(Value::Integer(_))) => integer_owner && v.frac_part() == 0,
+                (Value::ExactNumber(_), Some(Value::Fixed64(_)))
+                | (Value::Fixed64(_), Some(Value::ExactNumber(_))) => exact_owner,
                 _ => false,
             };
-            if !integer_owner || !crosses_integer_carriers || parse_resource_unit_tag(name).is_some() {
+            if !crosses_integer_carriers || parse_resource_unit_tag(name).is_some() {
                 // The committed lane may have already been removed by a
                 // preceding integer conversion in this candidate patch.
-                let staged_integer = integer_owner && !wrong_staged
+                let staged_integer = (integer_owner || exact_owner) && !wrong_staged
                     && matches!((&value, previous.as_ref()),
                         (Value::Integer(_), Some(Value::Integer(_)))
+                        | (Value::ExactNumber(_), Some(Value::ExactNumber(_)))
                         | (Value::Fixed64(_), Some(Value::Fixed64(_))))
                     && self.patch_ops.iter().any(|op| matches!(op, PatchOp::RemoveResource { tag } if tag == name));
                 if !staged_integer {
@@ -2749,6 +3134,11 @@ impl<'a> EvalContext<'a> {
             Value::SourceReadRef(_) => { return Err(super::source_snapshot_calls::reference_escape()); }
             Value::SumBranch {..} => return Err("고름씨 갈래값은 자원에 대입할 수 없습니다".to_string().into()),
             Value::FrozenSubjectViewV1(_) => return Err("E_VC04_READ_SNAPSHOT_ESCAPE".to_string().into()),
+            Value::ExactNumber(_) if kind.is_none() && self.tuple_type_plan.written_without_kind(name) => {
+                let resource = super::value_bridge::resource_value_from_frame_value(&value)?;
+                self.patch_ops.push(PatchOp::SetResourceValue { tag: name.to_owned(), value: resource });
+                self.resources.insert(name.to_owned(), value);
+            }
             Value::Tuple(_) | Value::Rational(_) | Value::Integer(_) | Value::ExactNumber(_) => {
                 let kind = kind.ok_or_else(|| EvalError::from(format!("E_TUPLE_PERSISTENCE_UNBOUND: 원문에 결속된 위치별 씨를 확인할 수 없습니다: {name}")))?;
                 let resource = resource_value_from_typed_value(&value, kind)?;
@@ -2834,9 +3224,10 @@ impl<'a> EvalContext<'a> {
                 }
             }
             Value::String(s) => {
+                let saved = self.reserved_text(s, "", "text_copy_capacity")?;
                 self.patch_ops.push(PatchOp::SetResourceValue {
                     tag: name.to_string(),
-                    value: ResourceValue::String(s.clone()),
+                    value: ResourceValue::String(saved),
                 });
                 self.resources.insert(name.to_string(), value);
             }
@@ -2874,8 +3265,13 @@ impl<'a> EvalContext<'a> {
                 let resource_value = if equation {
                     equation_saved_value::encode(&value)?
                 } else if runtime_value_contains_tuple(&value) {
-                    let kind = kind.ok_or_else(|| EvalError::from("E_TUPLE_PERSISTENCE_UNBOUND: 중첩 위치형의 원문 씨가 필요합니다".to_owned()))?;
-                    resource_value_from_typed_value(&value, kind)?
+                    match kind {
+                        Some(kind) => resource_value_from_typed_value(&value, kind)?,
+                        // The entries of one 짝맞춤 have no common source kind,
+                        // and a 정확수 needs none. Each is saved with its own.
+                        None if super::value_bridge::exact_only_in_entries(&value) => super::value_bridge::resource_value_from_frame_value(&value)?,
+                        None => return Err("E_TUPLE_PERSISTENCE_UNBOUND: 중첩 위치형의 원문 씨가 필요합니다".to_owned().into()),
+                    }
                 } else { resource_value_from_value(&value)? };
                 self.patch_ops.push(PatchOp::SetResourceValue {
                     tag: name.to_string(),

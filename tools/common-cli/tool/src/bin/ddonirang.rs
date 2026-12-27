@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "1.4.0";
+const PRODUCT_VERSION: &str = "1.5.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -56,7 +56,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang 논리입력재생 <파일.ddn> <기록파일> <입력계약.json> [--부분재생]\n\
   ddonilang 조작입력재생 <파일.ddn> <기록파일> <입력계약.json> [--부분재생]\n\
   조작입력재생도 --부분재생을 지원합니다. 중단된 기록의 실제 끝까지만 재생하며 완전한 기록으로 바꾸지 않습니다. 실패 기록은 거부합니다.\n\
-  ddonilang 작품자료 <만들기|열기|복제|갱신|보개등록|이름변경|경로변경|source_probe|source_prepare|source_open> <파일.json>\n\
+  ddonilang 작품자료 <만들기|열기|복제|갱신|보개등록|이름변경|경로변경|모듈변경|source_probe|source_prepare|source_open> <파일.json>\n\
   ddonilang 작품자료 저장본보기 <저장.json>: 이전 기록을 읽기 전용으로 열람\n\
   ddonilang 작품자료 linked_callable_source_run <요청.json>: 검증된 사용자 DDL과 B1을 한 작품에서 명시 실행 (비공개 검증용, 저장 없음)\n\
   ddonilang 작품자료 실행 <파일.json> [--마디수 N]: 저장된 보개 정체로 실행\n\
@@ -673,7 +673,7 @@ fn parse_source_command(
                         usage()
                     ));
                 }
-                let value = argument.trim_start_matches("--source-profile=");
+                let value = argument.strip_prefix("--source-profile=").expect("matched option");
                 if value.is_empty() {
                     return Err(format!(
                         "E_CLI_OPTION_VALUE_REQUIRED {SOURCE_PROFILE_FLAG}\n{}",
@@ -701,21 +701,21 @@ fn parse_source_command(
             _ if allow_madi && argument.starts_with("--summary-json=") => {
                 set_host_resource_path(
                     &mut summary_json,
-                    argument.trim_start_matches("--summary-json=").to_string(),
+                    argument.strip_prefix("--summary-json=").expect("matched option").to_string(),
                     "--summary-json",
                 )?;
             }
             _ if allow_madi && argument.starts_with("--open=") => {
-                set_host_resource_mode(&mut host_resources, argument.trim_start_matches("--open=").to_string())?;
+                set_host_resource_mode(&mut host_resources, argument.strip_prefix("--open=").expect("matched option").to_string())?;
             }
             _ if allow_madi && argument.starts_with("--open-log=") => {
-                set_host_resource_path(&mut host_resources.log, argument.trim_start_matches("--open-log=").to_string(), "--open-log")?;
+                set_host_resource_path(&mut host_resources.log, argument.strip_prefix("--open-log=").expect("matched option").to_string(), "--open-log")?;
             }
             _ if allow_madi && argument.starts_with("--open-bundle=") => {
-                set_host_resource_path(&mut host_resources.bundle, argument.trim_start_matches("--open-bundle=").to_string(), "--open-bundle")?;
+                set_host_resource_path(&mut host_resources.bundle, argument.strip_prefix("--open-bundle=").expect("matched option").to_string(), "--open-bundle")?;
             }
             _ if allow_madi && argument.starts_with("--open-resources=") => {
-                set_host_resource_path(&mut host_resources.resources, argument.trim_start_matches("--open-resources=").to_string(), "--open-resources")?;
+                set_host_resource_path(&mut host_resources.resources, argument.strip_prefix("--open-resources=").expect("matched option").to_string(), "--open-resources")?;
             }
             _ if argument.starts_with('-') => {
                 return Err(format!("E_CLI_OPTION_UNKNOWN {argument}\n{}", usage()));
@@ -1515,7 +1515,7 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
                 }else{None};
                 return Ok(Command::AuthoredRun { input: PathBuf::from(&rest[1]), madi, native });
             }
-            if rest.len() != 2 { return Err("작품자료 <만들기|열기|복제|갱신|보개등록|이름변경|경로변경|source_probe|source_prepare|source_open> <파일.json>".into()); }
+            if rest.len() != 2 { return Err("작품자료 <만들기|열기|복제|갱신|보개등록|이름변경|경로변경|모듈변경|source_probe|source_prepare|source_open> <파일.json>".into()); }
             let operation = match rest[0].as_str() {
                 "만들기" | "create" => "create",
                 "열기" | "open" => "open",
@@ -1524,6 +1524,7 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
                 "보개등록" | "register_bogae" => "register_bogae",
                 "이름변경" | "rename" => "rename",
                 "경로변경" | "relocate" => "relocate",
+                "모듈변경" | "change_modules" => "change_modules",
                 "verified_dependency_tool" => "verified_dependency_tool",
                 "observe_native_source" => "observe_native_source",
                 "public_callable_original_source_prepare" => "public_callable_original_source_prepare",
@@ -1706,6 +1707,7 @@ fn pretty_json(value: &ddonirang_tool::runtime_surface::RuntimeJsonOutput) -> Re
         .map_err(|error| ExecutionError::runtime(format!("E_CLI_JSON_SERIALIZE {error}")))
 }
 
+#[cfg(test)]
 fn human_run_output(summary: &ddonirang_tool::serde_json::Value) -> Result<String, ExecutionError> {
     human_run_output_with_overrides(summary, &std::collections::BTreeMap::new())
 }
@@ -1777,6 +1779,7 @@ fn execute_control_input(command: &SourceCommand, source: &str) -> Result<(Strin
     }
     preflight_artifact_targets(&targets).map_err(ExecutionError::runtime)?;
     let path = command.path.display().to_string();
+    let mut human_overrides = std::collections::BTreeMap::new();
     let (summary, tape_candidate) = if let Some(mode) = &options.mode {
         let hz = options.hz.as_deref().unwrap_or("60").parse::<u32>().map_err(|_| ExecutionError::input("E_SAM_BAD_MADI_HZ"))?;
         let port = options.port.as_deref().unwrap_or("8765").parse::<u16>().map_err(|_| ExecutionError::input("E_CLI_OPTION_VALUE_INVALID"))?;
@@ -1784,24 +1787,28 @@ fn execute_control_input(command: &SourceCommand, source: &str) -> Result<(Strin
             if mode == "console" { LiveInputMode::Console } else { LiveInputMode::Web },
             options.host.clone().unwrap_or_else(|| "127.0.0.1".into()), port, hz, record_path,
         ).map_err(ExecutionError::runtime)?;
-        let result = ddonirang_tool::runtime_surface::run_summary_from_source_with_live_input(
-            source, &path, command.requested_madi, 0, Some(&command.source_profile), hz,
+        let result = ddonirang_tool::runtime_surface::run_summary_for_human_output_with_live_input(
+            source, &path, command.requested_madi, &command.source_profile, hz,
             |madi| live.sample_tick(madi)?.into_record(madi),
-        );
+        ).map(|(summary, overrides)| {
+            human_overrides = overrides;
+            summary
+        });
         // Preserve the existing ordered-event V2 recording. Alpha1's
         // Workbench V1 compatibility path must not downgrade CLI evidence.
         live.seal_result(result).map_err(ExecutionError::runtime)?
     } else {
         let tape_path = options.tape.as_deref().expect("active validated tape source");
         let tape = ddonirang_tool::input_tape::read_input_tape(Path::new(tape_path)).map_err(ExecutionError::input)?;
-        let summary = ddonirang_tool::runtime_surface::run_summary_from_supported_source_profile_with_input_tape(
-            source, &path, command.requested_madi, Some(&command.source_profile), &tape,
+        let (summary, overrides) = ddonirang_tool::runtime_surface::run_summary_for_human_output_with_input_tape(
+            source, &path, command.requested_madi, &command.source_profile, &tape,
         ).map_err(ExecutionError::runtime)?;
+        human_overrides = overrides;
         (summary, None)
     };
     let summary = ddonirang_tool::runtime_surface::RuntimeJsonOutput::new(summary);
     let summary_json = pretty_json(&summary)?;
-    let stdout = if command.json_stdout { summary_json.clone() } else { human_run_output(&summary)? };
+    let stdout = if command.json_stdout { summary_json.clone() } else { human_run_output_with_overrides(&summary, &human_overrides)? };
     let mut payloads = Vec::new();
     if let Some((path, bytes)) = &tape_candidate {
         payloads.push(ArtifactPayload { target: path, bytes });
@@ -1871,6 +1878,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             {let _=(input,revision,root);Err(ExecutionError::runtime("E_SOURCE_FIRST_USE_UNSUPPORTED: 보호된 Native 원문 실행은 이 환경에서 지원하지 않습니다"))}
             #[cfg(windows)]
             {
+                let _scope=ddonirang_tool::runtime_surface::native_source_command_scope();
                 let authored=String::from_utf8(read_logical_input(&input)?)
                     .map_err(|_|ExecutionError::input("E_SOURCE_UTF8_INVALID: 작품자료는 UTF-8이어야 합니다"))?;
                 let saved=ddonirang_tool::runtime_surface::save_initial_authored_source_native(&authored,&revision,&root)
@@ -1886,6 +1894,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             {let _=(input,revision,root,madi,prepare_output,record_original_private);Err(ExecutionError::runtime("E_SOURCE_FIRST_USE_UNSUPPORTED: 보호된 Native 원문 실행은 이 환경에서 지원하지 않습니다"))}
             #[cfg(windows)]
             {
+                let _scope=ddonirang_tool::runtime_surface::native_source_command_scope();
                 let report:NativeSourceLocatorReport=serde_json::from_slice(&read_logical_input(&input)?)
                     .map_err(|_|ExecutionError::input("E_SOURCE_LOCATOR_FIELDS: 원문 저장 보고의 필드가 다릅니다"))?;
                 if report.project_identity_hex.len()!=64||report.source_integrity_hex.len()!=64||report.grant_locator.len()!=64{
@@ -1916,6 +1925,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             {let _=(input,parent,revision,root,locator,madi,save_revision,prepare_output,evidence_output);Err(ExecutionError::runtime("E_SOURCE_FIRST_USE_UNSUPPORTED: 보호된 Native 원문 실행은 이 환경에서 지원하지 않습니다"))}
             #[cfg(windows)]
             {
+                let _scope=ddonirang_tool::runtime_surface::native_source_command_scope();
                 let artifact=String::from_utf8(read_logical_input(&input)?)
                     .map_err(|_|ExecutionError::input("E_SOURCE_UTF8_INVALID: 저장 작품은 UTF-8이어야 합니다"))?;
                 if let Some(output)=evidence_output{
@@ -2214,13 +2224,13 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                     &source,&path,command.requested_madi,&command.source_profile,entry,
                 )
             } else if let Some(prepared) = &prepared {
-                ddonirang_tool::runtime_surface::run_summary_from_supported_source_profile_with_host_resources(
-                    &source,
-                    &path,
-                    command.requested_madi,
-                    Some(&command.source_profile),
-                    prepared,
-                )
+                ddonirang_tool::runtime_surface::run_summary_for_human_output(
+                    &source, &path, command.requested_madi, &command.source_profile,
+                ).map(|(mut summary, overrides)| {
+                    human_rational_overrides = overrides;
+                    ddonirang_tool::runtime_surface::attach_host_resource_receipt(&mut summary, prepared);
+                    summary
+                })
             } else if !command.json_stdout {
                 ddonirang_tool::runtime_surface::run_summary_for_human_output(
                     &source, &path, command.requested_madi, &command.source_profile,
@@ -2635,6 +2645,9 @@ fn execute_ordinary_archive(command: &SourceCommand, source: &str, path: &str) -
             Ok((pretty_json(&RuntimeJsonOutput::new(report))? + "\n", 0))
         }
         NativeOrdinaryArchiveProgress::Completed(summary) => {
+            if let Some(target) = &command.save_madi_archive {
+                eprintln!("알림: 요청한 마디까지 끝나 보관할 중간 상태가 없습니다. 파일을 만들지 않았습니다: {}", target.display());
+            }
             let text = pretty_json(&RuntimeJsonOutput::new(summary))?;
             publish_invocation_artifacts(&command.host_resources, None,
                 command.summary_json.as_deref().map(|path| (path, text.as_str())))?;
