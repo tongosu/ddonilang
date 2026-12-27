@@ -471,6 +471,47 @@ pub(super) fn token_name(token: &Token) -> Option<&str> {
     }
 }
 
+/// 맨 바깥의 `( … ) 쓰임.`이나 `( … ) 드러냄.` 가운데 처음 것의 이름과 자리.
+pub(super) fn first_module_directive(
+    text: &str, j1: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+) -> Option<(&'static str, (usize, usize))> {
+    let lexer = match j1 {
+        Some(profile) => Lexer::with_j1_profile(text, profile),
+        None => Lexer::with_korean_source_header(text).map(|(lexer, _)| lexer),
+    };
+    // 읽지 못한 원문은 뒤의 파서가 제 자리에서 알린다.
+    let tokens = lexer.and_then(|mut lexer| lexer.tokenize()).ok()?;
+    let (mut depth, mut open, mut begins) = (0usize, None, true);
+    for (index, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => {
+                if depth == 0 { open = begins.then_some(token.span.start); }
+                depth += 1;
+                begins = false;
+            }
+            TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => {
+                depth = depth.saturating_sub(1);
+                if depth != 0 || !matches!(token.kind, TokenKind::RParen) { continue; }
+                let Some([word, dot]) = tokens.get(index + 1..index + 3) else { continue };
+                let name = match token_name(word) {
+                    Some("쓰임") => "쓰임",
+                    Some("드러냄") => "드러냄",
+                    Some("使用") if j1.is_some() => "使用",
+                    Some("公開") if j1.is_some() => "公開",
+                    _ => continue,
+                };
+                if let (Some(start), TokenKind::Dot) = (open, &dot.kind) {
+                    return Some((name, (start, dot.span.end)));
+                }
+            }
+            TokenKind::Dot if depth == 0 => begins = true,
+            _ if depth == 0 => begins = false,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `묶음.별칭.이름`의 `별칭`은 앞 값의 칸이지 쓰임 별칭이 아니다. 문장을 끝내는
 /// 마침표와 가르려고, 앞 값에 바로 붙고 뒤 이름에도 바로 붙은 점만 칸의 점으로 본다.
 pub(super) fn follows_field_dot(tokens: &[Token], index: usize) -> bool {
@@ -847,12 +888,15 @@ pub fn build_project_prepare_link(
     };
     let target = linked.start_definition.as_deref().ok_or_else(||
         LocalProjectError::new("E_PROJECT_START_REQUIRED", "검증한 시작 정의가 없습니다"))?;
+    let _start = crate::branch_names::ProjectStart::named(Some(target));
+    // The workbench runs the linked source it is handed here as a plain source.
+    // Noting its start keeps that run the project it is: a module's outermost
+    // `:=` is a name its seeds read. Only this very text at this path is noted.
+    crate::branch_names::remember_linked_start(&target_path, &linked.execution_source, Some(target));
     // The linker validated the authored start definition. Let the shared
     // execution frontdoor report call errors with their original source span.
     // Read-only preparation describes syntax/profile/mode, not an execution
-    // grant. Keep the existing requirement as a diagnostic for its consumers;
-    // actual project-run and VM registered-context guards remain in place.
-    let requires_registered_nominal_owner=linked.requires_registered_nominal_owner;
+    // grant. Unregistered nominals get their source identity at execution.
     let linked_execution_source_sha256 = sha256_hex(linked.execution_source.as_bytes());
     let registered_entry = linked.entry_source.as_ref().filter(|entry| entry.gaji_ddl().is_some()).cloned();
     let mut runtime_execution_envelope = runtime_surface::execution_envelope_from_project_source(
@@ -873,11 +917,6 @@ pub fn build_project_prepare_link(
                 .expect("domain evidence identities serialize"),
         );
     }
-    let registration_diagnostics=if requires_registered_nominal_owner{vec![ProjectDiagnostic{
-        code:"E_PROJECT_REGISTERED_NOMINAL_OWNER_REQUIRED",
-        message:"모듈의 이름씨 실행에는 현재 원문과 일치하는 실제 Native 등록 보관 문맥이 필요합니다. 원문 전체를 명시 저장한 뒤 실행하세요".into(),
-        path:Some(graph.entry_path.clone()),
-    }]}else{Vec::new()};
     let mut prepared = LocalProjectPrepareLink {
         source_profile_identity: source_profile,
         schema: "ddn.local_project.prepare_link.v1",
@@ -899,7 +938,7 @@ pub fn build_project_prepare_link(
         symbol_boundary: linked.symbol_boundary,
         sealed_dataset_assets,
         domain_evidence_manifests,
-        diagnostics: registration_diagnostics,
+        diagnostics: Vec::new(),
         state_hash_formula_change: false,
         prepare_link_sha256: String::new(),
     };
@@ -1061,10 +1100,6 @@ pub(super) fn build_project_run_summary_internal(
         Some(registered) => registered,
         None => build_linked_project_with_options(source, Some(&target_path), false, None)?,
     };
-    if linked.requires_registered_nominal_owner {
-        return Err(LocalProjectError::new("E_PROJECT_REGISTERED_NOMINAL_OWNER_REQUIRED",
-            "동명 모듈 이름씨는 실제 등록자료를 Native에 명시 보관한 뒤 실행해 주세요"));
-    }
     let target = linked.start_definition.as_deref().ok_or_else(||
         LocalProjectError::new("E_PROJECT_START_REQUIRED", "검증한 시작 정의가 없습니다"))?;
     // Current V25 project sources must take the same shared runtime profile as

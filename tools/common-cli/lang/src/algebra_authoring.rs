@@ -64,7 +64,7 @@ fn goal(t:&TypeRef,parameters:&HashMap<String,usize>,span:Span)->Result<AlgebraE
     Err(error(span,"E_PROOF_ALGEBRA_GOAL","정확한 정적 등식 보임 목표가 필요합니다"))
 }
 
-fn stmt_span(stmt: &Stmt) -> Span {
+pub fn stmt_span(stmt: &Stmt) -> Span {
     match stmt {
         Stmt::SumDefinition { span, .. }
         | Stmt::SumMatch { span, .. }

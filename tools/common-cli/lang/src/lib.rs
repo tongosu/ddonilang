@@ -23,6 +23,7 @@ pub mod delivery;
 pub mod dialect;
 pub mod execution_mode;
 pub mod frontdoor;
+pub mod help_block;
 pub mod lexer;
 pub mod migration;
 pub mod model;
@@ -116,7 +117,7 @@ pub use ordinary_callable::{
     validate_ordinary_callable_admission, OrdinaryCallableAdmissionEvidence,
     OrdinaryCallableAdmissionFailure, OrdinaryCallablePairDisposition,
 };
-pub use parser::{resolve_known_call_target, ParseError, ParseMode, Parser};
+pub use parser::{resolve_known_call_target, ModuleHeaders, ParseError, ParseMode, Parser};
 pub use runtime::{
     input_just_pressed, input_pressed, list_add, list_len, list_new, list_nth, list_remove,
     list_set, string_concat, string_join, string_len, string_split, InputState, RuntimeError,
@@ -284,6 +285,43 @@ mod integration_tests {
     }
 
     #[test]
+    fn labelled_arguments_may_take_in_before_a_pure_callable() {
+        let head = "(물:바른수) 두배:바른수:셈씨 := { 두배 <- 물 * 2. }.\n(ㄱ:바른수, 뒤:바른수) 빼기값:바른수:셈씨 := { 빼기값 <- ㄱ - 뒤. }.\n한줄 (물:바른수 --> 바른수) := 물 * 2.\n채비 { 통:바른수 := 1. }.\n(물:바른수) 붓기:움직씨 := { 통 <- 통 + 물. }.\n(가로:바른수) 좌표:묶음씨 := { }.\n";
+        let text = |call: &str| {
+            let program = parse_v25(&format!("{head}{call}"), "in.ddn").unwrap_or_else(|error| panic!("{call}\n{}", error.message));
+            normalize(&program, NormalizationLevel::N1)
+        };
+        for (with, without) in [
+            ("((물=3)인 두배) 보여주기.", "((물=3) 두배) 보여주기."),
+            ("답 := (물=3)인 두배.", "답 := (물=3) 두배."),
+            ("((뒤=2, ㄱ=7)인 빼기값) 보여주기.", "((뒤=2, ㄱ=7) 빼기값) 보여주기."),
+            ("((물=(물=3)인 두배)인 한줄) 보여주기.", "((물=(물=3) 두배) 한줄) 보여주기."),
+            ("((수=2.5, 방식=#가까운짝수)인 반올림) 보여주기.", "((수=2.5, 방식=#가까운짝수) 반올림) 보여주기."),
+        ] {
+            assert_eq!(text(with), text(without), "{with}");
+        }
+        for (call, code) in [
+            ("((3)인 두배) 보여주기.", "E_CALL_IN_LABELS"),
+            ("((7, 뒤=2)인 빼기값) 보여주기.", "E_CALL_IN_LABELS"),
+            ("(()인 두배) 보여주기.", "E_CALL_IN_LABELS"),
+            ("(물=2)인 붓기.", "E_CALL_IN_ACTION"),
+            ("ㅈ := (가로=2)인 좌표.", "E_CALL_IN_ACTION"),
+        ] {
+            let error = parse_v25(&format!("{head}{call}"), "in.ddn").expect_err(call);
+            assert!(error.message.contains(code), "{call}\n{}", error.message);
+        }
+        // The forms that already own `인` read as before.
+        for source in [
+            "ㄱ := 0. (ㄱ < 3)인 동안 { ㄱ <- ㄱ + 1. }.",
+            "((x=3)인 수식{x + 1} 풀기) 보여주기.",
+            "식 := 수식{x + 1}. ((x=3)인 식 풀기) 보여주기.",
+            "물건:이름씨 := { 값:바른수. }. 빵 := (값=3)인 물건. 빵.값 보여주기.",
+        ] {
+            parse_v25(source, "in.ddn").unwrap_or_else(|error| panic!("{source}\n{}", error.message));
+        }
+    }
+
+    #[test]
     fn dialect_header_is_rejected() {
         let source = r#"
 #말씨: en
@@ -392,6 +430,13 @@ mod integration_tests {
         for two in ["장터[1]. 떡 <- 9.", "값 := (3).떡 <- 9.", "값 := (3 + 4).떡 보여주기.",
             "값 := (참).떡 보여주기.", "값 := (1, 2).떡 보여주기."] {
             assert_eq!(parse(two).expect(two).root_stmts.len(), split.root_stmts.len(), "{two}");
+        }
+        for joined in ["값 := (떡).떡 보여주기.", "값 := 장터[0].떡 보여주기."] {
+            let err = parse(joined).expect_err(joined);
+            assert!(err.message.contains("온점 뒤를 띄어 쓰세요"), "{err:?}");
+        }
+        for split in ["값 := (떡). 떡 보여주기.", "값 := 장터[0]. 떡 보여주기."] {
+            assert!(parse(split).is_ok(), "{split}");
         }
         for write in ["장터[1].떡 <- 9.", "장터[1].떡 +<- 9.", "장터[1].떡 := 9.", "장터[0].떡[1] <- 9.", "(장터[1]).떡 <- 9."] {
             assert_eq!(parse(write).expect_err(write).code(), "E_PARSE_EXPECTED_TARGET");
@@ -560,6 +605,26 @@ mod integration_tests {
         let err = parse(source, "test.ddoni").expect_err("fatal term");
         assert!(err.message.contains("TERM-LINT-01"));
         assert!(err.message.contains("TERM-FATAL-001"));
+    }
+
+    #[test]
+    fn v25_admits_ordinary_words_as_names_without_taking_over_grammar_roles() {
+        for word in ["자산", "객체", "리소스", "프레임", "입력", "가드", "에러", "랜덤", "디버그", "상태", "로그", "패치"] {
+            for source in [
+                format!("{word} := 3.\n{word} 보여주기.\n"),
+                format!("채비 {{ {word}:바른수 := 0. }}.\n(매마디)마다 {{ {word} <- {word} + 1. }}.\n"),
+                format!("({word}:바른수) 두배값:바른수:셈씨 := {{ 두배값 <- {word} * 2. }}.\n(({word}=4) 두배값) 보여주기.\n"),
+                format!("(물:바른수) {word}:바른수:셈씨 := {{ {word} <- 물 * 2. }}.\n((4) {word}) 보여주기.\n"),
+                format!("({word}) 차림[1, 2]에 대해 {{ {word} 보여주기. }}.\n"),
+                format!("여우 := ({word}: 3).\n여우.{word} 보여주기.\n"),
+            ] {
+                parse_v25(&source, "ordinary-word.ddn").unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+            }
+            assert!(parse(&format!("{word} <- 1."), "retired-word.ddn").is_err(), "{word}");
+        }
+        for source in ["마디 := 3.", "을 := 3."] {
+            assert!(parse_v25(source, "owned-word.ddn").is_err(), "{source}");
+        }
     }
 
     #[test]
@@ -1341,7 +1406,16 @@ mod integration_tests {
             let error = parse(source).unwrap_err();
             assert!(error.message.starts_with("E_CALL_PARTICLE_UNREGISTERED"), "{source}: {}", error.message);
         }
-        assert!(parse("(10으로 2를 거듭제곱) 보여주기.").unwrap_err().message.contains("(밑=값, 지수=값) 거듭제곱"));
+        for (source, form) in [
+            ("(10으로 2를 거듭제곱) 보여주기.", "`(밑=값, 지수=값) 거듭제곱`"),
+            ("(\"여울장터\"에서 \"장터\"를 포함하나) 보여주기.", "`(글=값, 조각=값) 포함하나`"),
+            ("(\"가\"에 \"나\"를 합치기) 보여주기.", "`(앞=값, 뒤=값) 합치기`"),
+            ("(1에서 5까지 범위) 보여주기.", "`(시작, 끝) 범위`"),
+            ("(3.14를 2로 반올림) 보여주기.", "`(수=값, 소수아래=값) 반올림`"),
+        ] {
+            let message = parse(source).unwrap_err().message;
+            assert!(message.contains(form), "{source}: {message}");
+        }
         for source in ["((2, 10) 거듭제곱) 보여주기.", "((지수=10, 밑=2) 거듭제곱) 보여주기.",
             "(0부터 5전까지 2씩 범위짓기) 보여주기.", "(7을 절댓값) 보여주기.",
             "(밑:바른수~을~를, 지수:바른수~으로~로) 올리기:바른수:셈씨 := { 올리기 <- 밑 * 지수. }.\n(10으로 2를 올리기) 보여주기."] {
@@ -1423,13 +1497,27 @@ mod integration_tests {
     #[test]
     fn type_aliases_after_type_arguments_stay_types() {
         for source in ["값들:(바른수) 배열 := 차림[1, 2].", "표:(글, 바른수) 사전 := (\"가\", 1) 짝맞춤.",
-            "표:(바른수) 집합 := 모음{1, 2}.", "채비 { 값들:(바른수) 배열 := 차림[1, 2]. }.",
+            "표:(바른수) 모음 := 모음{1, 2}.", "채비 { 값들:(바른수) 배열 := 차림[1, 2]. }.",
             "값들:((바른수) 배열) 배열 := 차림[차림[1, 2]].",
             "(하나:바른수) 묶기:(바른수) 배열:셈씨 := { 묶기 <- 차림[하나, 2]. }.",
             "배열 <- 1.\n(값들:(바른수) 배열) 개수셈:바른수:셈씨 := { 개수셈 <- (값들) 길이. }.",
             "(하나:바른수) 배열:바른수:셈씨 := { 배열 <- 하나 * 2. }.\n((하나=2) 배열) 보여주기.",
             "배열 := 3.\n빵 := (칸: 배열, 다음: 배열 + 1).", "배열 := 3.\n(값들:배열) 개수셈:바른수:셈씨 := { 개수셈 <- (값들) 길이. }."] {
             crate::parse_v25_with_mode(source, "씨별칭.ddn", crate::ParseMode::Strict)
+                .unwrap_or_else(|error| panic!("{source}: {}", error.message));
+        }
+    }
+
+    #[test]
+    fn mathematical_set_name_is_not_a_collection_type() {
+        for source in ["표:(바른수)집합 := 모음{1, 2}.", "채비 { 표:(바른수) 집합 := 모음{1, 2}. }.",
+            "(것:(바른수)집합) 세기:바른수:셈씨 := { 세기 <- 1. }.", "묶음표:((바른수)집합)차림 := 차림[모음{1}].",
+            "(것:바른수) 만들기:(바른수)집합:셈씨 := { 만들기 <- 모음{것}. }.", "장부:이름씨 := { 표:(바른수)집합. }."] {
+            let error = crate::parse_v25_with_mode(source, "집합씨.ddn", crate::ParseMode::Strict).expect_err(source);
+            assert!(error.message.starts_with("E_MATH_SET_TYPE"), "{source}: {}", error.message);
+        }
+        for source in ["표:(바른수)모음 := 모음{1, 2}.", "집합 := 3.\n집합 보여주기.", "후보 <- 집합{1, 2}."] {
+            crate::parse_v25_with_mode(source, "집합씨.ddn", crate::ParseMode::Strict)
                 .unwrap_or_else(|error| panic!("{source}: {}", error.message));
         }
     }
@@ -2933,6 +3021,20 @@ Test:셈씨 = {
             let err = parse(&source, "test.ddoni").expect_err("legacy boim rejected");
             assert_eq!(err.code(), "E_BOIM_LEGACY_REMOVED");
         }
+    }
+
+    #[test]
+    fn an_anonymous_proof_is_not_reported_as_the_removed_observation() {
+        for source in ["(1 =:= 1)보임 { 제같음 }.", "ㅈ := (1 =:= 1)보임 { 제같음 }.", "(시작)할때 { (1 =:= 1) 보임 { 제같음 }. }."] {
+            let error = parse_v25(source, "보임.ddn").expect_err(source);
+            assert!(!crate::frontdoor::has_legacy_boim_surface(source), "{source}");
+            assert!(error.message.starts_with("E_PROOF_LITERAL_UNSUPPORTED"), "{source}: {}", error.message);
+        }
+        for source in ["보임 { y축: 3. }.", "(시작)할때 { 3 보여주기. 보임 { y축: 3. }. }."] {
+            assert!(crate::frontdoor::has_legacy_boim_surface(source), "{source}");
+            assert!(parse_v25(source, "보임.ddn").is_err(), "{source}");
+        }
+        parse_v25("(값:나눔수~을, 근거:(값 =:= 값)보임~로) 같음보이다:(값 =:= 값)보임:셈씨 := { 같음보이다 <- 근거. }.", "보임.ddn").unwrap();
     }
 
     #[test]

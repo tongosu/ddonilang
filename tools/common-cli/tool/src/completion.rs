@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn deterministic_local_and_stdlib_candidates_are_sorted() {
-        let source = "첫함수:셈씨 := { 1 돌려줘. }\n둘함수:셈씨 := { 첫함수. }";
+        let source = "첫함수:바른수:셈씨 := { 첫함수 <- 1. }\n둘함수:셈씨 := { 첫함수. }";
         let document = snapshot(source);
         let result = complete_snapshot(
             &document,

@@ -37,14 +37,23 @@ fn standard_names() -> &'static HashSet<&'static str> {
     })
 }
 
-/// 씨 자리에서 받지 않는 셈수의 옛 이름. 엔진 안쪽의 이름과 저장 꼴은 그대로다.
+/// 새 판에서 없앤 씨 이름. 엔진 안쪽의 서명과 옛 기록은 이 이름을 그대로 쓴다.
+const RETIRED_NUMBER: &str = "수";
+/// 받지 않는 셈수와 바른수의 크기 이름. 받으면 적은 크기를 말없이 버린다.
+/// 엔진 안쪽의 이름과 저장 꼴은 그대로다.
 pub(crate) fn absent_number_message(name: &str) -> Option<String> {
-    let particle = match name {
-        "셈수8" | "sim_num" => "은",
-        "셈수2" | "셈수4" | "fixed64" => "는",
+    let (particle, integer) = match name {
+        "셈수8" | "sim_num" => ("은", false),
+        "셈수2" | "셈수4" | "fixed64" => ("는", false),
+        "바른수1" | "바른수8" => ("은", true),
+        "바른수2" | "바른수4" | "int64" => ("는", true),
         _ => return None,
     };
-    Some(format!("`{name}`{particle} 없는 이름입니다. `셈수`나 `8셈수`로 적으세요"))
+    Some(if integer {
+        format!("`{name}`{particle} 없는 이름입니다. 바른수에는 크기가 없습니다. `바른수`로 적으세요")
+    } else {
+        format!("`{name}`{particle} 없는 이름입니다. `셈수`나 `8셈수`로 적으세요")
+    })
 }
 
 fn is_known(name: &str) -> bool {
@@ -59,7 +68,14 @@ pub(crate) fn has_final_consonant(last: char) -> bool {
 }
 
 /// 앞말의 받침에 맞춘 안내.
-pub(crate) fn unknown_message(name: &str) -> String {
+pub(crate) fn unknown_message(name: &str, japanese: bool) -> String {
+    if name == RETIRED_NUMBER {
+        return if japanese {
+            "`数`という型はありません。`整数`か`有理数`を選んで書いてください"
+        } else {
+            "`수`라는 씨는 없습니다. 바른수(정수)·나눔수(분수)·정확수(정확한 수)·셈수(어림한 수) 중에서 골라 쓰세요"
+        }.to_owned();
+    }
     let closed = name.chars().last().is_some_and(has_final_consonant);
     if let Some(message) = absent_number_message(name) { return message; }
     format!("`{name}`{}라는 씨는 없습니다. 씨 이름을 확인하세요", if closed { "이" } else { "" })
@@ -69,7 +85,10 @@ pub(crate) fn unknown_message(name: &str) -> String {
 pub(crate) fn first_unknown<'a>(
     program: &'a CanonProgram, sum_names: impl Iterator<Item = &'a String>, sites: &[(String, Span, bool)],
 ) -> Option<(Span, String)> {
-    let mut unknown: Vec<_> = sites.iter().filter(|(name, ..)| name != "_" && !is_known(name)).collect();
+    // 단위를 붙인 `(m)수`는 `named`가 거짓이다. 바꿔 적을 이름이 아직 없어 그대로 둔다.
+    let mut unknown: Vec<_> = sites.iter()
+        .filter(|(name, _, named)| name != "_" && (!is_known(name) || (*named && name == RETIRED_NUMBER)))
+        .collect();
     if unknown.is_empty() { return None; }
     let mut declared: HashSet<&str> = sum_names.map(String::as_str).collect();
     let mut type_params: Vec<(&str, Span)> = Vec::new();
@@ -87,4 +106,52 @@ pub(crate) fn first_unknown<'a>(
             && scope.start <= span.start && span.end <= scope.end));
     unknown.into_iter().min_by_key(|(_, span, _)| span.start)
         .map(|(name, span, _)| (*span, name.clone()))
+}
+
+#[cfg(test)]
+mod retired_number_tests {
+    fn refusal(source: &str) -> Option<(String, String)> {
+        let program = crate::parse_v25(source, "su.ddn").expect(source);
+        program.origin.unknown_type_name()
+            .map(|(span, message)| (source[span.start..span.end].to_owned(), message.clone()))
+    }
+
+    #[test]
+    fn bare_number_type_is_refused_in_every_type_slot() {
+        for source in [
+            "물:수 := 3.",
+            "채비 { 물:수 := 3. }.",
+            "(양:수) 두배:바른수:셈씨 := { 두배 <- 양 * 2. }.",
+            "(양:바른수) 두배:수:셈씨 := { 두배 <- 양 * 2. }.",
+            "값들:(수)차림 := 차림[1, 2].",
+            "표:(글, 수)짝맞춤 := (\"하나\", 1) 짝맞춤.",
+            "(양:수?) 세기:바른수:셈씨 := { 세기 <- 1. }.",
+            "(함:(수 --> 바른수)) 부름:바른수:셈씨 := { 부름 <- 1. }.",
+            "장부:이름씨 := { 단가:수. }.",
+            "(하나:수) 차림[1, 2]에 대해 { 하나 보여주기. }.",
+        ] {
+            let (authored, message) = refusal(source).expect(source);
+            assert_eq!(authored, "수", "{source}");
+            for name in ["바른수", "나눔수", "정확수", "셈수"] {
+                assert!(message.contains(name), "{source}\n{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_uses_of_the_word_remain() {
+        for source in [
+            "첫거리 <- 3.",
+            "수 := 3. 수 보여주기.",
+            "((수=2.5) 반올림) 보여주기.",
+            "((3) 수) 보여주기.",
+            "\"물:수\" 보여주기.",
+            "(내용:글) 수:묶음씨 := {}. (값:수) 그대로:수:셈씨 := { 그대로 <- 값. }.",
+            "거리:나눔수@m := 3@m.",
+        ] {
+            assert_eq!(refusal(source), None, "{source}");
+        }
+        let old = crate::parse_v25("거리:(m)수 := 3@m.", "su.ddn").expect_err("retired unit form");
+        assert!(old.message.contains("나눔수@m"), "{}", old.message);
+    }
 }

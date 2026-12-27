@@ -417,6 +417,9 @@ pub(super) fn apply_param_value(
     value: &Value,
 ) -> Result<(), String> {
     world.validate_typed_resource_lanes().map_err(str::to_string)?;
+    if !runner.has_parameter_target(key) {
+        return Err(format!("조절할 이름을 찾을 수 없습니다: {key}"));
+    }
     let bound = bind_param_value(runner, key, value)?;
     let saved = match &bound {
         Value::Fixed64(_) => None,

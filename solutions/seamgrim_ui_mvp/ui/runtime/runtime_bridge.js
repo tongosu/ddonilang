@@ -456,9 +456,10 @@ export class WasmRuntimeAdapter {
     return JSON.parse(String(raw ?? "{}"));
   }
 
+  // Reads names and imports only. The work itself is not run, so looking at it stays quick even for an endless work.
   async projectSymbols(source) {
     const wasmModule = await this.ensureProjectModule();
-    const raw = requireExport(wasmModule, "wasm_project_symbols_json")(JSON.stringify(source));
+    const raw = requireExport(wasmModule, "wasm_project_symbols_without_run_json")(JSON.stringify(source));
     return JSON.parse(String(raw ?? "{}"));
   }
 

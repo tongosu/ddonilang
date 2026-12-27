@@ -68,7 +68,7 @@ pub(super) fn include_requested(
             ));
         }
         let masked = source_resolution::mask_project_module_metadata(source, &path)?;
-        let program = parse_unlinked_work_module_with_headers(&masked, &path, None, &[])
+        let program = parse_unlinked_work_module_with_headers(&masked, &path, None, &Default::default())
             .map_err(|error| LocalProjectError::with_path_span(
                 error.code(), &path, error.message, (error.span.start, error.span.end),
             ))?;

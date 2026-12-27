@@ -6,7 +6,7 @@ use crate::unit_wire::project_runtime_attachment::SourceBoundSavedRuntimeAttachm
 use super::NextSourceWorldAttemptStartV1;
 use super::RestartSourceWorldAttemptV1;
 mod restart_history;
-pub(super) use restart_history::{check_mixed_source_world_history,CheckedMixedRevisionHistory};
+pub(super) use restart_history::{clear_checked_history,check_mixed_source_world_history,CheckedMixedRevisionHistory};
 use rusqlite::{params,OptionalExtension};
 use crate::snapshot_v2_durable_transaction as owner;
 use owner::{TransactionEvidenceV1,NativeOwnerOutcomeV1,NativeOwnerOutcomeKindV1,NativeTransactionFailureV1,SnapshotV2TransactionStateV1 as State};

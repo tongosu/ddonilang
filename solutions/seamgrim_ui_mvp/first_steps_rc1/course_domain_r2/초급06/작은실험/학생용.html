@@ -18,7 +18,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>이 장에서 만드는 것</h2>
 <p>지금까지 배운 것을 모아 작은 실험을 꾸밉니다. 조건 하나만 바꾸고 나머지는 그대로 둔 채 두 결과를 견줍니다. 아래는 1칸에서 출발해 한 마디에 2칸씩 가며 8칸 표시선에 닿았는지 보는 원문입니다.</p>
 <pre><code>설정 { 제목: "표시선까지 이동". 마디수: 3. }.
-채비 { 위치:바른수 := 1. 걸음:바른수 := 2. }.
+채비 { 위치:바른수 := 1. 걸음:바른수 := 2.  도착 := 0. }.
 (매마디)마다 {
     위치 &lt;- 위치 + 걸음.
     도착 &lt;- 0.
@@ -38,7 +38,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>단계별 풀이</h2>
 <h3>1단계. 그대로 둘 것과 바꿀 것 나누기</h3>
 <pre><code>설정 { 제목: "표시선까지 이동". 마디수: 3. }.
-채비 { 위치:바른수 := 1. 걸음:바른수 := 3. }.
+채비 { 위치:바른수 := 1. 걸음:바른수 := 3.  도착 := 0. }.
 (매마디)마다 {
     위치 &lt;- 위치 + 걸음.
     도착 &lt;- 0.
@@ -51,9 +51,9 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h3>2단계. 원문에서 배운 꼴 찾기</h3>
 <p>이 원문에는 앞 장의 꼴이 모두 들어 있습니다. <code>채비</code>의 처음값과 <code>(매마디)마다</code>의 규칙은 3장, <code>(위치 &gt;= 8)이면 { 도착 &lt;- 1. }</code>의 조건은 4장에서 배웠습니다. 조건은 이렇게 한 줄에 써도 됩니다. 도착은 마디마다 먼저 0으로 두고, 표시선에 닿았을 때만 1로 바꿉니다. 수학 원문은 2장의 반올림을, 게임 원문은 4장의 조건을 씁니다.</p>
 <h3>3단계. 빼기와 음수 (경제)</h3>
-<pre><code>예산 &lt;- 8.
-지출 &lt;- 4 + 5.
-남은돈 &lt;- 예산 - 지출.
+<pre><code>예산 := 8.
+지출 := 4 + 5.
+남은돈 := 예산 - 지출.
 남은돈 보여주기.</code></pre>
 <p>실행 결과: <samp>-1</samp></p>
 <p>경제 원문은 <code>-</code>로 예산에서 지출을 뺍니다. 지출이 예산보다 크면 남은 돈이 -1처럼 음수가 됩니다. 예산을 1만큼 넘었다는 뜻입니다.</p>
@@ -71,10 +71,10 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>한 조건을 바꿀 실험 고르기</h2>
 <p class="activity-guide">네 분야는 같은 계산을 다른 이야기로 쓴 것입니다. 익숙한 하나만 골라 끝까지 그 원문으로 합니다.</p>
 <ul>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAACCoWQwWrbQBCGX2XYk0TlxbIJBFH1RSpRSkhpocjBbXMxAR22RUUGO1QlarsJClGsuvig1ILKoCfSjN-hyGsHxSn0NMP883__7I7YyXDw6s3bY2axU7NzNBged057B8xgJy_fv2YWw0WFs8WL9bmkUJJI6tWYMp9jPMUwYAZ7N_gwPGrcJFJKvsIIKJH4a26Bw_ZMQJcFTr45jANmAUYRBbEFfQ5n3PHoTuBKNHYpaBVbmEd4W1IQg2WDyaG-K-ly_HDcU1YNs1QB9aaEKYwcDwC2KHja2XVPthiudJwIyueN3t1OtO3iMxsO9ebceQGj1p6pEltwXBZ0saCbqi7zh9g9ZfPIZNrcrVF6TuHCpvwnzqrnimSYroF5TJmPM2FrXd47APoYUBDjtdR1aD4z9enqFucFpx9T7nj3__sP6OEj3n9x9Z8SZ5VifY_o0xi_pDvcfZRBydQ16tzHa4m_I5Jit9I1zL5rkCgfKR3T6Lt7kevJ56Y4njobl0Vd5pts1dqapjZtddbOrlSuNL09zSUnWaEsG2iYri9iyiRdiQ20Lvx6KVoPase6-5iNjzseO_sLYJ1_iyADAAA" target="_blank" rel="noopener">물리: 표시선까지 열기</a> <small>(<a href="./물리_표시선까지.또니" download>파일로 받기</a>)</small>. 처음 위치 1칸, 표시선 8칸은 고정합니다. 한 마디 이동을 2칸에서 3칸으로 바꿉니다. 두 번 모두 같은 마디 수에서 위치와 도착 여부(1은 도착)를 비교합니다.</li>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_4WSbUvCUBTHv8rYq0l3w2lCSPskNSLEKIiUVb6JYMiKhYFKhqOuYrR8IF-MKbUX9oV2j9-h-5A2lejVveec__mdh3uv5LJVOjo5Lcp5uaKrhZJVVCuZnIzk8uHFMXXG4Rf08AF4LlQDeHSh40H3jUymcRRoxGuQmkvF56VLq8AYpOnBIIoDOw5H0q4qZbX9MwjfV3zbzMd5zNph1sCGD8ysFe2WlMRRHakOoWOTusulAkEvPPsXQ5uD9hheZ6zFZNJaQMih15DyhqSA34Ta2IBgSPqzPRFDuolIQFuwSd8xlLSWyUlw44LrkRecSknzJgbfZvsYTTV4biwH-wPKYxvQf5nxZ0TTBfCpBbf35MFfZdJ6aDmOiejCKIyELcDOQphGetZE4EQbEVVHWXOt8Lx-xw46D59AvDfvQFwNRRFKQzS3SP_5GCKWSnoDrAGeERwxaM2ft-kGMHQdDo2ndjxxkmMlyprrGJ5HMfL1N2IkySi_AgAA" target="_blank" rel="noopener">경제: 예산 안의 장보기 열기</a> <small>(<a href="./경제_예산안의장보기.또니" download>파일로 받기</a>)</small>. 예산 8천 원과 첫 가격 4천 원을 고정하고, 둘째 가격을 3천 원에서 5천 원으로 바꿉니다. 큰 점은 예산, 작은 점은 지출입니다.</li>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_52RzUrDQBSFXyVklcBkaFLropgn0SBSKgpipWo3IgRJpVLBVFua6lgqpvWHLIINmEV8oczNOzjJ2BqrIrhK5t57vnPPzJG4V69tbu9UxbLYUJVKrV5VGlpJROLexsEWK0LLSXqDddqxYdRjBzjx4DbA1LFpu8XG9muH9UqqhmGTjsaxfymsKIKGS3htlys-StJ8QBao74Dj0Un0ZYhOA-h7cB_FoZ82BhE8v8HIFso6U7sdaHs6-I9MtqqhgoFSyoNJJ5YuFbAmQLPFQPSOyLKQdAi4JgzH9CnAcGOnOMel4_BXYvEfxCzQz7jPtDkKktTcacFOXf7LL34NGZqbXXfh9JxeuTO_-WWhfE40X9FAsW8yMn3pArFmKhUtGQis8FtDUVHRWFgiuThLPyx3lpS9FnunbBv-q0sSn9T5ojM572Lek_NVn2AgESVhCm27SZ9dB4GhlUHjwIynVj5iztZYxGQ6hhGP3wHEdjZS0gIAAA" target="_blank" rel="noopener">수학: 두 정수 사이 열기</a> <small>(<a href="./수학_두정수사이.또니" download>파일로 받기</a>)</small>. 같은 반올림 함수에 넣는 값만 2.5에서 2.75로 바꿉니다. 위쪽 점은 입력이고 아래쪽 두 점은 2와 3입니다. 선택된 정수는 숫자 출력으로 확인합니다.</li>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAACCoWPX0vCUBjGv8rhXG10PPiHKKT1RdqIEKMgplh5I4IXM1YKKQmOPEl_liZ4MdyiXfiJ9r5-h5hDnTPo6hze531-z_PWaLlSOr-8KtI8rWZShVKlmKpm9ymj5bObC5qnwayNQ-MUXA8MEx9scAaB73CwOtAyKaPXpdtKIXQHvgOuj68dNC1ylCIHXNXXrnCQ5qoubW0dK-RQxhcPJh6pka3lLCd1rur4LfC9uYFu2fc2lq0scD3sT_FjHhZNMBLamkfyCpHQ7mJrqqDzBaP5STyLpTUGjoXjBowMRUrzbJZg00TTgjchy2TRFWg3cPgJE4_joBOP_QMdr8QyCXTuX3Tw48NoHnGfe3jXhid7pzVbh2gscBrwJmDWQ2GsFtMsk9MYGv6OksqwnJYIXjzeh4-qR4eA6wW-s2wQfRVJijaVqNzKHqk80uT41BEcxRyEH0Jb9qJv4Vjg0FhCA68RuEbsrHislsQsfVzVaf0XHVrLiM8CAAA" target="_blank" rel="noopener">게임: 보너스 받기 열기</a> <small>(<a href="./게임_보너스받기.또니" download>파일로 받기</a>)</small>. 8점 이상에 2점을 더하는 규칙은 고정합니다. 기본 점수만 7점에서 8점으로 바꿉니다. 아래 점은 기본 점수, 위 점은 최종 점수입니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_4WQwWrbQBCGX2XQSaLyYtkEgoj6IrEIJaS0UOLgtrmYgA_b4CCDHaoSt90Elyh2XHxQGkNk8BNpxu_QWa2dOE6he9ndmfm_-Wea1lGj_vb9hwPLt4690n69cVA6rmxZrnX05tM7DuJkjsPJ3uJcUaRIDvJZh0Ytgf0eRm0u-1j_3NjXapIJDb5BE2ig8PfYh5q1IQK6nGL3e80SgKM2xjG1-z5UBZyI2iHdSZxJLVeSZn0f0xhvMq4APwBPQH6X0WXnebgiALArKR3rX9mAbBwlBu_oK0qgWTsEPgYMO6XV69USKkx-SeJ8eRmxl4WvA9h2tPnxlA0-1Xmm4xoc76d0MaHreZ6lz7EbmWLkQU_7tik5p2gSUHqLw_muIble6GLa563hUAZ2WVS2gL60eXD8pRwH9GqTFl3dsCdBP3uMe9z2P6DbL3j_xeUPGSsN60dMpx38mqxwj61cniF087TFGPwTs_dVSdn1qqFLMnuRKXluNdxoueie6Yt3UtjmZfGait7mGdi2qQyMrZXcZIXJOevRVAlSc1SZhkbJ4oJnV3QlC2g-beX3cm2g9bbhJqbQMcY6-QvL9h-zLgMAAA" target="_blank" rel="noopener">물리: 표시선까지 열기</a> <small>(<a href="./물리_표시선까지.또니" download>파일로 받기</a>)</small>. 처음 위치 1칸, 표시선 8칸은 고정합니다. 한 마디 이동을 2칸에서 3칸으로 바꿉니다. 두 번 모두 같은 마디 수에서 위치와 도착 여부(1은 도착)를 비교합니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_4WSXUvCYBTHv8rY1aRnw2lCCPskNSLEKIgUK28iGLJiYaCS4ahHMVq-kBdjSu3CvtDzHL9Dz0vaNKKr7Zz___zOy3apliulw-OToppXq6ZeKFWKejWTU5FaPjg_YkkSfUIf74PvQS2EBw-6PvRe6XRG4tCgfpPWPWY-K11UCpxBWz4MYxI6JBoreUvJGnunEL2t5bZ5TvB4tMOjoQPvmEdr3i0liWM-WhtB16ENT1glQldk9Q-GDQedCbzM-YjJog1B2qHf5DQNghbUJxaEIzqY70oNmTaiIRvBoQPX0tJGJqfAtQeeT59xKqUsWhgCh99jPDPgqbla7A-o0H5B_2WSj5iVS-BjG27u6H2wzmT90GodG7GDMRiN2oDdpTGNzKyNwI1_KbqJsvZG40Xjlj_YPmID-b3FBPLV0jTptORwy_LvH0NqqWQ2xAbgOcUxh9aDRYddAEPPFVAyc8jUTa6VaGtvYkQdw6hXX4EF7zm_AgAA" target="_blank" rel="noopener">경제: 예산 안의 장보기 열기</a> <small>(<a href="./경제_예산안의장보기.또니" download>파일로 받기</a>)</small>. 예산 8천 원과 첫 가격 4천 원을 고정하고, 둘째 가격을 3천 원에서 5천 원으로 바꿉니다. 큰 점은 예산, 작은 점은 지출입니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_52RzUrDQBSFXyVklcB0aFLropAn0SBSKgpiS9VuRAiSSqWCqbY01bFUTOoPWQQbMIv4Qpmbd3CSsTVWRXCVzL33fOeemSOx0axv7ezWxIrYUgrVerNWaKllEYmNzYNtVoSOnQxGG7RnwWTADnDiwW2AqW3RboeN7dcPm9VUDeM2nbixfylUNEHFZby-xxUfJWkxIAvUt8H26DT6MkRnAQw9uI_i0E8bowie32BicbXTg66ngf_IZGsqKuoopTwYdGpqUhGrArQ7DETviCwLSY-AY8DYpU8BhhsrxdkOdcNfiaV_ELNAP-M-0-YoSFJypyU7ZfUvv_g1ZGhudt2H03N65cz9FpeF8jnRYkUdxb7ByPSlD8ScqxS0oiMww2-NgoJK-tISycVZ-mG5s6Tstdg7ZdvwX02S-KTGF53LeRfznpyv-gQDiSgJU2jXSYbsOgiMzQwaB0Y8M_MRc7b6MibTMYx4_A76gnd10gIAAA" target="_blank" rel="noopener">수학: 두 정수 사이 열기</a> <small>(<a href="./수학_두정수사이.또니" download>파일로 받기</a>)</small>. 같은 반올림 함수에 넣는 값만 2.5에서 2.75로 바꿉니다. 위쪽 점은 입력이고 아래쪽 두 점은 2와 3입니다. 선택된 정수는 숫자 출력으로 확인합니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_4WS30vCUBTH_5XLnja6G9skCmn9IzUixCiIFCtfRNjDjJVCSoKSN-nHsgIfhi7ag3_R7vF_6GxDnTPo6V7O-X4_33MutyaUK6WTs_OikBeqmlwoVYpyVd8WqFA-vjrFYjhpwdA-4lOf2w7cudwbhIGn8H6bNx2UXZauK4XIjVU-DeC5DU6f5A2yoxxeLF1RQcWCuKbaN8iuBE8-__JJjazEezLRFVJHPXwzeG2soGv2rZVlLQtv0BvD2ywaNMPI9Ja8CC6C24Hm2ADvk49mB-ksqpqUe334sPjINkRV0XUCDQc7_IVJEpl3GLgWDN9xFQUG7XTsH-j0SFTLoHP_osOfACkJ97ELNy3-4G5MTZchJg09C2F80gVmL4Qq1XImBTvY6MgazZmZ4Pn9bXTgWvEi-IwYFE-QXA1RTJRGMtzCnnSVpCelqx5TgM04CyJo05338AkYfrUYGvpWOLVTa6VjzSwm9iFGqP8CBLIWRM8CAAA" target="_blank" rel="noopener">게임: 보너스 받기 열기</a> <small>(<a href="./게임_보너스받기.또니" download>파일로 받기</a>)</small>. 8점 이상에 2점을 더하는 규칙은 고정합니다. 기본 점수만 7점에서 8점으로 바꿉니다. 아래 점은 기본 점수, 위 점은 최종 점수입니다.</li>
 </ul>
 <h2>예측과 비교</h2>
 <p class="activity-guide">실행하기 전에 결과를 짐작해 적습니다. 틀려도 괜찮습니다. 나중에 실제 결과와 견줄 기준이 됩니다.</p>

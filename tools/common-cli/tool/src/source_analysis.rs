@@ -210,6 +210,8 @@ struct StaticCallContext<'a> {
     results: BTreeMap<String, StaticType>,
     program: Option<&'a CanonProgram>,
     require_recovery_names: bool,
+    /// World names that an 움직씨 body writes. A `안되면` body may read them.
+    recovery_known: &'a BTreeSet<String>,
     branch_names: &'a crate::branch_names::BranchNames,
     /// Names that only a branch or loop of the root body writes.
     inner_names: &'a crate::branch_names::InnerNames,
@@ -353,7 +355,8 @@ fn infer_expr(
                 .get(name)
                 .cloned()
                 .map(|kind| if unknown_names_allowed && kind == StaticType::None { StaticType::Unknown } else { kind })
-                .or_else(|| (unknown_names_allowed && !call_results.require_recovery_names
+                .or_else(|| (unknown_names_allowed
+                    && (!call_results.require_recovery_names || call_results.recovery_known.contains(name))
                     && !call_results.inner_names.contains_key(name)).then_some(StaticType::Unknown))
                 .ok_or_else(|| {
                     if let Some(form) = call_results.program.and_then(|program| explicit_niladic_form(program, name)) {
@@ -373,6 +376,16 @@ fn infer_expr(
                     )
                 }),
         },
+        ExprKind::Choice { condition, then_value, else_value } => {
+            infer_expr(condition, symbols, call_results, unknown_names_allowed)?;
+            let chosen = infer_expr(then_value, symbols, call_results, unknown_names_allowed)?;
+            let other = infer_expr(else_value, symbols, call_results, unknown_names_allowed)?;
+            if chosen != StaticType::Unknown && other != StaticType::Unknown && chosen != other {
+                return Err(static_error("E_CHECK_TYPE_MISMATCH",
+                    format!("값을 고르는 식의 두 값은 씨가 같아야 합니다: {} / {}", chosen.label(), other.label()), expr));
+            }
+            Ok(if chosen == StaticType::Unknown { other } else { chosen })
+        }
         ExprKind::Infix { left, op, right } => {
             let left_type = infer_expr(left, symbols, call_results, unknown_names_allowed)?;
             let right_type = infer_expr(right, symbols, call_results, unknown_names_allowed)?;
@@ -423,6 +436,9 @@ fn infer_expr(
                 .transpose().map_err(|message|static_error("E_CHECK_FUNCTION_SOURCE",message,expr))?.flatten();
             let expected_types=expected_call.as_ref().map(|binding|binding.authored_types()).transpose()
                 .map_err(|message|static_error("E_CHECK_FUNCTION_SOURCE",message,expr))?;
+            let named_function=call_results.program.map(|program|crate::function_call_graph::named_builtin_function(program,expr,|name|symbols.contains_key(name)))
+                .transpose().map_err(|message|static_error("E_CHECK_FUNCTION_SOURCE",message,expr))?.flatten();
+            let number_order=call_results.program.and_then(|program|crate::function_call_graph::sort_number_order(program,expr,|name|symbols.contains_key(name)));
             let mut selected_argument=None;
             if func=="표준보기.결과표" && args.iter().any(|arg|arg.resolved_pin.as_deref()==Some("열들")) {
                 if let Some(program)=call_results.program {
@@ -464,7 +480,7 @@ fn infer_expr(
                     }
                 }
             }
-            let builtin_json_read = func == ddonirang_lang::stdlib::builtin_registry::제이슨_읽기
+            let builtin_json_read = ddonirang_lang::stdlib::canonicalize_stdlib_alias(func) == ddonirang_lang::stdlib::builtin_registry::제이슨_읽기
                 && !symbols.contains_key(func)
                 && call_results.program.is_some_and(|program| {
                     !program.origin.authored_call_candidates.contains_key(&expr.id)
@@ -491,15 +507,21 @@ fn infer_expr(
                         if !symbols.contains_key(name) && call_results.contains_key(name) {continue;}
                     }
                 }
-                let kind=if let Some(kind)=expected_types.as_ref().and_then(|types|types.get(index)).filter(|kind|matches!(kind,TypeRef::Function{..})){
+                if number_order.is_some_and(|(slot,_)|slot==index) {continue;}
+                let kind=if let Some((_,kind))=named_function.as_ref().filter(|(slot,_)|*slot==index){
+                    infer_expected_function(&arg.expr,kind,symbols,call_results,unknown_names_allowed)?
+                }else if let Some(kind)=expected_types.as_ref().and_then(|types|types.get(index)).filter(|kind|matches!(kind,TypeRef::Function{..})){
                     infer_expected_function(&arg.expr,kind,symbols,call_results,unknown_names_allowed)?
                 }else{infer_expr(&arg.expr,symbols,call_results,unknown_names_allowed)?};
                 if !matches!(&arg.expr.kind, ExprKind::Literal(ddonirang_lang::Literal::Atom(_))) {
                     overload_inputs[index] = overload_input_type(&kind);
                 }
                 let canonical=ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
-                let data_key=match canonical {"모음"=>true,"짝맞춤"=>index%2==0,
-                    "짝맞춤.값"|"짝맞춤.바꾼값"=>index==1,"정렬"=>index==0,_=>false};
+                // Labelled arguments may be written in any order; the check is about the place, not the order.
+                let place=ddonirang_lang::stdlib::fixed_named_builtin_order(func,args).ok().flatten()
+                    .and_then(|order|order.iter().position(|written|*written==index)).unwrap_or(index);
+                let data_key=match canonical {"모음"=>true,"짝맞춤"=>place%2==0,
+                    "짝맞춤.값"|"짝맞춤.바꾼값"=>place==1,"정렬"=>place==0,_=>false};
                 if data_key && contains_function_data(&arg.expr,&kind,symbols,call_results) {
                     return Err(static_error("E_TYPE_MISMATCH",
                         "함수값은 모음 원소·짝맞춤 열쇠·일반 정렬 대상이 아닙니다",&arg.expr));
@@ -821,6 +843,12 @@ fn validate_root_statements(
             }
             Stmt::DeclBlock { items, .. } => {
                 for item in items {
+                    if matches!(item.type_ref, TypeRef::Function { .. }) {
+                        return Err(StaticDiagnostic {
+                            code: "E_FUNCTION_WORLD_STORE", message: crate::function_call_graph::world_store_message(Some(&item.name)),
+                            start: item.span.start, end: item.span.end,
+                        });
+                    }
                     let actual = item
                         .value
                         .as_ref()
@@ -1119,7 +1147,103 @@ pub(crate) fn collect_world_bindings(
 /// The bodies in a statement's expressions that run where they stand.
 pub(crate) use ddonirang_lang::effect_blocks::{inplace_bodies, inplace_children};
 
+/// What a hook is written inside, by the words the author wrote.
+enum Around { Branch(String), Arms(String), Loop(String), Hook(String), Other(String) }
+
+/// The head of a statement as written: its text up to the body.
+fn written_head(source: &str, span: &ddonirang_lang::Span) -> String {
+    let text = source.get(span.start..span.end).unwrap_or_default();
+    text.split('{').next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// RD-718: a hook stands only in a body that the run enters directly, the root
+/// of a source or the start 움직씨 of a project. Inside a branch, a loop or
+/// another hook it would work once per pass or only in one madi, without a
+/// word. It is refused before the run, whether or not that branch would run.
+fn reject_nested_hooks(source: &str, statements: &[Stmt], around: Option<&Around>) -> Result<(), StaticDiagnostic> {
+    for statement in statements {
+        let hook = match statement {
+            Stmt::Hook { span, .. } | Stmt::HookWhenBecomes { span, .. } => Some((written_head(source, span), span)),
+            _ => None,
+        };
+        if let (Some((head, span)), Some(around)) = (&hook, around) {
+            let (outer, way) = match around {
+                Around::Branch(word) => (word, format!("훅을 밖에 두고 조건을 그 안에 적으세요: `{head} {{ (조건)이면 {{ … }}. }}.`")),
+                Around::Arms(word) => {
+                    // The example ends as the author's own branch does.
+                    let tail = ["해보고 안되면", "해보고", "바탕으로"].into_iter()
+                        .find(|tail| word.contains(tail)).unwrap_or("에 따라");
+                    (word, format!("훅을 밖에 두고 갈래를 그 안에 적으세요: `{head} {{ … {tail} {{ … }}. }}.`"))
+                }
+                Around::Loop(word) => (word, format!("훅을 밖에 두고 되풀이를 그 안에 적으세요: `{head} {{ (번) 1..=3에 대해 {{ … }}. }}.`")),
+                Around::Hook(word) => (word, "두 훅을 나란히 적으세요. 바깥 훅이 도는 때에만 할 일이면 안쪽 훅의 머리를 빼고 그 일만 적으세요".to_string()),
+                Around::Other(word) => (word, "훅을 그 밖으로 옮겨 적으세요".to_string()),
+            };
+            return Err(StaticDiagnostic {
+                code: "E_HOOK_NESTED",
+                message: format!("`{outer}` 안에 `{head}` 훅이 있습니다. 훅은 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에만 적습니다. {way}"),
+                start: span.start,
+                end: span.end,
+            });
+        }
+        for (_, _, body) in inplace_bodies(statement) {
+            reject_nested_hooks(source, &body.stmts, Some(&Around::Other("{ … } 덩이".to_string())))?;
+        }
+        let inside = |body: &ddonirang_lang::Body, around: Around| reject_nested_hooks(source, &body.stmts, Some(&around));
+        let head = |span: &ddonirang_lang::Span| written_head(source, span);
+        match statement {
+            Stmt::If { span, then_body, else_body, .. } => {
+                inside(then_body, Around::Branch(head(span)))?;
+                if let Some(body) = else_body { inside(body, Around::Branch("아니면".to_string()))?; }
+            }
+            Stmt::Choose { branches, else_body, .. } => {
+                for branch in branches { inside(&branch.body, Around::Branch("고르기".to_string()))?; }
+                inside(else_body, Around::Branch("고르기".to_string()))?;
+            }
+            Stmt::SumMatch { span, arms, default_body, .. } => {
+                for arm in arms { inside(&arm.body, Around::Arms(head(span)))?; }
+                if let Some(body) = default_body { inside(body, Around::Arms(head(span)))?; }
+            }
+            Stmt::Try { span, body, .. } => inside(body, Around::Arms(head(span)))?,
+            Stmt::Contract { span, then_body, else_body, .. } => {
+                if let Some(body) = then_body { inside(body, Around::Arms(head(span)))?; }
+                inside(else_body, Around::Arms(head(span)))?;
+            }
+            Stmt::While { span, body, .. } | Stmt::Repeat { span, body, .. }
+            | Stmt::ForEach { span, body, .. } | Stmt::Quantifier { span, body, .. } => inside(body, Around::Loop(head(span)))?,
+            Stmt::Hook { span, body, .. } | Stmt::HookWhenBecomes { span, body, .. } => inside(body, Around::Hook(head(span)))?,
+            Stmt::Guard { span, body, .. } | Stmt::RequiredBlock { span, body, .. }
+            | Stmt::Receive { span, body, .. } => inside(body, Around::Other(head(span)))?,
+            // A `(조건)인 동안` hook form and the older beat and lifecycle
+            // units keep their own rules. A model event is not a statement.
+            Stmt::HookWhile { .. } | Stmt::BeatBlock { .. } | Stmt::LifecycleBlock { .. } => {}
+            Stmt::Definition { .. } | Stmt::DeclBlock { .. } | Stmt::Mutate { .. } | Stmt::ResultFlow { .. }
+            | Stmt::DerivedBinding { .. } | Stmt::SumDefinition { .. } | Stmt::Send { .. } | Stmt::Expr { .. } | Stmt::Show { .. }
+            | Stmt::Inspect { .. } | Stmt::PublicObservation { .. } | Stmt::MetaBlock { .. } | Stmt::Pragma { .. }
+            | Stmt::Finish { .. } | Stmt::Return { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+fn nested_hook_diagnostic(program: &CanonProgram) -> Result<(), StaticDiagnostic> {
+    reject_nested_hooks(&program.origin.source, &program.root_stmts, None)?;
+    for item in &program.items {
+        let TopLevelItem::SeedDef(seed) = item;
+        if let Some(body) = &seed.body { reject_nested_hooks(&program.origin.source, &body.stmts, None)?; }
+    }
+    Ok(())
+}
+
+/// The same refusal for a program that is made without the static check, so
+/// that every way into the engine says it before the run.
+pub(crate) fn nested_hook(program: &CanonProgram) -> Option<(ddonirang_lang::Span, String)> {
+    let error = nested_hook_diagnostic(program).err()?;
+    Some((ddonirang_lang::Span { start: error.start, end: error.end }, format!("{}: {}", error.code, error.message)))
+}
+
 fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDiagnostic> {
+    nested_hook_diagnostic(program)?;
     if let Some(span) = program.origin.name_resolution()
         .and_then(|names| names.named_callable_root_value_reads().first())
     {
@@ -1145,7 +1269,8 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
         crate::branch_names::root_inner_names(program, &branch_names)
     } else { BTreeMap::new() };
     let no_names = BTreeMap::new();
-    let call_results=StaticCallContext {results:call_results,program:Some(program),require_recovery_names:false,
+    let no_known = BTreeSet::new();
+    let call_results=StaticCallContext {results:call_results,program:Some(program),require_recovery_names:false,recovery_known:&no_known,
         branch_names:&branch_names,inner_names:&inner_names};
     let mut symbols = BTreeMap::new();
     // The parser relocates authored top-level setup into a tick seed. The
@@ -1162,36 +1287,9 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
             }
         }
     }
-    let mut world_names = BTreeSet::new();
-    for statement in &program.root_stmts {
-        match statement {
-            Stmt::DerivedBinding{name,..}=>{world_names.insert(name.clone());},
-            Stmt::Hook { body, .. } | Stmt::HookWhenBecomes { body, .. }
-            | Stmt::HookWhile { body, .. } =>
-                collect_world_bindings(&body.stmts, &BTreeSet::new(), &mut world_names),
-            _ => {}
-        }
-    }
-    for item in &program.items {
-        let TopLevelItem::SeedDef(seed) = item;
-        if matches!(seed.canonical_name.as_str(), "매마디" | "매틱") {
-            if let Some(body) = &seed.body {
-                let params = seed.params.iter().map(|param| param.pin_name.clone()).collect();
-                collect_world_bindings(&body.stmts, &params, &mut world_names);
-            }
-        }
-        // An explicit project entry may own the same lifecycle hooks as a
-        // root program. Only their world bindings are visible to root views;
-        // ordinary callable locals and parameter names remain private.
-        if let Some(body) = &seed.body {
-            let params = seed.params.iter().map(|param| param.pin_name.clone()).collect();
-            for statement in &body.stmts {
-                if let Stmt::Hook { body, .. } = statement {
-                    collect_world_bindings(&body.stmts, &params, &mut world_names);
-                }
-            }
-        }
-    }
+    // One list for the check before the run and for the run itself: a name
+    // that a lifecycle body sets is a world name wherever that body sits.
+    let world_names = crate::branch_names::root_world_names(program);
     for name in world_names {
         symbols.entry(name).or_insert(StaticType::Unknown);
     }
@@ -1204,15 +1302,30 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
             validate_root_statements(std::slice::from_ref(statement),&mut symbols,&call_results,false)?;
         }
     }
+    // A `안되면` body must know its names before it runs. Inside a callable
+    // body, a world name that an 움직씨 writes is known there. Root bodies
+    // keep the stricter rule: a name first bound there stays in that body.
+    let mut recovery_known = BTreeSet::new();
+    for item in &program.items {
+        let TopLevelItem::SeedDef(seed) = item;
+        if !matches!(seed.seed_kind, ddonirang_lang::SeedKind::Umjikssi) { continue; }
+        if matches!(seed.canonical_name.as_str(), "매마디" | "매틱") { continue; }
+        if let Some(body) = &seed.body {
+            let params = seed.params.iter().map(|param| param.pin_name.clone()).collect();
+            collect_world_bindings(&body.stmts, &params, &mut recovery_known);
+        }
+    }
     let call_results=StaticCallContext {inner_names:&no_names,..call_results};
+    let callable_results=StaticCallContext {recovery_known:&recovery_known,..call_results.clone()};
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
         let mut local = symbols.clone();
         for param in &seed.params {
             local.insert(param.pin_name.clone(), type_ref_kind(&param.type_ref));
         }
+        let root_seed = matches!(seed.canonical_name.as_str(), "매마디" | "매틱");
         if let Some(body) = &seed.body {
-            validate_root_statements(&body.stmts, &mut local, &call_results, true)?;
+            validate_root_statements(&body.stmts, &mut local, if root_seed { &call_results } else { &callable_results }, true)?;
         }
     }
     Ok(())
@@ -1257,11 +1370,20 @@ pub(crate) fn existing_static_rejection_diagnostic(program:&CanonProgram,path:&s
         let line_end=source[line_start..].find('\n').map_or(source.len(),|offset|line_start+offset);
         format!("{}: {} ({}:{})\n{}\n{}^",error.code,error.message,line,column,&source[line_start..line_end]," ".repeat(column-1))
     }else{format!("{}: {}",error.code,error.message)};
-    Some(crate::preprocess::ExecutionDiagnostic {
+    let diagnostic=crate::preprocess::ExecutionDiagnostic {
         code:error.code,message,source_path:path.into(),span,phase:"source_type_check",
         cause:None,offending_field:None,expected:None,actual:None,
+    };
+    // Only the caller's own source can be checked again in its spaced form.
+    Some(match original_source {
+        Some(source) if program.source_epoch==ddonirang_lang::SourceEpoch::V25 =>
+            crate::attached_call_hint::explain(diagnostic,source,path),
+        _ => diagnostic,
     })
 }
+
+/// The last check before execution, for a caller that needs no message.
+pub(crate) fn passes_static_checks(program:&CanonProgram)->bool { validate_minimal_root_program(program).is_ok() }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct SourceAnalysisRequest {
@@ -1720,7 +1842,9 @@ fn finish_source_analysis_diagnostic(request:SourceAnalysisRequest,revision:Stri
                 }
             }
         }
-        diagnostics.push(SourceAnalysisDiagnostic {code:error.code.into(),severity:"error",message:error.message,
+        // A refused derived expression keeps the code that its own text starts with.
+        let code=if error.code=="E_PARSE"&&error.message.starts_with("E_DERIVED_"){diagnostic_code(&error.message)}else{error.code.into()};
+        diagnostics.push(SourceAnalysisDiagnostic {code,severity:"error",message:error.message,
             path:error.source_path,span: Some(SourceAnalysisSpan{encoding:"utf-8-byte",start,end}),
             diagnostic_identity:None,repair_proposal:None});
         SourceAnalysisSnapshot {schema:SOURCE_ANALYSIS_SNAPSHOT_SCHEMA,
@@ -1743,6 +1867,21 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
                 request.analysis_generation,
                 &program.entry_source_parse_warnings(),
             );
+            // 다른 이름씨끼리의 같음은 늘 거짓이다. 실행은 그대로 두고 여기서만 알린다.
+            for (span, left, right) in program.distinct_nominal_comparisons() {
+                let (left, right) = (crate::condition_hooks::without_addresses(left), crate::condition_hooks::without_addresses(right));
+                let (start, end) = static_span_in_original_source(program.canonical_program(), &request.source_text, span.start, span.end)
+                    .unwrap_or((span.start, span.end));
+                diagnostics.push(SourceAnalysisDiagnostic {
+                    code: "W_NOMINAL_COMPARE_DISTINCT".to_string(),
+                    severity: "warning",
+                    message: format!("`{left}`와 `{right}`는 서로 다른 이름씨입니다. 둘을 `==`로 견주면 늘 거짓이고 `!=`로 견주면 늘 참입니다. 칸의 값을 견주려면 `.칸이름`으로 꺼내 견주세요."),
+                    path: request.path.clone(),
+                    span: request.source_text.get(start..end).map(|_| SourceAnalysisSpan { encoding: "utf-8-byte", start, end }),
+                    diagnostic_identity: None,
+                    repair_proposal: None,
+                });
+            }
             let mut outcome = "ACCEPTED";
             if request.source_profile_identity == V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY {
                 if let Err(mut error) = validate_minimal_root_program(program.canonical_program()) {
@@ -1751,7 +1890,8 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
                     diagnostics.push(SourceAnalysisDiagnostic {
                         code: error.code.to_string(),
                         severity: "error",
-                        message: error.message,
+                        message: crate::attached_call_hint::explained(
+                            error.code, error.message, &request.source_text, &request.path),
                         path: request.path.clone(),
                         span: Some(SourceAnalysisSpan {
                             encoding: "utf-8-byte",
@@ -1810,6 +1950,19 @@ pub fn source_analysis_snapshot_json(request_json: &str) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparing_two_different_name_kinds_is_noted_without_rejecting() {
+        let head = "학생번호:이름씨 := { 번호:바른수. }. 물건번호:이름씨 := { 번호:바른수. }. 미리 := (번호=3)인 학생번호. 등불 := (번호=3)인 물건번호. 둘째 := (번호=4)인 학생번호. ";
+        let noted = analyze_source(request(&format!("{head}(미리 == 등불) 보여주기. (미리 != 등불) 보여주기."), 1, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        assert_eq!(noted.outcome, "ACCEPTED");
+        assert_eq!(noted.diagnostics.iter().map(|row| (row.code.as_str(), row.severity)).collect::<Vec<_>>(),
+            vec![("W_NOMINAL_COMPARE_DISTINCT", "warning"); 2]);
+        assert!(noted.diagnostics.iter().all(|row| row.message.contains("`학생번호`") && row.message.contains("`물건번호`") && row.span.is_some()));
+        let quiet = analyze_source(request(&format!("{head}(미리 == 둘째) 보여주기. (미리.번호 == 등불.번호) 보여주기."), 2, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        assert_eq!(quiet.outcome, "ACCEPTED");
+        assert!(quiet.diagnostics.is_empty(), "{:?}", quiet.diagnostics.iter().map(|row| &row.code).collect::<Vec<_>>());
+    }
 
     #[test]
     fn parsed_proof_presence_is_syntax_not_word_or_verdict() {
@@ -1948,7 +2101,7 @@ mod tests {
         }
         for source in [
             "글 := \"👨‍👩‍👧‍👦가\". 결과 := 글[0] + \"나\".",
-            "계산:움직씨 := { 결과 := 외부값[0]. }",
+            "(외부값:값) 계산:움직씨 := { 결과 := 외부값[0]. }",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "ACCEPTED", "{source}: {:?}", snapshot.diagnostics);
@@ -2011,8 +2164,8 @@ mod tests {
         for source in [
             "결과 := (거짓 그리고 참).",
             "결과 := (참 또는 거짓).",
-            "계산:움직씨 := { 결과 := (외부값 그리고 참). }",
-            "계산:움직씨 := { 결과 := (외부값 또는 거짓). }",
+            "(외부값:값) 계산:움직씨 := { 결과 := (외부값 그리고 참). }",
+            "(외부값:값) 계산:움직씨 := { 결과 := (외부값 또는 거짓). }",
         ] {
             let snapshot = analyze_source(request(
                 source,
@@ -2065,7 +2218,7 @@ mod tests {
                         func: operator.to_string(),
                     },
                 );
-                let result = infer_expr(&expr, &BTreeMap::new(), &StaticCallContext {results:BTreeMap::new(),program:None,require_recovery_names:false,branch_names:&Default::default(),inner_names:&BTreeMap::new()}, false);
+                let result = infer_expr(&expr, &BTreeMap::new(), &StaticCallContext {results:BTreeMap::new(),program:None,require_recovery_names:false,recovery_known:&BTreeSet::new(),branch_names:&Default::default(),inner_names:&BTreeMap::new()}, false);
                 if accepted {
                     assert_eq!(result.unwrap(), StaticType::Bool);
                 } else {
@@ -2077,7 +2230,7 @@ mod tests {
 
     #[test]
     fn unknown_intermediate_rebind_does_not_erase_first_inferred_type() {
-        for first in ["값 := 1.", "값 <- 1."] {
+        for first in ["채비 { 값 := 1. }.", "값 := 1."] {
             let source = format!("{first} 값 <- (\"a\", 1) 짝맞춤. 값 <- \"가\".");
             let snapshot = analyze_source(request(
                 &source,
@@ -2093,8 +2246,8 @@ mod tests {
     fn body_checks_preserve_first_none_and_local_definition_shadowing() {
         for source in [
             "계산:움직씨 := { 값 := 없음. 값 <- 1. }",
-            "계산:움직씨 := { 값 <- 없음. 값 <- 1. }",
-            "계산:움직씨 := { 값 <- 없음. 값 <- 1. 값 <- \"가\". }",
+            "채비 { 값 := 없음. }. 계산:움직씨 := { 값 <- 없음. 값 <- 1. }",
+            "채비 { 값 := 없음. }. 계산:움직씨 := { 값 <- 없음. 값 <- 1. 값 <- \"가\". }",
             "값 := 1. 계산:움직씨 := { 값 := \"가\". 값 <- \"나\". }",
         ] {
             let snapshot = analyze_source(request(
@@ -2131,8 +2284,8 @@ mod tests {
     #[test]
     fn lifecycle_world_bindings_are_visible_without_callable_local_leaks() {
         for source in [
-            "(시작)할때 { 초기화됨 <- 0. }. (매마디)마다 { (초기화됨 == 0)이면 { 시간 <- 0. 초기화됨 <- 1. }. 시간 <- 시간 + 1. x <- 시간 * 2. }. x 보여주기.",
-            "(시작)할때 { x <- 1. }. x 보여주기.",
+            "채비 { 초기화됨 := 0. 시간 := 0. x := 0. }. (매마디)마다 { (초기화됨 == 0)이면 { 시간 <- 0. 초기화됨 <- 1. }. 시간 <- 시간 + 1. x <- 시간 * 2. }. x 보여주기.",
+            "채비 { x := 0. }. (시작)할때 { x <- 1. }. x 보여주기.",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "ACCEPTED", "{source}: {:?}", snapshot.diagnostics);
@@ -2140,7 +2293,7 @@ mod tests {
         for source in [
             "계산:움직씨 := { 지역값 := 1. }. 지역값 보여주기.",
             "(매마디)마다 { 지역값 := 1. }. 지역값 보여주기.",
-            "(매마디)마다 { x <- 1. }. 없는값 보여주기.",
+            "(매마디)마다 { x := 1. }. 없는값 보여주기.",
         ] {
             let snapshot = analyze_source(request(source, 0, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
             assert_eq!(snapshot.outcome, "REJECTED", "{source}");
@@ -2194,7 +2347,7 @@ mod tests {
     #[test]
     fn current_minimal_root_program_accepts_checked_arithmetic() {
         let snapshot = analyze_source(request(
-            "결과 <- 3 + 4.\n결과 보여주기.\n",
+            "결과 := 3 + 4.\n결과 보여주기.\n",
             0,
             V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
         ));
@@ -2578,12 +2731,12 @@ mod tests {
 
     #[test]
     fn model_current_surface_keeps_real_unit_and_parse_diagnostics() {
-        let source = "계산=모형{입력:수@m::(들임). 결과:수@s::(그자리,내줌). 결과::구함. 결과 =:= 입력.}.";
+        let source = "계산:=모형{입력:수@m::(들임). 결과:수@s::(그자리,내줌). 결과::구함. 결과 =:= 입력.}.";
         let snapshot = analyze_source(request(source, 302, P1A_V1_CORE_PROFILE));
         assert_eq!(snapshot.outcome, "REJECTED");
         assert!(snapshot.diagnostics.iter().any(|item| item.code == "E_MODEL_UNIT_MISMATCH_CANDIDATE"));
         for item in &snapshot.diagnostics { assert!(item.span.as_ref().unwrap().end <= source.len()); }
-        let broken = "계산 = 모형 {";
+        let broken = "계산 := 모형 {";
         let snapshot = analyze_source(request(broken, 303, P1A_V1_CORE_PROFILE));
         assert_eq!(snapshot.outcome, "REJECTED");
         assert!(snapshot.diagnostics.iter().all(|item| item.code != "E_V25_DEFINITION_MIGRATION_REQUIRED"));
@@ -2594,7 +2747,7 @@ mod tests {
         let ordinary = analyze_source(request("계산:움직씨 = { }", 304, P1A_V1_CORE_PROFILE));
         assert_eq!(ordinary.outcome, "REJECTED");
         assert_eq!(ordinary.diagnostics[0].code, "E_V25_DEFINITION_MIGRATION_REQUIRED");
-        let unsupported = analyze_source(request("계산=모형{}.", 305, "unsupported-profile"));
+        let unsupported = analyze_source(request("계산:=모형{}.", 305, "unsupported-profile"));
         assert_eq!(unsupported.outcome, "UNSUPPORTED");
     }
 
@@ -2639,13 +2792,21 @@ pub(crate) fn function_statement_inventory(stmts:&[Stmt],bound:&std::collections
 }
 pub(crate) fn function_statement_capture_sites(stmts:&[Stmt],bound:&std::collections::HashSet<String>)->Result<(BTreeMap<ddonirang_lang::NodeId,String>,BTreeSet<ddonirang_lang::NodeId>),String>{
     let mut free=std::collections::HashSet::new();let mut calls=BTreeSet::new();let mut reads=BTreeMap::new();
-    anonymous_block_capture_names(stmts,&mut bound.clone(),&mut free,&mut calls,&mut reads)?;Ok((reads,calls))
+    anonymous_block_capture_names(stmts,&mut bound.clone(),&mut free,&mut calls,&mut reads)?;reads.retain(|site,_|!calls.contains(site));Ok((reads,calls))
+}
+/// Names called in a function body which are not its own pins or locals. The
+/// caller decides which of them are held function values: those are captured.
+pub(crate) fn applied_free_names(body:&Expr,bound:&std::collections::HashSet<String>,is_value:impl Fn(ddonirang_lang::NodeId,&str)->bool)->Result<Vec<String>,String>{
+    let mut calls=BTreeSet::new();let mut reads=BTreeMap::new();
+    collect_anonymous_inventory(body,bound,&mut std::collections::HashSet::new(),&mut calls,&mut reads)?;
+    Ok(reads.into_iter().filter(|(site,name)|calls.contains(site)&&is_value(*site,name)).map(|(_,name)|name).collect())
 }
 fn collect_anonymous_inventory(expr:&Expr,bound:&std::collections::HashSet<String>,out:&mut std::collections::HashSet<String>,calls:&mut BTreeSet<ddonirang_lang::NodeId>,reads:&mut BTreeMap<ddonirang_lang::NodeId,String>)->Result<(),String>{
     match &expr.kind{
         ExprKind::Literal(Literal::Resource(_))|ExprKind::Suffix{at:ddonirang_lang::AtSuffix::Asset(_),..}=>return Err("E_FUNCTION_BODY_EFFECT: 자원 접근의 실제 효과·권한 공급이 필요합니다".into()),
         ExprKind::Literal(_)=>{},
         ExprKind::Var(name)=>{if !bound.contains(name) && !matches!(name.as_str(),"참"|"거짓"|"없음"){out.insert(name.clone());reads.insert(expr.id,name.clone());}},
+        ExprKind::Choice { condition, then_value, else_value } => { collect_anonymous_inventory(condition,bound,out,calls,reads)?; collect_anonymous_inventory(then_value,bound,out,calls,reads)?; collect_anonymous_inventory(else_value,bound,out,calls,reads)?; }
         ExprKind::Infix{left,right,..}=>{collect_anonymous_inventory(left,bound,out,calls,reads)?;collect_anonymous_inventory(right,bound,out,calls,reads)?;},
         ExprKind::Suffix{value,..}=>collect_anonymous_inventory(value,bound,out,calls,reads)?,
         ExprKind::FieldAccess{target,..}=>collect_anonymous_inventory(target,bound,out,calls,reads)?,
@@ -2653,19 +2814,36 @@ fn collect_anonymous_inventory(expr:&Expr,bound:&std::collections::HashSet<Strin
         ExprKind::MultiAxisSelection(selection)=>for child in selection.children(){collect_anonymous_inventory(child,bound,out,calls,reads)?;},
         ExprKind::CollectionConstructor{elements}|ExprKind::TupleConstructor{elements}=>for e in elements{collect_anonymous_inventory(e,bound,out,calls,reads)?;},
         ExprKind::Pack{fields}=>for (_,e) in fields{collect_anonymous_inventory(e,bound,out,calls,reads)?;},
-        ExprKind::Call{args,..}=>{calls.insert(expr.id);for arg in args{collect_anonymous_inventory(&arg.expr,bound,out,calls,reads)?;}},
+        ExprKind::Call{args,func}=>{calls.insert(expr.id);if !bound.contains(func){reads.insert(expr.id,func.clone());}for arg in args{collect_anonymous_inventory(&arg.expr,bound,out,calls,reads)?;}},
         ExprKind::FunctionBlock{statements,result}=>{let mut nested=bound.clone();anonymous_block_capture_names(&statements.stmts,&mut nested,out,calls,reads)?;collect_anonymous_inventory(result,&nested,out,calls,reads)?;},
         ExprKind::Eval{thunk,..}=>{if let ExprKind::Thunk(body)=&thunk.kind{anonymous_block_capture_names(&body.stmts,&mut bound.clone(),out,calls,reads)?;}else{collect_anonymous_inventory(thunk,bound,out,calls,reads)?;}},
         ExprKind::SeedLiteral{param,body}=>{let mut nested=bound.clone();nested.extend(param.split(',').map(str::trim).filter(|n|!n.is_empty()).map(str::to_owned));collect_anonymous_inventory(body,&nested,out,calls,reads)?;},
+        _ if crate::function_call_graph::is_value_step(expr)=>{calls.insert(expr.id);match &expr.kind{
+            ExprKind::TemplateRender{inject,..}|ExprKind::FormulaEval{inject,..}=>for (_,e) in inject{collect_anonymous_inventory(e,bound,out,calls,reads)?;},
+            ExprKind::Pipe{stages}=>for e in stages{collect_anonymous_inventory(e,bound,out,calls,reads)?;},
+            ExprKind::Nuance{expr:e,..}=>collect_anonymous_inventory(e,bound,out,calls,reads)?,
+            ExprKind::SumBranchValue{payload,..}=>for argument in payload{collect_anonymous_inventory(&argument.value,bound,out,calls,reads)?;},
+            ExprKind::ProductConstruction{fields,..}=>for field in fields{collect_anonymous_inventory(&field.expr,bound,out,calls,reads)?;},
+            _=>{},
+        }},
         _=>return Err("E_FUNCTION_CAPTURE_EXPRESSION_UNSUPPORTED: 이 함수 본문의 자유변수·효과 연결은 아직 지원하지 않습니다".into()),
     }Ok(())
+}
+fn written_root(mut place:&Expr)->&Expr{
+    loop{match &place.kind{
+        ExprKind::SelectionPlace{target,..}|ExprKind::FieldAccess{target,..}=>place=target,
+        ExprKind::MultiAxisSelection(selection)=>place=&selection.target,
+        _=>return place,
+    }}
 }
 fn anonymous_block_capture_names(stmts:&[Stmt],bound:&mut std::collections::HashSet<String>,out:&mut std::collections::HashSet<String>,calls:&mut BTreeSet<ddonirang_lang::NodeId>,reads:&mut BTreeMap<ddonirang_lang::NodeId,String>)->Result<(),String>{
     for stmt in stmts{match stmt{
         Stmt::Definition{name,value,reaction:None,..}=>{collect_anonymous_inventory(value,bound,out,calls,reads)?;bound.insert(name.clone());},
         Stmt::DeclBlock{items,..}=>for item in items{if let Some(value)=&item.value{collect_anonymous_inventory(value,bound,out,calls,reads)?;}bound.insert(item.name.clone());},
-        Stmt::Mutate{target,value,deferred:false,..}=>{
-            let ExprKind::Var(name)=&target.kind else{return Err("E_FUNCTION_BODY_EFFECT: 지역 이름 밖의 수정은 명시 효과·권한 공급이 필요합니다".into())};
+        Stmt::Mutate{id,target,value,deferred:false,..}=>{
+            // A place inside the function's own value is as local as its name.
+            if !matches!(target.kind,ExprKind::Var(_)){calls.insert(*id);collect_anonymous_inventory(target,bound,out,calls,reads)?;}
+            let ExprKind::Var(name)=&written_root(target).kind else{return Err("E_FUNCTION_BODY_EFFECT: 지역 이름 밖의 수정은 명시 효과·권한 공급이 필요합니다".into())};
             if !bound.contains(name){return Err("E_FUNCTION_CAPTURE_MUTATION: 갈무리한 바깥 값은 수정할 수 없습니다".into());}
             collect_anonymous_inventory(value,bound,out,calls,reads)?;
         },
@@ -2678,6 +2856,11 @@ fn anonymous_block_capture_names(stmts:&[Stmt],bound:&mut std::collections::Hash
         Stmt::While{condition,body,..}=>{collect_anonymous_inventory(condition,bound,out,calls,reads)?;anonymous_block_capture_names(&body.stmts,&mut bound.clone(),out,calls,reads)?;},
         Stmt::Repeat{body,..}=>anonymous_block_capture_names(&body.stmts,&mut bound.clone(),out,calls,reads)?,
         Stmt::ForEach{item,iterable,body,..}=>{collect_anonymous_inventory(iterable,bound,out,calls,reads)?;let mut nested=bound.clone();nested.insert(item.clone());anonymous_block_capture_names(&body.stmts,&mut nested,out,calls,reads)?;},
+        Stmt::SumMatch{id,subject,arms,default_body,..}=>{
+            calls.insert(*id);collect_anonymous_inventory(subject,bound,out,calls,reads)?;
+            for arm in arms{let mut nested=bound.clone();nested.extend(arm.binder.iter().map(|binder|binder.pin.clone()));anonymous_block_capture_names(&arm.body.stmts,&mut nested,out,calls,reads)?;}
+            if let Some(body)=default_body{anonymous_block_capture_names(&body.stmts,&mut bound.clone(),out,calls,reads)?;}
+        },
         Stmt::Finish{..}|Stmt::Break{..}|Stmt::ContinueLoop{..}=>{},
         _=>return Err("E_FUNCTION_BODY_EFFECT: 이 함수 본문 문장의 효과·호출 공급은 아직 지원하지 않습니다".into()),
     }}Ok(())

@@ -1,5 +1,6 @@
 // 언제 남길지, 남기지 못했을 때 묻기, 목록, 새 작품으로 열기. 원문을 덮거나 저절로 실행하지 않는다.
 import { currentDisplayLocale, uiMessage } from './display_locale.js';
+import { askToKeepStorage } from './keep_storage.mjs';
 import { copyFileText, copyIsIntact, findLine, listCopies, makeCopy, nameCopy, readCopy, readCopyFile, rememberLine, removeCopy, storeCopy } from './work_copies_store.mjs';
 import { removeResultsOf, resultKeys, sweepResults, withRoom } from './work_copy_results_store.mjs';
 
@@ -13,7 +14,7 @@ const saveFile = (name, text) => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
-const reasonKey = { run: 'copies.reason.run', open: 'copies.reason.open', change: 'copies.reason.change' };
+const reasonKey = { run: 'copies.reason.run', open: 'copies.reason.open', change: 'copies.reason.change', first: 'copies.reason.first', otherTab: 'copies.reason.otherTab', cleared: 'copies.reason.cleared', browserOnly: 'copies.reason.browserOnly' };
 
 /** readWork: 지금 작품을 한 번에 읽는다. openWork: 받은 묶음을 새 작품으로 연다. */
 /** noteCopy, describe: 남긴 것에 실행 결과를 잇는 쪽이 있으면 쓴다. */
@@ -62,6 +63,7 @@ export function createWorkCopies({ readWork, openWork, noteCopy = () => {}, desc
         work = again;
       }
       const kept = await withRoom(() => storeCopy(copy));
+      void askToKeepStorage();
       noteCopy({ copy: kept.copy, fresh: kept.stored, projectId: work.projectId, reason });
       return true;
     } catch (error) {
@@ -70,6 +72,18 @@ export function createWorkCopies({ readWork, openWork, noteCopy = () => {}, desc
       if (answer === 'without') withoutCopies = true;
       return answer !== 'stop';
     } finally { pending = false; }
+  }
+
+  /** 다른 탭에서 쓰던 글(otherTab)이나 다 지우기 앞의 글(cleared)을 남긴다. 묻는 창은 띄우지 않는다. 남겼으면 true. */
+  async function keepDraft(draft, reason = 'otherTab') {
+    const work = await readWork('otherTab');
+    if (work?.projectId !== draft.project_id) return false;
+    const text = new Map(draft.files.map(file => [file.path, file.text]));
+    const files = work.files.filter(file => text.has(file.path)).map(file => ({ ...file, source: text.get(file.path) }));
+    if (files.length !== draft.files.length) return false;
+    await withRoom(async () => storeCopy(await makeCopy({ ...work, files, lock: { ...work.lock, matched: false }, line: lineOf(work), reason })));
+    void askToKeepStorage();
+    return true;
   }
 
   async function openCopy(copy) {
@@ -173,7 +187,7 @@ export function createWorkCopies({ readWork, openWork, noteCopy = () => {}, desc
     });
     menu.append(button); document.body.append(dialog);
   }
-  return { before, mount, openFile,
+  return { before, keepDraft, mount, openFile,
     async shelfStored(rowId, work = null) { await rememberLine(`shelf:${rowId}`, lineOf(work ?? await readWork('list'))); },
     async shelfOpened(rowId, projectId) { lines.set(projectId, await findLine(`shelf:${rowId}`) ?? `shelf:${rowId}`); } };
 }

@@ -54,10 +54,110 @@ mod w22_tests {
         let p = parse_v25("(대상=대상:셈수~을) 돕다{도우~도와}:셈수:셈씨 := { 돕다 <- 대상. }.", "forms.ddn").unwrap();
         let TopLevelItem::SeedDef(seed) = &p.items[0];
         assert_eq!(seed.alternate_forms, vec!["도우", "도와"]);
+        assert_eq!(seed.rd714_first_call_forms(), vec!["돕기", "도우기", "도와기"]);
+    }
+
+    #[test]
+    fn rd714_arrow_forms_and_short_form_hint() {
+        for (name, form) in [("두배", "두배하기"), ("더하", "더하기")] {
+            let source = format!("{name} (값:바른수 --> 바른수) := 값 * 2. ((값=9) {form}) 보여주기.");
+            parse_v25(&source, "arrow.ddn").unwrap();
+        }
+        let source = "두배 (값:바른수 --> 바른수) := 값 * 2. ((값=9) 두배기) 보여주기.";
+        let error = parse_v25(source, "arrow.ddn").unwrap_err();
+        assert!(error.message.contains("두배하기"), "{}", error.message);
+        // 연구82(v25.167.0) §2 replaces the RD-714 rule that expanded only the first ending `기`:
+        // 「첫 E 한정은 새 판에서 등록·허용된 어미군으로 확장」. §3-1: the endings go on the same base.
+        for form in ["두배하고", "두배하면", "두배하면서"] {
+            parse_v25(&source.replace("두배기", form), "arrow.ddn").unwrap();
+        }
+        for form in ["두배고", "두배면", "두배면서"] {
+            let error = parse_v25(&source.replace("두배기", form), "arrow.ddn").unwrap_err();
+            assert!(error.message.contains(&form.replace("두배", "두배하")), "{}", error.message);
+        }
+    }
+
+    // LANG v25.156.0 §3.4: 「실제 인자0 호출은 명시 등록 하기형으로 쓴다. root와 callable 본문에
+    // 같은 규칙을 적용한다」. A hook body and a `…에 대해` body are no exception.
+    #[test]
+    fn rd714_niladic_form_is_a_call_in_hook_and_foreach_bodies() {
+        use crate::{Expr, ExprKind, Stmt};
+        fn calls(stmts: &[Stmt], found: &mut Vec<String>) {
+            fn expr(e: &Expr, found: &mut Vec<String>) {
+                match &e.kind {
+                    ExprKind::Call { func, args } => { found.push(func.clone()); for arg in args { expr(&arg.expr, found); } }
+                    ExprKind::Var(name) => found.push(format!("이름:{name}")),
+                    _ => {}
+                }
+            }
+            for stmt in stmts { match stmt {
+                Stmt::Expr { expr: e, .. } | Stmt::Show { expr: e, .. } => expr(e, found),
+                Stmt::Mutate { value, .. } | Stmt::Definition { value, .. } => expr(value, found),
+                Stmt::DeclBlock { items, .. } => for item in items { if let Some(value) = &item.value { expr(value, found); } },
+                Stmt::If { then_body, .. } => calls(&then_body.stmts, found),
+                Stmt::Hook { body, .. } | Stmt::ForEach { body, .. } => calls(&body.stmts, found),
+                _ => {}
+            } }
+        }
+        let defs = "알림:움직씨 := { 1 보여주기. }.\n일곱:바른수:셈씨 := { 일곱 <- 7. }.\n";
+        for (body, wanted) in [
+            ("(매마디)마다 { 알림하기. }.", vec!["알림"]),
+            ("(매마디)마다 { ㄱ := 일곱하기. }.", vec!["일곱"]),
+            ("(매마디)마다 { (1 == 1)이면 { 알림하기. }. }.", vec!["알림"]),
+            ("(시작)할때 { 알림하기. }.", vec!["알림"]),
+            ("(ㄴ) 차림[1, 2]에 대해 { 알림하기. }.", vec!["알림"]),
+            // A name the source writes with the same spelling stays a name.
+            ("(매마디)마다 { 알림하기 := 3. 알림하기 보여주기. }.", vec!["이름:알림하기"]),
+            // The bare name is not a call (§3.4: `결과 := 일곱.`은 호출이 아니다).
+            ("(매마디)마다 { ㄱ := 일곱. }.", vec!["이름:일곱"]),
+        ] {
+            let program = parse_v25(&format!("{defs}{body}"), "hook.ddn").unwrap_or_else(|error| panic!("{body}: {}", error.message));
+            let mut found = Vec::new();
+            calls(&program.root_stmts, &mut found);
+            for item in &program.items { let TopLevelItem::SeedDef(seed) = item; if !["알림", "일곱"].contains(&seed.canonical_name.as_str()) { if let Some(b) = &seed.body { calls(&b.stmts, &mut found); } } }
+            assert_eq!(found.iter().filter(|name| !name.starts_with("이름:ㄱ") && !name.starts_with("이름:ㄴ")).cloned().collect::<Vec<_>>(), wanted, "{body}");
+        }
+    }
+
+    #[test]
+    fn rd714_explicit_stems_take_the_registered_endings_as_written() {
+        let header = "(대상=대상:바른수~을) 돕다{거들}:바른수:셈씨 := { 돕다 <- 대상. }.";
+        // 연구82(v25.167.0) §2 (the same replacement) and §3-2: each stem takes every registered
+        // ending as written, and nothing else is added to it.
+        for form in ["돕기", "거들기", "돕고", "돕면", "돕면서", "거들고", "거들면", "거들면서"] {
+            parse_v25(&format!("{header} (3을 {form}) 보여주기."), "forms.ddn").unwrap();
+        }
+        for form in ["거들", "거들하기", "거들하고", "돕다기", "돕다고", "돕하고"] {
+            assert!(parse_v25(&format!("{header} (3을 {form}) 보여주기."), "forms.ddn").is_err(), "{form}");
+        }
     }
 }
 
 impl Parser {
+    /// `첫째를 (0 - 1)로 늘린 …`: a particle attached to the closing parenthesis
+    /// makes the group an argument. `이름 (핀:씨 --> 씨) := …` never has one there.
+    fn grouped_value_takes_a_particle(&self) -> bool {
+        if !self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::LParen)) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for pair in self.tokens[self.pos + 1..].windows(2) {
+            match pair[0].kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return pair[0].span.end == pair[1].span.start
+                            && matches!(pair[1].kind, TokenKind::Ident(_) | TokenKind::Josa(_));
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub(super) fn is_root_statement_start(&self) -> bool {
         if self.is_required_call_stmt_start() {
             return true;
@@ -104,6 +204,9 @@ impl Parser {
                         matches!(kind, TokenKind::Colon | TokenKind::LParen | TokenKind::LBrace)
                     })
                 {
+                    return true;
+                }
+                if v25 && self.grouped_value_takes_a_particle() {
                     return true;
                 }
                 self.peek_kind_n_is(1, |kind| {
@@ -454,6 +557,7 @@ impl Parser {
             self.declare_typed_name(local_name, &param.type_ref);
         }
         self.seed_kind_stack.push(kind.clone());
+        let mut help = None;
         let body_result = if self.check(&TokenKind::LBrace) {
             let place = has_result_place.then(|| ResultPlaceOwner {
                 canonical_name: name.clone(),
@@ -476,6 +580,10 @@ impl Parser {
                 Ok(body) => {
                     // V25의 `이름:씨 := { ... }.` 종결자는 선언에 속한다.
                     // root statement로 넘기거나 본문 span에 포함하지 않는다.
+                    if self.source_epoch == SourceEpoch::V25
+                        && matches!(kind, SeedKind::Semssi | SeedKind::Umjikssi) {
+                        help = self.help_after_body();
+                    }
                     if kind != SeedKind::Product
                         && self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::Dot) {
                         self.advance();
@@ -540,6 +648,7 @@ impl Parser {
             body: Some(body),
             modifiers: Vec::new(),
         };
+        if let Some(help) = help { self.definition_help.insert(seed.id, help); }
         self.authored_definition_name_spans.insert(seed.id, name_span);
         Ok(seed)
     }
@@ -767,9 +876,17 @@ impl Parser {
                     // Existing exact legacy tails already have an owner in
                     // the ordinary resolver. Do not reclassify their origin
                     // metadata as a newly registered alternate.
-                    if ["기", "고", "면", "면서"].iter().any(|tail|
+                    if ["고", "면", "면서"].iter().any(|tail|
                         form == format!("{}{}", seed.canonical_name, tail)) {
                         continue;
+                    }
+                    if self.registered_forms.get(&form).is_some_and(|owner| {
+                        owner != &seed.canonical_name && self.explicitly_registered_owners.contains(owner)
+                    }) {
+                        return Err(ParseError {
+                            span: seed.span,
+                            message: format!("E_CALLABLE_SURFACE_AMBIGUOUS: '{form}' 표면에 둘 이상의 정의 소유자가 있습니다"),
+                        });
                     }
                     self.registered_form_candidates.entry(form.clone()).or_default().push(seed.id);
                     // Keep an exact owner only while the surface has one
@@ -795,7 +912,7 @@ impl Parser {
             }
             self.explicitly_registered_owners
                 .insert(seed.canonical_name.clone());
-            for form in std::iter::once(&seed.canonical_name).chain(&seed.alternate_forms) {
+            for form in &seed.callable_surface_names() {
                 if builtins.contains(form)
                     || (form != &seed.canonical_name && preferred.contains(form))
                     || self
@@ -874,7 +991,7 @@ impl Parser {
                 TypeRef::Infer
             } else {
                 return Err(
-                    self.error("선언 항목은 `이름:타입 <- 값.` 또는 `이름 <- 값.` 형태여야 합니다")
+                    self.error("받는 자리는 `(이름:씨)`로 적습니다.")
                 );
             };
             let mut josa_list = Vec::new();
@@ -1011,6 +1128,14 @@ impl Parser {
             && crate::stdlib::is_retired_integer_spelling(name) {
             return Err(ParseError { span: self.to_ast_span(token.span), message: crate::stdlib::integer_migration_message(name) });
         }
+        // The dialect table maps 집합 to 모음, but RD-447 keeps the mathematical set apart from the runtime collection.
+        if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence
+            && name == "모음" && self.source.get(token.span.start..token.span.end) == Some("집합") {
+            return Err(ParseError {
+                span: self.to_ast_span(token.span),
+                message: "E_MATH_SET_TYPE: `집합`은 수식의 집합입니다. 실행하는 값의 씨는 `모음`으로 적으세요".to_owned(),
+            });
+        }
         if !self.j1_executable_type_roles { return Ok(name); }
         let collection_roles = ["짝맞춤", "차림", "모음"];
         let named_roles = ["없음", "수", "글"];
@@ -1141,6 +1266,10 @@ impl Parser {
                 message: "E_FUNCTION_TYPE_GROUP_INVALID: 괄호 타입 목록에는 적용 타입 이름 또는 `-->`가 필요합니다".to_string(),
             });
         }
+        if self.imported_name_follows(self.pos) {
+            let name = self.expect_owner_name("타입")?;
+            return Ok(ParsedTypeOperand::Single(TypeRef::Named(name)));
+        }
         let token = self.expect_ident("타입")?.clone();
         let name = self.resolve_j1_type_spelling(&token, true)?;
         let span = self.to_ast_span(token.span);
@@ -1189,7 +1318,8 @@ impl Parser {
         let span = self.to_ast_span(crate::lexer::Span { start: at.start, end: previous });
         let refuse = |message: String| Err(ParseError { span, message });
         if let Some(message) = crate::type_names::absent_number_message(name) {
-            return refuse(format!("E_TYPE_UNIT_KIND: {message}. 예: `셈수@{unit}`"));
+            let kind = crate::stdlib::canonicalize_type_alias(name);
+            return refuse(format!("E_TYPE_UNIT_KIND: {message}. 예: `{kind}@{unit}`"));
         }
         if !matches!(name, "나눔수" | "정확수" | "8셈수" | "바른수") {
             return refuse(format!("E_TYPE_UNIT_KIND: `{name}`에는 단위를 붙일 수 없습니다. `나눔수@{unit}`처럼 수의 씨에 붙이세요"));
@@ -1260,6 +1390,9 @@ impl Parser {
                         });
                     }
                 }
+                if self.source_epoch == SourceEpoch::V25 && name == "샘" {
+                    return Ok(SeedKind::Sam);
+                }
                 if name == "묶음씨" {
                     return Ok(SeedKind::Product);
                 }
@@ -1310,5 +1443,51 @@ fn object_particle(word: &str) -> &'static str {
     match word.chars().last() {
         Some(last @ '가'..='힣') if (last as u32 - '가' as u32) % 28 != 0 => "을",
         _ => "를",
+    }
+}
+
+#[cfg(test)]
+mod root_statement_tests {
+    use crate::{ast::Stmt, parse_v25};
+
+    const SCALE: &str = "(대상:바른수~을~를, 배율:바른수~로~으로) 늘린:바른수:셈씨 := { 늘린 <- 대상 * 배율. }.\n첫째 := 4.\n";
+
+    #[test]
+    fn a_sentence_may_start_with_a_name_and_a_grouped_argument() {
+        for sentence in ["첫째를 (-1)로 늘린 == -4.", "첫째를 ((1 + 1) * 2)로 늘린 == 16.", "첫째를 (첫째)로 늘린."] {
+            let program = parse_v25(&format!("{SCALE}{sentence}"), "start.ddn")
+                .unwrap_or_else(|error| panic!("{sentence}\n{}", error.message));
+            assert_eq!(program.items.len(), 1, "{sentence}");
+            assert!(matches!(program.root_stmts.last(), Some(Stmt::Expr { .. })), "{sentence}");
+        }
+    }
+
+    #[test]
+    fn a_single_expression_callable_still_starts_a_definition() {
+        for source in ["더 (ㄱ:바른수 --> 바른수) := ㄱ + 1.", "더(ㄱ:바른수 --> 바른수) := (ㄱ)를 (1)로 늘린."] {
+            let program = parse_v25(&format!("{SCALE}{source}"), "definition.ddn")
+                .unwrap_or_else(|error| panic!("{source}\n{}", error.message));
+            assert_eq!(program.items.len(), 2, "{source}");
+        }
+        assert!(parse_v25("절댓값(-3) 보여주기.", "call.ddn").is_err_and(|error| error.message.contains("넣을 값을 앞에")));
+    }
+}
+
+#[cfg(test)]
+mod receiving_place_advice_tests {
+    use crate::parse_v25;
+
+    #[test]
+    fn a_receiving_place_without_a_type_is_told_the_spelling_that_is_accepted() {
+        for source in ["(물) 붓기:움직씨 := { 물 보여주기. }.", "(물 := 3) 붓기:움직씨 := { 물 보여주기. }."] {
+            let error = match parse_v25(source, "case.ddn") {
+                Ok(_) => panic!("{source}"),
+                Err(error) => error,
+            };
+            assert!(error.message.contains("받는 자리는 `(이름:씨)`로 적습니다."), "{source}\n{}", error.message);
+            assert!(!error.message.contains("<-"), "{source}\n{}", error.message);
+        }
+        parse_v25("(물:바른수) 붓기:움직씨 := { 물 보여주기. }.", "case.ddn")
+            .unwrap_or_else(|error| panic!("{}", error.message));
     }
 }

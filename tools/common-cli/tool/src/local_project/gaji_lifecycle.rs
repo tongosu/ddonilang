@@ -9,9 +9,11 @@ pub(crate) fn v25_package_metadata_roles(root_text: &str) -> Result<BTreeMap<Str
     let mut roles = BTreeMap::new();
     // Readonly source custody/validation is required in every CLI build.
     let root = ddonirang_lang::work_root::parse_work_root(root_text).map_err(|e|
-        LocalProjectError::new("E_PROJECT_ROOT_PARSE", e.message))?;
+        LocalProjectError::with_path_span("E_PROJECT_ROOT_PARSE", "", e.message,
+            (e.span.start, e.span.end)))?;
     let modules = root.typed_modules().map_err(|e|
-        LocalProjectError::new("E_PROJECT_MODULE_DECLARATION", e.message))?;
+        LocalProjectError::with_path_span("E_PROJECT_MODULE_DECLARATION", "", e.message,
+            (e.span.start, e.span.end)))?;
     for module in modules {
         let head = normalize_project_reference(&module.head)?;
         let parts: Vec<_> = head.split('/').collect();

@@ -164,6 +164,9 @@ enum PendingExpression<'expr> {
     },
     BlockReturned { expression: &'expr Expr },
     WidenInteger { expression: &'expr Expr },
+    /// `(조건)이면 값1 아니면 값2`: waiting for the condition, then for the chosen side.
+    ChoiceCondition { expression: &'expr Expr },
+    ChoiceValue { expression: &'expr Expr },
 }
 
 #[derive(Default)]
@@ -381,6 +384,8 @@ enum ArithmeticPhase {
     SelectionTarget,
     CollectionTransform,
     WidenInteger,
+    ChoiceCondition,
+    ChoiceValue,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -456,6 +461,10 @@ impl ArithmeticPosition {
             }
             (ArithmeticPhase::WidenInteger, _) =>
                 ReboundArithmeticState::Ready(PendingExpression::WidenInteger { expression }),
+            (ArithmeticPhase::ChoiceCondition, ExprKind::Choice { .. }) =>
+                ReboundArithmeticState::Ready(PendingExpression::ChoiceCondition { expression }),
+            (ArithmeticPhase::ChoiceValue, ExprKind::Choice { .. }) =>
+                ReboundArithmeticState::Ready(PendingExpression::ChoiceValue { expression }),
             _ => return None,
         };
         Some(ReboundArithmetic { frame: self.frame, job: self.job, state })
@@ -2314,6 +2323,8 @@ impl<'expr> ExpressionRun<'expr> {
                         PendingExpression::SelectionTarget { expression, .. } => (*expression, ArithmeticPhase::SelectionTarget),
                         PendingExpression::CollectionTransform { expression, .. } => (*expression, ArithmeticPhase::CollectionTransform),
                         PendingExpression::WidenInteger { expression } => (*expression, ArithmeticPhase::WidenInteger),
+                        PendingExpression::ChoiceCondition { expression } => (*expression, ArithmeticPhase::ChoiceCondition),
+                        PendingExpression::ChoiceValue { expression } => (*expression, ArithmeticPhase::ChoiceValue),
                         _ => return None,
                     };
                     let producer = match pending { PendingExpression::Right { producer, .. } => producer.clone(), _ => None };
@@ -2424,6 +2435,7 @@ impl<'expr> ExpressionRun<'expr> {
                     | PendingExpression::SelectionTarget { .. } | PendingExpression::SelectionIndex { .. }
                     | PendingExpression::CollectionTransform { .. }
                     | PendingExpression::WidenInteger { .. } | PendingExpression::ProgressionArgument { .. }
+                    | PendingExpression::ChoiceCondition { .. } | PendingExpression::ChoiceValue { .. }
                     | PendingExpression::BarArgument { .. } | PendingExpression::MagnifierTarget(_)
                     | PendingExpression::ResultTableTime { .. } | PendingExpression::XyDisplay { .. } => {}
                     PendingExpression::MagnifierTime { expression, relation } => {
@@ -2721,6 +2733,7 @@ struct BuiltinArguments<'expr> {
 
 fn named_builtin_argument_pins(name: &str) -> Option<&'static [&'static str]> {
     use ddonirang_lang::stdlib::builtin_registry::{씨에스브이_읽기, 씨에스브이_쓰기, 제이슨_읽기, 제이슨_쓰기};
+    let name = ddonirang_lang::stdlib::canonicalize_stdlib_alias(name);
     if let Some(export) = ddonirang_lang::stdlib::source_snapshot::resolve(name) {
         return Some(export.signature.params);
     }
@@ -2741,7 +2754,7 @@ fn builtin_argument_slot(name: &str, pins: &[&str], arguments: &[ddonirang_lang:
         && arguments.iter().all(|argument| argument.resolved_pin.is_none()) {
         return (index < pins.len()).then_some(index);
     }
-    let pin = if name == ddonirang_lang::stdlib::builtin_registry::제이슨_읽기 {
+    let pin = if ddonirang_lang::stdlib::canonicalize_stdlib_alias(name) == ddonirang_lang::stdlib::builtin_registry::제이슨_읽기 {
         ddonirang_lang::stdlib::json_read_argument_pin(argument)
     } else { argument.resolved_pin.as_deref() };
     pins.iter().position(|name| Some(*name) == pin)
@@ -2759,7 +2772,7 @@ impl<'expr> BuiltinArguments<'expr> {
             if self.values[slot].is_some() {
                 return Err(format!("E_CALL_PIN_DUPLICATE: {}에 중복 받는자리가 있습니다", self.name).into());
             }
-            if self.name == 제이슨_읽기 && self.pins[slot] == "씨" {
+            if ddonirang_lang::stdlib::canonicalize_stdlib_alias(self.name) == 제이슨_읽기 && self.pins[slot] == "씨" {
                 let ExprKind::Var(name) = &argument.expr.kind else {
                     return Err("E_DATA_TEXT_TYPE: 씨 받는자리에는 정적으로 해소할 씨 이름이 필요합니다".to_string().into());
                 };
@@ -2932,8 +2945,8 @@ impl<'expr> AggregateArguments<'expr> {
                     if expected != &actual {
                         return Err(EvalError::TypeMismatch {
                             pin: "차림 원소".to_string(),
-                            expected: expected.clone(),
-                            actual,
+                            expected: values.first().map_or_else(|| expected.clone(), super::collection_element_type_label),
+                            actual: super::collection_element_type_label(&value),
                             original_span: None,
                         });
                     }
@@ -3848,7 +3861,7 @@ impl<'a> EvalContext<'a> {
         evaluation.finish()
     }
 
-    fn original_expression_span(&self, span: ddonirang_lang::Span) -> Option<(usize, usize)> {
+    pub(super) fn original_expression_span(&self, span: ddonirang_lang::Span) -> Option<(usize, usize)> {
         let program = self.program;
         if program.embedded_gaji_canonical_source.is_some() {
             let (path, span, _) = program.embedded_original_site(span)?;
@@ -3874,6 +3887,13 @@ impl<'a> EvalContext<'a> {
     fn locate_charim_index(&self, error: EvalError, expression: &Expr, indexed: bool) -> EvalError {
         let EvalError::CharimIndexOutOfRange { original_span: None, bounds } = error else {
             return error;
+        };
+        let expression = match &expression.kind {
+            ExprKind::MultiAxisSelection(selection) if indexed => match selection.selectors.as_slice() {
+                [TensorAxisSelector::Index(index)] => index.as_ref(),
+                _ => expression,
+            },
+            _ => expression,
         };
         let original_span = self.original_expression_span(expression.span);
         let error = EvalError::CharimIndexOutOfRange { original_span, bounds };
@@ -4332,22 +4352,32 @@ impl<'a> EvalContext<'a> {
                 values: BTreeMap::new(),
             })));
         }
+        if let Some(TypeRef::Function{params,..})=self.program.numeric_constraint_plan.as_ref()
+            .and_then(|plan|plan.value_applications.get(&expr.id)) {
+            let order=self.program.program.origin.argument_evaluation_order(expr.id,args).map_err(EvalError::from)?;
+            return Ok(ExpressionCallStart::Arguments(Box::new(CallArguments {
+                expression: expr, arguments: args, name: func, order: order.into_iter(),
+                values: (0..args.len()).map(|_| None).collect(), producers: vec![None; args.len()],
+                expected_types: params.clone(), pinned_function: None, generic_application: None,
+            })));
+        }
         if func == ddonirang_lang::ast::SUBJECT_FILTER_FORM && self.active_function_graph.is_none() {
             return self.eval_subject_filter(expr, args).map(ExpressionCallStart::ready);
         }
-        if let Some(graph)=&self.active_function_graph {
+        // A pure builtin answers from its arguments alone, inside a function value too.
+        if let Some(graph)=self.active_function_graph.as_ref().filter(|graph|!graph.is_builtin(expr.id)) {
             let target=graph.call(expr.id).ok_or_else(||EvalError::from("E_FUNCTION_CALL_GRAPH_UNSUPPORTED: 봉인된 실제 원문 호출이 아닙니다".to_string()))?;
             target.verify(expr).map_err(EvalError::from)?;
-            let types=target.authored_types().map_err(EvalError::from)?;
-            let mut actuals:Vec<Option<Value>>=(0..args.len()).map(|_|None).collect();
+            let expected_types=target.authored_types().map_err(EvalError::from)?.into_iter().cloned().collect();
             // Evaluate once in parser-retained source order, then move values
-            // into the actual sealed ParamPin order without reevaluation.
-            for index in target.evaluation_order(){actuals[*index]=Some(self.eval_expr_expected(locals,&args[*index].expr,types[*index])?);}
-            let ordered=target.parameter_order().iter().map(|index|actuals[*index].take()
-                .ok_or_else(||EvalError::from("E_FUNCTION_CALL_SOURCE: 실제 평가한 인자가 없습니다".to_string())))
-                .collect::<Result<Vec<_>,_>>()?;
-            return self.prepare_authored_call(target.definition().clone(), ordered)
-                .map(ExpressionCallStart::direct);
+            // into the actual sealed ParamPin order without reevaluation. The
+            // arguments and the body run on the evaluator's own stack, so a
+            // definition which calls itself meets the call limit, not the host's.
+            return Ok(ExpressionCallStart::Arguments(Box::new(CallArguments {
+                expression: expr, arguments: args, name: func, order: target.evaluation_order().to_vec().into_iter(),
+                values: (0..args.len()).map(|_| None).collect(), producers: vec![None; args.len()],
+                expected_types, pinned_function: Some(target), generic_application: None,
+            })));
         }
         // The common source resolver has already admitted the authored owner.
         // Do not enter a spelling-based special builtin before that owner.
@@ -4370,7 +4400,7 @@ impl<'a> EvalContext<'a> {
         use ddonirang_lang::stdlib::builtin_registry::제이슨_읽기;
         if let Some(pins) = named_builtin_argument_pins(func).filter(|_| {
             ddonirang_lang::stdlib::source_snapshot::resolve(func).is_none()
-                && (func != 제이슨_읽기 || (!self.program.program.origin.authored_call_candidates.contains_key(&expr.id)
+                && (ddonirang_lang::stdlib::canonicalize_stdlib_alias(func) != 제이슨_읽기 || (!self.program.program.origin.authored_call_candidates.contains_key(&expr.id)
                 && !self.program.program.origin.registered_call_candidates.contains_key(&expr.id)))
                 && !self.program.functions.contains_key(func) && !locals.contains_key(func) && !self.resource_exists(func)
         }) {
@@ -4566,14 +4596,27 @@ impl<'a> EvalContext<'a> {
         let evaluation_order=if self.program.program.source_epoch==ddonirang_lang::SourceEpoch::V25 {
             self.program.program.origin.argument_evaluation_order(expr.id,args).map_err(EvalError::from)?
         }else{(0..args.len()).collect()};
+        let mut expected_types = CallArguments::expected_types(args, declared_pins.as_deref());
+        if let Some(plan) = self.program.numeric_constraint_plan.as_ref() {
+            for (arg, expected) in args.iter().zip(&mut expected_types) {
+                if let Some(kind) = plan.named_function_arguments.get(&arg.expr.id) { *expected = kind.clone(); }
+            }
+        }
+        let mut evaluation_order=evaluation_order;
+        let mut values:Vec<Option<Value>>=(0..args.len()).map(|_| None).collect();
+        if let Some((slot,_))=self.program.numeric_constraint_plan.as_ref().and_then(|plan|plan.sort_number_orders.get(&expr.id)) {
+            // `작은순` and `큰순` name an order, not a value to read.
+            evaluation_order.retain(|index|index!=slot);
+            values[*slot]=Some(Value::None);
+        }
         Ok(ExpressionCallStart::Arguments(Box::new(CallArguments {
             expression: expr,
             arguments: args,
             name: func,
             order: evaluation_order.into_iter(),
-            values: (0..args.len()).map(|_| None).collect(),
+            values,
             producers: vec![None; args.len()],
-            expected_types: CallArguments::expected_types(args, declared_pins.as_deref()),
+            expected_types,
             pinned_function: pinned_function_call,
             generic_application,
         })))
@@ -4622,6 +4665,20 @@ impl<'a> EvalContext<'a> {
         })
     }
 
+    fn turn_list_round(&self, value: &mut Value) -> Result<(), EvalError> {
+        if let Value::List(items) = value {
+            self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+            items.reverse();
+        }
+        Ok(())
+    }
+
+    fn sealed_body_owner(&self, surface: &str, definition: NodeId) -> Option<super::builtin_calls::OrdinaryBodyOwner> {
+        use super::builtin_calls::OrdinaryBodyOwner;
+        [OrdinaryBodyOwner::Definition(surface.to_owned()), OrdinaryBodyOwner::Overload { surface: surface.to_owned(), definition }]
+            .into_iter().find(|owner| self.ordinary_body_for_owner(owner).is_some_and(|seed| seed.id == definition))
+    }
+
     #[inline(never)]
     fn finish_call_arguments(
         &mut self, locals: &mut ValueBindings, call: CallArguments<'_>,
@@ -4633,6 +4690,24 @@ impl<'a> EvalContext<'a> {
         let typed_overload_id = static_ordinary_overload_call(self.program, expr.id, func).map(|binding| binding.definition().id);
         let mut values = values.into_iter().collect::<Option<Vec<_>>>()
             .ok_or_else(|| EvalError::from("E_CALL_ARGUMENT_SOURCE: 실제 평가한 인자가 없습니다".to_string()))?;
+        if self.program.numeric_constraint_plan.as_ref().is_some_and(|plan|plan.value_applications.contains_key(&expr.id)) {
+            // The static check admitted a held function value, never a spelling.
+            let held=match locals.get(func) { Some(value)=>Some(value.clone()), None=>self.get_resource(func) };
+            let Some(Value::Lambda(lambda))=&held else {
+                return Err(format!("E_FUNCTION_CALL_SOURCE: '{func}'에 부를 함수값이 없습니다").into());
+            };
+            return self.eval_lambda_with_producers(lambda,&values,&producers)
+                .map(|value|PreparedExpressionCall::Direct(PreparedRuntimeCall::Ready(value)));
+        }
+        if let Some((slot,larger_first))=self.program.numeric_constraint_plan.as_ref().and_then(|plan|plan.sort_number_orders.get(&expr.id)).copied() {
+            // Turning the list round before and after a stable sort gives what
+            // a negated key gives: larger first, equal ones as written.
+            let mut list=values.swap_remove(1-slot);
+            if larger_first {self.turn_list_round(&mut list)?;}
+            let mut sorted=self.eval_call(locals,func,vec![list],self.source_span_for_expr(expr))?;
+            if larger_first {self.turn_list_round(&mut sorted)?;}
+            return Ok(PreparedExpressionCall::Direct(PreparedRuntimeCall::Ready(sorted)));
+        }
         // A source declaration already selected by the common resolver owns
         // this call, even when a builtin has the same displayed name. Reuse
         // ordinary overload/type admission for the resolved source owner.
@@ -4752,7 +4827,10 @@ impl<'a> EvalContext<'a> {
                 .ok_or_else(||EvalError::from("E_FUNCTION_CALL_PIN_OWNER: 이미 평가한 실제 인자 결속이 다릅니다".to_string())))
                 .collect::<Result<Vec<_>,_>>()?;
             let producers = binding.parameter_order().iter().map(|&index| producers[index].clone()).collect();
-            return self.prepare_authored_call(binding.definition().clone(), ordered)
+            // Only a sealed function value's calls name their body here: its
+            // evaluation is never paused, so no saved position has to hold it.
+            let owner = self.active_function_graph.as_ref().and_then(|_| self.sealed_body_owner(func, binding.definition().id));
+            return self.prepare_owned_authored_call(binding.definition().clone(), ordered, owner)
                 .map(|call| call.with_argument_producers(producers)).map(PreparedExpressionCall::Direct);
         }
         if let Some(operation) = self.program.program.origin.bytes_calls.get(&expr.id).copied() {
@@ -5342,6 +5420,7 @@ impl<'a> EvalContext<'a> {
             | PendingExpression::Argument { .. } | PendingExpression::BuiltinArgument { .. } | PendingExpression::AggregatePayload { .. }
             | PendingExpression::SelectionTarget { .. } | PendingExpression::CollectionTransform { .. }
             | PendingExpression::WidenInteger { .. } | PendingExpression::ProgressionArgument { .. }
+            | PendingExpression::ChoiceCondition { .. } | PendingExpression::ChoiceValue { .. }
             | PendingExpression::SumPayload { .. } | PendingExpression::ProductField { .. }
             | PendingExpression::BarArgument { .. } | PendingExpression::MagnifierTarget(_)
             | PendingExpression::MagnifierTime { .. }
@@ -6072,6 +6151,14 @@ impl<'a> EvalContext<'a> {
                     break 'node self.finish_expression_evaluation(expression, Err(error.into()));
                 }
                 let answer = match &expression.kind {
+                    // 연구92: the condition is read once and only the chosen side is evaluated.
+                    // The condition and the chosen side wait in `pending` like the
+                    // sides of `+`, so a long calculation inside may rest and resume.
+                    ExprKind::Choice { condition, .. } => {
+                        pending.push(PendingExpression::ChoiceCondition { expression });
+                        input = ExpressionInput::Evaluate(condition, None);
+                        continue 'evaluate;
+                    }
                     ExprKind::Infix { left, op, right } => {
                         match self.infix_operand_expectations(locals, left, op, right) {
                             Ok((left_expected, right_expected)) => {
@@ -6542,7 +6629,11 @@ impl<'a> EvalContext<'a> {
                         }
                         let scene_pair = self.program.numeric_constraint_plan.as_ref()
                             .is_some_and(|plan| plan.scene_pairs.contains(&expression.id));
-                        let answer = match result.and_then(|value| aggregate.push(key, value, scene_pair)) {
+                        let answer = match result.and_then(|value| aggregate.push(key, value, scene_pair)
+                            .map_err(|error| {
+                                let span = child.and_then(|(_, item)| self.original_expression_span(item.span));
+                                self.program.name_nominal_mismatch(error).with_type_span(span)
+                            })) {
                             Ok(()) => match aggregate.next(self) {
                                 Ok(Some((key, argument))) => {
                                     pending.push(PendingExpression::AggregatePayload {
@@ -6706,6 +6797,24 @@ impl<'a> EvalContext<'a> {
                         };
                         (expression, answer)
                     }
+                    PendingExpression::ChoiceCondition { expression } => {
+                        let ExprKind::Choice { then_value, else_value, .. } = &expression.kind else { unreachable!("choice job") };
+                        let chosen = match result {
+                            Ok(Value::Bool(true)) => Ok(then_value),
+                            Ok(Value::Bool(false)) => Ok(else_value),
+                            Ok(_) => Err("E_CHOICE_CONDITION: 값을 고르는 조건은 참거짓이어야 합니다".to_string().into()),
+                            Err(error) => Err(error),
+                        };
+                        match chosen {
+                            Ok(side) => {
+                                pending.push(PendingExpression::ChoiceValue { expression });
+                                input = ExpressionInput::Evaluate(side, None);
+                                continue 'evaluate;
+                            }
+                            Err(error) => (expression, Err(error)),
+                        }
+                    }
+                    PendingExpression::ChoiceValue { expression } => (expression, result),
                     PendingExpression::WidenInteger { .. } => {
                         result = result.and_then(Self::widen_integer_value);
                         self.completed_storage_producer = None;
@@ -7054,6 +7163,12 @@ impl<'a> EvalContext<'a> {
                     _ => Err("정확한 단위량과 근삿값은 명시 변환 없이 함께 계산할 수 없습니다".to_string().into()),
                 }
             };
+            let divisor_span = right.span;
+            let located = |error| match exact_unit_error(error) {
+                EvalError::UnitMismatch { left, right, legacy_span: None } =>
+                    EvalError::UnitMismatch { left, right, legacy_span: self.original_expression_span(expr.span) },
+                other => other,
+            };
             let left = exact(left, &l)?;
             let right = exact(right, &r)?;
             self.work_cost.borrow_mut().charge_bigint_rational_primitive(
@@ -7066,7 +7181,7 @@ impl<'a> EvalContext<'a> {
                 "*" => left.mul(&right),
                 "/" => left.div(&right),
                 comparison => {
-                    let order = left.compare(&right).map_err(exact_unit_error)?;
+                    let order = left.compare(&right).map_err(located)?;
                     return Ok(Value::Bool(match comparison {
                         "==" => order.is_eq(), "!=" => order.is_ne(),
                         "<" => order.is_lt(), "<=" => order.is_le(),
@@ -7074,7 +7189,15 @@ impl<'a> EvalContext<'a> {
                         _ => unreachable!("checked exact unit operator"),
                     }));
                 }
-            }.map_err(exact_unit_error)?;
+            }.map_err(|error| {
+                let error = located(error);
+                if op == "/" && matches!(error, EvalError::DivisionByZero) {
+                    if let Some((original_span, authored_path)) = self.original_divisor_location(divisor_span) {
+                        return EvalError::LocatedDivisionByZero { original_span, authored_path };
+                    }
+                }
+                error
+            })?;
             self.work_cost.borrow_mut().charge_bigint_rational_primitive(
                 &[], &[result.magnitude().numer(), result.magnitude().denom()],
             )?;
@@ -7127,7 +7250,26 @@ impl<'a> EvalContext<'a> {
         }
         let negated_rational = expr.source_negated_operand().is_some()
             && numeric_pack_kind(&r) == Some(NUMERIC_KIND_RATIONAL);
+        let text_operand = if matches!(op, "<" | "<=" | ">" | ">=") {
+            if matches!(&l, Value::String(_)) { Some(left) }
+            else if matches!(&r, Value::String(_)) { Some(right) }
+            else { None }
+        } else { None };
         let result = self.eval_infix(op, l, r).map_err(|error| {
+            if let Some(operand) = text_operand {
+                if matches!(&error, EvalError::Message(message) if message == "수치가 필요합니다") {
+                    let message = "글은 크기 비교에 쓸 수 없습니다. 비교할 양쪽에 수를 쓰세요.";
+                    if let (Some(span), Some(display)) = (
+                        self.original_expression_span(operand.span), self.source_span_for_expr(operand),
+                    ) {
+                        return EvalError::SourceLocated {
+                            error: Box::new(EvalError::Message(message.to_owned())), span,
+                            line: display.start_line, column: display.start_col.unwrap_or(1),
+                        };
+                    }
+                    return EvalError::Message(message.to_owned());
+                }
+            }
             if let EvalError::UnitMismatch { left, right, legacy_span: None } = error {
                 if self.program.legacy_unit_diagnostic
                     || self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
@@ -7399,7 +7541,7 @@ impl<'a> EvalContext<'a> {
                     }),
                 }
             }),
-            ExprKind::Call { .. } | ExprKind::Infix { .. } | ExprKind::SumBranchValue { .. }
+            ExprKind::Call { .. } | ExprKind::Infix { .. } | ExprKind::SumBranchValue { .. } | ExprKind::Choice { .. }
             | ExprKind::CollectionConstructor { .. } | ExprKind::TupleConstructor { .. }
             | ExprKind::Pack { .. } | ExprKind::MultiAxisSelection(_)
             | ExprKind::TemplateRender { .. } | ExprKind::FormulaEval { .. }
@@ -7419,6 +7561,9 @@ impl<'a> EvalContext<'a> {
                 }
                 let bound=param.split(',').map(str::trim).filter(|n|!n.is_empty()).map(str::to_owned).collect();
                 let mut names=std::collections::HashSet::new();anonymous_free_names(body,&bound,&mut names,locals)?;
+                if let Some(plan)=self.program.numeric_constraint_plan.as_ref() {
+                    names.extend(crate::source_analysis::applied_free_names(body,&bound,|site,_|plan.value_applications.contains_key(&site)).map_err(EvalError::from)?);
+                }
                 let captured:HashMap<_,_>=names.into_iter().map(|name|locals.get(&name).cloned().map(|value|(name,value)).ok_or_else(||EvalError::from("E_FUNCTION_CAPTURE_SOURCE_REQUIRED: 자유변수의 생성 시점 값이 없습니다".to_string()))).collect::<Result<_,_>>()?;
                 captured
                 } else {
@@ -7862,7 +8007,7 @@ mod expression_run_tests {
             실행:움직씨 := {
                 넓은:값 := 7. 복사:값 := 넓은.
                 묶은:값 := 차림[2,3]. 복사차림:값 := 묶은.
-                { 넓은:값 := 7 셈수로. 넓은 보여주기. 복사 보여주기. }하고.
+                (참)이면 { 넓은:값 := 7 셈수로. 넓은 보여주기. 복사 보여주기. }.
                 넓은 <- (7 셈수로). 넓은 보여주기.
                 묶은 <- 차림[7 셈수로,8 셈수로]. 묶은 보여주기.
                 넓은 <- 9. (넓은) 차림[1,2]에 대해 { 넓은 보여주기. }.
@@ -8940,7 +9085,7 @@ mod expression_run_tests {
 
     #[test]
     fn paused_function_values_keep_their_actual_capture_roles() {
-        let source = "실행:움직씨 := { 바깥값:바른수 := 7. 계산기:(바른수 --> 바른수) := 값 |-> 값 + 바깥값. { 바깥값:셈수 := 7 셈수로. 근사기:(셈수 --> 셈수) := 값 |-> 값 + 바깥값. ((차림[4 셈수로], 근사기) 바꾸기) 보여주기. }하고. ((차림[4], 계산기) 바꾸기) 보여주기. }.";
+        let source = "실행:움직씨 := { 바깥값:바른수 := 7. 계산기:(바른수 --> 바른수) := 값 |-> 값 + 바깥값. (참)이면 { 바깥값:셈수 := 7 셈수로. 근사기:(셈수 --> 셈수) := 값 |-> 값 + 바깥값. ((차림[4 셈수로], 근사기) 바꾸기) 보여주기. }. ((차림[4], 계산기) 바꾸기) 보여주기. }.";
         let program = DdnProgram::from_v25_source(source, "lambda-capture-roles.ddn").unwrap();
         let seed = program.functions.get("실행").unwrap();
         let world = NuriWorld::default();
@@ -9007,7 +9152,7 @@ mod expression_run_tests {
     #[test]
     fn paused_shadowed_locals_keep_their_previous_integer_roles() {
         use ddonirang_core::platform::ResourceValue as Saved;
-        let source = "실행:움직씨 := { 기존:바른수 := 7. 근사:셈수 := 7 셈수로. { 기존:셈수 := 9 셈수로. 근사:바른수 := 9. 기존 보여주기. 근사 보여주기. }하고. 기존 보여주기. 근사 보여주기. }.";
+        let source = "실행:움직씨 := { 기존:바른수 := 7. 근사:셈수 := 7 셈수로. (참)이면 { 기존:셈수 := 9 셈수로. 근사:바른수 := 9. 기존 보여주기. 근사 보여주기. }. 기존 보여주기. 근사 보여주기. }.";
         let program = DdnProgram::from_v25_source(source, "shadowed-local-roles.ddn").unwrap();
         let seed = program.functions.get("실행").unwrap();
         let world = NuriWorld::default();
@@ -9088,7 +9233,7 @@ mod expression_run_tests {
 
     #[test]
     fn root_and_effect_frames_keep_declared_integer_roles() {
-        let source = "근거값:바른수 := 7. { 바깥값:바른수 := 8. { 같은:셈수 := 7 셈수로. (근거값 + 바깥값) 보여주기. }하고. 바깥값 보여주기. }하고.";
+        let source = "근거값:바른수 := 7. (참)이면 { 바깥값:바른수 := 8. (참)이면 { 같은:셈수 := 7 셈수로. (근거값 + 바깥값) 보여주기. }. 바깥값 보여주기. }.";
         let program = DdnProgram::from_v25_source(source, "root-effect-integer-roles.ddn").unwrap();
         let world = NuriWorld::default();
         let defaults = HashMap::new();
@@ -9116,10 +9261,10 @@ mod expression_run_tests {
                         assert_eq!(roles[0].get("근거값"), Some(&std::collections::BTreeSet::from([0])));
                         checked_root = true;
                     }
-                    if run.stack.len() == 2 && frames[2].contains_key("같은") {
-                        assert_eq!(roles[2].get("근거값"), Some(&std::collections::BTreeSet::from([0])));
-                        assert_eq!(roles[2].get("바깥값"), Some(&std::collections::BTreeSet::from([0])));
-                        assert!(!roles[2].contains_key("같은"));
+                    if let Some(inner) = frames.iter().position(|frame| frame.contains_key("같은")) {
+                        assert_eq!(roles[inner].get("근거값"), Some(&std::collections::BTreeSet::from([0])));
+                        assert_eq!(roles[inner].get("바깥값"), Some(&std::collections::BTreeSet::from([0])));
+                        assert!(!roles[inner].contains_key("같은"));
                         let bytes = run.encode_owned_frame_locals(&locals, &context, false).unwrap();
                         let hash = Sha256::digest(&bytes).into();
                         run.restore_owned_frame_locals(&mut locals, &bytes, &hash, &context).unwrap();
@@ -9718,6 +9863,110 @@ mod expression_run_tests {
     }
 
     #[test]
+    /// `(조건)이면 값1 아니면 값2`: a pause while the condition or the chosen
+    /// side is being worked out is handed to a fresh evaluator and gives the
+    /// same answer and the same work receipt as an unbroken run.
+    fn a_value_choice_paused_in_its_condition_or_chosen_side_resumes_after_drop() {
+        let (mut in_condition, mut in_chosen_side) = (false, false);
+        let (mut value_body, mut resumed_runs) = (0, 0);
+        // One unit of work a slice: the run is stopped at its first, second, … pause.
+        let slice_work_cost = 1;
+        for pauses in 1..=80 {
+        let text = "실행:움직씨 := { ((((1 + 1) * 2) == (2 + 2))이면 (((2 + 3) * 2) + 1) 아니면 (((7 + 1) * 3) + 1)) 보여주기. }.";
+        let make_program = || DdnProgram::from_v25_source(text, "fresh-resume.ddn").unwrap();
+        let world = NuriWorld::default();
+        let defaults = HashMap::new();
+        let limits = crate::work_cost::StandardResourceLimitsV1 {
+            slice_work_cost,
+            ..crate::work_cost::StandardResourceLimitsV1::CANDIDATE
+        };
+        let execution = [1; 32];
+        let parent = [2; 32];
+        let make_locals = || ValueBindings::from(HashMap::from([
+            ("보관".into(), Value::String("봉인된 지역값".into())),
+        ]));
+
+        let (bytes, seal, waiting_condition, waiting_side) = {
+            let program = make_program();
+            let [ddonirang_lang::Stmt::Show { expr, .. }] = program.functions["실행"].body.as_ref().unwrap().stmts.as_slice()
+                else { panic!("expected show"); };
+            let mut old = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+            *old.work_cost.borrow_mut() = WorkCostMeter::new(limits);
+            let mut locals = make_locals();
+            let mut run = ExpressionRun::new(expr);
+            let mut budget = WorkSliceBudget::begin(&old.work_cost.borrow());
+            let mut finished = false;
+            for pause in 0..pauses {
+                if pause > 0 { budget = WorkSliceBudget::begin(&old.work_cost.borrow()); }
+                if !matches!(old.advance_expression_run(&mut locals, &mut run, Some(&budget)), ExpressionRunProgress::Paused) { finished = true; break; }
+            }
+            if finished { break; }
+            let waiting_condition = run.jobs.pending.iter().any(|job| matches!(job, PendingExpression::ChoiceCondition { .. }));
+            let waiting_side = run.jobs.pending.iter().any(|job| matches!(job, PendingExpression::ChoiceValue { .. }));
+            if !(waiting_condition || waiting_side) { continue; }
+            let identity = old.live_evaluator_identity(&execution);
+            let receipt = old.work_cost.borrow().receipt();
+            let admission = LiveSliceAdmission {
+                execution: &identity, parent: &parent, limits, depth: 0,
+                rd206_resource_capability: receipt.rd206_resource_capability,
+                slice_limits_enforced: receipt.slice_limits_enforced,
+            };
+            let supply = old.capture_paused_evaluation(&locals, &mut run, &budget, admission).unwrap();
+            let bytes = encode_live_slice_payload(supply.parts(), &supply.work).unwrap();
+            let seal: [u8; 32] = Sha256::digest(&bytes).into();
+            (bytes, seal, waiting_condition, waiting_side)
+        };
+
+        let program = make_program();
+        let source = super::super::slice_source::SliceSource::new(&program.program);
+        let mut fresh = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+        *fresh.work_cost.borrow_mut() = WorkCostMeter::new(limits);
+        let identity = fresh.live_evaluator_identity(&execution);
+        let receipt = fresh.work_cost.borrow().receipt();
+        let admission = LiveSliceAdmission {
+            execution: &identity, parent: &parent, limits, depth: 0,
+            rd206_resource_capability: receipt.rd206_resource_capability,
+            slice_limits_enforced: receipt.slice_limits_enforced,
+        };
+        assert!(check_live_slice_payload(&bytes, &seal, LiveSliceAdmission { parent: &[3; 32], ..admission }).is_err());
+        let (parts, digests, meter, _) = check_live_slice_payload(&bytes, &seal, admission).unwrap();
+        let (position, complete_operands, flow_depth, rollback, _, _, _): PausedEvaluationPosition =
+            serde_json::from_slice(parts.position).unwrap();
+        let rollback = rollback.map(|frames| frames.try_map(|frame| fresh.decode_rollback_frame(frame, position.root_binding_floor))).transpose().unwrap();
+        assert!(complete_operands);
+        let rebound = position.resolve_cursors(&source).unwrap();
+        // A pause inside the condition's own value body needs the body frames,
+        // which this small harness does not carry; `paused_value_body` tests own that.
+        if matches!(rebound.next, ReboundNext::ValueBody { .. }) { value_body += 1; continue; }
+        let (mut run, flow) = match rebound
+            .rebuild_run(position.current_jobs, flow_depth, parts.operands, &digests.operands, rollback, None, None, Vec::new(), &program, PausedViewSource::default()) {
+            Ok(rebuilt) => rebuilt,
+            Err(SnapshotFailure::UnsupportedDurability) => { value_body += 1; continue; }
+            Err(error) => panic!("{pauses}: {error:?}"),
+        };
+        let mut locals = ValueBindings::default();
+        fresh.restore_paused_evaluation_state(&mut locals, &mut run, parts, &digests).unwrap();
+        fresh.flow_stack = flow;
+        *fresh.work_cost.borrow_mut() = meter;
+        assert_eq!(locals.get("보관"), Some(&Value::String("봉인된 지역값".into())));
+        let resumed = fresh.complete_expression_run(&mut locals, run).unwrap();
+
+        let mut reference = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+        *reference.work_cost.borrow_mut() = WorkCostMeter::new(limits);
+        let [ddonirang_lang::Stmt::Show { expr, .. }] = program.functions["실행"].body.as_ref().unwrap().stmts.as_slice()
+            else { panic!("expected show"); };
+        let direct = reference.complete_expression_run(&mut make_locals(), ExpressionRun::new(expr)).unwrap();
+        assert_eq!(resumed, direct);
+        assert_eq!(fresh.work_cost.borrow().receipt(), reference.work_cost.borrow().receipt());
+        resumed_runs += 1;
+        in_condition |= waiting_condition;
+        in_chosen_side |= waiting_side;
+        }
+        assert!(in_condition && in_chosen_side, "조건에서 멈춤 {in_condition}, 고른 쪽에서 멈춤 {in_chosen_side}, 이은 횟수 {resumed_runs}, 값 몸에서 멈춤 {value_body}");
+        assert!(resumed_runs >= 8, "이은 횟수 {resumed_runs}, 값 몸에서 멈춰 건너뜀 {value_body}");
+    }
+
+    #[test]
     fn paused_expression_children_keep_solved_integer_roles() {
         let source = "(값:바른수) 보태기:바른수:셈씨 := { 보태기 <- 값 + 1. }. (앞:바른수, 뒤:바른수) 합산값:바른수:셈씨 := { 합산값 <- 앞 + 뒤. }. 포장씨:고름씨 := { $값(앞:바른수, 뒤:바른수). }. (앞:바른수, 뒤:바른수) 포장값:묶음씨 := {}. 실행:움직씨 := { (7 + ((값=3) 보태기)) 보여주기. ((앞=7, 뒤=((값=3) 보태기)) 합산값) 보여주기. 차림[7, ((값=3) 보태기)] 보여주기. 포장씨.$값(앞=7, 뒤=((값=3) 보태기)) 보여주기. ((앞=7, 뒤=((값=3) 보태기)) 포장값) 보여주기. 자료:(바른수)차림 := 차림[7,8,9]. 자료[((값=1) 보태기)] 보여주기. 씨앗값:바른수 := 7. 난수값 := (흐름=((값=3) 보태기), 씨앗=씨앗값, 예산=((값=99) 보태기)) 결정난수.만들기. }.";
         let program = DdnProgram::from_v25_source(source, "operand-source-roles.ddn").unwrap();
@@ -9844,7 +10093,7 @@ mod expression_run_tests {
             ("7 해서 () 아홉내다", "9"),
         ] {
             let stages = stages.replacen('7', "(() 일곱)", 1);
-            let source = format!("일곱:바른수:셈씨 := {{ 일곱 <- 7. }}. 아홉내다:바른수:움직씨 := {{ 9 돌려줘. }}. 빈일:움직씨 := {{ }}. 실행:움직씨 := {{ 값표 <- (\"빵\", 3) 짝맞춤. ({stages}) 보여주기. }}.");
+            let source = format!("일곱:바른수:셈씨 := {{ 일곱 <- 7. }}. 아홉내다:바른수:움직씨 := {{ 아홉내다 <- 9. }}. 빈일:움직씨 := {{ }}. 실행:움직씨 := {{ 값표 := (\"빵\", 3) 짝맞춤. ({stages}) 보여주기. }}.");
             let program = DdnProgram::from_v25_source(&source, "pipe-none.ddn").unwrap_or_else(|error| panic!("{stages}: {error}"));
             let seed = program.functions.get("실행").unwrap();
             let new_context = || {
@@ -10146,7 +10395,7 @@ mod expression_run_tests {
             실행:움직씨 := { 까닭:바른수 := 99. ((대상=3) 실패값) 해보고 안되면 까닭에 따라 { 까닭 보여주기. }. 까닭 보여주기.
                 선택씨.$값(받은값="갈래") 에 따라 { 선택씨.$값(받은값)이면 { 받은값 보여주기. }. }.
                 그것:바른수 := 7. (9 셈수로) 해보고: { 그것 보여주기. }. 그것 보여주기.
-                { 그것:셈수 := 7 셈수로. 9 해보고: { 그것 보여주기. }. 그것 보여주기. }하고.
+                (참)이면 { 그것:셈수 := 7 셈수로. 9 해보고: { 그것 보여주기. }. 그것 보여주기. }.
                 ({ (참)이면 { 11. }. 12. }한것) 보여주기. }."#;
         let program = DdnProgram::from_v25_source(source, "branch-value-tail-roles.ddn").unwrap();
         let seed = program.functions.get("실행").unwrap();

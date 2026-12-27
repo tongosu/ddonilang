@@ -591,6 +591,7 @@ impl Facts {
                 self.expr(target);
                 self.expr(index);
             }
+            ExprKind::Choice { condition, then_value, else_value } => { self.expr(condition); self.expr(then_value); self.expr(else_value); }
             ExprKind::Infix { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);

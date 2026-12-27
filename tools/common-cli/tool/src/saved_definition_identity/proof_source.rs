@@ -70,7 +70,7 @@ impl SourceTypes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const RAW:&str="(값:나눔수~을, 근거:(값 =:= 값)보임~로) 같음보이다{같음보이기}:(값 =:= 값)보임:셈씨 := { 같음보이다 <- 근거. }.";
+    const RAW:&str="(값:나눔수~을, 근거:(값 =:= 값)보임~로) 같음보이다{같음보이}:(값 =:= 값)보임:셈씨 := { 같음보이다 <- 근거. }.";
     #[test]
     fn wo30_saved_proof_material_uses_actual_occurrence_and_exact_private_array(){
         let mut c=ddonirang_lang::parse_v25_with_mode(RAW,"proof.ddn",ddonirang_lang::ParseMode::Strict).unwrap();

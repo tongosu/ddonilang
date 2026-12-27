@@ -8,7 +8,7 @@ impl super::DdnProgram {
             .ok_or_else(|| "E_BOIM_SOURCE_REF_MISMATCH: 공개 관찰 원문 위치가 없습니다".to_string())?;
         let source_ref = format!(
             "{}#bytes={}:{}",
-            self.public_observation_logical_path, original.start, original.end
+            original.path.as_ref().unwrap_or(&self.public_observation_logical_path), original.start, original.end
         );
         Ok((source_ref, original.start, original.end))
     }
@@ -59,12 +59,15 @@ impl<'a> EvalContext<'a> {
                 // need a stable identity for the structured WASM space2d
                 // boundary; otherwise several anonymous primitives collapse
                 // into one ambiguous entity in the Workbench renderer.
-                let id = Value::String(format!("bogae.{entry_index}"));
+                // The entry is filed under its key, like every other entry
+                // of the item. Filed under its value, the saved form of an
+                // item that holds an exact number was refused on reading.
+                let key = Value::String("id".to_string());
                 draw_item.insert(
-                    map_key_canon(&id),
+                    map_key_canon(&key),
                     MapEntry {
-                        key: Value::String("id".to_string()),
-                        value: id,
+                        key,
+                        value: Value::String(format!("bogae.{entry_index}")),
                     },
                 );
                 draw_items.push(draw_value);
@@ -73,7 +76,7 @@ impl<'a> EvalContext<'a> {
         if draw_items.is_empty() {
             return Ok(());
         }
-        self.set_resource("보개_그림판_목록", Value::List(draw_items))
+        self.set_resource(super::BOGAE_DRAWLIST_RESOURCE, Value::List(draw_items))
     }
 
     // Defaults stand for omitted values only. A written value that cannot be

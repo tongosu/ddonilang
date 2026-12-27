@@ -23,7 +23,8 @@ const STYLE = `
 [data-testid="bogae-panel"][data-full-view="on"] :is([data-testid="setup-apply"], [data-testid="inquiry-run"], [data-testid="setup-status"]) { display:none !important; }
 [data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"] > :not([data-testid="temporary-editor-run"], [data-testid="setup-controls"], [data-full-view-bar]),
 [data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"] > [data-testid="temporary-editor-run"] > :is(summary, .authored-view-toolbar, [data-temp="observation"], [data-testid="temporary-developer-view"]),
-[data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"][data-full-view-picture] > [data-testid="temporary-editor-run"] > :not(.bogae-stage, [data-temp="madi-bar"]) { display:none !important; }
+[data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"][data-full-view-picture] > [data-testid="temporary-editor-run"] > :not(.bogae-stage, [data-temp="madi-bar"], [data-capped]) { display:none !important; }
+[data-testid="bogae-panel"][data-full-view="on"] [data-capped] { margin:0 0 8px; }
 [data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"] > [data-testid="temporary-editor-run"] { flex:0 0 auto; margin:0 !important; padding:0 !important; border:0 !important; }
 [data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"] > [data-testid="temporary-editor-run"] [data-temp="output"] { font-size:clamp(26px, 4vmin, 44px) !important; line-height:1.5; }
 [data-testid="bogae-panel"][data-full-view="on"][data-full-view-kind="lesson"] > [data-testid="temporary-editor-run"] .sg-scalar { font-size:clamp(44px, 9vmin, 84px) !important; }
@@ -43,6 +44,16 @@ const STYLE = `
 @media (max-width:480px) { [data-full-view-bar] strong { display:none; } [data-full-view-bar] span { flex:1 1 0; max-width:none; } }
 @media (max-height:500px) and (min-width:600px) { [data-testid="bogae-panel"][data-full-view="on"]:has(> .logical-manipulation-controls > :not([hidden])) .bogae-stage { padding-left:212px; }
   [data-testid="bogae-panel"][data-full-view="on"] > .logical-manipulation-controls { position:absolute; left:12px; top:12px; width:200px; z-index:4; } }
+/* 넓은 화면에서도 "곁 N" 단추를 그림 위에 겹치지 않고 그림 앞줄에 둔다(좁은 화면은 workbench.css에 같은 규칙이 있다). */
+@media (min-width:721px) {
+  .sg-screen [data-ui-cleanup="r1"] .bogae-stage > .canvas-wrap:has(> .cleanup-stage-controls :is([data-testid="authored-side-chip"], [data-authored-relation-toggle]):not([hidden])) { margin-top:44px; overflow:visible; }
+  .sg-screen [data-ui-cleanup="r1"] .bogae-stage > .canvas-wrap > .cleanup-stage-controls:has(:is([data-testid="authored-side-chip"], [data-authored-relation-toggle]):not([hidden])) { inset:auto 0 calc(100% + 4px); }
+}
+/* 그림의 너비는 창 높이에 맞춰 줄어든다(workbench.css). 창이 낮으면 거의 없어지므로 가장 작은 너비를 둔다. */
+@media (max-height:600px) {
+  .workbench-layout[data-mode] .bogae-stage > .canvas-wrap { max-width:max(280px, calc((100dvh - 360px) * var(--primary-aspect, 1.3333333333333333))); }
+  .workbench-layout[data-mode="bogae-full"] .bogae-stage > .canvas-wrap { max-width:max(280px, calc((100dvh - 240px) * var(--primary-aspect, 1.3333333333333333))); }
+}
 html[data-full-view-open] { overflow:hidden; }
 `;
 
@@ -89,7 +100,7 @@ export function mountFullView({ panel, canvas, readTitle }) {
     delete panel.dataset.fullViewKind;
     delete panel.dataset.fullViewPicture;
     const inLesson = lesson?.parentElement === panel && lesson.open && lesson.offsetHeight > 1;
-    const kind = inLesson ? 'lesson' : words.trim() && find('bogae-text-output').hidden ? 'text' : canvas.offsetHeight > 1 ? 'picture' : 'other';
+    const kind = inLesson ? 'lesson' : words.trim() && find('bogae-text-output').matches('[hidden],[data-console-over]') ? 'text' : canvas.offsetHeight > 1 ? 'picture' : 'other';
     if (text.textContent !== words) text.textContent = words;
     const drawn = inLesson && lessonCanvas()?.offsetHeight > 1;
     panel.dataset.fullViewKind = kind;

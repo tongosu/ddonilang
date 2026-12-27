@@ -445,6 +445,7 @@ fn collect_expr_calls<'a>(expr: &'a Expr, calls: &mut Vec<CallCandidate<'a>>) {
         | ExprKind::SeedLiteral { body: target, .. }
         | ExprKind::Eval { thunk: target, .. }
         | ExprKind::Nuance { expr: target, .. } => collect_expr_calls(target, calls),
+        ExprKind::Choice { condition, then_value, else_value } => { collect_expr_calls(condition, calls); collect_expr_calls(then_value, calls); collect_expr_calls(else_value, calls); }
         ExprKind::Infix { left, right, .. } => {
             collect_expr_calls(left, calls);
             collect_expr_calls(right, calls);

@@ -1,6 +1,7 @@
-import { currentDisplayLocale, uiMessage } from './display_locale.js';
+import { currentDisplayLocale, uiMessage, DISPLAY_TABLES } from './display_locale.js';
 import { courseName } from './screen_r1_course_names.mjs';
 import { mountWebReleaseNotice } from './web_release_notice.mjs';
+import { askToKeepStorage } from './keep_storage.mjs';
 import { markShelfWorkOpened, readShelfWork, shelfSnapshot, keepShelfWork } from './web_shelf_store.mjs';
 import { rememberShelfRow } from './shelf_memory.mjs';
 import { shelfRowOf, shelfTime } from './shelf_memory.mjs';
@@ -38,7 +39,7 @@ export async function mountLearningFlow({ drafts, firstCourseOpened, workCopies,
   tools.append(buttons, help);
   heading.after(tools);
   const layout = document.querySelector('[data-testid=workbench-layout]');
-  if (layout) mountWebReleaseNotice({anchor: layout, version: 'dcfa150cc95c36f9619544ecd41feb1be61300dd62a9b9f6cf990a27122fbfe8',
+  if (layout) mountWebReleaseNotice({anchor: layout, version: '991ea3aa40f75d04b61f77e86653eb36955f46d5dec3b44312b20aee81de61b7',
     readEditable: () => readEditable() ? readCurrent() : null});
 
   const menu = document.querySelector('[data-testid="save-menu-actions"]');
@@ -117,9 +118,14 @@ export async function mountLearningFlow({ drafts, firstCourseOpened, workCopies,
       attemptedProfile = snapshot.profile;
       drafts?.beginSave('shelf');
       const { row, already } = await keepShelfWork(title, snapshot);
+      void askToKeepStorage();
       drafts?.saved('shelf');
       rememberShelfRow(projectId, row);
-      status.textContent = uiMessage(already ? 'shelf.already' : 'shelf.archived', {name: row.name});
+      const titleKey = 'browse.card.' + projectId + '.title';
+      const name = row.name === DISPLAY_TABLES.ko[titleKey]
+        ? DISPLAY_TABLES[currentDisplayLocale()][titleKey] ?? row.name
+        : row.name;
+      status.textContent = uiMessage(already ? 'shelf.already' : 'shelf.archived', {name});
       await workCopies?.shelfStored(row.id).catch(() => {});
     } catch (error) {
       drafts?.failed('shelf');

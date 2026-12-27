@@ -205,7 +205,7 @@ fn exact_snapshot_values(snapshot: &PreparationSnapshot, program: &ModelProgram,
     // The authenticated values are not obtained by rerunning their expressions.
     let mut owners=BTreeMap::new();
     for binding in &program.ir.exact_prelude_bindings[..cursor.prefix(PreparationStage::Prelude,program.ir.exact_prelude_bindings.len())] {
-        if owners.insert(source_key(&binding.name,declarations),None).is_some(){return Err(reject());}
+        if owners.insert(source_key(&binding.name,declarations),None).is_some() != binding.rebind {return Err(reject());}
     }
     for declaration in &definition.declarations[..cursor.prefix(PreparationStage::Fixed,definition.declarations.len())] {
         if !declaration.unknown && matches!(declaration.initialization,Initialization::Fixed(_)){owners.insert(declaration.name.clone(),Some(declaration));}
@@ -332,7 +332,7 @@ pub(super) async fn prepare_exact(program:&ModelProgram,definition:&ModelDefinit
                 let binding=&program.ir.exact_prelude_bindings[cursor.next];
                 charge_model_elements(context,binding.span,1)?;
                 let key=source_key(&binding.name,&declarations);
-                if values.contains_key(&key){return Err(failure("E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE","model_binding_candidate",format!("자료 바인딩 '{}'이 중복되었습니다",binding.name),binding.span,context));}
+                if values.contains_key(&key) != binding.rebind {return Err(failure("E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE","model_binding_candidate",format!("자료 바인딩 '{}'이 중복되었습니다",binding.name),binding.span,context));}
                 let expression=outside_expression(&binding.value,&values);
                 let node=expression.node.as_ref().ok_or_else(||failure("E_MODEL_EXACT_PRELUDE_VALUE_CANDIDATE","model_binding_candidate","자료 바인딩은 exact 산술 값이어야 합니다",binding.span,context))?;
                 let quantity=eval_node(node,&values,Some(NumericKind::Exact),binding.span,context)?;

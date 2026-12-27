@@ -19,8 +19,8 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <section id="chapter-goal">
 <h2>이 장에서 만드는 것</h2>
 <p>이어진 세 구간의 길이 2, 4, 6cm를 하나로 모아 합계를 내는 원문을 만듭니다. 그림에는 세 길이가 점 세 개로 나타나고, 실행 결과에는 합계가 나옵니다. 1장처럼 원문에는 단위 없이 수만 씁니다.</p>
-<pre><code>길이들 &lt;- 차림[2, 4, 6].
-전체합 &lt;- (길이들) 합계.
+<pre><code>길이들 := 차림[2, 4, 6].
+전체합 := (길이들) 합계.
 전체합 보여주기.
 첫점 := (중심=차림[1,길이들[0]],반지름=(0.25 셈수로)) 표준장면.원.
 둘째점 := (중심=차림[2,길이들[1]],반지름=(0.25 셈수로)) 표준장면.원.
@@ -34,30 +34,30 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <section id="chapter-steps">
 <h2>단계별 풀이</h2>
 <h3>1단계. 값을 차림에 모으기</h3>
-<pre><code>길이들 &lt;- 차림[2, 4, 6].
+<pre><code>길이들 := 차림[2, 4, 6].
 길이들 보여주기.</code></pre>
 <p>실행 결과: <samp>차림[2, 4, 6]</samp></p>
 <p><code>차림[2, 4, 6]</code>은 값 세 개를 순서대로 모은 차림입니다. 이름 하나에 담아 한꺼번에 다룹니다.</p>
 <h3>2단계. 자리 번호로 꺼내기</h3>
-<pre><code>길이들 &lt;- 차림[2, 4, 6].
+<pre><code>길이들 := 차림[2, 4, 6].
 길이들[0] 보여주기.
 길이들[2] 보여주기.</code></pre>
 <p>실행 결과: <samp>2, 6</samp></p>
 <p>차림의 값은 자리 번호로 꺼냅니다. 자리는 0부터 셉니다. 그래서 첫 값은 <code>길이들[0]</code>, 셋째 값은 <code>길이들[2]</code>입니다. 완성 원문의 그림 줄도 이렇게 꺼낸 값을 점의 높이로 씁니다.</p>
 <h3>3단계. 합계 내기</h3>
-<pre><code>길이들 &lt;- 차림[2, 4, 6].
+<pre><code>길이들 := 차림[2, 4, 6].
 ((길이들) 합계) 보여주기.</code></pre>
 <p>실행 결과: <samp>12</samp></p>
 <p><code>(길이들) 합계</code>는 차림을 셈씨 합계에 주어 모든 값을 더합니다. 2장에서 본 셈씨 부르기와 같은 꼴입니다.</p>
 <h3>4단계. 한 자리만 바꾸기 (보충)</h3>
-<pre><code>길이들 &lt;- 차림[2, 4, 6].
+<pre><code>길이들 := 차림[2, 4, 6].
 ((길이들, 2) 차림.값) 보여주기.
 길이들 &lt;- (길이들, 2, 8) 차림.바꾼값.
 ((길이들) 합계) 보여주기.</code></pre>
 <p>실행 결과: <samp>6, 14</samp></p>
 <p><code>(길이들, 2) 차림.값</code>은 2번 자리의 값을 읽습니다. <code>(길이들, 2, 8) 차림.바꾼값</code>은 2번 자리를 8로 바꾼 새 차림을 돌려줍니다. 차림, 자리, 새 값 순서로 씁니다. 새 차림을 <code>&lt;-</code>로 다시 <code>길이들</code>에 담았으므로 합계가 14가 됩니다. 첫 출력 6은 옛 합계가 아니라 바꾸기 전 셋째 값입니다.</p>
 <h3>5단계. 바꾼 차림의 값을 그림에 쓰기 (보충)</h3>
-<pre><code>길이들 &lt;- 차림[2, 4, 6].
+<pre><code>길이들 := 차림[2, 4, 6].
 길이들 &lt;- (길이들, 2, 8) 차림.바꾼값.
 셋째점 := (중심=차림[3,((길이들[2]) 바른수)],반지름=(0.25 셈수로)) 표준장면.원.
 길이들[2] 보여주기.</code></pre>
@@ -75,10 +75,10 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h2>한 분야 고르기</h2>
 <p class="activity-guide">네 분야는 같은 계산을 다른 이야기로 쓴 것입니다. 익숙한 하나만 골라 끝까지 그 원문으로 합니다.</p>
 <ul>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSwUrDQBCGX2XJKYVtSGLroZgnqUGkVBTElqq9iJBDKpUKtlixaFoq1tRiDqGNmEOeaHf6Dk6yNsRSDz3tMv8_38zs7JVUb9SOTk6rUklqavlKrVHNN_WiRKX64cUxBrkXcdc7gGEAQ4t9ecy3FT7o8k4bPee1y0YlTmVhiA7-MCF7eQL-B3ejsk5JgZJdU9k_g7EN82D5OItlOTXnCIbYwv7j4IsAnjx4i1jox8L8E8ZdUjKIDJMedDzjF6_RlFNWTZNyfwBTi7u2IauKXiTQakN7wF-dHJbpOTCxYPTOZ4ECL13k8h7aw81oPYPWtkdDq_MveieD1rdHs-8QKYL73IebO-Ss0OKlaDoYTfswKfMtZPJ5Hxx75VdpwaRghxsETTXXyi_vb-MDh0vGwSXhepI-xNWQZeE0RIurdKEqQstlo76jgBNxJ0So-AYwdWBkJ1AWWBjIDpcpa65jkjzESNc_fU-lWc8CAAA" target="_blank" rel="noopener">물리: 이은 구간 열기</a> <small>(<a href="./물리_이은구간.또니" download>파일로 받기</a>)</small>. 길이 2, 4, 6cm 중 마지막을 8cm로 바꿉니다.</li>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSUUvCUBTHv8plTxOuY5v5Iu2T2CVCjILIsPIlggUzDIOUlEbdxMg0y2DMQXuwL7R7_A4dd1Om2INPd5z___z-5-zeC-WkXNo_PCoqOaVipAulcjFdMbMKVU72zg6wGPk_0OW74F5BzYX-sybchqjX0HBaOi8XZn3T9pf4GEaeHflDsp0m4L2L_iSfoSRLicm0nWPoOuAH03Ysq0l_imA1GjtLJjEO4GEEr5Mo9GaC_wndBslZRIVeE-oj6y_BoElUXmeMCs-FgS36jqXqmpklUK3h3OKFpzCpyaFnQ-dNDAMNnhqIFk20h-vp5jLd2JwO1fq_9Mwy3dycHn2HCJLoxxZc34r73pwufxldrEcXozCKicgUfgu4M_frdItRcMI1gqGzlfjp3c3swP3ijfC28J7iOeSnparSackR5-1S1aSWSlY9rgGfCB4iVL4HGHDoODE0CmwsJJdLxLJVTNyHGOXyF-lwZxrbAgAA" target="_blank" rel="noopener">경제: 영수증 열기</a> <small>(<a href="./경제_영수증.또니" download>파일로 받기</a>)</small>. 가격 3, 5, 2천 원 중 마지막을 1천 원으로 바꿉니다.</li>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WRwUrDQBCGX2XJKYVtSFKLUMyT1EWkVBTElqi9iJBDKpEKtlix6loq1tZiDyENmEOfKDt9BydZUmqph552d_5_vpnZuVLqdu3o5LSqlJSGka_U7Gq-YRYVqtQPL44xCF5v8fh8AG6EN3jDx0QTvbZoeeg5r13alSRVymQvT8D_EqN52aBkl5IC0_bPYOBCEGJeIqvSmSP4jmfuH1nMQniawsc8jvxECL5h0CYlC5OGHWhNrSVbQso6Y1T4PRg7YuRaqq6ZRQJNDyXxznNYo8Nh6ED_U0xCDV7bCBUdtEebuWbGNbbnQrP1L7eQcc3tufFPhAgJfenCzZ14GGZc-UF0ORJdNsFo7DvIFEEXuJv5dbrDklY2CIbO1sov7m-TAydLZ8Hd4FbSPuTVUlXptGSLWbpUNanlVqM-14DPBY8QKrcPYw59N4XGoYOB1eFWyrJ1TJqHGOX6FzQMf4jAAgAA" target="_blank" rel="noopener">수학: 세 수의 합 열기</a> <small>(<a href="./수학_세수의합.또니" download>파일로 받기</a>)</small>. 수 1, 7, 3 중 마지막을 6으로 바꿉니다.</li>
-<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSz2rCQBDGX2XJKcIaklQv0jyJXUoRSwulim29lEIOsaQoVKml0i6i1PqHeggx0Bx8ouz4Dp1kq0SxB0-bne-b38xk9l6p1irnl1dlpaDUjWypUitn62ZeoUr17PYCg5Hfgr5zCk4I3lQMbRi0we1potcWTRdtN5W7WinOTsvkOEvi-3hZzFFiUJJn2sk1DBzwg9XrLJbVtD9DMBotnC2TWATwNofPZRR6seB_o5kULEwddaA5t_4qGDSNKuqMUeH1YGKLsWOpumbmCTRclMSQZ7BSh8PIhv6XmAUafLQRLTpoD_fTzW26cTgdGs1_6UfbdPNwevQTIkii37vw2BIvozVd_jK6GY9uWmE08mxkCr8L3Fn7dZpjFDe9RzB0tlN-9fwUHzhfMhFuC_eU9CE_LVWVTku2uE6Xqia1TDrqcQ34UvAQofI9wITj40ugUWBjID1cqizbxSR5iFEefgE-wK9F4QIAAA" target="_blank" rel="noopener">게임: 세 차례의 점수 열기</a> <small>(<a href="./게임_세차례점수.또니" download>파일로 받기</a>)</small>. 점수 4, 1, 5점 중 마지막을 2점으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSwUrDQBCGXyXklMI2JLH1IORJahApFQWxpWovIuSwlUoFW6xYdFsq1tZiDqGNuIc8UXb6Dk6yNsRSDz3tMv8_38zs7JVaq1ePTk4r6p7aMPPlar2Sb1hFlai1w4tjDAovFBPvAAYBDNzoy4t8qot-R7Rb6DmvXtbLcWrEOTrEw1jZsxXwP8QkLFlEKRBl19H3z2BEYR4sH2exrKXmnIKhaEH_OMQigCcP3sKI-7Ew_4RRJ8mDcRfanv2LN0nKKRmOQ4Tfh6krJtTWDN0qKtBsQasvXlkOy3QZjF0YvotZoMNLB7mii3a-GW1l0Ob2aGi2_0XvZNDW9ujomyNFcp97cHOHnBVavhRJByNpHw6JfBeZYt4DRld-gxQcApRvEEzDWSu_vL-NDxwuGQeXhOtJ-pBXW9Ok05YtrtKlqkstl436TAcWCsYRKr8BTBkMqfwigYuB7HCZss46JslDjHr9A0ENfZ3PAgAA" target="_blank" rel="noopener">물리: 이은 구간 열기</a> <small>(<a href="./물리_이은구간.또니" download>파일로 받기</a>)</small>. 길이 2, 4, 6cm 중 마지막을 8cm로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSUUvCUBTHv8rY04Tr2Ga-CPskdokQoyBSrHyJYMEMwyAlpVE3MTLNMhhz0B7sC917_A4dd1Om2INPd5z___z-5-zeC7VcKR0cHRfVnFo104VSpZiuWlmVqOX9s0Ms8uAHemwPvCuoezB41oXXFI06Gk5L55XCvG_W-RIfI-47PBgpOVsB_10MpvkMUbJEsai-ewI9F4Jw1ollLelPKVjlE3fFJCYhPIzhdcojfy4En9Brxq3Qb0FjbP8lmCSJyhuUEuF7MHTEwLU1Q7eyCtTqOLd4YSlMajHoO9B9E6NQh6cmokUL7dFmurVKN7enQ63xLz2zSre2p_PvCEES_diG61tx31_Q5S8jy_XIchRKMBGZImgDcxd-g-xQAm60QTANuhY_u7uZH7hfvBHeFt5TPIf8tDVNOm054qJdqrrUUsmqz3RgU8EihMr3AEMGXTeG8tDBQnK5RCxdx8R9iFEvfwG7No0s2wIAAA" target="_blank" rel="noopener">경제: 영수증 열기</a> <small>(<a href="./경제_영수증.또니" download>파일로 받기</a>)</small>. 가격 3, 5, 2천 원 중 마지막을 1천 원으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WRz0rDQBDGXyXklMA2JKlFKORJ6iJSKgpiS9VeRMghlUgEW6xYdS0V-8diDyENmEOeKDt9BydZUmqph552d75vfjOzcy03mvXj07OaXJZbRqFab9YKLbMkE7lxdHmCQXD7y6eXQ3AivME7PmYa73e456Lnon7VrKapQpbKlgT-F5_EFYNI-0QqUu3gHIYOBCHmpbIinKqE72Th_JH5IoTnOXzGSeSnQvANw45IGnXBm1srtoBUdEoJ9_swtfnEsRRdM0sStF2U-AdTsUaXwciGwZjPQg3eOgjlXbRH27lmzjV250Lb-5dbzLnm7tzkJ0KEgL724PaeP45yrvggshqJrJqgJPFtZPKgB8zJ_TrZo2krWwRDpxvllw936YGTZbPgbnArWR_iaimKcFqixTxdqJrQ1PWozzRgMWcRQsX2Ycpg4GTQJLQxsD7cWlm6icnyECPf_AKcJnD3wAIAAA" target="_blank" rel="noopener">수학: 세 수의 합 열기</a> <small>(<a href="./수학_세수의합.또니" download>파일로 받기</a>)</small>. 수 1, 7, 3 중 마지막을 6으로 바꿉니다.</li>
+<li><a data-open-lesson href="../../../../ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_5WSwWrCQBCGXyXkFGENSaoXIU9il1LE0kJpxLZeSiGHWCwKTail0i6iNNVKPYQYaA4-UXZ8h06yVaLYg6fNzv_PNzOZvZMbTevs4rIuV-SWXqxZzXqxZZRlIjdOb84xmIQ9GDon4MQQfPGxDSMXOgOVD1ze7aDt2rpt1tLsvCxVTCm9T5bVEpF0IpWpenwFIwfCaPUyS2Ul7y9IGE0WzpaJLyJ4ncPHMomDVAi_0SxSfQ-6c_Ovgk7yqKpGKeHBAKY2nzimoqlGWYJ2ByU-ZgWs5DHwbRh-8lmkwruLaO6hPd5PN7bp-uF0aHf_pR9t043D6clPjCCBfuvDQ48_-2u6-GVkMx7ZtEJJEtjI5GEfmLP2a6RECW56j6BrdKf86ukxPXC-bCLcFu4p60N8mooinKZocZ0uVFVohXw0YCqwJWcxQsV7gCnDx5dBk8jGQH64XFm6i8nyECPf_wJshkVz4QIAAA" target="_blank" rel="noopener">게임: 세 차례의 점수 열기</a> <small>(<a href="./게임_세차례점수.또니" download>파일로 받기</a>)</small>. 점수 4, 1, 5점 중 마지막을 2점으로 바꿉니다.</li>
 </ul>
 <p><code>차림</code>은 값을 순서대로 모읍니다. 원문은 차림 하나를 이미 있는 <code>합계</code> 함수에 줍니다. 그림의 점 세 개는 각 항목을 나타내고, 출력에 표시되는 숫자는 세 항목의 합계입니다.</p>
 <h2>예측</h2>

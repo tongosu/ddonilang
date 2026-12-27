@@ -36,7 +36,14 @@ export class DdnWasmVmClient {
     this.vm.update_logic_with_mode(source, mode);
   }
 
-  updateLogicWithSourceProfile(source, sourceProfileIdentity, sourcePath = undefined) {
+  updateLogicWithSourceProfile(source, sourceProfileIdentity, sourcePath = undefined, projectEntryName = "") {
+    if (projectEntryName) {
+      if (typeof this.vm.update_logic_with_source_profile_and_project_entry !== "function") {
+        throw new Error("E_WASM_PROJECT_ENTRY_API_MISSING: 이 WASM은 프로젝트 시작 정의를 실행할 수 없습니다.");
+      }
+      this.vm.update_logic_with_source_profile_and_project_entry(source, sourceProfileIdentity, sourcePath, projectEntryName);
+      return;
+    }
     if (typeof this.vm.update_logic_with_source_profile !== "function") {
       throw new Error("E_WASM_SOURCE_PROFILE_API_MISSING");
     }

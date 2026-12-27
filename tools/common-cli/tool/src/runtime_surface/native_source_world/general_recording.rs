@@ -327,7 +327,7 @@ mod tests{
     }
     #[test]
     fn b3_general_original_replay_preserves_registered_subject_atom_and_fraction_tuple(){
-        let source="명찰:이름씨 := { 이름:글. }. 병사:임자 := { 이름:글. }. 채비 { 이름표:(나눔수,명찰) := (1 / 3,(이름=\"처음\")인 명찰). 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 이름표 보여주기. #표지 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 병사:임자 := { 이름:글. }. 채비 { 이름표:(나눔수,명찰) := (1 / 3,(이름=\"처음\")인 명찰). 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 := (이름=\"철수\")인 병사. 이름표 보여주기. #표지 보여주기. }. }.";
         let (root,_,saved)=crate::runtime_surface::native_source_world::tests::fixture(source);
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(2,7,None,None).unwrap();
@@ -344,7 +344,7 @@ mod tests{
     fn b3_general_readonly_preserves_atom_world_without_claiming_atom_output_type(){
         // Distinct coverage: atom world canon is already assigned; atom
         // output TypeIdentity above stays a preserved, blocked positive gate.
-        let source="명찰:이름씨 := { 이름:글. }. 병사:임자 := { 이름:글. }. 채비 { 이름표:(나눔수,명찰) := (1 / 3,(이름=\"처음\")인 명찰). 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 표지 <- #표지. 이름표 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 병사:임자 := { 이름:글. }. 채비 { 이름표:(나눔수,명찰) := (1 / 3,(이름=\"처음\")인 명찰). 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 := (이름=\"철수\")인 병사. 표지 := #표지. 이름표 보여주기. }. }.";
         let (root,_,saved)=crate::runtime_surface::native_source_world::tests::fixture(source);
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(2,7,None,None).unwrap();
@@ -360,7 +360,7 @@ mod tests{
     #[test]
     fn b3_general_cold_recording_three_plus_four_preserves_original_seed_and_exact_result(){
         let (root,_,saved)=crate::runtime_surface::native_source_world::tests::fixture(
-            "병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. 값:(나눔수,바른수) := (1 / 3,2). }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 표지 <- #표지. 값 보여주기. 횟수 보여주기. }. }.");
+            "병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. 값:(나눔수,바른수) := (1 / 3,2). }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 := (이름=\"철수\")인 병사. 표지 := #표지. 값 보여주기. 횟수 보여주기. }. }.");
         let locator=saved.grant_locator.as_deref().unwrap();
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,locator,
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(3,7,None,None).unwrap();

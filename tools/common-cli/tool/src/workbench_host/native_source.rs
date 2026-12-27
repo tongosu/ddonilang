@@ -749,7 +749,7 @@ mod tests{
         let project=ProjectArtifact::create("v1-core-v25".into(),SourceSnapshot{
             root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
                 SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\",모듬=차림[(이름=앱,머리=\"main.ddn\",원문=\"main.ddn\")],시작=(모듈=앱,정의=실행)) 얽음.".into()},
-                SourceFile{path:"main.ddn".into(),text:"채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.".into()},
+                SourceFile{path:"main.ddn".into(),text:"채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.".into()},
             ]},String::new()).unwrap();
         let authored=project.save().unwrap();let id=project.authored_identity.logical_dependency_id.as_str().to_owned();
         let mut nonce=[0;32];getrandom::fill(&mut nonce).unwrap();
@@ -807,7 +807,7 @@ mod tests{
     #[cfg(windows)]
     fn actual_controller_keeps_native_owner_and_saved_source(){
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
-        let raw="병사:임자 := { 이름:글. }. 실행:움직씨 := { (매마디)마다 { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { }. }. (대상=표적) 폐기하기. 색 <- #빨강. }. }.";
+        let raw="병사:임자 := { 이름:글. }. 실행:움직씨 := { (매마디)마다 { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { }. }. (대상=표적) 폐기하기. 색 := #빨강. }. }.";
         let project=ProjectArtifact::create("v1-core-v25".into(),SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
             SourceFile{path:"main.ddn".into(),text:raw.into()}]},String::new()).unwrap().save().unwrap();
@@ -836,7 +836,7 @@ mod tests{
     #[cfg(windows)]
     fn japanese_ordinary_world_load_uses_committed_world_owner(){
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
-        let raw="#!日本語\n병사:主体 := { 이름:글. }.\n채비 { 기록:병사 := (이름=\"철수\")인 병사. }.\n실행:手続き := { 첫 <- 기록 가리키기. (첫 == (기록 가리키기)) 表示. }.\n";
+        let raw="#!日本語\n병사:主体 := { 이름:글. }.\n채비 { 기록:병사 := (이름=\"철수\")인 병사. }.\n실행:手続き := { 첫 := 기록 가리키기. (첫 == (기록 가리키기)) 表示. }.\n";
         let root="#!日本語\n(版=\"v25\", モジュール群=列[(名前=앱, 見出し=\"main.ddn\", 原文=\"main.ddn\")], 開始=(モジュール=앱, 定義=실행)) 構成.";
         let project=ProjectArtifact::create(ddonirang_lang::ddl::J1_SOURCE_PROFILE.into(),SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:root.into()},SourceFile{path:"main.ddn".into(),text:raw.into()}]},String::new()).unwrap().save().unwrap();
@@ -864,7 +864,7 @@ mod tests{
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
-            SourceFile{path:"main.ddn".into(),text:"실행:움직씨 := { (매마디)마다 { 값 <- 1. 값 보여주기. }. }.".into()}]};
+            SourceFile{path:"main.ddn".into(),text:"실행:움직씨 := { (매마디)마다 { 값 := 1. 값 보여주기. }. }.".into()}]};
         let original=ProjectArtifact::create("v1-core-v25".into(),source.clone(),String::new()).unwrap().save().unwrap();
         let controller=NativeSourceController::start();
         let call=|operation:&str,authored:&str,fields:serde_json::Value|{
@@ -875,7 +875,7 @@ mod tests{
         let first=call("connect",&original,serde_json::json!({})).unwrap();
         let mut previous=original.clone();let mut selected=first["authoring_selection"].clone();
         for amount in [2,3] {
-            let mut changed=source.clone();changed.files[1].text=changed.files[1].text.replace("<- 1.",&format!("<- {amount}."));
+            let mut changed=source.clone();changed.files[1].text=changed.files[1].text.replace(":= 1.",&format!(":= {amount}."));
             let edited=crate::authored_project::operate("update",&serde_json::json!({"original_json":previous,"source_snapshot":changed}).to_string()).unwrap();
             let saved=call("save_source",&edited,serde_json::json!({"previous_authored_project_json_utf8":previous,"authoring_selection":selected})).unwrap();
             assert_eq!(saved["requires_new_run"],true);
@@ -941,6 +941,35 @@ mod tests{
     }
     #[test]
     #[cfg(windows)]
+    fn actual_controller_failed_first_run_still_refuses_a_save_from_a_stale_source(){
+        use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
+        let body=|text:&str|format!("실행:움직씨 := {{ (매마디)마다 {{ {text} }}. }}.");
+        let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
+            SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
+            SourceFile{path:"main.ddn".into(),text:body("영 := 0. (1 / 영) 보여주기.")}]};
+        let original=ProjectArtifact::create("v1-core-v25".into(),source.clone(),String::new()).unwrap().save().unwrap();
+        let edit=|text:&str|{let mut changed=source.clone();changed.files[1].text=body(text);
+            crate::authored_project::operate("update",&serde_json::json!({"original_json":original,"source_snapshot":changed}).to_string()).unwrap()};
+        let controller=NativeSourceController::start();
+        let call=|operation:&str,authored:&str,fields:serde_json::Value|{
+            let mut request=fields;request["operation"]=operation.into();request["authored_project_json_utf8"]=authored.into();
+            controller.call(request.to_string()).map(|s|serde_json::from_str::<serde_json::Value>(&s).unwrap())
+        };
+        let from_original=||serde_json::json!({"previous_authored_project_json_utf8":original,"authoring_selection":null});
+        call("save_source",&original,serde_json::json!({})).unwrap();
+        assert!(call("connect",&original,serde_json::json!({})).unwrap_err().contains("0으로 나눌 수 없습니다"));
+        // The returned permit makes this a never-run work again; the other
+        // window's repair must not be overwritten by this window's repair.
+        let other=edit("7 보여주기.");let late=edit("8 보여주기.");
+        assert_eq!(call("save_source",&other,from_original()).unwrap()["kind"],"native_source_saved");
+        let cause=call("save_source",&late,from_original()).unwrap_err();
+        assert!(cause.contains("E_NATIVE_SOURCE_SOURCE_CHANGED"),"{cause}");
+        assert_eq!(call("connect",&other,serde_json::json!({})).unwrap()["first_frame_pending"],true);
+        let next=call("run_to",&other,serde_json::json!({"next_tick":"1"})).unwrap();
+        assert_eq!(next["summary"]["output_display"]["texts"],serde_json::json!(["7"]));
+    }
+    #[test]
+    #[cfg(windows)]
     fn actual_controller_first_run_error_leaves_the_work_saveable(){
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         for (bad,told) in [("영 := 0. (1 / 영) 보여주기.","0으로 나눌 수 없습니다"),
@@ -978,7 +1007,7 @@ mod tests{
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"main.ddn\", 원문=\"main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.".into()},
-            SourceFile{path:"main.ddn".into(),text:"명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { (매마디)마다 { 이름표 <- (이름=\"첫\")인 명찰. 이름표 보여주기. }. }.".into()}]};
+            SourceFile{path:"main.ddn".into(),text:"명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { (매마디)마다 { 이름표 := (이름=\"첫\")인 명찰. 이름표 보여주기. }. }.".into()}]};
         let original=ProjectArtifact::create("v1-core-v25".into(),source.clone(),String::new()).unwrap().save().unwrap();
         let controller=NativeSourceController::start();
         let call=|operation:&str,authored:&str|controller.call(serde_json::json!({"operation":operation,"authored_project_json_utf8":authored}).to_string());

@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn r86_empty_plane_requests_replay_but_only_checked_xy_restores_selection() {
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
-        let prefix="채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임.";
+        let prefix="채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임.";
         for (body,xy) in [
             ("보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.",true),
             ("보기 := (장면=(요소들=차림[(중심=차림[0,0],반지름=1) 표준장면.원][0..0],가로범위=차림[0,1],세로범위=차림[0,1]) 표준장면.평면) 표준보기.장면.",false),
@@ -73,7 +73,7 @@ mod tests {
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:r#"(글판="v25",모듬=차림[(이름=앱,머리="main.ddn",원문="main.ddn")],시작=(모듈=앱,정의=실행)) 얽음."#.into()},
-            SourceFile{path:"main.ddn".into(),text:"채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s,완료:거짓) 내보임. 보기 := (관계들=차림[(보기=(가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선) 표준보개.으뜸,(보기=(열들=차림[관찰.거리]) 표준보기.결과표,자리=#오른쪽,시간=((번호=0) 표준시간.고정마디)) 표준보개.곁]) 표준보개.짜임.".into()}]};
+            SourceFile{path:"main.ddn".into(),text:"채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s,완료:거짓) 내보임. 보기 := (관계들=차림[(보기=(가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선) 표준보개.으뜸,(보기=(열들=차림[관찰.거리]) 표준보기.결과표,자리=#오른쪽,시간=((번호=0) 표준시간.고정마디)) 표준보개.곁]) 표준보개.짜임.".into()}]};
         let artifact=ProjectArtifact::create("v1-core-v25".into(),source,String::new()).unwrap().save().unwrap();
         let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(artifact.as_bytes()).unwrap();
         let age=crate::ddn_runtime::default_age_target();
@@ -103,7 +103,7 @@ mod tests {
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:"(글판=\"v25\",모듬=차림[(이름=앱,머리=\"main.ddn\",원문=\"main.ddn\")],시작=(모듈=앱,정의=실행)) 얽음.".into()},
-            SourceFile{path:"main.ddn".into(),text:"채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,완료:거짓) 내보임. 보기 := (관계들=차림[(보기=(열들=차림[관찰.완료,관찰.거리]) 표준보기.결과표) 표준보개.으뜸,(보기=(열들=차림[관찰.거리]) 표준보기.결과표,자리=#오른쪽,시간=((번호=0) 표준시간.고정마디)) 표준보개.곁]) 표준보개.짜임.".into()}]};
+            SourceFile{path:"main.ddn".into(),text:"채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,완료:거짓) 내보임. 보기 := (관계들=차림[(보기=(열들=차림[관찰.완료,관찰.거리]) 표준보기.결과표) 표준보개.으뜸,(보기=(열들=차림[관찰.거리]) 표준보기.결과표,자리=#오른쪽,시간=((번호=0) 표준시간.고정마디)) 표준보개.곁]) 표준보개.짜임.".into()}]};
         let artifact=ProjectArtifact::create("v1-core-v25".into(),source,String::new()).unwrap().save().unwrap();
         let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(artifact.as_bytes()).unwrap();
         let age=crate::ddn_runtime::default_age_target();

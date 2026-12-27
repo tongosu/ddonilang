@@ -19,6 +19,11 @@ pub(super) fn pollable_key(name: &Value, epoch: ddonirang_lang::SourceEpoch) -> 
     Ok(key)
 }
 
+/// RD-071: only numbers, with or without a unit, have an order of their own.
+fn is_ordered_number(value: &Value) -> bool {
+    value_rank(value) == value_rank(&Value::Fixed64(Fixed64::ZERO))
+}
+
 pub(super) fn sort_metered<T>(
     items: &mut [T],
     mut compare: impl FnMut(&T, &T) -> Result<std::cmp::Ordering, EvalError>,
@@ -92,7 +97,7 @@ fn validate_vc17_collection_elements<'a>(mut values: impl Iterator<Item = &'a Va
     for value in values {
         let actual = collection_element_type_key(value);
         if expected != actual {
-            return Err(type_mismatch_error("차림 원소", &expected, &actual));
+            return Err(type_mismatch_error("차림 원소", &collection_element_type_label(first), &collection_element_type_label(value)));
         }
     }
     Ok(())
@@ -1644,8 +1649,31 @@ impl<'a> EvalContext<'a> {
                     Ok(Value::List(items))
                 }),
                 builtin::표준_범위 => in_call_arm_frame(|| {
+                    if args.len() == 5 {
+                        // `시작..=끝 간격씩`: 시작, 끝, 끝포함, 간격 and the mark of this order.
+                        let include_end = match &args[2] {
+                            Value::Fixed64(flag) if flag.frac_part() == 0 && matches!(flag.int_part(), 0 | 1) => flag.int_part() == 1,
+                            _ => return Err("끝포함은 0 또는 1이어야 합니다".to_string().into()),
+                        };
+                        return self.stepped_integer_range(&args[0], &args[1], &args[3], include_end);
+                    }
+                    if args.len() == 4 {
+                        // `시작..간격..=끝`.
+                        // The places follow the written order: 시작, 간격, 끝, 끝포함.
+                        let include_end = match &args[3] {
+                            Value::Fixed64(flag) if flag.frac_part() == 0 && matches!(flag.int_part(), 0 | 1) => flag.int_part() == 1,
+                            _ => return Err("끝포함은 0 또는 1이어야 합니다".to_string().into()),
+                        };
+                        return self.stepped_integer_range(&args[0], &args[2], &args[1], include_end);
+                    }
                     if args.len() != 3 {
                         return Err("표준.범위는 인자 3개를 받습니다".to_string().into());
+                    }
+                    // `5..=3`: with no step written the range climbs by one, so a start
+                    // above the end is refused instead of running zero times (RD-541).
+                    // The callable `(5, 3) 범위` has its own arm and keeps its meaning.
+                    if let (Some(from), Some(to)) = (super::numeric_values::whole_range_bound(&args[0]), super::numeric_values::whole_range_bound(&args[1])) {
+                        if from > to { return Err(super::numeric_values::backward_range_message(Some((from.to_string(), to.to_string()))).into()); }
                     }
                     if let Value::Fixed64(include) = &args[2] {
                         if include.frac_part() == 0 && matches!(include.int_part(), 0 | 1) {
@@ -1660,6 +1688,7 @@ impl<'a> EvalContext<'a> {
                             right: end.dim,
                         }));
                     }
+                    if start.value.raw_i64() > end.value.raw_i64() { return Err(super::numeric_values::backward_range_message(None).into()); }
                     let include = unit_value_from_value(&args[2])?;
                     if include.dim != UnitDim::NONE {
                         return Err(unit_error(UnitError::DimensionMismatch {
@@ -1971,7 +2000,8 @@ impl<'a> EvalContext<'a> {
                         return Err("추가는 차림 인자를 받습니다".to_string().into());
                     };
                     if vc17_definition == Some(vc17::Definition::Chuga) {
-                        validate_vc17_collection_elements(items.iter().chain(std::iter::once(&args[1])))?;
+                        validate_vc17_collection_elements(items.iter().chain(std::iter::once(&args[1])))
+                            .map_err(|error| self.program.name_nominal_mismatch(error))?;
                     }
                     self.work_cost
                         .borrow_mut()
@@ -1997,22 +2027,23 @@ impl<'a> EvalContext<'a> {
                     list_remove(&args[0], &args[1]).map_err(runtime_error)
                 }),
                 builtin::정렬 => in_call_arm_frame(|| {
-                    if args.len() != 2 {
-                        return Err("정렬은 인자 2개를 받습니다".to_string().into());
-                    }
+                    let func = match args.as_slice() {
+                        [_] => None,
+                        [_, func] => Some(func.clone()),
+                        _ => return Err("정렬은 차림 하나나, 차림과 기준을 받습니다".to_string().into()),
+                    };
                     let Value::List(items) = &args[0] else {
                         return Err("정렬은 차림 인자를 받습니다".to_string().into());
                     };
-                    let func = args[1].clone();
                     let mut keyed = Vec::with_capacity(items.len());
                     for (idx, item) in items.iter().cloned().enumerate() {
                         self.work_cost.borrow_mut().charge_element_visits(1)?;
-                        let key = self.eval_callable(
-                            locals,
-                            &func,
-                            vec![item.clone()],
-                            source_span.clone(),
-                        )?;
+                        let key = match &func {
+                            Some(func) => self.eval_callable(locals, func, vec![item.clone()], source_span.clone())?,
+                            // RD-071: only numbers have an order of their own.
+                            None if is_ordered_number(&item) => item.clone(),
+                            None => return Err(format!("E_TYPE_MISMATCH: {}", crate::numeric_constraint_plan::SORT_NEEDS_KEY).into()),
+                        };
                         keyed.push((idx, key, item));
                     }
                     sort_metered(
@@ -2365,7 +2396,8 @@ impl<'a> EvalContext<'a> {
                         (Value::List(left), Value::List(right)) => {
                             if vc17_definition == Some(vc17::Definition::SequenceConcat) {
                                 vc17::check_concat(left, right).map_err(|error| EvalError::from(error.to_string()))?;
-                                validate_vc17_collection_elements(left.iter().chain(right))?;
+                                validate_vc17_collection_elements(left.iter().chain(right))
+                                    .map_err(|error| self.program.name_nominal_mismatch(error))?;
                             }
                             self.charge_value_walk(left.iter().chain(right))?;
                             let mut out = left.clone();
@@ -4018,6 +4050,9 @@ impl<'a> EvalContext<'a> {
                     let (seed, owner) = self.select_ordinary_call_body(func, ordinary_overload)
                         .ok_or_else(|| match ddonirang_lang::parser::show_statement_hint(func) {
                             Some(hint) => format!("함수 '{func}'를 찾을 수 없습니다: {hint}"),
+                            None if func.ends_with('씩') && func.chars().count() > 1 => format!(
+                                "함수 '{func}'를 찾을 수 없습니다: 간격을 둔 범위에서 끝이 괄호로 끝나면 뒤의 `{func}`은 셈씨 부름으로 읽힙니다. `시작..간격..=끝` 꼴로 적으세요"
+                            ),
                             None => format!("함수 '{func}'를 찾을 수 없습니다"),
                         })?;
                     return Ok(PreparedRuntimeCall::Authored {

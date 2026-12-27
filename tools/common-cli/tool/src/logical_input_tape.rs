@@ -1104,7 +1104,7 @@ mod tests {
         // Runner is thread-local (not Send), so construct it on its own normal
         // stack. The 20,000-deep payload still exceeds recursive drop capacity.
         std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(|| {
-            let source = "(매마디)마다 { 값 <- 1. }.";
+            let source = "(매마디)마다 { 값 := 1. }.";
             let mut session = super::LogicalInputSession::new(source, request(source, false).binding).unwrap();
             let deep = || {
                 let mut value = serde_json::Value::Null;
@@ -1243,7 +1243,7 @@ mod tests {
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
         use crate::unit_wire::resumable_complete_state as complete;
         let root="(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"app/main.ddn\", 원문=차림[\"app/main.ddn\",\"app/run.ddn\"])], 시작=(모듈=앱, 정의=실행)) 얽음.\n";
-        let body="채비 { 값: 수 := 0. }.\n실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. 값 보여주기. }. }.\n";
+        let body="채비 { 값: 바른수 := 0. }.\n실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. 값 보여주기. }. }.\n";
         let blobs=[SavedSourceBlobV1{path:"root.ddn",role:"root",bytes:root.as_bytes()},
             SavedSourceBlobV1{path:"app/main.ddn",role:"ddn_source",bytes:b""},
             SavedSourceBlobV1{path:"app/run.ddn",role:"ddn_source",bytes:body.as_bytes()}];
@@ -1358,13 +1358,10 @@ mod tests {
                     let key=V::String(name.into());(key.canon_key(),ResourceMapEntry{key,value})
                 }).collect())
             }).collect());
-            let values=BTreeMap::from([("output_log",logs),("값",V::Fixed64(ddonirang_core::Fixed64::from_i64(value)))]);
-            let mut rows=(values.len() as u64).to_be_bytes().to_vec();
-            for (name,value) in values {
-                let mut leaf=Vec::new();value.encode_canon(&mut leaf);
-                rows.extend((name.len() as u32).to_be_bytes());rows.extend(name.as_bytes());
-                rows.extend((leaf.len() as u64).to_be_bytes());rows.extend(leaf);
-            }
+            // A small 바른수 keeps its number in the fixed lane and marks its kind beside it.
+            let values=BTreeMap::from([("output_log".to_string(),logs),("값".to_string(),V::Fixed64(ddonirang_core::Fixed64::from_i64(value)))]);
+            let small=BTreeMap::from([("값".to_string(),std::collections::BTreeSet::from([0usize]))]);
+            let rows=crate::unit_wire::encode_resource_table_with_small_integers_for_test(&values,&small);
             crate::unit_wire::CompleteStateFrameV1 {pesi:issued.pesi().as_raw(),resources:&rows,
                 parameters:&empty,next_tick:tick,subjects:&empty,atom_evidence:&[],subject_custody:&[]}.encode_canonical().unwrap()
         };
@@ -1450,7 +1447,7 @@ mod tests {
 
     #[test]
     fn retained_core_inputs_are_actual_committed_prefix_and_abort_cannot_supply() {
-        let source = "(매마디)마다 { 값 <- 3. }.";
+        let source = "(매마디)마다 { 값 := 3. }.";
         let request = request(source, false);
         let mut session = LogicalInputSession::new(source, request.binding.clone()).unwrap();
         assert!(session.retained_core_inputs().unwrap().is_empty());
@@ -1712,9 +1709,9 @@ mod tests {
 
     #[test]
     fn explicit_source_binding_changes_only_revision_and_never_executes_a_madi() {
-        let source = "(매마디)마다 { 값 <- 3. }.";
+        let source = "(매마디)마다 { 값 := 3. }.";
         let original = request(source, false).binding;
-        let changed = "(매마디)마다 { 값 <- 4. }.";
+        let changed = "(매마디)마다 { 값 := 4. }.";
         assert!(LogicalInputSession::new(changed, original.clone()).is_err());
         let prepared = LogicalInputSession::bind_source_for_fresh_run(changed, original.clone()).unwrap();
         let mut expected = original;
@@ -1810,7 +1807,7 @@ mod tests {
         use crate::ddn_runtime::{DdnProgram, DdnRunner};
         use crate::work_cost::StandardResourceLimitsV1;
 
-        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. (사건들) 길이 보여주기. }.";
+        let source = "(매마디)마다 { 사건들 := () 입력사상.사건들. (사건들) 길이 보여주기. }.";
         let mut request = request(source, false);
         assert_eq!(request.snapshots.len(), 1);
         for madi in 1..3 {
@@ -1912,8 +1909,8 @@ mod tests {
     #[test]
     fn logical_external_events_count_once_across_reads_and_replay() {
         let source = r#"(매마디)마다 {
-            순서 <- () 입력사상.사건들.
-            다시 <- () 입력사상.사건들.
+            순서 := () 입력사상.사건들.
+            다시 := () 입력사상.사건들.
         }."#;
         let input = request(source, false);
         let mut direct = LogicalInputSession::new(source, input.binding.clone()).unwrap();
@@ -1934,16 +1931,16 @@ mod tests {
 
     #[test]
     fn authored_query_executes_ordered_events_and_replays_real_bytes() {
-        let source = r#"(매마디)마다 {
+        let source = r#"채비 { 계산값 := 0. }. (매마디)마다 {
             계산값 <- 2.
-            사건들 <- () 입력사상.사건들.
+            사건들 := () 입력사상.사건들.
             사건들마다 {
                 (사건들.채널 == "더함")이면 { 계산값 <- 계산값 + 1. }
                 아니면 { 계산값 <- 계산값 * 2. }.
             }.
-            같은사건들 <- () 입력사상.사건들.
-            조작맵 <- () 입력사상.만들기.
-            눌림값 <- (조작맵, "더함") 입력사상.동작.
+            같은사건들 := () 입력사상.사건들.
+            조작맵 := () 입력사상.만들기.
+            눌림값 := (조작맵, "더함") 입력사상.동작.
         }."#;
         let normal = request(source, false);
         let (bytes, summary) = record_source(source, &normal).unwrap();
@@ -1967,8 +1964,8 @@ mod tests {
 
     fn a3_p4_reaction_source() -> &'static str {
         r#"
-            채비 { 계산값:바른수 := 2. }.
-            (채널:글, 사건:글, 순서:수, 마디번호:수) 조작알림:알림씨 := { 없음. }.
+            채비 { 계산값:바른수 := 2. 마디결과:바른수 := 0. }.
+            (채널:글, 사건:글, 순서:바른수, 마디번호:바른수) 조작알림:알림씨 := { 없음. }.
             계산받는이:임자 := {
                 (받은:조작알림) 계산반응:움직씨 {조작알림을 받으면} := {
                     (받은.채널 == "더함")이면 { 계산값 <- 계산값 + 1. }
@@ -2000,9 +1997,9 @@ mod tests {
         // accepted input prefix exists. Runtime rollback remains separately
         // exercised by a3_p4_second_reaction_failure_publishes_nothing_and_cannot_seal.
         let source = format!(r#"
-(값:수) 오류알림:알림씨 := {{ 없음. }}.
+(값:바른수) 오류알림:알림씨 := {{ 없음. }}.
 오류받는이:임자 := {{
-  (받은:오류알림) 오류반응:움직씨 {{오류알림을 받으면}} := {{ 게시값 <- 7. }}.
+  (받은:오류알림) 오류반응:움직씨 {{오류알림을 받으면}} := {{ 게시값 := 7. }}.
 }}.
 {}"#, a3_p4_reaction_source()).replace(
             "마디결과 <- 계산값.",
@@ -2011,7 +2008,7 @@ mod tests {
         let error=LogicalInputSession::new(&source,input.binding).err()
             .expect("statically wrong payload must not create a logical session");
         assert!(error.contains("E_RUNTIME_TYPE_MISMATCH"),"{error}");
-        assert!(error.contains("핀=값") && error.contains("셈수") && error.contains("글"),"{error}");
+        assert!(error.contains("핀=값") && error.contains("바른수") && error.contains("글"),"{error}");
     }
 
     #[test]
@@ -2033,10 +2030,10 @@ mod tests {
     fn a3_p4_reaction_reads_event_prefix_state_without_consuming_events() {
         let source = a3_p4_reaction_source().replace("계산값 <- 계산값 + 1.", r#"
             계산값 <- 계산값 + 1.
-            조작맵 <- () 입력사상.만들기.
+            조작맵 := () 입력사상.만들기.
             중간눌림 <- (조작맵, "곱함") 입력사상.동작.
             읽은사건들 <- () 입력사상.사건들.
-        "#);
+        "#).replace("마디결과:바른수 := 0. }.", "마디결과:바른수 := 0. 중간눌림 := 거짓. 읽은사건들 := () 입력사상.사건들. }.");
         // R1.1 changes only Bool storage/projection, not event-prefix semantics.
         for (reverse, held) in [(false, false), (true, true)] {
             let input = request(&source, reverse);
@@ -2051,7 +2048,7 @@ mod tests {
     #[test]
     fn legacy_profile_and_physical_reads_are_not_silent_fallbacks() {
         use crate::ddn_runtime::{DdnProgram, DdnRunner};
-        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. }.";
+        let source = "(매마디)마다 { 사건들 := () 입력사상.사건들. }.";
         let program = DdnProgram::from_v25_source(source, "physical-profile.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         let input = ddonirang_core::InputSnapshot {
@@ -2087,7 +2084,7 @@ mod tests {
 
     #[test]
     fn replay_world_mismatch_and_mid_madi_failure_return_no_success_record() {
-        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. 계산값 <- 6. }.";
+        let source = "(매마디)마다 { 사건들 := () 입력사상.사건들. 계산값 := 6. }.";
         let request = request(source, false);
         let (bytes, _) = record_source(source, &request).unwrap();
         let mut tape = decode(&bytes).unwrap();
@@ -2098,13 +2095,13 @@ mod tests {
                 .contains("E_LOGICAL_INPUT_WORLD_MISMATCH")
         );
         let failing =
-            "(매마디)마다 { 사건들 <- () 입력사상.사건들. 6 보여주기. 계산값 <- 1 / 0. }.";
+            "(매마디)마다 { 사건들 := () 입력사상.사건들. 6 보여주기. 계산값 := 1 / 0. }.";
         assert!(record_source(failing, &self::request(failing, false)).is_err());
     }
 
     #[test]
     fn live_steps_and_batch_recording_share_exact_world_receipts_and_bytes() {
-        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. 조작맵 <- () 입력사상.만들기. 눌림값 <- (조작맵, \"더함\") 입력사상.동작. }.";
+        let source = "(매마디)마다 { 사건들 := () 입력사상.사건들. 조작맵 := () 입력사상.만들기. 눌림값 := (조작맵, \"더함\") 입력사상.동작. }.";
         let mut request = request(source, false);
         request.snapshots.push(LogicalSnapshot {
             madi: 1, events: vec![LogicalEvent {
@@ -2132,7 +2129,7 @@ mod tests {
         let source = r#"
             채비 { 값:바른수 := 6. }.
             (매마디)마다 {
-                사건들 <- () 입력사상.사건들.
+                사건들 := () 입력사상.사건들.
                 사건들마다 {
                     (사건들.채널 == "곱함")이면 { 값 <- 1 % 0. }.
                 }.

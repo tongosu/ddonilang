@@ -690,6 +690,7 @@ fn walk_expr(
             walk_expr(target, caller_identity, tokens, calls)
         }
         ExprKind::SeedLiteral { body, .. } => walk_expr(body, caller_identity, tokens, calls),
+        ExprKind::Choice { condition, then_value, else_value } => { walk_expr(condition, caller_identity, tokens, calls); walk_expr(then_value, caller_identity, tokens, calls); walk_expr(else_value, caller_identity, tokens, calls); }
         ExprKind::Infix { left, right, .. } => {
             walk_expr(left, caller_identity, tokens, calls);
             walk_expr(right, caller_identity, tokens, calls);

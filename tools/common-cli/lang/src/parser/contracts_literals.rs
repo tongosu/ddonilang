@@ -41,6 +41,13 @@ impl Parser {
                 });
             }
             if self.body_has_random(body) {
+                // `(조건)`: the parenthesis spelling has no `}인것` to name.
+                if self.source.get(span.start..).is_some_and(|rest| rest.starts_with('(')) {
+                    return Err(ParseError {
+                        span,
+                        message: "E_CONDITION_RANDOM: 조건에서는 난수를 뽑을 수 없습니다. 조건은 살피기만 합니다. 뽑은 값을 먼저 이름에 담고 그 이름을 조건에 적으세요. 예: `값 := (1, 6) 무작위정수. (값 > 3)이면 { … }.`".into(),
+                    });
+                }
                 return Err(ParseError {
                     span,
                     message: format!("Gate0: {} 안에서는 무작위 함수를 사용할 수 없습니다", label),
@@ -567,6 +574,7 @@ impl Parser {
             ExprKind::FunctionBlock{statements,result}=>self.body_has_mutation(statements)||self.expr_has_mutation(result),
             ExprKind::SeedLiteral { body, .. } => self.expr_has_mutation(body),
             ExprKind::Call { args, .. } => args.iter().any(|arg| self.expr_has_mutation(&arg.expr)),
+            ExprKind::Choice { condition, then_value, else_value } => self.expr_has_mutation(condition) || self.expr_has_mutation(then_value) || self.expr_has_mutation(else_value),
             ExprKind::Infix { left, right, .. } => {
                 self.expr_has_mutation(left) || self.expr_has_mutation(right)
             }
@@ -585,7 +593,14 @@ impl Parser {
                 inject.iter().any(|(_, expr)| self.expr_has_mutation(expr))
             }
             ExprKind::Nuance { expr, .. } => self.expr_has_mutation(expr),
-            _ => false,
+            ExprKind::CollectionConstructor { elements } => elements.iter().any(|e| self.expr_has_mutation(e)),
+            ExprKind::SelectionPlace { target, index } => self.expr_has_mutation(target) || self.expr_has_mutation(index),
+            ExprKind::MultiAxisSelection(selection) => selection.children().any(|e| self.expr_has_mutation(e)),
+            ExprKind::Tensor(value) => self.expr_has_mutation(value.input()),
+            ExprKind::ProductConstruction { fields, .. } => fields.iter().any(|arg| self.expr_has_mutation(&arg.expr)),
+            // Every remaining kind is named: a new ExprKind must be placed here on purpose.
+            ExprKind::MathematicalSet(_) | ExprKind::Literal(_) | ExprKind::Var(_) | ExprKind::FlowValue
+            | ExprKind::StateMachineSpec(_) | ExprKind::StateMachine(_) => false,
         }
     }
 
@@ -611,6 +626,7 @@ impl Parser {
             ExprKind::FunctionBlock{statements,result}=>self.body_has_eval_do(statements)||self.expr_has_eval_do(result),
             ExprKind::SeedLiteral { body, .. } => self.expr_has_eval_do(body),
             ExprKind::Call { args, .. } => args.iter().any(|arg| self.expr_has_eval_do(&arg.expr)),
+            ExprKind::Choice { condition, then_value, else_value } => self.expr_has_eval_do(condition) || self.expr_has_eval_do(then_value) || self.expr_has_eval_do(else_value),
             ExprKind::Infix { left, right, .. } => {
                 self.expr_has_eval_do(left) || self.expr_has_eval_do(right)
             }
@@ -628,7 +644,14 @@ impl Parser {
                 inject.iter().any(|(_, expr)| self.expr_has_eval_do(expr))
             }
             ExprKind::Nuance { expr, .. } => self.expr_has_eval_do(expr),
-            _ => false,
+            ExprKind::CollectionConstructor { elements } => elements.iter().any(|e| self.expr_has_eval_do(e)),
+            ExprKind::SelectionPlace { target, index } => self.expr_has_eval_do(target) || self.expr_has_eval_do(index),
+            ExprKind::MultiAxisSelection(selection) => selection.children().any(|e| self.expr_has_eval_do(e)),
+            ExprKind::Tensor(value) => self.expr_has_eval_do(value.input()),
+            ExprKind::ProductConstruction { fields, .. } => fields.iter().any(|arg| self.expr_has_eval_do(&arg.expr)),
+            // Every remaining kind is named: a new ExprKind must be placed here on purpose.
+            ExprKind::MathematicalSet(_) | ExprKind::Literal(_) | ExprKind::Var(_) | ExprKind::FlowValue
+            | ExprKind::StateMachineSpec(_) | ExprKind::StateMachine(_) => false,
         }
     }
 
@@ -646,6 +669,7 @@ impl Parser {
                 }
                 args.iter().any(|arg| self.expr_has_random(&arg.expr))
             }
+            ExprKind::Choice { condition, then_value, else_value } => self.expr_has_random(condition) || self.expr_has_random(then_value) || self.expr_has_random(else_value),
             ExprKind::Infix { left, right, .. } => {
                 self.expr_has_random(left) || self.expr_has_random(right)
             }
@@ -663,7 +687,14 @@ impl Parser {
                 inject.iter().any(|(_, expr)| self.expr_has_random(expr))
             }
             ExprKind::Nuance { expr, .. } => self.expr_has_random(expr),
-            _ => false,
+            ExprKind::CollectionConstructor { elements } => elements.iter().any(|e| self.expr_has_random(e)),
+            ExprKind::SelectionPlace { target, index } => self.expr_has_random(target) || self.expr_has_random(index),
+            ExprKind::MultiAxisSelection(selection) => selection.children().any(|e| self.expr_has_random(e)),
+            ExprKind::Tensor(value) => self.expr_has_random(value.input()),
+            ExprKind::ProductConstruction { fields, .. } => fields.iter().any(|arg| self.expr_has_random(&arg.expr)),
+            // Every remaining kind is named: a new ExprKind must be placed here on purpose.
+            ExprKind::MathematicalSet(_) | ExprKind::Literal(_) | ExprKind::Var(_) | ExprKind::FlowValue
+            | ExprKind::StateMachineSpec(_) | ExprKind::StateMachine(_) => false,
         }
     }
 
@@ -676,6 +707,7 @@ impl Parser {
             ExprKind::FunctionBlock{statements,result}=>self.body_has_show(statements)||self.expr_has_show(result),
             ExprKind::SeedLiteral { body, .. } => self.expr_has_show(body),
             ExprKind::Call { args, .. } => args.iter().any(|arg| self.expr_has_show(&arg.expr)),
+            ExprKind::Choice { condition, then_value, else_value } => self.expr_has_show(condition) || self.expr_has_show(then_value) || self.expr_has_show(else_value),
             ExprKind::Infix { left, right, .. } => {
                 self.expr_has_show(left) || self.expr_has_show(right)
             }
@@ -691,7 +723,14 @@ impl Parser {
                 inject.iter().any(|(_, expr)| self.expr_has_show(expr))
             }
             ExprKind::Nuance { expr, .. } => self.expr_has_show(expr),
-            _ => false,
+            ExprKind::CollectionConstructor { elements } => elements.iter().any(|e| self.expr_has_show(e)),
+            ExprKind::SelectionPlace { target, index } => self.expr_has_show(target) || self.expr_has_show(index),
+            ExprKind::MultiAxisSelection(selection) => selection.children().any(|e| self.expr_has_show(e)),
+            ExprKind::Tensor(value) => self.expr_has_show(value.input()),
+            ExprKind::ProductConstruction { fields, .. } => fields.iter().any(|arg| self.expr_has_show(&arg.expr)),
+            // Every remaining kind is named: a new ExprKind must be placed here on purpose.
+            ExprKind::MathematicalSet(_) | ExprKind::Literal(_) | ExprKind::Var(_) | ExprKind::FlowValue
+            | ExprKind::StateMachineSpec(_) => false,
         }
     }
 

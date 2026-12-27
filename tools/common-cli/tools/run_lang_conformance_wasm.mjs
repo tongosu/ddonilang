@@ -623,8 +623,9 @@ function missingParticlePinReason(error, sourcePath, input) {
   const [start, end] = error.span;
   if (start < 0 || end > input.length || start >= end) return undefined;
   const particle = input.subarray(start, end).toString('utf8');
-  if (!/^\p{Script=Hangul}+$/u.test(particle) ||
-      message !== `조사 '${particle}'에 해당하는 핀이 없습니다`) return undefined;
+  const missing = message === `조사 '${particle}'에 해당하는 핀이 없습니다` ||
+    /^`[^`]+`에는 조사 `([^`]+)`로 받는 자리가 없습니다\./u.exec(message)?.[1] === particle;
+  if (!/^\p{Script=Hangul}+$/u.test(particle) || !missing) return undefined;
   return input[start - 1] === 0x29 ? 'outer_particle_has_no_owned_pin' : 'particle_has_no_owned_pin';
 }
 

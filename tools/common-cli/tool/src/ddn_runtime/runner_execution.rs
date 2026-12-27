@@ -86,6 +86,12 @@ impl DdnRunner {
         })
     }
 
+    #[cfg(feature = "wasm")]
+    pub(crate) fn has_parameter_target(&self, key: &str) -> bool {
+        self.program.top_level_decl_names.contains(key)
+            || self.param_number_kind(key).is_some()
+    }
+
     /// The number kind that the source gives a name, and whether its
     /// declaration writes that kind.
     #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
@@ -122,8 +128,10 @@ impl DdnRunner {
                 // separate restore boundary requires SavedTupleRestorePlan.
                 if self.tuple_type_plan.equation_result(&name) {
                     equation_saved_value::validate_saved(&value)?;
-                } else if self.tuple_type_plan.written_without_kind(&name) && crate::unit_wire::saved_exact_only_in_entries(&value) {
-                    // Each entry of a 짝맞춤 carries its own exact kind.
+                } else if (self.tuple_type_plan.written_without_kind(&name) || name == super::BOGAE_DRAWLIST_RESOURCE)
+                    && crate::unit_wire::saved_exact_only_in_entries(&value) {
+                    // Each entry of a 짝맞춤 carries its own exact kind. So does each
+                    // entry of a drawn shape, whose 나눔수 position stays exact.
                 } else {
                 let kind = self.tuple_type_plan.expected(&name).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 현재 원문의 유일한 위치씨 결속이 필요합니다")?;
                 crate::unit_wire::validate_saved_value_type(&value, kind)
@@ -973,6 +981,36 @@ impl DdnRunner {
         progress
     }
 
+    /// A hook stands at the root of a source or directly in the start of a
+    /// work. The start is known here and not when the source is read.
+    fn check_hook_places(&self) -> Result<(), EvalError> {
+        let hooked = self.program.hooked_seeds();
+        if hooked.is_empty() { return Ok(()); }
+        let start = if self.named_entry_after_definitions {
+            Some(self.update_name.as_str())
+        } else if self.program.root_stmts.is_empty() {
+            implicit_update_seed(&self.program, &self.update_name).map(|seed| seed.canonical_name.as_str())
+        } else {
+            None
+        };
+        for (name, called) in hooked {
+            let shown = crate::condition_hooks::without_addresses(name);
+            if Some(name.as_str()) != start {
+                return Err(EvalError::Lifecycle {
+                    code: "E_PROJECT_HOOK_OUTSIDE_SELECTED_START",
+                    message: format!("`{shown}` 안에 `(매마디)마다`나 `이 될때` 같은 훅이 있습니다. 훅은 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에만 적습니다. 그 훅을 맨 바깥으로 옮기세요"),
+                });
+            }
+            if *called {
+                return Err(EvalError::Lifecycle {
+                    code: "E_PROJECT_HOOK_START_ORDINARY_CALL",
+                    message: format!("시작 움직씨 `{shown}`에는 훅이 있어 다른 곳에서 부를 수 없습니다. 함께 쓸 일은 훅이 없는 움직씨로 빼서 부르세요"),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn prepare_named_seed_transaction(
         &mut self,
         world: &NuriWorld,
@@ -992,6 +1030,7 @@ impl DdnRunner {
             return Err(EvalError::Lifecycle{code:"E_RUNTIME_LIFECYCLE_COMMIT_REQUIRED",message:"이전 전환 후보를 확정하거나 폐기한 뒤 실행하세요".into()});
         }
         verify_stdlib_registry_totality()?;
+        self.check_hook_places()?;
         let resume = handoff.resume();
         let host_candidate = matches!(handoff, MadiHandoff::Poll { .. }) && requested_slice.is_some()
             && (self.program.root_stmts.is_empty() || self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25)
@@ -1205,7 +1244,8 @@ impl DdnRunner {
                         && input.tick_id != 0 && matches!(stmt, Stmt::Mutate { .. });
                     let skip_observation = (self.named_entry_after_definitions || !ctx.program.derived_plan.bindings.is_empty())
                         && (crate::bogae_projection::is_observation_definition(stmt) || matches!(stmt, Stmt::PublicObservation { .. }));
-                    !skip_initialization && !skip_observation
+                    let after_entry = self.named_entry_after_definitions && crate::condition_hooks::ends_madi(stmt);
+                    !skip_initialization && !skip_observation && !after_entry
                 }).collect::<Vec<_>>();
             if host_step {
                 match ctx.poll_root_madi(&mut locals, &root_schedule, live_slice.expect("admitted work budget"), resume) {
@@ -1248,6 +1288,12 @@ impl DdnRunner {
                 if let Err(error) = result {
                     self.prev_keys_pressed = prev_keys_pressed;
                     return Err(error);
+                }
+                for stmt in ctx.program.root_stmts.iter().filter(|stmt| crate::condition_hooks::ends_madi(stmt)) {
+                    if let Err(error) = ctx.eval_root_stmt(&mut locals, stmt) {
+                        self.prev_keys_pressed = prev_keys_pressed;
+                        return Err(error);
+                    }
                 }
             }
             if let Err(error)=ctx.settle_derived(&mut locals){self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
@@ -1295,6 +1341,10 @@ impl DdnRunner {
                 output, keys_pressed: input.keys_pressed, commit: None,
             }));
         } else {
+            // A source with definitions only (or nothing at all) has no implicit 매마디 to run.
+            if seed_name == "매마디" {
+                return Err("실행할 문장이 없습니다. 정의한 것을 부르거나 `보여주기`를 적으세요".to_string().into());
+            }
             return Err(format!("업데이트 함수 '{}'를 찾을 수 없습니다", seed_name).into());
         };
         let replay_root_already_initialized = ctx.program.legacy_recording_root_once
@@ -1333,6 +1383,7 @@ impl DdnRunner {
             };
             if world.subject_world()!=Some(&snapshot) {ctx.patch_ops.push(PatchOp::SetSubjectWorld{value:snapshot});}
         }
+        if let Err(error)=ctx.settle_output_log() {self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
         let patch = Patch {
             ops: ctx.patch_ops.into_owned(),
             origin: Origin::system("ddn"),
@@ -1853,10 +1904,10 @@ mod temporary_runner_tests {
             "((0 - ((남은=4) 합))) 절댓값 보여주기.",
             "((값=((남은=4) 합)) 제이슨.쓰기) 보여주기.",
             "((시작=0, 끝앞=((남은=4) 합), 간격=2) 범위짓기) 보여주기.",
-            "(남은:바른수) 목록바꿈:글:셈씨 := { 자료 <- (차림=차림[((남은=남은) 합)], 바꿀셈씨=글로) 바꾸기. 목록바꿈 <- 자료[0]. }. ((남은=4) 목록바꿈) 보여주기.",
+            "(남은:바른수) 목록바꿈:글:셈씨 := { 자료 := (차림=차림[((남은=남은) 합)], 바꿀셈씨=글로) 바꾸기. 목록바꿈 <- 자료[0]. }. ((남은=4) 목록바꿈) 보여주기.",
             "값:나눔수 := ((남은=4) 합). 값 보여주기.",
             "차림[((남은=4) 합), 2][0] 보여주기.",
-            "(앞:바른수, 뒤:바른수) 포장기록:묶음씨 := {}. 자료 <- (앞=2, 뒤=((남은=4) 합)) 포장기록. 자료.뒤 보여주기.",
+            "(앞:바른수, 뒤:바른수) 포장기록:묶음씨 := {}. 자료 := (앞=2, 뒤=((남은=4) 합)) 포장기록. 자료.뒤 보여주기.",
             "포장씨:고름씨 := { $값(앞:바른수, 뒤:바른수). }. 포장씨.$값(앞=2, 뒤=((남은=4) 합)) 보여주기.",
         ] {
             let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "operand-child-poll.ddn").unwrap();
@@ -1897,13 +1948,13 @@ mod temporary_runner_tests {
         let declaration = "(남은:바른수) 합:바른수:셈씨 := { \
             (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
             아니면 { 합 <- 0. }. }. ";
-        let retired="(남은:바른수) 실행:바른수:셈씨 := { 실행 <- 3. { ((남은=남은) 합) 보여주기. }하고. 실행 <- 4. }. ((남은=4) 실행) 보여주기.";
+        let retired="(남은:바른수) 실행:바른수:셈씨 := { 실행 <- 3. (참)이면 { ((남은=남은) 합) 보여주기. }. 실행 <- 4. }. ((남은=4) 실행) 보여주기.";
         let rejected=DdnProgram::from_v25_source(&format!("{declaration}{retired}"),"effect-body-poll.ddn").err().expect("셈씨 출력 금지");
         assert!(rejected.contains("E_SEMSSI_OUTPUT_EFFECT"));
         for body in [
-            "{ ((남은=4) 합) 보여주기. }하고.",
-            "{ 정한값:바른수 := 7. { ((남은=4) 합) 보여주기. }하고. 정한값 보여주기. }하고.",
-            "(남은:바른수) 실행:움직씨 := { { ((남은=남은) 합) 보여주기. }하고. }. (남은=4) 실행.",
+            "(참)이면 { ((남은=4) 합) 보여주기. }.",
+            "(참)이면 { 정한값:바른수 := 7. (참)이면 { ((남은=4) 합) 보여주기. }. 정한값 보여주기. }.",
+            "(남은:바른수) 실행:움직씨 := { (참)이면 { ((남은=남은) 합) 보여주기. }. }. (남은=4) 실행.",
         ] {
             let program = DdnProgram::from_v25_source(&format!("{declaration}{body}"), "effect-body-poll.ddn").unwrap();
             let world = NuriWorld::new();
@@ -2214,7 +2265,7 @@ mod temporary_runner_tests {
     fn prepared_madi_live_slices_keep_one_commit_and_one_external_event() {
         let source = "(남은:바른수) 합:바른수:셈씨 := { \
             (남은 > 0)이면 { 합 <- ((남은=(남은 - 1)) 합) + 남은. } \
-            아니면 { 합 <- 0. }. }. 값 <- ((남은=4) 합). 값 보여주기.";
+            아니면 { 합 <- 0. }. }. 값 := ((남은=4) 합). 값 보여주기.";
         let program = DdnProgram::from_v25_source(source, "prepared-slices.ddn").unwrap();
         let world = NuriWorld::new();
         let defaults = HashMap::new();
@@ -2307,9 +2358,9 @@ mod temporary_runner_tests {
     #[test]
     fn prepared_madi_slice_keeps_selection_target_and_evaluated_range_bound() {
         let source = "(시작값:바른수) 끝구하기:바른수:셈씨 := { 끝구하기 <- 시작값 + 1 + 1. }. \
-            자료 <- 차림[11,22,33]. 처음 <- 1. \
+            자료 := 차림[11,22,33]. 처음 := 1. \
             자료[((시작값=0) 끝구하기)] 보여주기. \
-            조각 <- 자료[처음..((시작값=1) 끝구하기)]. 조각[0] 보여주기.";
+            조각 := 자료[처음..((시작값=1) 끝구하기)]. 조각[0] 보여주기.";
         let program = DdnProgram::from_v25_source(source, "selection-slice.ddn").unwrap();
         let input = InputSnapshot {
             tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
@@ -2339,7 +2390,7 @@ mod temporary_runner_tests {
     #[test]
     fn prepared_logical_madi_binds_order_and_held_state_across_slices() {
         use crate::logical_input_tape::{ChannelKind, EventKind, LogicalEvent, LogicalInputBinding, LogicalSnapshot};
-        let source = "(매마디)마다 { 사건들 <- () 입력사상.사건들. (사건들) 길이 보여주기. }.";
+        let source = "(매마디)마다 { 사건들 := () 입력사상.사건들. (사건들) 길이 보여주기. }.";
         let program = DdnProgram::from_v25_source(source, "logical-slices.ddn").unwrap();
         let world = NuriWorld::new();
         let defaults = HashMap::new();

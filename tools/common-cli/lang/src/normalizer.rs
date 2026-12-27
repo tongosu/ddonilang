@@ -31,11 +31,14 @@ pub struct Normalizer {
     output: String,
     call_signatures: HashMap<String, Vec<ParamPin>>,
     authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
+    first_promises: std::collections::HashSet<NodeId>,
     legacy_ddl_call_rendering: bool,
     source_epoch: SourceEpoch,
     render_authored_type_names: bool,
     /// Authored bytes, present only while rendering source for reparsing.
     authored_source: Option<String>,
+    /// 정의 뒤에 그대로 옮길 도움말. 다시 읽을 글을 낼 때만 찬다.
+    definition_help: HashMap<NodeId, String>,
     registered_sum_pins:Option<BTreeMap<NodeId,[u8;32]>>,
     registered_sum_seen:BTreeSet<NodeId>,
     registered_sum_failure:Option<(Span,&'static str)>,
@@ -49,10 +52,12 @@ impl Normalizer {
             output: String::new(),
             call_signatures: HashMap::new(),
             authored_argument_order: HashMap::new(),
+            first_promises: std::collections::HashSet::new(),
             legacy_ddl_call_rendering: false,
             source_epoch: SourceEpoch::PreV25,
             render_authored_type_names: false,
             authored_source: None,
+            definition_help: HashMap::new(),
             registered_sum_pins:None,
             registered_sum_seen:BTreeSet::new(),
             registered_sum_failure:None,
@@ -85,8 +90,11 @@ impl Normalizer {
         self.source_epoch = program.source_epoch;
         self.call_signatures = collect_call_signatures(program);
         self.authored_argument_order = program.origin.authored_argument_order.clone();
+        self.first_promises = program.origin.first_promises.clone();
         if self.render_authored_type_names {
             self.authored_source = Some(program.origin.source.clone());
+            self.definition_help = program.origin.definition_help.iter().map(|(id, help)|
+                (*id, format!(" {}.", &program.origin.source[help.span.start..help.span.end]))).collect();
             if let Ok(notes) = crate::lexer::Lexer::authoring_note_spans(&program.origin.source) {
                 for span in notes {
                     self.write(&program.origin.source[span.start..span.end]);
@@ -156,7 +164,13 @@ impl Normalizer {
             if let Some(authored) = program.origin.piecewise_definitions.get(&seed.id) {
                 // RD706 does not assign a machine canon for mathematical bodies.
                 // Preserve their original declaration rather than erase the domain.
-                self.write(&authored.source_declaration); self.write("\n\n");
+                if let Some(help) = self.definition_help.get(&seed.id).cloned() {
+                    self.write(authored.source_declaration.trim_end().trim_end_matches('.').trim_end());
+                    self.write(&help);
+                } else {
+                    self.write(&authored.source_declaration);
+                }
+                self.write("\n\n");
                 continue;
             }
             self.normalize_top_level_item(item);
@@ -316,6 +330,11 @@ impl Normalizer {
 
         // 본문
         if let Some(body) = &seed.body {
+            if let Some(help) = self.definition_help.get(&seed.id).cloned() {
+                self.normalize_body(body);
+                self.write(&help);
+                return;
+            }
             if self.source_epoch == SourceEpoch::V25 && seed.result_type.is_none() {
                 if let Some(Stmt::Return { value, .. }) = body.stmts.first() {
                     if body.stmts.len() == 1 {
@@ -802,6 +821,33 @@ impl Normalizer {
                 self.normalize_expr(receiver);
                 self.write_stmt_terminator(stmt);
             }
+            Stmt::If { then_body, .. } if Self::joined_axes(then_body).is_some() => {
+                // A several-axis loop is written back with its head as authored.
+                let (sources, mut statement) = Self::joined_axes(then_body).expect("checked above");
+                let axis_count = sources.len();
+                let mut sources = sources.into_iter();
+                loop {
+                    let Stmt::ForEach { item, item_type, body, .. } = statement else { unreachable!("joined axes are loops") };
+                    self.write("(");
+                    self.write(item);
+                    if let Some(type_ref) = item_type.as_ref() {
+                        self.write(":");
+                        self.normalize_type(type_ref);
+                    }
+                    self.write(") ");
+                    self.normalize_expr(sources.next().expect("one source per axis"));
+                    if sources.len() == 0 {
+                        self.write("에 대해 ");
+                        let mut authored = body.clone();
+                        authored.stmts.drain(..axis_count - 1);
+                        self.normalize_body(&authored);
+                        break;
+                    }
+                    self.write(", ");
+                    statement = &body.stmts[1];
+                }
+                self.write_stmt_terminator(stmt);
+            }
             Stmt::If { .. } => {
                 self.normalize_if_chain(stmt);
                 if self.source_epoch == SourceEpoch::V25 {
@@ -897,7 +943,13 @@ impl Normalizer {
             Stmt::While {
                 condition, body, ..
             } => {
-                if let ExprKind::Eval {
+                let value = if_condition_value(condition);
+                if self.source_epoch == SourceEpoch::V25 && !std::ptr::eq(value, condition) {
+                    // One truth-valued expression: the spelling v1.6 teaches.
+                    self.write("(");
+                    self.normalize_expr(value);
+                    self.write(")");
+                } else if let ExprKind::Eval {
                     thunk,
                     mode: ThunkEvalMode::Bool,
                 } = &condition.kind
@@ -957,6 +1009,11 @@ impl Normalizer {
                 self.write("건너뛰기");
                 self.write_stmt_terminator(stmt);
             }
+            Stmt::Contract { id, mode, condition, .. } if self.first_promises.contains(id) => {
+                self.write("먼저 (");
+                self.normalize_expr(if_condition_value(condition));
+                self.write(if matches!(mode, ContractMode::Alert) { ") 아니면 알림." } else { ") 아니면 물림." });
+            }
             Stmt::Contract {
                 kind,
                 mode,
@@ -1007,6 +1064,29 @@ impl Normalizer {
             }
         }
         self.normalize_expr(expr);
+    }
+
+    /// The held sources and the outermost loop of a several-axis loop.
+    fn joined_axes(body: &Body) -> Option<(Vec<&Expr>, &Stmt)> {
+        let (last, held) = body.stmts.split_last()?;
+        let mut sources = Vec::with_capacity(held.len());
+        for statement in held {
+            let Stmt::Definition { name, value, .. } = statement else { return None };
+            if !name.starts_with(crate::ast::JOINED_AXIS_SOURCE) { return None; }
+            sources.push(value);
+        }
+        if sources.len() < 2 || !matches!(last, Stmt::ForEach { .. }) { return None; }
+        let mut statement = last;
+        for _ in 1..sources.len() {
+            let Stmt::ForEach { body, .. } = statement else { return None };
+            let [Stmt::Definition { name, .. }, inner @ Stmt::ForEach { .. }] = body.stmts.as_slice() else { return None };
+            if !name.starts_with(crate::ast::JOINED_AXIS_SOURCE) { return None; }
+            statement = inner;
+        }
+        // The innermost body starts by giving each outer axis its item back.
+        let Stmt::ForEach { body, .. } = statement else { return None };
+        if body.stmts.len() < sources.len() - 1 { return None; }
+        Some((sources, last))
     }
 
     fn normalize_selection_index(&mut self, expr: &Expr) {
@@ -1154,6 +1234,34 @@ impl Normalizer {
                     return;
                 }
                 if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                    && func == "표준.범위" && args.len() == 5
+                {
+                    if let ExprKind::Literal(Literal::Fixed64(flag)) = &args[2].expr.kind {
+                        self.write("(");
+                        self.normalize_range_end(&args[0].expr);
+                        self.write(if *flag != Fixed64::ZERO { "..=" } else { "..<" });
+                        self.normalize_range_end(&args[1].expr);
+                        self.write(" ");
+                        self.normalize_expr(&args[3].expr);
+                        self.write("씩)");
+                        return;
+                    }
+                }
+                if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                    && func == "표준.범위" && args.len() == 4
+                {
+                    if let ExprKind::Literal(Literal::Fixed64(flag)) = &args[3].expr.kind {
+                        self.write("(");
+                        self.normalize_range_end(&args[0].expr);
+                        self.write("..");
+                        self.normalize_range_end(&args[1].expr);
+                        self.write(if *flag != Fixed64::ZERO { "..=" } else { "..<" });
+                        self.normalize_range_end(&args[2].expr);
+                        self.write(")");
+                        return;
+                    }
+                }
+                if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
                     && func == "표준.범위" && args.len() == 3
                 {
                     // Only the `..` and `..=` forms carry their flag as Fixed64.
@@ -1271,6 +1379,20 @@ impl Normalizer {
                 self.write("[");
                 self.normalize_selection_index(index);
                 self.write("]");
+            }
+            ExprKind::Choice { condition, then_value, else_value } => {
+                let grouped = |value: &Expr| matches!(value.kind, ExprKind::Infix { .. } | ExprKind::Pipe { .. } | ExprKind::Choice { .. });
+                self.write("((");
+                self.normalize_expr(if_condition_value(condition));
+                self.write(")이면 ");
+                if grouped(then_value) { self.write("("); }
+                self.normalize_expr(then_value);
+                if grouped(then_value) { self.write(")"); }
+                self.write(" 아니면 ");
+                if grouped(else_value) { self.write("("); }
+                self.normalize_expr(else_value);
+                if grouped(else_value) { self.write(")"); }
+                self.write(")");
             }
             ExprKind::Infix { left, op, right } => {
                 let power = op == "^";
@@ -1609,6 +1731,7 @@ impl Normalizer {
         normalizer.call_signatures = self.call_signatures.clone();
         normalizer.source_epoch = self.source_epoch;
         normalizer.authored_argument_order = self.authored_argument_order.clone();
+        normalizer.first_promises = self.first_promises.clone();
         normalizer.legacy_ddl_call_rendering = self.legacy_ddl_call_rendering;
         normalizer.normalize_expr(expr);
         Some(normalizer.output)
@@ -2449,18 +2572,15 @@ mod rd251_authoring_note_tests {
     }
 
     #[test]
-    fn choose_and_probe_statements_reparse_from_their_canonical_text() {
-        let source = "ㄱ <- 1.\n고르기: { ㄱ == 1 }인것: { 1 보여주기. } 아니면: { 2 보여주기. }.\n\
-            (ㄴ:바른수) 일:(바른수,글)맺음:움직씨 := { 일 <- (바른수,글)맺음.$잘됨(값=ㄴ). 마침. }.\n\
+    fn probe_statements_reparse_from_their_canonical_text() {
+        let source = "(ㄴ:바른수) 일:(바른수,글)맺음:움직씨 := { 일 <- (바른수,글)맺음.$잘됨(값=ㄴ). 마침. }.\n\
             (5) 일 해보고: { 1 보여주기. }.\n";
         let canon = |text: &str| normalize(
-            &crate::parse_v25_with_mode(text, "choose.ddn", crate::ParseMode::Strict).unwrap(),
+            &crate::parse_v25_with_mode(text, "probe.ddn", crate::ParseMode::Strict).unwrap(),
             NormalizationLevel::N1,
         );
         let first = canon(source);
-        for word in ["고르기:", "아니면:", "해보고:"] {
-            assert!(first.contains(word), "{first}");
-        }
+        assert!(first.contains("해보고:"), "{first}");
         assert_eq!(canon(&first), first);
     }
 }

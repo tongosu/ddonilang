@@ -154,6 +154,15 @@ impl PreparedAuthoringSourceV1 {
     pub(in crate::snapshot_v2_durable_transaction::native) fn verify_before_save(&self,adapter:&super::super::SqliteAdapterV1)->Result<(),Failure>{
         self.base.verify_current(adapter,Some(&self.prepared))
     }
+    pub(in crate::snapshot_v2_durable_transaction::native) fn verify_locked_parent(&self,db:&rusqlite::Connection)->Result<(),Failure>{
+        let base=&self.base;
+        if authoring_head_on(db,&base.head.project)?!=base.head{return Err(Failure::StaleRevision);}
+        let checked=super::super::source_world::check_mixed_source_world_history(db,&base.head.project,base.attempt.epoch,
+            &base.attempt.transaction,&base.attempt.request_hash,&base.attempt.token_hash,&base.attempt.record_hash,base.transition.as_ref())?;
+        if checked.latest_source_revision!=base.source.revision()||checked.latest_source_integrity!=*base.source.integrity()
+            ||checked.latest_source_pesi!=*base.source.pesi(){return Err(Failure::CustodyConflict);}
+        Ok(())
+    }
     pub(in crate::snapshot_v2_durable_transaction::native) fn confirm_saved(self,adapter:&super::super::SqliteAdapterV1)->Result<DurablySavedAuthoringSourceV1,Failure>{
         #[cfg(any(test,feature="beta2-crash-probe"))]
         super::super::crash_probe::checkpoint("authoring_after_source_cas");

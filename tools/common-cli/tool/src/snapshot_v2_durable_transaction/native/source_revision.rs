@@ -27,6 +27,7 @@ impl SqliteAdapterV1 {
         let source=prepared.source();let parent=prepared.parent();
         let db=self.connect().map_err(Before)?;db.execute_batch("BEGIN IMMEDIATE").map_err(|_|Before(Failure::WriteFailed))?;
         let write=(||->Result<(),Failure>{
+            prepared.verify_locked_parent(&db)?;
             let count:i64=db.query_row("SELECT count(*) FROM (SELECT 1 FROM vc04_project_revisions LIMIT 65537)",[],|r|r.get(0)).map_err(database_error)?;
             if count>=65536{return Err(Failure::LimitExceeded);}
             db.execute("INSERT INTO vc04_prepared_payloads VALUES (0,?1,NULL,?2,?3,?4,?5,?6,NULL,NULL,NULL,?7,?1,?8)",
@@ -62,6 +63,7 @@ impl SqliteAdapterV1 {
         use SourceSaveFailure::{BeforeCommit as Before,AfterCommitUnconfirmed as After};
         let db=self.connect().map_err(Before)?;db.execute_batch("BEGIN IMMEDIATE").map_err(|_|Before(Failure::WriteFailed))?;
         let write=(||->Result<(),Failure>{
+            super::source_chain::verify_locked_chain(&db,source,expected_integrity)?;
             let count:i64=db.query_row("SELECT count(*) FROM (SELECT 1 FROM vc04_project_revisions LIMIT 65536)",[],|r|r.get(0)).map_err(database_error)?;
             if count>=65536{return Err(Failure::LimitExceeded);}
             db.execute("INSERT INTO vc04_prepared_payloads VALUES (0,?1,NULL,?2,?3,?4,?5,?6,NULL,NULL,NULL,?7,?1,?8)",

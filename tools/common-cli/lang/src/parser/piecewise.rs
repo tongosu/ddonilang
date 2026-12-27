@@ -30,12 +30,17 @@ impl Parser {
             rows.push(PiecewiseRow{value,condition});
         }
         self.expect(&TokenKind::RBrace,"조건별 본문의 }")?;
+        let help=self.help_after_body();
         self.expect(&TokenKind::Dot,"조건별 선언의 마침표")?;
         if matches!(domain,PiecewiseCondition::ExplicitEmpty(_))&&!rows.is_empty(){
             return Err(self.error("명시 빈 정의역에는 행을 쓰지 않습니다"));
         }
         let id=self.next_id();let span=start.merge(&self.previous_span());
-        let raw=self.source.get(span.start..span.end).ok_or_else(||self.error("조건별 선언의 원문 범위"))?.to_owned();
+        let mut raw=self.source.get(span.start..span.end).ok_or_else(||self.error("조건별 선언의 원문 범위"))?.to_owned();
+        if let Some(help)=help{
+            raw=format!("{}{}",self.source[span.start..help.span.start].trim_end(),&self.source[help.span.end..span.end]);
+            self.definition_help.insert(id,help);
+        }
         self.piecewise_definitions.insert(id,PiecewiseDefinition{domain,rows,span,source_declaration:raw});
         Ok(SeedDef{type_params,proof_header,recursion_contract:None,id,span,canonical_name:name,alternate_forms,
             seed_kind:kind,params,result_type,body:None,modifiers:Vec::new()})

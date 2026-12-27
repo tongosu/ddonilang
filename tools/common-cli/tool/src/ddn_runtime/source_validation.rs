@@ -501,6 +501,7 @@ fn collect_v1_core_named_calls_expr(
             collect_v1_core_named_calls_expr(target, alias_owner, calls);
             collect_v1_core_named_calls_expr(index, alias_owner, calls);
         }
+        ExprKind::Choice { condition, then_value, else_value } => { collect_v1_core_named_calls_expr(condition, alias_owner, calls); collect_v1_core_named_calls_expr(then_value, alias_owner, calls); collect_v1_core_named_calls_expr(else_value, alias_owner, calls); }
         ExprKind::Infix { left, right, .. } => {
             collect_v1_core_named_calls_expr(left, alias_owner, calls);
             collect_v1_core_named_calls_expr(right, alias_owner, calls);
@@ -548,7 +549,7 @@ pub(super) fn original_public_observation_fields_v25(
         let start = span.start.checked_add(removed).ok_or_else(failure)?;
         let end = span.end.checked_add(removed).ok_or_else(failure)?;
         if name != field.name || source.get(start..end) != Some(name) { return Err(failure()); }
-        Ok(OriginalObservationFieldRef { name: name.to_string(), start, end })
+        Ok(OriginalObservationFieldRef { name: name.to_string(), path: None, start, end })
     }).collect()
 }
 
@@ -591,6 +592,7 @@ pub(super) fn scan_original_public_observation_fields(
             })?;
             fields.push(OriginalObservationFieldRef {
                 name,
+                path: None,
                 start: name_token.span.start,
                 end: name_token.span.end,
             });
@@ -844,6 +846,7 @@ fn collect_public_observation_fields_expr<'a>(
             collect_public_observation_fields_expr(target, fields);
             collect_public_observation_fields_expr(index, fields);
         }
+        ExprKind::Choice { condition, then_value, else_value } => { collect_public_observation_fields_expr(condition, fields); collect_public_observation_fields_expr(then_value, fields); collect_public_observation_fields_expr(else_value, fields); }
         ExprKind::Infix { left, right, .. } => {
             collect_public_observation_fields_expr(left, fields);
             collect_public_observation_fields_expr(right, fields);
@@ -899,6 +902,26 @@ pub(crate) fn authored_top_level_decl_names(program:&CanonProgram,source:&str) -
         }
     }
     names
+}
+
+/// The definitions an expression or a body calls by any of their surfaces.
+pub(crate) mod source_calls {
+    use super::*;
+    pub(crate) fn in_expr(expr:&Expr,owner:&BTreeMap<String,String>)->BTreeSet<String> {
+        let mut calls=BTreeSet::new();
+        collect_v1_core_named_calls_expr(expr,owner,&mut calls);
+        calls
+    }
+    pub(crate) fn in_stmts(stmts:&[Stmt],owner:&BTreeMap<String,String>)->BTreeSet<String> {
+        let mut calls=BTreeSet::new();
+        collect_v1_core_named_calls_stmts(stmts,owner,&mut calls);
+        calls
+    }
+    pub(crate) fn in_body(body:&Body,owner:&BTreeMap<String,String>)->BTreeSet<String> {
+        let mut calls=BTreeSet::new();
+        collect_v1_core_named_calls_body(body,owner,&mut calls);
+        calls
+    }
 }
 
 /// 엔진이 마디마다 새로 쓰는 이름. 작품이 담으면 담은 값이 말없이 바뀐다.
@@ -1752,6 +1775,7 @@ fn expr_regex_feature(expr: &Expr) -> Option<&'static str> {
             None
         }
         ExprKind::SelectionPlace { target, index } => expr_regex_feature(target).or_else(|| expr_regex_feature(index)),
+        ExprKind::Choice { condition, then_value, else_value } => expr_regex_feature(condition).or_else(|| expr_regex_feature(then_value)).or_else(|| expr_regex_feature(else_value)),
         ExprKind::Infix { left, right, .. } => {
             expr_regex_feature(left).or_else(|| expr_regex_feature(right))
         }
@@ -1823,6 +1847,7 @@ fn expr_assertion_feature(expr: &Expr) -> Option<&'static str> {
             None
         }
         ExprKind::SelectionPlace { target, index } => expr_assertion_feature(target).or_else(|| expr_assertion_feature(index)),
+        ExprKind::Choice { condition, then_value, else_value } => expr_assertion_feature(condition).or_else(|| expr_assertion_feature(then_value)).or_else(|| expr_assertion_feature(else_value)),
         ExprKind::Infix { left, right, .. } => {
             expr_assertion_feature(left).or_else(|| expr_assertion_feature(right))
         }
@@ -1894,6 +1919,7 @@ fn expr_state_machine_feature(expr: &Expr) -> Option<&'static str> {
             None
         }
         ExprKind::SelectionPlace { target, index } => expr_state_machine_feature(target).or_else(|| expr_state_machine_feature(index)),
+        ExprKind::Choice { condition, then_value, else_value } => expr_state_machine_feature(condition).or_else(|| expr_state_machine_feature(then_value)).or_else(|| expr_state_machine_feature(else_value)),
         ExprKind::Infix { left, right, .. } => {
             expr_state_machine_feature(left).or_else(|| expr_state_machine_feature(right))
         }

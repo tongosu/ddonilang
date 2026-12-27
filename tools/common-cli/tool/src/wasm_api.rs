@@ -714,6 +714,22 @@ pub fn wasm_source_analysis_snapshot_json(request_json: &str) -> Result<String, 
         .map_err(|err| JsValue::from_str(&err))
 }
 
+/// 낱말 카드의 자료. 원문만 읽고 아무것도 돌리지 않는다.
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
+pub fn wasm_help_cards_json(source: &str, source_path: &str) -> Result<String, JsValue> {
+    crate::help_card::read_cards(source, source_path)
+        .map(|cards| cards.to_string()).map_err(|err| JsValue::from_str(&err))
+}
+
+/// 낱말 하나의 `예`와 `틀린예`를 버리는 세계에서 돌린 카드.
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
+pub fn wasm_help_check_json(source: &str, source_path: &str, word: &str) -> Result<String, JsValue> {
+    crate::help_card::check_card(source, source_path, word)
+        .map(|cards| cards.to_string()).map_err(|err| JsValue::from_str(&err))
+}
+
 /// Additive internal candidate carrier for lexer-backed RD-457 metadata.
 /// It deliberately does not alter the established source-analysis v1 export.
 #[cfg(not(feature = "web-course-starter"))]
@@ -800,6 +816,21 @@ pub fn wasm_run_summary_json(
     );
     summary.map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
         .map_err(|err| JsValue::from_str(&format!("WASM run summary 실패: {err}")))
+}
+
+/// A project's linked source run with the start its linker named
+/// (`prepare_link.target`). See `run_summary_from_linked_source_with_project_entry`.
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
+pub fn wasm_run_summary_with_source_profile_and_project_entry_json(
+    source: &str,
+    source_path: &str,
+    requested_ticks: i32,
+    source_profile_identity: &str,
+    project_entry: &str,
+) -> Result<String, JsValue> {
+    let _start = (!project_entry.is_empty()).then(|| crate::branch_names::HandedStart::named(project_entry));
+    wasm_run_summary_with_source_profile_json(source, source_path, requested_ticks, source_profile_identity)
 }
 
 #[cfg(not(feature = "web-course-starter"))]
@@ -1081,6 +1112,19 @@ pub fn wasm_project_source_sha256_json(source_json: &str) -> Result<String, JsVa
 #[wasm_bindgen]
 pub fn wasm_project_symbols_json(source_json: &str) -> Result<String, JsValue> {
     local_project::build_project_symbol_boundary_json(source_json).map_err(|err| {
+        JsValue::from_str(&format!(
+            "{} {}",
+            err.code,
+            serde_json::to_string(&err.to_json_value()).unwrap_or_else(|_| err.message.clone())
+        ))
+    })
+}
+
+/// For the editor: the same names and links, without running the work.
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
+pub fn wasm_project_symbols_without_run_json(source_json: &str) -> Result<String, JsValue> {
+    local_project::build_project_symbol_boundary_without_run_json(source_json).map_err(|err| {
         JsValue::from_str(&format!(
             "{} {}",
             err.code,
@@ -2231,7 +2275,7 @@ impl DdnWasmVm {
         &self,expected_parent_hex:&str,revision_hex:&str,
     ) -> Result<String,JsValue> {
         self.require_ordinary_vm()?;
-        if self.runner.has_temporary_registration(){return Err(JsValue::from_str("E_VC04_TEMPORARY_SAVED_ESCAPE: 임시 실행을 저장 작품 상태로 승격할 수 없습니다"))}
+        if self.runner.has_temporary_registration(){return Err(JsValue::from_str("E_VC04_TEMPORARY_SAVED_ESCAPE: 등록하지 않은 이름씨·임자·원자의 값이 있는 실행은 상태를 저장할 수 없습니다. 실행은 이어서 할 수 있습니다"))}
         if self.native_source_binding.is_some(){return Err(JsValue::from_str("E_NATIVE_SOURCE_FOLLOWUP_SAVE_UNSUPPORTED: 현재 Native 실행의 후속 저장 연결은 아직 지원하지 않습니다"));}
         if !self.pending_ai_injections.is_empty() {
             return Err(JsValue::from_str("E_PROJECT_RUNTIME_PENDING_INPUT: 아직 처리하지 않은 입력이 있어 실행 상태를 저장할 수 없습니다."));
@@ -2390,6 +2434,21 @@ impl DdnWasmVm {
         source_path: Option<String>,
     ) -> Result<(), JsValue> {
         update_wasm_logic_with_supported_source_profile(self, source, source_profile_identity,source_path.as_deref())
+    }
+
+    /// `update_logic_with_source_profile` for a project's linked source, with
+    /// the start its linker named. This engine may not be the one that linked
+    /// the source, so the caller hands the start over with it. Binding the
+    /// entry stays `configure_project_entry`'s work.
+    pub fn update_logic_with_source_profile_and_project_entry(
+        &mut self,
+        source: &str,
+        source_profile_identity: &str,
+        source_path: Option<String>,
+        project_entry: &str,
+    ) -> Result<(), JsValue> {
+        let _start = (!project_entry.is_empty()).then(|| crate::branch_names::HandedStart::named(project_entry));
+        update_wasm_logic_with_supported_source_profile(self, source, source_profile_identity, source_path.as_deref())
     }
 
     pub fn update_logic_with_source_path(

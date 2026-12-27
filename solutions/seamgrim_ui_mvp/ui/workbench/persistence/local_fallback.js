@@ -88,6 +88,8 @@ export function describePersistenceStatus(status = null) {
   if (!status) {
     return "project: server 저장 전";
   }
+  // 실패가 마지막이면 앞선 성공 글을 되풀이하지 않는다. 성공은 상태를 새로 만들어 이 값을 지운다.
+  if (status.last_error) return `project: ${status.last_error}`;
   if (status.mode === "web_download" && status.user_label) return status.user_label;
   if (status.mode === "server_restore" && status.user_label) {
     return `project: ${status.user_label}`;

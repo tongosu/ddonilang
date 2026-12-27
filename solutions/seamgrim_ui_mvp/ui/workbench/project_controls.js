@@ -97,6 +97,52 @@ function setupControlTestId(name) {
   return `setup-${slug || "control"}`;
 }
 
+// A run redraws this panel at every step. Replacing a slider then would drop a drag in progress
+// and lose a move made at that moment, so the same sliders are kept and only their values are set.
+const shownSliders = new WeakMap();
+function renderSetupSliders(els, model, controls) {
+  const list = els.setupControlList;
+  const key = JSON.stringify(controls.map(control => [control.name, control.label, control.min, control.max, control.step,
+    control.source_path, uiMessage("work.setup.slider", { name: control.label })]));
+  let shown = shownSliders.get(list);
+  if (shown?.key !== key || shown.sliders.some(({ input }) => !list.contains(input))) {
+    list.innerHTML = "";
+    shown = { key, model, sliders: [] };
+    shownSliders.set(list, shown);
+    const current = shown;
+    for (const control of controls) {
+      const label = document.createElement("label");
+      label.textContent = control.label;
+      label.dataset.controlName = control.name;
+      const input = document.createElement("input");
+      input.type = "range";
+      input.min = String(control.min);
+      input.max = String(control.max);
+      input.step = String(control.step);
+      const value = document.createElement("output");
+      input.addEventListener("input", () => {
+        current.model.control_values[control.name] = input.valueAsNumber;
+        value.textContent = input.value;
+        els.setupStatus.textContent = uiMessage("work.setup.apply");
+      });
+      input.dataset.controlName = control.name;
+      input.dataset.controlSourcePath = control.source_path;
+      input.dataset.testid = setupControlTestId(control.name);
+      input.setAttribute("aria-label", uiMessage("work.setup.slider", { name: control.label }));
+      label.append(input, value);
+      list.appendChild(label);
+      current.sliders.push({ input, value });
+    }
+  }
+  shown.model = model;
+  controls.forEach((control, index) => {
+    const { input, value } = shown.sliders[index];
+    const text = String(model.control_values?.[control.name] ?? control.value);
+    if (input.value !== text) input.value = text;
+    value.textContent = input.value;
+  });
+}
+
 function renderProjectControls() {
   if (!els.controlGrid || !els.setupControls || !els.actionControls) return;
   const model = state.projectControls ?? emptyProjectControlModel(state.projectId);
@@ -112,33 +158,7 @@ function renderProjectControls() {
   els.root.dataset.projectAuthoringPlanHash = String(model.authoring_plan_hash ?? "");
   els.root.dataset.projectActionMapHash = String(model.action_map?.action_map_hash ?? "");
 
-  if (els.setupControlList) {
-    els.setupControlList.innerHTML = "";
-    for (const control of controls) {
-      const label = document.createElement("label");
-      label.textContent = control.label;
-      label.dataset.controlName = control.name;
-      const input = document.createElement("input");
-      input.type = "range";
-      input.min = String(control.min);
-      input.max = String(control.max);
-      input.step = String(control.step);
-      input.value = String(model.control_values?.[control.name] ?? control.value);
-      const value = document.createElement("output");
-      value.textContent = input.value;
-      input.addEventListener("input", () => {
-        model.control_values[control.name] = input.valueAsNumber;
-        value.textContent = input.value;
-        els.setupStatus.textContent = uiMessage("work.setup.apply");
-      });
-      input.dataset.controlName = control.name;
-      input.dataset.controlSourcePath = control.source_path;
-      input.dataset.testid = setupControlTestId(control.name);
-      input.setAttribute("aria-label", uiMessage("work.setup.slider", { name: control.label }));
-      label.append(input, value);
-      els.setupControlList.appendChild(label);
-    }
-  }
+  if (els.setupControlList) renderSetupSliders(els, model, controls);
 
   if (els.actionButtonList) {
     els.actionButtonList.innerHTML = "";

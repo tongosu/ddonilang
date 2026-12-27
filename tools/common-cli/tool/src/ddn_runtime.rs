@@ -533,6 +533,8 @@ pub struct DdnProgram {
     first_callable_canonical_source: Option<String>,
     saved_project_sources: Option<Arc<crate::project_revision_envelope_supply::VerifiedSavedV25Sources>>,
     logic_source_scopes:Option<Arc<BTreeMap<ddonirang_lang::NodeId,crate::authored_project::registration::CheckedLogicSourceScope>>>,
+    /// Present only when the executed program differs from the written one.
+    authored_program: Option<Arc<CanonProgram>>,
     #[allow(dead_code)]
     program: CanonProgram,
     functions: HashMap<String, SeedDef>,
@@ -553,6 +555,7 @@ pub struct DdnProgram {
     derived_plan: Arc<persistent_dependencies::DerivedPlan>,
     top_level_decl_names: HashSet<String>,
     root_world_names: std::sync::OnceLock<Arc<std::collections::BTreeSet<String>>>,
+    hooked_seeds: std::sync::OnceLock<Arc<Vec<(String, bool)>>>,
     root_branch_names: std::sync::OnceLock<Arc<crate::branch_names::BranchNames>>,
     #[allow(dead_code)]
     file_meta: FileMeta,
@@ -569,6 +572,8 @@ pub struct DdnProgram {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OriginalObservationFieldRef {
     name: String,
+    /// The file that holds the field, when it is not the program's own path.
+    path: Option<String>,
     start: usize,
     end: usize,
 }
@@ -584,7 +589,8 @@ pub(crate) use saved_program_rebuild::canonical_definition_program;
 
 mod source_validation;
 pub use source_validation::{extract_setting_madi};
-pub(crate) use source_validation::{authored_top_level_decl_names, first_lifecycle_hook};
+pub(crate) use source_validation::{authored_top_level_decl_names, first_lifecycle_hook, source_calls};
+pub(crate) use persistent_dependencies::{nested_bodies, read_names, target_root};
 use source_validation::{validate_v25_known_infix_operand_types, scan_original_public_observation_fields, token_observation_name, collect_public_observation_fields, collect_top_level_decl_names, enforce_regex_age_gate, enforce_assertion_age_gate, enforce_state_machine_age_gate, enforce_quantifier_age_gate};
 
 mod internal_reactions;
@@ -829,7 +835,7 @@ impl SavedTupleRestorePlan {
     }
     pub(crate) fn admit_resource(&self, tag: &str, value: &ResourceValue) -> Result<(), String> {
         if self.plan.equation_result(tag) { return equation_saved_value::validate_saved(value); }
-        if self.plan.written_without_kind(tag) && crate::unit_wire::saved_exact_only_in_entries(value) { return Ok(()); }
+        if (self.plan.written_without_kind(tag) || tag == BOGAE_DRAWLIST_RESOURCE) && crate::unit_wire::saved_exact_only_in_entries(value) { return Ok(()); }
         let kind = self.plan.storage_expected(tag).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 저장 원문의 유일한 자원 결속·위치씨를 확인할 수 없습니다")?;
         crate::unit_wire::validate_saved_value_type(value, kind)
             .map_err(|_| "E_TUPLE_PERSISTENCE_UNBOUND: 복원 값이 원문에 결속된 위치씨와 다릅니다".to_owned())
@@ -849,6 +855,14 @@ impl PatchLog {
     fn len(&self) -> usize { self.0.len() }
     fn is_empty(&self) -> bool { self.0.is_empty() }
     fn iter(&self) -> impl DoubleEndedIterator<Item = &PatchOp> { self.0.iter().map(Arc::as_ref) }
+    /// The newest staged change of `name`, if it stored a value.
+    fn last_value_mut(&mut self, name: &str) -> Option<&mut Arc<PatchOp>> {
+        self.0.iter_mut().rev().find(|op| matches!(op.as_ref(),
+            PatchOp::SetResourceValue { tag, .. } | PatchOp::RemoveResource { tag }
+            | PatchOp::SetResourceFixed64 { tag, .. } | PatchOp::SetResourceHandle { tag, .. }
+            | PatchOp::SetResourceJson { tag, .. } if tag == name))
+            .filter(|op| matches!(op.as_ref(), PatchOp::SetResourceValue { .. }))
+    }
     fn extend(&mut self, ops: impl IntoIterator<Item = PatchOp>) {
         self.0.extend(ops.into_iter().map(Arc::new));
     }
@@ -1181,10 +1195,24 @@ fn root_binding_type_key(value: &Value) -> String {
     }
 }
 
+/// 이름씨 값의 원소 씨 열쇠 머리. 뒤에 씨의 지문이 붙어 이름씨마다 다른 원소 씨가 된다.
+/// 사람에게 보일 때는 `DdnProgram::name_nominal_mismatch`가 적은 이름으로 바꾼다.
+const NOMINAL_ELEMENT_KEY: &str = "이름씨 값:";
+
+/// The name a person reads when collection elements differ. The key keeps one numeric category under the
+/// retired word `수`; the message names what was written (RD-083: no common supertype is invented).
+fn collection_element_type_label(value: &Value) -> String {
+    let key = collection_element_type_key(value);
+    if key != "수" { return key; }
+    match value_type_name(value).as_str() { "수" => "옛 셈수".to_string(), name => name.to_string() }
+}
+
 fn collection_element_type_key(value: &Value) -> String {
     // RD-130 gives authored relation roles a shared collection element kind.
     if matches!(value, Value::BogaeRelation(_)) {
         "보개관계값".to_owned()
+    } else if let Value::NominalValueV1(value) = value {
+        format!("{NOMINAL_ELEMENT_KEY}{}", value.name_type_identity().iter().map(|byte| format!("{byte:02x}")).collect::<String>())
     } else {
         root_binding_type_key(value)
     }
@@ -1397,6 +1425,15 @@ const GRAVITATIONAL_CONSTANT_MIGRATION: &str =
     " 새 판의 뉴턴중력상수는 m³/(kg·s²) 단위량입니다. 무차원 계수가 필요하면 같은 차원의 기준값 ((1@m * 1@m * 1@m) / (1@kg * 1@s * 1@s))으로 명시해 나누세요.";
 
 impl EvalError {
+    fn with_type_span(mut self, span: Option<(usize, usize)>) -> Self {
+        if let Self::TypeMismatch { original_span, .. } = &mut self {
+            if original_span.is_none() {
+                *original_span = span;
+            }
+        }
+        self
+    }
+
     fn async_candidate(
         code: &'static str,
         phase: &'static str,
@@ -1446,6 +1483,18 @@ impl EvalError {
                     "[E_RUNTIME_TYPE_MISMATCH] 핀={} 기대={} 실제={}",
                     pin, expected, actual
                 );
+                if pin == "차림 원소" && matches!((expected.as_str(), actual.as_str()), ("바른수", "나눔수") | ("나눔수", "바른수")) {
+                    message.push_str(". 차림의 원소는 모두 같은 씨여야 합니다. 분수를 담으려면 처음부터 `값들:(나눔수)차림 := 차림[1, 2].`처럼 씨를 적으세요");
+                }
+                if let Some((_, unit)) = expected.split_once('@') {
+                    if let Some((_, found)) = actual.split_once('@') {
+                        if unit != found {
+                            message.push_str(&format!(". {pin}에는 {unit} 단위가 필요합니다. 입력한 {found} 단위를 확인하세요"));
+                        }
+                    } else if matches!(actual.as_str(), "바른수" | "나눔수" | "수" | "셈수") {
+                        message.push_str(&format!(". {pin}의 단위가 빠졌습니다. 값 뒤에 @{unit}을 붙이세요"));
+                    }
+                }
                 if expected == "나눔수" && actual == "수@m^3/kg*s^2" {
                     message.push_str(GRAVITATIONAL_CONSTANT_MIGRATION);
                 }
@@ -2884,6 +2933,9 @@ mod expression_execution;
 mod slice_source;
 mod signal_execution;
 mod bogae_projection;
+/// The picture of one madi. The engine writes it, no source line does, so the
+/// source gives it no kind; each entry of a drawn shape carries its own.
+pub(crate) const BOGAE_DRAWLIST_RESOURCE: &str = "보개_그림판_목록";
 mod statement_execution;
 mod formula_values;
 pub(crate) use formula_values::{closed_public_binary64_formula, formula_arithmetic, formula_exponents, FormulaArithmetic};

@@ -237,7 +237,7 @@
     fn equation_inputs_saved_project_restores_only_with_source_custody() {
         use crate::authored_project::{ProjectArtifact, SourceSnapshot, SourceFile};
         let root = "(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"app/main.ddn\", 원문=\"app/main.ddn\")], 시작=(모듈=앱, 정의=실행)) 얽음.\n";
-        let body="실행:움직씨 := { 관계 := 수식{3*x} =:= 수식{1}. 결과 <- (관계) 방정식풀기. 결과 보여주기. }.";
+        let body="채비 { 관계 := 수식{3*x} =:= 수식{1}. 결과 := (관계) 방정식풀기. }. 실행:움직씨 := { 결과 보여주기. }.";
         let artifact=ProjectArtifact::create("v1-core-v25".into(),SourceSnapshot{
             root_path:Some("root.ddn".into()),entry_path:"app/main.ddn".into(),files:vec![
                 SourceFile{path:"root.ddn".into(),text:root.into()},SourceFile{path:"app/main.ddn".into(),text:body.into()}]
@@ -299,7 +299,7 @@
 
     // The authored helper is ordinary DDN; no test-side lowering.
     const EXACT_FORMULA_STUDENT_HELPER:&str=r#"
-(관계:묶음~을) 풀어검산하다{풀어검산하기}:묶음:셈씨 := {
+(관계:묶음~을) 풀어검산하다{풀어검산하}:묶음:셈씨 := {
     결과 := (관계) 방정식풀기.
     (결과.__풀이결과종류 == "성공")이면 {
         확인 := (관계.왼쪽 해서 (x=결과.값) 풀기) == (관계.오른쪽 해서 () 풀기).
@@ -375,25 +375,25 @@
             ("((x=1) 수식{x/3}) 보여주기.","1/3"),
             ("((x=2, y=0.1) 수식{x*y}) 보여주기.","1/5"),
             ("ㄱ := 3. ((x=ㄱ) 수식{x*0.1}) 보여주기.","3/10"),
-            ("ㄱ := 3. ㄴ <- ((x=ㄱ) 수식{x/7}). ㄴ 보여주기.","3/7"),
+            ("ㄱ := 3. ㄴ := ((x=ㄱ) 수식{x/7}). ㄴ 보여주기.","3/7"),
             // The written formula decides the kind, whatever the value is.
             ("((x=3) 수식{x/2}) 보여주기.","3/2"),
-            ("ㄴ <- ((x=3) 수식{x*2}). ㄴ 보여주기.","6"),
-            ("ㄴ <- 차림[((x=3) 수식{x/2})]. ㄴ 보여주기.","차림[3/2]"),
-            ("ㄴ <- 차림[((x=3) 수식{x*0.1}), 1]. ㄴ 보여주기.","차림[3/10, 1/1]"),
-            ("ㄴ <- (() 수식{3/2}). ㄴ 보여주기.","3/2"),
-            ("ㄴ <- (((x=3) 수식{x/2}) 절댓값). ㄴ 보여주기.","3/2"),
+            ("ㄴ := ((x=3) 수식{x*2}). ㄴ 보여주기.","6"),
+            ("ㄴ := 차림[((x=3) 수식{x/2})]. ㄴ 보여주기.","차림[3/2]"),
+            ("ㄴ := 차림[((x=3) 수식{x*0.1}), 1]. ㄴ 보여주기.","차림[3/10, 1/1]"),
+            ("ㄴ := (() 수식{3/2}). ㄴ 보여주기.","3/2"),
+            ("ㄴ := (((x=3) 수식{x/2}) 절댓값). ㄴ 보여주기.","3/2"),
             ("ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ) 수식{x*2}) 보여주기.","3/1"),
             ("ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ) 수식{sqrt(x)}) 보여주기.","1.224745"),
-            ("ㄱ:수 := 3. ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ, z=ㄱ) 수식{x*z}) 보여주기.","4.5"),
+            ("ㄱ:바른수 := 3. ㄴ := ((y=3) 수식{y/2}). ((x=ㄴ, z=ㄱ) 수식{x*z}) 보여주기.","9/2"),
             ("ㅅ := 수식{x*0.1}. (ㅅ 해서 (x=10) 풀기) 보여주기.","1/1"),
-            ("ㅅ := 수식{x/2}. ㄴ <- (ㅅ 해서 (x=3) 풀기). ㄴ 보여주기.","3/2"),
-            ("ㅅ := 수식{x/7}. ㄴ <- (ㅅ 해서 (x=3) 풀기). ㄴ 보여주기.","3/7"),
+            ("ㅅ := 수식{x/2}. ㄴ := (ㅅ 해서 (x=3) 풀기). ㄴ 보여주기.","3/2"),
+            ("ㅅ := 수식{x/7}. ㄴ := (ㅅ 해서 (x=3) 풀기). ㄴ 보여주기.","3/7"),
             ("ㄴ := 1. (((x=3) 수식{x*0.1}, ㄴ) 최댓값) 보여주기.","1/1"),
-            ("ㄴ <- (((x=3) 수식{x/2}), 1) 최댓값. ㄴ 보여주기.","3/2"),
+            ("ㄴ := (((x=3) 수식{x/2}), 1) 최댓값. ㄴ 보여주기.","3/2"),
             ("ㄴ := 차림[1]. ㄴ <- (ㄴ, ((x=3) 수식{x/2})) 추가. ㄴ 보여주기.","차림[1/1, 3/2]"),
             ("(참)이면 { ㄴ <- ((x=3) 수식{x*2}). } 아니면 { ㄴ <- ((x=3) 수식{x/2}). }. ㄴ 보여주기.","6/1"),
-            ("ㄴ <- ((x=3) 수식{x*2}). ㄴ <- ((x=3) 수식{x/2}). ㄴ 보여주기.","3/2"),
+            ("ㄴ := ((x=3) 수식{x*2}). ㄴ <- ((x=3) 수식{x/2}). ㄴ 보여주기.","3/2"),
             ("ㄴ := 1. (((x=30) 수식{x*0.1}, ㄴ) 최솟값) 보여주기.","1/1"),
             ("(참)이면 { ㄴ <- ((x=3) 수식{x/2}). } 아니면 { ㄴ <- 1. }. ㄴ 보여주기.","3/2"),
             ("(거짓)이면 { ㄴ <- ((x=3) 수식{x/2}). } 아니면 { ㄴ <- 0.5. }. ㄴ 보여주기.","1/2"),
@@ -407,8 +407,9 @@
             ("((x=2291) 수식{x % 0.1}) 보여주기.","0/1"),
             ("((x=2, y=3) 수식{pow(x, y)}) 보여주기.","8/1"),
             ("((x=4) 수식{pow(x, 0.5)}) 보여주기.","2"),
+            ("ㄱ:바른수 := 3. ((x=ㄱ) 수식{x*0.1}) 보여주기.","3/10"),
             // An approximate input keeps its approximate arithmetic.
-            ("ㄱ:수 := 3. ((x=ㄱ) 수식{x*0.1}) 보여주기.","0.3"),
+            ("ㄱ := (3) 셈수로. ((x=ㄱ) 수식{x*0.1}) 보여주기.","0.30000000000000004"),
         ] {
             let program=DdnProgram::from_v25_source(body,"exact-formula-known.ddn").unwrap_or_else(|error|panic!("{body}: {error}"));
             let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME)
@@ -477,12 +478,12 @@
     #[test]
     fn vc13_tuple_raw_source_preserves_alias_and_static_positions() {
         let source=r#"검사:참거짓:셈씨 := {
-            값 <- (1, "글", 참). 복사 <- 값.
+            값 := (1, "글", 참). 복사 := 값.
             값[0] <- 2.
-            범위값 <- 값[0..2]. 빈값 <- 값[1..1].
+            범위값 := 값[0..2]. 빈값 := 값[1..1].
             검사 <- 복사[0] == 1 그리고 값[0] == 2 그리고 범위값[1] == "글" 그리고 빈값 == ().
         }.
-        결과 <- () 검사."#;
+        채비 { 결과 := () 검사. }."#;
         let program=DdnProgram::from_v25_source(source,"vc13-tuple.ddn").unwrap();
         let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.resources["결과"],Value::Bool(true));
@@ -645,12 +646,18 @@
             ("(ㄴ) 5..=6에 대해 { ((((ㄴ) 제곱근) 천장) + 1) 보여주기. }.",vec!["4","4"]),
             ("(ㄴ) 5..=6에 대해 { ((((ㄴ) 제곱근) 반올림) * ㄴ) 보여주기. }.",vec!["10","12"]),
             ("(ㄴ) 5..=6에 대해 { (ㄷ) 2..=(((ㄴ) 제곱근) 바닥)에 대해 { (ㄴ + ㄷ) 보여주기. }. }.",vec!["7","8"]),
-            ("(ㄴ) (2..=7)에 대해 { 나뉨 <- 0. (ㄷ) (2..=((ㄴ) 제곱근) 바닥)에 대해 { (ㄴ % ㄷ == 0)이면 { 나뉨 <- 1. }. }. (나뉨 == 0)이면 { ㄴ 보여주기. }. }.",vec!["2","3","5","7"]),
+            ("(ㄴ) (2..=7)에 대해 { 나뉨 := 0. (ㄷ) 2..<(((ㄴ) 제곱근) 바닥 + 1)에 대해 { (ㄴ % ㄷ == 0)이면 { 나뉨 <- 1. }. }. (나뉨 == 0)이면 { ㄴ 보여주기. }. }.",vec!["2","3","5","7"]),
         ] {
             let output=run(source).unwrap_or_else(|error|panic!("{source}: {error}"));
             assert_eq!(output.display_outputs.iter().map(|output|output.text.as_str()).collect::<Vec<_>>(),shown,"{source}");
         }
         assert!(run("(ㄴ) 차림[\"가\", \"나\"]에 대해 { ((((ㄴ) 제곱근) 바닥) + 1) 보여주기. }.").is_err());
+        // A range without a step climbs; a start above the end is refused (RD-541).
+        for source in ["(ㄴ) 5..=3에 대해 { ㄴ 보여주기. }.","(ㄴ) 5..<3에 대해 { ㄴ 보여주기. }.","남 := 0. (ㄴ) 1..=남에 대해 { ㄴ 보여주기. }."] {
+            let error=match run(source) { Err(error)=>error, Ok(_)=>panic!("{source}: 거부되지 않음") };
+            assert!(error.contains("E_RANGE_STEP_DIRECTION"),"{source}: {error}");
+        }
+        match run("남 := 0. (ㄴ) 0..<남에 대해 { ㄴ 보여주기. }. ((5, 3) 범위) 보여주기.") { Ok(output)=>assert_eq!(output.display_outputs.len(),1), Err(error)=>panic!("빈 범위: {error}") }
     }
 
     #[test]
@@ -693,7 +700,7 @@
         };
         for (source,kept) in [
             ("값:나눔수 := 1/3. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기. (값 * 3 == 1) 보여주기.","참"),
-            ("n:바른수 := 1. t <- n/10. ((중심=차림[t,0],반지름=1) 표준장면.원) 보여주기. (t * 30 == 3) 보여주기.","참"),
+            ("n:바른수 := 1. t := n/10. ((중심=차림[t,0],반지름=1) 표준장면.원) 보여주기. (t * 30 == 3) 보여주기.","참"),
             ("값:나눔수 := 1/3. ((중심=차림[0,0],반지름=값) 표준장면.원) 보여주기. (값 * 3 == 1) 보여주기.","참"),
             ("값:나눔수 := 1/3. ((중심=차림[(값 * 2),((1) 코사인)],반지름=1) 표준장면.원) 보여주기. (값 * 3 == 1) 보여주기.","참"),
             ("값:나눔수 := 1/3. 어림:셈수 := (0.5) 셈수로. ((처음=차림[어림,0],끝=차림[값,어림]) 표준장면.선분) 보여주기. (값 * 3 == 1) 보여주기.","참"),
@@ -702,7 +709,7 @@
             assert_eq!(output.display_outputs.last().unwrap().text,kept,"{source}");
         }
         // Only a pair written inside the scene call may mix kinds.
-        assert!(run("값:나눔수 := 0.5. 점들 <- 차림[차림[값,0]]. ((중심=점들[0],반지름=1) 표준장면.원) 보여주기.").is_err());
+        assert!(run("값:나눔수 := 0.5. 점들 := 차림[차림[값,0]]. ((중심=점들[0],반지름=1) 표준장면.원) 보여주기.").is_err());
         assert!(run("값:나눔수 := 10000000000/3. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.").err().unwrap().contains("E_SCENE_COORDINATE_RANGE"));
     }
 
@@ -729,7 +736,7 @@
     #[test]
     fn b01_r1_2_collection_seed_loop_role_order_and_bounds() {
         let hosted=|source:&str|DdnProgram::from_supported_source_profile_with_mode(source,"collection-profile.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25);
-        let good="계산:바른수:셈씨 := { 값 <- (끝=0,차림=차림[0],시작=0) 토막내기. 번호 <- 0. { 번호 < 3 }인 동안 { 값 <- (요소=번호,차림=값) 추가. 번호 <- 번호+1. }. 계산 <- 값[2]. }. (() 계산) 보여주기.";
+        let good="계산:바른수:셈씨 := { 값 := (끝=0,차림=차림[0],시작=0) 토막내기. 번호 := 0. { 번호 < 3 }인 동안 { 값 <- (요소=번호,차림=값) 추가. 번호 <- 번호+1. }. 계산 <- 값[2]. }. (() 계산) 보여주기.";
         let output=DdnRunner::new(hosted(good).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.display_outputs.last().unwrap().text,"2");
         for range in ["시작=0,끝=3","시작=2,끝=1"] {
@@ -738,7 +745,7 @@
             let error=DdnRunner::new(hosted(&source).unwrap(),DEFAULT_UPDATE_NAME).run_update(&world,&empty_input(),&HashMap::new()).err().expect("slice must not clip or publish");
             assert!(error.contains("E_SELECTION_BOUNDS"),"{error}");assert_eq!(world.state_hash(),before);
         }
-        let bad="계산:바른수:셈씨 := { 값 <- (차림=차림[0],시작=0,끝=0) 토막내기. 근사:셈수 := 1. (참)이면 { 값 <- (값,근사) 추가. }. 계산 <- 값[0]. }. (() 계산) 보여주기.";
+        let bad="계산:바른수:셈씨 := { 값 := (차림=차림[0],시작=0,끝=0) 토막내기. 근사:셈수 := 1. (참)이면 { 값 <- (값,근사) 추가. }. 계산 <- 값[0]. }. (() 계산) 보여주기.";
         assert!(hosted(bad).is_err(),"all possible incoming element owners must match, not just the initial seed");
     }
 
@@ -843,7 +850,7 @@
 
     #[test]
     fn n1_rational_integral_arithmetic_keeps_issued_owner() {
-        let source="채비 { 값:나눔수 := 0. 합:나눔수 := 값+0. 곱:나눔수 := 값*5. 차:나눔수 := 값-값. }. (h:나눔수) 통과:나눔수:셈씨 := { 통과 <- h. }. 결과 <- (h=10*값-5*값*값) 통과.";
+        let source="채비 { 값:나눔수 := 0. 합:나눔수 := 값+0. 곱:나눔수 := 값*5. 차:나눔수 := 값-값. 결과:나눔수 := 0. }. (h:나눔수) 통과:나눔수:셈씨 := { 통과 <- h. }. 결과 <- (h=10*값-5*값*값) 통과.";
         let output=DdnRunner::new(DdnProgram::from_v25_source(source,"rational-integral-owner.ddn").unwrap(),DEFAULT_UPDATE_NAME)
             .run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
         for name in ["값","합","곱","차","결과"] {
@@ -904,10 +911,10 @@
             ("((차림[0.00000000001,0.00000000003]) 평균) 보여주기.", vec!["1/50000000000"]),
             ("((차림[0.1@m,0.2@m]) 평균) 보여주기.", vec!["3/20@m"]),
             ("(((차림[0.1@m,0.2@m]) 평균) + 0.1@m) 보여주기.", vec!["1/4@m"]),
-            ("자료 <- 차림[0.1@m,0.2@m]. 결과 <- (자료) 평균. (결과 + 0.1@m) 보여주기.", vec!["1/4@m"]),
+            ("자료 := 차림[0.1@m,0.2@m]. 결과 := (자료) 평균. (결과 + 0.1@m) 보여주기.", vec!["1/4@m"]),
             ("(((차림[0.1@m,0.2@m]) 합계) + 0.1@m) 보여주기.", vec!["2/5@m"]),
-            ("차림[5.05,5.15,5.25,5.15] -> 자료. ((자료) 합계) / 4 보여주기.", vec!["103/20"]),
-            ("차림[4,5,6] -> 자료. ((자료) 평균) >= 5 보여주기.", vec!["참"]),
+            ("자료 := 차림[5.05,5.15,5.25,5.15]. ((자료) 합계) / 4 보여주기.", vec!["103/20"]),
+            ("자료 := 차림[4,5,6]. ((자료) 평균) >= 5 보여주기.", vec!["참"]),
             ("((차림[((2) 제곱근),((3) 제곱근)]) 평균) 보여주기.", vec!["(√(1/2) + √(3/4))"]),
             ("((차림[((4) 제곱근),((9) 제곱근)]) 평균) 보여주기.", vec!["5/2"]),
             ("((차림[1,2,3]) 합계) 보여주기.", vec!["6"]),
@@ -1026,11 +1033,11 @@
     #[test]
     fn b01_static_plan_bag_transports_independent_source_kind_and_seeded_loops() {
         for (source,expected) in [
-            ("가방 <- (0,차림[2]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",serde_json::json!(["3"])),
-            ("가방 <- (0,차림[2]) 무작위가방.만들기. 미리 <- (가방,1) 무작위가방.미리보기. (미리[0]+1) 보여주기.",serde_json::json!(["3"])),
-            ("가방 <- (0,차림[0]) 무작위가방.만들기. 별칭 <- 가방. 자료 <- 차림[7]. 반복수 <- 0. { 반복수 < 3 }인 동안 { 뽑음 <- (별칭) 무작위가방.꺼내기. 별칭 <- 뽑음.가방. 자료[뽑음.값] 보여주기. 반복수 <- 반복수+1. }.",serde_json::json!(["7","7","7"])),
-            ("가방 <- (0,차림[\"가\"]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+\"나\") 보여주기. (뽑음.값==\"가\") 보여주기. (뽑음.값==1) 보여주기.",serde_json::json!(["가나","참","거짓"])),
-            ("가방 <- (0,차림[참]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값==참) 보여주기.",serde_json::json!(["참"])),
+            ("가방 := (0,차림[2]) 무작위가방.만들기. 뽑음 := (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",serde_json::json!(["3"])),
+            ("가방 := (0,차림[2]) 무작위가방.만들기. 미리 := (가방,1) 무작위가방.미리보기. (미리[0]+1) 보여주기.",serde_json::json!(["3"])),
+            ("가방 := (0,차림[0]) 무작위가방.만들기. 별칭 := 가방. 자료 := 차림[7]. 반복수 := 0. { 반복수 < 3 }인 동안 { 뽑음 := (별칭) 무작위가방.꺼내기. 별칭 <- 뽑음.가방. 자료[뽑음.값] 보여주기. 반복수 <- 반복수+1. }.",serde_json::json!(["7","7","7"])),
+            ("가방 := (0,차림[\"가\"]) 무작위가방.만들기. 뽑음 := (가방) 무작위가방.꺼내기. (뽑음.값+\"나\") 보여주기. (뽑음.값==\"가\") 보여주기. (뽑음.값==1) 보여주기.",serde_json::json!(["가나","참","거짓"])),
+            ("가방 := (0,차림[참]) 무작위가방.만들기. 뽑음 := (가방) 무작위가방.꺼내기. (뽑음.값==참) 보여주기.",serde_json::json!(["참"])),
         ] {
             let result=crate::runtime_surface::run_summary_from_supported_source_profile(source,"bag-source-kind.ddn",Some(1),Some("v1-core-v25"))
                 .unwrap_or_else(|error|panic!("{source}: {error}"));
@@ -1059,30 +1066,30 @@
     #[test]
     fn b01_static_plan_selection_uses_all_source_candidates_without_consumer_retyping() {
         for (source,expected) in [
-            ("자료 <- 차림[1,2]. 위치 <- 1. (자료[위치]+1) 보여주기.",vec!["3"]),
-            ("판 <- 차림[차림[1,2],차림[3,4]]. 행 <- 1. 열 <- 0. (판[행][열]+1) 보여주기.",vec!["4"]),
-            ("자료 <- 차림[1,2,3]. 처음 <- 1. 끝 <- 3. 조각 <- 자료[처음..끝]. 위치 <- 0. (조각[위치]+1) 보여주기.",vec!["3"]),
-            ("자료 <- 차림[차림[1,2],차림[3,4]]. 위치 <- 0. 선택 <- 자료[위치]. 선택 <- 자료[위치]. (선택[1]+1) 보여주기.",vec!["3"]),
-            ("(자료:(바른수)차림) 늘림:(바른수)차림:셈씨 := { 결과 <- (자료,3) 추가. 늘림 <- 결과. }. 값 <- (자료=차림[1]) 늘림. 위치 <- 1. (값[위치]+1) 보여주기.",vec!["4"]),
+            ("자료 := 차림[1,2]. 위치 := 1. (자료[위치]+1) 보여주기.",vec!["3"]),
+            ("판 := 차림[차림[1,2],차림[3,4]]. 행 := 1. 열 := 0. (판[행][열]+1) 보여주기.",vec!["4"]),
+            ("자료 := 차림[1,2,3]. 처음 := 1. 끝 := 3. 조각 := 자료[처음..끝]. 위치 := 0. (조각[위치]+1) 보여주기.",vec!["3"]),
+            ("자료 := 차림[차림[1,2],차림[3,4]]. 위치 := 0. 선택 := 자료[위치]. 선택 <- 자료[위치]. (선택[1]+1) 보여주기.",vec!["3"]),
+            ("(자료:(바른수)차림) 늘림:(바른수)차림:셈씨 := { 결과 := (자료,3) 추가. 늘림 <- 결과. }. 값 := (자료=차림[1]) 늘림. 위치 := 1. (값[위치]+1) 보여주기.",vec!["4"]),
         ] {
             let result=crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-selection-source.ddn",Some(1),Some("v1-core-v25")).unwrap_or_else(|error|panic!("{source}: {error}"));
             assert_eq!(result["output_display"]["texts"],serde_json::json!(expected),"{source}");
         }
-        let mixed="자료 <- 차림[1,0.5]. 위치 <- 0. 값:셈수 := 자료[위치].";
+        let mixed="자료 := 차림[1,0.5]. 위치 := 0. 값:셈수 := 자료[위치].";
         assert!(DdnProgram::from_v25_source(mixed,"n1-no-consumer-retag.ddn").is_err(),"an expected result must not retype the source candidates");
-        let mixed_nested="자료 <- 차림[차림[1,2],차림[0.5,1.5]]. 위치 <- 0. 선택 <- 자료[위치]. 선택 <- 자료[위치].";
+        let mixed_nested="자료 := 차림[차림[1,2],차림[0.5,1.5]]. 위치 := 0. 선택 := 자료[위치]. 선택 <- 자료[위치].";
         assert!(DdnProgram::from_v25_source(mixed_nested,"n1-no-nested-consumer-retag.ddn").is_err());
     }
 
     #[test]
     fn b01_static_plan_registered_unit_owner_keeps_dimensioned_overloads() {
         for (source,expected) in [
-            ("면적 <- 2@m * 3@m. 면적 보여주기.",vec!["6@m^2"]),
-            ("각 <- (0@rad 셈수로). (각) sin 보여주기.",vec!["0.0"]),
-            ("면적 <- 4@m * 4@m. ((면적 셈수로)) sqrt 보여주기.",vec!["4.0@m"]),
-            ("비율 <- 1@m / 1@m. 비율 보여주기.",vec!["1/1"]),
+            ("면적 := 2@m * 3@m. 면적 보여주기.",vec!["6@m^2"]),
+            ("각 := (0@rad 셈수로). (각) sin 보여주기.",vec!["0.0"]),
+            ("면적 := 4@m * 4@m. ((면적 셈수로)) sqrt 보여주기.",vec!["4.0@m"]),
+            ("비율 := 1@m / 1@m. 비율 보여주기.",vec!["1/1"]),
             ("비율:나눔수 := 6@m / 4@m. 비율 보여주기.",vec!["3/2"]),
-            ("면적 <- 2@m * 3@m. 길이 <- 면적 / 3@m. 비율 <- 길이 / 2@m. 비율 보여주기.",vec!["1/1"]),
+            ("면적 := 2@m * 3@m. 길이 := 면적 / 3@m. 비율 := 길이 / 2@m. 비율 보여주기.",vec!["1/1"]),
         ] {
             let result=crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-unit-owner.ddn",Some(1),Some("v1-core-v25")).unwrap_or_else(|error|panic!("{source}: {error}"));
             assert_eq!(result["output_display"]["texts"],serde_json::json!(expected),"{source}");
@@ -1090,9 +1097,9 @@
         for source in ["((1@m 셈수로)) sin 보여주기.","((1@m 셈수로)) sqrt 보여주기.","값:나눔수 := (0@rad) sin."] {
             assert!(crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-unit-wrong.ddn",Some(1),Some("v1-core-v25")).is_err(),"{source}");
         }
-        let root=crate::runtime_surface::run_summary_from_supported_source_profile("면적 <- 4@m * 4@m. (면적) sqrt 보여주기.","n1-unit-root.ddn",Some(1),Some("v1-core-v25")).unwrap();
+        let root=crate::runtime_surface::run_summary_from_supported_source_profile("면적 := 4@m * 4@m. (면적) sqrt 보여주기.","n1-unit-root.ddn",Some(1),Some("v1-core-v25")).unwrap();
         assert_eq!(root["output_display"]["texts"],serde_json::json!(["(4)@m"]));
-        for source in ["각 <- 0@rad. (각) sin 보여주기."] {
+        for source in ["각 := 0@rad. (각) sin 보여주기."] {
             let error = crate::runtime_surface::run_summary_from_supported_source_profile(source,"n1-unit-exact.ddn",Some(1),Some("v1-core-v25")).unwrap_err();
             assert!(error.contains("E_TYPE_MISMATCH") && error.contains("셈수로"), "{source}: {error}");
         }
@@ -1215,7 +1222,7 @@
         let summary=crate::runtime_surface::run_summary_from_supported_source_profile(local,"numeric-tuple-local.ddn",Some(1),Some("v1-core-v25")).unwrap();
         assert_eq!(summary["output_display"]["texts"],serde_json::json!(["1/3"]));
         // S tag10 now supplies the numeric owner, not a Map/Pack shape.
-        let stored="묶음값 <- (1,1/3,참). 묶음값[1] 보여주기.";
+        let stored="묶음값 := (1,1/3,참). 묶음값[1] 보여주기.";
         let summary=crate::runtime_surface::run_summary_from_supported_source_profile(stored,"numeric-tuple-storage.ddn",Some(1),Some("v1-core-v25")).unwrap();
         assert_eq!(summary["output_display"]["texts"],serde_json::json!(["1/3"]));
         let numeric=make_rational_pack_from_big_rational(&BigRational::new(1.into(),3.into()));
@@ -1247,7 +1254,7 @@
 
     #[test]
     fn b01_static_plan_conflict_is_admission_failure_not_partial_output() {
-        let source = "(입력값:셈수) 근사값:셈수:셈씨 := { 근사값 <- 입력값. }. (입력값:나눔수) 정확값:나눔수:셈씨 := { 정확값 <- 입력값. }. 변수 <- 1. 9 보여주기. (변수) 근사값 보여주기. (변수) 정확값 보여주기.";
+        let source = "(입력값:셈수) 근사값:셈수:셈씨 := { 근사값 <- 입력값. }. (입력값:나눔수) 정확값:나눔수:셈씨 := { 정확값 <- 입력값. }. 변수 := 1. 9 보여주기. (변수) 근사값 보여주기. (변수) 정확값 보여주기.";
         let error = DdnProgram::from_v25_source(source,"numeric-conflict.ddn").err().expect("conflict before runner exists");
         assert!(error.contains("서로 다른 씨"),"{error}");
         assert!(crate::runtime_surface::run_summary_from_supported_source_profile(source,"numeric-conflict.ddn",Some(1),Some("v1-core-v25")).is_err());
@@ -1263,7 +1270,7 @@
             }
         }
         for source in [
-            "값:나눔수 := 0.1+0.2. 복사 <- 3/10. (값 == 복사) 보여주기.",
+            "값:나눔수 := 0.1+0.2. 복사 := 3/10. (값 == 복사) 보여주기.",
             "값:나눔수 := 0.1+0.2. ((값,참) == (3/10,참)) 보여주기.",
             "값:나눔수 := 0.1+0.2. (차림[값] == 차림[3/10]) 보여주기.",
             "(((3,10) 나눔수) == (3/10)) 보여주기.",
@@ -1273,7 +1280,7 @@
             positives.push((source.to_string(),vec!["참"]));
         }
         for source in [
-            "(분자값:수,분모값:수) 몫:수:셈씨 := { 몫 <- 분자값/분모값. }. 값:나눔수 := 0.1+0.2. (값 == (분자값=3,분모값=10) 몫) 보여주기.",
+            "(분자값:바른수,분모값:바른수) 몫:셈수:셈씨 := { 몫 <- (분자값/분모값) 셈수로. }. 값:나눔수 := 0.1+0.2. (값 == (분자값=3,분모값=10) 몫) 보여주기.",
         ] {
             let canon=ddonirang_lang::parse_v25_and_normalize(source,"original-direct.ddn",ddonirang_lang::NormalizationLevel::N1)
                 .unwrap_or_else(|error|panic!("{source}: {error}"));
@@ -1337,10 +1344,10 @@
         let source = r#"
             (원값:바른수) 정수전달:바른수:셈씨 := { 정수전달 <- 원값. }.
             (원값:셈수) 실수전달:셈수:셈씨 := { 실수전달 <- 원값. }.
-            정수:바른수 := 7. 실수:셈수 := (7 셈수로). 글값:글 := "가".
-            정수묶음 <- ((원값=정수) 정수전달,글값).
-            소수묶음 <- ((원값=실수) 실수전달,글값).
-            복사묶음 <- 정수묶음[0..2].
+            채비 { 정수:바른수 := 7. 실수:셈수 := (7 셈수로). 글값:글 := "가".
+            정수묶음 := ((원값=정수) 정수전달,글값).
+            소수묶음 := ((원값=실수) 실수전달,글값).
+            복사묶음 := 정수묶음[0..2]. }.
             정수묶음[0] <- (원값=정수) 정수전달.
             정수묶음[0] 보여주기.
         "#;
@@ -1368,7 +1375,7 @@
         assert_eq!(world.world().state_hash(), before);
         // Owner-approved literal source defaults now supply the ordered
         // child identities; the earlier no-supplier expectation is obsolete.
-        let program = DdnProgram::from_v25_source("값 <- (1,\"글\",참). 값[0] 보여주기.", "b01-open.ddn").unwrap();
+        let program = DdnProgram::from_v25_source("채비 { 값 := (1,\"글\",참). }. 값[0] 보여주기.", "b01-open.ddn").unwrap();
         let plan = crate::tuple_saved_type_plan::TupleSavedTypePlan::compile(
             &program.program, Some(DEFAULT_UPDATE_NAME), true,
             &program.top_level_decl_names, &program.record_schemas, program.numeric_constraint_plan.as_deref(),&program.nominal_type_ids());
@@ -1459,7 +1466,7 @@
             PatchOp::SetResourceValue { tag, value: ResourceValue::Tuple { items, .. } } if tag == "상태묶음" => Some(items), _ => None,
         }).unwrap();
         assert_eq!(last, &vec![ResourceValue::Fixed64(Fixed64::from_i64(8))]);
-        let absolute = DdnProgram::from_v25_source("묶음값 <- ((4) abs, \"가\").", "tuple-absolute.ddn").unwrap();
+        let absolute = DdnProgram::from_v25_source("채비 { 묶음값 := ((4) abs, \"가\"). }.", "tuple-absolute.ddn").unwrap();
         let absolute = DdnRunner::new(absolute, DEFAULT_UPDATE_NAME)
             .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
         assert!(absolute.patch.ops.iter().any(|op| matches!(op, PatchOp::SetResourceValue { tag, value: ResourceValue::Tuple { element_types, items } }
@@ -1476,12 +1483,12 @@
             assert!(error.contains(code), "{error}");
             assert_eq!(world.state_hash(), before);
         }
-        // Existing Named 수 is not a forbidden alias. Source provenance, not
+        // Source provenance, not
         // the limited reference Python's whitelist, owns the declared type.
-        let program = DdnProgram::from_v25_source("채비 { 입력수:수 := 7. 묶음값 := (입력수,). }.", "tuple-su.ddn").unwrap();
+        let program = DdnProgram::from_v25_source("채비 { 입력수:바른수 := 7. 묶음값 := (입력수,). }.", "tuple-su.ddn").unwrap();
         let output = DdnRunner::new(program, DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
         assert!(output.patch.ops.iter().any(|op| matches!(op, PatchOp::SetResourceValue { tag, value: ResourceValue::Tuple { element_types, .. } }
-            if tag == "묶음값" && element_types == &vec![ddonirang_core::platform::RecordFieldType::Named { name: "셈수".into() }])));
+            if tag == "묶음값" && element_types == &vec![ddonirang_core::platform::RecordFieldType::Named { name: "바른수".into() }])));
     }
 
     #[test]
@@ -1489,12 +1496,12 @@
         // RD-352 requires compile-time static positions, not literal-only
         // positions. This uses the unchanged raw source frontdoor.
         let source = r#"검사:참거짓:셈씨 := {
-            값 <- (1, "글", 참). 이전 <- 값.
+            값 := (1, "글", 참). 이전 := 값.
             값[(1 + 0)] <- "바뀜".
             검사 <- 값[(2 / 2)] == "바뀜"
                 그리고 이전[(1.5 - 0.5)] == "글"
                 그리고 값[(0.5 * 4)] == 참.
-        }. 결과 <- () 검사."#;
+        }. 채비 { 결과 := 거짓. }. 결과 <- () 검사."#;
         let analysis = crate::source_analysis::analyze_source(crate::source_analysis::SourceAnalysisRequest {
             source_text: source.into(), path: "tuple-constant-expression.ddn".into(),
             analysis_generation: 0, source_profile_identity: V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY.into(),
@@ -1539,12 +1546,12 @@
     #[test]
     fn vc13_tuple_rejects_dynamic_wrong_type_and_unbound_persistence() {
         for (body,code) in [
-            ("위치 <- 0. 값 <- (1, \"글\"). 검사 <- 값[위치].","E_CHECK_TUPLE_SELECTION"),
-            ("값 <- (1, \"글\"). 값[0] <- \"잘못된씨\". 검사 <- 1.","E_TUPLE_REPLACEMENT"),
-            ("값 <- (1, \"글\"). 값[0..2] <- (2, 참). 검사 <- 1.","E_TUPLE_REPLACEMENT"),
-            ("값 <- (1, \"글\"). 검사 <- 값[2].","E_CHECK_TUPLE_SELECTION"),
+            ("위치 := 0. 값 := (1, \"글\"). 검사 <- 값[위치].","E_CHECK_TUPLE_SELECTION"),
+            ("값 := (1, \"글\"). 값[0] <- \"잘못된씨\". 검사 <- 1.","E_TUPLE_REPLACEMENT"),
+            ("값 := (1, \"글\"). 값[0..2] <- (2, 참). 검사 <- 1.","E_TUPLE_REPLACEMENT"),
+            ("값 := (1, \"글\"). 검사 <- 값[2].","E_CHECK_TUPLE_SELECTION"),
         ] {
-            let source=format!("검사:바른수:셈씨 := {{ {body} }}. 결과 <- () 검사.");
+            let source=format!("검사:바른수:셈씨 := {{ {body} }}. 결과 := () 검사.");
             let world=NuriWorld::new();let before=world.state_hash();
             let error=DdnProgram::from_v25_source(&source,"vc13-error.ddn").and_then(|program|
                 DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&world,&empty_input(),&HashMap::new()))
@@ -1558,7 +1565,7 @@
 
     #[test]
     fn beta1_text_bool_resources_use_typed_committed_values() {
-        let program=DdnProgram::from_v25_source("글값 <- \"참\". 참값 <- 참. 거짓값 <- 거짓.","글참거짓.ddn").unwrap();
+        let program=DdnProgram::from_v25_source("채비 { 글값 := \"참\". 참값 := 참. 거짓값 := 거짓. }.","글참거짓.ddn").unwrap();
         let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
         let output=runner.run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
         assert!(output.patch.ops.iter().all(|op| !matches!(op,PatchOp::SetResourceJson {..})));
@@ -1568,7 +1575,7 @@
         assert_eq!(world.world().get_resource_value("글값"),Some(ResourceValue::String("참".into())));
         assert_eq!(world.world().get_resource_value("참값"),Some(ResourceValue::Bool(true)));
         assert_eq!(world.world().get_resource_value("거짓값"),Some(ResourceValue::Bool(false)));
-        let copy=DdnProgram::from_v25_source("글복사 <- 글값. 참복사 <- 참값.","복사.ddn").unwrap();
+        let copy=DdnProgram::from_v25_source("채비 { 글복사 := 글값. 참복사 := 참값. }.","복사.ddn").unwrap();
         let output=DdnRunner::new(copy,DEFAULT_UPDATE_NAME).run_update(world.world(),&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.resources["글복사"],Value::String("참".into()));
         assert_eq!(output.resources["참복사"],Value::Bool(true));
@@ -1581,12 +1588,12 @@
         duplicate.set_resource_value("글값".into(),ResourceValue::String("참".into()));
         for world in [legacy,duplicate] {
             let before=format!("{world:?}");
-            let program=DdnProgram::from_v25_source("복사 <- 글값.","거부.ddn").unwrap();
+            let program=DdnProgram::from_v25_source("복사 := 글값.","거부.ddn").unwrap();
             let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
             assert!(runner.run_update(&world,&empty_input(),&HashMap::new()).err().unwrap().contains("E_RESOURCE_SNAPSHOT_INVALID"));
             assert_eq!(format!("{world:?}"),before);
         }
-        let program=DdnProgram::from_v25_source("같은값 <- 1. 같은값 <- 참.","이중통로.ddn").unwrap();
+        let program=DdnProgram::from_v25_source("같은값 := 1. 같은값 <- 참.","이중통로.ddn").unwrap();
         assert!(DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).is_err());
     }
 
@@ -1610,7 +1617,7 @@
         }.into());
         let runtime=value_from_resource_value(&saved);assert_eq!(resource_value_from_value(&runtime).unwrap(),saved);
         let mut world=NuriWorld::new();world.set_resource_value("원래".into(),saved.clone());
-        let program=DdnProgram::from_v25_source("복사 <- 원래.","참조값.ddn").unwrap();
+        let program=DdnProgram::from_v25_source("채비 { 복사 := 원래. }.","참조값.ddn").unwrap();
         let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
         let output=runner.run_update(&world,&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.resources["복사"],runtime);
@@ -1625,7 +1632,7 @@
         let runtime=value_from_resource_value(&saved);
         assert_eq!(resource_value_from_value(&runtime).unwrap(),saved);
         let mut world=NuriWorld::new();world.set_resource_value("원래".into(),saved.clone());
-        let program=DdnProgram::from_v25_source("복사 <- 원래.","등록값.ddn").unwrap();
+        let program=DdnProgram::from_v25_source("채비 { 복사 := 원래. }.","등록값.ddn").unwrap();
         let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
         let output=runner.run_update(&world,&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.resources["복사"],runtime);
@@ -1649,7 +1656,7 @@
         world.set_resource_value("원래".into(), left.clone());
         world.set_resource_value("다른출처".into(), right.clone());
         let before = world.state_hash();
-        let source = "직접 <- 원래 == 다른출처. 목록 <- 차림[원래] == 차림[다른출처]. 묶음 <- (원래,) == (다른출처,).";
+        let source = "채비 { 직접 := 원래 == 다른출처. 목록 := 차림[원래] == 차림[다른출처]. 묶음 := (원래,) == (다른출처,). }.";
         let program = DdnProgram::from_v25_source(source, "등록원자비교.ddn").unwrap();
         let output = DdnRunner::new(program, DEFAULT_UPDATE_NAME)
             .run_update(&world, &empty_input(), &HashMap::new()).unwrap();
@@ -1686,7 +1693,7 @@
 
     #[test]
     fn beta1_bytes_explicit_nfc_provenance_uses_the_same_byte_owner() {
-        let source="보존 <- (글=\"가\") UTF8바이트열로. (바이트열=보존) UTF8NFC글로 보여주기.";
+        let source="채비 { 보존 := (글=\"가\") UTF8바이트열로. }. (바이트열=보존) UTF8NFC글로 보여주기.";
         let program=DdnProgram::from_v25_source(source,"바이트열.ddn").unwrap();
         let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
         let output=runner.run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
@@ -1703,13 +1710,15 @@
     fn alpha3_tensor_named_source_roundtrip_and_distinct_identity() {
         // RD-385/386/389/510/674/682/683, not tensor_v0 compatibility evidence.
         let source = r#"
-벡터 <- (차림=차림[1,2],원소씨=셈수,모양=(2,)) 텐서로.
-목록 <- (텐서=벡터) 차림으로.
-영차원 <- (차림=7,원소씨=셈수,모양=()) 텐서로.
-빈판 <- (차림=() 차림,원소씨=셈수,모양=(0,3)) 텐서로.
-빈결과 <- (텐서=빈판) 차림으로.
+채비 {
+벡터 := (차림=차림[1,2],원소씨=셈수,모양=(2,)) 텐서로.
+목록 := (텐서=벡터) 차림으로.
+영차원 := (차림=7,원소씨=셈수,모양=()) 텐서로.
+빈판 := (차림=() 차림,원소씨=셈수,모양=(0,3)) 텐서로.
+빈결과 := (텐서=빈판) 차림으로.
 행렬:(원소씨=셈수,모양=(2,2)) 텐서씨 := (차림=차림[차림[1,2],차림[3,4]],원소씨=셈수,모양=(2,2)) 텐서로.
-확인 <- 행렬.
+확인 := 행렬.
+}.
 벡터 <- (차림=차림[3,4],원소씨=셈수,모양=(2,)) 텐서로.
 "#;
         let program = DdnProgram::from_v25_source(source, "tensor.ddn").unwrap();
@@ -1733,10 +1742,14 @@
     fn alpha3_tensor_source_single_axis_selection_and_persistent_update() {
         // RD-388/391: this is actual source, not harness lowering.
         let source = r#"
-판 <- (차림=차림[차림[1,2],차림[3,4]],원소씨=셈수,모양=(2,2)) 텐서로.
-옛판 <- 판.
-둘째줄 <- 판[1].
-마지막 <- 판[1][1].
+채비 {
+판 := (차림=차림[차림[1,2],차림[3,4]],원소씨=셈수,모양=(2,2)) 텐서로.
+옛판 := 판.
+둘째줄 := 판[1].
+마지막 := 판[1][1].
+바꾼값 := 0.
+옛값 := 0.
+}.
 판[1][0] <- 9.
 바꾼값 <- 판[1][0].
 옛값 <- 옛판[1][0].
@@ -1754,12 +1767,16 @@
     fn alpha3_tensor_multi_axis_source_slices_and_result_flow() {
         // RD-388/391: one bracket group is not nested list selection.
         let source = r#"
-판 <- (차림=차림[차림[1,2,3],차림[4,5,6]],원소씨=셈수,모양=(2,3)) 텐서로.
-옛판 <- 판.
-마지막 <- 판[1,2].
-가운데 <- 판[:,1..2].
-빈판 <- 판[2..2,:].
-새열 <- (차림=차림[차림[8],차림[9]],원소씨=셈수,모양=(2,1)) 텐서로.
+채비 {
+판 := (차림=차림[차림[1,2,3],차림[4,5,6]],원소씨=셈수,모양=(2,3)) 텐서로.
+옛판 := 판.
+마지막 := 판[1,2].
+가운데 := 판[:,1..2].
+빈판 := 판[2..2,:].
+새열 := (차림=차림[차림[8],차림[9]],원소씨=셈수,모양=(2,1)) 텐서로.
+뒤 := 0.
+이전 := 0.
+}.
 판[:,1..2] <- 새열.
 판[1,2] <- 7.
 판[0..1,:][0][0] <- 10.
@@ -1776,6 +1793,47 @@
         assert!(matches!(&output.resources["가운데"],RuntimeValue::Tensor(t) if t.shape() == [2,1] && t.elements() == [Fixed64::from_i64(2),Fixed64::from_i64(5)]));
         assert!(matches!(&output.resources["빈판"],RuntimeValue::Tensor(t) if t.shape() == [0,3] && t.elements().is_empty()));
         assert!(matches!(&output.resources["판"],RuntimeValue::Tensor(t) if t.elements() == [10,8,3,4,9,7].map(Fixed64::from_i64)));
+    }
+
+    // Two rejections say how to fix the source instead of naming inner nodes.
+    #[test]
+    fn rejections_of_untyped_unit_lists_and_formula_answers_say_the_fix() {
+        let run = |source: &str| DdnProgram::from_v25_source(source,"fix.ddn")
+            .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()));
+        let error = run("x := 차림[1@m, 2@m].\n(x[0] + 1@m) 보여주기.").err().expect("unit list").to_string();
+        assert!(error.contains("E_TYPE_MISMATCH") && error.contains("`x:(바른수@m)차림`") && !error.contains("가방"), "{error}");
+        for source in [
+            "번 := 2. 답:나눔수 := 0.\n답 <- ((x=번) 수식{x/3}). 답 보여주기.",
+            "번 := 2.\n(((x=번) 수식{x/3}) + 1) 보여주기.",
+        ] {
+            let error = run(source).err().expect(source).to_string();
+            assert!(error.contains("E_TYPE_MISMATCH") && error.contains("`나눔수로`") && !error.contains("owner"), "{source}: {error}");
+        }
+        for valid in [
+            "x:(바른수@m)차림 := 차림[1@m, 2@m].\n(x[0] + 1@m) 보여주기.",
+            "번 := 2. 답:나눔수 := 0.\n답 <- ((x=번) 수식{x/3}) 나눔수로. 답 보여주기.",
+            "번 := 2.\n((((x=번) 수식{x/3}) 나눔수로) + 1) 보여주기.",
+        ] { run(valid).unwrap_or_else(|error|panic!("{valid}: {error}")); }
+    }
+
+    #[test]
+    fn untyped_list_with_mixed_number_kinds_names_both_kinds_without_the_retired_word() {
+        // RD-083: without a declared element kind no common kind is invented.
+        let run = |source: &str| DdnProgram::from_v25_source(source,"list.ddn")
+            .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()));
+        for (source, expected, actual) in [
+            ("ㄱ := 차림[0.5, 1].\nㄱ 보여주기.", "기대=나눔수", "실제=바른수"),
+            ("ㄱ := 차림[1, 0.5].\nㄱ 보여주기.", "기대=바른수", "실제=나눔수"),
+        ] {
+            let error = run(source).err().expect(source).to_string();
+            assert!(error.contains(expected) && error.contains(actual) && error.contains("`ㄱ:(나눔수)차림 := 차림[0.5, 1].`"), "{source}: {error}");
+            assert!(!error.contains("=수"), "{source}: {error}");
+        }
+        let error = run("ㄱ := 차림[\"가\", 1].\nㄱ 보여주기.").err().expect("text").to_string();
+        assert!(error.contains("기대=글") && error.contains("실제=바른수") && !error.contains("(나눔수)차림"), "{error}");
+        for valid in ["ㄱ:(나눔수)차림 := 차림[0.5, 1].\nㄱ 보여주기.", "ㄱ := 차림[0.5, 1.0].\nㄱ 보여주기.", "ㄱ := 차림[1, 2].\nㄱ 보여주기."] {
+            assert!(run(valid).is_ok(), "{valid}");
+        }
     }
 
     #[test]
@@ -1809,27 +1867,174 @@
     }
 
     #[test]
+    fn source_without_statements_says_there_is_nothing_to_run() {
+        for source in ["(ㄱ:바른수) 두배:바른수:셈씨 := { 두배 <- ㄱ * 2. }.\n", "", "// 주석만\n"] {
+            let error = DdnProgram::from_v25_source(source,"empty.ddn")
+                .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()))
+                .err().expect(source).to_string();
+            assert!(error.contains("실행할 문장이 없습니다") && !error.contains("매마디"), "{source:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn power_exponent_fraction_rejection_names_the_integer_conversion() {
+        let run = |source: &str| DdnProgram::from_v25_source(source,"power.ddn")
+            .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()));
+        for invalid in ["(2 ^ (3 ^ 2)) 보여주기.", "(2 ^ 3 ^ 2) 보여주기.", "ㄱ := 3 ^ 2.\n(2 ^ ㄱ) 보여주기.", "(2 ^ (6 / 3)) 보여주기."] {
+            let error = run(invalid).err().expect(invalid).to_string();
+            assert!(error.contains("`2 ^ ((3 ^ 2) 바른수로)`"), "{invalid}: {error}");
+        }
+        for valid in ["(2 ^ ((3 ^ 2) 바른수로)) 보여주기.", "(2 ^ (3 + 2)) 보여주기.", "((2 ^ 3) ^ 2) 보여주기.", "(2 ^ (0 - 1)) 보여주기."] {
+            assert!(run(valid).is_ok(), "{valid}");
+        }
+    }
+
+    // The picture of a madi is the engine's own resource. An exact 나눔수 in a
+    // drawn position must not stop the next madi for want of a source kind.
+    #[test]
+    fn a_shape_at_an_exact_fraction_does_not_stop_the_next_madi() {
+        let hosted=|source:&str|DdnProgram::from_supported_source_profile_with_mode(source,"shape.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25);
+        for (source, shown) in [
+            ("채비 { x:나눔수 := 0. }.\n(매마디)마다 { x <- x + 1/2. x 보여주기. }.\n모양 { 원(x, 0, r=0.2, 색=\"#f59e0b\"). }.", "5/1"),
+            ("채비 { x:나눔수 := 0. }.\n(매마디)마다 { x <- x + 0.5. x 보여주기. }.\n모양 { 원(x, 0, r=0.2, 색=\"#f59e0b\"). }.", "5/1"),
+            ("채비 { 반:나눔수 := 1/5. }.\n(매마디)마다 { 반 보여주기. }.\n모양 { 원(0, 0, r=반, 색=\"#f59e0b\"). }.", "1/5"),
+        ] {
+            let mut defaults=HashMap::new();crate::runtime_surface::seed_bogae_defaults(&mut defaults);
+            let mut runner=DdnRunner::new(hosted(source).unwrap(),DEFAULT_UPDATE_NAME);
+            let mut world=DetNuri::new();
+            let mut last=String::new();
+            for tick in 0..10 {
+                let output=runner.run_update(world.world(),&empty_input(),&defaults).unwrap_or_else(|error|panic!("{source}\nmadi {tick}: {error}"));
+                assert!(output.resources.contains_key(super::BOGAE_DRAWLIST_RESOURCE),"{source}");
+                // Every entry of a drawn item is filed under its own key,
+                // or the saved form of the item is refused when read back.
+                let Some(Value::List(items))=output.resources.get(super::BOGAE_DRAWLIST_RESOURCE) else {panic!("{source}")};
+                for item in items {
+                    let Value::Map(entries)=item else {panic!("{source}")};
+                    assert!(entries.iter().all(|(filed,entry)|*filed==super::map_key_canon(&entry.key)),"{source}");
+                }
+                last=output.display_outputs.last().unwrap().text.clone();
+                world.apply_patch(&output.patch,tick as u64,&mut ddonirang_core::signals::VecSignalSink::default());
+            }
+            assert_eq!(last,shown,"{source}");
+        }
+    }
+
+    // Drawing writes the picture alone. A hook that draws must keep every world
+    // name's stored kind, exactly as the same hook without the drawing does.
+    #[test]
+    fn a_hook_that_draws_stores_what_the_same_hook_stores_without_it() {
+        let shown=|source:&str|{
+            let program=DdnProgram::from_supported_source_profile_with_mode(source,"shape.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25).unwrap();
+            let mut defaults=HashMap::new();crate::runtime_surface::seed_bogae_defaults(&mut defaults);
+            let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);let mut world=DetNuri::new();
+            (0..8).map(|tick|{
+                let output=runner.run_update(world.world(),&empty_input(),&defaults).unwrap_or_else(|error|panic!("{source}\nmadi {tick}: {error}"));
+                world.apply_patch(&output.patch,tick as u64,&mut ddonirang_core::signals::VecSignalSink::default());
+                output.display_outputs.iter().map(|shown|shown.text.clone()).collect::<Vec<_>>()
+            }).collect::<Vec<_>>()
+        };
+        let shape="모양 { 원(x, 0, r=0.2, 색=\"#f59e0b\"). }. ";
+        for (setup,body) in [
+            ("x:나눔수 := 0.","x <- x + 1/2. @x 보여주기."),
+            ("x:나눔수 := 0.","@x <- x + 1/2. x 보여주기."),
+            ("x:나눔수 := 0.","x <- x + 1/2. (x > 1)이면 { @}. x 보여주기."),
+            ("x:나눔수 := 0.","(x < 9)이면 { x <- x + 1/2. @}. x 보여주기."),
+            ("x:나눔수 := 0.","(ㅎ) 차림[1, 2]에 대해 { x <- x + 1/3. @}. x 보여주기."),
+            ("x:나눔수 := 0.","ㄱ := x + 1/4. x <- x + 1/2. @ㄱ 보여주기. x 보여주기."),
+            ("x := 2147483645.","x <- x + 1. @x 보여주기."),
+            ("x := (0 - 2147483646).","x <- x - 1. @x 보여주기."),
+            ("x := 2147483649.","@x <- x - 1. x 보여주기."),
+        ] {
+            let source=|drawn:&str|format!("채비 {{ {setup} }}.\n(매마디)마다 {{ {} }}.",body.replace('@',drawn));
+            assert_eq!(shown(&source(shape)),shown(&source("")),"{setup} {body}");
+        }
+    }
+
+    // A 짝맞춤 whose kinds are written holds an exact 나눔수 like the one written
+    // without kinds, and carries it to the next madi.
+    #[test]
+    fn a_typed_map_holds_an_exact_fraction_across_madis() {
+        let hosted=|source:&str|DdnProgram::from_supported_source_profile_with_mode(source,"typed-map.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25);
+        for (source, shown) in [
+            ("채비 { x:(글, 나눔수)짝맞춤 := (\"가\", 1/2) 짝맞춤. }.\n(매마디)마다 { (x[\"가\"]) 보여주기. }.", "1/2"),
+            ("채비 { x := (\"가\", 1/2) 짝맞춤. }.\n(매마디)마다 { (x[\"가\"]) 보여주기. }.", "1/2"),
+            ("채비 { x:(글, 바른수)짝맞춤 := (\"가\", 2) 짝맞춤. }.\n(매마디)마다 { (x[\"가\"]) 보여주기. }.", "2"),
+        ] {
+            let mut defaults=HashMap::new();crate::runtime_surface::seed_bogae_defaults(&mut defaults);
+            let mut runner=DdnRunner::new(hosted(source).unwrap(),DEFAULT_UPDATE_NAME);
+            let mut world=DetNuri::new();
+            let mut last=String::new();
+            for tick in 0..3 {
+                let output=runner.run_update(world.world(),&empty_input(),&defaults).unwrap_or_else(|error|panic!("{source}\nmadi {tick}: {error}"));
+                last=output.display_outputs.last().unwrap().text.clone();
+                world.apply_patch(&output.patch,tick as u64,&mut ddonirang_core::signals::VecSignalSink::default());
+            }
+            assert_eq!(last,shown,"{source}");
+        }
+        // The kinds still bind: a value of another kind is refused.
+        let wrong="채비 { x:(글, 나눔수)짝맞춤 := (\"가\", \"나\") 짝맞춤. }.\nx 보여주기.";
+        let refused=hosted(wrong).map_err(|error|error.to_string()).and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME)
+            .run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).map(|_|()).map_err(|error|error.to_string()));
+        assert!(refused.is_err(),"{wrong}");
+    }
+
+    #[test]
+    fn tensor_fixed_real_mixing_rejections_name_the_conversion() {
+        // RD-682: the tensor element 셈수 is the fixed-point profile, not the binary64 default.
+        let prefix = "판 := (차림=차림[1,2],원소씨=셈수,모양=(2,)) 텐서로.\nㄴ:셈수 := (2 셈수로).\n";
+        for invalid in [
+            "ㄱ:셈수 := 판[1].",
+            "(판[1] + ㄴ) 보여주기.",
+            "(판[1] == ㄴ) 보여주기.",
+            "(판[1] + 0.5) 보여주기.",
+            "다른판 := (차림=차림[0.1,0.2],원소씨=셈수,모양=(2,)) 텐서로.",
+            "다른판 := (차림=차림[ㄴ,ㄴ],원소씨=셈수,모양=(2,)) 텐서로.",
+            // The old integer entry of 사인 answers in the same fixed-point 셈수.
+            "ㄷ := (1) 사인.\n(ㄷ + ㄴ) 보여주기.",
+            "ㄷ := (1) 사인.\n(ㄷ + 0.5) 보여주기.",
+            "ㄷ:셈수 := (1) 사인.",
+            "ㄷ := 1/3.\nㄷ <- (1) 사인.",
+        ] {
+            let error = DdnProgram::from_v25_source(&format!("{prefix}{invalid}"),"tensor-real.ddn")
+                .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()))
+                .err().expect(invalid).to_string();
+            assert!(error.contains("옛 셈수") && error.contains("`(값) 셈수로`") && error.contains("`1/10`"), "{invalid}: {error}");
+        }
+        // The ordinary 셈수 advice is unchanged and carries no tensor sentence.
+        let error = DdnProgram::from_v25_source("ㄱ:셈수 := 0.5.\nㄱ 보여주기.","real.ddn")
+            .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()))
+            .err().expect("ordinary").to_string();
+        assert!(error.contains("(값 셈수로)를 쓰세요") && !error.contains("옛 셈수"), "{error}");
+        // The named conversion works.
+        for valid in ["(((판[1]) 셈수로) + ㄴ) 보여주기.", "ㄷ := ((1) 사인) 셈수로.\n(ㄷ + ㄴ) 보여주기."] {
+            assert!(DdnProgram::from_v25_source(&format!("{prefix}{valid}"),"tensor-real.ddn")
+                .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new())).is_ok(), "{valid}");
+        }
+    }
+
+    #[test]
     fn pure_scalar_snapshot_rhs_whitelist_and_rollback() {
-        let skipped = format!("값 <- 참 또는 ({}).", vec!["1"; 80].join(" + "));
+        let skipped = format!("값 := 참 또는 ({}).", vec!["1"; 80].join(" + "));
         let skipped_program = DdnProgram::from_v25_source(&skipped, "skipped.ddn").unwrap();
-        let Stmt::Mutate { value, .. } = &skipped_program.root_stmts[0] else { panic!("assignment"); };
+        let (Stmt::Mutate { value, .. } | Stmt::Definition { value, .. }) = &skipped_program.root_stmts[0] else { panic!("assignment"); };
         assert!(!expression_preserves_local_bindings(value), "deep skipped RHS must use full snapshot");
         for (statement, preserves) in [
-            ("값 <- 2.", true),
-            ("값 <- 값 + 1.", true),
-            ("값 <- 1 / 0.", true),
-            ("값 <- 참.", true),
-            ("값 <- 차림[1, 2].", true),
-            ("값 <- 차림[1, 1 / 0].", true),
-            ("값 <- 차림[차림[값, 2], 차림[3]].", true),
-            ("값 <- (첫째:1, 둘째:값).", true),
-            ("값 <- 차림[(차림[1]) 길이].", false),
-            ("값 <- (차림[1]) 길이.", false),
+            ("값 := 2.", true),
+            ("값 := 값 + 1.", true),
+            ("값 := 1 / 0.", true),
+            ("값 := 참.", true),
+            ("값 := 차림[1, 2].", true),
+            ("값 := 차림[1, 1 / 0].", true),
+            ("값 := 차림[차림[값, 2], 차림[3]].", true),
+            ("값 := (첫째:1, 둘째:값).", true),
+            ("값 := 차림[(차림[1]) 길이].", false),
+            ("값 := (차림[1]) 길이.", false),
         ] {
             // Compile each RHS under an actual typed input owner. The private
             // frame assignment below is a defensive evaluator test, not a
             // claim that statically invalid assignments enter a public VM.
-            let rhs=statement.strip_prefix("값 <- ").unwrap().strip_suffix('.').unwrap();
+            let rhs=statement.strip_prefix("값 := ").unwrap().strip_suffix('.').unwrap();
             let source = format!("(값:바른수) 계산:바른수:셈씨 := {{ 임시 := {rhs}. 계산 <- 1. }}.");
             let program = DdnProgram::from_v25_source(&source, "snapshot.ddn").unwrap();
             let seed=program.program.items.iter().map(|TopLevelItem::SeedDef(seed)|seed)
@@ -1866,10 +2071,10 @@
             }
             context.restore_frame_snapshot(&mut locals, &full);
             assert_eq!(format!("{:?}", locals), before);
-            if statement == "값 <- 1 / 0." { assert!(evaluated.is_err()); }
+            if statement == "값 := 1 / 0." { assert!(evaluated.is_err()); }
             let result = context.eval_stmt(&mut locals, stmt);
-            if !matches!(statement, "값 <- 2." | "값 <- 값 + 1."
-                | "값 <- (차림[1]) 길이.") {
+            if !matches!(statement, "값 := 2." | "값 := 값 + 1."
+                | "값 := (차림[1]) 길이.") {
                 assert!(result.is_err(), "failure must not publish: {statement}");
                 assert_eq!(format!("{:?}", locals), before);
             } else {
@@ -1881,13 +2086,13 @@
     #[test]
     fn local_snapshot_proof_is_bounded_and_checks_every_container_child() {
         for (source, expected) in [
-            ("값 <- 차림[1, 차림[2, 3]].".to_string(), true),
-            ("값 <- 차림[1, (차림[2]) 길이].".to_string(), false),
-            ("값 <- (첫째:1, 둘째:((차림[2]) 길이)).".to_string(), false),
-            (format!("값 <- 차림[{}].", vec!["1"; 129].join(",")), false),
+            ("값 := 차림[1, 차림[2, 3]].".to_string(), true),
+            ("값 := 차림[1, (차림[2]) 길이].".to_string(), false),
+            ("값 := (첫째:1, 둘째:((차림[2]) 길이)).".to_string(), false),
+            (format!("값 := 차림[{}].", vec!["1"; 129].join(",")), false),
         ] {
             let program = DdnProgram::from_v25_source(&source, "snapshot-container.ddn").unwrap();
-            let Stmt::Mutate { value, .. } = &program.root_stmts[0] else { panic!("assignment"); };
+            let (Stmt::Mutate { value, .. } | Stmt::Definition { value, .. }) = &program.root_stmts[0] else { panic!("assignment"); };
             assert_eq!(expression_preserves_local_bindings(value), expected, "{source}");
             // A field lookup itself cannot mutate, but must not hide an
             // effectful/deep base expression from the bounded proof.
@@ -1902,11 +2107,11 @@
     fn body_snapshot_proof_keeps_calls_indexed_writes_and_compound_statements() {
         for (source, expected) in [
             ("값 := 차림[1,2].", true),
-            ("값 <- (첫째:1,둘째:2).", true),
-            ("값 <- 1 / 0.", true), // ordinary Err; never a successful abort
-            ("값 <- (차림[1,2]) 길이.", false),
+            ("값 := (첫째:1,둘째:2).", true),
+            ("값 := 1 / 0.", true), // ordinary Err; never a successful abort
+            ("값 := (차림[1,2]) 길이.", false),
             ("값[0] <- 1.", false),
-            ("(참)이면 { 값 <- 1. }.", false),
+            ("(참)이면 { 값 := 1. }.", false),
             ("{ 참 }인 동안 { 멈추기. }.", false),
             ("값 보여주기.", false),
         ] {
@@ -2106,7 +2311,7 @@
     #[test]
     fn a3_p2_local_derived_unit_rebinding_rejects_another_dimension() {
         // A3-P2: actual V25 source through the shared product parser/runtime.
-        let source = "검산:움직씨 := { 면적 <- 2@m * 3@m. 면적 <- 1@s. }.\n() 검산하기.";
+        let source = "검산:움직씨 := { 면적 := 2@m * 3@m. 면적 <- 1@s. }.\n() 검산하기.";
         let program = DdnProgram::from_v25_source(source, "unit-local.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         let error = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new())
@@ -2116,7 +2321,7 @@
 
     #[test]
     fn a3_p2_local_derived_unit_rebinding_keeps_same_dimension() {
-        let source = "검산:움직씨 := { 면적 <- 2@m * 3@m. 면적 <- 4@m * 5@m. 면적 보여주기. }.\n() 검산하기.";
+        let source = "검산:움직씨 := { 면적 := 2@m * 3@m. 면적 <- 4@m * 5@m. 면적 보여주기. }.\n() 검산하기.";
         let program = DdnProgram::from_v25_source(source, "unit-local-same.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
@@ -2268,7 +2473,7 @@
             ("입력키 보여주기. 값 <- 3.", false),
             ("입력키 보여주기. 값 <- 3. { 거짓 }인것 바탕으로(물림) 아니면 { 없음. }", true),
         ] {
-            let source = format!("조치:움직씨 := {{ {body} }} 7 보여주기.");
+            let source = format!("채비 {{ 값 := 0. }}. 조치:움직씨 := {{ {body} }} 7 보여주기.");
             let program = DdnProgram::from_v25_source(&source, "wo09-patch-child.ddn").unwrap();
             let seed = program.functions.values().find(|seed| seed.body.as_ref()
                 .is_some_and(|body| body.stmts.iter().any(|stmt| matches!(stmt, Stmt::Mutate { .. }))))
@@ -2422,6 +2627,107 @@
         }).collect()
     }
 
+    // A fraction written in a 에 따라 branch or a (N마디)마다 body is stored like one
+    // written in an 이면 branch or a (매마디)마다 body.
+    #[test]
+    fn a_fraction_written_in_a_sum_branch_or_an_interval_hook_is_stored() {
+        let sum = "고:고름씨 := { $빔. $수(ㅎ:바른수). }.\n";
+        let plain = |body: &str| format!("{sum}채비 {{ ㄴ:나눔수 := 0. }}.\n(매마디)마다 {{ (1 == 1)이면 {{ {body} }}. }}.");
+        let branch = |body: &str| format!("{sum}채비 {{ ㄴ:나눔수 := 0. }}.\n(매마디)마다 {{ 고.$빔 에 따라 {{ 고.$빔이면 {{ {body} }}. 고.$수(ㅎ)이면 {{ }}. }}. }}.");
+        let interval = |body: &str| format!("{sum}채비 {{ ㄴ:나눔수 := 0. }}.\n(1마디)마다 {{ {body} }}.");
+        for body in ["ㄴ <- 7 / 2.", "ㄴ <- ㄴ + 1/2.", "ㄴ <- 3."] {
+            let expected = answers_over_ticks(&plain(body), "ㄴ");
+            assert_eq!(answers_over_ticks(&branch(body), "ㄴ"), expected, "{body}");
+            assert_eq!(answers_over_ticks(&interval(body), "ㄴ"), expected, "{body}");
+        }
+    }
+
+    // The bodies of 해보고, 해보고 안되면 and 바탕으로 … 아니면 store a fraction the same way.
+    #[test]
+    fn a_fraction_written_in_a_try_or_a_contract_body_is_stored() {
+        let shrink = "(ㅈ:바른수) 줄임:(바른수,글)맺음:셈씨 := { (ㅈ > 3)이면 { 줄임 <- (바른수,글)맺음.$잘됨(값=ㅈ - 2). } 아니면 { 줄임 <- (바른수,글)맺음.$안됨(까닭=\"작음\"). }. }.\n";
+        let around = |open: &str, body: &str| format!("{shrink}채비 {{ ㄴ:나눔수 := 0. }}.\n(매마디)마다 {{ {open} {{ {body} }}. }}.");
+        for body in ["ㄴ <- 7 / 2.", "ㄴ <- ㄴ + 1/2."] {
+            let expected = answers_over_ticks(&around("(1 == 1)이면", body), "ㄴ");
+            for open in ["((ㅈ=9) 줄임) 해보고:", "((ㅈ=1) 줄임) 해보고 안되면", "{ 1 == 2 }인것 바탕으로(알림) 아니면"] {
+                assert_eq!(answers_over_ticks(&around(open, body), "ㄴ"), expected, "{open} {body}");
+            }
+        }
+    }
+
+    // A required block is one more body: a fraction written inside it is stored
+    // like the same write in a branch.
+    #[test]
+    fn a_fraction_written_in_a_required_block_is_stored() {
+        let around = |open: &str, body: &str| format!("채비 {{ ㄴ:나눔수 := 0. }}.\n(매마디)마다 {{ {open} {{ {body} }}. }}.");
+        for body in ["ㄴ <- 7 / 2.", "ㄴ <- ㄴ + 1/2."] {
+            assert_eq!(answers_over_ticks(&around("꼭", body), "ㄴ"), answers_over_ticks(&around("(1 == 1)이면", body), "ㄴ"), "{body}");
+        }
+    }
+
+    // The body that answers an alert writes the world like any other 움직씨 body.
+    #[test]
+    fn v16_a_fraction_written_where_an_alert_is_received_is_stored() {
+        let received = |setup: &str, body: &str| format!("채비 {{ {setup} }}.\n(값:바른수, 몫:나눔수) 물소식:알림씨 := {{ 없음. }}.\n\
+            다솜:임자 := {{ (받은:물소식) 접수:움직씨 {{물소식을 받으면}} := {{ {body} }}. }}.\n\
+            (매마디)마다 {{ (미리)의 ((값=1, 몫=1/3) 물소식) ~> 다솜. }}.");
+        let direct = |setup: &str, body: &str| format!("채비 {{ {setup} }}.\n(매마디)마다 {{ {body} }}.");
+        for (body, same) in [("ㄴ <- ㄴ + 받은.몫.", "ㄴ <- ㄴ + 1/3."), ("ㄴ <- 7 / 2.", "ㄴ <- 7 / 2."),
+            ("(받은.값 == 1)이면 { ㄴ <- ㄴ + 받은.몫. }.", "ㄴ <- ㄴ + 1/3."),
+            ("새몫:나눔수 := 받은.몫. ㄴ <- ㄴ + 새몫.", "ㄴ <- ㄴ + 1/3.")] {
+            let setup = "ㄴ:나눔수 := 0.";
+            assert_eq!(answers_over_ticks(&received(setup, body), "ㄴ"), answers_over_ticks(&direct(setup, same), "ㄴ"), "{body}");
+        }
+        // An integer that outgrows its first storage is the same kind of write.
+        let setup = "ㄴ := 2147483646.";
+        assert_eq!(answers_over_ticks(&received(setup, "ㄴ <- ㄴ + 받은.값."), "ㄴ"), answers_over_ticks(&direct(setup, "ㄴ <- ㄴ + 1."), "ㄴ"));
+        let setup = "ㄴ := 2147483649.";
+        assert_eq!(answers_over_ticks(&received(setup, "ㄴ <- ㄴ - 받은.값. ㄴ <- ㄴ - 0."), "ㄴ"), answers_over_ticks(&direct(setup, "ㄴ <- ㄴ - 1."), "ㄴ"));
+        // Sending an alert does not take the stored kind from any other write.
+        let send = "(미리)의 ((값=1, 몫=1/3) 물소식) ~> 다솜.";
+        let sent = received("ㄴ:나눔수 := 0. ㅅ := 0.", "ㅅ <- ㅅ + 받은.값.").replace(send, &format!("ㄴ <- ㄴ + 1/3. {send}"));
+        assert_eq!(answers_over_ticks(&sent, "ㄴ"), answers_over_ticks(&direct("ㄴ:나눔수 := 0.", "ㄴ <- ㄴ + 1/3."), "ㄴ"));
+        let nested = received("ㄴ:나눔수 := 0. ㅅ := 0.", "ㅅ <- ㅅ + 받은.값.").replace(send, &format!("(1 == 1)이면 {{ ㄴ <- ㄴ + 1/3. {send} }}."));
+        assert_eq!(answers_over_ticks(&nested, "ㄴ"), answers_over_ticks(&direct("ㄴ:나눔수 := 0.", "ㄴ <- ㄴ + 1/3."), "ㄴ"));
+        // The alert's own name is not the world's.
+        let hidden = received("ㄴ:나눔수 := 0. 받은:나눔수 := 1/2.", "ㄴ <- ㄴ + 받은.몫.");
+        assert_eq!(answers_over_ticks(&hidden, "받은"), answers_over_ticks(&direct("받은:나눔수 := 1/2.", "없는일 := 1."), "받은"));
+    }
+
+    // An integer moves to another storage when it passes 2^31, and back. What a
+    // receiving body writes must leave no older copy behind to be read again.
+    #[test]
+    fn v16_an_integer_crossing_its_storage_where_an_alert_is_received_keeps_counting() {
+        let alert = "(값:바른수) 물소식:알림씨 := { 없음. }.\n";
+        let receiver = |name: &str, body: &str| format!("{name}:임자 := {{ (받은:물소식) 접수:움직씨 {{물소식을 받으면}} := {{ {body} }}. }}.\n");
+        let send = |name: &str| format!("(미리)의 ((값=1) 물소식) ~> {name}. ");
+        for start in ["2147483645", "2147483646", "2147483647", "2147483648", "2147483649", "(0 - 2147483647)", "(0 - 2147483648)", "(0 - 2147483650)", "0"] {
+            for (body, same) in [("ㄴ <- ㄴ + 받은.값.", "ㄴ <- ㄴ + 1."), ("ㄴ <- ㄴ - 받은.값.", "ㄴ <- ㄴ - 1."),
+                ("ㄴ <- ㄴ + 받은.값. ㄴ <- ㄴ + 받은.값.", "ㄴ <- ㄴ + 1. ㄴ <- ㄴ + 1."),
+                ("ㄴ <- ㄴ + 3. ㄴ <- ㄴ - 3. ㄴ <- ㄴ + 받은.값.", "ㄴ <- ㄴ + 1."),
+                ("(ㄴ > 2147483647)이면 { ㄴ <- 5. } 아니면 { ㄴ <- 2147483650. }.", "(ㄴ > 2147483647)이면 { ㄴ <- 5. } 아니면 { ㄴ <- 2147483650. }.")] {
+                let setup = format!("채비 {{ ㄴ := {start}. }}.\n");
+                let direct = answers_over_ticks(&format!("{setup}(매마디)마다 {{ {same} }}."), "ㄴ");
+                let once = format!("{setup}{alert}{}(매마디)마다 {{ {}}}.", receiver("다솜", body), send("다솜"));
+                assert_eq!(answers_over_ticks(&once, "ㄴ"), direct, "{once}");
+                let direct = answers_over_ticks(&format!("{setup}(매마디)마다 {{ {same} {same} }}."), "ㄴ");
+                let twice = format!("{setup}{alert}{}(매마디)마다 {{ {}{}}}.", receiver("다솜", body), send("다솜"), send("다솜"));
+                assert_eq!(answers_over_ticks(&twice, "ㄴ"), direct, "{twice}");
+                let mixed = format!("{setup}{alert}{}(매마디)마다 {{ {same} {}}}.", receiver("다솜", body), send("다솜"));
+                assert_eq!(answers_over_ticks(&mixed, "ㄴ"), direct, "{mixed}");
+            }
+        }
+    }
+
+    // A branch value elsewhere in the source does not withdraw the stored kind of
+    // an unrelated name.
+    #[test]
+    fn a_sum_branch_value_leaves_other_names_stored() {
+        let with = "고:고름씨 := { $빔. $수(ㅎ:바른수). }.\n채비 { ㄴ:나눔수 := 0. }.\nㅈ := 고.$빔.\n(매마디)마다 { ㄴ <- ㄴ + 1/2. }.";
+        let without = "채비 { ㄴ:나눔수 := 0. }.\n(매마디)마다 { ㄴ <- ㄴ + 1/2. }.";
+        assert_eq!(answers_over_ticks(with, "ㄴ"), answers_over_ticks(without, "ㄴ"));
+    }
+
     #[test]
     fn the_possessive_particle_reaches_the_only_pin() {
         let define = "(값:바른수) 두배:바른수:셈씨 := { 두배 <- 값 * 2. }.\n";
@@ -2429,6 +2735,34 @@
             "((차림[4, 5])의 첫번째) == ((차림[4, 5]) 첫번째)", "((차림[4, 5])의 마지막) == ((차림[4, 5]) 마지막)"] {
             let source = format!("{define}채비 {{ 답:참거짓 := 거짓. }}.\n(매마디)마다 {{ 답 <- ({truth}). }}.");
             assert_eq!(answers_over_ticks(&source, "답"), vec![Value::Bool(true); 4], "{source}");
+        }
+    }
+
+    #[test]
+    fn callable_writes_across_integer_storage_boundary() {
+        for (start, expected) in [(2147483646, "2147483647"), (2147483647, "2147483648")] {
+            let source = format!("채비 {{ 돈 := {start}. }}. 벌기:움직씨 := {{ 돈 <- 돈 + 1. }}. () 벌기하기. 돈 보여주기.");
+            let program = DdnProgram::from_supported_source_profile_with_mode(
+                &source, "money.ddn", ParseMode::Strict, SupportedSourceProfile::V1CoreV25,
+            ).unwrap();
+            let output = DdnRunner::new(program, DEFAULT_UPDATE_NAME)
+                .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
+            assert_eq!(output.display_outputs.last().unwrap().text, expected);
+        }
+    }
+
+    #[test]
+    fn factor_bit_count_supplies_integer_assignment_and_arithmetic() {
+        for (source, expected) in [
+            ("f := (12) 곱수. ㄱ := 0. ㄱ <- f.분해비트수. ㄱ 보여주기.", "4"),
+            ("f := (12) 곱수. (f.분해비트수 + 1) 보여주기.", "5"),
+        ] {
+            let program = DdnProgram::from_supported_source_profile_with_mode(
+                source, "bits.ddn", ParseMode::Strict, SupportedSourceProfile::V1CoreV25,
+            ).unwrap();
+            let output = DdnRunner::new(program, DEFAULT_UPDATE_NAME)
+                .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
+            assert_eq!(output.display_outputs.last().unwrap().text, expected);
         }
     }
 
@@ -2508,10 +2842,10 @@
     fn wo03_v25_arithmetic_failure_is_not_a_successful_signal() {
         for source in [
             "(1 / 0) 보여주기.",
-            "값 <- (1 / 0). 값 보여주기.",
+            "값 := (1 / 0). 값 보여주기.",
             "값 := (1 / 0). 값 보여주기.",
             "(매마디)마다 { (1 / 0) 보여주기. }.",
-            "(매마디)마다 { 값 <- (1 / 0). 값 보여주기. }.",
+            "(매마디)마다 { 값 := (1 / 0). 값 보여주기. }.",
             "고장:움직씨 := { (1 / 0) 보여주기. } () 고장.",
         ] {
             let program = DdnProgram::from_v25_source(source, "wo03.ddn").expect(source);
@@ -2528,7 +2862,7 @@
             ("거짓 그리고 ((1 / 0) == 0)", false),
             ("참 또는 ((1 / 0) == 0)", true),
         ] {
-            let source = format!("검사값 <- {expression}.");
+            let source = format!("채비 {{ 검사값 := {expression}. }}.");
             let program = DdnProgram::from_v25_source(&source, "wo02.ddn").expect(&source);
             let mut runner = DdnRunner::new(program, "매마디");
             let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).expect(&source);
@@ -2544,7 +2878,7 @@
 
     #[test]
     fn wo02_short_circuit_does_not_publish_rhs_effects() {
-        let source = "부작용:움직씨 := { 99 보여주기. } 검사값 <- (거짓 그리고 (() 부작용)).";
+        let source = "채비 { 검사값 := 참. }. 부작용:움직씨 := { 99 보여주기. } 검사값 <- (거짓 그리고 (() 부작용)).";
         let program = DdnProgram::from_v25_source(source, "wo02.ddn").expect("source");
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).expect("skip effect");
@@ -2554,9 +2888,9 @@
 
     #[test]
     fn wo02_foreach_type_rejection_restores_outer_binding() {
-        let rejected="항목 <- \"바깥\". (항목) (1, 2) 차림에 대해 { 항목 <- \"가\". }.";
+        let rejected="항목 := \"바깥\". (항목) (1, 2) 차림에 대해 { 항목 <- \"가\". }.";
         assert!(DdnProgram::from_v25_source(rejected,"wo02-static.ddn").is_err(),"authored type conflict must still reject");
-        let source = "항목 <- \"바깥\". 자료 <- 차림[\"안\",\"둘\"]. (항목) 자료에 대해 { 항목 <- \"가\". }.";
+        let source = "항목 := \"바깥\". 자료 := 차림[\"안\",\"둘\"]. (항목) 자료에 대해 { 항목 <- \"가\". }.";
         let program = DdnProgram::from_v25_source(source, "wo02.ddn").expect("source");
         let world = NuriWorld::new();
         let defaults = HashMap::new();
@@ -2577,7 +2911,8 @@
     fn wo02_internal_call_ast_uses_short_circuit_without_new_surface() {
         for (op, expected) in [("그리고", false), ("또는", true)] {
             let literal = if expected { "참" } else { "거짓" };
-            let source = format!("검사값 <- {literal} {op} ((1 / 0) == 0).");
+            let first = if expected { "거짓" } else { "참" };
+            let source = format!("채비 {{ 검사값 := {first}. }}. 검사값 <- {literal} {op} ((1 / 0) == 0).");
             let mut program = DdnProgram::from_v25_source(&source, "wo02.ddn").expect("infix source");
             let mut infix_runner = DdnRunner::new(program.clone(), "매마디");
             infix_runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).expect("infix run");
@@ -2610,8 +2945,7 @@
 
     #[test]
     fn wo02_inferred_local_and_first_binding_types_are_fixed() {
-        for body in ["값 := 1. 값 <- \"가\".", "값 <- 1. 값 <- \"가\"."] {
-            let source = format!("검산:움직씨 := {{ {body} }}");
+        for source in ["검산:움직씨 := { 값 := 1. 값 <- \"가\". }", "채비 { 값 := 0. }. 검산:움직씨 := { 값 <- 1. 값 <- \"가\". }"] {
             let program = DdnProgram::from_v25_source(&source, "wo02.ddn").expect(&source);
             let mut runner = DdnRunner::new(program, "검산");
             let error = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).err().expect("reject different type");
@@ -2622,15 +2956,15 @@
     #[test]
     fn wo03_list_lookup_is_zero_based_and_preserves_absence() {
         for (index, present) in [(0, true), (1, true), (2, false), (-1, false)] {
-            let source = format!("목록 <- (10, 20) 차림. p <- ((목록, {index}) 찾기) 있는가.");
+            let source = format!("채비 {{ 목록 := (10, 20) 차림. p := ((목록, {index}) 찾기) 있는가. }}.");
             let program = DdnProgram::from_v25_source(&source, "wo03.ddn").expect("parse");
             let output = DdnRunner::new(program, "매마디")
                 .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).expect("lookup");
             assert!(matches!(output.resources.get("p"), Some(RuntimeValue::Bool(value)) if *value == present));
         }
         for source in [
-            "목록 <- (10, 20) 차림. (목록, 0.5) 찾기 보여주기.",
-            "목록 <- (없음, 20) 차림. (목록, 0) 찾기 보여주기.",
+            "목록 := (10, 20) 차림. (목록, 0.5) 찾기 보여주기.",
+            "목록 := (없음, 20) 차림. (목록, 0) 찾기 보여주기.",
         ] {
             let program = DdnProgram::from_v25_source(source, "wo03.ddn").expect("parse");
             assert!(DdnRunner::new(program, "매마디")
@@ -2651,7 +2985,7 @@
 
     #[test]
     fn wo03_text_lookup_never_substitutes_codepoints_or_legacy_substring() {
-        let source = "글값 <- \"앞e\u{301}👍🏽\". ((글값, 1) 찾기) 보여주기. ((글값, 2) 찾기) 보여주기. (((글값, 3) 찾기) 없는가) 보여주기. (((글값, -1) 찾기) 없는가) 보여주기.";
+        let source = "글값 := \"앞e\u{301}👍🏽\". ((글값, 1) 찾기) 보여주기. ((글값, 2) 찾기) 보여주기. (((글값, 3) 찾기) 없는가) 보여주기. (((글값, -1) 찾기) 없는가) 보여주기.";
         let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
             source, "wo03.ddn", Some(1), Some("v1-core-v25"),
         ).expect("exact grapheme or absence");
@@ -2669,13 +3003,13 @@
     #[test]
     fn wo02_stored_none_lookup_fails_closed_but_missing_key_remains_absent() {
         for function in ["찾기", "짝맞춤.값"] {
-            let source = format!("m <- (\"a\", 없음) 짝맞춤. p <- ((m, \"a\") {function}) 있는가.");
+            let source = format!("채비 {{ m := (\"a\", 없음) 짝맞춤. p := ((m, \"a\") {function}) 있는가. }}.");
             let program = DdnProgram::from_v25_source(&source, "wo02.ddn").expect(&source);
             let mut runner = DdnRunner::new(program, "매마디");
             let error = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).err().expect("stored None must not become absent");
             assert!(error.to_string().contains("E_RUNTIME_NESTED_OPTIONAL_UNSUPPORTED"), "{error}");
         }
-        let source = "m <- (\"a\", 없음) 짝맞춤. p <- ((m, \"zz\") 찾기) 있는가.";
+        let source = "채비 { m := (\"a\", 없음) 짝맞춤. p := ((m, \"zz\") 찾기) 있는가. }.";
         let program = DdnProgram::from_v25_source(source, "wo02.ddn").expect("parse");
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).expect("missing key");
@@ -2710,11 +3044,12 @@
 
     #[test]
     fn v25_root_binding_rebinding_executes_without_a_synthetic_callable() {
-        let source = "값 <- 0.\n값 <- 값 + 1.\n값 보여주기.\n";
+        let source = "채비 { 값 := 0. }.\n값 <- 값 + 1.\n값 보여주기.\n";
         let program = DdnProgram::from_v25_source(source, "root_binding.ddn")
             .expect("V25 root program parses");
         assert!(program.has_root_program());
-        assert!(program.functions.is_empty());
+        // 채비가 있으면 마디 움직씨 `매마디`와 그 활용 꼴만 생긴다. 그 밖의 부를 것은 없다.
+        assert!(program.functions.keys().all(|name| name.starts_with("매마디")), "{:?}", program.functions.keys().collect::<Vec<_>>());
 
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner
@@ -2792,7 +3127,7 @@
 
     #[test]
     fn alpha2_collection_search_compares_nested_coordinates() {
-        let source = "칸들 <- 차림[차림[0, 1], 차림[2, 3]]. ((칸들, 차림[2, 3]) 들어있나) 보여주기. ((칸들, 차림[2, 3]) 찾아보기) 보여주기. ((칸들, 차림[3, 2]) 들어있나) 보여주기. ((칸들, 차림[3, 2]) 찾아보기) 보여주기.";
+        let source = "칸들 := 차림[차림[0, 1], 차림[2, 3]]. ((칸들, 차림[2, 3]) 들어있나) 보여주기. ((칸들, 차림[2, 3]) 찾아보기) 보여주기. ((칸들, 차림[3, 2]) 들어있나) 보여주기. ((칸들, 차림[3, 2]) 찾아보기) 보여주기.";
         let program = DdnProgram::from_v25_source(source, "alpha2_coordinate_search.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
@@ -2881,7 +3216,7 @@
 
     #[test]
     fn alpha2_exact_equality_uses_official_source_operators() {
-        let source = "판 <- 차림[차림[1, 2], 차림[3, 4]]. (판 == 판) 보여주기. (판 != 차림[차림[1, 2], 차림[4, 3]]) 보여주기.";
+        let source = "판 := 차림[차림[1, 2], 차림[3, 4]]. (판 == 판) 보여주기. (판 != 차림[차림[1, 2], 차림[4, 3]]) 보여주기.";
         let program = DdnProgram::from_v25_source(source, "alpha2_equality.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
@@ -2896,7 +3231,7 @@
 
     #[test]
     fn alpha2_scene_elements_append_without_comparison_but_equality_rejects() {
-        let prefix = "() 원그림:장면값:셈씨 := { 원 <- (중심=차림[0,0],반지름=1) 표준장면.원. 요소들 <- 차림[원]. 요소들 <- (요소들,원) 추가. 원그림 <- (요소들=요소들,가로범위=차림[-2,2],세로범위=차림[-2,2]) 표준장면.평면. }. 장면 := () 원그림.";
+        let prefix = "() 원그림:장면값:셈씨 := { 원 := (중심=차림[0,0],반지름=1) 표준장면.원. 요소들 := 차림[원]. 요소들 <- (요소들,원) 추가. 원그림 <- (요소들=요소들,가로범위=차림[-2,2],세로범위=차림[-2,2]) 표준장면.평면. }. 장면 := () 원그림.";
         let program = DdnProgram::from_v25_source(prefix, "scene_append.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
@@ -2917,7 +3252,7 @@
 
     #[test]
     fn alpha2_nested_selection_rebuilds_only_the_named_root() {
-        let source = "판 <- 차림[차림[0, 0], 차림[0, 0]]. 이전 <- 판. 행 <- 1. 열 <- 0. 판[행][열] <- 7. (이전[1][0]) 보여주기. (판[1][0]) 보여주기. (판[0][0]) 보여주기.";
+        let source = "판 := 차림[차림[0, 0], 차림[0, 0]]. 이전 := 판. 행 := 1. 열 := 0. 판[행][열] <- 7. (이전[1][0]) 보여주기. (판[1][0]) 보여주기. (판[0][0]) 보여주기.";
         let program = DdnProgram::from_v25_source(source, "alpha2_nested_write.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         let output = runner.run_update(&NuriWorld::new(), &empty_input(), &HashMap::new()).unwrap();
@@ -2957,51 +3292,51 @@
 "#,"E_SUM"),
 ("vc08_unknown.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$미지.
+값 := 선택.$미지.
 }
 "#,"E_SUM_BRANCH_UNKNOWN"),
 ("vc08_match_duplicate.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$예. 값에 따라 { 선택.$예이면 { }. 선택.$예이면 { }. 아니면 { }. }.
+값 := 선택.$예. 값에 따라 { 선택.$예이면 { }. 선택.$예이면 { }. 아니면 { }. }.
 }
 "#,"E_SUM_MATCH_BRANCH_DUPLICATE"),
 ("vc08_nonexhaustive.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$예. 값에 따라 { 선택.$예이면 { }. }.
+값 := 선택.$예. 값에 따라 { 선택.$예이면 { }. }.
 }
 "#,"E_SUM_MATCH_EXHAUSTIVE_REQUIRED"),
 ("vc08_duplicate_default.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$예. 값에 따라 { 선택.$예이면 { }. 아니면 { }. 아니면 { }. }.
+값 := 선택.$예. 값에 따라 { 선택.$예이면 { }. 아니면 { }. 아니면 { }. }.
 }
 "#,"E_SUM_MATCH"),
 ("vc08_nontrailing.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$예. 값에 따라 { 아니면 { }. 선택.$예이면 { }. }.
+값 := 선택.$예. 값에 따라 { 아니면 { }. 선택.$예이면 { }. }.
 }
 "#,"E_SUM_MATCH"),
 ("vc08_nonsum.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 3. 값에 따라 { 선택.$예이면 { }. 아니면 { }. }.
+값 := 3. 값에 따라 { 선택.$예이면 { }. 아니면 { }. }.
 }
 "#,"E_SUM_MATCH_SUBJECT_TYPE"),
 ("vc08_crossowner.ddn",r#"매마디:움직씨 := {
-첫째:고름씨 := { $예. }. 둘째:고름씨 := { $예. }. 값 <- 첫째.$예. 값에 따라 { 둘째.$예이면 { "금지" 보여주기. }. 아니면 { "금지" 보여주기. }. }.
+첫째:고름씨 := { $예. }. 둘째:고름씨 := { $예. }. 값 := 첫째.$예. 값에 따라 { 둘째.$예이면 { "금지" 보여주기. }. 아니면 { "금지" 보여주기. }. }.
 }
 "#,"E_SUM_MATCH_OWNER_MISMATCH"),
 ("vc08_payload_type.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$수(값="글").
+값 := 선택.$수(값="글").
 }
 "#,"E_RUNTIME_TYPE_MISMATCH"),
 ("vc08_bare.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- $예.
+값 := $예.
 }
 "#,"E_SUM_BRANCH_OWNER_REQUIRED"),
 ("vc08_split.ddn",r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$ 예.
+값 := 선택.$ 예.
 }
 "#,"$")]{
             let error=crate::runtime_surface::run_summary_from_supported_source_profile(source,name,Some(1),Some("v1-core-v25")).err().expect("original invalid owned category must reject without a summary");
@@ -3013,9 +3348,9 @@
     fn vc13_sum_payload_and_match_failures_preserve_the_world(){
         let source=r#"매마디:움직씨 := {
 선택:고름씨 := { $수(받은값:바른수). }.
-진행 <- 1. "게시 금지" 보여주기.
-값 <- 선택.$수(받은값=3).
-값에 따라 { 선택.$수(받은값)이면 { 목록 <- 차림[1]. 위치 <- 2. (목록[위치]) 보여주기. }. }.
+진행 := 1. "게시 금지" 보여주기.
+값 := 선택.$수(받은값=3).
+값에 따라 { 선택.$수(받은값)이면 { 목록 := 차림[1]. 위치 := 2. (목록[위치]) 보여주기. }. }.
 }"#;
         let program=DdnProgram::from_v25_source(source,"sum-atomic.ddn").unwrap();
         let mut runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
@@ -3042,13 +3377,13 @@
 목록꼴:고름씨 := { $빔. $붙임(꼬리:목록꼴). }.
 (되부름=$짜임(기준=앞)) 두고
 (앞:목록꼴~을)
-길이다{길이기}:바른수:셈씨 := {
+길이다{길이}:바른수:셈씨 := {
     앞에 따라 {
         목록꼴.$빔이면 { 길이다 <- 0. }.
         목록꼴.$붙임(꼬리)이면 { 길이다 <- 1 + ((앞=꼬리) 길이기). }.
     }.
 }.
-자료 <- 목록꼴.$붙임(꼬리=목록꼴.$붙임(꼬리=목록꼴.$빔)).
+자료 := 목록꼴.$붙임(꼬리=목록꼴.$붙임(꼬리=목록꼴.$빔)).
 ((앞=자료) 길이기) 보여주기.
 "#;
         let product = DdnProgram::from_v25_source(source, "structural-recursion.ddn").unwrap();
@@ -3085,6 +3420,18 @@
     }
 
     #[test]
+    fn a_sum_value_in_setup_is_refused_with_a_way_to_keep_it() {
+        for setup in ["x := 결.$켬.", "x:결 := 결.$켬.", "x := 차림[결.$켬]."] {
+            let source = format!("결:고름씨 := {{ $켬. $끔. }}.\n채비 {{ {setup} }}.\n(매마디)마다 {{ x 보여주기. }}.");
+            let error = crate::runtime_surface::run_summary_from_supported_source_profile(&source, "setup-sum.ddn", Some(1), Some("v1-core-v25")).unwrap_err();
+            assert!(error.contains("`채비`의 이름에 담을 수 없습니다") && error.contains("글로 바꿔 담으세요"), "{error}");
+        }
+        let kept = "채비 { x := 참. }.\n(매마디)마다 { x 보여주기. x <- 거짓. }.";
+        let summary = crate::runtime_surface::run_summary_from_supported_source_profile(kept, "setup-truth.ddn", Some(2), Some("v1-core-v25")).unwrap();
+        assert_eq!(summary["output_display"]["texts"], serde_json::json!(["참", "거짓"]));
+    }
+
+    #[test]
     fn vc13_sum_deep_payload_uses_existing_heap_owners(){
         std::thread::Builder::new().stack_size(128*1024).spawn(||{
             let mut value=Value::Bool(true);
@@ -3100,15 +3447,15 @@
     fn vc13_sum_value_generation_and_current_match_execute_shared_frontdoor(){
         for (source,expected) in [(r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$수(값=3). 값 보여주기.
+값 := 선택.$수(값=3). 값 보여주기.
 }
 "#,vec!["선택.$수(3)"]),(r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(내용:바른수). }.
-값 <- 선택.$수(내용=3). 값에 따라 { 선택.$예이면 { "예" 보여주기. }. 선택.$수(내용)이면 { 내용 보여주기. }. }.
+값 := 선택.$수(내용=3). 값에 따라 { 선택.$예이면 { "예" 보여주기. }. 선택.$수(내용)이면 { 내용 보여주기. }. }.
 }
 "#,vec!["3"]),(r#"매마디:움직씨 := {
 선택:고름씨 := { $예. $수(값:바른수). }.
-값 <- 선택.$수(값=3). 값에 따라 { 선택.$예이면 { "예" 보여주기. }. 아니면 { "기본" 보여주기. }. }.
+값 := 선택.$수(값=3). 값에 따라 { 선택.$예이면 { "예" 보여주기. }. 아니면 { "기본" 보여주기. }. }.
 }
 "#,vec!["기본"])]{
             let summary=crate::runtime_surface::run_summary_from_supported_source_profile(source,"sum-category.ddn",Some(1),Some("v1-core-v25")).expect("approved owned branch source executes");
@@ -3118,7 +3465,7 @@
     #[test]
     fn beta1_target_owned_selection_map_read_and_persistent_nested_update() {
         // RD-353/355: strict selection, immutable replacement, retained alias.
-        let source = "자료 <- (\"행\", 차림[2, 3]) 짝맞춤. 이전 <- 자료. 자료[\"행\"][1] <- 7. (이전[\"행\"][1]) 보여주기. (자료[\"행\"][1]) 보여주기.";
+        let source = "자료 := (\"행\", 차림[2, 3]) 짝맞춤. 이전 := 자료. 자료[\"행\"][1] <- 7. (이전[\"행\"][1]) 보여주기. (자료[\"행\"][1]) 보여주기.";
         let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
             source, "map-selection.ddn", Some(1), Some("v1-core-v25"),
         ).expect("typed map selection runs through the product frontdoor");
@@ -3127,7 +3474,7 @@
 
     #[test]
     fn beta1_list_range_runtime_bounds_are_half_open_and_replacement_is_persistent() {
-        let source = "자료 <- 차림[10,20,30,40]. 처음 <- 1. 끝 <- 3. 이전 <- 자료. 조각 <- 자료[처음..끝]. 자료[처음..끝] <- 차림[7,8]. 조각 보여주기. 이전 보여주기. 자료 보여주기. (자료[4..4]) 보여주기. 자료[4..4] <- 자료[0..0]. 자료 보여주기.";
+        let source = "자료 := 차림[10,20,30,40]. 처음 := 1. 끝 := 3. 이전 := 자료. 조각 := 자료[처음..끝]. 자료[처음..끝] <- 차림[7,8]. 조각 보여주기. 이전 보여주기. 자료 보여주기. (자료[4..4]) 보여주기. 자료[4..4] <- 자료[0..0]. 자료 보여주기.";
         let summary=crate::runtime_surface::run_summary_from_supported_source_profile(
             source,"list-range.ddn",Some(1),Some("v1-core-v25"),
         ).expect("runtime list bounds and exact replacement through product frontdoor");
@@ -3141,7 +3488,7 @@
         let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(source, "range-root.ddn", Some(1), Some("v1-core-v25"));
         for source in [
             "(하나) (1..=(9) 제곱근)에 대해 { 하나 보여주기. }.",
-            "끝 <- (9) 제곱근. (하나) ((1) 제곱근..=끝)에 대해 { 하나 보여주기. }.",
+            "끝 := (9) 제곱근. (하나) ((1) 제곱근..=끝)에 대해 { 하나 보여주기. }.",
             "(하나) (1..(16) 제곱근)에 대해 { 하나 보여주기. }.",
         ] {
             let root = run(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
@@ -3155,13 +3502,13 @@
     fn beta1_list_range_rejects_overflow_reversed_and_size_changing_replacement() {
         for (operation,code) in [
             ("(자료[1..5]) 보여주기.","E_SELECTION_RANGE_BOUNDS"),
-            ("처음 <- 3. 끝 <- 1. (자료[처음..끝]) 보여주기.","E_SELECTION_RANGE_BOUNDS"),
+            ("처음 := 3. 끝 := 1. (자료[처음..끝]) 보여주기.","E_SELECTION_RANGE_BOUNDS"),
             ("자료[1..3] <- 차림[7].","E_SELECTION_RANGE_REPLACEMENT"),
             ("자료[1..3] <- 차림[7,8,9].","E_SELECTION_RANGE_REPLACEMENT"),
             ("자료[1..3] <- 7.","E_SELECTION_RANGE_REPLACEMENT"),
             ("자료[4..4] <- 차림[7].","E_SELECTION_RANGE_REPLACEMENT"),
         ] {
-            let source=format!("자료 <- 차림[10,20,30,40]. {operation}");
+            let source=format!("자료 := 차림[10,20,30,40]. {operation}");
             let error=crate::runtime_surface::run_summary_from_supported_source_profile(
                 &source,"list-range-invalid.ddn",Some(1),Some("v1-core-v25"),
             ).err().expect("invalid range must reject without publishing a summary");
@@ -3171,12 +3518,12 @@
 
     #[test]
     fn beta1_list_range_nested_root_rebuild_keeps_alias_and_tensor_static_contract() {
-        let source="자료 <- (\"행\",차림[10,20,30]) 짝맞춤. 이전 <- 자료. 처음 <- 1. 끝 <- 3. 자료[\"행\"][처음..끝] <- 차림[7,8]. (이전[\"행\"]) 보여주기. (자료[\"행\"]) 보여주기.";
+        let source="자료 := (\"행\",차림[10,20,30]) 짝맞춤. 이전 := 자료. 처음 := 1. 끝 := 3. 자료[\"행\"][처음..끝] <- 차림[7,8]. (이전[\"행\"]) 보여주기. (자료[\"행\"]) 보여주기.";
         let summary=crate::runtime_surface::run_summary_from_supported_source_profile(
             source,"nested-range.ddn",Some(1),Some("v1-core-v25"),
         ).unwrap();
         assert_eq!(summary["output_display"]["texts"],serde_json::json!(["차림[10, 20, 30]","차림[10, 7, 8]"]));
-        let tensor="판 <- (차림=차림[10,20,30],원소씨=셈수,모양=(3,)) 텐서로. 처음 <- 0. 끝 <- 2. (판[처음..끝]) 보여주기.";
+        let tensor="판 := (차림=차림[10,20,30],원소씨=셈수,모양=(3,)) 텐서로. 처음 := 0. 끝 := 2. (판[처음..끝]) 보여주기.";
         let error=crate::runtime_surface::run_summary_from_supported_source_profile(
             tensor,"tensor-dynamic-range.ddn",Some(1),Some("v1-core-v25"),
         ).err().expect("runtime list allowance cannot relax RD388 Tensor bounds");
@@ -3187,7 +3534,7 @@
     fn beta1_target_owned_selection_rejects_missing_without_insertion() {
         for operation in ["(자료[\"없음\"]) 보여주기.", "자료[\"없음\"] <- 7.",
             "자료[\"행\"][\"없음\"] <- 7."] {
-            let source = format!("자료 <- (\"행\", (\"칸\", 2) 짝맞춤) 짝맞춤. {operation}");
+            let source = format!("자료 := (\"행\", (\"칸\", 2) 짝맞춤) 짝맞춤. {operation}");
             let program = DdnProgram::from_v25_source(&source, "map-missing.ddn").unwrap();
             let mut runner = DdnRunner::new(program, "매마디");
             let before = NuriWorld::new();
@@ -3223,7 +3570,7 @@
     #[test]
     fn work_cost_associative_keys_charge_the_canonical_size_on_lookup() {
         let utf8_visits = |key: &str, lookup: bool| {
-            let mut source = format!("자료 <- (\"{key}\", 차림[1,2]) 짝맞춤.");
+            let mut source = format!("자료 := (\"{key}\", 차림[1,2]) 짝맞춤.");
             if lookup {
                 source.push_str(&format!(" ((자료, \"{key}\") 짝맞춤.값) 보여주기."));
             }
@@ -3244,7 +3591,7 @@
 
     #[test]
     fn beta1_target_owned_selection_does_not_change_optional_map_provider() {
-        let source = "자료 <- (\"칸\", 2) 짝맞춤. (((자료, \"없음\") 짝맞춤.값) 없는가) 보여주기. 자료 <- (자료, \"새칸\", 7) 짝맞춤.바꾼값. (자료[\"새칸\"]) 보여주기.";
+        let source = "자료 := (\"칸\", 2) 짝맞춤. (((자료, \"없음\") 짝맞춤.값) 없는가) 보여주기. 자료 <- (자료, \"새칸\", 7) 짝맞춤.바꾼값. (자료[\"새칸\"]) 보여주기.";
         let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
             source, "map-provider.ddn", Some(1), Some("v1-core-v25"),
         ).expect("explicit existing provider remains independent of strict selection");
@@ -3262,7 +3609,7 @@
             ("e\u{301}끝", "e\u{301}"), // 글 값의 결합문자 bytes를 바꾸지 않는다.
             ("가끝", "가"),
         ] {
-            let source = format!("글값 <- \"{text}\". 위치 <- 0. (글값[위치]) 보여주기. (글값[1]) 보여주기.");
+            let source = format!("글값 := \"{text}\". 위치 := 0. (글값[위치]) 보여주기. (글값[1]) 보여주기.");
             let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
                 &source, "text-selection.ddn", Some(1), Some("v1-core-v25"),
             ).expect("글 선택은 확장 글자 경계를 사용해야 한다");
@@ -3273,10 +3620,10 @@
     #[test]
     fn beta1_target_owned_selection_text_rejects_invalid_positions() {
         for source in [
-            "글값 <- \"👨‍👩‍👧‍👦\". (글값[1]) 보여주기.",
-            "글값 <- \"\". (글값[0]) 보여주기.",
-            "글값 <- \"가\". 위치 <- -1. (글값[위치]) 보여주기.",
-            "글값 <- \"가\". 위치 <- 0.5. (글값[위치]) 보여주기.",
+            "글값 := \"👨‍👩‍👧‍👦\". (글값[1]) 보여주기.",
+            "글값 := \"\". (글값[0]) 보여주기.",
+            "글값 := \"가\". 위치 := -1. (글값[위치]) 보여주기.",
+            "글값 := \"가\". 위치 := 0.5. (글값[위치]) 보여주기.",
         ] {
             let error = crate::runtime_surface::run_summary_from_supported_source_profile(
                 source, "text-selection-bad.ddn", Some(1), Some("v1-core-v25"),
@@ -3288,7 +3635,7 @@
     #[test]
     fn beta1_text_selection_replacement_preserves_graphemes_and_immutable_alias() {
         for value in ["👨‍👩‍👧‍👦", "👍🏽", "🇰🇷", "e\u{301}"] {
-            let source=format!("원본 <- \"앞가끝\". 글값 <- 원본. 글값[1] <- \"{value}\". 원본 보여주기. 글값 보여주기. (글값[1]) 보여주기.");
+            let source=format!("원본 := \"앞가끝\". 글값 := 원본. 글값[1] <- \"{value}\". 원본 보여주기. 글값 보여주기. (글값[1]) 보여주기.");
             let summary=crate::runtime_surface::run_summary_from_supported_source_profile(
                 &source,"text-replacement.ddn",Some(1),Some("v1-core-v25")).unwrap();
             assert_eq!(summary["output_display"]["texts"],serde_json::json!(["앞가끝",format!("앞{value}끝"),value]));
@@ -3298,10 +3645,10 @@
     #[test]
     fn beta1_text_selection_replacement_rejects_insert_delete_and_neighbour_merge() {
         for (source,code) in [
-            ("글값 <- \"앞가끝\". 글값[1] <- \"\".","E_SELECTION_TEXT_REPLACEMENT"),
-            ("글값 <- \"앞가끝\". 글값[1] <- \"두글\".","E_SELECTION_TEXT_REPLACEMENT"),
-            ("글값 <- \"앞가끝\". 글값[3] <- \"나\".","E_SELECTION_TEXT_BOUNDS"),
-            ("글값 <- \"ab\". 글값[1] <- \"\u{301}\".","E_SELECTION_TEXT_REPLACEMENT"),
+            ("글값 := \"앞가끝\". 글값[1] <- \"\".","E_SELECTION_TEXT_REPLACEMENT"),
+            ("글값 := \"앞가끝\". 글값[1] <- \"두글\".","E_SELECTION_TEXT_REPLACEMENT"),
+            ("글값 := \"앞가끝\". 글값[3] <- \"나\".","E_SELECTION_TEXT_BOUNDS"),
+            ("글값 := \"ab\". 글값[1] <- \"\u{301}\".","E_SELECTION_TEXT_REPLACEMENT"),
         ] {
             let error=crate::runtime_surface::run_summary_from_supported_source_profile(
                 source,"text-replacement-bad.ddn",Some(1),Some("v1-core-v25")).err().expect("replacement must reject");
@@ -3316,7 +3663,7 @@
         // runtime bounds checks are tested independently of static rejection.
         for (indices, index) in [("[쪽][0]",2),("[0][쪽]",2),
                                  ("[쪽][0]",-1),("[0][쪽]",-1)] {
-            let source = format!("쪽 <- 0. 판 <- 차림[차림[\"가\",\"나\"],차림[\"다\",\"라\"]]. 판{indices} <- \"새\".");
+            let source = format!("채비 {{ 쪽 := 0. 판 := 차림[차림[\"\",\"\"],차림[\"\",\"\"]]. }}. 쪽 <- 0. 판 <- 차림[차림[\"가\",\"나\"],차림[\"다\",\"라\"]]. 판{indices} <- \"새\".");
             let program = DdnProgram::from_v25_source(&source, "alpha2_nested_bounds.ddn").unwrap();
             let runner = DdnRunner::new(program, "매마디");
             let world=NuriWorld::new();let defaults=HashMap::new();
@@ -3341,7 +3688,7 @@
         // Original invalid raw sources must still fail without publication;
         // static rejection is not misreported as runtime execution evidence.
         for indices in ["[2][0]","[0][2]","[-1][0]","[0][-1]"] {
-            let source=format!("판 <- 차림[차림[0, 0], 차림[0, 0]]. 판{indices} <- 7.");
+            let source=format!("판 := 차림[차림[0, 0], 차림[0, 0]]. 판{indices} <- 7.");
             let world=NuriWorld::new();let before=format!("{world:?}");
             let rejected=DdnProgram::from_v25_source(&source,"negative-literal.ddn")
                 .and_then(|program|DdnRunner::new(program,"매마디").run_update(&world,&empty_input(),&HashMap::new()));
@@ -3538,7 +3885,7 @@
 
     #[test]
     fn v25_root_rebinding_type_mismatch_fails_before_any_run_output_is_published() {
-        let source = "값 <- 0.\n값 <- \"글\".\n값 보여주기.\n";
+        let source = "채비 { 값 := 0. }.\n값 <- \"글\".\n값 보여주기.\n";
         let program = DdnProgram::from_v25_source(source, "root_binding_type_mismatch.ddn")
             .expect("V25 root program parses");
         let mut runner = DdnRunner::new(program, "매마디");
@@ -3546,12 +3893,12 @@
             Ok(_) => panic!("root rebinding type mismatch must fail closed"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains("E_ROOT_BINDING_TYPE_MISMATCH"));
+        assert!(error.to_string().contains("E_RUNTIME_TYPE_MISMATCH"), "{error}");
     }
 
     #[test]
     fn pg_cli_text_and_number_addition_fails_typed_before_output_publication() {
-        let source = "점수 <- 7.\n\"점수: \" + 점수 보여주기.\n";
+        let source = "점수 := 7.\n\"점수: \" + 점수 보여주기.\n";
         let world = NuriWorld::new();
         let before=world.state_hash();
         // Known operand kinds now fail at source admission, before creating
@@ -3568,7 +3915,7 @@
 
     #[test]
     fn pg_cli_text_addition_uses_the_existing_glro_conversion_owner() {
-        let source = "점수 <- 7.\n\"점수: \" + (점수) 글로 보여주기.\n";
+        let source = "점수 := 7.\n\"점수: \" + (점수) 글로 보여주기.\n";
         let program = DdnProgram::from_v25_source(source, "pg_cli_explicit_text_conversion.ddn")
             .expect("the explicit current conversion surface parses");
         let mut runner = DdnRunner::new(program, "매마디");
@@ -3637,7 +3984,7 @@
     #[test]
     fn pg_cli_collection_constructor_type_failure_has_no_output_publication() {
         let source = r#"검산:움직씨 := {
-    목록 <- 차림[1, "글"].
+    목록 := 차림[1, "글"].
     목록 보여주기.
 }
 "#;
@@ -5061,11 +5408,11 @@
         let source = r#"
 (값:바른수) 지역계산:바른수:셈씨 := {
     값 <- 값 + 1.
-    임시 <- 20.
+    임시 := 20.
     임시 <- 임시 + 1.
     지역계산 <- 값 + 임시.
 }.
-(시작)할때 { 값 <- 100. 임시 <- 300. }.
+채비 { 값 := 100. 임시 := 300. 결과 := 0. }.
 (매마디)마다 { 결과 <- (값=2) 지역계산. }.
 "#;
         let program = DdnProgram::from_v25_source(source, "pure_local_resource.ddn").expect("parse");
@@ -5086,8 +5433,8 @@
     #[test]
     fn v25_resultless_pure_callable_bindings_remain_local() {
         let source = r#"
-(값:바른수) 지역계산:셈씨 := { 값 <- 값 + 1. 임시 <- 20. }.
-(시작)할때 { 값 <- 100. 임시 <- 300. }.
+(값:바른수) 지역계산:셈씨 := { 값 <- 값 + 1. 임시 := 20. }.
+채비 { 값 := 100. 임시 := 300. }.
 (매마디)마다 { (값=2) 지역계산. }.
 "#;
         let program = DdnProgram::from_v25_source(source, "resultless_local.ddn").expect("parse");
@@ -5108,7 +5455,7 @@
     fn v25_result_flow_to_ordinary_pin_is_not_world_alias() {
         let source = r#"
 (판:(바른수)차림) 지역계산:바른수:셈씨 := { 7 -> 판[0]. 지역계산 <- 판[0]. }.
-(시작)할때 { 판 <- 차림[100,300]. }.
+채비 { 판 := 차림[100,300]. 결과 := 0. }.
 (매마디)마다 { 결과 <- (판=차림[2,3]) 지역계산. }.
 "#;
         let program = DdnProgram::from_v25_source(source, "resultflow_local.ddn").expect("parse");
@@ -8969,10 +9316,11 @@
     #[test]
     fn numeric_family_constructors_render_and_normalize() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    큰 <- ("123456789012345678901234567890") 바른수.
-    나눔 <- (2, 4) 나눔수.
-    곱 <- (84) 곱수.
+    큰 := ("123456789012345678901234567890") 바른수.
+    나눔 := (2, 4) 나눔수.
+    곱 := (84) 곱수.
     요약 <- (큰=큰, 나눔=나눔, 곱=곱) 글무늬{"{큰}|{나눔}|{곱}"}.
 }
 "#;
@@ -8998,12 +9346,13 @@
     #[test]
     fn numeric_family_alias_constructors_are_supported() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    수값 <- ("3.25") fixed64.
-    정 <- ("3") int.
-    큰 <- ("9007199254740993") 바른수.
-    나눔 <- (6, 9) rational.
-    곱 <- (72) factor.
+    수값 := ("3.25") fixed64.
+    정 := ("3") int.
+    큰 := ("9007199254740993") 바른수.
+    나눔 := (6, 9) rational.
+    곱 := (72) factor.
     요약 <- (수값=수값, 정=정, 큰=큰, 나눔=나눔, 곱=곱) 글무늬{"{수값}|{정}|{큰}|{나눔}|{곱}"}.
 }
 "#;
@@ -12581,11 +12930,12 @@
     #[test]
     fn numeric_family_exact_infix_bigint_multiplication_and_division() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    a <- ("10000000000000000000") 바른수.
-    b <- ("3") 바른수.
-    mul <- a * b.
-    rat <- a / b.
+    a := ("10000000000000000000") 바른수.
+    b := ("3") 바른수.
+    mul := a * b.
+    rat := a / b.
     요약 <- (mul=mul, rat=rat) 글무늬{"{mul}|{rat}"}.
 }
 "#;
@@ -12613,10 +12963,11 @@
     #[test]
     fn numeric_family_exact_infix_bigint_over_i128_boundary() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    a <- ("340282366920938463463374607431768211456") 바른수.
-    b <- ("1") 바른수.
-    c <- a + b.
+    a := ("340282366920938463463374607431768211456") 바른수.
+    b := ("1") 바른수.
+    c := a + b.
     요약 <- (c=c) 글무늬{"{c}"}.
 }
 "#;
@@ -12706,12 +13057,12 @@
         let script = format!(
             r#"
 매틱:움직씨 := {{
-    a <- ("84") 바른수.
-    fa <- (a) 곱수.
-    b <- ("{huge}") 바른수.
-    fb <- (b) 곱수.
-    c <- ("16000000064000000063") 바른수.
-    fc <- (c) 곱수.
+    a := ("84") 바른수.
+    fa := (a) 곱수.
+    b := ("{huge}") 바른수.
+    fb := (b) 곱수.
+    c := ("16000000064000000063") 바른수.
+    fc := (c) 곱수.
 }}
 "#
         );
@@ -12784,10 +13135,10 @@
     fn numeric_family_factor_route_metrics_diag_event_is_emitted() {
         let script = r#"
 매틱:움직씨 := {
-    a <- ("84") 바른수.
-    fa <- (a) 곱수.
-    c <- ("16000000064000000063") 바른수.
-    fc <- (c) 곱수.
+    a := ("84") 바른수.
+    fa := (a) 곱수.
+    c := ("16000000064000000063") 바른수.
+    fc := (c) 곱수.
 }
 "#;
         let program =
@@ -12858,12 +13209,13 @@
         let huge = format!("1{}", "0".repeat(160));
         let script = format!(
             r#"
+채비 {{ 요약 := "". 비트 := 0. }}.
 매틱:움직씨 := {{
-    n <- ("{huge}") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
-    원인 <- f.지연사유.
-    경로 <- f.분해경로.
+    n := ("{huge}") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
+    원인 := f.지연사유.
+    경로 := f.분해경로.
     비트 <- f.분해비트수.
     요약 <- (표식=표식, 원인=원인, 경로=경로, f=f) 글무늬{{"{{표식}}|{{원인}}|{{경로}}|{{f}}"}}.
 }}
@@ -12936,12 +13288,13 @@
         let n = "9223372036854775809";
         let script = format!(
             r#"
+채비 {{ 요약 := "". }}.
 매틱:움직씨 := {{
-    n <- ("{n}") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
-    원인 <- f.지연사유.
-    경로 <- f.분해경로.
+    n := ("{n}") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
+    원인 := f.지연사유.
+    경로 := f.분해경로.
     요약 <- (표식=표식, 원인=원인, 경로=경로, f=f) 글무늬{{"{{표식}}|{{원인}}|{{경로}}|{{f}}"}}.
 }}
 "#
@@ -12997,11 +13350,12 @@
         let n = "9223372036854775809";
         let script = format!(
             r#"
+채비 {{ 요약 := "". }}.
 매틱:움직씨 := {{
-    n <- ("{n}") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
-    경로 <- f.분해경로.
+    n := ("{n}") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
+    경로 := f.분해경로.
     요약 <- (표식=표식, 경로=경로, f=f) 글무늬{{"{{표식}}|{{경로}}|{{f}}"}}.
 }}
 "#
@@ -13038,11 +13392,12 @@
         let n = "510423550381407695195061911147652317181";
         let script = format!(
             r#"
+채비 {{ 요약 := "". }}.
 매틱:움직씨 := {{
-    n <- ("{n}") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
-    경로 <- f.분해경로.
+    n := ("{n}") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
+    경로 := f.분해경로.
     요약 <- (표식=표식, 경로=경로, f=f) 글무늬{{"{{표식}}|{{경로}}|{{f}}"}}.
 }}
 "#
@@ -13078,11 +13433,12 @@
         let n = "16000000064000000063";
         let script = format!(
             r#"
+채비 {{ 요약 := "". }}.
 매틱:움직씨 := {{
-    n <- ("{n}") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
-    경로 <- f.분해경로.
+    n := ("{n}") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
+    경로 := f.분해경로.
     요약 <- (표식=표식, 경로=경로, f=f) 글무늬{{"{{표식}}|{{경로}}|{{f}}"}}.
 }}
 "#
@@ -13222,10 +13578,11 @@
     #[test]
     fn numeric_family_factor_constructor_handles_bigint_over_i128_when_prime() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    n <- ("170141183460469231731687303715884105727") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
+    n := ("170141183460469231731687303715884105727") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
     요약 <- (표식=표식, f=f) 글무늬{"{표식}|{f}"}.
 }
 "#;
@@ -13256,10 +13613,11 @@
     #[test]
     fn numeric_family_factor_constructor_handles_bigint_over_i128_when_factorable() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    n <- ("1361129467683753853853498429727072845824") 바른수.
-    f <- (n) 곱수.
-    표식 <- f.분해상태.
+    n := ("1361129467683753853853498429727072845824") 바른수.
+    f := (n) 곱수.
+    표식 := f.분해상태.
     요약 <- (표식=표식, f=f) 글무늬{"{표식}|{f}"}.
 }
 "#;
@@ -13287,9 +13645,9 @@
     fn numeric_family_i64_path_rejects_bigint_out_of_range() {
         let script = r#"
 매틱:움직씨 := {
-    최소 <- ("9223372036854775808") 바른수.
-    최대 <- ("9223372036854775810") 바른수.
-    값 <- (최소, 최대) 무작위정수.
+    최소 := ("9223372036854775808") 바른수.
+    최대 := ("9223372036854775810") 바른수.
+    값 := (최소, 최대) 무작위정수.
 }
 "#;
         let program =
@@ -13314,14 +13672,15 @@
     #[test]
     fn numeric_family_exact_infix_comparison_and_equality() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    a <- ("10000000000000000000") 바른수.
-    b <- ("9999999999999999999") 바른수.
-    r1 <- (1, 3) 나눔수.
-    r2 <- (2, 5) 나눔수.
-    같음 <- (2, 1) 나눔수 == (4, 2) 나눔수.
-    큼 <- a > b.
-    작음 <- r1 < r2.
+    a := ("10000000000000000000") 바른수.
+    b := ("9999999999999999999") 바른수.
+    r1 := (1, 3) 나눔수.
+    r2 := (2, 5) 나눔수.
+    같음 := (2, 1) 나눔수 == (4, 2) 나눔수.
+    큼 := a > b.
+    작음 := r1 < r2.
     요약 <- (같음=같음, 큼=큼, 작음=작음) 글무늬{"{같음}|{큼}|{작음}"}.
 }
 "#;
@@ -13350,10 +13709,11 @@
     #[test]
     fn numeric_family_exact_infix_modulo_for_integer_family() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    a <- ("10000000000000000003") 바른수.
-    b <- ("7") 바른수.
-    m <- a % b.
+    a := ("10000000000000000003") 바른수.
+    b := ("7") 바른수.
+    m := a % b.
     요약 <- (m=m) 글무늬{"{m}"}.
 }
 "#;
@@ -13402,11 +13762,12 @@
     #[test]
     fn numeric_family_grouped_integer_strings_are_supported() {
         let script = r#"
+채비 { 요약 := "". }.
 매틱:움직씨 := {
-    큰 <- ("9_223_372_036_854_775_808") 바른수.
-    다음 <- 큰 + ("1") 바른수.
-    나눔 <- ("1_000", "4") 나눔수.
-    곱 <- ("84_000") 곱수.
+    큰 := ("9_223_372_036_854_775_808") 바른수.
+    다음 := 큰 + ("1") 바른수.
+    나눔 := ("1_000", "4") 나눔수.
+    곱 := ("84_000") 곱수.
     요약 <- (다음=다음, 나눔=나눔, 곱=곱) 글무늬{"{다음}|{나눔}|{곱}"}.
 }
 "#;
@@ -14330,7 +14691,7 @@ include!("../../tests/bogae_xy/static_image_call.rs");
 
     #[test]
     fn research106_nested_iteration_preserves_rational_position_owners() {
-        let source = "(영점) 차림[0.2, 0.4]에 대해 { (흔들림) 차림[0.05, 0.1]에 대해 { 7.2 + 영점 + 흔들림 -> 처음물. 처음물 보여주기. }. }.";
+        let source = "(영점) 차림[0.2, 0.4]에 대해 { (흔들림) 차림[0.05, 0.1]에 대해 { 처음물 := 7.2 + 영점 + 흔들림. 처음물 보여주기. }. }.";
         let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
             source, "nested-iteration.ddn", Some(1), Some("v1-core-v25"),
         ).expect("nested iteration retains each exact rational position owner");
@@ -14341,6 +14702,39 @@ include!("../../tests/bogae_xy/static_image_call.rs");
         crate::runtime_surface::run_summary_from_supported_source_profile(
             source, "v141.ddn", Some(1), Some("v1-core-v25"),
         ).map(|summary| summary["output_log_texts"].clone()).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn v16_json_and_csv_aliases_match_the_korean_names() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "v16.ddn", Some(1), Some("v1-core-v25")).map_err(|error| error.to_string());
+        let columns = r#"열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓), (이름:"값", 씨이름:"바른수", 비울수있음:참)]"#;
+        for source in [
+            r#"(이름:글, 나이:바른수) 사람:묶음씨 := {}. ((글="{\"이름\":\"가\",\"나이\":3}", 씨=사람) 제이슨.읽기) 보여주기."#.to_string(),
+            r#"(이름:글) 사람:묶음씨 := {}. ((글="{\"이름\":3}", 씨=사람) 제이슨.읽기) 보여주기."#.to_string(),
+            r#"(이름:글) 사람:묶음씨 := {}. ((글="{\"이름\":", 씨=사람) 제이슨.읽기) 보여주기."#.to_string(),
+            r#"((글="8", 씨=바른수) 제이슨.읽기) 보여주기."#.to_string(),
+            r#"("8"~을 바른수~로 제이슨.읽기) 보여주기."#.to_string(),
+            r#"((값=(이름:"가", 나이:3)) 제이슨.쓰기) 보여주기."#.to_string(),
+            format!(r#"((글="이름,값\n가,1\n", {columns}) 씨에스브이.읽기) 보여주기."#),
+            format!(r#"((글="이름,값\n가\n", {columns}) 씨에스브이.읽기) 보여주기."#),
+            r#"((열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓)], 행들=차림[(이름:"가,나")]) 씨에스브이.쓰기) 보여주기."#.to_string(),
+        ] {
+            let alias = source.replace("제이슨.", "json.").replace("씨에스브이.", "csv.");
+            let (korean, english) = (run(&source).expect(&source), run(&alias).expect(&alias));
+            assert_eq!(english["output_log_texts"], korean["output_log_texts"], "{alias}");
+            assert!(korean["state_hash"].is_string());
+            assert_eq!(english["state_hash"], korean["state_hash"], "{alias}");
+        }
+        // 틀린 받는자리도 같은 까닭으로 거부한다.
+        for source in [r#"("8") 제이슨.읽기 보여주기."#, r#"((글="8", 글="9") 제이슨.읽기) 보여주기."#, r#"((열들=차림[]) 씨에스브이.쓰기) 보여주기."#] {
+            let alias = source.replace("제이슨.", "json.").replace("씨에스브이.", "csv.");
+            let code = |source: &str| run(source).unwrap_err().split(':').next().unwrap().to_string();
+            assert_eq!(code(&alias), code(source), "{alias}");
+        }
+        // 사람이 지은 이름은 그대로 쓴다.
+        assert_eq!(v141_texts("json := 3. csv := 4. (json + csv) 보여주기.").unwrap(), serde_json::json!(["7"]));
+        assert!(v141_texts("((글=\"8\", 씨=바른수) JSON.읽기) 보여주기.").is_err());
     }
 
     #[test]
@@ -14358,6 +14752,55 @@ include!("../../tests/bogae_xy/static_image_call.rs");
             assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(expected), "{source}");
         }
         assert!(v141_texts("(((2) 제곱) + \"글\") 보여주기.").is_err());
+    }
+
+    #[test]
+    fn supplied_data_text_sources_keep_their_answers() {
+        // The supplied CSV and JSON sources are checked and run only through these calls.
+        for (source, shown) in [
+            (r#"(이름:글, 나이:바른수, 별명:(글)차림) 사람:묶음씨 := {}. ((글="{\"이름\":\"가\",\"나이\":3,\"별명\":[\"나\",\"\\u0041\"]}", 씨=사람) 제이슨.읽기) 보여주기."#,
+                r#"(사람, 자료글실패씨)맺음.$잘됨((나이: 3, 별명: 차림[나, A], 이름: 가))"#),
+            (r#"(이름:글) 사람:묶음씨 := {}. ((글="{\"이름\":3}", 씨=사람) 제이슨.읽기) 보여주기."#,
+                r#"(사람, 자료글실패씨)맺음.$안됨(자료글실패씨.$씨불일치((끝: 11, 시작: 10)))"#),
+            (r#"(이름:글) 사람:묶음씨 := {}. ((글="{\"이름\":", 씨=사람) 제이슨.읽기) 보여주기."#,
+                r#"(사람, 자료글실패씨)맺음.$안됨(자료글실패씨.$형식오류((끝: 10, 시작: 10)))"#),
+            (r#"((글="이름,값\n가,1\n\"나,다\",\n", 열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓), (이름:"값", 씨이름:"바른수", 비울수있음:참)]) 씨에스브이.읽기) 보여주기."#,
+                r#"(씨에스브이읽기씨, 자료글실패씨)맺음.$잘됨(씨에스브이읽기씨.$표(열들=차림[(비울수있음: 거짓, 씨이름: 글, 이름: 이름), (비울수있음: 참, 씨이름: 바른수, 이름: 값)], 행들=차림[(값: 1, 이름: 가), (값: , 이름: 나,다)]))"#),
+            (r#"((글="이름,값\n가\n", 열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓), (이름:"값", 씨이름:"바른수", 비울수있음:참)]) 씨에스브이.읽기) 보여주기."#,
+                r#"(씨에스브이읽기씨, 자료글실패씨)맺음.$안됨(자료글실패씨.$칸수불일치((끝: 14, 시작: 11)))"#),
+            // A repeated header name points at its first repetition, whatever the spelling order.
+            (r#"((글="이름,값,이름\n가,1,나\n", 열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓), (이름:"값", 씨이름:"글", 비울수있음:거짓), (이름:"이름", 씨이름:"글", 비울수있음:거짓)]) 씨에스브이.읽기) 보여주기."#,
+                r#"(씨에스브이읽기씨, 자료글실패씨)맺음.$안됨(자료글실패씨.$중복열((끝: 17, 시작: 11)))"#),
+            (r#"((글="값,이름,이름,값\n", 열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓), (이름:"값", 씨이름:"글", 비울수있음:거짓), (이름:"이름", 씨이름:"글", 비울수있음:거짓)]) 씨에스브이.읽기) 보여주기."#,
+                r#"(씨에스브이읽기씨, 자료글실패씨)맺음.$안됨(자료글실패씨.$중복열((끝: 17, 시작: 11)))"#),
+            (r#"((글="값,이름,값,이름\n", 열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓), (이름:"값", 씨이름:"글", 비울수있음:거짓), (이름:"이름", 씨이름:"글", 비울수있음:거짓)]) 씨에스브이.읽기) 보여주기."#,
+                r#"(씨에스브이읽기씨, 자료글실패씨)맺음.$안됨(자료글실패씨.$중복열((끝: 14, 시작: 11)))"#),
+            (r#"((열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓)], 행들=차림[차림["가,나"]]) 씨에스브이.쓰기) 보여주기."#,
+                r#"(글, 자료글실패씨)맺음.$안됨(자료글실패씨.$씨불일치())"#),
+            (r#"((열들=차림[(이름:"이름", 씨이름:"글", 비울수있음:거짓)], 행들=차림[(이름:"가,나")]) 씨에스브이.쓰기) 보여주기."#,
+                r#"(글, 자료글실패씨)맺음.$잘됨(이름
+"가,나"
+)"#),
+            (r#"((값=(앞:차림[1, 2], 뒤:"\"")) 제이슨.쓰기) 보여주기."#,
+                r#"(글, 자료글실패씨)맺음.$잘됨({"뒤":"\"","앞":[1,2]})"#),
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!([shown]), "{source}");
+        }
+    }
+
+    #[test]
+    fn labelled_arguments_of_a_sort_may_be_written_in_any_order() {
+        let key = "(ㄱ:바른수) 뒤집은값:바른수:셈씨 := { 뒤집은값 <- 0 - ㄱ. }. ";
+        for call in ["(차림[3, 1, 2], 뒤집은값)", "(차림=차림[3, 1, 2], 기준=뒤집은값)", "(기준=뒤집은값, 차림=차림[3, 1, 2])"] {
+            let source = format!("{key}({call} 정렬) 보여주기.");
+            assert_eq!(v141_texts(&source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(["차림[3, 2, 1]"]), "{source}");
+        }
+        // A callable is still no value to put in order.
+        for call in ["(차림[뒤집은값], 뒤집은값)", "(기준=뒤집은값, 차림=차림[뒤집은값])"] {
+            let source = format!("{key}({call} 정렬) 보여주기.");
+            let error = v141_texts(&source).unwrap_err();
+            assert!(error.contains("E_CHECK_UNKNOWN_NAME") && error.contains("뒤집은값"), "{source}\n{error}");
+        }
     }
 
     #[test]
@@ -14388,19 +14831,19 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     #[test]
     fn v141_fraction_first_written_in_a_block_has_a_saved_type() {
         for (source, expected) in [
-            ("(1 == 1)이면 { 평균 <- 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
+            ("(1 == 1)이면 { 평균 := 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
             ("(1 == 2)이면 { 평균 <- 1/2. 평균 보여주기. } 아니면 { 평균 <- 1/3. 평균 보여주기. }.", vec!["1/3"]),
-            ("번 <- 0. { 번 < 1 }인 동안 { 번 <- 번 + 1. 평균 <- 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
-            ("(하나값) 차림[1, 2]에 대해 { (하나값 > 1)이면 { 평균 <- 90 / 4. 평균 보여주기. }. }.", vec!["45/2"]),
-            ("(매마디)마다 { (1 == 1)이면 { 평균 <- 90 / 4. 평균 보여주기. }. }.", vec!["45/2"]),
-            ("합 <- 0. 번 <- 0. { 번 < 3 }인 동안 { 번 <- 번 + 1. 합 <- 합 + 0.5. }. 합 보여주기.", vec!["3/2"]),
+            ("번 := 0. { 번 < 1 }인 동안 { 번 <- 번 + 1. 평균 := 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
+            ("(하나값) 차림[1, 2]에 대해 { (하나값 > 1)이면 { 평균 := 90 / 4. 평균 보여주기. }. }.", vec!["45/2"]),
+            ("(매마디)마다 { (1 == 1)이면 { 평균 := 90 / 4. 평균 보여주기. }. }.", vec!["45/2"]),
+            ("합 := 0. 번 := 0. { 번 < 3 }인 동안 { 번 <- 번 + 1. 합 <- 합 + 0.5. }. 합 보여주기.", vec!["3/2"]),
             ("(1 == 1)이면 { 평균 := 90 / 4. 평균 보여주기. }.", vec!["45/2"]),
         ] {
             assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}")), serde_json::json!(expected), "{source}");
         }
         for source in [
-            "(1 == 1)이면 { 평균 <- 1/2. }. 평균 보여주기.",
-            "(1 == 1)이면 { 평균 <- 1/2. 평균 <- \"가\". }.",
+            "(1 == 1)이면 { 평균 := 1/2. }. 평균 보여주기.",
+            "(1 == 1)이면 { 평균 := 1/2. 평균 <- \"가\". }.",
             "채비 { 물값:바른수 := 1. }. (1 == 1)이면 { 물값 <- 1/2. }.",
         ] {
             assert!(v141_texts(source).is_err(), "{source}");
@@ -14410,15 +14853,15 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     #[test]
     fn v141_blocks_and_later_writes_share_one_fraction_slot() {
         for (source, expected) in [
-            ("수 <- 4. (수 > 0)이면 { 평균 <- 90 / 수. 평균 보여주기. } 아니면 { 평균 <- 0. 평균 보여주기. }.", vec!["45/2"]),
-            ("수 <- 4. (수 == 0)이면 { 평균 <- 0. } 아니면 { 평균 <- 90 / 수. 평균 보여주기. }.", vec!["45/2"]),
-            ("(참)이면 { 평균 <- 1/2. }. 평균 <- 1/3. 평균 보여주기.", vec!["1/3"]),
-            ("(거짓)이면 { 평균 <- 1/2. }. 평균 <- 1/3. 평균 보여주기.", vec!["1/3"]),
-            ("(참)이면 { 평균 <- 2. }. 평균 <- 1/2. 평균 보여주기.", vec!["1/2"]),
+            ("수 := 4. (수 > 0)이면 { 평균 <- 90 / 수. 평균 보여주기. } 아니면 { 평균 <- 0. 평균 보여주기. }.", vec!["45/2"]),
+            ("수 := 4. (수 == 0)이면 { 평균 <- 0. } 아니면 { 평균 <- 90 / 수. 평균 보여주기. }.", vec!["45/2"]),
+            ("평균 := 0. (참)이면 { 평균 <- 1/2. }. 평균 <- 1/3. 평균 보여주기.", vec!["1/3"]),
+            ("평균 := 0. (거짓)이면 { 평균 <- 1/2. }. 평균 <- 1/3. 평균 보여주기.", vec!["1/3"]),
+            ("평균 := 0. (참)이면 { 평균 <- 2. }. 평균 <- 1/2. 평균 보여주기.", vec!["1/2"]),
             ("(거짓)이면 { 자리 <- 1/2. } 아니면 { 자리 <- 1. ((차림[\"가\", \"나\"])[자리]) 보여주기. }.", vec!["나"]),
             // An integer that is needed as an integer keeps its kind.
             ("(참)이면 { 칸 <- 3. (하나) 1..=칸에 대해 { 하나 보여주기. }. } 아니면 { 칸 <- 1/2. }.", vec!["1", "2", "3"]),
-            ("(참)이면 { 칸 <- 2. 다음 <- 칸 + 1. ((\"가\", 다음) 되풀이하기) 보여주기. } 아니면 { 칸 <- 1/2. }.", vec!["가가가"]),
+            ("(참)이면 { 칸 <- 2. 다음 := 칸 + 1. ((\"가\", 다음) 되풀이하기) 보여주기. } 아니면 { 칸 <- 1/2. }.", vec!["가가가"]),
             ("(참)이면 { 칸 <- 3. 덤:바른수 := 1. 칸 보여주기. } 아니면 { 칸 <- 1/2. }.", vec!["3"]),
             ("(참)이면 { 칸 <- 2. 몫 <- 1/2. ((\"가\", 칸) 되풀이하기) 보여주기. } 아니면 { 칸 <- 1/2. 몫 <- 0. }.", vec!["가가"]),
         ] {
@@ -14429,7 +14872,7 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     #[test]
     fn v141_guidance_names_the_replacement_and_a_split_arrow_only_warns() {
         for (source, expected) in [
-            ("첫거리 <- 3. 첫거리 보여줘.", "`보여주기`를 쓰세요"),
+            ("첫거리 := 3. 첫거리 보여줘.", "`보여주기`를 쓰세요"),
             ("(3 + 4) 출력.", "`보여주기`를 쓰세요"),
             ("3 보여주기。", "`。`를 `.`로 바꿔 주세요"),
             ("（3 + 4） 보여주기.", "`（`를 `(`로 바꿔 주세요"),
@@ -14439,12 +14882,12 @@ include!("../../tests/bogae_xy/static_image_call.rs");
             assert!(error.contains(expected), "{source}\n{error}");
         }
         // An authored name with the same spelling is not touched.
-        assert_eq!(v141_texts("출력 <- 3. 출력 보여주기.").unwrap(), serde_json::json!(["3"]));
+        assert_eq!(v141_texts("출력 := 3. 출력 보여주기.").unwrap(), serde_json::json!(["3"]));
         for (source, warned) in [
-            ("첫거리 <- 1. 첫거리 < - 5. 첫거리 보여주기.", true),
-            ("첫거리 <- 1. 첫거리 <- - 5. 첫거리 보여주기.", false),
-            ("첫거리 <- 1. (첫거리 < - 5) 보여주기.", false),
-            ("첫거리 <- 1. (첫거리 < -5)이면 { 1 보여주기. }.", false),
+            ("첫거리 := 1. 첫거리 < - 5. 첫거리 보여주기.", true),
+            ("첫거리 := 1. 첫거리 <- - 5. 첫거리 보여주기.", false),
+            ("첫거리 := 1. (첫거리 < - 5) 보여주기.", false),
+            ("첫거리 := 1. (첫거리 < -5)이면 { 1 보여주기. }.", false),
         ] {
             let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
                 source, "v141.ddn", Some(1), Some("v1-core-v25"),
@@ -14480,15 +14923,15 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     fn v141_true_and_false_cannot_be_defined_or_written() {
         for source in [
             "참 := 거짓.",
-            "참 <- 거짓.",
+            "참 := 거짓.",
             "채비 { 참:바른수 := 3. }.",
             "(참:바른수) 두배:바른수:셈씨 := { 두배 <- 참 * 2. }.",
             "(참) 차림[1,2]에 대해 { 참 보여주기. }.",
-            "(매마디)마다 { 거짓 <- 1. }.",
+            "(매마디)마다 { 거짓 := 1. }.",
         ] {
             assert!(v141_texts(source).expect_err(source).contains("값이라서 이름으로 쓸 수 없습니다"), "{source}");
         }
-        assert_eq!(v141_texts("맞음 <- 참. 참외 <- 3. 맞음 보여주기. 참외 보여주기.").unwrap(), serde_json::json!(["참", "3"]));
+        assert_eq!(v141_texts("맞음 := 참. 참외 := 3. 맞음 보여주기. 참외 보여주기.").unwrap(), serde_json::json!(["참", "3"]));
     }
 
     #[test]
@@ -14525,14 +14968,47 @@ include!("../../tests/bogae_xy/static_image_call.rs");
                 assert!(error.contains("없는 이름입니다. `셈수`나 `8셈수`로 적으세요"), "{source}\n{error}");
             }
         }
-        // 값의 이름은 막지 않는다.
-        assert_eq!(v141_texts("셈수8 := 3. 셈수8 보여주기.").unwrap(), serde_json::json!(["3"]));
+        for name in ["바른수1", "바른수2", "바른수4", "바른수8", "int64"] {
+            for source in [
+                format!("무게:{name} := 300. 3 보여주기."),
+                format!("채비 {{ 무게:{name} := 300. }}. 3 보여주기."),
+                format!("(양:{name}) 두배:바른수:셈씨 := {{ 두배 <- 2. }}. 3 보여주기."),
+                format!("(양:바른수) 두배:{name}:셈씨 := {{ 두배 <- 양. }}. 3 보여주기."),
+                format!("장부:이름씨 := {{ 단가:{name}. }}. 3 보여주기."),
+                format!("값들:({name})차림 := 차림[300]. 3 보여주기."),
+                format!("표:(글, {name})짝맞춤 := () 짝맞춤. 3 보여주기."),
+                format!("길이:{name}@m := 3@m. 3 보여주기."),
+            ] {
+                let error = v141_texts(&source).expect_err(&source);
+                assert!(error.contains("바른수에는 크기가 없습니다. `바른수`로 적으세요"), "{source}\n{error}");
+            }
+        }
+        // 바꾸기와 셈씨 넘기기에서도 적은 크기를 말없이 버리지 않는다.
+        for name in ["셈수2", "셈수4", "셈수8", "fixed64", "sim_num", "바른수1", "바른수2", "바른수4", "바른수8", "int64"] {
+            for source in [
+                format!("((300) {name}) 보여주기."),
+                format!("(시작)할때 {{ ((300) {name}) 보여주기. }}."),
+                format!("(양:바른수) 옮김:바른수:셈씨 := {{ 옮김 <- ((양) {name}) 바른수. }}. ((양=3) 옮김) 보여주기."),
+                format!("((차림[300], {name}) 변환) 보여주기."),
+            ] {
+                let error = v141_texts(&source).expect_err(&source);
+                assert!(error.contains("없는 이름입니다") || error.contains("정의되지 않은 이름입니다"), "{source}\n{error}");
+            }
+        }
+        // 값의 이름과 사용자가 만든 셈씨는 막지 않는다.
+        for (source, shown) in [
+            ("셈수8 := 3. 셈수8 보여주기.", "3"),
+            ("바른수2 := 3. 바른수2 보여주기.", "3"),
+            ("(값:바른수) 바른수2:바른수:셈씨 := { 바른수2 <- 값 * 2. }. ((값=3) 바른수2) 보여주기.", "6"),
+        ] {
+            assert_eq!(v141_texts(source).unwrap(), serde_json::json!([shown]), "{source}");
+        }
     }
 
     #[test]
     fn canonical_text_of_a_declared_number_is_read_again() {
         use ddonirang_lang::normalizer::{NormalizationLevel, Normalizer};
-        let source = "(양:수) 두배:수:셈씨 := { 두배 <- 양 * 2. }. 채비 { 무게:수 := 1. }. 값들:(수)차림 := 차림[1]. ((양=무게) 두배) 보여주기.";
+        let source = "(양:바른수) 두배:바른수:셈씨 := { 두배 <- 양 * 2. }. 채비 { 무게:바른수 := 1. }. 값들:(바른수)차림 := 차림[1]. ((양=무게) 두배) 보여주기.";
         let program = ddonirang_lang::parse_v25(source, "수.ddn").expect("program");
         let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
         assert_eq!(v141_texts(&text).unwrap(), v141_texts(source).unwrap(), "{text}");
@@ -14545,6 +15021,256 @@ include!("../../tests/bogae_xy/static_image_call.rs");
         let program = ddonirang_lang::parse_v25(source, "견줌.ddn").expect("program");
         let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
         assert_eq!(v141_texts(&text).unwrap(), serde_json::json!(["참", "거짓", "참"]), "{text}");
+    }
+
+    // 답변 2074: a project's linked source, run as the workbench runs it (as a plain
+    // source), and the project run as a whole.
+    fn project_two_ways(lib: &str, app: &str) -> (Result<serde_json::Value, String>, Result<(), String>) {
+        project_ways("운동", "lib/helper.ddn", "앱", lib, app)
+    }
+
+    fn project_json(module: &str, lib_path: &str, start: &str, lib: &str, app: &str) -> String {
+        let root = format!("(글판=\"v25\", 모듬=차림[(이름=앱,머리=\"app/main.ddn\",원문=\"app/main.ddn\"),(이름={module},머리=\"{lib_path}\",원문=\"{lib_path}\")], 시작=(모듈=앱,정의={start})) 얽음.\n");
+        serde_json::json!({"schema": "ddn.virtual_project_source.v1", "kind": "seamgrim.local_project_tree.v0",
+            "root_path": "root.ddn", "entry_path": "app/main.ddn", "files": [
+                {"path": "root.ddn", "role": "ddn_source", "utf8_text": root},
+                {"path": "app/main.ddn", "role": "ddn_source", "utf8_text": app},
+                {"path": lib_path, "role": "ddn_source", "utf8_text": lib}]}).to_string()
+    }
+
+    /// The linked source, its path and the start the linker named.
+    fn linked(project: &str) -> Result<(String, String, String), String> {
+        let linked = crate::local_project::build_project_prepare_link_json(project, "", true, true)
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        let linked: serde_json::Value = serde_json::from_str(&linked).unwrap();
+        let text = |key: &str| linked[key].as_str().unwrap().to_owned();
+        Ok((text("linked_execution_source"), text("target_path"), text("target")))
+    }
+
+    fn project_ways(module: &str, lib_path: &str, start: &str, lib: &str, app: &str) -> (Result<serde_json::Value, String>, Result<(), String>) {
+        let project = project_json(module, lib_path, start, lib, app);
+        let whole = crate::local_project::build_project_run_summary_with_supported_profile_json(&project, "", true, true)
+            .map(|_| ()).map_err(|error| format!("{}: {}", error.code, error.message));
+        (linked(&project).and_then(|(source, path, _)| v141_texts_at(&source, &path)), whole)
+    }
+
+    fn linked_texts_with_entry(source: &str, path: &str, entry: &str) -> Result<serde_json::Value, String> {
+        crate::runtime_surface::run_summary_from_linked_source_with_project_entry(source, path, Some(1), Some("v1-core-v25"), entry)
+            .map(|summary| summary["output_log_texts"].clone())
+    }
+
+    // 답변 2085: the engine that runs a linked source is not the one that linked it
+    // (the workbench), and another project may have been linked in between. The
+    // start handed over with the source decides, not what an engine remembers.
+    #[test]
+    fn a_linked_source_runs_with_the_start_it_is_handed() {
+        let app = "(운동=운동) 쓰임.\n앱:움직씨 := { 운동.속도 보여주기. }.\n";
+        let lib = |speed: i64| format!("(속도=속도) 드러냄.\n속도:바른수 := {speed}.\n");
+        let (first, path, start) = linked(&project_json("운동", "lib/helper.ddn", "앱", &lib(7), app)).unwrap();
+        assert_eq!(start, "앱");
+        // Linked and run at once.
+        assert!(linked_texts_with_entry(&first, &path, &start).is_ok());
+        // Another project linked in between.
+        let (second, _, _) = linked(&project_json("운동", "lib/helper.ddn", "앱", &lib(9), app)).unwrap();
+        assert!(v141_texts_at(&first, &path).unwrap_err().contains("E_SEED_NAME_UNMADE"));
+        assert!(linked_texts_with_entry(&first, &path, &start).is_ok());
+        assert!(linked_texts_with_entry(&second, &path, &start).is_ok());
+        // An engine that linked nothing.
+        crate::branch_names::remember_linked_start("", "", None);
+        assert!(v141_texts_at(&first, &path).unwrap_err().contains("E_SEED_NAME_UNMADE"));
+        assert!(linked_texts_with_entry(&first, &path, &start).is_ok());
+    }
+
+    // No start, or a start the source does not define as a 움직씨, is refused as a
+    // single source is. A name nobody makes is refused whatever start is handed.
+    #[test]
+    fn a_handed_start_lets_nothing_else_through() {
+        crate::branch_names::remember_linked_start("", "", None);
+        let source = "속도:바른수 := 7.\n셈하기:바른수:셈씨 := { 셈하기 <- 1. }.\n앱:움직씨 := { 속도 보여주기. }.\n";
+        assert!(linked_texts_with_entry(source, "app/main.ddn", "앱").is_ok());
+        for entry in ["", "없는시작", "셈하기", "속도"] {
+            let error = linked_texts_with_entry(source, "app/main.ddn", entry).unwrap_err();
+            assert!(error.contains("E_SEED_NAME_UNMADE"), "{entry}: {error}");
+        }
+        for body in ["속도 보여주기. 모르는것 보여주기.", "모르는것 <- 1. 속도 보여주기."] {
+            let source = format!("속도:바른수 := 7.\n앱:움직씨 := {{ {body} }}.\n");
+            assert!(linked_texts_with_entry(&source, "app/main.ddn", "앱").is_err(), "{body}");
+        }
+        let source = "속도:바른수 := 7.\n딴일:움직씨 := { 모르는것 보여주기. }.\n앱:움직씨 := { 속도 보여주기. }.\n";
+        assert!(linked_texts_with_entry(source, "app/main.ddn", "앱").is_err());
+        // The handed start is gone with the run it came with.
+        let error = v141_texts_at("속도:바른수 := 7.\n앱:움직씨 := { 속도 보여주기. }.\n", "app/main.ddn").unwrap_err();
+        assert!(error.contains("E_SEED_NAME_UNMADE"), "{error}");
+    }
+
+    // The workbench's own "새 작품" physics template, as it is made, and the six
+    // cases 집중3 keeps (`없는이름모듬.mjs`): a name that is there runs both ways,
+    // a name that is not is refused both ways.
+    #[test]
+    fn the_new_project_template_and_the_six_name_cases_agree_both_ways() {
+        let main = "(힘=힘) 쓰임.\n\n실행:움직씨 := {\n초기속도x:나눔수 := 0.\n초기속도y:나눔수 := 20.\n시간간격:나눔수 := 0.1.\n중력가속도:나눔수 := 힘.중력.\n속도:나눔수 := 초기속도y - 중력가속도 * 시간간격.\n위치:나눔수 := 초기속도x + 속도 * 시간간격.\n위치 보여주기.\n속도 보여주기.\n힘.중력 보여주기.\n}.\n";
+        let (linked, whole) = project_ways("힘", "lib/힘.ddn", "실행", "(중력=중력) 드러냄.\n\n중력:나눔수 := 9.8.\n", main);
+        assert!(whole.is_ok(), "{whole:?}");
+        assert!(linked.is_ok(), "{linked:?}");
+        let (uses, shows) = ("(운동=운동) 쓰임.\n", "(속도=속도) 드러냄.\n");
+        for (name, runs, app, lib) in [
+            ("드러낸 이름", true, format!("{uses}앱:움직씨 := {{ 운동.속도 보여주기. }}.\n"), format!("{shows}속도:바른수 := 7.\n")),
+            ("앱의 맨 바깥 이름", true, format!("{uses}제것:바른수 := 3.\n앱:움직씨 := {{ 제것 보여주기. 운동.속도 보여주기. }}.\n"), format!("{shows}속도:바른수 := 7.\n")),
+            ("앱이 모르는 이름", false, format!("{uses}앱:움직씨 := {{ 운동.속도 보여주기. 모르는것 보여주기. }}.\n"), format!("{shows}속도:바른수 := 7.\n")),
+            ("다른 파일의 숨은 이름을 그냥 읽음", false, format!("{uses}앱:움직씨 := {{ 운동.속도 보여주기. 숨은것 보여주기. }}.\n"), format!("{shows}속도:바른수 := 7.\n숨은것:바른수 := 5.\n")),
+            ("부르지 않는 움직씨 안", false, format!("{uses}딴일:움직씨 := {{ 모르는것 보여주기. }}.\n앱:움직씨 := {{ 운동.속도 보여주기. }}.\n"), format!("{shows}속도:바른수 := 7.\n")),
+            ("없는 이름에 <-", false, format!("{uses}앱:움직씨 := {{ 모르는것 <- 1. 운동.속도 보여주기. }}.\n"), format!("{shows}속도:바른수 := 7.\n")),
+        ] {
+            let (linked, whole) = project_two_ways(&lib, &app);
+            assert_eq!(whole.is_ok(), runs, "{name}: 묶음째 {whole:?}");
+            assert_eq!(linked.is_ok(), runs, "{name}: 이은 원문 {linked:?}");
+        }
+    }
+
+    fn v141_texts_at(source: &str, path: &str) -> Result<serde_json::Value, String> {
+        crate::runtime_surface::run_summary_from_supported_source_profile(source, path, Some(1), Some("v1-core-v25"))
+            .map(|summary| summary["output_log_texts"].clone()).map_err(|error| error.to_string())
+    }
+
+    // A module's outermost `:=` is a name its seeds read, whichever way the linked source is run.
+    #[test]
+    fn a_linked_source_run_plainly_reads_a_module_root_name() {
+        let lib = "(속도=속도) 드러냄.\n속도:바른수 := 7.\n";
+        let (linked, whole) = project_two_ways(lib, "(운동=운동) 쓰임.\n앱:움직씨 := { 운동.속도 보여주기. }.\n");
+        assert!(whole.is_ok(), "{whole:?}");
+        assert!(linked.is_ok(), "{linked:?}");
+        // The module's own seed reads it too.
+        let lib = "(빠름=빠름) 드러냄.\n속도:바른수 := 7.\n() 빠름:바른수:셈씨 := { 빠름 <- 속도 * 2. }.\n";
+        let (linked, whole) = project_two_ways(lib, "(운동=운동) 쓰임.\n앱:움직씨 := { (() 운동.빠름) 보여주기. }.\n");
+        assert_eq!(linked.is_ok(), whole.is_ok(), "{linked:?} {whole:?}");
+    }
+
+    // Nothing else is let through: a name nobody makes is refused both ways, and a
+    // single source is read as before even after a project was linked.
+    #[test]
+    fn a_linked_source_run_plainly_still_refuses_an_unmade_name() {
+        let lib = "(속도=속도) 드러냄.\n속도:바른수 := 7.\n";
+        for app in [
+            "(운동=운동) 쓰임.\n앱:움직씨 := { 운동.속도 보여주기. 없는것 보여주기. }.\n",
+            "(운동=운동) 쓰임.\n돕기:움직씨 := { 새것 <- 1. }.\n앱:움직씨 := { () 돕기. 운동.속도 보여주기. }.\n",
+            "(운동=운동) 쓰임.\n돕기:움직씨 := { 없는것 보여주기. }.\n앱:움직씨 := { () 돕기. 운동.속도 보여주기. }.\n",
+        ] {
+            let (linked, whole) = project_two_ways(lib, app);
+            assert!(whole.is_err(), "{app}: {whole:?}");
+            assert!(linked.is_err(), "{app}: {linked:?}");
+        }
+        let _ = project_two_ways(lib, "(운동=운동) 쓰임.\n앱:움직씨 := { 운동.속도 보여주기. }.\n");
+        let error = v141_texts("속도:바른수 := 7.\n앱:움직씨 := { 속도 보여주기. }.\n() 앱.").unwrap_err();
+        assert!(error.contains("E_SEED_NAME_UNMADE"), "{error}");
+    }
+
+    // 새 것 69: `먼저 (조건) 아니면 물림.` is the braced promise with a new spelling.
+    #[test]
+    fn a_first_promise_runs_as_the_braced_promise_does() {
+        let around = |promise: &str, water: i64| format!(
+            "채비 {{ 통:바른수 := 0. }}.\n(물:바른수) 붓기:움직씨 := {{ {promise} 통 <- 통 + 물. }}.\n(매마디)마다 {{ (물={water}) 붓기. 통 보여주기. }}.");
+        for water in [3, 0, -2] {
+            let new = v141_texts(&around("먼저 (물 > 0) 아니면 물림.", water));
+            let old = v141_texts(&around("{ 물 > 0 }인것 바탕으로(물림) 아니면 { }.", water));
+            assert_eq!(new, old, "{water}");
+            // A kept promise lets the work go on; a broken one stops the run.
+            assert_eq!(new.is_ok(), water > 0, "{new:?}");
+        }
+        assert_eq!(v141_texts(&around("먼저 (물 > 0) 아니면 물림.", 3)).unwrap(), serde_json::json!(["3"]));
+        let error = v141_texts(&around("먼저 (물 > 0) 아니면 물림.", 0)).unwrap_err();
+        assert!(error.contains("E_ROOT_PROGRAM_ABORTED"), "{error}");
+    }
+
+    // RD-042: `아니면 알림.` is the braced promise with `(알림)`: the work goes on.
+    #[test]
+    fn a_first_promise_that_only_tells_runs_as_the_braced_one_does() {
+        use ddonirang_lang::normalizer::{NormalizationLevel, Normalizer};
+        let around = |promise: &str, water: i64| format!(
+            "채비 {{ 통:바른수 := 0. }}.\n(물:바른수) 붓기:움직씨 := {{ {promise} 통 <- 통 + 물. }}.\n(매마디)마다 {{ (물={water}) 붓기. 통 보여주기. }}.");
+        for water in [3, 0, -2] {
+            let source = around("먼저 (물 > 0) 아니면 알림.", water);
+            let new = v141_texts(&source);
+            assert_eq!(new, v141_texts(&around("{ 물 > 0 }인것 바탕으로(알림) 아니면 { }.", water)), "{water}");
+            assert_eq!(new.unwrap(), serde_json::json!([water.to_string()]));
+            let program = ddonirang_lang::parse_v25(&source, "알림.ddn").expect("program");
+            let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
+            assert!(text.contains("먼저 (물 > 0) 아니면 알림."), "{text}");
+            assert_eq!(v141_texts(&text).unwrap(), serde_json::json!([water.to_string()]), "{text}");
+        }
+    }
+
+    // What a condition may not do is said by its own name.
+    #[test]
+    fn a_condition_that_shows_or_draws_is_refused_by_name() {
+        let around = |body: &str| format!("채비 {{ 통:바른수 := 0. }}.\n(매마디)마다 {{ {body} 통 보여주기. }}.");
+        for (body, code) in [
+            ("먼저 ((1) 보여주기) 아니면 물림.", "E_CONDITION_SHOW"),
+            ("((통 > 0) 보여주기)이면 { 통 <- 1. }.", "E_CONDITION_SHOW"),
+            ("먼저 (((1, 6) 무작위정수) > 0) 아니면 물림.", "E_CONDITION_RANDOM"),
+            ("(((1, 6) 무작위정수) > 0)이면 { 통 <- 1. }.", "E_CONDITION_RANDOM"),
+            ("{ ((1, 6) 무작위정수) > 0 }인것 바탕으로(물림) 아니면 { }.", "}인것 안에서는 무작위"),
+        ] {
+            let error = v141_texts(&around(body)).unwrap_err();
+            assert!(error.contains(code), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_first_promise_is_read_inside_a_loop_and_a_branch() {
+        let source = "채비 { 합:바른수 := 0. }.\n(매마디)마다 { (번) (1)..=(3)에 대해 { (번 > 0)이면 { 먼저 (번 < 9) 아니면 물림. 합 <- 합 + 번. }. }. 합 보여주기. }.";
+        assert_eq!(v141_texts(source).unwrap(), serde_json::json!(["6"]));
+    }
+
+    #[test]
+    fn a_first_promise_takes_only_the_decided_ending() {
+        for tail in ["{ 통 <- 0. }", "멈춤", "물림 맞으면 { }", "알림 { 통 <- 0. }"] {
+            let source = format!("채비 {{ 통:바른수 := 0. }}.\n(매마디)마다 {{ 먼저 (통 >= 0) 아니면 {tail}. 통 보여주기. }}.");
+            let error = v141_texts(&source).unwrap_err();
+            assert!(error.contains("E_PROMISE_FIRST_SURFACE"), "{tail}: {error}");
+        }
+        // Without `아니면` right after the parenthesis, `먼저` is an ordinary name.
+        assert_eq!(v141_texts("먼저 := 2. (먼저 + 1) 보여주기.").unwrap(), serde_json::json!(["3"]));
+        for condition in ["", "통 <- 1"] {
+            let source = format!("채비 {{ 통:바른수 := 0. }}.\n(매마디)마다 {{ 먼저 ({condition}) 아니면 물림. }}.");
+            assert!(v141_texts(&source).is_err(), "{condition}");
+        }
+    }
+
+    // The condition of a promise only looks: a call that reaches an 움직씨 is refused before the run.
+    #[test]
+    fn a_first_promise_condition_does_not_act() {
+        let head = "채비 { 통:바른수 := 0. }.\n() 채움:바른수:움직씨 := { 통 <- 통 + 1. 채움 <- 통. }.\n() 거쳐:바른수:움직씨 := { 거쳐 <- () 채움. }.\n";
+        for call in ["() 채움", "() 거쳐"] {
+            let source = format!("{head}(매마디)마다 {{ 먼저 (({call}) > 0) 아니면 물림. 통 보여주기. }}.");
+            let error = v141_texts(&source).unwrap_err();
+            assert!(error.contains("E_CONDITION_ACTION_CALL"), "{call}: {error}");
+        }
+    }
+
+    // Nor does it draw a random number through a 셈씨. A value drawn before it may be looked at.
+    #[test]
+    fn a_promise_condition_does_not_draw_through_a_seed() {
+        let head = "채비 { 통:바른수 := 0. }.\n() 뽑기:바른수:셈씨 := { 뽑기 <- (1, 6) 무작위정수. }.\n() 거쳐뽑기:바른수:셈씨 := { 거쳐뽑기 <- (() 뽑기) + 1. }.\n";
+        for promise in ["먼저 ((() 뽑기) > 0) 아니면 물림.", "먼저 ((() 거쳐뽑기) > 0) 아니면 물림.", "{ (() 뽑기) > 0 }인것 바탕으로(물림) 아니면 { }."] {
+            let error = v141_texts(&format!("{head}(매마디)마다 {{ {promise} 통 보여주기. }}.")).unwrap_err();
+            assert!(error.contains("E_PROMISE_CONDITION_RANDOM"), "{promise}: {error}");
+        }
+        for body in ["뽑은 := () 뽑기. 먼저 (뽑은 > 0) 아니면 물림. 통 보여주기.", "((() 뽑기) > 0)이면 { 통 보여주기. }."] {
+            assert_eq!(v141_texts(&format!("{head}(매마디)마다 {{ {body} }}.")).unwrap(), serde_json::json!(["0"]), "{body}");
+        }
+    }
+
+    #[test]
+    fn canonical_text_keeps_a_first_promise() {
+        use ddonirang_lang::normalizer::{NormalizationLevel, Normalizer};
+        let source = "채비 { 통:바른수 := 0. }.\n(물:바른수) 붓기:움직씨 := { 먼저 (물 > 0 그리고 통 < 9) 아니면 물림. 통 <- 통 + 물. }.\n(매마디)마다 { (물=3) 붓기. { 통 > 0 }인것 바탕으로(물림) 아니면 { }. 통 보여주기. }.";
+        let program = ddonirang_lang::parse_v25(source, "먼저.ddn").expect("program");
+        let text = Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1);
+        assert!(text.contains("먼저 (물 > 0 그리고 통 < 9) 아니면 물림."), "{text}");
+        assert!(text.contains("바탕으로"), "{text}");
+        assert_eq!(v141_texts(&text).unwrap(), v141_texts(source).unwrap(), "{text}");
+        let again = ddonirang_lang::parse_v25(&text, "먼저.ddn").expect("program");
+        assert_eq!(Normalizer::normalize_reparseable_source(&again, NormalizationLevel::N1), text);
     }
 
     #[test]
@@ -14637,6 +15363,43 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     }
 
     #[test]
+    fn sine_and_cosine_do_not_turn_a_fraction_into_an_approximate_value() {
+        for source in ["((1/2)의 사인) 보여주기.", "((1/2 + 1/3) 코사인) 보여주기.", "((수=1/2) sin) 보여주기.",
+            "ㄱ := 1/2. ((ㄱ)의 사인) 보여주기.", "ㄱ := 1/2. ((ㄱ * 2)의 코사인) 보여주기."] {
+            let error = v141_texts(source).expect_err(source);
+            assert!(error.contains("E_TYPE_MISMATCH") && error.contains("셈수가 필요합니다. ") && !error.contains("원문 노드"), "{source}\n{error}");
+        }
+        for (source, advised) in [("((1/2)의 사인) 보여주기.", "`(((1/2) 셈수로) 사인)`"),
+            ("ㄱ := 1/2. ((ㄱ)의 코사인) 보여주기.", "`((ㄱ 셈수로) 코사인)`"),
+            ("ㄱ := 1/2. ((ㄱ * 2)의 코사인) 보여주기.", "`(((ㄱ * 2) 셈수로) 코사인)`"),
+            ("ㄱ := 1/2. (((ㄱ) * (2)) 사인) 보여주기.", "`((((ㄱ) * (2)) 셈수로) 사인)`"),
+            ("((0.5) 사인) 보여주기.", "`(((0.5) 셈수로) 사인)`")] {
+            let error = v141_texts(source).expect_err(source);
+            assert!(error.contains(advised), "{source}\n{error}");
+            let head = source.strip_suffix(" 보여주기.").unwrap().rsplit_once(". ").map_or(String::new(), |(head, _)| format!("{head}. "));
+            v141_texts(&format!("{head}{} 보여주기.", advised.trim_matches('`'))).unwrap_or_else(|error| panic!("{advised}\n{error}"));
+        }
+        // A swinging work needs the change in both places, and the refusal names both.
+        let swing = |height: &str, time: &str| v141_texts(&format!(
+            "때 := 0. 높이 := {height}. 때 <- 때 + 0.1. 높이 <- ({time}) 사인. 높이 보여주기."));
+        for height in ["0", "(0) 사인"] {
+            let error = swing(height, "때").expect_err(height);
+            assert!(error.contains("`((때 셈수로) 사인)`") && error.contains("`높이 := (0) 셈수로.`"), "{height}\n{error}");
+        }
+        let texts = swing("(0) 셈수로", "(때 셈수로)").unwrap();
+        assert!(texts[0].as_str().is_some_and(|text| text.starts_with("0.0998334166468281")), "{texts}");
+        for (source, shown) in [
+            ("(((1/2) 셈수로)의 사인) 보여주기.", "0.479425538604203"),
+            ("ㄱ := ((1/2) 셈수로). ((ㄱ)의 사인) 보여주기.", "0.479425538604203"),
+            ("(1의 사인) 보여주기.", "0.84147098"),
+            ("(((4) 제곱근)의 사인) 보여주기.", "0.90929742"),
+        ] {
+            let texts = v141_texts(source).unwrap_or_else(|error| panic!("{source}\n{error}"));
+            assert!(texts[0].as_str().is_some_and(|text| text.starts_with(shown)), "{source} {texts}");
+        }
+    }
+
+    #[test]
     fn exact_input_guidance_offers_a_unit_type_that_can_hold_the_value() {
         let error = v141_texts("사과:바른수@kg := 500@g. 사과 보여주기.").expect_err("half");
         assert!(error.contains("`나눔수@kg`") && error.contains("`바른수@g`"), "{error}");
@@ -14709,11 +15472,11 @@ include!("../../tests/bogae_xy/static_image_call.rs");
             assert!(v141_texts(source).expect_err(source).contains(unit), "{source}");
         }
         for (source, shown) in [
-            ("길이 <- 14.6@cm. ((길이 / 1@cm) 반올림 * 1@cm) 보여주기.", "3/20@m"),
-            ("길이 <- 14.6@cm. ((길이 / 1@cm) 바닥 * 1@cm) 보여주기.", "7/50@m"),
+            ("길이 := 14.6@cm. ((길이 / 1@cm) 반올림 * 1@cm) 보여주기.", "3/20@m"),
+            ("길이 := 14.6@cm. ((길이 / 1@cm) 바닥 * 1@cm) 보여주기.", "7/50@m"),
             ("((14.6@cm) / (1@cm)) 천장 보여주기.", "15"),
             ("(14.6) 반올림 보여주기.", "15"),
-            ("값 <- 1234.5@KRW. ((값 / 1@KRW) 반올림 * 1@KRW) 보여주기.", "1235@KRW"),
+            ("값 := 1234.5@KRW. ((값 / 1@KRW) 반올림 * 1@KRW) 보여주기.", "1235@KRW"),
         ] {
             assert_eq!(v141_texts(source).expect(source), serde_json::json!([shown]), "{source}");
         }
@@ -14742,8 +15505,512 @@ include!("../../tests/bogae_xy/static_image_call.rs");
             ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. ((고른[0] + 1/3) == 10/3) 보여주기.", "참"),
             ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. ((1/2 + 고른[0]) == 7/2) 보여주기.", "참"),
             ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. (고른[0] + 1) 보여주기.", "4"),
-            ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. (차림[1, 2, 3, 4, 5][고른[0] + 2/2]) 보여주기.", "5"),
+            ("고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. (차림[1, 2, 3, 4, 5][고른[0] + (2/2) 바른수로]) 보여주기.", "5"),
         ] {
             assert_eq!(v141_texts(source).expect(source), serde_json::json!([shown]), "{source}");
         }
+        // 수체계 v25.169.0, RD-083: `2/2`는 나누어떨어져도 나눔수라 차례 번호가 되지 못한다.
+        let whole = "고른 := 차림[3, 5]. 고른 <- (고른, 4) 추가. (차림[1, 2, 3, 4, 5][고른[0] + 2/2]) 보여주기.";
+        assert!(v141_texts(whole).unwrap_err().contains("E_TYPE_MISMATCH"), "{whole}");
+    }
+
+    /// 등록하지 않은 작품: 뿌리와 모듬 파일로 (상태 지문, 임시 정체를 받았는가)를 낸다.
+    fn unregistered_project_run(modules: &[(&str, &str)], ticks: usize) -> Result<(String, bool), String> {
+        use crate::authored_project::{ProjectArtifact, SourceSnapshot, SourceFile};
+        let rows = modules.iter().map(|(name, _)| format!("(이름={name}, 머리=\"{name}.ddn\", 원문=\"{name}.ddn\")")).collect::<Vec<_>>().join(", ");
+        let mut files = vec![SourceFile { path: "뿌리.ddn".into(), text: format!("(글판=\"v25\", 모듬=차림[{rows}], 시작=(모듈=앱, 정의=앱일)) 얽음.\n") }];
+        files.extend(modules.iter().map(|(name, text)| SourceFile { path: format!("{name}.ddn"), text: format!("{text}\n") }));
+        let artifact = ProjectArtifact::create("v1-core-v25".into(), SourceSnapshot {
+            root_path: Some("뿌리.ddn".into()), entry_path: "앱.ddn".into(), files,
+        }, String::new())?.save()?;
+        let owned = crate::project_revision_envelope_supply::admit_fresh_authored_project(artifact.as_bytes())?;
+        let mut program = DdnProgram::from_saved_v25_project_with_mode(owned.sources().clone(), ParseMode::Strict, AgeTarget::Age3)?;
+        program.bind_registered_project_context(&owned)?;
+        program.prepare_temporary_source_execution()?;
+        program.prepare_temporary_source_execution()?;
+        let temporary = program.has_temporary_registration();
+        let mut runner = DdnRunner::new(program, owned.sources().entry_declaration().name());
+        runner.configure_project_entry(owned.sources().entry_declaration().name())?;
+        let mut world = DetNuri::new();
+        for tick in 0..ticks {
+            let output = runner.run_update(world.world(), &empty_input(), &HashMap::new()).map_err(|error| format!("{error:?}"))?;
+            world.apply_patch(&output.patch, tick as u64, &mut ddonirang_core::signals::VecSignalSink::default());
+        }
+        Ok((world.world().state_hash().to_hex(), temporary))
+    }
+
+    #[test]
+    fn v16_saved_project_knows_a_sum_from_a_later_file() {
+        use crate::authored_project::{ProjectArtifact, SourceFile, SourceSnapshot};
+        let run = |files: &[(&str, &str)]| -> Result<String, String> {
+            let listed = files.iter().map(|(path, _)| format!("\"{path}\"")).collect::<Vec<_>>().join(", ");
+            let mut sources = vec![SourceFile { path: "뿌리.ddn".into(), text: format!("(글판=\"v25\", 모듬=차림[(이름=앱, 머리=\"앱.ddn\", 원문=차림[{listed}])], 시작=(모듈=앱, 정의=앱일)) 얽음.\n") }];
+            sources.extend(files.iter().map(|(path, text)| SourceFile { path: (*path).into(), text: format!("{text}\n") }));
+            let artifact = ProjectArtifact::create("v1-core-v25".into(), SourceSnapshot {
+                root_path: Some("뿌리.ddn".into()), entry_path: "앱.ddn".into(), files: sources,
+            }, String::new())?.save()?;
+            let owned = crate::project_revision_envelope_supply::admit_fresh_authored_project(artifact.as_bytes())?;
+            let mut program = DdnProgram::from_saved_v25_project_with_mode(owned.sources().clone(), ParseMode::Strict, AgeTarget::Age3)?;
+            program.bind_registered_project_context(&owned)?;
+            program.prepare_temporary_source_execution()?;
+            let mut runner = DdnRunner::new(program, owned.sources().entry_declaration().name());
+            runner.configure_project_entry(owned.sources().entry_declaration().name())?;
+            let output = runner.run_update(DetNuri::new().world(), &empty_input(), &HashMap::new()).map_err(|error| format!("{error:?}"))?;
+            Ok(format!("{:?}", output.patch))
+        };
+        let work = "채비 { 답 := 0. }.\n앱일:움직씨 := { 할일 := 일감.$사기(값=3). 할일에 따라 { 일감.$사기(값)이면 { 답 <- 값. }. 일감.$쉬기이면 { 답 <- 9. }. }. }.";
+        let sum = "일감:고름씨 := { $사기(값:바른수). $쉬기. }.";
+        let together = run(&[("앱.ddn", &format!("{sum}\n{work}"))]).unwrap();
+        assert_eq!(run(&[("앱.ddn", &format!("{work}\n{sum}"))]).unwrap(), together);
+        assert_eq!(run(&[("앱.ddn", work), ("하.ddn", sum)]).unwrap(), together);
+        assert_eq!(run(&[("앱.ddn", &format!("{V16_STUDENT}\n{work}")), ("하.ddn", sum)]).unwrap(), together);
+    }
+
+    const V16_STUDENT: &str = "학생:이름씨 := { 번호:바른수. }.";
+
+    #[test]
+    fn v16_unregistered_project_nominal_atom_and_two_modules_run_with_source_identity() {
+        let one = format!("{V16_STUDENT}\n채비 {{ 미리 := (번호=3)인 학생. }}.\n앱일:움직씨 := {{ 번 := 미리.번호. 번 보여주기. }}.");
+        let provider = format!("(발급=발급) 드러냄.\n{V16_STUDENT}\n(수:바른수) 발급:학생:셈씨 := {{ 발급 <- (번호=수)인 학생. }}.");
+        for modules in [
+            vec![("앱", one.as_str())],
+            vec![("앱", "앱일:움직씨 := { 이름표 := #철수. (이름표 == #철수) 보여주기. }.")],
+            vec![("앱", "(ㄱ=딴) 쓰임.\n앱일:움직씨 := { 미리 := (수=3) ㄱ.발급. 미리.번호 보여주기. }."), ("딴", provider.as_str())],
+        ] {
+            let first = unregistered_project_run(&modules, 2).expect(modules[0].1);
+            // 새로 만든 작품은 작품 번호가 달라도 같은 원문이면 같은 정체와 상태다.
+            let second = unregistered_project_run(&modules, 2).unwrap();
+            assert!(first.1, "{}", modules[0].1);
+            assert_eq!(first, second, "{}", modules[0].1);
+        }
+    }
+
+    #[test]
+    fn v16_unregistered_project_without_registered_value_keeps_saveable_execution() {
+        let declared = format!("{V16_STUDENT}\n앱일:움직씨 := {{ 3 보여주기. }}.");
+        let other = format!("(셋=셋) 드러냄.\n{V16_STUDENT}\n() 셋:바른수:셈씨 := {{ 셋 <- 3. }}.");
+        for modules in [
+            vec![("앱", declared.as_str())],
+            vec![("앱", "일감:고름씨 := { $사기. $팔기. }.\n앱일:움직씨 := { 지금 := 일감.$사기. 지금에 따라 { 일감.$사기이면 { 1 보여주기. }. 일감.$팔기이면 { 2 보여주기. }. }. }.")],
+            vec![("앱", "(ㄱ=딴) 쓰임.\n앱일:움직씨 := { () ㄱ.셋 보여주기. }."), ("딴", other.as_str())],
+        ] {
+            assert!(!unregistered_project_run(&modules, 1).expect(modules[0].1).1, "{}", modules[0].1);
+        }
+    }
+
+    #[test]
+    fn v16_same_spelling_nominals_of_two_modules_stay_distinct() {
+        let user = format!("(ㄱ=딴) 쓰임.\n{V16_STUDENT}\n앱일:움직씨 := {{ 미리 := (번호=3)인 학생. ((받은=미리) ㄱ.번호재기) 보여주기. }}.");
+        let other = format!("(번호재기=번호재기) 드러냄.\n{V16_STUDENT}\n(받은:학생) 번호재기:바른수:셈씨 := {{ 번호재기 <- 받은.번호. }}.");
+        let error = unregistered_project_run(&[("앱", user.as_str()), ("딴", other.as_str())], 1).unwrap_err();
+        assert!(error.contains("E_CHECK_TYPE_MISMATCH"), "{error}");
+    }
+
+    // RD-085: a function argument takes the bare name of an authored 셈씨.
+    #[test]
+    fn v16_builtin_takes_a_named_function_by_its_bare_name() {
+        let head = "(수량:바른수) 고름:바른수:셈씨 := { 고름 <- 수량 * 3. }.\n\
+            (수량:바른수) 큰가:참거짓:셈씨 := { 큰가 <- 수량 > 2. }.\n\
+            (앞:바른수, 뒤:바른수) 더함:바른수:셈씨 := { 더함 <- 앞 + 뒤. }.\n";
+        for (call, held) in [
+            ("(차림[4, 2, 5], 고름) 바꾸기", "(차림[4, 2, 5], 셈법) 바꾸기"),
+            ("(차림[4, 2, 5], 고름) 변환", "(차림[4, 2, 5], 셈법) 변환"),
+            ("(차림[4, 2, 5], 고름) 정렬", "(차림[4, 2, 5], 셈법) 정렬"),
+            ("(함수=고름, 차림=차림[4, 2, 5]) 바꾸기", "(차림[4, 2, 5], 셈법) 바꾸기"),
+            ("(차림[4, 2, 5], 큰가) 거르기", "(차림[4, 2, 5], 가름) 거르기"),
+            ("(차림[4, 2, 5], 0, 더함) 합치기", "(차림[4, 2, 5], 0, 모음법) 합치기"),
+        ] {
+            let bare = v141_texts(&format!("{head}({call}) 보여주기."));
+            let named = v141_texts(&format!("{head}셈법:바른수 --> 바른수 := 고름.\n가름:바른수 --> 참거짓 := 큰가.\n\
+                모음법:(바른수, 바른수) --> 바른수 := 더함.\n({held}) 보여주기.")).unwrap();
+            assert_eq!(bare.unwrap_or_else(|error| panic!("{call}: {error}")), named, "{call}");
+        }
+        // The call may stand inside another 셈씨, and may follow a held list.
+        v141_texts(&format!("{head}(줄:(바른수)차림) 모두:(바른수)차림:셈씨 := {{ 모두 <- (줄, 고름) 변환. }}.\n((차림[4, 2]) 모두) 보여주기.")).unwrap();
+    }
+
+    #[test]
+    fn v16_sort_without_a_key_orders_numbers_only() {
+        for (source, expected) in [
+            ("((차림[3, 1, 2])의 정렬) 보여주기.", "차림[1, 2, 3]"),
+            ("((차림=차림[3, 1, 2]) 정렬) 보여주기.", "차림[1, 2, 3]"),
+            ("((차림[1/2, 1/3, 1/4]) 정렬) 보여주기.", "차림[1/4, 1/3, 1/2]"),
+            ("((차림=차림[3, 1, 2], 기준=작은순) 정렬) 보여주기.", "차림[1, 2, 3]"),
+            ("((기준=큰순, 차림=차림[3, 1, 2]) 정렬) 보여주기.", "차림[3, 2, 1]"),
+            ("((차림[3, 1, 2], 큰순) 정렬) 보여주기.", "차림[3, 2, 1]"),
+            ("빈것:(바른수)차림 := 차림[].\n((빈것) 정렬) 보여주기.", "차림[]"),
+            // A definition of the same name is the one that is used.
+            ("(ㄱ:바른수) 큰순:바른수:셈씨 := { 큰순 <- ㄱ % 3. }.\n((차림[5, 3, 4], 큰순) 정렬) 보여주기.", "차림[3, 4, 5]"),
+        ] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}: {error}")), serde_json::json!([expected]), "{source}");
+        }
+        // Equal sizes keep the written order both ways, as a negated key does.
+        let head = "(ㄱ:나눔수@m) 제값:나눔수@m:셈씨 := { 제값 <- ㄱ. }.\n(ㄱ:나눔수@m) 거꿀:나눔수@m:셈씨 := { 거꿀 <- 0@m - ㄱ. }.\n";
+        for (order, key) in [("작은순", "제값"), ("큰순", "거꿀")] {
+            let of = |name: &str| v141_texts(&format!("{head}((차림[1@m, 200@cm, 100@cm, 2@m], {name}) 정렬) 보여주기."));
+            assert_eq!(of(order).unwrap(), of(key).unwrap(), "{order}");
+        }
+        for list in ["차림[\"나\", \"가\"]", "차림[참, 거짓]", "차림[차림[2], 차림[1]]", "차림[(값:2), (값:1)]"] {
+            for call in [format!("({list}) 정렬"), format!("({list}, 큰순) 정렬")] {
+                let error = v141_texts(&format!("({call}) 보여주기.")).unwrap_err();
+                assert!(error.contains("기준"), "{call}: {error}");
+            }
+        }
+        // A hook and a 움직씨 have name checks of their own.
+        for source in ["채비 { 줄 := 차림[3, 1, 2]. }.\n(매마디)마다 { 줄 <- (줄, 큰순) 정렬. 줄 보여주기. }.",
+            "(시작)할때 { ((기준=큰순, 차림=차림[3, 1, 2]) 정렬) 보여주기. }.",
+            "실행:움직씨 := { ((차림[3, 1, 2], 큰순) 정렬) 보여주기. }.\n실행하기."] {
+            assert_eq!(v141_texts(source).unwrap_or_else(|error| panic!("{source}: {error}")), serde_json::json!(["차림[3, 2, 1]"]), "{source}");
+        }
+        // A 셈씨 that sorts so may itself be handed over by name.
+        let head = "(줄:(바른수)차림) 세움:(바른수)차림:셈씨 := { 세움 <- (줄, 큰순) 정렬. }.\n";
+        assert_eq!(v141_texts(&format!("{head}((차림[차림[1, 2], 차림[3, 4]], 세움) 변환) 보여주기.")).unwrap(),
+            serde_json::json!(["차림[차림[2, 1], 차림[4, 3]]"]));
+        assert!(v141_texts("실행:움직씨 := { 큰순 보여주기. }.\n실행하기.").is_err());
+        // The names mean an order in that one place only.
+        assert!(v141_texts("큰순 보여주기.").unwrap_err().contains("E_CHECK_UNKNOWN_NAME"));
+    }
+
+    #[test]
+    fn v16_function_argument_keeps_values_first_and_refuses_an_action() {
+        // An ordinary value of the same spelling is not replaced by a definition.
+        let error = v141_texts("(수량:바른수) 고름:바른수:셈씨 := { 고름 <- 수량 * 3. }.\n((차림[4], 없음이) 변환) 보여주기.").unwrap_err();
+        assert!(error.contains("E_CHECK_UNKNOWN_NAME"), "{error}");
+        for name in ["바꾸기", "변환", "정렬", "거르기", "각각돌며"] {
+            // Quoting the name gets the same advice: without the quotes it is refused as well.
+            for written in ["고름", "\"고름\""] {
+                let error = v141_texts(&format!("채비 {{ 횟수 := 0. }}.\n(수량:바른수) 고름:바른수:움직씨 := {{ 횟수 <- 횟수 + 1. 고름 <- 수량. }}.\n\
+                    ((차림[4, 2], {written}) {name}) 보여주기.")).unwrap_err();
+                assert!(error.contains("E_CHECK_FUNCTION_SOURCE: 함수 자리에는 셈씨를 넘깁니다. 움직씨는 넘길 수 없습니다: 고름"), "{name} {written}: {error}");
+            }
+        }
+    }
+
+    // Applying a held function value: a root name, a pin, and a captured pin.
+    #[test]
+    fn v16_held_function_value_is_applied_by_its_name() {
+        let head = "계산:바른수 --> 바른수 := 수량 |-> 수량 * 3.\n할인:바른수 --> 바른수 := 금액 |-> 금액 - 2.\n";
+        for (source, expected) in [
+            ("셈법:바른수 --> 바른수 := 수량 |-> 수량 * 3.\n(2) 셈법 보여주기.", vec!["6"]),
+            ("셈법:바른수 --> 바른수 := (수량 |-> 수량 * 3).\n((2) 셈법) + 1 보여주기.", vec!["7"]),
+            ("(수량:바른수) 고름:바른수:셈씨 := { 고름 <- 수량 * 3. }.\n셈법:바른수 --> 바른수 := 고름.\n((2) 셈법) 보여주기.", vec!["6"]),
+            ("(값:바른수, 단계:바른수 --> 바른수) 결과:바른수:셈씨 := { 결과 <- (값) 단계. }.\n(4, 계산) 결과 보여주기.", vec!["12"]),
+            ("(단계:바른수 --> 바른수) 한가지:(바른수 --> 바른수):셈씨 := { 한가지 <- 값 |-> (값) 단계. }.\n방법:바른수 --> 바른수 := (계산) 한가지.\n\
+                (차림[2, 4, 5], 방법) 바꾸기 보여주기.", vec!["차림[6, 12, 15]"]),
+            ("(앞:바른수 --> 바른수, 뒤:바른수 --> 바른수) 이은셈:(바른수 --> 바른수):셈씨 := { 이은셈 <- 값 |-> ((값) 앞) 뒤. }.\n\
+                묶은셈:바른수 --> 바른수 := (계산, 할인) 이은셈.\n(차림[2, 4, 5], 묶은셈) 바꾸기 보여주기.", vec!["차림[4, 10, 13]"]),
+        ] {
+            let text = format!("{head}{source}");
+            let shown = v141_texts(&text).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(shown, serde_json::json!(expected), "{source}");
+        }
+        for (source, code) in [
+            ("(2, 3) 계산 보여주기.", "E_CHECK_FUNCTION_ARITY"),
+            ("(수량=2) 계산 보여주기.", "E_CHECK_FUNCTION_ARITY"),
+            ("(\"둘\") 계산 보여주기.", "E_CHECK_TYPE_MISMATCH"),
+            ("(1/2) 계산 보여주기.", "E_TYPE_MISMATCH"),
+        ] {
+            let error = v141_texts(&format!("{head}{source}")).unwrap_err();
+            assert!(error.contains(code), "{source}: {error}");
+        }
+    }
+
+    // The names of a later root setup are known inside bodies, and the answer does not depend on where it is written.
+    #[test]
+    fn v16_bodies_know_the_names_of_a_setup_written_later() {
+        let setup = "채비 { 글들 := 차림[\"가\", \"다\"]. 돈:바른수 := 3. 줄:(바른수)차림 := 차림[1, 2]. }.\n";
+        let mut wrong = Vec::new();
+        for (body, expected) in [
+            ("글들마다 { 글들 보여주기. }.", vec!["가", "다"]),
+            ("(하나) 줄에 대해 { 하나 보여주기. }.", vec!["1", "2"]),
+            ("((돈) 있는가) 보여주기.", vec!["참"]),
+        ] {
+            for work in [format!("(매마디)마다 {{ {body} }}.\n"), format!("(시작)할때 {{ {body} }}.\n")] {
+                let first = v141_texts(&format!("{setup}{work}"));
+                let later = v141_texts(&format!("{work}{setup}"));
+                if first != later || first != Ok(serde_json::json!(expected)) {
+                    wrong.push(format!("{work}: 앞 {first:?} / 뒤 {later:?}"));
+                }
+            }
+        }
+        // Root statements still read names in written order.
+        for source in [
+            format!("글들마다 {{ 글들 보여주기. }}.\n{setup}"),
+            format!("돈 <- 9 해보고 안되면 그대로둠.\n{setup}"),
+        ] {
+            if let Ok(shown) = v141_texts(&source) { wrong.push(format!("{source}: {shown}")); }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    // A call begins where its first argument does. A 채비 name there is no
+    // reason to ask whether the call's own name was made (답변 2047).
+    #[test]
+    fn v16_seed_calls_on_a_prepared_name_without_parentheses() {
+        let head = "병사:임자 := { 이름:글. }.\n(수량:바른수) 곱절:바른수:셈씨 := { 곱절 <- 수량 * 2. }.\n\
+            채비 { 기록:병사 := (이름=\"철수\")인 병사. 셈 := 3. }.\n";
+        let mut wrong = Vec::new();
+        for (body, expected) in [
+            ("첫 := 기록 가리키기. (첫 == (기록 가리키기)) 보여주기.", "참"),
+            ("첫 := (기록) 가리키기. (첫 == (기록 가리키기)) 보여주기.", "참"),
+            ("첫 := 기록 가리키기. 본:(병사,가리킴안됨)맺음 := 첫 읽기. 1 보여주기.", "1"),
+            ("첫 := (셈) 곱절. 첫 보여주기.", "6"),
+            ("첫 := (셈) 곱절하기. 첫 보여주기.", "6"),
+            ("첫 := (셈) 절댓값. 첫 보여주기.", "3"),
+        ] {
+            match v141_texts(&format!("{head}장날:움직씨 := {{ {body} }}.\n장날하기.")) {
+                Ok(shown) if shown == serde_json::json!([expected]) => {}
+                other => wrong.push(format!("{body}: {other:?}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // A name nothing made is still refused, called or read.
+        for body in ["첫 := (셈) 없는셈. 첫 보여주기.", "첫 := (없는값) 곱절. 첫 보여주기.", "첫 := 없는값 가리키기. 1 보여주기."] {
+            let error = v141_texts(&format!("{head}장날:움직씨 := {{ {body} }}.\n장날하기.")).unwrap_err();
+            assert!(error.contains("E_SEED_NAME_UNMADE") || error.contains("E_CHECK_UNKNOWN_NAME") || error.contains("없는셈"), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn v16_linked_observations_name_the_file_and_bytes_their_author_wrote() {
+        use crate::authored_project::{ProjectArtifact, SourceFile, SourceSnapshot};
+        let app = "// 앱\n(도움=도움) 쓰임.\nㄱ := 0.\n앱일:움직씨 := { ㄱ <- ㄱ + 1. (겉:ㄱ) 내보임. (수=ㄱ) 도움.말하기. }.\n";
+        let help = "(말하기=말하기) 드러냄.\n(수:바른수) 말하기:움직씨 := { (안쪽:수) 내보임. }.\n";
+        let file = |path: &str, text: &str| SourceFile { path: path.into(), text: text.into() };
+        let project = ProjectArtifact::create("v1-core-v25".into(), SourceSnapshot {
+            root_path: Some("작품머리.ddn".into()), entry_path: "앱.ddn".into(), files: vec![
+                file("작품머리.ddn", "(글판=\"v25\", 모듬=차림[(이름=앱,머리=\"앱.ddn\",원문=차림[\"앱.ddn\"]), (이름=도움,머리=\"도움.ddn\",원문=차림[\"도움.ddn\"])], 시작=(모듈=앱,정의=앱일)) 얽음.\n"),
+                file("앱.ddn", app), file("도움.ddn", help),
+            ],
+        }, String::new()).unwrap();
+        let owned = crate::project_revision_envelope_supply::admit_fresh_precanon_authored_source(
+            project.save().unwrap().as_bytes()).unwrap();
+        let program = DdnProgram::from_saved_v25_project_with_mode(owned.sources().clone(),
+            ddonirang_lang::ParseMode::Strict, crate::ddn_runtime::default_age_target()).unwrap();
+        let mut places = program.public_observation_source_refs.keys()
+            .map(|id| program.public_observation_source_ref(*id).unwrap().0).collect::<Vec<_>>();
+        places.sort();
+        let place = |path: &str, text: &str, name: &str| {
+            let start = text.find(&format!("({name}:")).unwrap() + 1;
+            format!("{path}#bytes={start}:{}", start + name.len())
+        };
+        assert_eq!(places, [place("도움.ddn", help, "안쪽"), place("앱.ddn", app, "겉")]);
+    }
+
+    #[test]
+    fn v16_a_name_nothing_made_is_refused_at_its_own_place() {
+        let head = "채비 { ㄱ := 0. ㄴ := 0. }.\n";
+        let view = "(앞:ㄱ, 뒤:ㄴ) 내보임.\n점 := (가로=관찰.앞, 세로=관찰.뒤) 표준보기.흩어진점.\n";
+        let mut wrong = Vec::new();
+        for (source, place, text) in [
+            (format!("{head}(매마디)마다 {{ ㄴ <- (ㄱ) 없는셈. }}.\n{view}"), "없는셈", "E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: 없는셈"),
+            (format!("{head}(매마디)마다 {{ ㄴ <- ((ㄱ) 없는셈) + 1. }}.\n{view}"), "없는셈", "E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: 없는셈"),
+            (format!("{head}ㄷ:셈수 := (값=왼쪽) 두배.\nㄷ 보여주기."), "왼쪽", "E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: 왼쪽"),
+            (format!("{head}ㄷ <<- ㄱ + 누게.\nㄷ 보여주기."), "누게", "E_DERIVED_DEPENDENCY_REQUIRED: 누게:"),
+            (format!("{head}ㄷ <<- (ㄱ) 없는셈.\nㄷ 보여주기."), "(ㄱ) 없는셈", "E_DERIVED_EFFECT: 없는셈:"),
+            (format!("{head}(값:바른수) 더한:바른수:셈씨 := {{ 더한 <- 값 + 누게. }}.\nㄷ <<- (ㄱ) 더한.\nㄷ 보여주기."), "누게", "E_DERIVED_DEPENDENCY_REQUIRED: 누게:"),
+        ] {
+            let failure = DdnProgram::from_supported_source_profile_diagnostic(&source, "place.ddn", ParseMode::Strict,
+                SupportedSourceProfile::V1CoreV25, AgeTarget::Age3).err();
+            let start = source.find(place).unwrap();
+            if !failure.as_ref().is_some_and(|found| found.message.contains(text)
+                && found.span == Some((start, start + place.len()))) {
+                wrong.push(format!("{source}\n{failure:?}"));
+            }
+            // The check command says the same place, under the code its text starts with.
+            let checked = crate::source_analysis::analyze_source(crate::source_analysis::SourceAnalysisRequest {
+                source_text: source.clone(), path: "place.ddn".into(), analysis_generation: 0,
+                source_profile_identity: "v1-core-v25".into(),
+            });
+            if !checked.diagnostics.first().is_some_and(|found| text.starts_with(&found.code)
+                && found.span.as_ref().is_some_and(|span| (span.start, span.end) == (start, start + place.len()))) {
+                wrong.push(format!("{source}\n{:?}", checked.diagnostics));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    // A local name, a pin and a result pass a function value on; the world does not keep one.
+    #[test]
+    fn v16_world_state_refuses_a_function_value_before_running() {
+        let mut missed = Vec::new();
+        let head = "계산:바른수 --> 바른수 := 수량 |-> 수량 * 3.\n";
+        for source in [
+            "채비 { 보관 := 0. }.\n장날:움직씨 := { 1 보여주기. 셈법:바른수 --> 바른수 := 수량 |-> 수량 * 3. 보관 <- 셈법. }.\n장날하기.",
+            "채비 { 보관 := 0. }.\n(매마디)마다 { 1 보여주기. 보관 <- 계산. }.",
+            "채비 { 보관 := 0. }.\n(매마디)마다 { 1 보여주기. 보관 <- 차림[계산]. }.",
+            "채비 { 보관:바른수 --> 바른수 := 계산. }.\n1 보여주기.",
+            "채비 { 회차 := 0. 보관 := 0. }.\n(매마디)마다 { 회차 <- 회차 + 1. (회차 == 9)이면 { 보관 <- 계산. }. 회차 보여주기. }.",
+        ] {
+            match v141_texts(&format!("{head}{source}")) {
+                Err(error) if error.contains("E_FUNCTION_WORLD_STORE") => {}
+                other => missed.push(format!("{source}: {other:?}")),
+            }
+        }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
+        // A 움직씨 does not read a root function value: it is refused before the store is.
+        let unread = v141_texts(&format!("{head}채비 {{ 보관 := 0. }}.\n장날:움직씨 := {{ 1 보여주기. 보관 <- 계산. }}.\n장날하기.")).unwrap_err();
+        assert!(unread.contains("E_SEED_NAME_UNMADE"), "{unread}");
+        // A named body sees a root function value no more than a root number.
+        for (source, code) in [
+            ("(수량:바른수) 고름:바른수:셈씨 := { 고름 <- ((수량) 계산) + 1. }.\n(2) 고름 보여주기.", "E_CHECK_UNKNOWN_NAME"),
+            ("장날:움직씨 := { 1 보여주기. 보관 := ((2) 계산) + 1. }.\n장날하기.", "E_SEED_NAME_UNMADE"),
+        ] {
+            let error = v141_texts(&format!("{head}{source}")).unwrap_err();
+            assert!(error.contains(code), "{source}: {error}");
+        }
+        for (source, expected) in [
+            ("사본:바른수 --> 바른수 := 계산.\n(차림[2], 사본) 바꾸기 보여주기.", "차림[6]"),
+            ("장날:움직씨 := { 셈법:바른수 --> 바른수 := 수량 |-> 수량 * 3. 보관 := (차림[2], 셈법) 바꾸기. 보관 보여주기. }.\n장날하기.", "차림[6]"),
+            ("(매마디)마다 { (차림[2], 계산) 바꾸기 보여주기. }.", "차림[6]"),
+            ("(매마디)마다 { ((2) 계산) + 1 보여주기. }.", "7"),
+            ("장날:움직씨 := { 셈법:바른수 --> 바른수 := 수량 |-> 수량 * 3. 보관 := ((2) 셈법) + 1. 보관 보여주기. }.\n장날하기.", "7"),
+        ] {
+            let shown = v141_texts(&format!("{head}{source}"));
+            if shown.as_ref().ok() != Some(&serde_json::json!([expected])) { missed.push(format!("{source}: {shown:?}")); }
+        }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
+    }
+
+    // A function value may call builtins whose answer depends on their arguments alone.
+    #[test]
+    fn v16_function_value_calls_pure_builtins_only() {
+        let number = |body: &str| format!("(ㅎ:바른수) 일:바른수:셈씨 := {{ 일 <- {body}. }}.\n");
+        let mut missed = Vec::new();
+        for (source, expected) in [
+            (number("(ㅎ) 제곱") + "(차림[4, 2], 일) 변환 보여주기.", "차림[16, 4]"),
+            (number("(ㅎ) 절댓값") + "(차림[4, -2], 일) 변환 보여주기.", "차림[4, 2]"),
+            (number("(ㅎ, 3) 최댓값") + "(차림[4, 2], 일) 바꾸기 보여주기.", "차림[4, 3]"),
+            (number("(차림[ㅎ, ㅎ]) 길이") + "(차림[4, 2], 일) 변환 보여주기.", "차림[2, 2]"),
+            ("(말:글) 재기:바른수:셈씨 := { 재기 <- (말) 길이. }.\n(차림[\"사과나무\", \"배\"], 재기) 정렬 보여주기.".into(), "차림[배, 사과나무]"),
+            ("(앞:바른수, 뒤:바른수) 큰쪽:바른수:셈씨 := { 큰쪽 <- (앞, 뒤) 최댓값. }.\n(차림[1, 9, 3], 0, 큰쪽) 합치기 보여주기.".into(), "9"),
+            ("셈법:바른수 --> 바른수 := ㅎ |-> ((ㅎ) 제곱) + 1.\n((3) 셈법) 보여주기.".into(), "10"),
+            // An authored definition inside the body still answers its own calls.
+            ("(ㅎ:바른수) 곱절:바른수:셈씨 := { 곱절 <- ㅎ * 2. }.\n".to_string() + &number("((ㅎ) 곱절, 5) 최댓값") + "(차림[4, 2], 일) 변환 보여주기.", "차림[8, 5]"),
+        ] {
+            let shown = v141_texts(&source);
+            if shown.as_ref().ok() != Some(&serde_json::json!([expected])) { missed.push(format!("{source}: {shown:?}")); }
+        }
+        for body in ["(1, 6) 무작위정수", "(ㅎ, 1) 없는셈"] {
+            let shown = v141_texts(&(number(body) + "(차림[4, 2], 일) 변환 보여주기."));
+            if shown.is_ok() { missed.push(format!("{body}: {shown:?}")); }
+        }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
+    }
+
+    // Every builtin without an effect answers inside a function value as it does outside one.
+    #[test]
+    fn v16_function_value_body_makes_what_a_plain_call_makes() {
+        let mut missed = Vec::new();
+        for value in [
+            r#"("ab", 3) 되풀이하기"#,
+            r#"(글="가") UTF8바이트열로"#,
+            r#"(바이트열=((글="가") UTF8바이트열로)) UTF8NFC글로"#,
+            r#"(1, 5) 범위"#,
+            r#"((물:1, 불:2), "불") 묶음값"#,
+            r#"12의 곱수"#,
+            r#"(차림[1, 2, 3, 4])의 지니"#,
+            r#"(0, 10, 1) 보간.선형"#,
+            r#"(0, 10, 1/2) 보간.선형"#,
+            r#"(10, 20, 1) 필터.지수평활"#,
+            r#"(참) 아님"#,
+            r#"(이름="철수") 글무늬{"안녕 {이름}"}"#,
+            r#"(차림[1, 2, 3], 차림[1, 2, 4]) 짝자료통계"#,
+            r#"(차림[1, 2], 차림[1]) 짝자료통계"#,
+            r#"(차림[1, 2, 3], 차림[1, 2, 4]) 짝자료통계셈수"#,
+            r#"(수식{x + x})의 정리하기"#,
+            r#"(수식{x + x}, 수식{2*x}) 잇기"#,
+            r#"(수식{x^2 - 2}, "x", 0, 2, 20) 수치해.이분법"#,
+            r#"(1, 2) 차림"#,
+            r#"(1, 2) 목록"#,
+            r#"모음{2, 1, 2} == 모음{1, 2}"#,
+            r#"모음{3, 1}"#,
+            r#"(중심=차림[1, 1], 반지름=1) 표준장면.원"#,
+            r#"(꼭짓점들=차림[차림[0, 0], 차림[2, 0], 차림[1, 2]]) 표준장면.다각형"#,
+            r#"(자리=차림[1, 1], 내용="안녕") 표준장면.글"#,
+            r#"(요소들=차림[(중심=차림[1, 1], 반지름=1) 표준장면.원], 가로범위=차림[0, 5], 세로범위=차림[0, 5]) 표준장면.평면"#,
+            r#"(장면=(요소들=차림[(중심=차림[1, 1], 반지름=1) 표준장면.원], 가로범위=차림[0, 5], 세로범위=차림[0, 5]) 표준장면.평면) 표준보기.장면"#,
+            r#"() 표준보기.결과표"#,
+            r#"(보기=() 표준보기.결과표) 표준보개.으뜸"#,
+            r#"(관계들=차림[(보기=() 표준보기.결과표) 표준보개.으뜸]) 표준보개.짜임"#,
+            r#"() 표준시간.공통"#,
+            r#"(1) 표준시간.고정마디"#,
+            r#"(1) 표준시간.상대마디"#,
+        ] {
+            let source = format!("(ㄴ:바른수) 몸셈:바른수:셈씨 := {{ 버릴값 := ({value}). 몸셈 <- ㄴ. }}.\n(차림[1, 2], 몸셈) 바꾸기 보여주기.");
+            let shown = v141_texts(&source);
+            if shown.as_ref().ok() != Some(&serde_json::json!(["차림[1, 2]"])) { missed.push(format!("{value}: {shown:?}")); }
+        }
+        let head = "(점수:바른수) 학생:묶음씨 := {}. 판정:고름씨 := { $합격(점:바른수). $불합격. }.\n채비 { 바깥차림 := 차림[1, 2]. }.\n";
+        for (seed, expected) in [
+            ("(ㅎ:바른수) 일:글:셈씨 := { 일 <- (값=ㅎ) 글무늬{\"{값}번\"}. }.", "차림[4번, 2번]"),
+            ("(ㅎ:바른수) 일:글:셈씨 := { 일 <- (\"#\", ㅎ) 되풀이하기. }.", "차림[####, ##]"),
+            ("(ㅎ:바른수) 일:바른수:셈씨 := { 일 <- ((1, ㅎ) 범위)의 합계. }.", "차림[10, 3]"),
+            ("(ㅎ:바른수) 일:학생:셈씨 := { 일 <- (점수=ㅎ) 학생. }.", "차림[(점수: 4), (점수: 2)]"),
+            ("(ㅎ:바른수) 일:판정:셈씨 := { 일 <- 판정.$합격(점=ㅎ). }.", "차림[판정.$합격(4), 판정.$합격(2)]"),
+            ("(ㅎ:바른수) 일:바른수:셈씨 := { ㄱ := 판정.$합격(점=ㅎ). ㄱ에 따라 { 판정.$합격(점)이면 { 일 <- 점 + 1. }. 판정.$불합격이면 { 일 <- 0. }. }. }.", "차림[5, 3]"),
+            ("(ㅎ:바른수) 일:바른수:셈씨 := { ㅊ := 차림[0, 0]. ㅊ[1] <- ㅎ. 일 <- ㅊ[1] + ㅊ[0]. }.", "차림[4, 2]"),
+            ("(ㅎ:바른수) 일:바른수:셈씨 := { ㅅ := ((x=ㅎ) 수식{x + 1}). 일 <- ㅎ. }.", "차림[4, 2]"),
+        ] {
+            let shown = v141_texts(&format!("{head}{seed}\n(차림[4, 2], 일) 변환 보여주기."));
+            if shown.as_ref().ok() != Some(&serde_json::json!([expected])) { missed.push(format!("{seed}: {shown:?}")); }
+        }
+        // What reads or changes more than its arguments is refused, and says why.
+        for (value, reason) in [
+            ("() 무작위", "뽑을 때마다 답이 달라집니다"), ("(1, 6) 무작위정수", "뽑을 때마다"), ("(차림[4]) 무작위선택", "뽑을 때마다"),
+            ("(\"그림/여우.png\") 자원", "작품의 자료를 엽니다"),
+        ] {
+            let shown = v141_texts(&format!("(ㅎ:바른수) 일:바른수:셈씨 := {{ 버릴값 := ({value}). 일 <- ㅎ. }}.\n(차림[4, 2], 일) 변환 보여주기."));
+            if !shown.as_ref().is_err_and(|error| error.contains(reason)) { missed.push(format!("{value}: {shown:?}")); }
+        }
+        let outer = v141_texts(&format!("{head}(ㅎ:바른수) 일:바른수:셈씨 := {{ 바깥차림[0] <- ㅎ. 일 <- ㅎ. }}.\n(차림[4, 2], 일) 변환 보여주기."));
+        if outer.is_ok() { missed.push(format!("outer write: {outer:?}")); }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
+    }
+
+    // A definition handed over by name calls itself as deep as a plain call does.
+    #[test]
+    fn v16_function_value_recursion_meets_the_call_limit() {
+        let down = "(ㅎ:바른수) 일:바른수:셈씨 := { (ㅎ < 1)이면 { 일 <- 0. } 아니면 { 일 <- ((ㅎ - 1) 일) + 1. }. }.\n";
+        // The answer of one call is the argument of the next.
+        let inside = "(ㅎ:바른수) 일:바른수:셈씨 := { (ㅎ < 1)이면 { 일 <- 0. } 아니면 { 일 <- (((ㅎ - 1) 일) - ((ㅎ - 1) 일)) 일. }. }.\n";
+        let two = "(앞:바른수, 뒤:바른수) 일:바른수:셈씨 := { (앞 < 1)이면 { 일 <- 뒤. } 아니면 { 일 <- (뒤=(뒤 + 1), 앞=(앞 - 1)) 일. }. }.\n";
+        let mut missed = Vec::new();
+        for (source, expected) in [
+            (format!("{down}(차림[400, 3], 일) 변환 보여주기."), "차림[400, 3]"),
+            (format!("{down}(차림[3, 400], 일) 정렬 보여주기."), "차림[3, 400]"),
+            (format!("{inside}(차림[4], 일) 변환 보여주기."), "차림[0]"),
+            (format!("{two}(차림[200, 100], 0, 일) 합치기 보여주기."), "300"),
+        ] {
+            let shown = v141_texts(&source);
+            if shown.as_ref().ok() != Some(&serde_json::json!([expected])) { missed.push(format!("{source}: {shown:?}")); }
+        }
+        let deep = v141_texts(&format!("{down}(차림[600], 일) 변환 보여주기."));
+        if !deep.as_ref().is_err_and(|error| error.contains("resource=call_depth")) { missed.push(format!("{deep:?}")); }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
+    }
+
+    // RD-085: a text is never looked up as a definition.
+    #[test]
+    fn v16_function_argument_refuses_a_name_written_as_text() {
+        let head = "(수량:바른수) 고름:바른수:셈씨 := { 고름 <- 수량 * 3. }.\n채비 { 횟수 := 0. }.\n(수량:바른수) 물값:바른수:움직씨 := { 횟수 <- 횟수 + 1. 물값 <- 수량. }.\n";
+        let mut missed = Vec::new();
+        for source in [
+            "(차림[4, 2], \"고름\") 변환 보여주기.", "(차림[4, 2], \"고름\") 정렬 보여주기.", "(차림[4, 2], \"고름\") 거르기 보여주기.",
+            "(차림[4, 2], 0, \"max\") 합치기 보여주기.", "(차림[4, 2], \"제곱\") 변환 보여주기.",
+            "이름표 := \"고름\". (차림[4, 2], 이름표) 변환 보여주기.", "(차림[4, 2], \"고\" + \"름\") 변환 보여주기.",
+        ] {
+            match v141_texts(&format!("{head}{source}")) {
+                Err(error) if error.contains("함수 자리에는 글이 아니라 셈씨") => {}
+                other => missed.push(format!("{source}: {other:?}")),
+            }
+        }
+        // 따옴표를 빼도 움직씨는 넘길 수 없다.
+        let action = v141_texts(&format!("{head}(차림[4, 2], \"물값\") 변환 보여주기."));
+        if !action.as_ref().is_err_and(|error| error.contains("움직씨는 넘길 수 없습니다: 물값")) { missed.push(format!("{action:?}")); }
+        for (source, expected) in [("(차림[4, 2], 고름) 변환 보여주기.", "차림[12, 6]"), ("(차림[\"가\", \"나\"], \", \") 합치기 보여주기.", "가, 나")] {
+            let shown = v141_texts(&format!("{head}{source}"));
+            if shown.as_ref().ok() != Some(&serde_json::json!([expected])) { missed.push(format!("{source}: {shown:?}")); }
+        }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
     }

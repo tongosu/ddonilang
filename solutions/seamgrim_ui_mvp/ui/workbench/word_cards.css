@@ -1,0 +1,27 @@
+.word-cards { width: min(46rem, calc(100vw - 1rem)); max-height: calc(100dvh - 1rem); box-sizing: border-box; padding: 1rem; border: 1px solid #ccd8cf; border-radius: 12px; overflow: auto; color: #1f2a23; background: #fff; }
+.word-cards button { min-height: 44px; min-width: 44px; padding: 0 .8rem; border: 1px solid #ccd8cf; border-radius: 8px; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+.word-cards button[aria-pressed="true"] { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
+.word-cards button:focus-visible { outline: 3px solid #1f7a4d; outline-offset: 2px; }
+.word-cards-head, .word-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.word-cards-head { justify-content: space-between; }
+.word-cards h2, .word-cards h3, .word-cards h4 { margin: 0; }
+.word-cards h4 { margin-top: 1rem; font-size: 1rem; }
+.word-cards-notice:empty { display: none; }
+.word-cards-list { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; max-height: 30dvh; overflow: auto; }
+.word-card { border-top: 1px solid #ccd8cf; padding-top: .75rem; }
+.word-card[hidden] { display: none; }
+.word-card-kind, .word-card-quiet { color: #53625a; }
+.word-card-state { padding: .15rem .6rem; border-radius: 999px; border: 1px solid #8a968f; }
+.word-card-state[data-state="confirmed"] { border-color: #1f7a4d; color: #17623d; background: #eaf5ee; }
+.word-card-state[data-state="failed"] { border-color: #b3372b; color: #9c2b20; background: #fdf0ee; }
+.word-card-line { margin-left: auto; }
+.word-card-call { display: block; margin: .6rem 0; padding: .5rem .7rem; border-radius: 8px; background: #f2f5f3; }
+.word-card code { overflow-wrap: anywhere; white-space: pre-wrap; }
+.word-card ul { margin: .4rem 0; padding: 0; list-style: none; }
+.word-card li { display: grid; gap: .15rem; padding: .45rem 0; border-bottom: 1px solid #e4ebe6; overflow-wrap: anywhere; }
+.word-card li span { color: #3f4c45; }
+.word-card li .word-card-bad { color: #9c2b20; font-weight: 600; }
+.word-card dl { display: grid; grid-template-columns: minmax(6rem, max-content) 1fr; gap: .3rem 1rem; margin: .4rem 0; }
+.word-card dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .word-card dl { grid-template-columns: 1fr; } .word-card dt { color: #53625a; } }
+.word-cards .word-card p { margin: .7rem 0; }

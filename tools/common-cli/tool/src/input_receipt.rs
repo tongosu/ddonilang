@@ -265,7 +265,7 @@ mod tests {
         use std::collections::BTreeMap;
         use ddonirang_core::Fixed64;
         use ddonirang_lang::runtime::Value as RuntimeValue;
-        let source = "채비 { 값:수 := (1) 매김 { 범위: 0..20. 간격: 0.1. }. }. (매마디)마다 { 값 보여주기. }.";
+        let source = "채비 { 값 := (1) 매김 { 범위: 0..20. 간격: 0.1. }. }. (매마디)마다 { 값 보여주기. }.";
         let params = BTreeMap::from([("값".into(), RuntimeValue::Fixed64(Fixed64::parse_decimal_exact("12.3").unwrap()))]);
         let mut delivered = input();
         delivered.dt = alpha_host_dt();

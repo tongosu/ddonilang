@@ -269,7 +269,6 @@ pub(super) fn link(
     Ok(Some(LinkedProject {
         entry_source: Some(Arc::new(entry)),
         original_declarations: declarations,
-        requires_registered_nominal_owner: false,
         execution_source: (*source_text).to_owned(),
         execution_source_map: map,
         start_definition: Some(start.clone()),

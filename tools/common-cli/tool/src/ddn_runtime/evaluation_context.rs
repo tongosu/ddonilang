@@ -1516,6 +1516,9 @@ impl<'a> EvalContext<'a> {
     ) -> Result<Value, EvalError> {
         match callable {
             Value::Lambda(lambda) => self.eval_lambda(lambda, &args),
+            // RD-085: a definition is sealed from its written name; a text never finds one.
+            Value::String(name) if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 =>
+                Err(crate::function_call_graph::function_name_text_message(name).into()),
             Value::String(name) => {
                 let func = name.trim_start_matches('#');
                 self.eval_call(locals, func, args, source_span)
@@ -3132,7 +3135,7 @@ impl<'a> EvalContext<'a> {
                 self.resources.insert(name.to_owned(), value);
             }
             Value::SourceReadRef(_) => { return Err(super::source_snapshot_calls::reference_escape()); }
-            Value::SumBranch {..} => return Err("고름씨 갈래값은 자원에 대입할 수 없습니다".to_string().into()),
+            Value::SumBranch {..} => return Err("고름씨나 맺음의 값은 아직 `채비`의 이름에 담을 수 없습니다. 참거짓이나 수, 글로 바꿔 담으세요".to_string().into()),
             Value::FrozenSubjectViewV1(_) => return Err("E_VC04_READ_SNAPSHOT_ESCAPE".to_string().into()),
             Value::ExactNumber(_) if kind.is_none() && self.tuple_type_plan.written_without_kind(name) => {
                 let resource = super::value_bridge::resource_value_from_frame_value(&value)?;
@@ -3304,6 +3307,35 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    /// 이름씨 값의 사람 글: `학생번호(번호=3)`. 이름을 찾지 못하면 `None`이고 지금 글이 그대로 쓰인다.
+    fn nominal_human_text(&self, value: &Value) -> Option<String> {
+        let Value::NominalValueV1(table) = value else { return None };
+        let catalog = self.program.registered_nominal_catalog.as_ref()?;
+        let schema = catalog.schema(table.name_type_identity()).filter(|schema| schema.category == 2)?;
+        let mut names = self.program.nominal_type_ids().into_iter()
+            .filter(|(_, (category, identity))| *category == 2 && identity == table.name_type_identity())
+            .map(|(name, _)| name);
+        let name = names.next()?;
+        if names.next().is_some() { return None; }
+        let stage = self.subject_stage.as_ref().map(|stage| stage.borrow());
+        let references = stage.as_ref().map(|stage| stage.reference_context()).transpose().ok()?;
+        let values = crate::unit_wire::read_registered_nominal_slots(
+            table, catalog, references.as_ref(), &self.program.registered_atom_contracts).ok()?;
+        // 칸은 원문에 적은 차례로 보인다.
+        let order = self.program.products.get(&name)?;
+        let mut parts = Vec::with_capacity(schema.slots.len());
+        for param in &order.params {
+            let slot = schema.slots.iter().find(|slot| slot.label == param.pin_name)?;
+            let field = value_from_resource_value(values.get(&slot.identity)?);
+            let (structured, human) = super::value_bridge::format_value_display_with_nominal(
+                &field, self.program.legacy_pack_display, true, &|leaf| self.nominal_human_text(leaf));
+            parts.push(format!("{}={}", slot.label, human.unwrap_or(structured)));
+        }
+        if parts.len() != schema.slots.len() { return None; }
+        // 얽은 작품에서는 이름 앞에 모듬 주소가 붙는다. 사람이 적은 이름만 보인다.
+        Some(format!("{}({})", crate::condition_hooks::without_addresses(&name), parts.join(", ")))
+    }
+
     pub(super) fn append_output_log(&mut self, value: Value) -> Result<(), EvalError> {
         if value.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
         let compatibility_none = matches!(value, Value::None)
@@ -3311,8 +3343,9 @@ impl<'a> EvalContext<'a> {
         let (display_text, human_composite) = if compatibility_none {
             ("없음".into(), None)
         } else {
-            super::value_bridge::format_value_display(&value, self.program.legacy_pack_display,
-                self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25)
+            super::value_bridge::format_value_display_with_nominal(&value, self.program.legacy_pack_display,
+                self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25,
+                &|leaf| self.nominal_human_text(leaf))
         };
         // Teul display was emitted separately from its stored state. Keep
         // that behavior in recorded replay without inspecting or removing keys.
@@ -3354,7 +3387,29 @@ impl<'a> EvalContext<'a> {
             self.tick_id, line_no, display_text, &value, human_composite,
         ));
         entries.push(Value::Map(row));
+        // The first line of a madi is staged in full, with every check. Later
+        // lines only mark their place: copying the whole log for each one made
+        // a madi cost the square of its lines. `settle_output_log` fills the
+        // last mark, the only one that reaches the world.
+        if self.patch_ops.last_value_mut("output_log").is_some() {
+            self.patch_ops.push(PatchOp::SetResourceValue {
+                tag: "output_log".into(), value: ResourceValue::List(Vec::new()),
+            });
+            self.resources.insert("output_log".into(), Value::List(entries));
+            return Ok(());
+        }
         self.set_resource("output_log", Value::List(entries))
+    }
+
+    /// Give the last staged output log its real rows before the patch leaves.
+    pub(super) fn settle_output_log(&mut self) -> Result<(), EvalError> {
+        let Some(op) = self.patch_ops.last_value_mut("output_log") else { return Ok(()); };
+        if let Some(log @ Value::List(_)) = self.resources.get("output_log") {
+            *op = std::sync::Arc::new(PatchOp::SetResourceValue {
+                tag: "output_log".into(), value: resource_value_from_value(log)?,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn take_list_resource(&mut self, name: &str) -> Vec<Value> {
@@ -3416,3 +3471,46 @@ mod ordinary_remainder_panic_regression {
     }
 }
 
+#[cfg(test)]
+mod nominal_distinction_tests {
+    use super::*;
+
+    /// 맨 바깥 `보여주기`의 식을 셈해 이름씨 값의 사람 글을 돌려준다.
+    fn shown(source: &str) -> Vec<Result<Option<String>, EvalError>> {
+        let mut program = DdnProgram::from_v25_source(source, "이름씨.ddn").unwrap();
+        program.prepare_temporary_source_execution().unwrap();
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let mut context = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+        let mut locals = ValueBindings::default();
+        program.program.root_stmts.iter().filter_map(|statement| match statement {
+            Stmt::Show { expr, .. } => Some(expr),
+            _ => None,
+        }).map(|expr| context.eval_expr(&mut locals, expr).map(|value| context.nominal_human_text(&value))).collect()
+    }
+
+    #[test]
+    fn a_name_kind_value_is_shown_with_its_name_and_fields_in_declared_order() {
+        let texts = shown("학생번호:이름씨 := { 번호:바른수. }. 사람:이름씨 := { 이름:글. 나이:바른수. }. 학생:이름씨 := { 번:학생번호. 반:바른수. }. \
+            ((번호=3)인 학생번호) 보여주기. ((나이=12, 이름=\"철수\")인 사람) 보여주기. ((번=(번호=7)인 학생번호, 반=2)인 학생) 보여주기. (1 + 2) 보여주기.");
+        let texts: Vec<_> = texts.into_iter().map(|text| text.ok().flatten()).collect();
+        assert_eq!(texts, vec![
+            Some("학생번호(번호=3)".to_string()), Some("사람(이름=철수, 나이=12)".to_string()),
+            Some("학생(번=학생번호(번호=7), 반=2)".to_string()), None,
+        ]);
+    }
+
+    #[test]
+    fn a_list_does_not_mix_two_name_kinds_and_names_both() {
+        let results = shown("학생번호:이름씨 := { 번호:바른수. }. 물건번호:이름씨 := { 번호:바른수. }. \
+            차림[(번호=3)인 학생번호, (번호=4)인 학생번호] 보여주기. 차림[(번호=3)인 학생번호, (번호=3)인 물건번호] 보여주기. 차림[(번호=3)인 학생번호, 3] 보여주기.");
+        assert!(results[0].is_ok());
+        for (result, wrong) in results[1..].iter().zip(["물건번호", "수"]) {
+            match result {
+                Err(EvalError::TypeMismatch { pin, expected, actual, .. }) =>
+                    assert_eq!((pin.as_str(), expected.as_str(), actual.as_str()), ("차림 원소", "학생번호", wrong)),
+                other => panic!("섞인 차림이 거부되지 않았다: {:?}", other.as_ref().map(|_| ()).map_err(|_| ())),
+            }
+        }
+    }
+}

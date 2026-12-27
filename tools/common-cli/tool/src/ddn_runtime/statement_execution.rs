@@ -559,6 +559,13 @@ struct ReboundForEach<'body> {
     scope: ForEachScope,
 }
 
+/// An axis after the first of a several-axis loop: its source is held under a
+/// name the parser made. When it stops, the axes outside it stop with it.
+fn is_inner_joined_axis(iterable: &Expr) -> bool {
+    matches!(&iterable.kind, ExprKind::Var(name)
+        if name.strip_prefix(ddonirang_lang::ast::JOINED_AXIS_SOURCE).is_some_and(|rest| !rest.ends_with("#0")))
+}
+
 fn foreach_item_kind<'program>(program: &'program super::DdnProgram, statement: NodeId, iterable: &Expr, index: u64) -> Option<&'program TypeRef> {
     let plan = program.numeric_constraint_plan.as_ref()?;
     let uniform = plan.foreach_item_types.get(&statement);
@@ -2229,6 +2236,18 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    /// `이 될때` compares one madi with the next. A 움직씨 that is called can
+    /// run any number of times in a madi, so only the start of a work has one.
+    fn prepare_rewritten_hook(&mut self, id: NodeId, locals: &mut ValueBindings) -> Result<(), EvalError> {
+        if !crate::condition_hooks::is_rewritten(id) { return Ok(()); }
+        if self.active_callable_name.as_deref().is_some_and(|active|
+            self.project_entry_seed.is_none_or(|entry| entry.canonical_name != active)) {
+            return Err("E_RUNTIME_UNSUPPORTED_STMT: `(조건)이 될때`는 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에만 쓸 수 있습니다"
+                .to_string().into());
+        }
+        if crate::condition_hooks::settles_first(id) { self.settle_derived(locals) } else { Ok(()) }
+    }
+
     fn count_selected_start_hook(&mut self, kind: ddonirang_lang::HookKind, due: bool) {
         if kind == ddonirang_lang::HookKind::Start
             && self.project_entry_seed.is_some_and(|entry| {
@@ -2574,11 +2593,17 @@ impl<'a> EvalContext<'a> {
                                 return Ok(step);
                             }
                         }
-                        (FlowControl::Break(_), Some(index)) => {
-                            let frame = self.leave_inner_loop(locals, jobs, index);
-                            self.finish_body_loop_binding(locals, frame.iteration);
-                            self.restore_aborted_statement(locals, frame.snapshot)?;
-                            jobs.remaining = frame.remaining;
+                        (FlowControl::Break(_), Some(mut index)) => {
+                            // An inner axis of a several-axis loop takes the outer axes with it.
+                            loop {
+                                let frame = self.leave_inner_loop(locals, jobs, index);
+                                let joined = matches!(&frame.iteration, Some(BodyLoop::ForEach(state)) if is_inner_joined_axis(state.iterable));
+                                self.finish_body_loop_binding(locals, frame.iteration);
+                                self.restore_aborted_statement(locals, frame.snapshot)?;
+                                jobs.remaining = frame.remaining;
+                                let outer = jobs.branches.iter().rposition(|frame| frame.iteration.is_some());
+                                match outer { Some(outer) if joined => index = outer, _ => break }
+                            }
                         }
                         (flow, _) => return Ok(BodyStep::Complete(Ok(flow))),
                     }
@@ -2652,7 +2677,8 @@ impl<'a> EvalContext<'a> {
                             }
                             continue;
                         }
-                        Stmt::Hook { kind, body, .. } if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 => {
+                        Stmt::Hook { id, kind, body, .. } if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 => {
+                            self.prepare_rewritten_hook(*id, locals)?;
                             let due = self.periodic_hook_is_due(*kind)?;
                             self.count_selected_start_hook(*kind, due);
                             if due {
@@ -3500,6 +3526,7 @@ impl<'a> EvalContext<'a> {
             return Ok(Some(ValueBodyStep::Complete(Ok(transfer))));
         };
         let frame = self.leave_value_loop(locals, jobs, index);
+        let joined = matches!(&frame.iteration, Some(BodyLoop::ForEach(state)) if is_inner_joined_axis(state.iterable));
         match transfer {
             ThunkResult::ContinueLoop(span) => {
                 if !matches!(frame.iteration, Some(BodyLoop::ForEach(_)))
@@ -3516,6 +3543,10 @@ impl<'a> EvalContext<'a> {
                 jobs.last_source = None;
                 self.finish_body_loop_binding(locals, frame.iteration);
                 self.restore_aborted_statement(locals, frame.snapshot)?;
+                if joined && matches!(transfer, ThunkResult::Break(_)) {
+                    // An inner axis of a several-axis loop takes the outer axes with it.
+                    return self.apply_value_transfer(locals, jobs, transfer);
+                }
                 Ok(None)
             }
         }
@@ -3686,6 +3717,8 @@ impl<'a> EvalContext<'a> {
                 FlowControl::ContinueLoop(span) => Ok(ThunkResult::ContinueLoop(span)),
                 FlowControl::Break(span) => Ok(ThunkResult::Break(span)),
             },
+            Stmt::Pragma { name, args, .. } if name == crate::condition_hooks::CLASH =>
+                Err(crate::condition_hooks::clash_message(args).into()),
             Stmt::Pragma { .. } => Ok(ThunkResult::Value(Value::None)),
             Stmt::Finish { .. } => Ok(ThunkResult::Return(None, None)),
             Stmt::Return { value, .. } => {
@@ -3816,6 +3849,7 @@ impl<'a> EvalContext<'a> {
                                 return Ok(ThunkResult::Return(value, producer));
                             }
                             ThunkResult::ContinueLoop(_) => continue,
+                            ThunkResult::Break(span) if is_inner_joined_axis(iterable) => return Ok(ThunkResult::Break(span)),
                             ThunkResult::Break(_) => break,
                         }
                         if self.aborted {
@@ -3833,7 +3867,8 @@ impl<'a> EvalContext<'a> {
                 }
                 outcome
             }
-            Stmt::Hook { kind, body, .. } => {
+            Stmt::Hook { id, kind, body, .. } => {
+                self.prepare_rewritten_hook(*id, locals)?;
                 let due = self.periodic_hook_is_due(*kind)?;
                 self.count_selected_start_hook(*kind, due);
                 if due {
@@ -3844,12 +3879,16 @@ impl<'a> EvalContext<'a> {
             }
             Stmt::RequiredBlock { body, .. } => self.eval_body_for_value_inner(locals, body),
             Stmt::HookWhile { .. } => Err(
-                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이하려면 이 판에서는 `{ 조건 }인 동안 { ... }`으로 적으세요"
+                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이는 `(조건)인 동안 { ... }.`으로 적으세요"
                     .to_string()
                     .into(),
             ),
-            Stmt::BeatBlock { .. }
-            | Stmt::HookWhenBecomes { .. } => Err(
+            Stmt::HookWhenBecomes { .. } => Err(
+                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)이 될때`는 다른 블록 안에 쓸 수 없습니다. 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에 적으세요"
+                    .to_string()
+                    .into(),
+            ),
+            Stmt::BeatBlock { .. } => Err(
                 "E_RUNTIME_UNSUPPORTED_STMT: 현재 ddonirang-tool 실행기에서는 박자/훅 문장을 지원하지 않습니다"
                     .to_string()
                     .into(),
@@ -4062,10 +4101,35 @@ impl<'a> EvalContext<'a> {
         Ok(Some((DeclItemPlan { item, is_top_level_decl, body_local, resource_exists }, value)))
     }
 
+    // Compare against the source value before a parameter can replace it.
+    // An inferred number may change carrier, but a scalar must not erase a
+    // unit or cross between text, truth values and numbers.
+    fn check_inferred_parameter(
+        &self, name: &str, initial: &Value, supplied: &Value,
+    ) -> Result<(), EvalError> {
+        let scalar = |v: &Value| matches!(v, Value::Fixed64(_) | Value::Integer(_)
+            | Value::Rational(_) | Value::ExactNumber(_))
+            || matches!(v, Value::Binary64(n) if n.canonical_unit().is_none());
+        if scalar(initial) && scalar(supplied) {
+            return Ok(());
+        }
+        let expected = root_binding_type_key(initial);
+        let actual = root_binding_type_key(supplied);
+        if expected != actual {
+            return Err(type_mismatch_error(name, &expected, &actual));
+        }
+        Ok(())
+    }
+
     fn finish_decl_item(
         &mut self, locals: &mut ValueBindings, plan: DeclItemPlan<'_>, value: Value,
     ) -> Result<(), EvalError> {
         let DeclItemPlan { item, is_top_level_decl, body_local, resource_exists } = plan;
+        if is_top_level_decl && !resource_exists && matches!(item.type_ref, TypeRef::Infer) {
+            if let Some(supplied) = self.param_overrides.and_then(|params| params.get(&item.name)) {
+                self.check_inferred_parameter(&item.name, &value, supplied)?;
+            }
+        }
         let value = if is_top_level_decl && !resource_exists {
             self.param_overrides
                 .and_then(|overrides| overrides.get(&item.name))
@@ -4080,7 +4144,8 @@ impl<'a> EvalContext<'a> {
                     pin: item.name.clone(),
                     expected: detail.expected,
                     actual: detail.actual,
-                    original_span: self.program.legacy_span_in_original(item.span),
+                    original_span: item.value.as_ref().and_then(|expr| self.original_expression_span(expr.span))
+                        .or_else(|| self.program.legacy_span_in_original(item.span)),
                 });
             }
         }
@@ -4474,7 +4539,7 @@ impl<'a> EvalContext<'a> {
             Ok(val) => val,
             Err(err) => {
                 self.restore_frame_snapshot(locals, &assignment_snapshot);
-                return Err(err);
+                return Err(err.with_type_span(self.original_expression_span(value.span)));
             }
         };
         if keep_on_failure {
@@ -4514,7 +4579,7 @@ impl<'a> EvalContext<'a> {
             let producer = self.result_storage_producer(locals, id, value, keep_on_failure);
             if let Err(error) = self.assign_current_result_place(val, producer) {
                 self.restore_frame_snapshot(locals, &assignment_snapshot);
-                return Err(error);
+                return Err(error.with_type_span(self.original_expression_span(value.span)));
             }
             return Ok(FlowControl::Continue);
         }
@@ -4732,7 +4797,13 @@ impl<'a> EvalContext<'a> {
             return Ok(FlowControl::Continue);
         }
         if let Err(detail) = self.check_value_type(&evaluated, type_ref) {
-            return Err(type_mismatch_error(name, &detail.expected, &detail.actual));
+            return Err(type_mismatch_error(name, &detail.expected, &detail.actual)
+                .with_type_span(self.original_expression_span(value.span)));
+        }
+        if is_top_level_decl && matches!(type_ref, TypeRef::Infer) {
+            if let Some(supplied) = self.param_overrides.and_then(|params| params.get(name)) {
+                self.check_inferred_parameter(name, &evaluated, supplied)?;
+            }
         }
         let evaluated = if is_top_level_decl && !resource_exists {
             self.param_overrides
@@ -5021,6 +5092,8 @@ impl<'a> EvalContext<'a> {
                 }
                 Ok(FlowControl::Continue)
             }),
+            Stmt::Pragma { name, args, .. } if name == crate::condition_hooks::CLASH =>
+                in_statement_frame(|| Err(crate::condition_hooks::clash_message(args).into())),
             Stmt::Pragma { .. } => in_statement_frame(|| Ok(FlowControl::Continue)),
             Stmt::Finish { .. } => Ok(FlowControl::Return(None, None)),
             Stmt::Return { value, .. } => in_statement_frame(|| {
@@ -5148,6 +5221,7 @@ impl<'a> EvalContext<'a> {
                                 return Ok(FlowControl::Return(value, producer));
                             }
                             FlowControl::ContinueLoop(_) => continue,
+                            FlowControl::Break(span) if is_inner_joined_axis(iterable) => return Ok(FlowControl::Break(span)),
                             FlowControl::Break(_) => break,
                         }
                         if self.aborted {
@@ -5165,7 +5239,8 @@ impl<'a> EvalContext<'a> {
                 }
                 outcome
             }),
-            Stmt::Hook { kind, body, .. } => in_statement_frame(|| {
+            Stmt::Hook { id, kind, body, .. } => in_statement_frame(|| {
+                self.prepare_rewritten_hook(*id, locals)?;
                 let due = self.periodic_hook_is_due(*kind)?;
                 self.count_selected_start_hook(*kind, due);
                 if due {
@@ -5184,12 +5259,16 @@ impl<'a> EvalContext<'a> {
                 if *single { self.eval_body_unscoped(locals, body) } else { self.eval_body(locals, body) }
             }),
             Stmt::HookWhile { .. } => in_statement_frame(|| Err(
-                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이하려면 이 판에서는 `{ 조건 }인 동안 { ... }`으로 적으세요"
+                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이는 `(조건)인 동안 { ... }.`으로 적으세요"
                     .to_string()
                     .into(),
             )),
-            Stmt::BeatBlock { .. }
-            | Stmt::HookWhenBecomes { .. } => in_statement_frame(|| Err(
+            Stmt::HookWhenBecomes { .. } => in_statement_frame(|| Err(
+                "E_RUNTIME_UNSUPPORTED_STMT: `(조건)이 될때`는 다른 블록 안에 쓸 수 없습니다. 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에 적으세요"
+                    .to_string()
+                    .into(),
+            )),
+            Stmt::BeatBlock { .. } => in_statement_frame(|| Err(
                 "E_RUNTIME_UNSUPPORTED_STMT: 현재 ddonirang-tool 실행기에서는 박자/훅 문장을 지원하지 않습니다"
                     .to_string()
                     .into(),

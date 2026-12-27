@@ -306,7 +306,11 @@ pub(super) fn from_project_diagnostic(
         let (mut declaration_lexer,_)=Lexer::with_korean_source_header(&declaration_source).map_err(|error|error.message)?;
         let tokens=declaration_lexer.tokenize().map_err(|error|error.message)?;
         let program=Parser::new_v25_with_mode(tokens,ParseMode::Strict)
-            .parse_unlinked_module(declaration_source,path.clone()).map_err(|error|error.to_string())?;
+            .parse_unlinked_module_with_schema_headers(declaration_source,path.clone(),
+                // 첫머리를 떼어 낸 글에는 쓰임이 없으므로 별칭은 떼기 전의 글에서 읽는다.
+                &crate::local_project::module_sum_headers(&file.text,project.source_snapshot.files.iter()
+                    .filter(|other|&other.path!=path&&module.sources.contains(&other.path)).map(|other|other.text.as_str()))
+            ).map_err(|error|error.to_string())?;
             (program,offset)
         };
         let fingerprint=hex::encode(<sha2::Sha256 as sha2::Digest>::digest(file.text.as_bytes()));

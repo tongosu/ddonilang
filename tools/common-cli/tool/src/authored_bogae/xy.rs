@@ -54,6 +54,12 @@ pub(crate) struct JointXyCandidate {
     pub(crate) branch:Option<BranchContext>,
     pub(crate) samples:Vec<JointSample>,
 }
+/// An observation inside a hook may not have emitted yet. That is an empty
+/// view, unlike a trace that supplies the name from another declaration.
+pub(crate) fn awaits_first_emission<'a>(trace:&Value,mut names:impl Iterator<Item=&'a str>)->bool {
+    trace["columns"].as_array().is_some_and(|columns|
+        names.all(|name|columns.iter().all(|column|column["identity"]["name"]!=name)))
+}
 /// The final call/view owner must additionally be bound by the projection
 /// producer. This function does not relabel the full projection as selected,
 /// reuse its hash for changed content, or convert coordinates to floats.
@@ -84,8 +90,15 @@ pub(crate) fn produce_joint_candidate(axes:&ResolvedXyAxes, trace:&Value,
     let source_columns=trace["columns"].as_array().ok_or_else(||fail("관측 열 공급이 없습니다"))?;
     let column=|axis:&TableSelectionField|source_columns.iter().find(|c|matches(c,axis))
         .cloned().ok_or_else(||fail("해소된 축의 관측 열 공급이 없습니다"));
-    let axis_columns=[column(&axes.axes[0])?,column(&axes.axes[1])?];
+    let waiting=awaits_first_emission(trace,axes.axes.iter().map(|axis|axis.name.as_str()));
+    let axis_columns=if waiting {
+        // Only the names are known before the first emission. No type, unit
+        // or value is supplied for a sample that does not exist.
+        axes.axes.each_ref().map(|axis|serde_json::json!({
+            "identity":{"name":axis.name,"source_ref":axis.source_ref},"label":axis.name,"dtype":"","unit":""}))
+    } else {[column(&axes.axes[0])?,column(&axes.axes[1])?]};
     for (column,axis) in axis_columns.iter().zip(&axes.axes) {
+        if waiting {continue;}
         if let TableColumnKind::Unit(expected)=axis.kind {
             let unit=column["unit"].as_str().ok_or_else(||fail("축 관측의 단위 공급이 없습니다"))?;
             // Reuse the core unit registry/dimension formatter. A consistent
@@ -558,6 +571,34 @@ mod tests {
         );
     }
     #[test]
+    fn observations_inside_root_hooks_supply_axes() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "xy-hook.ddn", Some(3), Some("v1-core-v25"));
+        let points = |source: &str| {
+            let result = run(source).unwrap();
+            result["bogae_projection"]["candidates"][0]["artifact"]["view"]["elements"].as_array().unwrap()
+                .iter().filter(|element| element["kind"] == "circle").count()
+        };
+        let head = "채비 { 수 := 0. }.\n";
+        let view = "점 := (가로=관찰.앞, 세로=관찰.뒤) 표준보기.흩어진점.";
+        assert_eq!(points(&format!("{head}(매마디)마다 {{ 수 <- 수 + 1. (앞:수, 뒤:수 * 2) 내보임. }}.\n{view}")), 3);
+        assert_eq!(points(&format!("{head}(매마디)마다 {{ 수 <- 수 + 1. (수 > 0)이면 {{ (앞:수, 뒤:수 * 2) 내보임. }}. }}.\n{view}")), 3);
+        // One emission still owns both axes, and a repeated name inside hooks stays ambiguous.
+        for source in [
+            format!("{head}(매마디)마다 {{ 수 <- 수 + 1. (앞:수) 내보임. (뒤:수) 내보임. }}.\n{view}"),
+            format!("{head}(매마디)마다 {{ (앞:수, 뒤:수) 내보임. 수 <- 수 + 1. (앞:수, 뒤:수) 내보임. }}.\n{view}"),
+        ] { assert!(run(&source).unwrap_err().to_string().contains("E_CHECK_XY_SELECTION"), "{source}"); }
+        // Before the first emission the views are empty and the run goes on.
+        let late = |view: &str| format!("{head}(매마디)마다 {{ 수 <- 수 + 1. (수 > 5)이면 {{ (앞:수, 뒤:수 * 2, 갈래:\"가나\", 길이:수 * 1@m) 내보임. }}. }}.\n{view}");
+        assert_eq!(points(&late(view)), 0);
+        for view in ["표 := (열들=차림[관찰.뒤]) 표준보기.결과표.",
+            "막 := (열들=차림[관찰.갈래, 관찰.길이], 단위=\"m\", 이름=\"길이\") 표준보기.막대."] {
+            assert!(run(&late(view)).is_ok(), "{view}: {:?}", run(&late(view)).err());
+        }
+        // A root declaration keeps its name when a hook reuses it.
+        assert_eq!(points(&format!("{head}(앞:수, 뒤:수) 내보임.\n(매마디)마다 {{ 수 <- 수 + 1. (앞:수) 내보임. }}.\n{view}")), 3);
+    }
+    #[test]
     fn refuse_non_numeric_other_emissions_and_unresolved_axes() {
         assert!(axes(SOURCE,"관찰.완료","관찰.위치").is_err());
         assert!(axes(SOURCE,"관찰.미공급","관찰.위치").is_err());
@@ -596,7 +637,7 @@ mod tests {
         use ddonirang_lang::stdlib::xy_registration_r1::{checked_descriptor,XyMode};
         // Real dense source/trace and registered typed axes. Sparse states below
         // are deliberate producer-contract mutations, not public sparse syntax.
-        let source="(시작)할때 { 계수 <- 0. }. (매마디)마다 { 계수 <- 계수 + 1. }. (경과:계수 * 1@s,위치:계수 * 2@m) 내보임.";
+        let source="채비 { 계수 := 0. }. (매마디)마다 { 계수 <- 계수 + 1. }. (경과:계수 * 1@s,위치:계수 * 2@m) 내보임.";
         let original=crate::runtime_surface::run_summary_from_supported_source_profile(source,"xy.ddn",Some(5),Some("v1-core-v25"))
             .unwrap()["public_observation_trace"].clone();
         let selection=axes(source,"관찰.경과","관찰.위치").unwrap()

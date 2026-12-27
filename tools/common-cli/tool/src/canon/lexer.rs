@@ -93,6 +93,17 @@ impl<'a> Lexer<'a> {
                 kind: TokenKind::DotDotEq,
             });
         }
+        if ch == '.' && self.peek_next() == Some('.')
+            && self.peek_n(2) == Some('<')
+            && self.peek_n(3) != Some('-')
+        {
+            self.bump();
+            self.bump();
+            self.bump();
+            return Ok(Token {
+                kind: TokenKind::DotDot,
+            });
+        }
         if ch == '.' && self.peek_next() == Some('.') {
             self.bump();
             self.bump();

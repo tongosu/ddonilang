@@ -175,9 +175,9 @@ mod tests {
     #[test]
     fn vc04_temporary_ordinary_nominal_and_atom_register_before_execution(){
         for (source,expected) in [
-            ("명찰:이름씨 := { 이름:글. }. 표 <- (이름=\"철수\")인 명찰. 표.이름 보여주기.",serde_json::json!(["철수"])),
-            ("이름표 <- #철수. (이름표 == #철수) 보여주기.",serde_json::json!(["참"])),
-            ("# 제목: 임시 원문\n명찰:이름씨 := { 이름:글. }. 표 <- (이름=\"철수\")인 명찰. 표.이름 보여주기.",serde_json::json!(["철수"])),
+            ("명찰:이름씨 := { 이름:글. }. 표 := (이름=\"철수\")인 명찰. 표.이름 보여주기.",serde_json::json!(["철수"])),
+            ("이름표 := #철수. (이름표 == #철수) 보여주기.",serde_json::json!(["참"])),
+            ("# 제목: 임시 원문\n명찰:이름씨 := { 이름:글. }. 표 := (이름=\"철수\")인 명찰. 표.이름 보여주기.",serde_json::json!(["철수"])),
         ] {
             let result=run(source,1).unwrap();assert_eq!(result["output_log_texts"],expected);
         }
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn vc04_temporary_registration_preserves_capture_and_separates_invocations(){
         let profile=crate::ddn_runtime::resolve_supported_source_profile(Some("v1-core-v25")).unwrap();
-        let source="명찰:이름씨 := { 이름:글. }. 표찰:이름씨 := { 이름:글. }. 이름표 <- #철수.";
+        let source="명찰:이름씨 := { 이름:글. }. 표찰:이름씨 := { 이름:글. }. 이름표 := #철수.";
         let mut program=crate::ddn_runtime::DdnProgram::from_supported_source_profile_with_mode(source,"a.ddn",ddonirang_lang::ParseMode::Strict,profile).unwrap();
         let capture=*program.sealed_source_capture().unwrap().identity();
         let first=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
@@ -199,7 +199,7 @@ mod tests {
     }
     #[test]
     fn vc04_temporary_subject_keeps_lifecycle_without_saved_pesi(){
-        let source="병사:임자 := { 이름:글. }. 표적 <- (이름=\"철수\")인 병사. 첫 <- 표적 가리키기. (첫 == (표적 가리키기)) 보여주기. (대상=첫) 폐기하기. 다음 <- (이름=\"영희\")인 병사. (표적 == 다음) 보여주기.";
+        let source="병사:임자 := { 이름:글. }. 표적 := (이름=\"철수\")인 병사. 첫 := 표적 가리키기. (첫 == (표적 가리키기)) 보여주기. (대상=첫) 폐기하기. 다음 := (이름=\"영희\")인 병사. (표적 == 다음) 보여주기.";
         let result=run(source,1).unwrap();assert_eq!(result["output_log_texts"],serde_json::json!(["참","거짓"]));
     }
     #[test]
@@ -268,12 +268,19 @@ pub(crate) struct TemporaryRegisteredSource {
 impl TemporaryRegisteredSource {
     pub(crate) fn prepare(program:&crate::ddn_runtime::DdnProgram)->Result<Option<Self>,String>{
         let canonical=program.canonical_program();
-        let needed=canonical.items.iter().any(|TopLevelItem::SeedDef(seed)|matches!(seed.seed_kind,SeedKind::Schema(_)))
-            ||canonical.origin.atom_value_occurrences.values().any(|o|matches!(o.role,ddonirang_lang::ast::AtomValueRole::LocalValue))
-            ||super::resolved_supply::requires_resolved_program(canonical);
+        let atoms=canonical.origin.atom_value_occurrences.values().any(|o|matches!(o.role,ddonirang_lang::ast::AtomValueRole::LocalValue));
+        let saved=program.sealed_project_sources();
+        // 등록하지 않은 작품은 정체가 있어야 도는 때에만 임시 정체를 받는다. 임시 정체로 돈 상태는
+        // 저장할 수 없으므로, 선언만 하거나 고름씨만 쓰는 작품에 주면 되던 저장이 막힌다.
+        let needed=atoms||match saved {
+            Some(_)=>super::resolved_supply::constructs_registered_value(canonical),
+            None=>canonical.items.iter().any(|TopLevelItem::SeedDef(seed)|matches!(seed.seed_kind,SeedKind::Schema(_)))
+                ||super::resolved_supply::requires_resolved_program(canonical),
+        };
         if !needed{return Ok(None)}
         let (path, profile) = program.temporary_source_context();
-        let (activation, mut identities) = match program.linked_entry_source() {
+        let (activation, mut identities) = match program.linked_entry_source()
+            .or_else(|| saved.and_then(|sources| sources.preparation().linked_entry_source.as_ref())) {
             Some(link) => TemporarySourceActivation::from_linked(canonical, link.clone(), profile)?,
             None => Self::direct(program, canonical, path, profile)?,
         };

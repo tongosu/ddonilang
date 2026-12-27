@@ -2,7 +2,7 @@
   "source_profile": "v1-core-v25-logical-alpha2",
   "input_schema": "course.probability.no-controls@1",
   "channel_registry": "course.probability.channels@1",
-  "source_revision": "sha256:55b2d1f80bab6cb1e036b8d6efdd56b179f9a94bc464ccc1aab83aa4f80c75bf",
+  "source_revision": "sha256:aa4f85c89c21816762383571723344f4559652211c4dc557fe861c72d9268647",
   "initial_world": "blake3:352bd266dae53c6e6a29244011cfa029813d0ab8434b2a2b830a487d882832ba",
   "initial_rng": 7,
   "recording_policy": "course.probability.recording@1",

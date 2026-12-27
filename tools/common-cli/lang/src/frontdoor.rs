@@ -261,6 +261,7 @@ fn type_ref_label(type_ref: &crate::TypeRef) -> String {
 }
 
 pub fn find_legacy_header(source: &str) -> Option<(usize, &'static str)> {
+    let source = &*crate::help_block::blanked(source);
     for (line_no, raw) in source.lines().enumerate() {
         let line = raw.trim_start();
         if !line.starts_with('#') {
@@ -292,10 +293,14 @@ pub fn has_legacy_boim_surface(source: &str) -> bool {
 #[doc(hidden)]
 pub fn legacy_boim_surface_span(source: &str) -> Option<crate::lexer::Span> {
     let tokens = Lexer::new(source).tokenize().ok()?;
+    // `(P)보임 { … }` is the proof form of RD-308, not the removed observation block.
+    let proof = |span: crate::lexer::Span| tokens.iter().take_while(|token| token.span.start < span.start)
+        .last().is_some_and(|token| matches!(token.kind, TokenKind::RParen));
     tokens
         .windows(2)
         .find(|window| {
             token_text_is(&window[0].kind, "보임") && matches!(window[1].kind, TokenKind::LBrace)
+                && !proof(window[0].span)
         })
         .or_else(|| {
             tokens.windows(3).find(|window| {
@@ -335,6 +340,7 @@ pub fn find_legacy_root_hide_directive(source: &str) -> Option<(usize, &'static 
 }
 
 pub fn validate_no_legacy_root_hide_directive(source: &str) -> Result<(), String> {
+    let source = &*crate::help_block::blanked(source);
     if let Some((line, key)) = find_legacy_root_hide_directive(source) {
         return Err(format!(
             "E_PRAGMA_REMOVED line={line} key={key} fix=`채비 {{ ... }}` 선언만 허용됩니다"
@@ -356,6 +362,7 @@ pub fn find_legacy_range_comment(source: &str) -> Option<(usize, &'static str)> 
 }
 
 pub fn validate_no_legacy_range_comment(source: &str) -> Result<(), String> {
+    let source = &*crate::help_block::blanked(source);
     if let Some((line, _)) = find_legacy_range_comment(source) {
         return Err(format!(
             "E_LEGACY_RANGE_SYNTAX line={line} fix=`(값) 매김 {{ 범위: a..b. 간격: c. }}.`"
@@ -417,6 +424,7 @@ pub fn find_legacy_root_surface(source: &str) -> Option<(usize, &'static str)> {
 }
 
 pub fn validate_no_legacy_root_surface(source: &str) -> Result<(), String> {
+    let source = &*crate::help_block::blanked(source);
     if let Some((line, key)) = find_legacy_root_surface(source) {
         let code = if key == "바탕." {
             "E_BATANG_PREFIX_REMOVED"
@@ -1549,6 +1557,7 @@ mod tests {
             assert!(err.starts_with("E_BOIM_LEGACY_REMOVED:"));
             assert!(has_legacy_boim_surface(source));
         }
+        validate_no_legacy_boim_surface("(1 =:= 1)보임 { 제같음 }.").expect("a proof is not the removed block");
         let canonical = "(x: 1) 내보임.";
         validate_no_legacy_boim_surface(canonical).expect("new surface passes");
         assert!(!has_legacy_boim_surface(canonical));

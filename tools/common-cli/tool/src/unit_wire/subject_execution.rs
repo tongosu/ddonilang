@@ -285,7 +285,7 @@ mod rd698_tests {
         use crate::authored_project::registration::temporary::TemporaryRegisteredSource;
         use crate::ddn_runtime::{DdnProgram, SupportedSourceProfile};
 
-        let source = "병사:임자 := { 이름:글. }. 표적 <- (이름=\"철수\")인 병사.";
+        let source = "병사:임자 := { 이름:글. }. 표적 := (이름=\"철수\")인 병사.";
         let open = |path| {
             let program = DdnProgram::from_supported_source_profile_with_mode(
                 source, path, ddonirang_lang::ParseMode::Strict, SupportedSourceProfile::V1CoreV25,

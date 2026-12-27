@@ -69,7 +69,11 @@ impl Source {
         if multi_file && self.j1_profile().is_none() {
             // The catalog records the spelling and ranges from each raw capture.
             // Imported calls must resolve in parse_prepared, not in this module alone.
-            return crate::local_project::parse_unlinked_work_module(text,path);
+            let module=self.module(path).ok().flatten();
+            let headers=crate::local_project::module_sum_headers(text,self.captures().iter()
+                .filter(|(other,_)|module.is_some()&&other!=path&&self.module(other).ok().flatten()==module)
+                .map(|(_,capture)|capture.text()));
+            return crate::local_project::parse_unlinked_work_module_with_headers(text,path,None,&headers);
         }
         self.parse_capture(text,path)
     }

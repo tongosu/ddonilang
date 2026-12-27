@@ -39,7 +39,7 @@ mod failed_input_tests{
     fn b3_native_failed_input_requires_actual_runtime_failure_and_preserves_world_anchor(){
         for must_fail in [true,false]{
             let source=if must_fail{
-                "채비 { 횟수:셈수 := 0.0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1.0. 값 <- 6.0 / (2.0 - 횟수). 값 보여주기. }. }."
+                "채비 { 횟수:나눔수 := 0.0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1.0. 값 := 6.0 / (2.0 - 횟수). 값 보여주기. }. }."
             }else{"실행:움직씨 := { (매마디)마다 { 6.0 보여주기. }. }."};
             let (root,_,saved)=super::super::tests::fixture(source);
             let locator=saved.grant_locator.as_deref().unwrap();

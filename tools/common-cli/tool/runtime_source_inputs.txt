@@ -69,6 +69,7 @@ tools/common-cli/lang/src/dialect.rs
 tools/common-cli/lang/src/dialect_keywords_v8.tsv
 tools/common-cli/lang/src/execution_mode.rs
 tools/common-cli/lang/src/frontdoor.rs
+tools/common-cli/lang/src/help_block.rs
 tools/common-cli/lang/src/j1_basic_registration.rs
 tools/common-cli/lang/src/lexer.rs
 tools/common-cli/lang/src/lib.rs
@@ -81,14 +82,17 @@ tools/common-cli/lang/src/normalizer.rs
 tools/common-cli/lang/src/ordinary_callable.rs
 tools/common-cli/lang/src/parser.rs
 tools/common-cli/lang/src/parser/attached_names.rs
+tools/common-cli/lang/src/parser/beginner_hints.rs
 tools/common-cli/lang/src/parser/callables.rs
 tools/common-cli/lang/src/parser/closed_sum_results.rs
 tools/common-cli/lang/src/parser/contracts_literals.rs
 tools/common-cli/lang/src/parser/elaboration.rs
 tools/common-cli/lang/src/parser/expressions.rs
 tools/common-cli/lang/src/parser/logic_callable.rs
+tools/common-cli/lang/src/parser/particle_hints.rs
 tools/common-cli/lang/src/parser/piecewise.rs
 tools/common-cli/lang/src/parser/progression_particles.rs
+tools/common-cli/lang/src/parser/retired_forms.rs
 tools/common-cli/lang/src/parser/statements.rs
 tools/common-cli/lang/src/proof_authoring.rs
 tools/common-cli/lang/src/proof_authoring/card.rs
@@ -145,6 +149,7 @@ tools/common-cli/tool/src/ai_extract_workflow.rs
 tools/common-cli/tool/src/alrim_workflow.rs
 tools/common-cli/tool/src/artifact_output.rs
 tools/common-cli/tool/src/asset_manifest.rs
+tools/common-cli/tool/src/attached_call_hint.rs
 tools/common-cli/tool/src/authored_bogae.rs
 tools/common-cli/tool/src/authored_bogae/bar.rs
 tools/common-cli/tool/src/authored_bogae/xy.rs
@@ -197,6 +202,7 @@ tools/common-cli/tool/src/canon/port_graph.rs
 tools/common-cli/tool/src/canon/projection_ast.rs
 tools/common-cli/tool/src/cert_workflow.rs
 tools/common-cli/tool/src/completion.rs
+tools/common-cli/tool/src/condition_hooks.rs
 tools/common-cli/tool/src/corpus_authoring.rs
 tools/common-cli/tool/src/corpus_csv.rs
 tools/common-cli/tool/src/currentline_workflow.rs
@@ -262,6 +268,8 @@ tools/common-cli/tool/src/grid_path.rs
 tools/common-cli/tool/src/grid_pieces.rs
 tools/common-cli/tool/src/grid_rows.rs
 tools/common-cli/tool/src/heal_workflow.rs
+tools/common-cli/tool/src/help_card.rs
+tools/common-cli/tool/src/help_check.rs
 tools/common-cli/tool/src/host_resource.rs
 tools/common-cli/tool/src/hover.rs
 tools/common-cli/tool/src/imitation_workflow.rs

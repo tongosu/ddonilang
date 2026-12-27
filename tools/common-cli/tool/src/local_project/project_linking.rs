@@ -36,7 +36,7 @@ pub(super) fn prepare_logic_callable_authored_execution(source:VirtualProjectSou
     Ok(AuthoredPreparation{source:file.utf8_text.clone(),linked_entry_source:None,target_path:path.clone(),start_definition:graph.start_definition,
         source_map:vec![LinkedSourceSegment{generated_start:0,generated_end:file.utf8_text.len(),source_path:path.clone(),source_boundaries:(0..=file.utf8_text.len()).collect()}],
         // Builtin identities are not imported authored-source declarations.
-        imported_definitions:BTreeSet::new(),original_declarations:Vec::new(),requires_registered_nominal_owner:false})
+        imported_definitions:BTreeSet::new(),original_declarations:Vec::new()})
 }
 
 pub(super) fn build_linked_project(
@@ -45,6 +45,33 @@ pub(super) fn build_linked_project(
 ) -> Result<LinkedProject, LocalProjectError> {
     let project_asset_registry = project_asset_registry_from_source(&source)?;
     build_linked_project_with_options(source, target_path_override, true, project_asset_registry)
+}
+
+/// Links the modules and resolves the names without running the work. The
+/// editor asks for this on every change, so a long or endless loop in the
+/// source must not hold it. `value` and `output_rows` stay empty.
+pub(super) fn build_linked_project_without_run(
+    source: VirtualProjectSource,
+) -> Result<LinkedProject, LocalProjectError> {
+    let source_profile = project_source_profile(&source, None)?;
+    let project_asset_registry = project_asset_registry_from_source(&source)?;
+    let linked = build_linked_project_with_options(source.clone(), None, false, project_asset_registry)?;
+    // A library without a start is not run by the other entry either.
+    let Some(target) = linked.start_definition.as_deref() else { return Ok(linked) };
+    // The same reading as the read-only preparation of a run
+    // (`source_resolution`): the start's source is linked and prepared, and no
+    // statement of it runs. A name error still reaches the editor; what only a
+    // run finds (dividing by zero, a value of the wrong kind) waits for the run.
+    let graph = build_project_graph_for_gaji(source.clone())?;
+    let Some(target_path) = graph.targets.get(target).cloned() else { return Ok(linked) };
+    let prepared = build_linked_project_with_options(source, Some(&target_path), false, None)?;
+    // The start is named for the reading, as it is for a run.
+    let _start = crate::branch_names::ProjectStart::named(Some(target));
+    let registered_entry = prepared.entry_source.as_ref().filter(|entry| entry.gaji_ddl().is_some()).cloned();
+    runtime_surface::execution_envelope_from_project_source(
+        &prepared.execution_source, &target_path, Some(1), Some(source_profile), registered_entry,
+    ).map_err(|error| LocalProjectError::from_execution_diagnostic(prepared.remap_execution_diagnostic(error)))?;
+    Ok(linked)
 }
 
 pub(super) fn prepare_public_callable_authored_execution(
@@ -79,7 +106,7 @@ pub(super) fn prepare_public_callable_authored_execution(
     }
     Ok(AuthoredPreparation{source:file.utf8_text.clone(),linked_entry_source:None,target_path:path.into(),start_definition:graph.start_definition,
         source_map:vec![LinkedSourceSegment{generated_start:0,generated_end:file.utf8_text.len(),source_path:path.into(),source_boundaries:(0..=file.utf8_text.len()).collect()}],
-        imported_definitions:BTreeSet::new(),original_declarations:Vec::new(),requires_registered_nominal_owner:false})
+        imported_definitions:BTreeSet::new(),original_declarations:Vec::new()})
 }
 
 pub(super) fn prepare_first_callable_authored_execution(
@@ -94,7 +121,7 @@ pub(super) fn prepare_first_callable_authored_execution(
     if matches.len()!=1||matches[0].seed_kind!=ddonirang_lang::SeedKind::Umjikssi||!matches[0].params.is_empty()||matches[0].body.is_none(){return Err(LocalProjectError::new("E_PROJECT_START_DEFINITION","시작은 같은 모듈의 인자 없는 움직씨 정의 하나를 가리켜야 합니다"));}
     Ok(AuthoredPreparation{source:text.into(),linked_entry_source:None,target_path:path.into(),start_definition:graph.start_definition,
         source_map:vec![LinkedSourceSegment{generated_start:0,generated_end:text.len(),source_path:path.into(),source_boundaries:(0..=text.len()).collect()}],
-        imported_definitions:BTreeSet::new(),original_declarations:Vec::new(),requires_registered_nominal_owner:false})
+        imported_definitions:BTreeSet::new(),original_declarations:Vec::new()})
 }
 
 pub(super) fn build_linked_project_with_options(
@@ -310,7 +337,7 @@ pub(super) fn prepare_embedded_gaji_source(
     }
     let discovered = match j1 {
         Some(profile) => ddonirang_lang::Parser::parse_unlinked_j1_source(text, path, profile),
-        None => parse_unlinked_work_module_with_headers(text, path, None, &[]),
+        None => parse_unlinked_work_module_with_headers(text, path, None, &Default::default()),
     };
     let Ok(program) = discovered else {
         // The ordinary frontdoor reports original syntax failures.
@@ -375,7 +402,7 @@ fn connect_modules(
     let mut programs = BTreeMap::new();
     let mut directives = BTreeMap::new();
     for (module, paths) in &graph.module_sources {
-        let module_schema_headers = source.map(|source| module_schema_headers(source, &graph, module, paths, j1))
+        let module_headers = source.map(|source| module_headers(source, &graph, module, paths, j1))
             .transpose()?.unwrap_or_default();
         let mut names = BTreeSet::new();
         for path in paths {
@@ -399,7 +426,7 @@ fn connect_modules(
             let program = match (direct.take(), logic) {
                 (Some(program), _) => program,
                 (_, Some((owner, checked))) if path == owner => checked.clone(),
-                _ => parse_unlinked_work_module_with_headers(&masked,path,j1,&module_schema_headers)
+                _ => parse_unlinked_work_module_with_headers(&masked,path,j1,&module_headers)
                     .map_err(|error| {
                         let mut failure = LocalProjectError::with_path_span(
                             if error.code() == "E_PARSE" { "E_PROJECT_MODULE_PARSE" } else { error.code() },
@@ -444,6 +471,11 @@ fn connect_modules(
                     // after settlement, not as an extra module-start action.
                     // Imported/nested observation ownership is not inferred.
                 } else {
+                    // 읽지 못한 `쓰임`과 `드러냄`도 여기까지 남는다. 그때는 그 까닭을 알린다.
+                    // 머리가 아닌 파일에 적은 것도 같은 함수가 거부한다.
+                    if let Some(source) = source {
+                        resolve_work_project_module_directives_in_graph(source, &graph.module_paths[module], j1, &graph)?;
+                    }
                     return Err(LocalProjectError::with_path("E_PROJECT_TOP_LEVEL_EXECUTION", path,
                         "정식 모듈의 실행 문장은 시작에 지정한 움직씨 본문에 작성해 주세요"));
                 }
@@ -497,6 +529,13 @@ fn connect_modules(
                 }}
             }
         }}
+        // 짧은 꼴이 먼저다. 한 모듬의 `두배`와 `두배하`는 이은 뒤 E_SEED_NAME_CONFLICT_HA가 거부한다.
+        for program in paths.iter().filter_map(|path|programs.get(path)) {for item in &program.items {
+            let TopLevelItem::SeedDef(seed)=item;
+            if let Some(surface)=seed.hagi_call_form() {
+                forms.entry(surface).or_insert_with(||seed.canonical_name.clone());
+            }
+        }}
         forms_by_module.insert(module.clone(),forms);
     }
     for (module,paths) in &graph.module_sources {for path in paths {
@@ -517,6 +556,11 @@ fn connect_modules(
                 for (name, span) in &facts.free_calls {
                     if module_definitions[module].contains(name) || forms_by_module[module].contains_key(name)
                         || builtins.contains(ddonirang_lang::stdlib::canonicalize_stdlib_alias(name))
+                        || ddonirang_lang::stdlib::is_call_without_signature(ddonirang_lang::stdlib::canonicalize_stdlib_alias(name))
+                        // 옛 정수 이름은 여기서 "없는 이름"이라 하지 않고, 읽는 이가 옮길 이름을 알려 주며 거부하게 둔다.
+                        || ddonirang_lang::stdlib::is_retired_integer_spelling(name)
+                        // 읽는 이가 붙인 안쪽 이름(`:rd618-…`, `@…`)은 원문에 적을 수 없는 꼴이다.
+                        || name.starts_with([':', '@'])
                         || ddonirang_lang::ast::is_deferred_static_call_surface(name) {
                         continue;
                     }
@@ -533,6 +577,14 @@ fn connect_modules(
                         );
                         error.phase = Some("project_prepare");
                         return Err(error);
+                    }
+                    if let Some(base) = name.strip_suffix('기') {
+                        let preferred = format!("{base}하기");
+                        if forms_by_module[module].get(&preferred).is_some_and(|owner| owner == base) {
+                            return Err(LocalProjectError::with_path_span(
+                                "E_REGISTERED_FORM_REQUIRED", path, format!("{name} 대신 {preferred}를 쓰세요"),
+                                (span.start, span.end)));
+                        }
                     }
                     let mut error = LocalProjectError::with_path_span(
                         "E_CHECK_UNKNOWN_NAME", path,
@@ -563,6 +615,41 @@ fn connect_modules(
     for module in graph.module_sources.keys() {
         visit_module(module, &directives, &mut BTreeSet::new(), &mut done, &mut module_order)?;
     }
+    // RD-473: 다시 드러낸 이름은 드러낸 모듬의 것이지만, 정의는 처음 만든 모듬에 그대로 있다.
+    let mut export_origins = BTreeMap::<(String, String), (String, String)>::new();
+    for module in &module_order {
+        for export in &directives[module].exports {
+            let origin = match export.internal_name.split_once('.') {
+                None => (module.clone(), export.internal_name.clone()),
+                Some((alias, symbol)) => directives[module].imports.iter().find(|row| row.alias == alias)
+                    .and_then(|import| export_origins.get(&(import.source.clone(), symbol.to_string())).cloned())
+                    .ok_or_else(|| LocalProjectError::with_path("E_SYMBOL_NOT_EXPORTED", &graph.module_paths[module],
+                        format!("`드러냄`에 적은 `{}`는 그 모듬이 드러낸 이름이 아닙니다", export.internal_name)))?,
+            };
+            export_origins.insert((module.clone(), export.external_name.clone()), origin);
+        }
+    }
+    let export_origin = |source: &str, external: &str| &export_origins[&(source.to_string(), external.to_string())];
+    // 들이지 않은 모듬의 값을 `모듬.이름`으로 읽으면 없는 이름이 아니라 `쓰임`이 빠진 것이다.
+    if !is_direct {
+        for (module, paths) in &graph.module_sources {
+            for path in paths {
+                let Some(facts) = facts_by_path.get(path) else { continue };
+                for request in collect_alias_symbol_requests_selected(&texts[path], authored_profile(path))? {
+                    let alias = &request.alias;
+                    if alias == module || !graph.module_paths.contains_key(alias)
+                        || embedded_paths.contains(&graph.module_paths[alias])
+                        || directives[module].imports.iter().any(|row| &row.alias == alias)
+                        || facts.readable_locals.contains(alias) || module_definitions[module].contains(alias) { continue; }
+                    let mut error = LocalProjectError::with_path_span("E_ALIAS_UNKNOWN", path,
+                        format!("모듬 `{alias}`를 아직 들이지 않았습니다. 머리 파일에 `({alias}={alias}) 쓰임.`을 적으세요"),
+                        request.source_span.unwrap_or((0, 0)));
+                    error.phase = Some("project_prepare");
+                    return Err(error);
+                }
+            }
+        }
+    }
     let mut qualified_uses = BTreeMap::new();
     let mut protected_exports = BTreeMap::<String, BTreeSet<String>>::new();
     for module in &module_order {
@@ -584,25 +671,48 @@ fn connect_modules(
                 let exports = &directives[&import.source].exports;
                 let known = exports.iter().map(|row| row.external_name.clone()).collect::<HashSet<_>>();
                 let (start, end) = request.source_span.unwrap_or((0, request.symbol.len()));
-                let (stem, call) = resolve_known_call_target(&request.symbol, &known, Span::new(start, end))
-                    .unwrap_or_else(|_| (request.symbol.clone(), request.symbol.clone()));
+                // 부르는 꼴은 드러낸 이름에서 만들고, 처음 만든 정의의 제 꼴로 잇는다.
+                // 정의가 스스로 적은 줄기의 꼴은 이름을 바꾸지 않고 드러냈을 때만 보인다.
+                let form = |name: &str| ddonirang_lang::SeedDef::rd714_generated_forms(name).remove(0);
+                let called = (!known.contains(&request.symbol)).then(|| exports.iter().find(|row| {
+                    let (origin, internal) = export_origin(&import.source, &row.external_name);
+                    let forms = &forms_by_module[origin];
+                    forms.get(&form(internal)) == Some(internal) && (form(&row.external_name) == request.symbol
+                        || &row.external_name == internal && forms.get(&request.symbol) == Some(internal))
+                })).flatten();
+                let (stem, suffix) = if let Some(row) = called {
+                    (row.external_name.clone(), String::new())
+                } else {
+                    let (stem, call) = resolve_known_call_target(&request.symbol, &known, Span::new(start, end))
+                        .unwrap_or_else(|_| (request.symbol.clone(), request.symbol.clone()));
+                    let suffix = request.symbol.strip_prefix(&stem)
+                        .or_else(|| call.strip_prefix(&stem)).unwrap_or_default().to_string();
+                    (stem, suffix)
+                };
                 let export = exports.iter().find(|row| row.external_name == stem)
                     .ok_or_else(|| LocalProjectError::with_path_span(
                         "E_SYMBOL_NOT_EXPORTED", path, format!("공개하지 않은 이름입니다: {}.{}", request.alias, request.symbol),
                         request.source_span.unwrap_or((0, 0)),
                     ))?;
-                let suffix = call.strip_prefix(&stem).unwrap_or_default().to_string();
+                let (origin, internal_name) = export_origin(&import.source, &export.external_name);
+                let surface = if called.is_some() { form(internal_name) } else { format!("{internal_name}{suffix}") };
+                if !suffix.is_empty() && forms_by_module[origin].get(&surface) != Some(internal_name)
+                    && forms_by_module[origin].get(&form(internal_name)) == Some(internal_name) {
+                    return Err(LocalProjectError::with_path_span(
+                        "E_REGISTERED_FORM_REQUIRED", path,
+                        format!("{}.{} 대신 {}.{}를 쓰세요", request.alias, request.symbol, request.alias, form(&stem)),
+                        (start, end),
+                    ));
+                }
                 // The qualified use already selected an exported definition.
                 // Keep the authored local name; only the provider's executable
                 // address needs protection from capture in the flat program.
                 if facts_by_path.get(path).is_some_and(|facts| {
-                    facts.local_bindings.contains(&export.internal_name)
-                        || (!suffix.is_empty()
-                            && facts.local_bindings.contains(&format!("{}{suffix}", export.internal_name)))
+                    facts.local_bindings.contains(internal_name) || facts.local_bindings.contains(&surface)
                 }) {
-                    protected_exports.entry(import.source.clone()).or_default().insert(export.internal_name.clone());
+                    protected_exports.entry(origin.clone()).or_default().insert(internal_name.clone());
                 }
-                uses.push((request, import, export, suffix));
+                uses.push((request, import, origin, internal_name, surface));
             }
             qualified_uses.insert(path, uses);
         }
@@ -668,7 +778,6 @@ fn connect_modules(
             matches!(seed.seed_kind,ddonirang_lang::SeedKind::Schema(_)).then_some(seed.canonical_name.clone())
         }).collect::<BTreeSet<_>>();(module.clone(),names)
     }).collect::<BTreeMap<_,_>>();
-    let requires_registered_nominal_owner=module_types.values().any(|names|names.iter().any(|name|colliding.contains(name)));
     for(module,paths)in &graph.module_sources{for path in paths{if let Some(facts)=facts_by_path.get(path){
         if facts.unmapped_type_names.iter().any(|name|colliding.contains(name)&&module_types[module].contains(name)){
             return Err(LocalProjectError::with_path("E_PROJECT_NOMINAL_TYPE_REFERENCE_UNSUPPORTED",path,
@@ -723,11 +832,12 @@ fn connect_modules(
             prefixes.insert(module.clone(),prefix);
         }
     }
-    let linked_name = |module: &str, name: &str| {
+    let linked_surface = |module: &str, name: &str, surface: &str| {
         if needs_private_address(module, name) {
-            private_name(prefixes.get(module).map(String::as_str).unwrap_or(""), name)
-        } else { name.into() }
+            private_name(prefixes.get(module).map(String::as_str).unwrap_or(""), surface)
+        } else { surface.into() }
     };
+    let linked_name = |module: &str, name: &str| linked_surface(module, name, name);
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut resolved_symbols = Vec::new();
@@ -742,7 +852,8 @@ fn connect_modules(
                 LocalProjectError::with_path("E_PROJECT_IMPORT_MODULE_UNKNOWN", head, &import.source))?;
             let imported = &directives[&import.source];
             for export in &imported.exports {
-                rewrites.insert(format!("{}.{}", import.alias, export.external_name), linked_name(&import.source,&export.internal_name));
+                let (origin, internal_name) = export_origin(&import.source, &export.external_name);
+                rewrites.insert(format!("{}.{}", import.alias, export.external_name), linked_name(origin, internal_name));
             }
             imports.push(ResolvedImport { importer_path: head.clone(), alias: import.alias.clone(),
                 source: import.source.clone(), resolved_path: imported_head.clone() });
@@ -752,13 +863,13 @@ fn connect_modules(
                 internal_name: export.internal_name.clone() });
         }
         for path in paths {
-            for (request, import, export, suffix) in qualified_uses.get(path).into_iter().flatten() {
+            for (request, import, origin, internal_name, surface) in qualified_uses.get(path).into_iter().flatten() {
                 rewrites.insert(format!("{}.{}", import.alias, request.symbol),
-                    format!("{}{}", linked_name(&import.source, &export.internal_name), suffix));
+                    linked_surface(origin, internal_name, surface));
                 resolved_symbols.push(ResolvedSymbol {
                     alias: request.alias.clone(), symbol: request.symbol.clone(),
-                    module_path: graph.module_paths[&import.source].clone(),
-                    internal_name: export.internal_name.clone(), value: String::new(),
+                    module_path: graph.module_paths[*origin].clone(),
+                    internal_name: internal_name.to_string(), value: String::new(),
                 });
             }
             let source_profile = authored_profile(path);
@@ -836,6 +947,16 @@ fn connect_modules(
                 "E_PROJECT_START_DEFINITION",
                 "시작은 같은 모듈의 인자 없는 움직씨 정의 하나를 가리켜야 합니다",
             );
+            if let Some(root) = texts.get(&graph.root_path) {
+                let directive = match j1 {
+                    Some(profile) => ddonirang_lang::work_root::parse_work_root_with_j1_profile(root, profile),
+                    None => ddonirang_lang::work_root::parse_work_root(root),
+                };
+                if let Some(start) = directive.ok().and_then(|d| d.typed_start().ok().flatten()) {
+                    error.path = Some(graph.root_path.clone());
+                    error.source_span = Some((start.span.start, start.span.end));
+                }
+            }
             error.offending_field = Some("start_definition".into());
             error.expected = Some("unique_parameterless_movement_body".into());
             error.actual = Some(actual.into());
@@ -863,10 +984,6 @@ fn connect_modules(
             }
         }
         resolved_start_definition = Some(linked_name(module,&selected.canonical_name));
-    }
-    if run_for_symbol_values && requires_registered_nominal_owner {
-        return Err(LocalProjectError::new("E_PROJECT_REGISTERED_NOMINAL_OWNER_REQUIRED",
-            "동명 모듈 이름씨는 원문과 실제 등록자료를 Native에 명시 보관한 뒤 실행해 주세요"));
     }
     let files = graph.module_sources.iter().flat_map(|(module, paths)| {
         let texts = &texts;
@@ -912,7 +1029,7 @@ fn connect_modules(
         resolved_symbols, output_rows, symbol_boundary_sha256: hash,
         diagnostics: Vec::new(),
     }, execution_source: source_text, execution_source_map: source_map,
-        start_definition:resolved_start_definition,original_declarations,requires_registered_nominal_owner })
+        start_definition:resolved_start_definition,original_declarations })
 }
 
 pub(super) fn build_legacy_linked_project_with_options(
@@ -1137,7 +1254,7 @@ pub(super) fn build_legacy_linked_project_with_options(
         execution_source: linked_execution_source.text,
         execution_source_map: linked_execution_source.source_map,
         start_definition: graph.start_definition,
-        original_declarations:Vec::new(),requires_registered_nominal_owner:false,
+        original_declarations:Vec::new(),
     })
 }
 

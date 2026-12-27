@@ -246,6 +246,26 @@ J1の名前は現在の構文パックが受け付ける範囲に限られます
 [ko] 以下は未翻訳の既存ヘルプです。コマンド・オプションの綴りと制限をそのまま示します。\n{original}")
 }
 
+pub(super) fn workbench_terminal(no_open: bool, stdout: bool, stderr: bool) -> bool {
+    !no_open && stdout && stderr
+}
+
+pub(super) fn workbench_notice(language: Language, ready: bool) -> &'static str {
+    match (language, ready) {
+        (Language::Ko, false) => "작업대를 여는 중입니다. 브라우저가 저절로 열립니다(30초쯤).",
+        (Language::Ko, true) => "열렸습니다. 끝내려면 Enter.",
+        (Language::Ja, false) => "作業台を開いています。ブラウザーが自動で開きます（約30秒）。",
+        (Language::Ja, true) => "開きました。終了するには Enter を押してください。",
+    }
+}
+
+pub(super) fn workbench_open_help(language: Language) -> &'static str {
+    match language {
+        Language::Ko => "기본 브라우저 설정을 확인하세요. Enter로 끝낸 뒤 작업대를 다시 여세요.",
+        Language::Ja => "既定のブラウザーを確認してください。Enter で終了し、作業台を開き直してください。",
+    }
+}
+
 pub(super) fn workbench_prompt(language: Language, terminal: bool) -> &'static str {
     if language == Language::Ja && terminal {
         "セルグリムのサーバーを終了するには、この画面で Enter を押してください。ブラウザーを閉じてもサーバーは動作し続けます。"
@@ -311,6 +331,23 @@ mod tests {
         assert!(shown.starts_with("指定した操作"));
         assert!(shown.ends_with(original));
         assert_eq!(shown.matches("E_PARSE").count(), 1);
+    }
+
+    #[test]
+    fn workbench_notices_are_only_for_interactive_browser_launches() {
+        for no_open in [false, true] {
+            for stdout in [false, true] {
+                for stderr in [false, true] {
+                    assert_eq!(workbench_terminal(no_open, stdout, stderr),
+                        !no_open && stdout && stderr);
+                }
+            }
+        }
+        assert_eq!(workbench_notice(Language::Ko, false),
+            "작업대를 여는 중입니다. 브라우저가 저절로 열립니다(30초쯤).");
+        assert_eq!(workbench_notice(Language::Ko, true), "열렸습니다. 끝내려면 Enter.");
+        assert!(workbench_notice(Language::Ja, false).contains("30秒"));
+        assert!(workbench_notice(Language::Ja, true).contains("Enter"));
     }
 
     #[test]

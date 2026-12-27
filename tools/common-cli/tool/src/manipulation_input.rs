@@ -745,7 +745,7 @@ pub fn replay_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SOURCE: &str = "(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { (사건목록.채널 == \"수\")이면 { 값 <- 사건목록.수값. } 아니면 { 위치 <- 사건목록.좌표값. }. }. }.";
+    const SOURCE: &str = "채비 { 값 := 0. 위치 := 차림[0, 0]. }. (매마디)마다 { 사건목록 := () 입력사상.사건들. 사건목록마다 { (사건목록.채널 == \"수\")이면 { 값 <- 사건목록.수값. } 아니면 { 위치 <- 사건목록.좌표값. }. }. }.";
     fn range() -> ValueDomain {
         ValueDomain {
             unit: "1".into(),
@@ -864,7 +864,7 @@ mod tests {
     }
     #[test]
     fn beta1_phase_query_uses_event_supplied_integer_ordinal() {
-        let source="(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { (순서=사건목록.순서) 조작단계 보여주기. }. }.";
+        let source="(매마디)마다 { 사건목록 := () 입력사상.사건들. 사건목록마다 { (순서=사건목록.순서) 조작단계 보여주기. }. }.";
         let mut session=ManipulationSession::new(source,binding(source)).unwrap();
         session.step(&snapshot(0,vec![
             event("좌표",EventKind::Coordinate{raw:["0".into(),"0".into()],phase:Phase::Begin},0),

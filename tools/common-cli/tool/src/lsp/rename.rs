@@ -15,7 +15,7 @@ use crate::name_binding::{
     bind_document, BindingOutcome, DefinitionKind, NameBindingReport, Resolution,
     UnsupportedReason,
 };
-use ddonirang_lang::term_map::{find_fatal_term, find_legacy_term, is_reserved_word};
+use ddonirang_lang::term_map::{find_legacy_term, is_v25_reserved_word};
 use ddonirang_lang::{Lexer, TokenKind};
 
 pub use super::symbol::SymbolError;
@@ -144,8 +144,10 @@ fn validate_new_name(source: &str, old_name: &str, new_name: &str) -> Result<(),
     if !single {
         return Err(refuse("새 이름이 이름 하나로 읽히지 않습니다."));
     }
-    if find_fatal_term(new_name).is_some() || find_legacy_term(new_name).is_some() || is_reserved_word(new_name) {
-        return Err(refuse("새 이름이 금지어·옛말·예약어입니다."));
+    // The renamed document is read again below, so a word its own source epoch
+    // refuses is still refused there.
+    if find_legacy_term(new_name).is_some() || is_v25_reserved_word(new_name) {
+        return Err(refuse("새 이름이 옛말·예약어입니다."));
     }
     // A spelling that already occurs could capture or be captured by another
     // binding (locals, parameters, call tails).

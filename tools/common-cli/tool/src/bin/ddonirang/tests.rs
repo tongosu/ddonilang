@@ -656,11 +656,11 @@
     #[test]
     fn currentline_v1_core_compiles_into_supported_runtime_source() {
         let currentline = ddonirang_lang::apply_currentline_cell_v25(
-            "제목 <- \"콘솔 보개 예제\".\nx <- 15.\ny <- 8.\n합 <- x + y.\n합 보여주기.",
+            "제목 := \"콘솔 보개 예제\".\nx := 15.\ny := 8.\n합 := x + y.\n합 보여주기.",
             None,
         )
         .expect("currentline compile");
-        assert_eq!(currentline.project_source, "제목 <- \"콘솔 보개 예제\".\nx <- 15.\ny <- 8.\n합 <- x + y.\n합 보여주기.");
+        assert_eq!(currentline.project_source, "제목 := \"콘솔 보개 예제\".\nx := 15.\ny := 8.\n합 := x + y.\n합 보여주기.");
         let summary = ddonirang_tool::runtime_surface::run_summary_from_supported_source_profile(
             &currentline.project_source,
             "currentline-v1-core.ddn",
@@ -684,7 +684,7 @@
         let log_path = root.join("record.detjson");
         std::fs::write(
             &source_path,
-            "매마디:움직씨 := {\n    값:수 := 1.\n    값 보여주기.\n}\n",
+            "매마디:움직씨 := {\n    값:바른수 := 1.\n    값 보여주기.\n}\n",
         )
         .expect("source");
         let resource_text = "선언 입력\n";
@@ -742,7 +742,7 @@
         let bundle_path = root.join("bundle.detjson");
         std::fs::write(
             &source_path,
-            "매마디:움직씨 := {\n    값:수 := 1.\n    값 보여주기.\n}\n",
+            "매마디:움직씨 := {\n    값:바른수 := 1.\n    값 보여주기.\n}\n",
         )
         .expect("source");
         let resource_text = "선언 입력\n";

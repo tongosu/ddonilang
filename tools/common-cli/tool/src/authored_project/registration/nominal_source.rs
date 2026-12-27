@@ -137,7 +137,7 @@ impl RegisteredNominalSource {
  }
  #[test]fn nominal_rootless_revised_source_keeps_ids_and_executes_after_recorded_restore(){
   use ddonirang_core::{Fixed64,InputSnapshot,InputSource};use ddonirang_core::platform::NuriWorld;
-  for (source,old_text,new_text,expected) in [(include_str!("../../../tests/fixtures/명목원문_고름씨_입문17.또니"),"접수 <- 거짓으로 구매.","접수 <- 참으로 구매.",vec!["3"]),(include_str!("../../../tests/fixtures/명목원문_이름씨_입문20.또니"),"점수=8","점수=9",vec!["연두","9"])]{
+  for (source,old_text,new_text,expected) in [(include_str!("../../../tests/fixtures/명목원문_고름씨_입문17.또니"),"접수 := 거짓으로 구매.","접수 := 참으로 구매.",vec!["3"]),(include_str!("../../../tests/fixtures/명목원문_이름씨_입문20.또니"),"점수=8","점수=9",vec!["연두","9"])]{
    let raw=artifact(source);let mut entropy=|id:&mut [u8;32]|getrandom::fill(id).map_err(|_|"entropy".into());let first=RegisteredNominalSource::prepare(&raw,None,&mut entropy).unwrap();
    let changed=source.replace(old_text,new_text);let next=crate::authored_project::operate("update",&serde_json::json!({"original_json":raw,"source_snapshot":{"root_path":null,"entry_path":"작품.또니","files":[{"path":"작품.또니","text":changed}]}}).to_string()).unwrap();
    let second=RegisteredNominalSource::prepare(&next,Some(&first),&mut |_|Err("existing declaration identities must not be reissued".into())).unwrap();second.registration.verify_retained_from(&first.registration).unwrap();

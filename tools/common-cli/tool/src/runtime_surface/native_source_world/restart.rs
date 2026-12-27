@@ -18,14 +18,28 @@ pub fn begin_new_authored_source_native(root:&std::path::Path,project:&[u8],loca
     let permit=base.consume_new_run(&adapter).map_err(|e|format!("E_SOURCE_NEW_RUN_CONSUME: {e:?}"))?;
     Ok(NativeRestartSourceWorldSession{adapter,permit})
 }
+/// The run's error stays first and keeps its form: a structured diagnostic
+/// gains the notice inside its message, plain text gains it at the end.
+fn with_release_failure(cause:String,failure:&str)->String{
+    let notice=format!("그리고 이 작품의 실행 표를 되돌리지 못했습니다. 다시 열 때 확인이 필요합니다. 원문은 지우지 않았습니다 (E_SOURCE_NEW_RUN_RELEASE: {failure})");
+    if let Ok(JsonValue::Object(mut diagnostic))=serde_json::from_str::<JsonValue>(&cause){
+        if let Some(message)=diagnostic.get("message").and_then(JsonValue::as_str).map(|text|format!("{text}\n{notice}")){
+            diagnostic.insert("message".into(),message.into());
+            return JsonValue::Object(diagnostic).to_string();
+        }
+    }
+    format!("{cause}\n{notice}")
+}
 impl NativeRestartSourceWorldSession {
     /// A source error must not lock the project: nothing has been saved yet,
     /// so the permit goes back and the author can correct the source. If the
-    /// permit owner cannot prove that, the record stays consumed. The run's
-    /// own error is always the one reported.
+    /// permit owner cannot prove that, the record stays consumed and the
+    /// notice says so after the run's own error.
     fn stopped_before_save(self,cause:String)->String{
-        let _=self.permit.release_before_world(&self.adapter);
-        cause
+        match self.permit.release_before_world(&self.adapter){
+            Ok(())=>cause,
+            Err(failure)=>with_release_failure(cause,&format!("{failure:?}")),
+        }
     }
     pub(crate) fn execute_logical(self,input:&crate::logical_input_tape::LogicalRecordRequest)->Result<NativeRestartLogicalExecution,String>{
         match self.run_logical(input){
@@ -150,5 +164,21 @@ impl NativeRestartSourceWorldPrepared {
         let start=session.permit.start_world(&session.adapter,&context,request).map_err(|e|format!("E_SOURCE_NEW_RUN_PENDING: {e:?}"))?;
         let prepared=session.adapter.write_restart_source_world_prepared(start,&context).map_err(|e|format!("E_SOURCE_NEW_RUN_PREPARED: {e:?}"))?;
         Ok(NativeFirstSourceWorldDurablyPrepared{adapter:session.adapter,run,artifact,prepared})
+    }
+}
+
+#[cfg(test)]
+mod release_notice_tests {
+    use super::*;
+    #[test]
+    fn restart_release_failure_is_told_after_the_original_error(){
+        let plain=with_release_failure("E_SOURCE_NEW_RUN_FRAME: InvalidInput".into(),"CustodyConflict");
+        assert!(plain.starts_with("E_SOURCE_NEW_RUN_FRAME: InvalidInput\n"),"{plain}");
+        assert!(plain.contains("E_SOURCE_NEW_RUN_RELEASE: CustodyConflict"),"{plain}");
+        let cause=json!({"code":"E_RUNTIME_EXECUTION","message":"0으로 나눌 수 없습니다","source_span":{"start":3,"end":5}});
+        let told:JsonValue=serde_json::from_str(&with_release_failure(cause.to_string(),"RecoveryRequired")).unwrap();
+        assert_eq!((&told["code"],&told["source_span"]),(&cause["code"],&cause["source_span"]));
+        let message=told["message"].as_str().unwrap();
+        assert!(message.starts_with("0으로 나눌 수 없습니다\n")&&message.contains("되돌리지 못했습니다"),"{message}");
     }
 }

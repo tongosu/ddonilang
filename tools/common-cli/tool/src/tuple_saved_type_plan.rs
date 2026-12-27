@@ -178,13 +178,13 @@ impl TupleSavedTypePlan {
                     }
                     reject_nested_writes(value, &mut result.rejected);
                 }
-                Stmt::ForEach { .. } | Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. }
+                Stmt::ForEach { .. } | Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Choose { .. } | Stmt::SumMatch { .. } | Stmt::Try { .. } | Stmt::Contract { .. } | Stmt::RequiredBlock { .. }
                     if numeric.is_some() && block_locals(std::slice::from_ref(stmt), &bindings, world_decls).is_some() => {
                     let mut locals = block_locals(std::slice::from_ref(stmt), &bindings, world_decls).expect("checked block");
                     result.record_block_writes(std::slice::from_ref(stmt), &bindings, &mut locals,
                         world_decls, numeric.unwrap(), nominals);
                 }
-                Stmt::Hook {kind:ddonirang_lang::HookKind::EveryMadi | ddonirang_lang::HookKind::Start,body,..}
+                Stmt::Hook {kind:ddonirang_lang::HookKind::EveryMadi | ddonirang_lang::HookKind::EveryNMadi(_) | ddonirang_lang::HookKind::Start,body,..}
                     if numeric.is_some() && block_locals(&body.stmts, &bindings, world_decls).is_some() => {
                     // A local binding holds a value, so it cannot alias or write
                     // the root. The numeric plan still has to prove both the
@@ -199,7 +199,7 @@ impl TupleSavedTypePlan {
                             reject_nested_writes(value, &mut result.rejected);
                             continue;
                         }
-                        if matches!(child, Stmt::ForEach { .. } | Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. }) {
+                        if matches!(child, Stmt::ForEach { .. } | Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Choose { .. } | Stmt::SumMatch { .. } | Stmt::Try { .. } | Stmt::Contract { .. } | Stmt::RequiredBlock { .. }) {
                             result.record_block_writes(std::slice::from_ref(child), &bindings, &mut locals,
                                 world_decls, numeric.unwrap(), nominals);
                             continue;
@@ -323,11 +323,48 @@ impl TupleSavedTypePlan {
                         self.record_block_writes(&body.stmts, &local, active_items, world_decls, numeric, nominals);
                     }
                 }
+                // A name the arm takes out of the value is the arm's own, like an
+                // iteration item.
+                Stmt::SumMatch { subject, arms, default_body, .. } => {
+                    reject_nested_writes(subject, &mut self.rejected);
+                    for arm in arms {
+                        let mut nested = local.clone();
+                        for binder in &arm.binder { nested.remove(&binder.pin); active_items.push(&binder.pin); }
+                        self.record_block_writes(&arm.body.stmts, &nested, active_items, world_decls, numeric, nominals);
+                        active_items.truncate(active_items.len() - arm.binder.len());
+                    }
+                    if let Some(body) = default_body {
+                        self.record_block_writes(&body.stmts, &local, active_items, world_decls, numeric, nominals);
+                    }
+                }
+                // 그것 and 까닭 are the body's own names, like an iteration item.
+                Stmt::Try { action, body, .. } => {
+                    reject_nested_writes(action, &mut self.rejected);
+                    let mut nested = local.clone();
+                    for name in ["그것", "까닭"] { nested.remove(name); active_items.push(name); }
+                    self.record_block_writes(&body.stmts, &nested, active_items, world_decls, numeric, nominals);
+                    active_items.truncate(active_items.len() - 2);
+                }
+                Stmt::Contract { condition, then_body, else_body, .. } => {
+                    reject_nested_writes(condition, &mut self.rejected);
+                    if let Some(body) = then_body {
+                        self.record_block_writes(&body.stmts, &local, active_items, world_decls, numeric, nominals);
+                    }
+                    self.record_block_writes(&else_body.stmts, &local, active_items, world_decls, numeric, nominals);
+                }
+                // Each branch sees the same owners as an 이면 branch does.
+                Stmt::Choose { branches, else_body, .. } => {
+                    for branch in branches {
+                        reject_nested_writes(&branch.condition, &mut self.rejected);
+                        self.record_block_writes(&branch.body.stmts, &local, active_items, world_decls, numeric, nominals);
+                    }
+                    self.record_block_writes(&else_body.stmts, &local, active_items, world_decls, numeric, nominals);
+                }
                 Stmt::While { condition, body, .. } => {
                     reject_nested_writes(condition, &mut self.rejected);
                     self.record_block_writes(&body.stmts, &local, active_items, world_decls, numeric, nominals);
                 }
-                Stmt::Repeat { body, .. } =>
+                Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } =>
                     self.record_block_writes(&body.stmts, &local, active_items, world_decls, numeric, nominals),
                 Stmt::Mutate { target, value, deferred: false, .. } if numeric.local_write_targets.contains(&target.id) => {
                     reject_nested_writes(target, &mut self.rejected);
@@ -355,15 +392,37 @@ impl TupleSavedTypePlan {
         let mut pending: Vec<&Stmt> = stmts.iter().collect();
         while let Some(stmt) = pending.pop() {
             match stmt {
-                Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } => pending.extend(body.stmts.iter()),
+                Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } => pending.extend(body.stmts.iter()),
                 Stmt::If { then_body, else_body, .. } => {
                     pending.extend(then_body.stmts.iter());
                     if let Some(body) = else_body { pending.extend(body.stmts.iter()); }
                 }
+                Stmt::Choose { branches, else_body, .. } => {
+                    pending.extend(else_body.stmts.iter());
+                    for branch in branches { pending.extend(branch.body.stmts.iter()); }
+                }
+                Stmt::SumMatch { arms, default_body, .. } => {
+                    for arm in arms { pending.extend(arm.body.stmts.iter()); }
+                    if let Some(body) = default_body { pending.extend(body.stmts.iter()); }
+                }
+                // An alert an 임자 receives is answered by one more body.
+                Stmt::Definition { reaction: Some(_), value, .. } => {
+                    if let ExprKind::Thunk(body) = &value.kind { pending.extend(body.stmts.iter()); }
+                }
+                Stmt::Try { body, .. } | Stmt::Receive { body, .. } => pending.extend(body.stmts.iter()),
+                Stmt::Contract { then_body, else_body, .. } => {
+                    pending.extend(else_body.stmts.iter());
+                    if let Some(body) = then_body { pending.extend(body.stmts.iter()); }
+                }
                 Stmt::Mutate { id, target, value, deferred: false, keep_on_failure: None, .. }
                     if !supplied.contains(&target.id)
                         && root_name(target).is_some_and(|name| match rows.get(name) {
-                            Some(row) => row.kind.as_ref().is_some_and(holds_fraction),
+                            Some(row) => row.kind.as_ref().is_some_and(|kind| {
+                                // A world integer can cross from Fixed64 to IntegerV1.
+                                // Keep the same source proof required for fraction writes.
+                                holds_fraction(kind) || matches!(kind, RecordFieldType::Named { name }
+                                    if name == "바른수")
+                            }),
                             None => numeric.formula_bindings.contains(id),
                         })
                         && self.record_block_write(*id, target, value, &mut rows, &[], world_decls, numeric, nominals) => {
@@ -714,13 +773,28 @@ pub(crate) fn block_supported(stmts: &[Stmt]) -> bool {
     let mut pending: Vec<_> = stmts.iter().collect();
     while let Some(stmt) = pending.pop() {
         match stmt {
-            Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } => pending.extend(body.stmts.iter()),
+            Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } => pending.extend(body.stmts.iter()),
             Stmt::If { then_body, else_body, .. } => {
                 pending.extend(then_body.stmts.iter());
                 if let Some(body) = else_body { pending.extend(body.stmts.iter()); }
             }
-            Stmt::Mutate { .. } | Stmt::Show { .. } | Stmt::Inspect { .. } | Stmt::Expr { .. }
+            Stmt::Choose { branches, else_body, .. } => {
+                pending.extend(else_body.stmts.iter());
+                for branch in branches { pending.extend(branch.body.stmts.iter()); }
+            }
+            Stmt::SumMatch { arms, default_body, .. } => {
+                for arm in arms { pending.extend(arm.body.stmts.iter()); }
+                if let Some(body) = default_body { pending.extend(body.stmts.iter()); }
+            }
+            Stmt::Try { body, .. } => pending.extend(body.stmts.iter()),
+            Stmt::Contract { then_body, else_body, .. } => {
+                pending.extend(else_body.stmts.iter());
+                if let Some(body) = then_body { pending.extend(body.stmts.iter()); }
+            }
+            Stmt::Mutate { .. } | Stmt::Show { .. } | Stmt::Inspect { .. } | Stmt::Expr { .. } | Stmt::Send { .. }
             | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {},
+            // A drawing block writes only the draw list, never a world name.
+            Stmt::MetaBlock { .. } => {},
             _ => return false,
         }
     }
@@ -734,10 +808,23 @@ fn block_locals<'a>(stmts: &'a [Stmt], bindings: &BTreeMap<String, Binding>, wor
     let mut pending: Vec<_> = stmts.iter().map(|stmt| (stmt, false)).collect();
     while let Some((stmt, inner)) = pending.pop() {
         match stmt {
-            Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } => pending.extend(body.stmts.iter().map(|stmt| (stmt, true))),
+            Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } => pending.extend(body.stmts.iter().map(|stmt| (stmt, true))),
             Stmt::If { then_body, else_body, .. } => {
                 pending.extend(then_body.stmts.iter().map(|stmt| (stmt, true)));
                 if let Some(body) = else_body { pending.extend(body.stmts.iter().map(|stmt| (stmt, true))); }
+            }
+            Stmt::Choose { branches, else_body, .. } => {
+                pending.extend(else_body.stmts.iter().map(|stmt| (stmt, true)));
+                for branch in branches { pending.extend(branch.body.stmts.iter().map(|stmt| (stmt, true))); }
+            }
+            Stmt::SumMatch { arms, default_body, .. } => {
+                for arm in arms { pending.extend(arm.body.stmts.iter().map(|stmt| (stmt, true))); }
+                if let Some(body) = default_body { pending.extend(body.stmts.iter().map(|stmt| (stmt, true))); }
+            }
+            Stmt::Try { body, .. } => pending.extend(body.stmts.iter().map(|stmt| (stmt, true))),
+            Stmt::Contract { then_body, else_body, .. } => {
+                pending.extend(else_body.stmts.iter().map(|stmt| (stmt, true)));
+                if let Some(body) = then_body { pending.extend(body.stmts.iter().map(|stmt| (stmt, true))); }
             }
             // It hides the world name inside its block. The numeric plan marks
             // each write that reaches it.
@@ -770,6 +857,9 @@ fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>, local_results:
                     ExprKind::Thunk(body) => pending.extend(body.stmts.iter().map(Scan::Stmt)),
                     ExprKind::TupleConstructor { elements } | ExprKind::CollectionConstructor { elements } | ExprKind::Pipe { stages: elements } => pending.extend(elements.iter().map(Scan::Expr)),
                     ExprKind::Call { args, .. } | ExprKind::ProductConstruction { fields: args, .. } => pending.extend(args.iter().map(|arg| Scan::Expr(&arg.expr))),
+                    // A branch value writes nothing; only what it carries is looked at.
+                    ExprKind::SumBranchValue { payload, .. } => pending.extend(payload.iter().map(|argument| Scan::Expr(&argument.value))),
+                    ExprKind::Choice { condition, then_value, else_value } => { pending.push(Scan::Expr(condition)); pending.push(Scan::Expr(then_value)); pending.push(Scan::Expr(else_value)); }
                     ExprKind::Infix { left, right, .. } => { pending.push(Scan::Expr(left)); pending.push(Scan::Expr(right)); }
                     ExprKind::Eval { thunk, .. } | ExprKind::Suffix { value: thunk, .. } | ExprKind::Nuance { expr: thunk, .. } | ExprKind::SeedLiteral { body: thunk, .. } => pending.push(Scan::Expr(thunk)),
                     ExprKind::MultiAxisSelection(selection) => pending.extend(selection.children().map(Scan::Expr)),
@@ -814,6 +904,11 @@ fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>, local_results:
                 pending.extend(else_body.stmts.iter().map(Scan::Stmt));
                 for branch in branches { pending.extend(branch.body.stmts.iter().map(Scan::Stmt)); }
             }
+            Stmt::SumMatch { subject, arms, default_body, .. } => {
+                pending.push(Scan::Expr(subject));
+                for arm in arms { pending.extend(arm.body.stmts.iter().map(Scan::Stmt)); }
+                if let Some(body) = default_body { pending.extend(body.stmts.iter().map(Scan::Stmt)); }
+            }
             Stmt::Contract { then_body, else_body, .. } => {
                 pending.extend(else_body.stmts.iter().map(Scan::Stmt));
                 if let Some(body) = then_body { pending.extend(body.stmts.iter().map(Scan::Stmt)); }
@@ -828,6 +923,12 @@ fn reject_writes(root: Scan<'_>, rejected: &mut BTreeSet<String>, local_results:
                 }
             },
             Stmt::PublicObservation { fields, .. } => pending.extend(fields.iter().map(|field| Scan::Expr(&field.value))),
+            // Sending an alert writes no world name. Each receiving body is
+            // scanned where it is defined.
+            Stmt::Send { sender, payload, receiver, .. } => {
+                pending.extend(sender.iter().map(Scan::Expr));
+                pending.push(Scan::Expr(payload)); pending.push(Scan::Expr(receiver));
+            }
             Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } | Stmt::Pragma { .. } | Stmt::MetaBlock { .. }
             | Stmt::SumDefinition { .. } => {},
             _ => { rejected.insert("*".into()); },

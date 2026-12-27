@@ -310,22 +310,22 @@ impl ModelSourceSession {
         assert_eq!(next.state(), &parent);
     }
 
-    const PREPARATION_SOURCE:&str=r#"입력자료 <- 3 / 2.
-배수자료 <- 입력자료 * 2.
-관계계산 = 모형 {
+    const PREPARATION_SOURCE:&str=r#"입력자료 := 3 / 2.
+배수자료 := 입력자료 * 2.
+관계계산 := 모형 {
 입력값:나눔수 :: (들임, 내줌).
 고정값:나눔수 :: (들임, 처음::고정=배수자료, 처음받음, 내줌).
 결과값:나눔수 :: (그자리, 내줌).
 결과값::구함.
 결과값 =:= 입력값 * 고정값.
 }.
-계산 <- (대상=관계계산, 들임=(입력값: 입력자료), 처음=(고정값: 4), 내줌=(결과값, 고정값)) 풀기.
+계산 := (대상=관계계산, 들임=(입력값: 입력자료), 처음=(고정값: 4), 내줌=(결과값, 고정값)) 풀기.
 (결과: 계산.결과값) 내보임.
 "#;
 
     #[test]
     fn negative_integers_reopen_at_every_pause() {
-        let source="장부 = 모형 {\n가진물:바른수 :: (들임, 내줌).\n빚:바른수@m :: (들임, 처음::고정=0@m - 2@m, 처음받음, 내줌).\n차이값:바른수 :: (그자리, 내줌).\n차이값::구함.\n차이값 =:= 가진물 - 8.\n}.\n답 <- (대상=장부, 들임=(가진물: -7), 처음=(빚: -3@m), 내줌=(차이값, 가진물, 빚)) 풀기.\n(차이: 답.차이값) 내보임.\n";
+        let source="장부 := 모형 {\n가진물:바른수 :: (들임, 내줌).\n빚:바른수@m :: (들임, 처음::고정=0@m - 2@m, 처음받음, 내줌).\n차이값:바른수 :: (그자리, 내줌).\n차이값::구함.\n차이값 =:= 가진물 - 8.\n}.\n답 := (대상=장부, 들임=(가진물: -7), 처음=(빚: -3@m), 내줌=(차이값, 가진물, 빚)) 풀기.\n(차이: 답.차이값) 내보임.\n";
         let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
         let whole=crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(
             source,"negative.ddn",Some(1),Some(V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY),
@@ -440,7 +440,7 @@ impl ModelSourceSession {
 
     #[test]
     fn exact_projection_reopens_result_and_observation_prefixes() {
-        let zero="단순 = 모형 { 값:나눔수 :: (들임, 내줌). }.\n결과 <- (대상=단순, 들임=(값: 1), 내줌=(값)) 풀기.\n(값: 결과.값) 내보임.\n";
+        let zero="단순 := 모형 { 값:나눔수 :: (들임, 내줌). }.\n결과 := (대상=단순, 들임=(값: 1), 내줌=(값)) 풀기.\n(값: 결과.값) 내보임.\n";
         for source in [SOURCE,zero] {
             let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
             let whole=crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(
@@ -507,7 +507,7 @@ impl ModelSourceSession {
             .replace("처음::고정=1@m","처음::고정=첫자료").replace("질량: 1@kg","질량: 질량자료")
             .replace("푸는법=고정시간방법,","처음=(위치: 2@m),\n    푸는법=고정시간방법,")
             .replace("내줌간격: 0.125@s","내줌간격: 0.015625@s").replace("끝=4@s","끝=0.015625@s");
-        format!("첫자료 <- 1@m.\n질량자료 <- 1@kg.\n{source}")
+        format!("첫자료 := 1@m.\n질량자료 := 1@kg.\n{source}")
     }
 
     /// Source data may share a name with the model's own value. `처음=(ㅅ: ㅅ)`
@@ -515,8 +515,8 @@ impl ModelSourceSession {
     #[test]
     fn source_data_sharing_a_model_name_reopens_and_supplies_the_initial_value() {
         let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
-        let time="ㅅ <- 5.\n셈 = 모형 {\n 시간:셈수@s :: (축, 처음::고정=0@s, 내줌).\n ㅅ:셈수 :: (이어감, 처음::고정=0, 처음받음, 내줌).\n ㅅ' =:= 1/1@s.\n}.\n방법값 <- (방식: #고정RK4, 간격: 0.25@s, 내줌간격: 1@s).\n결과 <- (대상=셈, 처음=(ㅅ: ㅅ), 푸는법=방법값, 내줌=(시간, ㅅ), 끝=1@s) 풀기.\n(ㅅ: 결과.ㅅ) 내보임.\n";
-        let exact="ㄱ <- 5.\n셈 = 모형 {\n ㄱ:나눔수 :: (들임, 내줌).\n ㄴ:나눔수 :: (그자리, 내줌).\n ㄴ::구함.\n ㄴ =:= ㄱ * 2.\n}.\n방법값 <- (방식: #정밀).\n결과 <- (대상=셈, 들임=(ㄱ: ㄱ + 1), 푸는법=방법값, 내줌=(ㄴ)) 풀기.\n(ㄴ: 결과.ㄴ) 내보임.\n";
+        let time="ㅅ := 5.\n셈 := 모형 {\n 시간:셈수@s :: (축, 처음::고정=0@s, 내줌).\n ㅅ:셈수 :: (이어감, 처음::고정=0, 처음받음, 내줌).\n ㅅ' =:= 1/1@s.\n}.\n방법값 := (방식: #고정RK4, 간격: 0.25@s, 내줌간격: 1@s).\n결과 := (대상=셈, 처음=(ㅅ: ㅅ), 푸는법=방법값, 내줌=(시간, ㅅ), 끝=1@s) 풀기.\n(ㅅ: 결과.ㅅ) 내보임.\n";
+        let exact="ㄱ := 5.\n셈 := 모형 {\n ㄱ:나눔수 :: (들임, 내줌).\n ㄴ:나눔수 :: (그자리, 내줌).\n ㄴ::구함.\n ㄴ =:= ㄱ * 2.\n}.\n방법값 := (방식: #정밀).\n결과 := (대상=셈, 들임=(ㄱ: ㄱ + 1), 푸는법=방법값, 내줌=(ㄴ)) 풀기.\n(ㄴ: 결과.ㄴ) 내보임.\n";
         for (source,answers) in [(time,&["5","6"][..]),(exact,&["12"][..])] {
             let whole=crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(source,"same-name.ddn",Some(1),Some(V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY)).unwrap();
             let seen=whole["model_execution"]["public_observations"].as_array().unwrap().iter().map(|seen|seen["value_canon"].as_str().unwrap()).collect::<Vec<_>>();
@@ -562,7 +562,7 @@ impl ModelSourceSession {
 
     #[test]
     fn time_preparation_failure_after_protected_prefix_preserves_parent() {
-        let source=time_preparation_source().replace("질량자료 <- 1@kg.","질량자료 <- 첫자료 / 0.");let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
+        let source=time_preparation_source().replace("질량자료 := 1@kg.","질량자료 := 첫자료 / 0.");let limits=StandardResourceLimitsV1{slice_work_cost:1,..StandardResourceLimitsV1::CANDIDATE};
         let start=||ModelSourceSession::prepare(&source,"time-preparation-failure.ddn",SupportedSourceProfile::V1CoreV25).unwrap();
         let mut local=start();let parent=local.state().clone();local.begin_execution(Some(limits));let expected=local.step().unwrap_err();assert!(expected.contains("E_MODEL_DIVISION_BY_ZERO_CANDIDATE"));
         let mut current=start();current.begin_execution(Some(limits));let mut prefix=false;let mut pauses=0;
@@ -694,6 +694,6 @@ impl ModelSourceSession {
     #[test]fn profile_and_invalid_source_are_not_rewritten(){
         assert!(ModelSourceSession::prepare(SOURCE,"용수철.또니",SupportedSourceProfile::V1CoreV25JaBaseR1).is_err());
         assert!(ModelSourceSession::prepare("1 보여주기.","값.또니",SupportedSourceProfile::V1CoreV25).is_err());
-        assert!(ModelSourceSession::prepare(&SOURCE.replace("= 모형",":= 모형"),"변형.또니",SupportedSourceProfile::V1CoreV25).is_err());
+        assert!(ModelSourceSession::prepare(&SOURCE.replace(":= 모형","= 모형"),"변형.또니",SupportedSourceProfile::V1CoreV25).is_err());
     }
 }

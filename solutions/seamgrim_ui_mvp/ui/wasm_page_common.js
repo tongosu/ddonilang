@@ -1,4 +1,4 @@
-import { immutableRuntimeURL, fetchImmutableRuntime } from './runtime_asset_urls.mjs';
+import { immutableRuntimeURL, fetchImmutableRuntimeBytes } from './runtime_asset_urls.mjs';
 import { parseGuideMetaHeader } from "./components/guide_meta.js";
 
 const MODULE_BASE_URL = import.meta.url;
@@ -3045,16 +3045,17 @@ async function sha256HexForMode(buffer, mode, field) {
 }
 
 async function fetchArrayBufferOrThrow(url, code, message) {
-  let response;
+  let artifact;
   try {
-    response = await fetchImmutableRuntime(url);
+    artifact = await fetchImmutableRuntimeBytes(url);
   } catch (err) {
     throw makeArtifactDiag(code, message, err?.message ?? String(err ?? ""));
   }
-  if (!response.ok) {
-    throw makeArtifactDiag(code, message, `${response.status} ${response.statusText}`.trim());
+  if (!artifact.response.ok) {
+    const { status, statusText } = artifact.response;
+    throw makeArtifactDiag(code, message, `${status} ${statusText}`.trim());
   }
-  return response.arrayBuffer();
+  return artifact.bytes;
 }
 
 async function fetchJsonOrThrow(url, code, message) {

@@ -132,6 +132,45 @@ impl Parser {
                     }
                 }
             }
+            // LANG v25.156.0 §3.4: 「root와 callable 본문에 같은 규칙을 적용한다」. A hook body and
+            // a `…에 대해` body are not lexically resolved above, so there the generated form is
+            // matched by spelling, and only when the spelling names nothing else in the source.
+            let mut taken: HashSet<String> = names.definitions().iter()
+                .filter(|definition| definition.kind() != crate::name_resolution::DefinitionKind::Callable)
+                .map(|definition| definition.name().to_string()).collect();
+            fn written(stmts: &[Stmt], names: &mut HashSet<String>) {
+                for stmt in stmts { match stmt {
+                    Stmt::Mutate { target, .. } => if let ExprKind::Var(name) = &target.kind { names.insert(name.clone()); },
+                    Stmt::DeclBlock { items, .. } => names.extend(items.iter().map(|item| item.name.clone())),
+                    Stmt::Definition { name, .. } | Stmt::DerivedBinding { name, .. } => { names.insert(name.clone()); }
+                    Stmt::If { then_body, else_body, .. } => { written(&then_body.stmts, names); if let Some(body) = else_body { written(&body.stmts, names); } }
+                    Stmt::Contract { then_body, else_body, .. } => { if let Some(body) = then_body { written(&body.stmts, names); } written(&else_body.stmts, names); }
+                    Stmt::Choose { branches, else_body, .. } => { for branch in branches { written(&branch.body.stmts, names); } written(&else_body.stmts, names); }
+                    Stmt::SumMatch { arms, default_body, .. } => { for arm in arms { written(&arm.body.stmts, names); } if let Some(body) = default_body { written(&body.stmts, names); } }
+                    Stmt::ForEach { item, body, .. } => { names.insert(item.clone()); written(&body.stmts, names); }
+                    Stmt::Quantifier { variable, body, .. } => { names.insert(variable.clone()); written(&body.stmts, names); }
+                    Stmt::Try { body, .. } | Stmt::Repeat { body, .. } | Stmt::While { body, .. } | Stmt::Receive { body, .. }
+                        | Stmt::Guard { body, .. } | Stmt::HookWhenBecomes { body, .. } | Stmt::HookWhile { body, .. }
+                        | Stmt::LifecycleBlock { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. }
+                        | Stmt::Hook { body, .. } => written(&body.stmts, names),
+                    _ => {}
+                } }
+            }
+            written(&program.root_stmts, &mut taken);
+            let mut owners: HashMap<String, Option<String>> = HashMap::new();
+            for item in &program.items {
+                let TopLevelItem::SeedDef(seed) = item;
+                taken.extend(seed.params.iter().flat_map(|pin| [Some(pin.pin_name.clone()), pin.explicit_local_name.clone()]).flatten());
+                if let Some(body) = &seed.body { written(&body.stmts, &mut taken); }
+                for form in seed.rd714_first_call_forms() {
+                    if form == seed.canonical_name { continue; }
+                    // Two definitions behind one form (an overload family) keep their own resolution.
+                    let niladic = seed.params.is_empty().then(|| seed.canonical_name.clone());
+                    owners.entry(form).and_modify(|owner| *owner = None).or_insert(niladic);
+                }
+            }
+            self.owner_scope_niladic_forms = owners.into_iter()
+                .filter_map(|(form, owner)| Some((form, owner?))).filter(|(form, _)| !taken.contains(form)).collect();
         }
         let mut signatures = HashMap::new();
         for item in &program.items {
@@ -152,7 +191,9 @@ impl Parser {
                 continue;
             }
             let params = self.callable_pins(seed);
+            let acts = !matches!(seed.seed_kind, SeedKind::ValueFunc | SeedKind::Semssi);
             for surface in seed.callable_surface_names() {
+                if acts { self.acting_callables.insert(surface.clone()); }
                 signatures.insert(surface, params.to_vec());
             }
         }
@@ -589,6 +630,7 @@ impl Parser {
                     Ok(DimState::Unknown)
                 }
             },
+            ExprKind::Choice { condition, then_value, else_value } => { self.infer_expr_dim(condition)?; let then_dim = self.infer_expr_dim(then_value)?; let else_dim = self.infer_expr_dim(else_value)?; self.combine_add_sub(expr.span, then_dim, else_dim) }
             ExprKind::Infix { left, op, right } => {
                 let left_dim = self.infer_expr_dim(left)?;
                 let right_dim = self.infer_expr_dim(right)?;
@@ -772,7 +814,10 @@ impl Parser {
                     self.apply_defaults_in_body(body, signatures, known_seeds)?;
                 }
                 Stmt::Hook { body, .. } => {
-                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                    self.owner_scope_depth += 1;
+                    let result = self.apply_defaults_in_body(body, signatures, known_seeds);
+                    self.owner_scope_depth -= 1;
+                    result?;
                 }
                 Stmt::HookWhenBecomes {
                     condition, body, ..
@@ -780,8 +825,11 @@ impl Parser {
                 | Stmt::HookWhile {
                     condition, body, ..
                 } => {
-                    self.apply_defaults_in_expr(condition, signatures, known_seeds)?;
-                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                    self.owner_scope_depth += 1;
+                    let result = self.apply_defaults_in_expr(condition, signatures, known_seeds)
+                        .and_then(|()| self.apply_defaults_in_body(body, signatures, known_seeds));
+                    self.owner_scope_depth -= 1;
+                    result?;
                 }
                 Stmt::While {
                     condition, body, ..
@@ -799,7 +847,8 @@ impl Parser {
                 } => {
                     let item_span = iterable.span;
                     self.apply_defaults_in_expr(iterable, signatures, known_seeds)?;
-                    if self.natural_foreach_ids.contains(id) {
+                    self.owner_scope_depth += 1;
+                    let result = if self.natural_foreach_ids.contains(id) {
                         self.current_item_stack.push((
                             item.clone(),
                             item_type.clone().unwrap_or(TypeRef::Infer),
@@ -807,10 +856,12 @@ impl Parser {
                         ));
                         let result = self.apply_defaults_in_body(body, signatures, known_seeds);
                         self.current_item_stack.pop();
-                        result?;
+                        result
                     } else {
-                        self.apply_defaults_in_body(body, signatures, known_seeds)?;
-                    }
+                        self.apply_defaults_in_body(body, signatures, known_seeds)
+                    };
+                    self.owner_scope_depth -= 1;
+                    result?;
                 }
                 Stmt::Quantifier { body, .. } => {
                     self.apply_defaults_in_body(body, signatures, known_seeds)?;
@@ -855,6 +906,12 @@ impl Parser {
         if matches!(expr.kind, ExprKind::Var(_)) {
             if let Some(canonical) = self.rd714_niladic_calls.get(&expr.id) {
                 expr.kind = ExprKind::Call { func: canonical.clone(), args: Vec::new() };
+            } else if self.owner_scope_depth > 0 {
+                if let ExprKind::Var(name) = &expr.kind {
+                    if let Some(canonical) = self.owner_scope_niladic_forms.get(name) {
+                        expr.kind = ExprKind::Call { func: canonical.clone(), args: Vec::new() };
+                    }
+                }
             }
         }
         match &mut expr.kind {
@@ -880,6 +937,10 @@ impl Parser {
                 }
                 if self.static_algebra_calls.contains_key(&expr.id) { return Ok(()); }
                 if let Some((definition, schema)) = self.product_definitions.get(func) {
+                    if self.labelled_in_calls.contains(&expr.id) {
+                        return Err(ParseError { span: expr.span, message:
+                            format!("E_CALL_IN_ACTION: `{func}` 이름은 묶음씨라 `인`을 붙이지 않습니다. `(칸=값) {func}` 꼴로 적으세요") });
+                    }
                     let category=self.schema_categories.get(func).copied();
                     if category.is_some()&&!self.schema_construction_nodes.contains(&expr.id) {
                         return Err(ParseError{span:expr.span,message:"E_SCHEMA_CONSTRUCTION_SURFACE: 명목 구성은 '(성분=값)인 이름'으로 쓰세요".into()});
@@ -941,6 +1002,7 @@ impl Parser {
                 }
                 if self.source_epoch==SourceEpoch::V25&&matches!(func.as_str(),"가리키기"|"읽기") {
                     if signatures.contains_key(func){return Err(ParseError{span:expr.span,message:format!("E_VC04_REFERENCE_AMBIGUOUS: 사용자 정의와 등록 `{func}`가 경쟁합니다")});}
+                    if let Some(error)=self.whole_name_read_as_particle(args,func){return Err(error);}
                     if args.len()!=1||args[0].resolved_pin.is_some()||args[0].josa.is_some(){return Err(ParseError{span:expr.span,message:format!("E_VC04_REFERENCE_RECEIVER: '{} {func}'의 값 받는자리 하나만 사용하세요",if func=="읽기"{"가리킴값"}else{"임자값"})});}
                     let binding=if func=="가리키기" {SubjectReferenceCallBinding{definition:"VC04.DEF.GARIKIGI.R1",receiver_pin:"VC04.PIN.GARIKIGI.TARGET.R1"}}
                         else {SubjectReferenceCallBinding{definition:"VC04.DEF.ILGI.R1",receiver_pin:"VC04.PIN.ILGI.REFERENCE.R1"}};
@@ -989,6 +1051,10 @@ impl Parser {
                 } else { expr.span };
                 let resolved = self.resolve_call_target(&func_name, known_seeds, call_span)?;
                 self.record_authored_call(expr.id, &func_name, &resolved.0);
+                if self.labelled_in_calls.contains(&expr.id) && self.acting_callables.contains(&resolved.0) {
+                    return Err(ParseError { span: expr.span, message:
+                        format!("E_CALL_IN_ACTION: `인`은 셈씨를 부를 때만 붙입니다. `{func_name}` 이름은 셈씨가 아니니 `인`을 빼고 `(받는자리=값) {func_name}` 꼴로 적으세요") });
+                }
                 self.resolve_attached_arguments(args, expr.id, expr.span, &resolved.0, signatures)?;
                 // DDL projections supply their original definitions in the
                 // same signature table. Legacy builtin signatures alone are
@@ -1070,6 +1136,7 @@ impl Parser {
                     *func = resolved.1;
                 }
                 if self.is_transform_call(&resolved.0) {
+                    refuse_hidden_definition(&resolved.0, expr.span, signatures)?;
                     self.normalize_transform_call(args, &resolved.0, expr.span)?;
                 } else {
                     self.apply_defaults_to_call(args, &resolved.0, expr.span, signatures)?;
@@ -1093,6 +1160,7 @@ impl Parser {
                     self.apply_defaults_in_expr(child, signatures, known_seeds)?;
                 }
             }
+            ExprKind::Choice { condition, then_value, else_value } => { self.apply_defaults_in_expr(condition, signatures, known_seeds)?; self.apply_defaults_in_expr(then_value, signatures, known_seeds)?; self.apply_defaults_in_expr(else_value, signatures, known_seeds)?; }
             ExprKind::Infix { left, right, .. } => {
                 self.apply_defaults_in_expr(left, signatures, known_seeds)?;
                 self.apply_defaults_in_expr(right, signatures, known_seeds)?;
@@ -1183,6 +1251,7 @@ impl Parser {
                     if *func != resolved.1 {
                         *func = resolved.1;
                     }
+                    refuse_hidden_definition(&resolved.0, stage.span, signatures)?;
                     if index > 0 && resolved.0 == "채우기" && prev_is_template {
                         return Err(ParseError {
                             span: stage.span,
@@ -1322,6 +1391,10 @@ impl Parser {
         let mut pack_expr: Option<Expr> = None;
         let mut pack_fields: Vec<(String, Expr)> = Vec::new();
         let mut seen_keys = HashSet::new();
+        // `(x=3)인 식 풀기` already names both arguments. They keep their ids so
+        // the authored evaluation order still finds them.
+        let mut value_id = None;
+        let mut pack_id = None;
 
         for arg in args.drain(..) {
             if matches!(arg.binding_reason, BindingReason::FlowInjected) {
@@ -1342,6 +1415,7 @@ impl Parser {
                             message: format!("{}: 값 인자가 중복되었습니다", func),
                         });
                     }
+                    value_id = Some(arg.id);
                     value_expr = Some(arg.expr);
                     continue;
                 }
@@ -1352,6 +1426,7 @@ impl Parser {
                             message: format!("{}: 주입은 하나만 허용됩니다", func),
                         });
                     }
+                    pack_id = Some(arg.id);
                     pack_expr = Some(arg.expr);
                     continue;
                 }
@@ -1403,6 +1478,10 @@ impl Parser {
         value_arg.resolved_pin = Some(if func == "채우기" { "무늬" } else { "식" }.to_string());
         let mut pack_arg = self.new_arg_binding(pack_expr);
         pack_arg.resolved_pin = Some("주입".to_string());
+        if let (Some(value_id), Some(pack_id)) = (value_id, pack_id) {
+            value_arg.id = value_id;
+            pack_arg.id = pack_id;
+        }
         args.push(value_arg);
         args.push(pack_arg);
         Ok(())
@@ -1499,13 +1578,46 @@ impl Parser {
         span: Span,
     ) -> Result<(String, String), ParseError> {
         if let Some(owner) = self.registered_forms.get(func) {
+            // The old normalizer keeps the authored short tail on names such as 더하.
+            if self.source_epoch != SourceEpoch::V25 && func == format!("{owner}기") {
+                return Ok((owner.clone(), func.to_owned()));
+            }
             return Ok((owner.clone(), owner.clone()));
         }
         if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence
             && crate::stdlib::is_retired_integer_spelling(func) && !known_seeds.contains(func) {
             return Err(ParseError { span, message: crate::stdlib::integer_migration_message(func) });
         }
+        if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence
+            && !known_seeds.contains(func) {
+            if let Some(message) = crate::type_names::absent_number_message(func) {
+                return Err(ParseError { span, message });
+            }
+        }
+        if self.source_epoch == SourceEpoch::V25 && !known_seeds.contains(func) {
+            if let Some(base) = func.strip_suffix('기') {
+                let preferred = format!("{base}하기");
+                if self.registered_forms.get(&preferred).is_some_and(|owner| owner == base) {
+                    return Err(ParseError { span, message: format!(
+                        "E_REGISTERED_FORM_REQUIRED: '{func}' 대신 '{preferred}'를 쓰세요") });
+                }
+            }
+        }
         let resolved = resolve_known_call_target(func, known_seeds, span)?;
+        if self.source_epoch == SourceEpoch::V25 && !known_seeds.contains(func) {
+            if let Some(seed) = self.registered_definitions.values().find(|seed| {
+                seed.canonical_name == resolved.0 && !seed.callable_surface_names().iter().any(|form| form == func)
+            }) {
+                // 연구82 §3-1: `두배고`, `돕다고` put the ending on the name itself.
+                let offer = seed.registered_form_for(func).map(|form| {
+                    // `…면` ends in a final consonant, the other endings do not.
+                    let particle = if form.chars().last().is_some_and(|c| ('가'..='힣').contains(&c) && (c as u32 - 0xAC00) % 28 != 0) { "을" } else { "를" };
+                    format!(". '{form}'{particle} 쓰세요")
+                }).unwrap_or_default();
+                return Err(ParseError { span, message: format!(
+                    "E_REGISTERED_FORM_REQUIRED: '{func}'은 등록된 호출 꼴이 아닙니다{offer}") });
+            }
+        }
         if crate::bytes::BytesConversion::from_registered_surface(&resolved.0).is_some()
             && func != resolved.0 {
             return Err(ParseError {
@@ -1513,18 +1625,15 @@ impl Parser {
                 message: format!("E_REGISTERED_FORM_REQUIRED: '{}'은 등록된 UTF-8 변환 표면이 아닙니다", func),
             });
         }
-        let stem = &resolved.0;
-        let stem_is_explicit_alternate = self.registered_form_candidates.get(stem)
-            .is_some_and(|candidates| candidates.iter().any(|id| {
-                self.registered_definitions.get(id)
-                    .is_some_and(|seed| seed.alternate_forms.contains(stem))
-            }));
-        if self.source_epoch == SourceEpoch::V25 && stem_is_explicit_alternate {
+        if self.source_epoch == SourceEpoch::V25 && !known_seeds.contains(func)
+            && self.registered_definitions.values().any(|seed| {
+                seed.alternate_forms.iter().any(|stem| {
+                    func == stem || (resolved.0 == *stem && func != seed.canonical_name)
+                })
+            }) {
             return Err(ParseError {
                 span,
-                message: format!(
-                    "E_V1_REGISTERED_FORM_EXPANSION_UNSUPPORTED: 명시 완성형에서 '{func}' 자동 파생은 V1에서는 지원 안 함"
-                ),
+                message: format!("E_REGISTERED_FORM_REQUIRED: '{func}'은 등록된 호출 꼴이 아닙니다. 줄기에 등록 어미를 붙여 쓰세요"),
             });
         }
         if self.explicitly_registered_owners.contains(&resolved.0) {
@@ -1597,6 +1706,7 @@ impl Parser {
             return Ok(());
         };
         let authored_arg_count = args.len();
+        let written = self.written_args(args);
         let mut bound = vec![None; params.len()];
         let mut used = vec![false; params.len()];
         let mut positional = Vec::new();
@@ -1659,7 +1769,7 @@ impl Parser {
                             .or_else(|| particle.map(|token| self.to_ast_span(token.span))).unwrap_or(arg.span);
                         return Err(ParseError {
                             span: particle_span,
-                            message: format!("조사 '{}'에 해당하는 핀이 없습니다", josa),
+                            message: self.particle_unknown(func, span, &josa, params),
                         });
                     }
                     arg.josa = None;
@@ -1672,17 +1782,16 @@ impl Parser {
                 if candidates.len() > 1 {
                     return Err(ParseError {
                         span,
-                        message: format!(
-                            "조사 '{}'가 모호합니다. 값:핀 또는 ~조사로 고정하세요",
-                            josa
-                        ),
+                        message: self.particle_ambiguous(func, span, &josa, params, &written,
+                            &format!("조사 '{}'가 모호합니다. 값:핀 또는 ~조사로 고정하세요", josa)),
                     });
                 }
                 let idx = candidates[0];
                 if used[idx] {
                     return Err(ParseError {
                         span,
-                        message: format!("핀 '{}'에 인자가 중복되었습니다", params[idx].pin_name),
+                        message: self.particle_repeated(func, span, &params[idx].pin_name, params,
+                            &format!("핀 '{}'에 인자가 중복되었습니다", params[idx].pin_name)),
                     });
                 }
                 let mut arg = arg;
@@ -1874,5 +1983,36 @@ impl Parser {
             }
         }
         Ok(())
+    }
+}
+
+/// Calls of `채우기` and `풀기` are always read as the standard ones, so a source
+/// that defines the same name can reach neither. Say that, not what is missing.
+fn refuse_hidden_definition(
+    func: &str, span: Span, signatures: &HashMap<String, Vec<ParamPin>>,
+) -> Result<(), ParseError> {
+    if !matches!(func, "채우기" | "풀기") || !signatures.contains_key(func) { return Ok(()); }
+    let work = if func == "채우기" { "글무늬를 채우는" } else { "수식을 셈하는" };
+    Err(ParseError { span, message: format!(
+        "E_CALL_STANDARD_NAME: `{func}`는 {work} 표준 이름이라, 이 원문에서 만든 `{func}`를 부를 수 없습니다. 만든 곳과 부르는 곳의 이름을 `내{func}`처럼 함께 바꾸세요") })
+}
+
+#[cfg(test)]
+mod hidden_definition_tests {
+    fn refusal(source: &str) -> Option<String> {
+        crate::parse_v25(source, "name.ddn").err().map(|error| error.message)
+    }
+
+    #[test]
+    fn a_call_meant_for_the_definition_names_the_clash() {
+        for name in ["채우기", "풀기"] {
+            for (params, call) in [("()", "()"), ("(양:바른수)", "(3)"), ("(양:바른수)", "(양=3)"), ("()", "\"가\" 해서 ()")] {
+                let source = format!("{params} {name}:움직씨 := {{ 1 보여주기. }}.\n{call} {name}.");
+                assert!(refusal(&source).unwrap().contains("E_CALL_STANDARD_NAME"), "{source}");
+            }
+            let other = refusal(&format!("() {name}.")).unwrap();
+            assert!(!other.contains("E_CALL_STANDARD_NAME"), "{other}");
+            assert_eq!(refusal(&format!("() 내{name}:움직씨 := {{ 1 보여주기. }}.\n() 내{name}.")), None);
+        }
     }
 }

@@ -46,6 +46,10 @@ pub fn decide_execution_mode(program: &CanonProgram) -> ExecutionModeDecision {
     // hooks, so excluding them incorrectly turns a live simulation into a
     // completed one-shot run.
     for stmt in &program.root_stmts {
+        // `이 될때` compares one madi with the next, so it needs more than one.
+        if program.source_epoch == crate::SourceEpoch::V25 && matches!(stmt, Stmt::HookWhenBecomes { .. }) {
+            counts.live = counts.live.saturating_add(1);
+        }
         scan_stmt(stmt, &mut counts);
     }
     ExecutionModeDecision {
@@ -236,6 +240,7 @@ fn scan_expr(expr: &Expr, counts: &mut LiveHookCounts) {
             scan_expr(target, counts);
             scan_expr(index, counts);
         }
+        ExprKind::Choice { condition, then_value, else_value } => { scan_expr(condition, counts); scan_expr(then_value, counts); scan_expr(else_value, counts); }
         ExprKind::Infix { left, right, .. } => {
             scan_expr(left, counts);
             scan_expr(right, counts);
@@ -291,6 +296,14 @@ mod tests {
         ] {
             assert_eq!(decision(source).mode, ExecutionMode::OneShot);
         }
+    }
+
+    #[test]
+    fn a_v25_root_condition_hook_needs_more_than_one_madi() {
+        let source = "채비 { 값 := 0. }.\n(값 == 1)이 될때 { 값 보여주기. }.";
+        let mut program = parse_v25(source, "condition_live.ddn").expect("parse V25 condition hook");
+        canonicalize(&mut program).expect("canonicalize V25 condition hook");
+        assert_eq!(decide_execution_mode(&program).mode, ExecutionMode::Live);
     }
 
     #[test]

@@ -1047,6 +1047,46 @@ impl EvalContext<'_> {
 
     /// A 바른수 range with a bound beyond the small carrier or from an exact root. The whole length is
     /// charged before any element is made.
+    /// `시작..간격..=끝`: whole numbers only. The end is counted only when a
+    /// step lands on it, and a step that walks away from the end is refused.
+    pub(super) fn stepped_integer_range(&self, start: &Value, end: &Value, step: &Value, include_end: bool) -> Result<Value, EvalError> {
+        let whole = |value: &Value, what: &str| -> Result<BigInt, EvalError> {
+            match value {
+                Value::ExactNumber(number) if number.dim().is_dimensionless() => match number.number().to_rational() {
+                    Ok(ratio) if ratio.is_integer() => Ok(ratio.to_integer()),
+                    _ => Err(format!("E_RANGE_STEP_WHOLE: 간격을 둔 범위의 {what}에는 바른수가 필요합니다").into()),
+                },
+                Value::Integer(number) => Ok(number.ratio().to_integer()),
+                Value::Fixed64(number) if number.frac_part() == 0 => Ok(BigInt::from(number.int_part())),
+                _ => Err(format!("E_RANGE_STEP_WHOLE: 간격을 둔 범위의 {what}에는 바른수가 필요합니다").into()),
+            }
+        };
+        let (from, to, by) = (whole(start, "처음")?, whole(end, "끝")?, whole(step, "간격")?);
+        if by.is_zero() { return Err(EvalError::RangeZeroStep { original_span: None }); }
+        if (to > from && by.is_negative()) || (to < from && by.is_positive()) {
+            return Err(format!("E_RANGE_STEP_DIRECTION: {from}에서 {to}(으)로 가는데 간격이 {by}입니다. 간격의 부호를 바꾸세요").into());
+        }
+        let distance = (&to - &from) * by.signum();
+        let stride = by.abs();
+        let length: BigInt = if include_end { &distance / &stride + BigInt::from(1) } else { (&distance + &stride - BigInt::from(1)) / &stride };
+        let length = length.to_usize().unwrap_or(usize::MAX);
+        {
+            let mut meter = self.work_cost.borrow_mut();
+            meter.preflight_exact_number_memory((length as u64).saturating_mul(8))?;
+            meter.charge_element_visits(length)?;
+        }
+        // The elements are what `시작..=끝` gives for the same numbers.
+        let small = [&from, &to].iter().all(|bound| bound.to_i64().is_some_and(|value| value.unsigned_abs() < (1u64 << 31)))
+            && matches!((start, end), (Value::Fixed64(_), Value::Fixed64(_)));
+        let mut items = Vec::with_capacity(length);
+        let mut current = from;
+        for _ in 0..length {
+            items.push(if small { Value::Fixed64(Fixed64::from_i64(current.to_i64().expect("between two small bounds"))) } else { make_integer_value(&current) });
+            current += &by;
+        }
+        Ok(Value::List(items))
+    }
+
     pub(super) fn large_integer_range(&self, args: &[Value], include_end: bool) -> Result<Option<Value>, EvalError> {
         if !matches!(args.len(), 2 | 3) || !args.iter().any(|value| matches!(value, Value::Integer(_) | Value::ExactNumber(_))) { return Ok(None); }
         let mut numbers = Vec::with_capacity(3);
@@ -1798,6 +1838,28 @@ mod approximation_tests {
             assert!(matches!(value_to_fixed64_coerce(&value), Err(EvalError::ArithmeticFault(ddonirang_core::ArithmeticFaultKind::Overflow))));
         }
     }
+}
+
+/// The whole number a range bound stands for, when it is one.
+pub(super) fn whole_range_bound(value: &Value) -> Option<BigInt> {
+    match value {
+        Value::ExactNumber(number) if number.dim().is_dimensionless() => match number.number().to_rational() {
+            Ok(ratio) if ratio.is_integer() => Some(ratio.to_integer()),
+            _ => None,
+        },
+        Value::Integer(number) => Some(number.ratio().to_integer()),
+        Value::Fixed64(number) if number.frac_part() == 0 => Some(BigInt::from(number.int_part())),
+        _ => None,
+    }
+}
+
+/// What to say when a range without a step starts above its end.
+pub(super) fn backward_range_message(bounds: Option<(String, String)>) -> String {
+    let lead = match bounds {
+        Some((from, to)) => format!("처음({from})이 끝({to})보다 큰데"),
+        None => "처음이 끝보다 큰데".to_string(),
+    };
+    format!("E_RANGE_STEP_DIRECTION: {lead} 간격을 적지 않았습니다. 간격을 빼면 1씩 올라갑니다. 내려가려면 `5..(-1)..=3`처럼 가운데에 음수 간격을 적고, 0번 돌아도 되는 되풀이는 `0..<개수`처럼 끝을 빼는 꼴로 적으세요")
 }
 
 #[cfg(test)]

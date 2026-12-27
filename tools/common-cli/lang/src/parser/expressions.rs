@@ -347,8 +347,72 @@ impl Parser {
             return Ok(left);
         }
         let op = self.advance();
-        let inclusive = matches!(op.kind, TokenKind::DotDotEq);
-        let right = self.parse_addition()?;
+        let mut inclusive = matches!(op.kind, TokenKind::DotDotEq);
+        if self.source_epoch == SourceEpoch::V25 {
+            if let Some(span) = self.negative_step_word_ahead() {
+                return Err(ParseError {
+                    span,
+                    message: "E_RANGE_STEP_SHAPE: `씩` 앞에는 음수를 적지 않습니다. 음수 간격은 `6..(-2)..=0`처럼 가운데에 적으세요".into(),
+                });
+            }
+        }
+        let mut right = self.parse_addition()?;
+        let mut flag_span = op.span;
+        let mut step = None;
+        // `0..=8 2씩` reads its step after its end; `0..2..=8` reads it before.
+        let mut step_after_end = false;
+        if self.source_epoch == SourceEpoch::V25 {
+            if matches!(self.current().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                // `시작..간격..=끝`: the middle `..` only separates the step, and the
+                // last mark alone says whether the end is counted.
+                if op.raw != ".." || self.current().raw == ".." {
+                    return Err(ParseError {
+                        span: left.span.merge(&self.to_ast_span(self.current().span)),
+                        message: "E_RANGE_STEP_SHAPE: 간격을 둔 범위는 `0..2..=8`이나 `0..2..<8`처럼 `시작..간격..=끝`으로 적습니다. 가운데는 `..`, 끝 앞에는 `..=`(끝 포함)나 `..<`(끝 빼기)를 한 번만 씁니다".into(),
+                    });
+                }
+                let end_op = self.advance();
+                inclusive = matches!(end_op.kind, TokenKind::DotDotEq);
+                flag_span = end_op.span;
+                step = Some(std::mem::replace(&mut right, self.parse_addition()?));
+                if matches!(self.current().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                    return Err(ParseError {
+                        span: left.span.merge(&self.to_ast_span(self.current().span)),
+                        message: "E_RANGE_STEP_SHAPE: 범위에는 간격을 하나만 적습니다. `0..2..=8`처럼 `시작..간격..=끝`으로 적으세요".into(),
+                    });
+                }
+            }
+            if let Some(count) = self.range_step_word()? {
+                if step.is_some() {
+                    return Err(ParseError {
+                        span: left.span.merge(&count.span),
+                        message: "E_RANGE_STEP_SHAPE: 간격을 두 번 적었습니다. `0..2..=8`이나 `0..=8 2씩` 가운데 하나로만 적으세요".into(),
+                    });
+                }
+                if op.raw == ".." {
+                    return Err(ParseError {
+                        span: left.span.merge(&count.span),
+                        message: "E_RANGE_STEP_SHAPE: `씩`은 끝이 정해진 범위 뒤에 적습니다. 끝을 포함하면 `0..=8 2씩`, 빼면 `0..<8 2씩`으로 적으세요".into(),
+                    });
+                }
+                step = Some(count);
+                step_after_end = true;
+            } else if let ExprKind::Call { func, args } = &right.kind {
+                // `0..=(4) 2씩`: the closing parenthesis hands `2씩` to the call reader.
+                // A name that begins with a digit cannot be a callable, so say what happened.
+                let digits = func.strip_suffix("씩").is_some_and(|count| !count.is_empty() && count.chars().all(|ch| ch.is_ascii_digit()));
+                if digits && args.len() == 1 {
+                    return Err(ParseError {
+                        span: right.span,
+                        message: format!("E_RANGE_STEP_SHAPE: 끝이 괄호로 끝나면 뒤의 `{func}`이 셈씨 부름으로 읽힙니다. `시작..간격..=끝` 꼴로 적거나 끝의 괄호를 벗기세요"),
+                    });
+                }
+            }
+        }
+        if let Some(step) = &step {
+            Self::static_range_step(&left, step, &right)?;
+        }
+        let op_span = flag_span;
         let span = left.span.merge(&right.span);
         let mut arg_start = self.new_arg_binding(left);
         arg_start.resolved_pin = Some("시작".to_string());
@@ -359,20 +423,143 @@ impl Parser {
         let flag_value = if inclusive { 1 } else { 0 };
         let flag_expr = Expr::new(
             self.next_id(),
-            self.to_ast_span(op.span),
+            self.to_ast_span(op_span),
             ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(flag_value))),
         );
         let mut arg_flag = self.new_arg_binding(flag_expr);
         arg_flag.resolved_pin = Some("끝포함".to_string());
         arg_flag.binding_reason = BindingReason::UserFixed;
+        let mut args = vec![arg_start, arg_end, arg_flag];
+        if let Some(step) = step {
+            let mut arg_step = self.new_arg_binding(step);
+            arg_step.resolved_pin = Some("간격".to_string());
+            arg_step.binding_reason = BindingReason::UserFixed;
+            if step_after_end {
+                // Written order is 시작, 끝, 간격. A fifth place marks this order.
+                let marker = Expr::new(self.next_id(), self.to_ast_span(op_span), ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(0))));
+                let mut arg_marker = self.new_arg_binding(marker);
+                arg_marker.resolved_pin = Some("씩".to_string());
+                arg_marker.binding_reason = BindingReason::UserFixed;
+                args.push(arg_step);
+                args.push(arg_marker);
+            } else {
+                // Written order is 시작, 간격, 끝: the step is read before the end.
+                args.insert(1, arg_step);
+            }
+        }
         Ok(Expr::new(
             self.next_id(),
             span,
             ExprKind::Call {
-                args: vec![arg_start, arg_end, arg_flag],
+                args,
                 func: "표준.범위".to_string(),
             },
         ))
+    }
+
+    /// `2씩` after a finished range, as in `0..=8 2씩`. The count is a whole
+    /// number or a name; anything longer goes in the `시작..간격..=끝` form.
+    /// `6..=0 (-2)씩` or `6..=0 -2씩`: a minus sign right before the step word.
+    fn negative_step_word_ahead(&self) -> Option<Span> {
+        let text = |at: usize| self.tokens.get(at).and_then(|token| self.source.get(token.span.start..token.span.end)).unwrap_or("");
+        let digits = |word: &str| !word.is_empty() && word.chars().all(|ch| ch.is_ascii_digit());
+        for at in self.pos..self.tokens.len().min(self.pos + 16) {
+            match self.tokens[at].kind {
+                TokenKind::Dot | TokenKind::LBrace | TokenKind::Comma => return None,
+                TokenKind::Minus => {
+                    let next = text(at + 1);
+                    let counted = next.find("씩").is_some_and(|cut| digits(&next[..cut]))
+                        || (digits(next) && text(at + 2).starts_with("씩")
+                            && self.tokens[at + 1].span.end == self.tokens[at + 2].span.start);
+                    let closed = digits(next) && matches!(self.tokens.get(at + 2).map(|token| &token.kind), Some(TokenKind::RParen))
+                        && text(at + 3).starts_with("씩");
+                    if counted || closed {
+                        return Some(self.to_ast_span(self.tokens[at].span));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn range_step_word(&mut self) -> Result<Option<Expr>, ParseError> {
+        let token = self.current().clone();
+        let Some(written) = self.source.get(token.span.start..token.span.end) else { return Ok(None) };
+        // The lexer may hand over `2씩`, `2씩에` or `2` then `씩…`.
+        let (count_text, tail_at) = if let Some(at) = written.find("씩") {
+            (&written[..at], token.span.start + at)
+        } else {
+            let Some(next) = self.tokens.get(self.pos + 1) else { return Ok(None) };
+            let next_text = self.source.get(next.span.start..next.span.end).unwrap_or("");
+            if next.span.start != token.span.end || !next_text.starts_with("씩") { return Ok(None) }
+            (written, next.span.start)
+        };
+        if count_text.is_empty() { return Ok(None) }
+        let count_span = Span::new(token.span.start, tail_at);
+        // The step word carries a small whole number. A larger one would be
+        // squeezed into the fixed-point range, so it is sent to the middle form.
+        if count_text.chars().all(|ch| ch.is_ascii_digit())
+            && count_text.parse::<i64>().map_or(true, |number| number > i64::from(i32::MAX)) {
+            return Err(ParseError {
+                span: count_span,
+                message: format!("E_RANGE_STEP_SHAPE: `씩` 앞의 수가 너무 큽니다({}까지). 큰 간격은 `0..5000000000..=10000000000`처럼 가운데에 적으세요", i32::MAX),
+            });
+        }
+        let kind = if let Ok(number) = count_text.parse::<i64>() {
+            ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(number)))
+        } else if count_text.chars().all(|ch| ch.is_alphanumeric() || ch == '_') && !count_text.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+            ExprKind::Var(count_text.to_string())
+        } else {
+            return Err(ParseError {
+                span: count_span,
+                message: "E_RANGE_STEP_SHAPE: `씩` 앞에는 수나 이름 하나를 적습니다. 셈식은 `0..(간격 * 2)..=8`처럼 가운데에 적으세요".into(),
+            });
+        };
+        let count = Expr::new(self.next_id(), count_span, kind);
+        // Leave whatever follows `씩` (a particle such as `에`) for the caller.
+        let after = tail_at + "씩".len();
+        let mut end_index = self.pos;
+        while self.tokens[end_index].span.end < after { end_index += 1; }
+        let last = self.tokens[end_index].clone();
+        // The step stays in the token list as one token. A reading that is
+        // given up and tried again (a parenthesized value is read twice) must
+        // find the step there the second time too.
+        let word = self.source[token.span.start..after].to_string();
+        let mut rest = vec![Token { kind: TokenKind::Ident(word.clone()), raw: word, span: crate::lexer::Span::new(token.span.start, after) }];
+        if after < last.span.end {
+            let text = self.source[after..last.span.end].to_string();
+            rest.push(Token { kind: TokenKind::Josa(text.clone()), raw: text, span: crate::lexer::Span::new(after, last.span.end) });
+        }
+        self.tokens.splice(self.pos..=end_index, rest);
+        self.advance();
+        Ok(Some(count))
+    }
+
+    /// What can be told before the run: a step of zero, and a step that walks
+    /// away from the end.
+    fn static_range_step(start: &Expr, step: &Expr, end: &Expr) -> Result<(), ParseError> {
+        fn whole(expr: &Expr) -> Option<i64> {
+            if let Some(operand) = expr.source_negated_operand() { return whole(operand).map(|value| -value); }
+            match &expr.kind {
+                ExprKind::Literal(Literal::Int(value)) => Some(*value),
+                ExprKind::Literal(Literal::Fixed64(value)) if value.frac_part() == 0 => Some(value.int_part()),
+                _ => None,
+            }
+        }
+        let Some(by) = whole(step) else { return Ok(()) };
+        if by == 0 {
+            return Err(ParseError { span: step.span, message: "E_RANGE_STEP_ZERO: 범위의 간격은 0이 될 수 없습니다".into() });
+        }
+        if let (Some(from), Some(to)) = (whole(start), whole(end)) {
+            if (to > from && by < 0) || (to < from && by > 0) {
+                return Err(ParseError {
+                    span: start.span.merge(&end.span),
+                    message: format!("E_RANGE_STEP_DIRECTION: {from}에서 {to}(으)로 가는데 간격이 {by}입니다. 간격의 부호를 바꾸세요"),
+                });
+            }
+        }
+        Ok(())
     }
     pub(super) fn parse_addition(&mut self) -> Result<Expr, ParseError> {
         let mut l = self.parse_multiplication()?;
@@ -883,9 +1070,13 @@ impl Parser {
                         },
                     )
                 } else {
+                    let open = self.pos - 1;
                     let body = self.parse_thunk_body_after_lbrace(self.to_ast_span(t.span))?;
                     let mut expr = Expr::new(self.next_id(), body.span, ExprKind::Thunk(body));
                     if let Some(mode) = self.consume_eval_marker(expr.span.end)? {
+                        if mode == ThunkEvalMode::Do {
+                            if let Some(error) = self.retired_do_block(open) { return Err(error); }
+                        }
                         let span = expr.span.merge(&self.previous_span());
                         if let ExprKind::Thunk(body) = &expr.kind {
                             self.validate_eval_body(body, mode, span)?;
@@ -1066,6 +1257,12 @@ impl Parser {
                     if matches!(self.current().kind,TokenKind::BranchRole(_)) {
                         let owner = match &e.kind {
                             ExprKind::Var(owner) => owner.clone(),
+                            ExprKind::FieldAccess { target, field, .. } if matches!(&target.kind, ExprKind::Var(alias)
+                                if self.discovering_module_declarations
+                                    && self.schema_header_names.contains(&format!("{alias}."))) => {
+                                let ExprKind::Var(alias) = &target.kind else { unreachable!() };
+                                format!("{alias}.{field}")
+                            }
                             _ => {
                                 return Err(ParseError {
                                     span: e.span,
@@ -1108,6 +1305,10 @@ impl Parser {
                 e
             }
             TokenKind::LParen => {
+                if self.choice_value_starts_at(self.pos - 1) {
+                    self.pos -= 1;
+                    return self.parse_choice_value();
+                }
                 let mut args = Vec::new();
                 let mut pack_fields = Vec::new();
                 let mut saw_pack = false;
@@ -1168,6 +1369,29 @@ impl Parser {
                             let owner=self.expect_ident("명목 schema 이름")?;
                             let id=self.next_id();self.schema_construction_nodes.insert(id);
                             return Ok(Expr::new(id,span.merge(&self.to_ast_span(owner.span)),ExprKind::Call{func:owner.raw,args}));
+                        }
+                        if self.imported_name_follows(self.pos + 1) {
+                            self.advance();
+                            let func = self.expect_owner_name("명목 schema 이름")?;
+                            let id = self.next_id();
+                            self.schema_construction_nodes.insert(id);
+                            return Ok(Expr::new(id, span.merge(&self.previous_span()), ExprKind::Call { func, args }));
+                        }
+                        if self.at_labelled_call_in() {
+                            // v25.169.0 9.4: `인` may follow arguments that are all labelled.
+                            let word = self.advance().span; let word = self.to_ast_span(word);
+                            let labelled = !args.is_empty()
+                                && args.iter().all(|arg| arg.resolved_pin.is_some() && arg.josa.is_none());
+                            let Some((func, func_span)) = self.parse_call_name()? else {
+                                return Err(self.error("함수"));
+                            };
+                            if !labelled {
+                                return Err(ParseError { span: word, message: format!(
+                                    "E_CALL_IN_LABELS: `인`은 값을 모두 이름표로 적은 부름에만 붙입니다. `(받는자리=값)인 {func}`처럼 이름표를 모두 적거나, `인`을 빼세요") });
+                            }
+                            let call = self.parsed_source_call(span.merge(&func_span), args, func, func_span)?;
+                            self.labelled_in_calls.insert(call.id);
+                            return self.parse_primary_tail(call, allow_bare_bound_call);
                         }
                         self.advance();
                         let mut value_expr = self.parse_primary_inner(false)?;

@@ -12,18 +12,32 @@ pub(crate) struct DerivedBinding {
 #[derive(Clone,Debug,Default)]
 pub(crate) struct DerivedPlan {pub bindings:Vec<DerivedBinding>,pub declaration_ids:BTreeSet<NodeId>}
 
+/// Where the checked expressions read names, and where the first refusal is.
+#[derive(Default)]
+struct SourceSites {reads:BTreeMap<String,ddonirang_lang::Span>,refused:Option<ddonirang_lang::Span>}
+
 fn failure(code:&str,text:impl std::fmt::Display)->String {format!("{code}: {text}")}
 fn physical_name(name:&str)->bool {name=="입력키"||name.starts_with("샘.키보드.")}
 
 impl DerivedPlan {
     pub fn compile(program:&CanonProgram)->Result<Self,String> {
+        Self::compile_with_site(program,&mut None)
+    }
+    /// The same check. A refusal inside a derived expression also leaves its source place.
+    pub fn compile_with_site(program:&CanonProgram,site:&mut Option<ddonirang_lang::Span>)->Result<Self,String> {
+        let mut sites=SourceSites::default();
+        let result=Self::compile_noting(program,&mut sites);
+        *site=if result.is_err(){sites.refused}else{None};
+        result
+    }
+    fn compile_noting(program:&CanonProgram,sites:&mut SourceSites)->Result<Self,String> {
         let mut bindings=BTreeMap::new();
         for stmt in &program.root_stmts {
             if let Stmt::DerivedBinding{id,name,value,..}=stmt {
-                if bindings.contains_key(name) {return Err(failure("E_DERIVED_DUPLICATE",format!("{name}에 파생 생산자가 둘입니다")));}
-                if physical_name(name) {return Err(failure("E_DERIVED_TARGET","입력 자원은 파생 대상이 아닙니다"));}
+                if bindings.contains_key(name) {sites.refused=Some(value.span);return Err(failure("E_DERIVED_DUPLICATE",format!("{name}에 파생 생산자가 둘입니다")));}
+                if physical_name(name) {sites.refused=Some(value.span);return Err(failure("E_DERIVED_TARGET","입력 자원은 파생 대상이 아닙니다"));}
                 let mut dependencies=BTreeSet::new();
-                pure_expr(program,value,&BTreeSet::new(),&mut dependencies,&mut BTreeSet::new())?;
+                pure_expr(program,value,&BTreeSet::new(),&mut dependencies,&mut BTreeSet::new(),sites)?;
                 bindings.insert(name.clone(),DerivedBinding{id:*id,name:name.clone(),value:value.clone(),dependencies});
             }
         }
@@ -50,7 +64,7 @@ impl DerivedPlan {
             }}
         }
         for binding in bindings.values(){for name in &binding.dependencies {
-            if !world_names.contains(name){return Err(failure("E_DERIVED_DEPENDENCY_REQUIRED",format!("{name}: 파생식은 원문이 결속한 세계 값만 읽습니다. 호스트의 암묵 값·입력은 사용할 수 없습니다")));}
+            if !world_names.contains(name){sites.refused=sites.reads.get(name).copied();return Err(failure("E_DERIVED_DEPENDENCY_REQUIRED",format!("{name}: 파생식은 원문이 결속한 세계 값만 읽습니다. 호스트의 암묵 값·입력은 사용할 수 없습니다")));}
         }}
         for stmt in setup {if let Stmt::DeclBlock{items,..}=stmt {for item in items.iter().filter(|item|targets.contains(&item.name)) {
             if item.value.is_some(){return Err(failure("E_DERIVED_PRODUCER_CONFLICT",format!("{}: 파생식과 별도 초기값을 함께 생산할 수 없습니다. 값 없는 씨 선언을 사용하세요",item.name)));}
@@ -70,7 +84,7 @@ impl DerivedPlan {
         while !bindings.is_empty() {
             let ready=bindings.iter().find(|(_,binding)|binding.dependencies.iter().all(|name|!targets.contains(name)||done.contains(name)))
                 .map(|(name,_)|name.clone());
-            let Some(name)=ready else {return Err(failure("E_DERIVED_CYCLE",format!("파생 관계에 순환이 있습니다: {}",bindings.keys().cloned().collect::<Vec<_>>().join(", "))));};
+            let Some(name)=ready else {sites.refused=bindings.values().map(|binding|binding.value.span).min_by_key(|span|span.start);return Err(failure("E_DERIVED_CYCLE",format!("파생 관계에 순환이 있습니다: {}",bindings.keys().cloned().collect::<Vec<_>>().join(", "))));};
             done.insert(name.clone());ordered.push(bindings.remove(&name).unwrap());
         }
         Ok(Self{bindings:ordered,declaration_ids})
@@ -87,11 +101,17 @@ fn pure_intrinsic(name:&str)->bool {
         builtin::SIN | builtin::COS | builtin::TAN | builtin::ASIN | builtin::ACOS | builtin::ATAN | builtin::ATAN2 |
         "floor"|"ceil"|"round"|"바닥"|"천장"|"반올림"|"셈수"|"바른수"|"나눔수"|"길이"|"차림.값"|"차림.길이")
 }
-fn pure_expr(program:&CanonProgram,expr:&Expr,locals:&BTreeSet<String>,deps:&mut BTreeSet<String>,seen:&mut BTreeSet<NodeId>)->Result<(),String> {
+fn pure_expr(program:&CanonProgram,expr:&Expr,locals:&BTreeSet<String>,deps:&mut BTreeSet<String>,seen:&mut BTreeSet<NodeId>,sites:&mut SourceSites)->Result<(),String> {
+    let result=pure_expr_parts(program,expr,locals,deps,seen,sites);
+    // The innermost refused expression reports first.
+    if result.is_err()&&sites.refused.is_none(){sites.refused=Some(expr.span);}
+    result
+}
+fn pure_expr_parts(program:&CanonProgram,expr:&Expr,locals:&BTreeSet<String>,deps:&mut BTreeSet<String>,seen:&mut BTreeSet<NodeId>,sites:&mut SourceSites)->Result<(),String> {
     let mut children=Vec::new();
     match &expr.kind {
         ExprKind::Literal(_)=>{},
-        ExprKind::Var(name)=>{if physical_name(name){return Err(failure("E_DERIVED_EFFECT","파생식에서 입력을 읽을 수 없습니다"));}if !locals.contains(name){deps.insert(name.clone());}},
+        ExprKind::Var(name)=>{if physical_name(name){return Err(failure("E_DERIVED_EFFECT","파생식에서 입력을 읽을 수 없습니다"));}if !locals.contains(name){deps.insert(name.clone());sites.reads.entry(name.clone()).or_insert(expr.span);}},
         ExprKind::Call{func,args}=>{
             children.extend(args.iter().map(|arg|&arg.expr));
             let builtin=crate::work_cost::builtin_work_cost_rule(ddonirang_lang::stdlib::canonicalize_stdlib_alias(func))
@@ -110,7 +130,7 @@ fn pure_expr(program:&CanonProgram,expr:&Expr,locals:&BTreeSet<String>,deps:&mut
                     let mut function_locals=seed.params.iter().map(|pin|pin.pin_name.clone()).collect::<BTreeSet<_>>();
                     function_locals.insert(seed.canonical_name.clone());
                     let body=seed.body.as_ref().ok_or_else(||failure("E_DERIVED_EFFECT","파생식 셈씨의 몸통이 없습니다"))?;
-                    pure_body(program,&body.stmts,&mut function_locals,deps,seen)?;
+                    pure_body(program,&body.stmts,&mut function_locals,deps,seen,sites)?;
                 }
             }
         },
@@ -131,27 +151,34 @@ fn pure_expr(program:&CanonProgram,expr:&Expr,locals:&BTreeSet<String>,deps:&mut
         // invocation's effect or depend on ambient evaluator/context injection.
         _=>return Err(failure("E_DERIVED_EFFECT","이 실행식·지연식은 파생 순수식으로 지원하지 않습니다")),
     }
-    for child in children {pure_expr(program,child,locals,deps,seen)?;}
+    for child in children {pure_expr(program,child,locals,deps,seen,sites)?;}
     Ok(())
 }
-fn pure_body(program:&CanonProgram,stmts:&[Stmt],locals:&mut BTreeSet<String>,deps:&mut BTreeSet<String>,seen:&mut BTreeSet<NodeId>)->Result<(),String> {
+fn pure_body(program:&CanonProgram,stmts:&[Stmt],locals:&mut BTreeSet<String>,deps:&mut BTreeSet<String>,seen:&mut BTreeSet<NodeId>,sites:&mut SourceSites)->Result<(),String> {
     for stmt in stmts {match stmt {
-        Stmt::Definition{name,value,..}=>{pure_expr(program,value,locals,deps,seen)?;locals.insert(name.clone());},
-        Stmt::Return{value,..}|Stmt::Expr{expr:value,..}=>pure_expr(program,value,locals,deps,seen)?,
-        Stmt::DeclBlock{items,..}=>for item in items {if let Some(value)=&item.value{pure_expr(program,value,locals,deps,seen)?;}locals.insert(item.name.clone());},
-        Stmt::Mutate{target,value,..}=>{
+        Stmt::Definition{name,value,..}=>{pure_expr(program,value,locals,deps,seen,sites)?;locals.insert(name.clone());},
+        Stmt::Return{value,..}|Stmt::Expr{expr:value,..}=>pure_expr(program,value,locals,deps,seen,sites)?,
+        Stmt::DeclBlock{items,..}=>for item in items {if let Some(value)=&item.value{pure_expr(program,value,locals,deps,seen,sites)?;}locals.insert(item.name.clone());},
+        // `식 -> 이름.` stores a result exactly like `이름 <- 식.`, so it obeys the same rule.
+        Stmt::Mutate{target,value,..}|Stmt::ResultFlow{destination:target,producer:value,..}=>{
             if !matches!(&target.kind,ExprKind::Var(name) if locals.contains(name)){return Err(failure("E_DERIVED_EFFECT","파생식 셈씨는 세계를 다시 쓸 수 없습니다"));}
-            pure_expr(program,value,locals,deps,seen)?;
+            pure_expr(program,value,locals,deps,seen,sites)?;
         },
         Stmt::If{condition,then_body,else_body,..}=>{
-            pure_expr(program,condition,locals,deps,seen)?;
-            pure_body(program,&then_body.stmts,&mut locals.clone(),deps,seen)?;
-            if let Some(body)=else_body{pure_body(program,&body.stmts,&mut locals.clone(),deps,seen)?;}
+            pure_expr(program,condition,locals,deps,seen,sites)?;
+            pure_body(program,&then_body.stmts,&mut locals.clone(),deps,seen,sites)?;
+            if let Some(body)=else_body{pure_body(program,&body.stmts,&mut locals.clone(),deps,seen,sites)?;}
         },
         _=>return Err(failure("E_DERIVED_EFFECT","파생식 셈씨에 지원되지 않는 효과·제어 문장이 있습니다")),
     }}Ok(())
 }
-fn target_root(mut expr:&Expr)->Option<&str> {
+/// World names an expression surely reads. It stops at forms it does not know.
+pub(crate) fn read_names(program:&CanonProgram,expr:&Expr)->BTreeSet<String> {
+    let mut names=BTreeSet::new();
+    let _=pure_expr(program,expr,&BTreeSet::new(),&mut names,&mut BTreeSet::new(),&mut SourceSites::default());
+    names
+}
+pub(crate) fn target_root(mut expr:&Expr)->Option<&str> {
     loop{match &expr.kind {
         ExprKind::Var(name)=>return Some(name),
         ExprKind::FieldAccess{target,..}|ExprKind::SelectionPlace{target,..}=>expr=target,
@@ -180,7 +207,7 @@ fn check_producers(stmts:&[Stmt],targets:&BTreeSet<String>,inherited:&BTreeSet<S
         for body in nested_bodies(stmt){check_producers(&body.stmts,targets,&locals,false)?;}
     }Ok(())
 }
-pub(super) fn nested_bodies(stmt:&Stmt)->Vec<&Body> {
+pub(crate) fn nested_bodies(stmt:&Stmt)->Vec<&Body> {
     match stmt {
         Stmt::SumMatch{arms,default_body,..}=>arms.iter().map(|arm|&arm.body).chain(default_body.iter()).collect(),
         Stmt::If{then_body,else_body,..}=>std::iter::once(then_body).chain(else_body.iter()).collect(),
@@ -270,7 +297,7 @@ mod tests {
         for (source,code) in [
             ("앞값 <<- 1.0. 앞값 <<- 2.0.","E_DERIVED_DUPLICATE"),
             ("앞값 <<- 뒷값 + 1.0. 뒷값 <<- 앞값 + 1.0.","E_DERIVED_CYCLE"),
-            ("원천 <- 1.0. 결과 <<- 원천 + 1.0. 결과 <- 9.0.","E_DERIVED_DIRECT_WRITE"),
+            ("원천 := 1.0. 결과 <<- 원천 + 1.0. 결과 <- 9.0.","E_DERIVED_DIRECT_WRITE"),
             ("결과 := 1.0. 결과 <<- 2.0.","E_DERIVED_PRODUCER_CONFLICT"),
             ("결과 <<- 입력키.","E_DERIVED_EFFECT"),
             ("결과 <<- 프레임수.","E_DERIVED_DEPENDENCY_REQUIRED"),

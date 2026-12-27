@@ -53,7 +53,15 @@ pub fn fixed_named_builtin_pins(name: &str, args: &[crate::ast::ArgBinding]) -> 
         return Some(contract.roles);
     }
     Some(match canonical {
+        // Keep the single request and the two-formula call distinct.
+        builtin::방정식풀기 => &["관계"],
+        builtin::증명하기 if args.len() == 2 => &["왼쪽", "오른쪽"],
+        builtin::증명하기 => &["증명요청"],
+        builtin::표준보개_돋 if args.len() == 3 => &["대상", "보기법", "시간"],
+        builtin::표준보개_돋 => &["대상", "보기법"],
         // 묶여 나가는 가지(json, csv)가 서명의 이름으로 부른다. 새 정체는 만들지 않는다.
+        // Without `기준` the numbers themselves are put in order.
+        "정렬" if args.len() == 1 => &["차림"],
         "정렬" => &["차림", "기준"],
         builtin::표본분산 | builtin::표준편차 | builtin::표준편차셈수 => &["자료"],
         builtin::상관계수 | builtin::상관계수셈수 | builtin::짝자료통계 | builtin::짝자료통계셈수 => &["왼자료", "오른자료"],
@@ -98,7 +106,7 @@ pub(crate) fn unregistered_pin(name: &str, written: &str, args: &[crate::ast::Ar
     let (index, pin) = args.iter().enumerate().find_map(|(index, arg)|
         arg.resolved_pin.as_deref().filter(|pin| only_pin != Some(*pin)).map(|pin| (index, pin)))?;
     let reads_pins = matches!(canonical, "추가" | "토막내기" | "묶음값" | "살피기" | "풀기" | "채우기"
-            | "증명하기" | "방정식풀기" | "조작단계" | "입력사상.알림결속" | "입력사상.만들기"
+            | "증명하기" | "방정식풀기" | "조작단계" | "가리키기" | "읽기" | "폐기하기" | "입력사상.알림결속" | "입력사상.만들기"
             | "씨에스브이.읽기" | "씨에스브이.쓰기" | "제이슨.읽기" | "제이슨.쓰기")
         || ["결정난수.", "표준보기.", "표준장면.", "표준보개.", "표준시간."].iter()
             .any(|owner| canonical.starts_with(owner))
@@ -107,20 +115,28 @@ pub(crate) fn unregistered_pin(name: &str, written: &str, args: &[crate::ast::Ar
         || source_snapshot::resolve(canonical).is_some()
         || crate::bytes::BytesConversion::from_registered_surface(canonical).is_some()
         || fixed_named_builtin_pins(canonical, args).is_some();
-    // 서명표에는 없지만 원문에서 부를 수 있는 셈씨.
-    let known = matches!(canonical, "셈수" | "있는가" | "없는가")
+    let known = is_call_without_signature(canonical)
         || minimal_stdlib_sigs().iter().any(|sig| sig.name == canonical);
     if (reads_pins && only_pin.is_none()) || !known { return None; }
     let joined = |word: &str| if word.chars().last().is_some_and(crate::type_names::has_final_consonant) { "이" } else { "" };
-    let guide = if let Some(only) = only_pin { format!("`{only}`{}라고 쓰거나 이름표를 빼세요", joined(only)) }
+    // `((물 = 1) 아님)`: 같은지 물으려던 `=`가 이름표로 읽힌 것이다.
+    let guide = if matches!(canonical, "아님" | "아니다") {
+        format!("같은지 물으려던 것이면 `=`를 `==`로 바꾸세요: `(({pin} == 값) {written})`. 이름표를 적으려던 것이면 `값`이라고 쓰거나 이름표를 빼세요") }
+        else if let Some(only) = only_pin { format!("`{only}`{}라고 쓰거나 이름표를 빼세요", joined(only)) }
         else if canonical == "붙이기" { "`앞차림`과 `뒤차림`, 또는 `글차림`과 `사이글`이라고 쓰거나 이름표를 빼세요".into() }
         else { "이름표를 빼고 값만 차례로 쓰세요".into() };
     Some((index, format!("E_CALL_PIN_UNKNOWN: `{written}`에는 `{pin}`{}라는 이름표가 없습니다. {guide}", joined(pin))))
 }
 
+/// 서명표에는 없지만 원문에서 부를 수 있는 셈씨. 작품을 잇는 쪽도 이 답을 쓴다.
+pub fn is_call_without_signature(canonical: &str) -> bool {
+    matches!(canonical, "셈수" | "있는가" | "없는가" | "가리키기" | "읽기" | "폐기하기")
+}
+
 /// A standard callable that needs exactly one value, whatever it may also take.
 pub fn has_sole_required_pin(canonical: &str) -> bool {
-    minimal_stdlib_sigs().iter().any(|sig| sig.name == canonical
+    // The signature table is sealed with its cost rules, so it keeps `기준` as written.
+    canonical == builtin::정렬 || minimal_stdlib_sigs().iter().any(|sig| sig.name == canonical
         && sig.params.iter().filter(|pin| !pin.ends_with('?')).count() == 1)
 }
 
@@ -134,6 +150,23 @@ pub(crate) fn degree_argument(name: &str, written: &str, value: &str, particle: 
     if !digits.starts_with(|ch: char| ch.is_ascii_digit())
         || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.') { return None; }
     Some(format!("E_CALL_PARTICLE_UNREGISTERED: `{number}도`는 각도로 읽지 않습니다. `{written}`에는 라디안을 넣습니다. `(({number} * 3.141592653589793 / 180) 셈수로) {written}`처럼 고치세요"))
+}
+
+/// 거부 글이 권하는 받는자리. 서명표는 씨와 비용도 정하므로, 실제로 부르는 꼴과 다른 것은 여기서만 고쳐 적는다.
+/// 빈칸이 든 말은 이름표가 아니라 그 자리에 넣을 것의 설명이다.
+fn recommended_labels(canonical: &str, pins: &[&'static str], given: usize) -> Vec<&'static str> {
+    match canonical {
+        builtin::포함하나 => return vec!["글", "조각"],
+        builtin::합치기 if given == 2 => return vec!["앞", "뒤"],
+        builtin::짝맞춤 => return vec!["첫 열쇠", "첫 값", "다음 열쇠", "다음 값"],
+        builtin::분위수 => return vec!["차림", "0부터 1까지의 수"],
+        builtin::찾기 => return vec!["차림이나 짝맞춤", "자리 번호나 열쇠"],
+        builtin::표준보기_장면 | builtin::표준보개_으뜸 if given < 2 => return vec![pins[0]],
+        _ => {}
+    }
+    // 꼭 넣을 것과, 적은 값이 더 있으면 그 수만큼만 권한다.
+    pins.iter().enumerate().filter(|(index, pin)| !pin.ends_with('?') || *index < given)
+        .map(|(_, pin)| pin.trim_end_matches('?')).collect()
 }
 
 /// 받는자리가 둘 이상인 표준 셈씨를 조사로 부르면 거부한다. 표준 셈씨에는 조사가 등록되지
@@ -155,7 +188,10 @@ pub(crate) fn unregistered_particle(name: &str, written: &str, args: &[crate::as
     let pins = fixed_named_builtin_pins(canonical, args).filter(|pins| pins.len() > 1)
         .or_else(|| forms.iter().map(|sig| sig.params).find(|pins| pins.len() == args.len()))
         .or_else(|| forms.iter().map(|sig| sig.params).max_by_key(|pins| pins.len()))?;
-    let labels = pins.iter().map(|pin| pin.trim_end_matches('?')).collect::<Vec<_>>();
+    let labels = recommended_labels(canonical, pins, args.len());
+    // 이름표를 받지 않는 `범위`·`짝맞춤`에는 차례만 권한다.
+    let takes_labels = fixed_named_builtin_pins(canonical, args).is_none_or(|pins| !pins.is_empty())
+        && !labels.iter().any(|label| label.contains(' '));
     let named = args.iter().zip(&labels).map(|(arg, pin)| {
         let mut arg = arg.clone();
         arg.josa = None;
@@ -163,8 +199,8 @@ pub(crate) fn unregistered_particle(name: &str, written: &str, args: &[crate::as
         arg
     }).collect::<Vec<_>>();
     let guide = if sole { format!("`(값의 {written})`처럼 `의`로 쓰세요") }
-        else if labels.len() < 2 { format!("조사를 빼고 `(값, 값) {written}`처럼 값만 차례로 쓰세요") }
-        else if unregistered_pin(canonical, written, &named).is_none() {
+        else if labels.len() < args.len().min(2) { format!("조사를 빼고 `(값, 값) {written}`처럼 값만 차례로 쓰세요") }
+        else if takes_labels && unregistered_pin(canonical, written, &named).is_none() {
             format!("`({}) {written}`처럼 받는자리 이름을 쓰세요", labels.iter().map(|pin| format!("{pin}=값")).collect::<Vec<_>>().join(", "))
         } else { format!("조사를 빼고 `({}) {written}`의 차례로 값만 쓰세요", labels.join(", ")) };
     let particle = args[index].josa.as_deref().unwrap_or("");
@@ -2685,6 +2721,10 @@ mod tests {
             canonicalize_stdlib_alias("적분.속도_베를레"),
             "적분.속도베를레"
         );
+        for (alias, name) in [("json.읽기", "제이슨.읽기"), ("json.쓰기", "제이슨.쓰기"), ("csv.읽기", "씨에스브이.읽기"), ("csv.쓰기", "씨에스브이.쓰기")] {
+            assert_eq!(canonicalize_stdlib_alias(alias), name);
+        }
+        assert_eq!(canonicalize_stdlib_alias("json"), "json");
         assert_eq!(canonicalize_stdlib_alias("fixed64"), "셈수");
         assert_eq!(canonicalize_stdlib_alias("sim_num"), "셈수");
         assert_eq!(canonicalize_stdlib_alias("셈수"), "셈수");

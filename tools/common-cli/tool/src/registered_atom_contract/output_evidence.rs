@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn b3_atom_output_policy_spelling_never_supplies_local_atom_type() {
-        let program=DdnProgram::from_v25_source("색 <- #오른쪽. 곁 := (보기=(() 표준보기.결과표),자리=#오른쪽) 표준보개.곁.","atom-role.ddn").unwrap();
+        let program=DdnProgram::from_v25_source("색 := #오른쪽. 곁 := (보기=(() 표준보기.결과표),자리=#오른쪽) 표준보개.곁.","atom-role.ddn").unwrap();
         let owner=TemporaryRegisteredSource::prepare(&program).unwrap().unwrap();
         let (atoms,proof)=owner.bind_atoms(program.canonical_program()).unwrap().into_parts();
         assert_eq!(atoms.len(),1);

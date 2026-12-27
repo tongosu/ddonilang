@@ -376,6 +376,7 @@ fn collect_expr(expression: &Expr, candidates: &mut Vec<ByteRange>) {
         | ExprKind::Eval { thunk: body, .. }
         | ExprKind::Nuance { expr: body, .. }
         | ExprKind::Suffix { value: body, .. } => collect_expr(body, candidates),
+        ExprKind::Choice { condition, then_value, else_value } => { collect_expr(condition, candidates); collect_expr(then_value, candidates); collect_expr(else_value, candidates); }
         ExprKind::Infix { left, right, .. } => {
             collect_expr(left, candidates);
             collect_expr(right, candidates);

@@ -55,9 +55,15 @@ use crate::work_cost::{StandardResourceLimitsV1, WorkCostFailure};
 
 /// One typed runtime diagnostic projection for CLI and persistent WASM steps.
 pub(crate) fn execution_error_diagnostic(error: crate::ddn_runtime::EvalError, file_path: &str) -> ExecutionDiagnostic {
-    let (code, message, span) = error.diagnostic_parts();
+    let (code, mut message, span) = error.diagnostic_parts();
     let phase = error.diagnostic_phase();
     let (offending_field, expected, actual) = if let Some(bounds) = error.charim_index_bounds() {
+        let guidance = match bounds.length {
+            0 => "빈 차림에는 선택할 칸이 없습니다.".to_owned(),
+            1 => "차림에 값이 하나 있습니다. [0]을 쓰세요.".to_owned(),
+            length => format!("차림에 값이 {length}개 있습니다. 첫 칸은 [0], 마지막 칸은 [{}]입니다.", length - 1),
+        };
+        message = format!("{}번 칸은 없습니다. {guidance} ({message})", bounds.position);
         (Some(bounds.operation.to_owned()), Some(format!("0..{}", bounds.length)), Some(bounds.position.to_string()))
     } else {
         match &error {
@@ -2601,7 +2607,7 @@ impl GeneralCompletedExecution {
         parent:&[u8],revision:&[u8])->Result<String,String>{self.export_continued_artifact_with_context(owned,parent,revision,true)}
     fn export_continued_artifact_with_context(&self,owned:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,
         parent:&[u8],revision:&[u8],native_complete:bool)->Result<String,String>{
-        if self.runner.has_temporary_registration(){return Err("E_VC04_TEMPORARY_SAVED_ESCAPE: 임시 실행을 저장 작품 상태로 승격할 수 없습니다".into())}
+        if self.runner.has_temporary_registration(){return Err("E_VC04_TEMPORARY_SAVED_ESCAPE: 등록하지 않은 이름씨·임자·원자의 값이 있는 실행은 상태를 저장할 수 없습니다. 실행은 이어서 할 수 있습니다".into())}
         if !native_complete&&self.world.world().subject_world().is_some() {
             return Err("E_VC04_SUBJECT_RUNTIME_CONTEXT_REQUIRED: 대상 수명 표를 보존하는 실행 상태 공급이 필요합니다".into());
         }
@@ -2828,7 +2834,7 @@ pub use general_execution::run_summary_from_source_with_initial_state;
 use general_execution::*;
 mod native_table_history;
 pub(crate) use native_table_history::{projection_may_need_table_history,rebuild_native_table_history};
-pub use general_execution::{run_summary_from_supported_source_profile, run_summary_from_supported_source_profile_with_host_resources, attach_host_resource_receipt, run_summary_from_supported_source_profile_with_seed, run_summary_from_supported_source_profile_with_project_assets_diagnostic, run_summary_from_source_with_project_assets_diagnostic, run_summary_from_source_with_input_tape, run_summary_from_source_with_seed_and_input_tape, run_summary_from_supported_source_profile_with_input_tape, run_summary_from_supported_source_profile_with_seed_and_input_tape};
+pub use general_execution::{run_summary_from_supported_source_profile, run_summary_from_linked_source_with_project_entry, run_summary_from_supported_source_profile_with_host_resources, attach_host_resource_receipt, run_summary_from_supported_source_profile_with_seed, run_summary_from_supported_source_profile_with_project_assets_diagnostic, run_summary_from_source_with_project_assets_diagnostic, run_summary_from_source_with_input_tape, run_summary_from_source_with_seed_and_input_tape, run_summary_from_supported_source_profile_with_input_tape, run_summary_from_supported_source_profile_with_seed_and_input_tape};
 
 #[derive(Default)]
 struct JsonByteCounter {
@@ -3050,6 +3056,27 @@ pub(crate) async fn model_run_summary_async(
     model_run_summary_controlled_async(source, file_path, project_asset_registry, standard_limits, None, None).await
 }
 
+// The starter engine refuses a model source at its front door (`wasm_api`,
+// E_WEB_FULL_RUNTIME_REQUIRED). This is the one place that calls the model
+// executor, so the starter keeps the same refusal here and does not link it.
+#[cfg(feature = "web-course-starter")]
+pub(crate) async fn model_run_summary_controlled_async(
+    _source: &str,
+    file_path: &str,
+    _project_asset_registry: Option<Arc<ProjectAssetRegistry>>,
+    _standard_limits: Option<crate::work_cost::StandardResourceLimitsV1>,
+    _capture: Option<crate::model_runtime::slice_archive::ModelArchiveSlot>,
+    _resume: Option<crate::model_runtime::slice_archive::ModelResumePacket>,
+) -> Result<JsonValue, ExecutionDiagnostic> {
+    Err(run_summary_diagnostic(
+        "E_WEB_FULL_RUNTIME_REQUIRED",
+        "모형 원문은 전체 웹 실행기에서 열어 주세요",
+        file_path,
+        "model_execution",
+    ))
+}
+
+#[cfg(not(feature = "web-course-starter"))]
 pub(crate) async fn model_run_summary_controlled_async(
     source: &str,
     file_path: &str,

@@ -34,12 +34,14 @@ async function readBounded(stream, limit) {
   return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
-export async function makeWorkShareLink(base, payload) {
+export async function makeWorkShareLink(base, payload, locale = 'ko') {
   const bytes = new TextEncoder().encode(JSON.stringify(validate(payload)));
   if (bytes.length > maxBytes) throw new Error(tooLarge);
   const compressed = await readBounded(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip')), maxUrl);
   const token = btoa(String.fromCharCode(...compressed)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const url = new URL('work_share_reader.html', base);
+  // 보낸 사람이 보던 말씨로 연다. 받은 사람은 그 쪽에서 바꿀 수 있다.
+  if (locale !== 'ko') url.searchParams.set('ui', locale);
   url.hash = prefix + token;
   if (url.href.length > maxUrl) throw new Error(tooLarge);
   return url.href;
@@ -54,7 +56,7 @@ export async function readWorkShareLink(hash) {
   return validate(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)));
 }
 
-import { uiMessage } from './display_locale.js';
+import { currentDisplayLocale, uiMessage } from './display_locale.js';
 export function mountWorkShare(readContext) {
   const menu = document.querySelector('[data-testid="save-menu-actions"]');
   const action = document.createElement('button');
@@ -68,6 +70,11 @@ export function mountWorkShare(readContext) {
   panel.innerHTML = '<p role="status"></p><label hidden><span data-display-key="share.link"></span> <input type="url" readonly></label> <button type="button" data-display-key="share.copy" hidden></button> <button type="button" data-display-key="close"></button>';
   for (const node of panel.querySelectorAll('[data-display-key]')) node.textContent = uiMessage(node.dataset.displayKey);
   const status = panel.querySelector('p');
+  // 받을 사람이 볼 문제를 보내는 사람이 먼저 안다. 나누기를 막지 않는다.
+  const notice = document.createElement('p');
+  notice.dataset.testid = 'work-share-notice';
+  notice.hidden = true;
+  status.after(notice);
   const field = panel.querySelector('input');
   const [copy, close] = panel.querySelectorAll('button');
   document.querySelector('[data-testid="project-more-menu"]').after(panel);
@@ -76,6 +83,7 @@ export function mountWorkShare(readContext) {
     request++;
     panel.hidden = true;
     field.value = '';
+    notice.hidden = true;
     field.parentElement.hidden = copy.hidden = true;
   }
   action.addEventListener('click', async () => {
@@ -86,7 +94,7 @@ export function mountWorkShare(readContext) {
     status.textContent = uiMessage('share.making');
     try {
       const context = readContext();
-      const href = await makeWorkShareLink(location.href, context.payload);
+      const href = await makeWorkShareLink(location.href, context.payload, currentDisplayLocale());
       if (id !== request) return;
       if (readContext().key !== context.key) throw new Error(uiMessage('share.changed'));
       field.value = href;
@@ -94,6 +102,11 @@ export function mountWorkShare(readContext) {
       status.textContent = uiMessage('share.ready');
       field.focus();
       field.select();
+      const found = await context.notices().catch(() => []); // 살피지 못하면 알리지 않을 뿐, 링크는 그대로 쓴다
+      if (id !== request || !found.length) return;
+      notice.textContent = uiMessage('share.notice', { text: found.join('\n') });
+      notice.style.whiteSpace = 'pre-line';
+      notice.hidden = false;
     } catch (error) {
       if (id === request) status.textContent = error.message === tooLarge ? uiMessage('share.tooLarge') : error.message;
     }

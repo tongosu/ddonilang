@@ -66,6 +66,21 @@ pub(super) fn run_general_input_prefix_with_evidence(
     Ok(result)
 }
 
+/// The same run for a project's linked source, with the start its linker named.
+/// The engine that runs it may not be the one that linked it; the start says
+/// that a module's outermost `:=` is a name the project's seeds read. An empty
+/// start, or one the source does not define, leaves the run a single source's.
+pub fn run_summary_from_linked_source_with_project_entry(
+    source: &str,
+    file_path: &str,
+    requested_ticks: Option<u32>,
+    source_profile_identity: Option<&str>,
+    project_entry: &str,
+) -> Result<JsonValue, String> {
+    let _start = (!project_entry.is_empty()).then(|| crate::branch_names::HandedStart::named(project_entry));
+    run_summary_from_supported_source_profile(source, file_path, requested_ticks, source_profile_identity)
+}
+
 pub fn run_summary_from_supported_source_profile(
     source: &str,
     file_path: &str,
@@ -440,6 +455,7 @@ pub(super) fn run_summary_with_general_input_supplier(
     human_rational_overrides: Option<&mut BTreeMap<i64, String>>,
     mut ordinary_archive: Option<&mut super::ordinary_madi_archive::OrdinaryArchiveControl>,
 ) -> Result<JsonValue, ExecutionDiagnostic> {
+    let _start = crate::branch_names::ProjectStart::named(named_entry_after_definitions.then_some(update_name));
     let mut staged_inputs = Vec::new();
     let initial_state=initial_state.filter(|values|!values.is_empty());
     if initial_state.is_some() && (source_profile.is_some() || authored_artifact.is_some()
@@ -577,10 +593,8 @@ pub(super) fn run_summary_with_general_input_supplier(
         diagnostic.phase = "source_type_check";
         return Err(diagnostic);
     }
-    if general_saved_owner.is_none(){
-        program.prepare_temporary_source_execution().map_err(|message|
-            run_summary_diagnostic("E_VC04_TEMPORARY_SOURCE",message,file_path,"source_registration"))?;
-    }
+    program.prepare_temporary_source_execution().map_err(|message|
+        run_summary_diagnostic("E_VC04_TEMPORARY_SOURCE",message,file_path,"source_registration"))?;
     #[cfg(all(not(target_arch = "wasm32"), feature = "internal-tools"))]
     if let LegacyCliEvidence::ProjectConfig { age_source, solveplan, .. } = &mut legacy_evidence {
         if let Some(slot) = solveplan {

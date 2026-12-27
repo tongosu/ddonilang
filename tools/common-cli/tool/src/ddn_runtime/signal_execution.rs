@@ -375,7 +375,7 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn dispatch_logical_input_reactions(&mut self)->Result<(),EvalError> {
         // A3-P4: source explicitly names every channel/nominal alert/receiver.
-        let mut bindings=BTreeMap::<String,(String,String,ddonirang_lang::Span,Vec<String>)>::new();
+        let mut bindings=BTreeMap::<String,(String,String,ddonirang_lang::Span,Vec<(String,bool)>)>::new();
         for stmt in &self.program.root_stmts {
             let Stmt::Expr {expr,..}=stmt else {continue};
             let ExprKind::Call {func,args}=&expr.kind else {continue};
@@ -401,18 +401,18 @@ impl<'a> EvalContext<'a> {
             if !matches!(&alert.seed_kind,SeedKind::Named(kind) if kind=="알림씨") {
                 return Err("E_LOGICAL_REACTION_ALERT: 결속 대상은 알림씨여야 합니다".to_string().into());
             }
-            // These pins consume the canonical type owner. The source alias
-            // `수` is normalized to `셈수` before this admission boundary.
+            // The two counters are whole numbers. A pin declared `바른수` receives
+            // an exact integer; one declared `셈수` keeps the Fixed64 it always had.
             // A pin written with an alias word (`사건` for `알림`) keeps that
             // spelling, and the delivered value uses the same field names.
-            let required=[("채널","글"),("알림","글"),("순서","셈수"),("마디번호","셈수")];
+            let required:[(&str,&[&str]);4]=[("채널",&["글"]),("알림",&["글"]),("순서",&["셈수","바른수"]),("마디번호",&["셈수","바른수"])];
             let dialect=ddonirang_lang::dialect::DialectConfig::from_source("");
-            let pins=required.iter().map(|(name,ty)|alert.params.iter().find(|pin|
+            let pins=required.iter().map(|(name,types)|alert.params.iter().find(|pin|
                 (pin.pin_name==*name||dialect.canonicalize_keyword(&pin.pin_name)==Some(*name))
-                    &&pin.type_ref==TypeRef::Named((*ty).into())&&!pin.optional&&pin.default_value.is_none())
-                .map(|pin|pin.pin_name.clone())).collect::<Option<Vec<_>>>().filter(|_|alert.params.len()==required.len());
+                    &&matches!(&pin.type_ref,TypeRef::Named(ty) if types.contains(&ty.as_str()))&&!pin.optional&&pin.default_value.is_none())
+                .map(|pin|(pin.pin_name.clone(),matches!(&pin.type_ref,TypeRef::Named(ty) if ty=="바른수")))).collect::<Option<Vec<_>>>().filter(|_|alert.params.len()==required.len());
             let Some(pins)=pins else {
-                return Err("E_LOGICAL_REACTION_ALERT: 알림씨는 채널:글·알림:글·순서:셈수·마디번호:셈수 받는자리를 명시해야 합니다".to_string().into());
+                return Err("E_LOGICAL_REACTION_ALERT: 알림씨는 채널:글·알림:글·순서:바른수·마디번호:바른수 받는자리를 명시해야 합니다".to_string().into());
             };
             if bindings.insert(names[0].clone(),(names[1].clone(),names[2].clone(),expr.span,pins)).is_some() {
                 return Err("E_LOGICAL_REACTION_BINDING_DUPLICATE: 같은 채널의 알림 결속이 중복되었습니다".to_string().into());
@@ -443,12 +443,15 @@ impl<'a> EvalContext<'a> {
             if ordinal > i32::MAX as i64 || madi > i32::MAX as i64 {
                 return Err("E_LOGICAL_INPUT_ORDER: 알림씨 수 받는자리의 정확한 정수 범위를 넘었습니다".to_string().into());
             }
+            let counter=|value:i64,exact:bool|if exact {
+                super::make_integer_value(&num_bigint::BigInt::from(value))
+            } else {Value::Fixed64(Fixed64::from_i64(value))};
             self.dispatch_async_to_endpoint(&mut locals,PendingAsyncSignal {
                 receiver_name:receiver.clone(),event_kind:alert.clone(),sender_name:"입력사상".into(),source_span:*span,
                 event_payload:Value::Pack(BTreeMap::from([
-                    (pins[0].clone(),Value::String(event.channel.clone())),(pins[1].clone(),Value::String(kind.into())),
-                    (pins[2].clone(),Value::Fixed64(Fixed64::from_i64(ordinal))),
-                    (pins[3].clone(),Value::Fixed64(Fixed64::from_i64(madi))),
+                    (pins[0].0.clone(),Value::String(event.channel.clone())),(pins[1].0.clone(),Value::String(kind.into())),
+                    (pins[2].0.clone(),counter(ordinal,pins[2].1)),
+                    (pins[3].0.clone(),counter(madi,pins[3].1)),
                 ])),
             })?;
             self.drain_async_queue(&mut locals)?;
@@ -512,7 +515,7 @@ impl<'a> EvalContext<'a> {
         let previous_owner=self.current_owner_identity.clone();
         let previous_seed=self.current_seed_name.clone();
         let initial_rng=self.rng_state;
-        let mut merged=BTreeMap::<String,PatchOp>::new();
+        let mut merged=BTreeMap::<String,Vec<PatchOp>>::new();
         let mut resource_writes=BTreeMap::<String,Value>::new();
         let mut output_ops=Vec::new();let mut envelopes=Vec::new();
         let mut observations=Vec::new();let mut displays=Vec::new();
@@ -565,7 +568,7 @@ impl<'a> EvalContext<'a> {
                     }
                     resource_writes.insert(key.clone(),value.clone());
                 }
-                let mut provider_ops=BTreeMap::new();
+                let mut provider_ops=BTreeMap::<String,Vec<PatchOp>>::new();
                 for op in self.patch_ops.iter().skip(base.patch_ops.len()) {
                     let key=match op {
                         PatchOp::RemoveResource{tag}|PatchOp::SetResourceJson{tag,..}|PatchOp::SetResourceFixed64{tag,..}
@@ -575,7 +578,11 @@ impl<'a> EvalContext<'a> {
                     };
                     if key.as_deref()==Some("resource:output_log") {continue;}
                     if let Some(key)=key {
-                        provider_ops.insert(key,op.clone());
+                        // The last write stands, but a removal before it still clears
+                        // the lane an integer left when it outgrew its first storage.
+                        let ops=provider_ops.entry(key).or_default();
+                        let removal=ops.first().filter(|first|matches!(first,PatchOp::RemoveResource{..})&&!matches!(op,PatchOp::RemoveResource{..})).cloned();
+                        *ops=removal.into_iter().chain([op.clone()]).collect();
                     } else {output_ops.push(op.clone());}
                 }
                 for (key,op) in provider_ops {
@@ -606,7 +613,7 @@ impl<'a> EvalContext<'a> {
         self.rng_state=initial_rng;
         result?;
         for (key,value) in resource_writes {self.resources.insert(key,value);}
-        for op in merged.into_values().chain(output_ops) {self.patch_ops.push(op);}
+        for op in merged.into_values().flatten().chain(output_ops) {self.patch_ops.push(op);}
         if !shown_rows.is_empty() {
             let line_key=super::map_key_canon(&Value::String("line_no".into()));
             let mut rows=self.take_list_resource("output_log");

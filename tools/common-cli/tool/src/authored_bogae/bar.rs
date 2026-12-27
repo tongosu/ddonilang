@@ -210,7 +210,7 @@ fn project_rows(
             "E_BOGAE_BAR_UNIT_MISMATCH: 알 수 없는 축 단위 {display_unit}"
         ));
     };
-    if joint.axis_columns[0]["dtype"] != "string" {
+    if !joint.samples.is_empty() && joint.axis_columns[0]["dtype"] != "string" {
         return Err("E_AUTHORED_BOGAE: 범주 열의 실제 공급은 글이어야 합니다".into());
     }
     let supplied_unit = joint.axis_columns[1]["unit"].as_str().unwrap_or_default();

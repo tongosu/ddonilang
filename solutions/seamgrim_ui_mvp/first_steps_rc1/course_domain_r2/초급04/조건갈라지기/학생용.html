@@ -21,9 +21,9 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <section id="chapter-goal">
 <h2>이 장에서 만드는 것</h2>
 <p>이동 거리가 5칸 이상이면 ‘정지선에 닿음’을, 아니면 ‘정지선 전’을 보여 주는 원문을 만듭니다. 그림의 점은 닿았으면 위(1), 아니면 아래(0)에 있습니다.</p>
-<pre><code>이동거리 &lt;- 5.
-판정값 &lt;- 0.
-안내 &lt;- "정지선 전".
+<pre><code>이동거리 := 5.
+판정값 := 0.
+안내 := "정지선 전".
 (이동거리 &gt;= 5)이면 {
     판정값 &lt;- 1.
     안내 &lt;- "정지선에 닿음".
@@ -40,13 +40,13 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <section id="chapter-steps">
 <h2>단계별 풀이</h2>
 <h3>1단계. 글 담기</h3>
-<pre><code>안내 &lt;- "정지선 전".
+<pre><code>안내 := "정지선 전".
 안내 보여주기.</code></pre>
 <p>실행 결과: <samp>정지선 전</samp></p>
 <p>따옴표 안의 글자는 글입니다. 글도 수처럼 이름에 담고 보여 줄 수 있습니다.</p>
 <h3>2단계. 조건이 맞을 때만 바꾸기</h3>
-<pre><code>이동거리 &lt;- 5.
-판정값 &lt;- 0.
+<pre><code>이동거리 := 5.
+판정값 := 0.
 (이동거리 &gt;= 5)이면 {
     판정값 &lt;- 1.
 }.
@@ -54,15 +54,15 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <p>실행 결과: <samp>1</samp></p>
 <p><code>(조건)이면 { }</code>은 조건이 맞을 때만 둘째 중괄호 안을 실행합니다. 이 원문은 먼저 판정값을 0으로 두고, 조건이 맞을 때만 1로 바꿉니다. 조건이 맞지 않으면 처음 둔 0이 그대로 남습니다. 이렇게 조건이 맞는 쪽과 맞지 않는 쪽, 두 갈래가 생깁니다. 완성 원문은 같은 방법으로 안내 글도 바꿉니다.</p>
 <h3>3단계. 이상과 초과</h3>
-<pre><code>이동거리 &lt;- 4.
-판정값 &lt;- 0.
+<pre><code>이동거리 := 4.
+판정값 := 0.
 (이동거리 &gt;= 5)이면 {
     판정값 &lt;- 1.
 }.
 판정값 보여주기.</code></pre>
 <p>실행 결과: <samp>0</samp></p>
-<pre><code>이동거리 &lt;- 5.
-판정값 &lt;- 0.
+<pre><code>이동거리 := 5.
+판정값 := 0.
 (이동거리 &gt; 5)이면 {
     판정값 &lt;- 1.
 }.
@@ -70,7 +70,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <p>실행 결과: <samp>0</samp></p>
 <p><code>&gt;=</code>는 ‘이상’이라서 기준과 같은 값도 포함합니다. 5칸이면 맞고, 4칸이면 맞지 않아 0입니다. <code>&gt;</code>는 ‘초과’라서 기준과 같은 값을 포함하지 않습니다. 그래서 5칸이어도 0입니다.</p>
 <h3>4단계. 글을 수로 읽고 비교하기</h3>
-<pre><code>개수 &lt;- "8".
+<pre><code>개수 := "8".
 ((개수) 바른수) 보여주기.</code></pre>
 <p>실행 결과: <samp>8</samp></p>
 <p>따옴표가 붙은 <code>"8"</code>은 수가 아니라 글입니다. 글은 수와 크기를 견줄 수 없어서, <code>{ 개수 &gt;= 8 }</code>처럼 그대로 비교하면 실행 중에 ‘수치가 필요합니다’라는 오류가 납니다. <code>(개수) 바른수</code>처럼 글을 수로 바꾼 뒤에 비교합니다. 바른수는 정수를 담는 씨입니다.</p>

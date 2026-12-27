@@ -60,7 +60,7 @@ pub(crate) struct Anchor {pub(crate) revision:[u8;16],pub(crate) integrity:[u8;3
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    pub(crate) const SOURCE:&str="용수철 = 모형 {\r\n위치:수@m :: (들임, 내줌).\r\n상수:수@kg/s^2 :: (들임, 내줌).\r\n질량:수@kg :: (들임, 내줌).\r\n힘:수@kg*m/s^2 :: (그자리, 내줌).\r\n가속도:수@m/s^2 :: (그자리, 내줌).\r\n힘::구함.\r\n가속도::구함.\r\n힘 =:= -상수 * 위치.\r\n가속도 =:= 힘 / 질량.\r\n}.\r\n계산 <- (대상=용수철, 들임=(위치: -0.5@m, 상수: 6@kg/s^2, 질량: 3@kg), 내줌=(위치, 힘, 가속도)) 풀기.\r\n\n(위치: 계산.위치, 힘: 계산.힘, 가속도: 계산.가속도) 내보임.\n";
+    pub(crate) const SOURCE:&str="용수철 := 모형 {\r\n위치:수@m :: (들임, 내줌).\r\n상수:수@kg/s^2 :: (들임, 내줌).\r\n질량:수@kg :: (들임, 내줌).\r\n힘:수@kg*m/s^2 :: (그자리, 내줌).\r\n가속도:수@m/s^2 :: (그자리, 내줌).\r\n힘::구함.\r\n가속도::구함.\r\n힘 =:= -상수 * 위치.\r\n가속도 =:= 힘 / 질량.\r\n}.\r\n계산 := (대상=용수철, 들임=(위치: -0.5@m, 상수: 6@kg/s^2, 질량: 3@kg), 내줌=(위치, 힘, 가속도)) 풀기.\r\n\n(위치: 계산.위치, 힘: 계산.힘, 가속도: 계산.가속도) 내보임.\n";
     pub(crate) fn artifact(text:&str)->String{
         crate::authored_project::operate("create",&serde_json::json!({"source_profile":"v1-core-v25","module_name":"관계",
             "source_snapshot":{"root_path":null,"entry_path":"관계표원문.ddn","files":[{"path":"관계표원문.ddn","text":text}]}}).to_string()).unwrap()

@@ -52,7 +52,7 @@ pub(crate) struct Anchor{pub(crate) revision:[u8;16],pub(crate) integrity:[u8;32
  #[test]fn nominal_source_carrier_retains_checked_registration_and_refuses_old_carriers(){
   let a=artifact(SOURCE);let first=NominalSource::prepare(&a,None,"",&"01".repeat(16)).unwrap();let encoded=first.encode().unwrap();let read=NominalSource::decode(&encoded).unwrap();assert_eq!(read.encode().unwrap(),encoded);
   assert!(super::super::code_source::CodeSource::decode(&encoded).is_err());assert!(super::super::model_source::ModelSource::decode(&encoded).is_err());assert!(super::super::source_only::PreparedSourceOnlyRevision::from_artifact(&encoded).is_err());
-  let b=edited(&a,&SOURCE.replace("접수 <- 거짓으로 구매.","접수 <- 참으로 구매."));let second=NominalSource::prepare(&b,Some(&read),&first.revision_hex,&"02".repeat(16)).unwrap();assert_ne!(second.registration_material_json_utf8,first.registration_material_json_utf8);second.fresh_context().unwrap();assert!(first.fresh_context().is_ok());
+  let b=edited(&a,&SOURCE.replace("접수 := 거짓으로 구매.","접수 := 참으로 구매."));let second=NominalSource::prepare(&b,Some(&read),&first.revision_hex,&"02".repeat(16)).unwrap();assert_ne!(second.registration_material_json_utf8,first.registration_material_json_utf8);second.fresh_context().unwrap();assert!(first.fresh_context().is_ok());
   let mut bad:serde_json::Value=serde_json::from_str(&second.encode().unwrap()).unwrap();bad["registration_material_json_utf8"]=serde_json::json!(first.registration_material_json_utf8);assert!(NominalSource::decode(&serde_json::to_string(&bad).unwrap()).is_err());
   assert!(NominalSource::prepare(&b,Some(&read),"",&"03".repeat(16)).is_err());
  }

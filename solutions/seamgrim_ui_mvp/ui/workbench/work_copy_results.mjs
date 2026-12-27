@@ -27,7 +27,12 @@ function outputOf(record) {
   const frame = record.frames.at(-1);
   const texts = (frame?.human_output_display ? extractHumanOutputTextsFromState(frame) : undefined)
     ?? record.sourceOnlyResult?.output_log_texts ?? frame?.output_display?.texts;
-  return Array.isArray(texts) ? texts.join('\n') : '';
+  if (!Array.isArray(texts)) return { text: '', madi: null };
+  // 글마다 나온 마디. 엔진이 준 줄과 하나하나 맞을 때만 쓰고, 아니면 모른다고 둔다.
+  const shown = frame?.output_display, rows = shown?.rows;
+  const known = Array.isArray(rows) && shown.world_state_hash === frame.state_hash && rows.length === texts.length
+    && rows.every((row, i) => row.text === shown.texts?.[i] && Number.isSafeInteger(row.madi));
+  return { text: texts.join('\n'), madi: known ? texts.flatMap((text, i) => Array(String(text).split('\n').length).fill(rows[i].madi)) : null };
 }
 /** 화면 말이 바뀌어도 읽을 수 있게 이름, 값, 단위를 따로 둔다. */
 function valuesOf(record) {
@@ -87,16 +92,18 @@ export function createCopyResults({ version = () => '', finished = () => {} } = 
     run.madi = record.completedMadi;
     if (record.status === 'running') return;
     // 멈춘 실행의 값은 끝난 결과로 오해할 수 있어 까닭만 적는다.
+    let outputMadi = null;
     if (record.status === 'completed') {
-      try { run.output = shorten(outputOf(record)); run.values = valuesOf(record); run.state = 'done'; }
-      catch { run.output = shorten(''); run.values = { rows: [], cut: false }; run.state = 'unreadable'; }
+      try { const output = outputOf(record); run.output = shorten(output.text); outputMadi = output.madi; run.values = valuesOf(record); run.state = 'done'; }
+      catch { outputMadi = null; run.output = shorten(''); run.values = { rows: [], cut: false }; run.state = 'unreadable'; }
     } else {
       run.message = shorten(reasonOf(String(record.error ?? record.watchdogNotice ?? '')).trim()).text;
       run.state = 'stopped';
     }
     running = null;
     save(run);
-    if (run.state === 'done') { const { copy, projectId } = owners.get(run); finished(run, copy, projectId); }
+    // 출력의 마디는 이 창에서 견줄 때만 쓴다. 저장하는 꼴은 바꾸지 않는다.
+    if (run.state === 'done') { const { copy, projectId } = owners.get(run); finished({ ...run, outputMadi }, copy, projectId); }
   }
   const line = (tag, text, name) => { const element = document.createElement(tag); element.textContent = text; if (name) element.dataset.copyResult = name; return element; };
   const long = ({ text, cut }) => cut ? `${text}\n${uiMessage('copies.result.cut')}` : text;

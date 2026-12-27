@@ -800,9 +800,10 @@ mod tests {
     }
     #[test]
     fn b3_original_c01_raw_source_has_exact_native_live_batch_results_for_all_rows() {
-        let script=include_str!("../tests/fixtures/lib/tests/beta1_determinism_native_wasm_runner.mjs");
+        // v1.6의 이름 규칙으로 옮긴 새 자료다. 옛 자료(760616a2…)는 그대로 둔다.
+        let script=include_str!("../tests/fixtures/lib/tests/beta1_determinism_native_wasm_runner_v16.mjs");
         assert_eq!(hex::encode(Sha256::digest(script.as_bytes())),
-            "760616a2bf4ec740f8d9bf2eb026587e941ce713527736fce979631cc4b5f100");
+            "0a22729d5878e257c72f07217df7c0fdc5fa98dda4047a0f06232c803fdf170d");
         // Extract unchanged DDN bytes, with no test-only source conversion.
         let source=script.split_once("const source=`").unwrap().1.split_once("`;").unwrap().0;
         for reverse in [false,true] {for seed in [7,8] {
@@ -846,7 +847,7 @@ mod tests {
     }
     #[test]
     fn b3_manipulation_finish_matches_batch_and_keeps_pending_outside_result() {
-        let source="(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { (순서=사건목록.순서) 조작단계 보여주기. }. }.";
+        let source="(매마디)마다 { 사건목록 := () 입력사상.사건들. 사건목록마다 { (순서=사건목록.순서) 조작단계 보여주기. }. }.";
         let request=manipulation_request(source);
         let mut session=manipulation::ManipulationSession::new(source,request.binding.clone()).unwrap();
         let mut recording=LiveRecording::for_manipulation(&mut session).unwrap();
@@ -885,14 +886,14 @@ mod tests {
     }
     #[test]
     fn v3_actual_typed_owners_record_and_replay_without_changing_semantic_receipts() {
-        let source="(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { 사건목록.종류 보여주기. }. }.";
+        let source="(매마디)마다 { 사건목록 := () 입력사상.사건들. 사건목록마다 { 사건목록.종류 보여주기. }. }.";
         let request=logical_request(source);
         let (bytes,result)=record_logical(source,&request).unwrap();
         assert!(bytes.starts_with(MAGIC));
         let (_,old)=logical::record_source(source,&request).unwrap();
         assert_eq!(result,old);
         assert_eq!(replay(source,&bytes,ExpectedBinding::Logical(&request.binding)).unwrap(),old);
-        let source="(매마디)마다 { 사건목록 <- () 입력사상.사건들. 사건목록마다 { (순서=사건목록.순서) 조작단계 보여주기. }. }.";
+        let source="(매마디)마다 { 사건목록 := () 입력사상.사건들. 사건목록마다 { (순서=사건목록.순서) 조작단계 보여주기. }. }.";
         let request=manipulation_request(source);
         let (bytes,result)=record_manipulation(source,&request).unwrap();
         let (_,old)=manipulation::record_source(source,&request).unwrap();
@@ -907,7 +908,7 @@ mod tests {
         let next:logical::LogicalRecordRequest=serde_json::from_str(include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/next-input.json")).unwrap();
         assert_eq!(request.binding,next.binding);request.snapshots.extend(next.snapshots);
         let (bytes,result)=record_authored_logical(authored,&request).unwrap();
-        assert_eq!(result["state_hash"],"blake3:6dca4eeaf045be3f201e978f1f6ef5f4058eab16524a0ec91af149bbd1f11566");
+        assert_eq!(result["state_hash"],"blake3:00854e5564283618d3b22feac3a1ac97d9b807965e8376d9246f96ab504deceb");
         assert_eq!(replay_authored_logical(authored,&bytes,&request.binding).unwrap(),result);
     }
     #[test]

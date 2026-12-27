@@ -6,7 +6,8 @@ export function mountWebReleaseNotice({ anchor, version, readEditable }) {
   notice.hidden = true;
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = '새 판이 있어요 → 새로고침';
+  button.dataset.displayKey = 'work.newVersion';
+  button.textContent = uiMessage('work.newVersion');
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   notice.append(button, status);
@@ -48,10 +49,10 @@ export function mountWebReleaseNotice({ anchor, version, readEditable }) {
         }
       }
       if (JSON.stringify(readEditable()) !== JSON.stringify(captured)) {
-        throw new Error('보관하는 동안 편집이 바뀌었습니다. 새로고침을 다시 눌러 주세요.');
+        throw new Error(uiMessage('work.newVersion.changed'));
       }
       if (JSON.stringify(readEditable()) !== JSON.stringify(captured)) {
-        throw new Error('새 판을 여는 동안 편집이 바뀌었습니다. 새로고침을 다시 눌러 주세요.');
+        throw new Error(uiMessage('work.newVersion.changed'));
       }
       if (!captured) {
         location.reload();
@@ -61,7 +62,7 @@ export function mountWebReleaseNotice({ anchor, version, readEditable }) {
       target.searchParams.set('shelf', row.id);
       location.replace(target);
     } catch (error) {
-      const reason = error.message || '원문을 보관하지 못했습니다.';
+      const reason = error.message || uiMessage('work.newVersion.notKept');
       status.textContent = attemptedProfile === 'v1-core-v25-ja-base-r1'
         ? reason + ' · ' + uiMessage('shelf.saveToDevice')
         : reason;

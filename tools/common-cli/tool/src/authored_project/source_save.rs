@@ -428,7 +428,7 @@ mod tests {
     }
     #[test]
     fn r3_1_source_catalog_actual_prepare_recorded_reopen_preserves_ids_and_pesi() {
-        let artifact=project("선택:고름씨 := { $쌍(가로:바른수,세로:바른수). }. 실행:움직씨 := { 자료 <- 선택.$쌍(세로=4,가로=3). 자료에 따라 { 선택.$쌍(가로,세로)이면 { (가로+세로) 보여주기. }. }. }.");
+        let artifact=project("선택:고름씨 := { $쌍(가로:바른수,세로:바른수). }. 실행:움직씨 := { 자료 := 선택.$쌍(세로=4,가로=3). 자료에 따라 { 선택.$쌍(가로,세로)이면 { (가로+세로) 보여주기. }. }. }.");
         assert_eq!(requirements(&serde_json::json!({"artifact_json_utf8":artifact}).to_string()).unwrap(),"true");
         let sealed=prepare(&request(&artifact,"","01",None)).unwrap();
         let first=Source::from_artifact(&sealed).unwrap();
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn r3_1_source_catalog_resealed_kind_mutation_and_missing_catalog_are_refused() {
         use sha2::{Digest,Sha256};
-        let artifact=project("선택:고름씨 := { $값(내용:바른수). }. 실행:움직씨 := { 자료 <- 선택.$값(내용=3). 자료에 따라 { 선택.$값(내용)이면 { 내용 보여주기. }. }. }.");
+        let artifact=project("선택:고름씨 := { $값(내용:바른수). }. 실행:움직씨 := { 자료 := 선택.$값(내용=3). 자료에 따라 { 선택.$값(내용)이면 { 내용 보여주기. }. }. }.");
         let sealed=prepare(&request(&artifact,"","01",None)).unwrap();let first=Source::from_artifact(&sealed).unwrap();
         let source=first.owned().precanon_view();
         let original=first.owned().registration().unwrap().recorded_blobs();
@@ -560,11 +560,11 @@ mod tests {
     }
     #[test]
     fn vc04_workbench_source_candidate_save_update_and_readback_preserve_ids() {
-        let artifact=project("명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { 색 <- #빨강. }.");
+        let artifact=project("명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { 색 := #빨강. }.");
         let sealed=prepare(&request(&artifact,"","01",None)).unwrap();let first=Source::from_artifact(&sealed).unwrap();
         assert_eq!(prepare(&request(&artifact,"01","02",Some(&sealed))).unwrap(),sealed,"unchanged save must not reissue IDs/captures");
         let mut edited=first.owned().project().clone();
-        edited.source_snapshot.files.iter_mut().find(|f|f.path=="main.ddn").unwrap().text="명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { 색 <- #파랑. }.".into();
+        edited.source_snapshot.files.iter_mut().find(|f|f.path=="main.ddn").unwrap().text="명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { 색 := #파랑. }.".into();
         let edited=edited.save().unwrap();let next=prepare(&request(&edited,"01","02",Some(&sealed))).unwrap();let next=Source::from_artifact(&next).unwrap();
         assert_eq!(ids(&first),ids(&next));
         let before=crate::registered_atom_contract::source_binding::Candidate::parse(first.owned().registration().unwrap().descriptor()).unwrap();
@@ -685,7 +685,7 @@ mod first_callable_product_caller_tests {
         assert_eq!(super::super::operate_with_first_callable_context("source_open",&read,&fresh_context).unwrap(),original);
         // Re-resolve and execute the unchanged R8 Japanese source against the
         // reopened actual original. This is explicit library context, not v3.
-        let japanese="#!日本語\n金額 <- (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
+        let japanese="#!日本語\n金額 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
         let owner=std::sync::Arc::new(fresh_context.clone());
         let program=crate::ddn_runtime::DdnProgram::from_first_callable_authored_source(japanese,"利用.ddn",owner.clone()).unwrap();
         let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,
@@ -696,7 +696,7 @@ mod first_callable_product_caller_tests {
         let ddonirang_lang::runtime::Value::Rational(value)=&result.resources["金額"] else{panic!("정확 나눔수 아님")};
         assert_eq!(value.ratio().numer().to_string(),"110");assert_eq!(value.ratio().denom().to_string(),"1");
         assert!(crate::ddn_runtime::DdnProgram::from_first_callable_authored_source(
-            "#!日本語\n金額 <- (金額=(100,1) 有理数) 合計する.\n","利用.ddn",owner).is_err());
+            "#!日本語\n金額 := (金額=(100,1) 有理数) 合計する.\n","利用.ddn",owner).is_err());
         assert!(super::super::operate("source_open",&read).is_err());
         let mut same:serde_json::Value=serde_json::from_str(&request(&original)).unwrap();same["expected_parent_hex"]="03".into();same["revision_hex"]="04".into();same["previous_source_artifact_utf8"]=raw.into();
         assert_eq!(super::super::operate_with_first_callable_context("source_prepare",&same.to_string(),&fresh_context).unwrap(),serde_json::from_str::<serde_json::Value>(&read).unwrap()["artifact_text"].as_str().unwrap());

@@ -792,7 +792,6 @@ struct SymbolValue {
 struct LinkedProject {
     entry_source: Option<Arc<LinkedEntrySource>>,
     original_declarations: Vec<(String,ddonirang_lang::SeedDef)>,
-    requires_registered_nominal_owner: bool,
     symbol_boundary: LocalProjectSymbolBoundary,
     execution_source: String,
     execution_source_map: Vec<LinkedSourceSegment>,
@@ -1175,6 +1174,20 @@ pub fn build_project_symbol_boundary_json(input_json: &str) -> Result<String, Lo
     })?;
     let symbols = build_project_symbol_boundary(source)?;
     Ok(to_canonical_json_line(&symbols))
+}
+
+/// The same boundary for an editor: the names and the module links, without
+/// running the work. It does not replace `build_project_symbol_boundary_json`,
+/// whose bytes carry the values of one run.
+pub fn build_project_symbol_boundary_without_run_json(input_json: &str) -> Result<String, LocalProjectError> {
+    let source: VirtualProjectSource = serde_json::from_str(input_json).map_err(|err| {
+        LocalProjectError::new(
+            "E_VIRTUAL_PROJECT_JSON_INVALID",
+            format!("virtual project JSON을 읽을 수 없습니다: {err}"),
+        )
+    })?;
+    let linked = project_linking::build_linked_project_without_run(source)?;
+    Ok(to_canonical_json_line(&linked.symbol_boundary))
 }
 
 pub fn build_project_gaji_lock_json(input_json: &str) -> Result<String, LocalProjectError> {
@@ -1560,8 +1573,9 @@ fn build_project_graph_inner(
             }
         }
         if !closure.contains(&head) {
-            return Err(LocalProjectError::with_path("E_PROJECT_HEAD_OUTSIDE_SOURCE_CLOSURE", &head,
-                "모듈 머리는 명시한 원문 집합에 포함되어야 합니다"));
+            return Err(LocalProjectError::with_path_span("E_PROJECT_HEAD_OUTSIDE_SOURCE_CLOSURE", &root_path,
+                format!("모듈 {}의 머리 {}는 명시한 원문 집합에 포함되어야 합니다", module.name, head),
+                (module.span.start, module.span.end)));
         }
         closure.sort();
         for path in &closure {
@@ -1586,8 +1600,9 @@ fn build_project_graph_inner(
     let (entry_path, start_definition) = match start {
         Some(start) => {
             let head = module_paths.get(&start.module).ok_or_else(|| {
-                LocalProjectError::with_path("E_PROJECT_START_MODULE_MISSING", &root_path,
-                    "시작 모듈이 모듬에 선언되어 있지 않습니다")
+                LocalProjectError::with_path_span("E_PROJECT_START_MODULE_MISSING", &root_path,
+                    format!("시작 모듈 {}이 모듬에 선언되어 있지 않습니다", start.module),
+                    (start.span.start, start.span.end))
             })?;
             (head.clone(), Some(start.definition))
         }
@@ -1737,7 +1752,6 @@ pub(crate) struct AuthoredPreparation {
     source_map: Vec<LinkedSourceSegment>,
     imported_definitions: BTreeSet<(String,String,String)>,
     pub(crate) original_declarations: Vec<(String,ddonirang_lang::SeedDef)>,
-    pub(crate) requires_registered_nominal_owner:bool,
 }
 
 impl AuthoredPreparation {
@@ -1857,7 +1871,7 @@ impl AuthoredPreparation {
             Self { source:linked.execution_source, linked_entry_source: linked.entry_source,
             target_path:linked.symbol_boundary.entry_path,
             start_definition:linked.start_definition,source_map:linked.execution_source_map,imported_definitions,
-                original_declarations:linked.original_declarations,requires_registered_nominal_owner:linked.requires_registered_nominal_owner }
+                original_declarations:linked.original_declarations }
     }
 }
 
@@ -2115,10 +2129,26 @@ pub(crate) fn parse_unlinked_work_module(
 ) -> Result<ddonirang_lang::CanonProgram, ddonirang_lang::ParseError> {
     parse_unlinked_work_module_selected(source,path,None)
 }
-fn parse_unlinked_work_module_selected(source:&str,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ddonirang_lang::CanonProgram,ddonirang_lang::ParseError>{
-    parse_unlinked_work_module_with_headers(source,path,j1,&[])
+/// 고름씨 that the other sources of one module declare. A source that does not
+/// read here is reported where it is parsed itself. `own` is the source being
+/// parsed: the import header with the aliases the others use may stand there.
+pub(crate) fn module_sum_headers<'a>(own: &str, sources: impl Iterator<Item = &'a str>) -> ddonirang_lang::ModuleHeaders {
+    let mut headers = ddonirang_lang::ModuleHeaders::default();
+    let sources = sources.collect::<Vec<_>>();
+    headers.schemas.extend(ddonirang_lang::Parser::discover_import_aliases(own));
+    headers.schemas.extend(sources.iter().flat_map(|source| ddonirang_lang::Parser::discover_import_aliases(source)));
+    for source in sources {
+        if let Some(found) = (source.contains("고름씨") || source.contains("채비")).then(|| ddonirang_lang::Parser::discover_module_headers(source, &headers.schemas).ok()).flatten() {
+            headers.sums.extend(found.sums);
+            headers.setup_names.extend(found.setup_names);
+        }
+    }
+    headers
 }
-fn parse_unlinked_work_module_with_headers(source:&str,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>,headers:&[String])->Result<ddonirang_lang::CanonProgram,ddonirang_lang::ParseError>{
+fn parse_unlinked_work_module_selected(source:&str,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ddonirang_lang::CanonProgram,ddonirang_lang::ParseError>{
+    parse_unlinked_work_module_with_headers(source,path,j1,&Default::default())
+}
+pub(crate) fn parse_unlinked_work_module_with_headers(source:&str,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>,headers:&ddonirang_lang::ModuleHeaders)->Result<ddonirang_lang::CanonProgram,ddonirang_lang::ParseError>{
     if let Some(profile)=j1{return ddonirang_lang::Parser::parse_unlinked_j1_module(source,path,profile);}
 
     let (mut lexer, _) = Lexer::with_korean_source_header(source).map_err(|error| ddonirang_lang::ParseError {
@@ -2191,18 +2221,27 @@ pub(crate) fn resolve_work_project_module_directives(
 pub(crate) fn resolve_work_project_module_directives_with_j1_profile(source:&VirtualProjectSource,path:&str,profile:ddonirang_lang::ddl::CheckedJ1Profile)->Result<ProjectModuleDirectives,LocalProjectError>{
     resolve_work_project_module_directives_selected(source,path,Some(profile))
 }
-fn module_schema_headers(source:&VirtualProjectSource,graph:&LocalProjectGraph,module:&str,paths:&[String],j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<Vec<String>,LocalProjectError>{
-    let mut headers=BTreeSet::new();
-    if j1.is_some()||is_model_recipe_dependency(source,graph,module)?{return Ok(Vec::new());}
+fn module_headers(source:&VirtualProjectSource,graph:&LocalProjectGraph,module:&str,paths:&[String],j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ddonirang_lang::ModuleHeaders,LocalProjectError>{
+    let mut headers=ddonirang_lang::ModuleHeaders::default();
+    if j1.is_some()||is_model_recipe_dependency(source,graph,module)?{return Ok(headers);}
+    // 씨 자리와 고름씨 갈래에서 `별칭.이름`을 읽게 하는 데만 쓴다. 그 이름이 드러난 것인지는 잇는 곳이 본다.
+    let mut aliases=std::collections::HashSet::new();
+    for file in &source.files{
+        if paths.contains(&normalize_project_path(&file.path)?){aliases.extend(ddonirang_lang::Parser::discover_import_aliases(&file.utf8_text));}
+    }
+    headers.schemas.extend(aliases.iter().cloned());
     for file in &source.files{
         let path=normalize_project_path(&file.path)?;
         if !paths.contains(&path){continue;}
         let masked=source_resolution::mask_project_module_metadata(&file.utf8_text, &path)?;
         if masked.trim().is_empty()||ddonirang_lang::has_model_surface(&masked){continue;}
-        headers.extend(ddonirang_lang::Parser::discover_schema_header_names(&masked).map_err(|e|
-            LocalProjectError::with_path_span("E_PROJECT_MODULE_PARSE",&path,e.message,(e.span.start,e.span.end)))?);
+        let found=ddonirang_lang::Parser::discover_module_headers(&masked,&aliases).map_err(|e|
+            LocalProjectError::with_path_span("E_PROJECT_MODULE_PARSE",&path,e.message,(e.span.start,e.span.end)))?;
+        headers.schemas.extend(found.schemas);
+        headers.sums.extend(found.sums);
+        headers.setup_names.extend(found.setup_names);
     }
-    Ok(headers.into_iter().collect())
+    Ok(headers)
 }
 fn resolve_work_project_module_directives_selected(source:&VirtualProjectSource,path:&str,j1:Option<ddonirang_lang::ddl::CheckedJ1Profile>)->Result<ProjectModuleDirectives,LocalProjectError>{
     let graph = build_project_graph_selected(source.clone(),j1)?;
@@ -2222,7 +2261,15 @@ fn resolve_work_project_module_directives_in_graph(
     let texts = source.files.iter().map(|file| Ok((normalize_project_path(&file.path)?, &file.utf8_text)))
         .collect::<Result<BTreeMap<_, _>, LocalProjectError>>()?;
     let mut definitions = BTreeSet::new();
-    let headers=module_schema_headers(source,&graph,module,closure,j1)?;
+    // RD-527: both directives belong to the module head. Dropping one written elsewhere would hide it.
+    let head_path = &graph.module_paths[module];
+    for source_path in closure.iter().filter(|source_path| *source_path != head_path) {
+        if let Some((name, span)) = source_resolution::first_module_directive(texts[source_path], j1) {
+            return Err(LocalProjectError::with_path_span("E_MODULE_DIRECTIVE_OUTSIDE_HEAD", source_path,
+                format!("`{name}`은 모듬의 머리 파일에만 적습니다. `{head_path}`에 적으세요"), span));
+        }
+    }
+    let headers=module_headers(source,&graph,module,closure,j1)?;
     for source_path in closure {
         let masked = if j1.is_some(){texts[source_path].to_string()}else{source_resolution::mask_project_module_metadata(texts[source_path], source_path)?};
         if masked.trim().is_empty() { continue; }
@@ -2270,7 +2317,7 @@ fn resolve_work_project_module_directives_in_graph(
             }
         }
         for statement in program.root_stmts {
-            if let Stmt::Definition { name, .. } | Stmt::DerivedBinding {name,..} = statement { definitions.insert(name); }
+            if let Stmt::Definition { name, .. } | Stmt::SumDefinition { name, .. } | Stmt::DerivedBinding {name,..} = statement { definitions.insert(name); }
             else if let Stmt::DeclBlock { items, .. } = statement {
                 definitions.extend(items.into_iter().map(|item| item.name));
             }
@@ -2466,7 +2513,7 @@ fn current_module_directives(
                 TopLevelItem::SeedDef(seed) => seed.canonical_name.clone(),
             })
             .chain(program.root_stmts.iter().filter_map(|stmt| match stmt {
-                Stmt::Definition { name, .. } => Some(name.clone()),
+                Stmt::Definition { name, .. } | Stmt::SumDefinition { name, .. } => Some(name.clone()),
                 // Binding/rebinding is not a new exported definition.
                 _ => None,
             }))

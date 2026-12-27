@@ -258,7 +258,7 @@ fn parse_directive_tokens(source:&str,tokens:&[Token],context:&ModuleDirectiveCo
                 if imports.replace(directive).is_some() {
                     return Err(cursor.error(
                         "E_RD457_IMPORT_DUPLICATE",
-                        "쓰임 directive는 module당 하나만 허용됩니다",
+                        "`쓰임`은 한 모듬에 한 번만 적습니다. 여러 모듬은 `(ㄱ=가, ㄴ=나) 쓰임.`처럼 한 괄호에 적으세요",
                     ));
                 }
             }
@@ -266,8 +266,23 @@ fn parse_directive_tokens(source:&str,tokens:&[Token],context:&ModuleDirectiveCo
                 if exports.replace(directive).is_some() {
                     return Err(cursor.error(
                         "E_RD457_EXPORT_DUPLICATE",
-                        "드러냄 directive는 module당 하나만 허용됩니다",
+                        "`드러냄`은 한 모듬에 한 번만 적습니다. 여러 이름은 `(가=가, 나=나) 드러냄.`처럼 한 괄호에 적으세요",
                     ));
+                }
+            }
+        }
+    }
+
+    // 들인 이름을 다시 드러낼 때의 별칭은 같은 머리의 `쓰임`이 정한 것이어야 한다.
+    if let Some(directive) = &exports {
+        let known = |alias: &str| imports.iter().flat_map(|import: &ModuleDirective| &import.entries)
+            .any(|entry| entry.local_name == alias);
+        for entry in &directive.entries {
+            if context.public_definition_targets.contains(&entry.target) { continue; }
+            if let Some((alias, _)) = entry.target.split_once('.') {
+                if !known(alias) {
+                    return Err(ParseError { span: directive.span, message: format!(
+                        "E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN: `{}`에서 `{alias}`는 이 머리의 `쓰임`이 정한 이름이 아닙니다", entry.target) });
                 }
             }
         }
@@ -589,11 +604,24 @@ impl<'a> DirectiveCursor<'a> {
                 "E_RD457_ENTRY_TARGET",
                 "항목 target은 existing identifier 또는 source reference여야 합니다",
             )?;
-            let target = match target_token.kind {
+            let named = matches!(target_token.kind, TokenKind::Ident(_));
+            let mut target = match target_token.kind {
                 TokenKind::Ident(value) | TokenKind::StringLit(value) => value,
                 _ => unreachable!(),
             };
-            entries.push((ModuleDirectiveEntry { local_name, target }, local.span));
+            let qualified = named && matches!(self.current().kind, TokenKind::Dot);
+            if qualified {
+                self.advance();
+                let name = self.expect(
+                    |kind| matches!(kind, TokenKind::Ident(_)),
+                    "E_RD457_ENTRY_TARGET",
+                    "`별칭.이름`의 이름이 필요합니다",
+                )?;
+                if let TokenKind::Ident(name) = name.kind {
+                    target = format!("{target}.{name}");
+                }
+            }
+            entries.push((ModuleDirectiveEntry { local_name, target }, local.span, qualified));
             }
             if matches!(self.current().kind, TokenKind::Comma) {
                 self.advance();
@@ -644,13 +672,15 @@ impl<'a> DirectiveCursor<'a> {
             ModuleDirectiveKind::Export => &context.public_definition_targets,
         };
         let mut export_names = BTreeSet::new();
-        for (entry, name_span) in &entries {
+        for (entry, name_span, qualified) in &entries {
             if kind == ModuleDirectiveKind::Export && !export_names.insert(&entry.local_name) {
                 return Err(ParseError {
                     span: Span::new(name_span.start, name_span.end),
                     message: "E_RD457_EXPORT_DUPLICATE: 드러냄 이름이 중복됩니다".into(),
                 });
             }
+            // RD-473: 들인 이름은 `별칭.이름`으로 다시 드러낸다. 별칭은 머리를 다 읽은 뒤에 본다.
+            if *qualified && kind == ModuleDirectiveKind::Export { continue; }
             if !registry.contains(&entry.target) {
                 let code = match kind {
                     ModuleDirectiveKind::Import => "E_RD457_IMPORT_TARGET_UNKNOWN",
@@ -664,7 +694,7 @@ impl<'a> DirectiveCursor<'a> {
         }
         Ok(ModuleDirective {
             kind,
-            entries: entries.into_iter().map(|(entry, _)| entry).collect(),
+            entries: entries.into_iter().map(|(entry, _, _)| entry).collect(),
             translation,
             span: Span::new(start, end),
         })

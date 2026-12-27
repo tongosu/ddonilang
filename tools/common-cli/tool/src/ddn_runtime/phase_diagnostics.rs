@@ -50,6 +50,7 @@ impl Collector<'_> {
                         && b.ordinal_pin == "B1.PIN.INPUT_PHASE.ORDINAL.R1");
                 if admitted { Domain::Phase } else { invalidate(env); Domain::Unknown }
             }
+            ExprKind::Choice { condition, then_value, else_value } => { self.expression(condition, env); self.expression(then_value, env); self.expression(else_value, env); Domain::Unknown }
             ExprKind::Infix { left, op, right } => {
                 let a = self.expression(left, env);
                 let b = self.expression(right, env);

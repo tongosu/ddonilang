@@ -701,6 +701,30 @@ pub fn canonicalize(program: &mut CanonProgram) -> Result<CanonicalizeReport, Pa
 }
 
 const W_SPLIT_ARROW: &str = "W_SPLIT_ARROW";
+const W_CONDITION_CHAIN_OPEN: &str = "W_CONDITION_CHAIN_OPEN";
+const W_LAW_STATED_ONLY: &str = "W_LAW_STATED_ONLY";
+
+/// `(…)이면 … 아니면 (…)이면 …` whose last condition has no `아니면`. Every
+/// link of one chain reaches the same last condition, so it is reported once.
+fn lint_open_condition_chain(mut rest: Option<&Body>, warnings: &mut Vec<LintWarning>) {
+    while let Some([Stmt::If { condition, else_body, else_is_chain, .. }]) = rest.map(|body| body.stmts.as_slice()) {
+        if *else_is_chain {
+            rest = else_body.as_ref();
+            continue;
+        }
+        let span = condition.span;
+        if else_body.is_none()
+            && !warnings.iter().any(|warning| warning.code == W_CONDITION_CHAIN_OPEN && warning.span == span)
+        {
+            warnings.push(LintWarning {
+                code: W_CONDITION_CHAIN_OPEN,
+                span,
+                message: "이어진 조건에 마지막 `아니면`이 없습니다. 어느 조건에도 맞지 않으면 아무 일도 하지 않습니다. 그래도 되면 끝에 `아니면 { }`을 적으세요.".to_string(),
+            });
+        }
+        return;
+    }
+}
 
 /// `이름 < - 5.` or `이름 < -5.`: the comparison starts the statement and a
 /// spaced `-` follows its `<`. Only the authored text shows the spacing.
@@ -986,8 +1010,12 @@ fn canonicalize_stmt(
             condition,
             then_body,
             else_body,
+            else_is_chain,
             ..
         } => {
+            if *else_is_chain {
+                lint_open_condition_chain(else_body.as_ref(), warnings);
+            }
             canonicalize_expr(condition, signatures, warnings)?;
             canonicalize_body(then_body, signatures, warnings)?;
             if let Some(body) = else_body {
@@ -1058,6 +1086,12 @@ fn canonicalize_stmt(
             canonicalize_ident(variable, *span, warnings)?;
             canonicalize_type_ref(domain, *span, warnings, signatures)?;
             canonicalize_body(body, signatures, warnings)?;
+            // A law is stated, never judged: the run passes it by. Say so where it stands.
+            warnings.push(LintWarning {
+                code: W_LAW_STATED_ONLY,
+                span: *span,
+                message: "이 법칙은 적기만 했습니다. 맞는지 살피지 않았습니다.".to_string(),
+            });
         }
         Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}
         Stmt::Contract {
@@ -1145,6 +1179,7 @@ fn canonicalize_expr(
             canonicalize_expr(target, signatures, warnings)?;
             canonicalize_expr(index, signatures, warnings)?;
         }
+        ExprKind::Choice { condition, then_value, else_value } => { canonicalize_expr(condition, signatures, warnings)?; canonicalize_expr(then_value, signatures, warnings)?; canonicalize_expr(else_value, signatures, warnings)?; }
         ExprKind::Infix { left, right, .. } => {
             canonicalize_expr(left, signatures, warnings)?;
             canonicalize_expr(right, signatures, warnings)?;
@@ -1670,6 +1705,7 @@ fn lint_tailless_expr(
         ExprKind::FieldAccess { target, .. } => {
             lint_tailless_expr(target, context, warnings)
         }
+        ExprKind::Choice { condition, then_value, else_value } => { lint_tailless_expr(condition, context, warnings); lint_tailless_expr(then_value, context, warnings); lint_tailless_expr(else_value, context, warnings); }
         ExprKind::Infix { left, right, .. } => {
             lint_tailless_expr(left, context, warnings);
             lint_tailless_expr(right, context, warnings);

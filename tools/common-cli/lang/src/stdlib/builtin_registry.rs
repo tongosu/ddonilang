@@ -41,6 +41,10 @@ register_builtins! {
     FACTORIZED = "factorized" => 곱수;
     FIXED64 = "fixed64" => 셈수;
     FRAC = "frac" => 나눔수;
+    CSV_읽기 = "csv.읽기" => 씨에스브이_읽기;
+    CSV_쓰기 = "csv.쓰기" => 씨에스브이_쓰기;
+    JSON_읽기 = "json.읽기" => 제이슨_읽기;
+    JSON_쓰기 = "json.쓰기" => 제이슨_쓰기;
     INT = "int" => 바른수;
     INT64 = "int64" => 바른수;
     MAX = "최댓값";

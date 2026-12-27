@@ -173,6 +173,49 @@ impl Parser {
         names
     }
 
+    /// Names that a `채비` outside every body declares. Every item there starts
+    /// with its name, so `이름:` is enough whatever its type spelling is.
+    pub(super) fn scan_setup_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        if self.source_epoch != SourceEpoch::V25 { return names; }
+        let (mut depth, mut parens, mut setup) = (0usize, 0usize, false);
+        for (index, token) in self.tokens.iter().enumerate() {
+            let before = |back: usize| index.checked_sub(back).map(|at| &self.tokens[at]);
+            match &token.kind {
+                TokenKind::LBrace => {
+                    if depth == 0 {
+                        let head = if before(1).is_some_and(|token| matches!(token.kind, TokenKind::Colon)) { 2 } else { 1 };
+                        setup = before(head).is_some_and(|token|
+                            matches!(token.kind, TokenKind::Ident(_)) && token.raw == "채비");
+                    }
+                    depth += 1;
+                }
+                TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 { setup = false; }
+                }
+                TokenKind::LParen | TokenKind::LBracket => parens += 1,
+                TokenKind::RParen | TokenKind::RBracket => parens = parens.saturating_sub(1),
+                TokenKind::Ident(_) if setup && depth == 1 && parens == 0
+                    && before(1).is_some_and(|token| matches!(token.kind, TokenKind::LBrace | TokenKind::Dot)) => {
+                    let (mut next, mut end) = (index + 1, token.span.end);
+                    if let Some(suffix) = self.tokens.get(next).filter(|suffix|
+                        matches!(suffix.kind, TokenKind::Josa(_)) && suffix.span.start == end) {
+                        end = suffix.span.end;
+                        next += 1;
+                    }
+                    if self.binds_value(next) || self.tokens.get(next).is_some_and(|token| matches!(token.kind, TokenKind::Colon)) {
+                        if let Some(raw) = self.source.get(token.span.start..end) {
+                            names.insert(raw.nfc().collect());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
     fn binds_value(&self, mut next: usize) -> bool {
         let kind = |at: usize| self.tokens.get(at).map(|token| &token.kind);
         if matches!(kind(next), Some(TokenKind::Colon)) {
@@ -194,7 +237,11 @@ impl Parser {
     /// names, so such a name is a possible reading there too.
     pub(super) fn name_may_be_bound(&self, name: &str) -> bool {
         self.pattern_name_is_bound(name)
-            || ((self.hook_depth > 0 || !self.seed_kind_stack.is_empty()) && self.program_names.contains(name))
+            || (self.runs_after_reading() && self.program_names.contains(name))
+    }
+
+    pub(super) fn runs_after_reading(&self) -> bool {
+        self.hook_depth > 0 || !self.seed_kind_stack.is_empty()
     }
 
     fn attached_name_type(&self, name: &str) -> TypeEvidence {
@@ -438,6 +485,19 @@ impl Parser {
         };
         let signatures = HashMap::from([(callable.to_owned(), projection.params.clone())]);
         self.resolve_attached_arguments(args, call, span, callable, &signatures)
+    }
+
+    /// `이전표적 읽기` with both `이전` and `이전표적` in scope is cut into a name
+    /// and a particle. A call with one plain slot takes no particle, so say how
+    /// to keep the whole name together instead of refusing the slot.
+    pub(super) fn whole_name_read_as_particle(&self, args: &[ArgBinding], callable: &str) -> Option<ParseError> {
+        let [arg] = args else { return None };
+        let particle = arg.josa.as_deref()?;
+        let captured = self.attached_names.get(&arg.expr.span.start)?;
+        let whole = &captured.alternatives.iter().find(|entry| entry.particle.is_none())?.name;
+        let short = whole.strip_suffix(particle)?;
+        Some(ParseError { span: captured.span, message: format!(
+            "E_PARTICLE_NAME_AMBIGUOUS: `{whole}` 이름이 `{short}` 이름 뒤에 `{particle}` 받는자리를 붙인 것으로도 읽힙니다. `({whole}) {callable}`처럼 이름을 소괄호로 감싸세요") })
     }
 
     pub(super) fn resolve_attached_arguments(

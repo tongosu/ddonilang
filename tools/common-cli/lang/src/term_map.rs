@@ -136,5 +136,5 @@ pub fn is_reserved_word(term: &str) -> bool {
 /// V25 system roles are recognized by their actual grammar productions.
 /// Their ordinary identifier spelling must remain available in both dialects.
 pub fn is_v25_reserved_word(term: &str) -> bool {
-    is_reserved_word(term) && !matches!(term, "임자" | "누리" | "지킴이" | "거울" | "쓸감" | "고침" | "고장" | "진단말")
+    is_reserved_word(term) && !matches!(term, "임자" | "누리" | "지킴이" | "거울" | "쓸감" | "고침" | "고장" | "진단말" | "샘")
 }

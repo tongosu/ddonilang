@@ -136,6 +136,9 @@ pub struct OriginMap {
     /// Rebuilt by the common parser, never a saved identity or binding authority.
     pub(crate) authored_pin_label_spans: HashMap<NodeId,Span>,
     pub(crate) authored_particle_spans: HashMap<NodeId,Span>,
+    /// 새 것 69: promises written `먼저 (조건) 아니면 물림.`. Only the spelling
+    /// to write back; the statement means what the braced one means.
+    pub(crate) first_promises: std::collections::HashSet<NodeId>,
     pub(crate) lexical_names: Option<crate::name_resolution::NameResolutionFacts>,
     /// 원문에 처음 나오는 없는 씨 이름과 안내. 실행 준비가 거부한다.
     /// 씨를 등록하는 길은 자기 검사를 따로 가진다.
@@ -150,6 +153,8 @@ pub struct OriginMap {
     /// Configuration statements are excluded from execution, but remain source
     /// inputs when the user asks for reparseable canonical text.
     pub authored_metadata_blocks: Vec<Span>,
+    /// 정의에 붙은 도움말. 다시 읽을 글에만 남고 실행의 재료에는 들지 않는다.
+    pub definition_help: HashMap<NodeId, crate::help_block::HelpBlock>,
     /// Canonical presentation of a checked RD-512 island, separate from
     /// the executable observation statements it lowers to.
     pub(crate) checked_structure_source: Option<String>,
@@ -296,30 +301,44 @@ pub struct ProofEvidenceBinding {
 impl SeedDef {
     /// RD714 first Korean convention: a source-owned finite expansion, not
     /// a guessed suffix lookup or a newly issued definition identity.
-    /// Explicit full-form sets keep their fixed predecessor convention.
+    /// RD-714: the braces supply stems, never complete call forms.
     pub fn rd714_first_call_forms(&self) -> Vec<String> {
-        if !self.alternate_forms.is_empty()
-            || !matches!(self.seed_kind, SeedKind::Semssi | SeedKind::Umjikssi) {
+        if !matches!(self.seed_kind, SeedKind::Semssi | SeedKind::Umjikssi | SeedKind::ValueFunc) {
             return Vec::new();
         }
-        Self::rd714_generated_forms(&self.canonical_name)
+        self.call_forms_ending("기")
     }
 
-    pub(crate) fn rd714_generated_forms(canonical_name: &str) -> Vec<String> {
-        let mut bases = vec![canonical_name];
-        if let Some(base) = canonical_name.strip_suffix('다').filter(|base| !base.is_empty()) {
-            bases.push(base);
+    /// 연구82 §3: the registered endings of this edition. The parser reads the same list.
+    pub const CALL_TAILS: [&'static str; 4] = ["기", "고", "면", "면서"];
+
+    /// 연구82 §3-1: a name ending in `다` drops it; any other name takes one `하` unless it already ends in it.
+    pub(crate) fn rd714_call_base(name: &str) -> String {
+        match name.strip_suffix('다').filter(|base| !base.is_empty()) {
+            Some(base) => base.to_string(),
+            None if name.ends_with('하') || name.ends_with('다') => name.to_string(),
+            None => format!("{name}하"),
         }
-        let mut forms = Vec::new();
-        // The exact first convention has E_first={기}; other endings remain
-        // under their existing contracts rather than being inferred here.
-        for base in bases {
-            for joining in ["", "하"] {
-                let form = format!("{base}{joining}기");
-                if !forms.contains(&form) { forms.push(form); }
-            }
+    }
+
+    pub fn rd714_generated_forms(name: &str) -> Vec<String> {
+        vec![format!("{}기", Self::rd714_call_base(name))]
+    }
+
+    /// 연구82 §3-1·2: the base of the name and every explicit stem take the ending as written.
+    fn call_forms_ending(&self, tail: &str) -> Vec<String> {
+        let mut forms = vec![format!("{}{tail}", Self::rd714_call_base(&self.canonical_name))];
+        for stem in &self.alternate_forms {
+            let form = format!("{stem}{tail}");
+            if !forms.contains(&form) { forms.push(form); }
         }
         forms
+    }
+
+    /// The registered spelling to offer when `spelling` put an ending straight on the name (`두배고`, `돕다고`).
+    pub fn registered_form_for(&self, spelling: &str) -> Option<String> {
+        let tail = spelling.strip_prefix(self.canonical_name.as_str())?;
+        Self::CALL_TAILS.contains(&tail).then(|| format!("{}{tail}", Self::rd714_call_base(&self.canonical_name)))
     }
 
     /// Authored top-level setup relocated by the parser into the tick seed.
@@ -336,24 +355,30 @@ impl SeedDef {
         synthetic || span.start < self.span.start || span.end > self.span.end
     }
 
+    /// RD-714의 `하기` 꼴은 등록된 철자 그대로 연결한다.
+    /// 바꾸기 전의 원문을 보는 쪽만 쓴다. 부르는 꼴을 스스로 적은 정의에는 없다.
+    pub fn hagi_call_form(&self) -> Option<String> {
+        if matches!(self.seed_kind, SeedKind::Schema(_)) || !self.alternate_forms.is_empty() {
+            return None;
+        }
+        self.rd714_first_call_forms().into_iter().find(|form| form.ends_with("하기"))
+    }
+
     /// Exact source spellings admitted for calls.
     ///
-    /// A definition without an explicit set preserves the predecessor Korean
-    /// call tails. Once an explicit set is authored, that set is closed:
-    /// neither the preferred spelling nor an alternate gains a hidden tail.
+    /// Only the registered first ending is added to explicit stems.
     pub fn callable_surface_names(&self) -> Vec<String> {
         if matches!(self.seed_kind, SeedKind::Schema(_)) {
             return Vec::new();
         }
-        const CALL_TAILS: [&str; 4] = ["기", "고", "면", "면서"];
         let mut surfaces = vec![self.canonical_name.clone()];
-        if self.alternate_forms.is_empty() {
-            surfaces.extend(CALL_TAILS.map(|tail| format!("{}{}", self.canonical_name, tail)));
-            for form in self.rd714_first_call_forms() {
+        if !matches!(self.seed_kind, SeedKind::Semssi | SeedKind::Umjikssi | SeedKind::ValueFunc) {
+            return surfaces;
+        }
+        for tail in Self::CALL_TAILS {
+            for form in self.call_forms_ending(tail) {
                 if !surfaces.contains(&form) { surfaces.push(form); }
             }
-        } else {
-            surfaces.extend(self.alternate_forms.iter().cloned());
         }
         surfaces
     }
@@ -572,6 +597,10 @@ pub enum TryMode {
     Probe,
     Recovery { cause_span: Option<Span> },
 }
+
+/// Start of the names that hold the sources of a several-axis loop. `#` cannot
+/// be part of a written name, so no source text collides with them.
+pub const JOINED_AXIS_SOURCE: &str = "축#";
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
@@ -991,6 +1020,12 @@ pub enum ExprKind {
         at: AtSuffix,
     },
     Thunk(Body),
+    /// 연구92: `(조건)이면 값식1 아니면 값식2`. Only the chosen side is evaluated.
+    Choice {
+        condition: Box<Expr>,
+        then_value: Box<Expr>,
+        else_value: Box<Expr>,
+    },
     Eval {
         thunk: Box<Expr>,
         mode: ThunkEvalMode,

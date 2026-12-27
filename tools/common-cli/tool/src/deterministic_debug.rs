@@ -1282,31 +1282,60 @@ pub fn build_public_observation_table_projection(
     Ok(seal_public_observation_table_projection(result.into_parent_value()))
 }
 
-fn observation_map(frame: &JsonValue) -> BTreeMap<String, OwnedJson> {
-    frame
-        .get("public_observations")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            observation_identity_key(row)
-                .ok()
-                .map(|identity| (identity, OwnedJson::clone_from_value(row)))
-        })
-        .collect()
+type ObservationMap = BTreeMap<String, Vec<OwnedJson>>;
+
+fn observation_map(frame: &JsonValue) -> Result<ObservationMap, String> {
+    let mut observations = ObservationMap::new();
+    for row in frame.get("public_observations").and_then(JsonValue::as_array).into_iter().flatten() {
+        observations.entry(observation_identity_key(row)?)
+            .or_default()
+            .push(OwnedJson::clone_from_value(row));
+    }
+    Ok(observations)
+}
+
+fn check_debug_keys(obj: &Map<String, JsonValue>, allowed: &[&str]) -> Result<(), String> {
+    if let Some(key) = obj.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("E_DEBUG_UNKNOWN_FIELD: 지원하지 않는 칸 {key}"));
+    }
+    Ok(())
+}
+
+fn check_debug_frame(frame: &JsonValue) -> Result<(), String> {
+    let obj = frame.as_object().ok_or("E_DEBUG_FRAME_BAD_ROW: frame은 object여야 합니다")?;
+    check_debug_keys(obj, &[
+        "run_id", "source_identity", "revision_identity", "lock_identity",
+        "committed_madi", "madi", "tick_id", "state_hash", "input_snapshot", "input",
+        "public_observations", "public_observation_statuses", "checkpoint", "retention",
+    ])?;
+    require_text(obj, "run_id")?;
+    Ok(())
 }
 
 pub fn diff_committed_frames(a: &JsonValue, b: &JsonValue) -> Result<JsonValue, String> {
+    check_debug_frame(a)?;
+    check_debug_frame(b)?;
     let inherited = Map::new();
     let a = canonical_frame(a, &inherited)?;
     let b = canonical_frame(b, &inherited)?;
-    let a_map = observation_map(&a);
-    let b_map = observation_map(&b);
-    let ids: BTreeSet<String> = a_map.keys().chain(b_map.keys()).cloned().collect();
+    if a["committed_madi"].as_u64() > b["committed_madi"].as_u64() {
+        return Err("E_DEBUG_MADI_ORDER: 마디가 거꾸로 되어 있습니다".to_string());
+    }
+    let a_map = observation_map(&a)?;
+    let b_map = observation_map(&b)?;
     let mut changes = Vec::new();
-    for identity_key in ids {
-        let before = a_map.get(&identity_key);
-        let after = b_map.get(&identity_key);
+    let mut seen = BTreeMap::<String, usize>::new();
+    for row in a["public_observations"].as_array().into_iter().flatten()
+        .chain(b["public_observations"].as_array().into_iter().flatten())
+    {
+        let identity = observation_identity_key(row)?;
+        let index = seen.entry(identity.clone()).or_default();
+        let before = a_map.get(&identity).and_then(|rows| rows.get(*index));
+        let after = b_map.get(&identity).and_then(|rows| rows.get(*index));
+        if before.is_none() && after.is_none() {
+            continue;
+        }
+        *index += 1;
         let kind = match (before, after) {
             (None, Some(_)) => "added",
             (Some(_), None) => "removed",
@@ -1374,6 +1403,16 @@ fn validate_plan(
     let run_id = require_text(obj, "run_id")?;
     let source_identity = require_text(obj, "source_identity")?;
     let revision_identity = require_text(obj, "revision_identity")?;
+    check_debug_keys(obj, &[
+        "schema", "run_id", "source_identity", "revision_identity", "lock_identity",
+        "source_bytes_sha256", "combine", "conditions",
+    ])?;
+    if obj.contains_key("schema") && text(obj.get("schema")) != DEBUG_PLAN_SCHEMA {
+        return Err("E_DEBUG_PLAN_SCHEMA: 지원하지 않는 계획 형식입니다".to_string());
+    }
+    if obj.contains_key("combine") && text(obj.get("combine")) != "OR" {
+        return Err("E_DEBUG_PLAN_COMBINE: OR만 지원합니다".to_string());
+    }
     let source_bytes_sha256 = require_text(obj, "source_bytes_sha256")?;
     if let Some(actual) = actual_source_sha256 {
         if source_bytes_sha256 != actual {
@@ -1395,6 +1434,11 @@ fn validate_plan(
         let row = condition.as_object().ok_or_else(|| {
             "E_DEBUG_CONDITION_BAD_ROW: condition은 object여야 합니다".to_string()
         })?;
+        if row.contains_key("declaration_index")
+            && row.get("declaration_index").and_then(JsonValue::as_u64) != Some(index as u64)
+        {
+            return Err("E_DEBUG_CONDITION_INDEX: 조건 순서가 다릅니다".to_string());
+        }
         let condition_id = require_text(row, "condition_id")?;
         if !condition_ids.insert(condition_id.clone()) {
             return Err(format!("E_DEBUG_CONDITION_ID_DUPLICATE: {condition_id}"));
@@ -1402,6 +1446,7 @@ fn validate_plan(
         let kind = require_text(row, "kind")?;
         match kind.as_str() {
             "exact_madi" => {
+                check_debug_keys(row, &["condition_id", "kind", "declaration_index", "madi"])?;
                 let madi = row.get("madi").and_then(JsonValue::as_u64).ok_or_else(|| {
                     "E_DEBUG_CONDITION_MADI_MISSING: exact_madi에는 madi가 필요합니다".to_string()
                 })?;
@@ -1412,12 +1457,14 @@ fn validate_plan(
                     .get("binding")
                     .and_then(JsonValue::as_object)
                     .ok_or_else(|| "E_DEBUG_CONDITION_BINDING_MISSING: observation_changed에는 binding이 필요합니다".to_string())?;
+                check_debug_keys(row, &["condition_id", "kind", "declaration_index", "binding"])?;
                 if binding.contains_key("observation_id") {
                     return Err(
                         "E_BOIM_SYNTHETIC_ID_REMOVED: debug binding은 DDN 이름과 source_ref를 사용합니다"
                             .to_string(),
                     );
                 }
+                check_debug_keys(binding, &["name", "dtype", "unit", "source_ref"])?;
                 for key in ["name", "dtype", "source_ref"] {
                     require_text(binding, key)?;
                 }
@@ -1453,7 +1500,8 @@ fn validate_plan(
 pub struct DebugEvaluator {
     plan: JsonValue,
     plan_hash: String,
-    previous: BTreeMap<String, OwnedJson>,
+    previous: ObservationMap,
+    previous_madi: Option<u64>,
 }
 
 impl DebugEvaluator {
@@ -1463,6 +1511,7 @@ impl DebugEvaluator {
             plan: normalized.get("plan").cloned().unwrap_or(JsonValue::Null),
             plan_hash: text(normalized.get("plan_hash")),
             previous: BTreeMap::new(),
+            previous_madi: None,
         })
     }
 
@@ -1472,9 +1521,11 @@ impl DebugEvaluator {
 
     pub fn reset_history(&mut self) {
         self.previous.clear();
+        self.previous_madi = None;
     }
 
     pub fn evaluate_frame(&mut self, frame: &JsonValue) -> Result<JsonValue, String> {
+        check_debug_frame(frame)?;
         let inherited = self.plan.as_object().cloned().unwrap_or_default();
         let frame = canonical_frame(frame, &inherited)?;
         for key in ["run_id", "source_identity", "revision_identity"] {
@@ -1486,7 +1537,10 @@ impl DebugEvaluator {
             .get("committed_madi")
             .and_then(JsonValue::as_u64)
             .unwrap_or(0);
-        let current = observation_map(&frame);
+        if self.previous_madi.is_some_and(|previous| madi <= previous) {
+            return Err("E_DEBUG_MADI_ORDER: 마디는 앞 마디보다 커야 합니다".to_string());
+        }
+        let current = observation_map(&frame)?;
         let mut reasons = Vec::new();
         for condition in self
             .plan
@@ -1508,7 +1562,8 @@ impl DebugEvaluator {
                 let identity = observation_identity_key(binding)?;
                 let now = current.get(&identity);
                 let before = self.previous.get(&identity);
-                if let Some(now) = now {
+                if let Some(rows) = now {
+                    for (index, now) in rows.iter().enumerate() {
                     let same_type = text(now.get("dtype")) == text(binding.get("dtype"))
                         || (is_integer_cell(now)
                             && matches!(text(binding.get("dtype")).as_str(), "fixed64" | LARGE_INTEGER_DTYPE));
@@ -1522,7 +1577,7 @@ impl DebugEvaluator {
                             text(binding.get("source_ref"))
                         ));
                     }
-                    if let Some(before) = before {
+                    if let Some(before) = before.and_then(|rows| rows.get(index)) {
                         if text(before.get("value_canon")) != text(now.get("value_canon")) {
                             let mut reason = OwnedJson::from_value(json!({
                                 "condition_id": condition_id,
@@ -1537,7 +1592,9 @@ impl DebugEvaluator {
                             reasons.push(reason);
                         }
                     }
-                } else if self.previous.contains_key(&identity) {
+                    }
+                }
+                if before.is_some_and(|rows| rows.len() > now.map_or(0, Vec::len)) {
                     return Err(format!(
                         "E_DEBUG_OBSERVATION_REMOVED: {} @ {}",
                         text(binding.get("name")),
@@ -1547,6 +1604,7 @@ impl DebugEvaluator {
             }
         }
         self.previous = current;
+        self.previous_madi = Some(madi);
         let mut evidence = OwnedJson::from_value(json!({
             "schema": DEBUG_EVIDENCE_SCHEMA,
             "triggered": !reasons.is_empty(),
@@ -1561,6 +1619,8 @@ impl DebugEvaluator {
 }
 
 pub fn evaluate_sealed_sequence(input: &JsonValue) -> Result<JsonValue, String> {
+    let obj = input.as_object().ok_or("E_DEBUG_REPLAY_BAD_INPUT: replay는 object여야 합니다")?;
+    check_debug_keys(obj, &["plan", "frames", "run_id", "source_identity", "revision_identity", "run_status", "retention"])?;
     let plan = input.get("plan").unwrap_or(&JsonValue::Null);
     let frames = input
         .get("frames")
@@ -1594,10 +1654,14 @@ pub fn deterministic_debug_operation(
 ) -> Result<JsonValue, String> {
     match operation.trim() {
         "trace" => build_public_observation_trace(input),
-        "diff" => diff_committed_frames(
+        "diff" => {
+            let obj = input.as_object().ok_or("E_DEBUG_DIFF_BAD_INPUT: diff는 object여야 합니다")?;
+            check_debug_keys(obj, &["a", "b"])?;
+            diff_committed_frames(
             input.get("a").unwrap_or(&JsonValue::Null),
             input.get("b").unwrap_or(&JsonValue::Null),
-        ),
+        )
+        },
         "plan" => validate_plan(input, None),
         "replay" => evaluate_sealed_sequence(input),
         other => Err(format!("E_DEBUG_OPERATION_UNSUPPORTED: {other}")),
@@ -2403,6 +2467,40 @@ mod tests {
         let error = build_public_observation_table_projection(&failed_with_sample, "run-failed")
             .expect_err("failed run samples must fail");
         assert!(error.contains("FAILED_RUN_HAS_SAMPLES"));
+    }
+
+    #[test]
+    fn repeated_observations_preserve_earlier_changes() {
+        let mut first = frame(0, "1");
+        let mut second = frame(1, "2");
+        for row in [&mut first, &mut second] {
+            row["public_observations"].as_array_mut().unwrap()
+                .push(observation("값", "main.ddn#bytes=10:13", "9"));
+        }
+        let diff = diff_committed_frames(&first, &second).unwrap();
+        assert_eq!(diff["observation_changes"][0]["before"]["value_canon"], json!("1"));
+        assert_eq!(diff["observation_changes"][0]["after"]["value_canon"], json!("2"));
+        let mut evaluator = DebugEvaluator::from_plan(&plan(), None).unwrap();
+        evaluator.evaluate_frame(&first).unwrap();
+        assert_eq!(evaluator.evaluate_frame(&second).unwrap()["triggered"], json!(true));
+    }
+
+    #[test]
+    fn rejects_unsupported_debug_input() {
+        let mut bad = plan();
+        bad["combine"] = json!("AND");
+        assert!(validate_plan(&bad, None).is_err());
+        bad = plan();
+        bad["conditions"][0]["extra"] = json!(true);
+        assert!(validate_plan(&bad, None).is_err());
+        let mut missing = frame(1, "1");
+        missing.as_object_mut().unwrap().remove("run_id");
+        assert!(diff_committed_frames(&missing, &missing).is_err());
+        let mut evaluator = DebugEvaluator::from_plan(&plan(), None).unwrap();
+        assert!(evaluator.evaluate_frame(&missing).is_err());
+        evaluator.evaluate_frame(&frame(1, "1")).unwrap();
+        assert!(evaluator.evaluate_frame(&frame(0, "0")).is_err());
+        assert!(evaluator.evaluate_frame(&frame(1, "1")).is_err());
     }
 
     #[test]

@@ -170,6 +170,7 @@ fn expression_children<'a>(expr: &'a Expr, pending: &mut Vec<Node<'a>>) {
         ExprKind::CollectionConstructor { elements } | ExprKind::TupleConstructor { elements }
         | ExprKind::Pipe { stages: elements } => pending.extend(elements.iter().map(Expression)),
         ExprKind::SelectionPlace { target, index } => pending.extend([Expression(target), Expression(index)]),
+        ExprKind::Choice { condition, then_value, else_value } => pending.extend([Expression(condition), Expression(then_value), Expression(else_value)]),
         ExprKind::Infix { left, right, .. } => pending.extend([Expression(left), Expression(right)]),
         ExprKind::FunctionBlock { statements, result } =>
             pending.extend([Body(statements), Expression(result)]),

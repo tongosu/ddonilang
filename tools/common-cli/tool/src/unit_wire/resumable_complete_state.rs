@@ -2435,6 +2435,37 @@ mod tests{
         assert!(encode_general_processed_inputs(&[make(u64::MAX,None)],u64::MAX,7).is_err());
     }
     #[test]
+    fn logical_input_keeps_truth_and_text_as_typed_world_values() {
+        use ddonirang_core::platform::ResourceValue;
+        let request=serde_json::json!({"source_profile":"v1-core-v25","module_name":"",
+            "source_snapshot":{"root_path":"root.ddn","entry_path":"main.ddn","files":[
+                {"path":"root.ddn","text":include_str!("../../../../../solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/root.ddn")},
+                {"path":"main.ddn","text":include_str!("../../tests/fixtures/논리입력_참거짓과글.ddn")}]}});
+        let authored=crate::authored_project::operate("create",&request.to_string()).unwrap();
+        let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes()).unwrap();
+        let mut binding:crate::logical_input_tape::LogicalInputBinding=serde_json::from_str(
+            include_str!("../../../../../solutions/seamgrim_ui_mvp/samples/alpha2_logical_tetris.binding.json")).unwrap();
+        binding.source_revision=crate::runtime_surface::sha256_identity(owned.sources().preparation().source.as_bytes());
+        let mut run=CheckpointedLogicalRunV1::fresh(&owned,binding.clone(),crate::ddn_runtime::default_age_target()).unwrap();
+        let mut held=binding.initial_held.clone();
+        // 테트리스 시험과 같은 일곱 마디. 뒤의 둘은 그 마디가 끝난 뒤의 `고정`과 `행동`이다.
+        let rows:Vec<(Vec<(&str,&str)>,bool,&str)>=vec![(vec![],false,"없음"),(vec![("왼쪽","Press")],true,"왼쪽"),
+            (vec![("왼쪽","Release"),("회전","Press")],true,"회전"),(vec![("회전","Release"),("떨어뜨리기","Press")],true,"떨어뜨리기"),
+            (vec![("떨어뜨리기","Release")],false,"떨어뜨리기"),(vec![("오른쪽","Press")],true,"오른쪽"),
+            (vec![("오른쪽","Release")],false,"오른쪽")];
+        for (madi,(events,fixed,action)) in rows.into_iter().enumerate() {
+            let events:Vec<_>=events.into_iter().enumerate().map(|(ordinal,(channel,kind))| {
+                held.insert(channel.into(),kind!="Release");
+                serde_json::json!({"ordinal":ordinal,"channel":channel,"event":{"kind":kind}})
+            }).collect();
+            run.step(&serde_json::from_value(serde_json::json!({"madi":madi,"events":events,"held":held})).unwrap()).unwrap();
+            let world=run.session().committed_world();
+            assert!(world.resource_json_entries().is_empty());
+            assert!(matches!(&world.get_resource_value("고정"),Some(ResourceValue::Bool(value)) if *value==fixed),"madi {madi}");
+            assert!(matches!(&world.get_resource_value("행동"),Some(ResourceValue::String(value)) if value.as_str()==action),"madi {madi}");
+        }
+    }
+    #[test]
     fn authored_tetris_uses_real_named_start_and_source_owner() {
         // Match the existing Windows Native product's 16MB stack profile;
         // the test harness's default 2MB is not that product execution profile.
@@ -2531,8 +2562,6 @@ mod tests{
         }
         let world=run.session().committed_world();
         assert!(world.resource_json_entries().is_empty());
-        assert!(matches!(world.get_resource_value("고정"),Some(ddonirang_core::platform::ResourceValue::Bool(_))));
-        assert!(matches!(world.get_resource_value("행동"),Some(ddonirang_core::platform::ResourceValue::String(_))));
         let before=run.session().summary()["state_hash"].clone();
         if let Some(path)=std::env::var_os("DDN_N1_TETRIS_SAMPLE_EVIDENCE") {
             // Fixture assembly consumes the real source-bound session. This

@@ -35,7 +35,9 @@ pub mod bogae_projection;
 pub mod bogae_time;
 pub mod output_display;
 pub(crate) mod replay_evidence;
+mod attached_call_hint;
 mod branch_names;
+mod condition_hooks;
 pub mod bogae_recipe;
 pub mod scene_value;
 mod dependency_tool;
@@ -101,6 +103,8 @@ pub mod world_diff_workflow;
 pub mod workshop_workflow;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod heal_workflow;
+pub mod help_card;
+pub mod help_check;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod story_timeline_workflow;
 #[cfg(not(target_arch = "wasm32"))]

@@ -1740,6 +1740,9 @@ impl ProjectArtifact {
             },
             crate::ddn_runtime::SupportedSourceProfile::V1CoreV25=>crate::local_project::prepare_authored_execution(snapshot_source(&self.source_snapshot)?),
         };
+        if let Ok(prepared) = &prepared {
+            crate::branch_names::remember_linked_start(&prepared.target_path, &prepared.source, prepared.start_definition.as_deref());
+        }
         prepared.map(Some).map_err(|error| {
             let message = fail(&format!("{}: {}", error.code, error.message));
             if let Some(output) = diagnostic.filter(|output| output.is_none()) {
@@ -2072,21 +2075,40 @@ fn snapshot_graph_diagnostic(
                 message
             });
     }
-    let source = snapshot_source(snapshot)?;
-    crate::local_project::project_source_profile(&source, Some(profile))
-        .map_err(|error| fail(&format!("{}: {}", error.code, error.message)))?;
-    crate::local_project::build_project_graph(source)
-        .map_err(|error| fail(&format!("{}: {}", error.code, error.message)))
+    let source = snapshot_source_selected_diagnostic(snapshot, None, diagnostic_out.as_deref_mut())?;
+    let mut record = |error: crate::local_project::LocalProjectError| {
+        let message = fail(&format!("{}: {}", error.code, error.message));
+        if let Some(out) = diagnostic_out.as_deref_mut() {
+            *out = Some(error.into_execution_diagnostic());
+        }
+        message
+    };
+    crate::local_project::project_source_profile(&source, Some(profile)).map_err(&mut record)?;
+    crate::local_project::build_project_graph(source).map_err(record)
 }
 
 pub(crate) fn v25_authored_metadata_roles(
     snapshot: &SourceSnapshot,
     root_text: &str,
 ) -> Result<BTreeMap<String, String>, String> {
+    v25_authored_metadata_roles_diagnostic(snapshot, root_text, None)
+}
+
+fn v25_authored_metadata_roles_diagnostic(
+    snapshot: &SourceSnapshot,
+    root_text: &str,
+    diagnostic_out: Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
+) -> Result<BTreeMap<String, String>, String> {
     use crate::local_project::{normalize_project_path, v25_package_metadata_roles};
 
-    let mut roles = v25_package_metadata_roles(root_text)
-        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let mut roles = v25_package_metadata_roles(root_text).map_err(|mut error| {
+        let message = format!("{}: {}", error.code, error.message);
+        if let Some(out) = diagnostic_out {
+            error.path = snapshot.root_path.clone();
+            *out = Some(error.into_execution_diagnostic());
+        }
+        message
+    })?;
     let installed = roles.keys().filter_map(|path| path.strip_suffix("/artifact.detjson"))
         .map(str::to_owned).collect::<Vec<_>>();
     for prefix in installed {
@@ -2200,7 +2222,8 @@ fn snapshot_source_inner(
             message
         })?;
         BTreeMap::new()
-    }else{v25_authored_metadata_roles(snapshot, &root_text.text).map_err(|error| fail(&error))?};
+    }else{v25_authored_metadata_roles_diagnostic(snapshot, &root_text.text, diagnostic_out)
+        .map_err(|error| fail(&error))?};
     let source = VirtualProjectSource {
         schema: local_project::VIRTUAL_PROJECT_SOURCE_SCHEMA.into(),
         kind: None,
@@ -2824,7 +2847,7 @@ use super::*;
  #[test] fn g2_actual_locator_and_missing_registry_are_separate(){
   let project=open(ORIGINAL.as_bytes()).unwrap();let m=project.authored_identity.modules.iter().find(|m|m.name=="세금").unwrap();
   let first=project.first_callable_registration_context(m.id.as_str(),"세금.ddn",DDL,"세금.ddl","language-profile:ja",1).unwrap();
-  let raw="#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"first-callable-ja-r1\")) 쓰임.\n金額 <- (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
+  let raw="#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"first-callable-ja-r1\")) 쓰임.\n金額 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
   let err=first.check_module_translation_request(raw,"利用.ddn").unwrap_err();assert!(err.starts_with("E_DDL_PROFILE_AND_EXPORTED_OWNER_REQUIRED"),"{err}");
   let virtual_source=snapshot_source(&project.source_snapshot).unwrap();let resolved=crate::local_project::resolve_first_callable_module_translation_request(raw,"利用.ddn",&virtual_source,&m.head,first.compiler_context()).unwrap();assert_eq!(resolved.head,m.head);assert_eq!(resolved.closure,m.sources);
   let wrong=first.check_module_translation_request(&raw.replace("./세금","./app"),"利用.ddn").unwrap_err();assert!(wrong.starts_with("E_DDL_ORIGINAL_MODULE_MISMATCH"),"{wrong}");
@@ -2849,7 +2872,7 @@ use super::*;
  #[test]fn r14_public_export_uses_actual_g1_and_executes_same_japanese_source(){
   let original=open(ORIGINAL.as_bytes()).unwrap();let first=context(&original);let source=prepare(&original,&first);let export=first.produce_public_ddl(ORIGINAL,&source).unwrap();assert_ne!(export.pin_identities()[0],export.pin_identities()[1]);assert_eq!(export.original_module_identity(),first.module_identity().as_str());
   let again=first.produce_public_ddl(ORIGINAL,&source).unwrap();assert_eq!(again.definition_identity(),export.definition_identity());assert_eq!(again.pin_identities(),export.pin_identities());
-  let raw=format!("#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"{}\")) 쓰임.\n金額 <- (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n",export.profile().version());
+  let raw=format!("#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"{}\")) 쓰임.\n金額 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n",export.profile().version());
   let consumer=ProjectArtifact::create("v1-core-v25".into(),SourceSnapshot{root_path:None,entry_path:"利用.ddn".into(),files:vec![SourceFile{path:"利用.ddn".into(),text:raw.clone()}]},"利用".into()).unwrap();let consumer=open(consumer.save().unwrap().as_bytes()).unwrap();
   let activated=export.activate_for_consumer(&consumer,consumer.authored_identity.modules[0].id.as_str(),"利用.ddn").unwrap();assert!(activated.public_export.is_some());
   let program=crate::ddn_runtime::DdnProgram::from_first_callable_authored_source(&raw,"利用.ddn",std::sync::Arc::new(activated)).unwrap();
@@ -2859,7 +2882,7 @@ use super::*;
 
  #[test]fn r14_v3_roundtrip_rebuilds_original_g1_and_refuses_forged_binding(){
   let original=open(ORIGINAL.as_bytes()).unwrap();let first=context(&original);let source=prepare(&original,&first);let export=first.produce_public_ddl(ORIGINAL,&source).unwrap();
-  let raw=format!("#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"{}\")) 쓰임.\n金額 <- (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n",export.profile().version());
+  let raw=format!("#!日本語\n(세금=\"./세금\", 옮김=(대상말씨=\"日本語\", 대상판본=\"{}\")) 쓰임.\n金額 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n",export.profile().version());
   let base=ProjectArtifact::create("v1-core-v25".into(),SourceSnapshot{root_path:None,entry_path:"利用.ddn".into(),files:vec![SourceFile{path:"利用.ddn".into(),text:raw.clone()}]},"利用".into()).unwrap();let base=open(base.save().unwrap().as_bytes()).unwrap();let mid=base.authored_identity.modules[0].id.as_str();
   let v3=export.attach_v3(&base,mid,"利用.ddn").unwrap();let saved=v3.save().unwrap();let reopened=open(saved.as_bytes()).unwrap();assert_eq!(reopened.save().unwrap(),saved);assert_eq!(reopened.language_binding.as_ref().unwrap().original_project_json_utf8,ORIGINAL);
   let record=serde_json::to_string(&export.original_registration_record().unwrap()).unwrap();let restored=reopened.restore_language_context(serde_json::from_str(&record).unwrap()).unwrap();let actual=restored.public_export.as_ref().unwrap();assert_eq!(actual.definition_identity(),export.definition_identity());assert_eq!(actual.pin_identities(),export.pin_identities());assert_eq!(actual.facts.capture,export.facts.capture);

@@ -406,7 +406,7 @@ mod tests {
     }
     #[test]
     fn named_entry_hook_views_observe_this_madi_without_world_writes() {
-        let entry = "초기 := 2. 실행:움직씨 := { (시작)할때 { 위치 <- 초기. }. (매마디)마다 { 위치 <- 위치+1. }. }.";
+        let entry = "채비 { 초기 := 2. 위치 := 0. }. 실행:움직씨 := { (시작)할때 { 위치 <- 초기. }. (매마디)마다 { 위치 <- 위치+1. }. }.";
         let view = "으뜸 := (보기=((장면=((요소들=차림[((중심=차림[위치,0],반지름=0.2) 표준장면.원)],가로범위=차림[0,10],세로범위=차림[-1,1]) 표준장면.평면)) 표준보기.장면)) 표준보개.으뜸. 짜임 := (관계들=차림[으뜸]) 표준보개.짜임.";
         let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile_with_update_name_diagnostic(
             source, "named-entry-view.ddn", Some(3), Some("v1-core-v25"), "실행", None).unwrap();
@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn activation_rejects_multiple_values_before_committed_madi() {
-        let source = "값 <- 9. 첫째 := () 표준보기.결과표. 둘째 := () 표준보기.결과표.";
+        let source = "값 := 9. 첫째 := () 표준보기.결과표. 둘째 := () 표준보기.결과표.";
         let program = DdnProgram::from_v25_source(source, "atomic.ddn").unwrap();
         let mut runner = DdnRunner::new(program, "매마디").with_bogae_activation();
         let world = NuriWorld::new();

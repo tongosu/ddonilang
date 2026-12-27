@@ -12,7 +12,7 @@ enum MissingResult {
 
 /// `에 따라`, `해보고 안되면` and `바탕으로` run their bodies as statements. A
 /// `}한것` block that ends with one would hand over an empty value, so every
-/// path through it must leave with `값 돌려줘.` instead.
+/// value has to come from a callable that sets its result instead.
 pub(super) fn valueless_block_end(body: &Body) -> Option<ParseError> {
     match body.stmts.last()? {
         Stmt::SumMatch { arms, default_body, .. } => arms.iter().map(|arm| &arm.body)
@@ -20,7 +20,7 @@ pub(super) fn valueless_block_end(body: &Body) -> Option<ParseError> {
             .find(|arm| !always_leaves(arm))
             .map(|arm| ParseError {
                 span: arm.stmts.last().map_or(arm.span, Parser::stmt_span),
-                message: "E_VALUE_BLOCK_END: `에 따라`로 끝나는 `{ … }한것`은 갈래의 끝 값을 내지 않습니다. 갈래마다 끝을 `값 돌려줘.`처럼 적으세요 (예: `5 돌려줘.`)".into(),
+                message: "E_VALUE_BLOCK_END: `에 따라`로 끝나는 `{ … }한것`은 갈래의 끝 값을 내지 않습니다. 이 일을 셈씨로 빼고 갈래마다 `이름 <- 값.`으로 답을 담으세요".into(),
             }),
         end @ (Stmt::Try { .. } | Stmt::Contract { .. }) if !statement_leaves(end) => {
             let form = if matches!(end, Stmt::Try { .. }) { "해보고 안되면" } else { "바탕으로" };
@@ -472,20 +472,27 @@ mod tests {
             "갑에 따라 {{ 답씨.$있음(값)이면 {{ {first} }}. 답씨.$없음2이면 {{ {second} }}. }}.");
         for refused in [
             choice("값.", "0."),
-            choice("값 돌려줘.", "0."),
-            choice("값.", "0 돌려줘."),
-            choice("(값 > 3)이면 { 값 돌려줘. }.", "0 돌려줘."),
+            choice("값 보여주기.", "0."),
+            choice("(값 > 3)이면 { 값. }.", "0."),
             format!("(참)이면 {{ {} }} 아니면 {{ 1. }}.", choice("값.", "0.")),
         ] {
             let error = parse(&refused).unwrap_err();
             assert!(error.contains("E_VALUE_BLOCK_END"), "{refused}: {error}");
         }
         for kept in [
-            choice("값 돌려줘.", "0 돌려줘."),
             format!("{} 9.", choice("값 보여주기.", "0 보여주기.")),
             "(참)이면 { 5. } 아니면 { 6. }.".to_owned(),
         ] {
             assert!(parse(&kept).is_ok(), "{kept}: {:?}", parse(&kept));
+        }
+        // A mistake inside an arm keeps its own words instead of a claim that
+        // the names of the arm were bound before.
+        for (source, words) in [
+            (choice("값 돌려줘.", "0."), "E_V25_RETURN_REMOVED"),
+            (choice("(값 + ) 보여주기.", "0."), "표현식"),
+        ] {
+            let error = parse(&source).unwrap_err();
+            assert!(error.contains(words), "{source}: {error}");
         }
     }
 

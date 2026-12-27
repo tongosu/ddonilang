@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "1.5.0";
+const PRODUCT_VERSION: &str = "1.6.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -32,6 +32,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang 실행 <파일.ddn> --글판 <프로필> [--마디수 <N>] [--구조출력] [--요약파일 <요약.detjson>] [--외부접근 거부|기록|재생 --외부기록 <기록.json> --외부자원 <목록.json>]\n\
   ddonilang 실행 <파일.ddn> --글판 <프로필> --구조출력 [--마디수 <N>] [--마디중간-보관 <봉인본>] [--마디중간-재열기 <봉인본>]: 일반 실행조각 보호 저장·재열기(Windows).\n\
   ddonilang 검사 <파일.ddn> --글판 <프로필> [--조건부대수]\n\
+  ddonilang 검사 <파일.ddn> --글판 <프로필> --도움말: 도움말의 예와 틀린예를 따로 만든 세계에서 돌려 봅니다.\n\
   ddonilang 시험 <적합성_사례_폴더>  (Node.js 필요)\n\
   ddonilang 짓기 <파일.ddn> --글판 <프로필>\n\
   ddonilang 개발 정본 <파일.ddn> --글판 <프로필>  (직접 명령: 정본)\n\
@@ -99,6 +100,7 @@ enum Command {
     Check(SourceCommand),
     Test(PathBuf),
     ConditionalAlgebraCheck { source:SourceCommand, authored:bool },
+    HelpCheck(SourceCommand),
     Build(SourceCommand),
     Canon(SourceCommand),
     Lint(LintCommand),
@@ -1609,6 +1611,13 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
             _ => Err("E_CLI_TEST_USAGE: 시험 <적합성_사례_폴더>를 지정해 주세요".into()),
         },
         "run" | "실행" => parse_source_command("run", rest.to_vec(), true).map(Command::Run),
+        "check" | "검사" if rest.iter().any(|arg| arg == "--도움말") => {
+            if rest.iter().filter(|arg| arg.as_str() == "--도움말").count() != 1 {
+                return Err("E_CLI_OPTION_DUPLICATE: --도움말".into());
+            }
+            let args = rest.iter().filter(|arg| arg.as_str() != "--도움말").cloned().collect();
+            parse_source_command("check", args, false).map(Command::HelpCheck)
+        }
         "check" | "검사" => {
             if rest.iter().any(|arg|arg=="--조건부대수") {
                 if rest.iter().filter(|arg|arg.as_str()=="--조건부대수").count()!=1{return Err("E_CLI_OPTION_DUPLICATE: --조건부대수".into());}
@@ -2266,6 +2275,15 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             )?;
             Ok((output, 0))
         }
+        Command::HelpCheck(command) => {
+            if command.source_profile != "v1-core-v25" {
+                return Err(ExecutionError::input("E_HELP_PROFILE_UNSUPPORTED: 도움말 확인은 v1-core-v25 원문을 사용하세요"));
+            }
+            let source = read_source(&command)?;
+            let checked = ddonirang_tool::help_check::check_help(&source, &command.path.display().to_string())
+                .map_err(ExecutionError::runtime)?;
+            Ok(ddonirang_tool::help_check::report(&checked))
+        }
         Command::ConditionalAlgebraCheck{source:command,authored}=>{
             if command.source_profile!="v1-core-v25"{return Err(ExecutionError::input("E_PROOF_PROFILE_UNSUPPORTED: 조건부 대수는 v1-core-v25 원문을 사용하세요"));}
             let source=read_source(&command)?;let path=command.path.display().to_string();
@@ -2501,8 +2519,47 @@ fn read_workbench_exit(reader: &mut impl io::BufRead) -> io::Result<bool> {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn open_workbench_browser(url: &str) -> io::Result<()> {
+    use std::ffi::c_void;
+    use std::ptr::null;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            window: *mut c_void, operation: *const u16, file: *const u16,
+            parameters: *const u16, directory: *const u16, show: i32,
+        ) -> isize;
+    }
+
+    let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let address: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    // Both strings are NUL-terminated and live through the synchronous call.
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), operation.as_ptr(), address.as_ptr(),
+            null(), null(), 1)
+    };
+    if result > 32 {
+        Ok(())
+    } else {
+        let reason = match result {
+            2 | 3 => "browser or path not found",
+            5 => "access denied",
+            31 => "no default browser",
+            _ => "Windows could not open the browser",
+        };
+        Err(io::Error::other(format!("{reason} (ShellExecuteW {result})")))
+    }
+}
+
 fn run_workbench(command: WorkbenchCommand, language: display_language::Language) -> Result<(), ExecutionError> {
     use std::io::IsTerminal;
+    let terminal = display_language::workbench_terminal(
+        command.no_open, io::stdout().is_terminal(), io::stderr().is_terminal(),
+    );
+    if terminal {
+        eprintln!("{}", display_language::workbench_notice(language, false));
+    }
     let executable = std::env::current_exe()
         .map_err(|error| ExecutionError::runtime(format!("E_WORKBENCH_EXECUTABLE_PATH {error}")))?;
     let bundle_root = executable
@@ -2515,32 +2572,39 @@ fn run_workbench(command: WorkbenchCommand, language: display_language::Language
         command.port,
     )
     .map_err(ExecutionError::runtime)?;
-    let mut record = serde_json::json!({
-        "schema": "ddonirang.workbench_startup.v1",
-        "ok": true,
-        "profile": ddonirang_tool::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
-        "bind_address": "127.0.0.1",
-        "startup_url": host.startup_url(),
-        "port": host.port(),
-        "asset_manifest_identity": host.manifest_sha256(),
-        "browser_open_requested": !command.no_open,
-    });
-    if command.no_open {
-        record["automation_token"] = serde_json::Value::String(host.token().to_string());
+    if !terminal {
+        let mut record = serde_json::json!({
+            "schema": "ddonirang.workbench_startup.v1",
+            "ok": true,
+            "profile": ddonirang_tool::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
+            "bind_address": "127.0.0.1",
+            "startup_url": host.startup_url(),
+            "port": host.port(),
+            "asset_manifest_identity": host.manifest_sha256(),
+            "browser_open_requested": !command.no_open,
+        });
+        if command.no_open {
+            record["automation_token"] = serde_json::Value::String(host.token().to_string());
+        }
+        write_stdout(&(record.to_string() + "\n")).map_err(ExecutionError::runtime)?;
     }
-    write_stdout(&(record.to_string() + "\n")).map_err(ExecutionError::runtime)?;
     if !command.no_open {
         #[cfg(target_os = "windows")]
-        let opened = std::process::Command::new("explorer.exe")
-            .arg(host.url())
-            .spawn();
+        let opened = open_workbench_browser(&host.url());
         #[cfg(not(target_os = "windows"))]
         let opened = std::process::Command::new("xdg-open").arg(host.url()).spawn();
         if let Err(error) = opened {
             eprintln!("E_WORKBENCH_BROWSER_OPEN {error}");
+            if terminal {
+                eprintln!("{}", display_language::workbench_open_help(language));
+            }
+        } else if terminal {
+            eprintln!("{}", display_language::workbench_notice(language, true));
         }
     }
-    eprintln!("{}", display_language::workbench_prompt(language, io::stderr().is_terminal()));
+    if !terminal {
+        eprintln!("{}", display_language::workbench_prompt(language, io::stderr().is_terminal()));
+    }
     let (stop_sender, stop_receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         match read_workbench_exit(&mut io::stdin().lock()) {

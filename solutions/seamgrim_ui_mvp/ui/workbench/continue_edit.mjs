@@ -1,7 +1,7 @@
 import { uiMessage } from './display_locale.js';
 
 // 첫 화면 맨 위의 한 줄. 이미 있는 편집 복구 자료를 읽기만 한다. 누르기 전에는 아무것도 열지 않는다.
-export function mountContinueEdit({ pending, titleOf, openKnown, openSource, restore, showWork }) {
+export function mountContinueEdit({ pending, titleOf, openKnown, openSource, restore, showWork, opened = () => {} }) {
   const browser = document.querySelector('[data-testid="cleanup-browser"]');
   const heading = document.querySelector('[data-testid="cleanup-browser-heading"]');
   const line = document.createElement('section');
@@ -42,18 +42,23 @@ export function mountContinueEdit({ pending, titleOf, openKnown, openSource, res
     later.textContent = uiMessage('work.recovery.later');
   }
   later.addEventListener('click', () => { dismissed.add(line.dataset.mark); paint(); });
+  async function openWork(chosen) {
+      if (titleOf(chosen.project_id)) { await openKnown(chosen.project_id); await restore(); showWork(); }
+      else await openSource(words.dataset.title || chosen.files[0].path.split('/').pop().replace(/\.(?:또니|ddn)$/u, ''),
+        { profile: chosen.profile, entry: chosen.files[0].path, root: '', files: chosen.files.map(file => ({ path: file.path, role: 'main', source: file.text })) });
+      opened(chosen.project_id);
+  }
   go.addEventListener('click', async () => {
     const chosen = current;
     if (!chosen) return;
     go.disabled = true;
-    try {
-      if (titleOf(chosen.project_id)) { await openKnown(chosen.project_id); await restore(); showWork(); }
-      else await openSource(words.dataset.title || chosen.files[0].path.split('/').pop().replace(/\.(?:또니|ddn)$/u, ''),
-        { profile: chosen.profile, entry: chosen.files[0].path, root: '', files: chosen.files.map(file => ({ path: file.path, role: 'main', source: file.text })) });
-    } catch (error) { words.textContent = String(error?.message ?? error); }
+    try { await openWork(chosen); } catch (error) { words.textContent = String(error?.message ?? error); }
     finally { go.disabled = false; }
   });
   document.addEventListener('ddn-display-locale-change', paint);
   new MutationObserver(() => { if (!browser.hidden) paint(); }).observe(browser, { attributes: true, attributeFilter: ['hidden'] });
   paint();
+  // 작업대의 알림도 같은 길로 연다. 여러 파일 작품은 뿌리를 알 수 없어 열지 않는다.
+  return { can: work => Boolean(work && (titleOf(work.project_id) || work.files.length === 1)), openWork,
+    words: work => uiMessage('continue.words', { title: titleOf(work.project_id) || work.files[0].path.split('/').pop().replace(/\.(?:또니|ddn)$/u, '') }) + firstLine(work) };
 }

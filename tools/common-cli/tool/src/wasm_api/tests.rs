@@ -139,6 +139,31 @@
         assert!(output.resources.contains_key("중력"));
     }
 
+    // 답변 2085: the workbench runs a linked source in an engine that linked nothing.
+    // The start handed over with the source says it is a project's.
+    #[test]
+    fn wasm_vm_reads_a_linked_source_with_the_start_it_is_handed() {
+        crate::branch_names::remember_linked_start("", "", None);
+        let linked = "속도:바른수 := 7.\n\n앱:움직씨 := { 속도 보여주기. }.\n";
+        let path = || Some("app/main.ddn".to_string());
+        let mut vm = DdnWasmVm::new("1 보여주기.").unwrap();
+        assert!(vm.update_logic_with_source_profile(linked, "v1-core-v25", path()).is_err());
+        for entry in ["", "없는시작"] {
+            assert!(vm.update_logic_with_source_profile_and_project_entry(linked, "v1-core-v25", path(), entry).is_err(), "{entry}");
+        }
+        vm.update_logic_with_source_profile_and_project_entry(linked, "v1-core-v25", path(), "앱").unwrap();
+        vm.configure_project_entry("앱").unwrap();
+        let input = InputSnapshot {
+            tick_id: 0, dt: Fixed64::from_i64(1), keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: Vec::new(), net_events: Vec::new(),
+            frame_source: InputSource::Person, rng_seed: 0,
+        };
+        let output = vm.runner.run_update_with_param_overrides(vm.world.world(), &input,
+            &vm.defaults, &vm.param_overrides).unwrap();
+        assert!(output.resources.contains_key("속도"));
+    }
+
     #[test]
     fn wasm_vm_profile_update_replaces_inert_bootstrap_with_v25_source() {
         let source = "매마디:움직씨 := {\n    값:수 := 1.\n    값 <- 2.\n    값 보여주기.\n}\n";
@@ -496,7 +521,7 @@ a.기준점 <- b.꼭짓점.
     #[test]
     fn wasm_model_frontdoor_matches_shared_rust_canon_and_semantic_hash() {
         let source = r#"
-낙하운동 = 모형 {
+낙하운동 := 모형 {
   시간:수@s :: (축, 처음::고정=0@s).
   위치:수@m :: (이어감, 처음::고정=100@m, 처음받음, 내줌).
   속도:수@m/s :: (들임, 내줌).

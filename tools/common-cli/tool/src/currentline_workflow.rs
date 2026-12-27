@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn supported_currentline_executes_and_unknown_profile_fails_closed() {
-        let source = "x <- 15.\ny <- 8.\n합 <- x + y.\n합 보여주기.\n";
+        let source = "x := 15.\ny := 8.\n합 := x + y.\n합 보여주기.\n";
         let result = execute_currentline_with_supported_profile(
             source,
             "currentline-shared-workflow.ddn",

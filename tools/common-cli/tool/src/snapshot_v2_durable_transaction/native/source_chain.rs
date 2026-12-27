@@ -2,18 +2,73 @@
 use super::{SqliteAdapterV1,NativeSchemaProfile,Failure,database_error};
 use crate::unit_wire::project_runtime_attachment::source_only::PreparedSourceOnlyRevision as Source;
 use rusqlite::{params,types::ValueRef};
+#[derive(Clone)]
 pub(super) struct SourceChain {pub(super) initial:Source,pub(super) latest:Source}
 
 // Cache only already-verified immutable source data in this one synchronous
 // Native request. Every caller still reads/checks the actual SQL row, head,
 // grant, epoch, Witness and durable state. Never retain any Native permission.
 thread_local! {
+    static VERIFIED_CHAIN: std::cell::RefCell<Option<([u8;32],SourceChain)>> = const { std::cell::RefCell::new(None) };
     static SOURCE_READBACK: std::cell::RefCell<Option<Vec<Source>>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)] static SOURCE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 pub(crate) struct SourceReadbackScope(bool);
+
+pub(super) fn in_request() -> bool {
+    SOURCE_READBACK.with(|v|v.try_borrow().is_ok_and(|cache|cache.is_some()))
+}
+
+// The head alone cannot detect an altered middle revision. Compare every
+// stored field in the current transaction before reusing a completed walk.
+// The head is checked separately; this local fingerprint grants no authority.
+pub(super) fn history_bytes(db:&rusqlite::Connection)->Result<[u8;32],Failure>{
+    history_rows(db,None)
+}
+
+// After a source append, compare the old rows separately. The single new
+// source and changed head are checked against their expected values below.
+pub(super) fn history_rows(db:&rusqlite::Connection, appended:Option<&[u8;32]>)->Result<[u8;32],Failure>{
+    use sha2::{Digest,Sha256};
+    let mut hash=Sha256::new();
+    for sql in [
+        "SELECT * FROM vc04_project_revisions ORDER BY project_identity,history_revision_identity",
+        "SELECT * FROM vc04_prepared_payloads ORDER BY payload_kind,payload_key",
+        "SELECT * FROM vc04_recovery_custody_v1 ORDER BY transaction_digest,journal_ordinal",
+    ] {
+        hash.update(sql.as_bytes());
+        let mut stmt=db.prepare(sql).map_err(database_error)?;
+        let columns=stmt.column_count();
+        let mut rows=stmt.query([]).map_err(database_error)?;
+        while let Some(row)=rows.next().map_err(database_error)? {
+            if let Some(key)=appended {
+                let fields=if sql.contains("vc04_project_revisions"){Some((3,4))}
+                    else if sql.contains("vc04_prepared_payloads"){Some((0,1))}else{None};
+                if let Some((kind,payload))=fields {
+                    if row.get::<_,i64>(kind).map_err(database_error)?==0
+                        && row.get_ref(payload).map_err(database_error)?==ValueRef::Blob(key){continue;}
+                }
+            }
+            hash.update([255]);
+            for i in 0..columns {
+                match row.get_ref(i).map_err(database_error)? {
+                    ValueRef::Null=>hash.update([0]),
+                    ValueRef::Integer(n)=>{hash.update([1]);hash.update(n.to_le_bytes());}
+                    ValueRef::Blob(bytes)=>{
+                        hash.update([2]);
+                        hash.update((bytes.len() as u64).to_le_bytes());
+                        hash.update(bytes);
+                    }
+                    _=>return Err(Failure::CustodyConflict),
+                }
+            }
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
 impl Drop for SourceReadbackScope {
-    fn drop(&mut self){if self.0{SOURCE_READBACK.with(|v|{if let Ok(mut v)=v.try_borrow_mut(){*v=None;}});}}
+    fn drop(&mut self){if self.0{super::source_world::clear_checked_history();VERIFIED_CHAIN.with(|v|*v.borrow_mut()=None);SOURCE_READBACK.with(|v|{if let Ok(mut v)=v.try_borrow_mut(){*v=None;}});}}
 }
 impl SqliteAdapterV1 {
     pub(crate) fn source_readback_scope()->SourceReadbackScope{
@@ -108,6 +163,17 @@ fn read_selected(db:&rusqlite::Connection,project:&[u8],revision:&[u8],previous:
                 .map_err(|_|rusqlite::Error::InvalidQuery)
         }).map_err(database_error)
 }
+pub(super) fn verify_locked_chain(db:&rusqlite::Connection,source:&Source,integrity:&[u8;32])->Result<(),Failure>{
+    if !in_request(){return Ok(());}
+    let seal=history_bytes(db)?;
+    if !VERIFIED_CHAIN.with(|cache|cache.borrow().as_ref().is_some_and(|(old,chain)|
+        *old==seal && chain.latest.project()==source.project()
+        && chain.latest.revision()==source.parent() && chain.latest.integrity()==integrity)){
+        return Err(Failure::CustodyConflict);
+    }
+    Ok(())
+}
+
 impl SqliteAdapterV1 {
     pub(super) fn read_source_chain(&self,project:&[u8])->Result<SourceChain,Failure>{
         let _timing=crate::storage_observation::Span::start("source.chain_requery_verify_total");
@@ -128,8 +194,31 @@ impl SqliteAdapterV1 {
                 Ok((blob(0,4096)?,blob(1,32)?,blob(2,32)?,r.get(3)?))
             }).map_err(database_error)?;
         if head.is_empty()||head.len()>4096||integrity.len()!=32||key!=integrity||kind!=0{return Err(Failure::CustodyConflict);}
+        let seal=in_request().then(||history_bytes(&db)).transpose()?;
+        if let Some(seal)=seal {
+            let reused=VERIFIED_CHAIN.with(|cache|cache.borrow().as_ref()
+                .filter(|(key,chain)|*key==seal && chain.latest.project()==project)
+                .map(|(_,chain)|chain.clone()));
+            if let Some(chain)=reused.filter(|c|c.latest.revision()==head && c.latest.integrity().as_slice()==integrity) {
+                db.execute_batch("COMMIT").map_err(database_error)?;
+                return Ok(chain);
+            }
+        }
         let latest=read(&db,project,&head)?;
         if latest.integrity().as_slice()!=integrity{return Err(Failure::CustodyConflict);}
+        if let Some(seal)=seal {
+            let previous=VERIFIED_CHAIN.with(|cache|cache.borrow().clone());
+            if let Some((old,chain))=previous {
+                if chain.latest.project()==project && latest.revision()!=chain.latest.revision() && latest.parent()==chain.latest.revision()
+                    && latest.profile()==chain.latest.profile()
+                    && history_rows(&db,Some(latest.integrity()))?==old {
+                    let chain=SourceChain{initial:chain.initial,latest};
+                    db.execute_batch("COMMIT").map_err(database_error)?;
+                    VERIFIED_CHAIN.with(|cache|*cache.borrow_mut()=Some((seal,chain.clone())));
+                    return Ok(chain);
+                }
+            }
+        }
         let mut next=latest.parent().to_vec();let mut seen=1i64;let mut initial=None;
         // With one immutable parent per revision a cycle cannot reach S0.
         // The exact row count bounds traversal without retaining all payloads.
@@ -143,13 +232,34 @@ impl SqliteAdapterV1 {
         if seen!=revisions{return Err(Failure::CustodyConflict);}
         let initial=match initial{Some(source)=>source,None=>read(&db,project,&head)?};
         db.execute_batch("COMMIT").map_err(database_error)?;
-        Ok(SourceChain{initial,latest})
+        let chain=SourceChain{initial,latest};
+        if let Some(seal)=seal {
+            VERIFIED_CHAIN.with(|cache|*cache.borrow_mut()=Some((seal,chain.clone())));
+        }
+        Ok(chain)
     }
 }
 
 #[cfg(test)]
 mod source_readback_cache_tests {
     use super::*;
+    #[test]
+    fn history_reuse_detects_middle_payload_changes_and_only_one_append(){
+        let db=rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE vc04_project_revisions(project_identity BLOB, history_revision_identity BLOB, integrity BLOB, payload_kind INTEGER, payload_key BLOB);
+            CREATE TABLE vc04_prepared_payloads(payload_kind INTEGER, payload_key BLOB, body BLOB);
+            CREATE TABLE vc04_recovery_custody_v1(transaction_digest BLOB,journal_ordinal INTEGER,body BLOB);
+            INSERT INTO vc04_project_revisions VALUES(x'01',x'01',x'11',0,x'11'),(x'01',x'02',x'22',0,x'22'),(x'01',x'03',x'33',0,x'33');
+            INSERT INTO vc04_prepared_payloads VALUES(0,x'11',x'0011'),(0,x'22',x'0022'),(0,x'33',x'0033');").unwrap();
+        let old=history_bytes(&db).unwrap();
+        let key=[4u8;32];
+        db.execute("INSERT INTO vc04_project_revisions VALUES(x'01',x'04',?1,0,?1)",[&key[..]]).unwrap();
+        db.execute("INSERT INTO vc04_prepared_payloads VALUES(0,?1,x'0044')",[&key[..]]).unwrap();
+        assert_eq!(old,history_rows(&db,Some(&key)).unwrap());
+        db.execute("UPDATE vc04_prepared_payloads SET body=x'0023' WHERE payload_key=x'22'",[]).unwrap();
+        assert_ne!(old,history_rows(&db,Some(&key)).unwrap());
+    }
+
     fn fixture()->Source{
         let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(
             include_bytes!("../../../tests/fixtures/v2_helper_source.json")).unwrap();

@@ -1737,12 +1737,12 @@ p {
 .multilang-consumer pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .multilang-consumer button { margin: 4px; }
 
-/* claude1 R1: 관찰값 빈 안내는 편집판 결과가 보일 때 그 사실을 말한다. 표시만 바꾼다. */
+/* 관찰값 빈 안내는 편집판 결과가 보일 때 그 사실을 말한다. 표시만 바꾼다. */
 [data-awaiting-text="temporary"] { display: none; }
 [data-temporary-shown="true"] [data-awaiting-text="committed"] { display: none; }
 [data-temporary-shown="true"] [data-awaiting-text="temporary"] { display: inline; }
 
-/* claude1 R1(R2.2 교정): 다국어 서랍만 고정 머리가 위쪽 여백(14px)까지 덮어 내용이 머리 위로 비치지 않게 한다. */
+/* 다국어 서랍만 고정 머리가 위쪽 여백(14px)까지 덮어 내용이 머리 위로 비치지 않게 한다. */
 .multilang-dialog[open] > .drawer-header { top: -14px; }
 /* 다국어 패널은 안쪽 제목(표시 언어를 따름)이 있으므로 머리의 같은 제목은 화면·접근성 트리 모두에서 뺀다(index.html aria-hidden). */
 .multilang-dialog > .drawer-header { justify-content: flex-end; }

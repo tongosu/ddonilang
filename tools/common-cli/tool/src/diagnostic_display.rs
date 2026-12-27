@@ -35,12 +35,18 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "値を表示するには「表示」を使ってください。",
         "E_PARSE" if message.contains("라는 씨는 없습니다. 씨 이름을 확인하세요") =>
             "この名前の型はありません。型の名前を確認してください。",
-        "E_PARSE" if message.contains("문장 종결") => "文末のピリオド「.」がありません。",
+        "E_PARSE" if message.contains("문장 종결: 짝이 없는 `)`") =>
+            "対応する開き括弧「(」のない「)」があります。前に「(」が抜けていないか確認してください。",
+        "E_PARSE" if message.contains("문장 종결: 짝이 없는 `]`") =>
+            "対応する開き角括弧「[」のない「]」があります。前に「[」が抜けていないか確認してください。",
+        "E_PARSE" if message.contains("문장 종결") =>
+            "文がここで終わらず、別の語が続いています。この位置の前に抜けている記号や名前がないか確認してください。",
         "E_PARSE" if message.contains("문자열이 닫히지") => "文字列を閉じる引用符がありません。",
         "E_PARSE" if detail == "표현식" || detail.starts_with("표현식 (") => "この位置には値か式が必要です。",
         "E_PARSE" if detail == "파라미터" || detail.starts_with("파라미터 (") =>
             "引数の書き方が正しくありません。括弧の中の式や、引数の区切りを確認してください。",
-        "E_PARSE" if detail.starts_with("조사 '") && detail.contains("'에 해당하는 핀이 없습니다") =>
+        "E_PARSE" if (detail.starts_with("조사 '") && detail.contains("'에 해당하는 핀이 없습니다"))
+            || detail.contains("로 받는 자리가 없습니다. ") || detail.contains("조사로 부를 수 없습니다. ") =>
             "この助詞に対応する引数がありません。呼び出す関数の宣言を確認してください。",
         "E_PARSE" if detail.starts_with("길잡이말(#...)은 더 이상 허용하지 않습니다.") =>
             "この旧式の「#」で始まる指示は使えません。現在のソース例に合わせてください。",
@@ -72,6 +78,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "呼び出し表記の明示的な変更の書き方を確認してください。",
         "E_PARSE" if detail.starts_with("상태머신: 해석할 수 없는 절입니다:") =>
             "状態機械の節を解析できません。診断が示す節の書き方を確認してください。",
+        "E_PARSE" if detail.starts_with("받는 자리는 `(이름:씨)`로 적습니다") =>
+            "引数は「(名前:型)」の形で書きます。",
         "E_PARSE" if detail == "호출가능 매개변수" || detail.starts_with("호출가능 매개변수 (") =>
             "呼び出し可能な定義の引数の宣言が正しくありません。引数名と型の書き方を確認してください。",
         "E_PARSE" if detail.starts_with("접미 순서는 값@단위/자원:핀~조사 여야 합니다") =>
@@ -90,6 +98,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "定義されていない名前を参照しています。元の診断に示された名前の定義と使用できる範囲を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("E_RUNTIME_UNSUPPORTED_STMT:") && message.contains("끝 훅") =>
             "終了時のフックは現在の実行環境ではまだ使用できません。",
+        "E_V25_END_HOOK_NOT_READY" =>
+            "作品が終わるときの処理を書くフックは開発中です。この版ではまだ使用できません。",
         "E_RUNTIME_EXECUTION" if message.starts_with("E_STATE_SPEC_INSTANCE_REQUIRED:") =>
             "状態機械を実行するにはイベントと実行対象の結び付けが必要です。",
         "E_PARSE_HOOK_EVERY_N_MADI_INTERVAL_INVALID" =>
@@ -110,9 +120,12 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "0で割ることはできません。割る数が0になる条件を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("함수 '") && message.ends_with("'를 찾을 수 없습니다") =>
             "呼び出した関数が見つかりません。関数名と、その定義を利用できるか確認してください。",
+        "E_RUNTIME_EXECUTION" if message.starts_with("실행할 문장이 없습니다") =>
+            "実行する文がありません。定義したものを呼び出すか、表示する文を書いてください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("업데이트 함수 '") && message.ends_with("'를 찾을 수 없습니다") =>
             "実行を進める関数が見つかりません。実行の入口に指定した名前と定義を確認してください。",
-        "E_RUNTIME_EXECUTION" if message.starts_with("FATAL:CHARIM_INDEX_OUT_OF_RANGE") =>
+        "E_RUNTIME_EXECUTION" if message.starts_with("FATAL:CHARIM_INDEX_OUT_OF_RANGE")
+            || message.contains("(FATAL:CHARIM_INDEX_OUT_OF_RANGE") =>
             "指定した番号が列の範囲外です。列の長さと番号を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("단위 차원이 다릅니다:") =>
             "単位の次元が一致しません。元の診断に示された単位を確認してください。",
@@ -148,6 +161,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "近似数の型には明示的な変換が必要です。数値リテラルを近似数に変換してください。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("값을 넣을 때는 `<-`를 씁니다") =>
             "値を代入するときは「<-」を使います。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("이름을 처음 정하면 `:=`를, 이미 있는 이름에 값을 넣으면 `<-`를 씁니다") =>
+            "名前を初めて定めるときは「:=」を、すでにある名前に値を代入するときは「<-」を使います。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("같은지 볼 때는 `==`") =>
             "等しいかどうかを調べるときは「==」を使います。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("처음 정할 때는 `:=`") || message.contains("처음 정의할 때는 `:=`") =>
@@ -171,7 +186,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "数の型を実行前に確定できません。候補の値や呼び出す関数の引数の型を確認してください。自動変換はされません。",
         "E_RUNTIME_EXECUTION" if message.starts_with("범위의 처음과 끝에는 정수가 필요합니다") =>
             "範囲の始まりと終わりには整数が必要です。平方根が整数にならないときは、整数に変えてから書いてください。",
-        "E_RUNTIME_EXECUTION" if message == "수치가 필요합니다" =>
+        "E_RUNTIME_EXECUTION" if message == "수치가 필요합니다"
+            || message.starts_with("글은 크기 비교에 쓸 수 없습니다.") =>
             "数値が必要です。渡した値の型を確認してください。",
         "E_PARTICLE_NAME_AMBIGUOUS" =>
             "名前と助詞の境界を一つに決められません。助詞の境界を「~」で明示してください。",
@@ -252,6 +268,7 @@ mod tests {
             ("접미 순서는 값@단위/자원:핀~조사 여야 합니다 (~조사는 맨 끝)", "助詞」は最後"),
             ("파라미터", "引数の書き方"),
             ("조사 'と'에 해당하는 핀이 없습니다", "この助詞"),
+            ("`남은물`에는 조사 `에`로 받는 자리가 없습니다. `전체`는 `에서`로 받습니다", "この助詞"),
             ("표현식", "値か式"),
             ("길잡이말(#...)은 더 이상 허용하지 않습니다. 설정:/보개:/슬기: 블록을 사용하세요", "旧式の「#」"),
         ];
@@ -265,6 +282,21 @@ mod tests {
         }
         let generic = japanese_message("E_PARSE", "파싱 실패: 未知の構文 (2:5)\nNAME-LINT-01: 예약어").unwrap();
         assert!(generic.starts_with("構文を解析できません"));
+    }
+
+    #[test]
+    fn name_repair_and_receiving_place_advice_each_have_their_own_text() {
+        const CODE: &str = "E_V25_DEFINITION_MIGRATION_REQUIRED";
+        let cases = [
+            (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 이름을 처음 정할 때는 `:=`를 씁니다. (1:1)\n물 = 10.\n^", "名前や定義を初めて定めるときは「:=」を使います。"),
+            (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 값을 넣을 때는 `<-`를 씁니다. (1:9)\n물 := 1. 물 = 10.\n        ^", "値を代入するときは「<-」を使います。"),
+            (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 이름을 처음 정하면 `:=`를, 이미 있는 이름에 값을 넣으면 `<-`를 씁니다. (1:9)\n물 보여주기. 물 = 10.\n        ^",
+                "名前を初めて定めるときは「:=」を、すでにある名前に値を代入するときは「<-」を使います。"),
+            ("E_PARSE", "파싱 실패: 받는 자리는 `(이름:씨)`로 적습니다. (1:3)\n(물) 붓기:움직씨 := { 물 보여주기. }.\n  ^", "引数は「(名前:型)」の形で書きます。"),
+        ];
+        for (code, message, expected) in cases {
+            assert_eq!(japanese_message(code, message), Some(expected), "{message}");
+        }
     }
 
     #[test]
@@ -291,6 +323,7 @@ mod tests {
             ("E_PARSE_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED", "접미", "ごと"),
             ("E_RESULTPLACE_DEFINITE_ASSIGNMENT_REQUIRED", "결과자리", "正常終了経路"),
             ("E_RUNTIME_EXECUTION", "E_RUNTIME_UNSUPPORTED_STMT: 끝 훅", "終了時"),
+            ("E_V25_END_HOOK_NOT_READY", "작품이 끝날 때 할 일은 `(마무리)할때`로 적습니다", "開発中"),
             ("E_RUNTIME_EXECUTION", "E_STATE_SPEC_INSTANCE_REQUIRED: 실행 대상", "状態機械"),
             ("E_STATE_SPEC_EVENT", "알림씨", "通知型"),
             ("E_STATE_SPEC_GUARD", "조건", "真偽"),
@@ -318,7 +351,11 @@ mod tests {
         let diagnostic = json!({"code":"E_PARSE","message":"문장 종결","source_span":{"start":3,"end":7},"offending_field":"値"});
         let localized = japanese_presentation(&diagnostic).unwrap();
         assert_eq!(localized["diagnostic"], diagnostic);
-        assert_eq!(localized["display_message"], "文末のピリオド「.」がありません。");
+        assert_eq!(localized["display_message"],
+            "文がここで終わらず、別の語が続いています。この位置の前に抜けている記号や名前がないか確認してください。");
+        for (message, mark) in [("파싱 실패: 문장 종결: 짝이 없는 `)`가 있습니다", "「(」"), ("파싱 실패: 문장 종결: 짝이 없는 `]`가 있습니다", "「[」")] {
+            assert!(japanese_message("E_PARSE", message).unwrap().contains(mark), "{message}");
+        }
         let unknown = json!({"code":"E_RUNTIME_EXECUTION","message":"source-owned detail","source_span":null});
         let displayed = japanese_presentation(&unknown).unwrap();
         assert_eq!(displayed["diagnostic"], unknown);

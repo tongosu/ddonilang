@@ -453,6 +453,8 @@ pub struct Lexer<'a> {
     j1_profile: Option<crate::ddl::CheckedJ1Profile>,
     rejected_j1_word_end: Option<usize>,
     authoring_notes: Vec<Span>,
+    help_blocks: Vec<crate::help_block::HelpBlock>,
+    help_error: Option<LexError>,
 }
 
 /// The ASCII syntax character that a lookalike from another keyboard stands for.
@@ -501,6 +503,8 @@ impl<'a> Lexer<'a> {
             j1_profile: None,
             rejected_j1_word_end: None,
             authoring_notes: Vec::new(),
+            help_blocks: Vec::new(),
+            help_error: None,
         }
     }
     /// Existing Korean source selection, not a new profile or execution grant.
@@ -595,6 +599,7 @@ impl<'a> Lexer<'a> {
             }
             tokens.push(self.next_token()?);
         }
+        if let Some(error) = self.help_error.take() { return Err(error); }
         tokens.push(Token {
             kind: TokenKind::Eof,
             span: Span::new(self.pos, self.pos),
@@ -668,7 +673,7 @@ impl<'a> Lexer<'a> {
     // can assign a position; failed lookahead leaves the real cursor intact.
     pub(crate) fn prefix_checkpoint(&self)->Self {
         Self{source:self.source,pos:self.pos,pending:self.pending.clone(),korean_header_aware:self.korean_header_aware,j1_profile:self.j1_profile,
-            rejected_j1_word_end:None,authoring_notes:self.authoring_notes.clone(),local_state_names:self.local_state_names,
+            rejected_j1_word_end:None,authoring_notes:self.authoring_notes.clone(),help_blocks:self.help_blocks.clone(),help_error:self.help_error.clone(),local_state_names:self.local_state_names,
             public_callable_projection:self.public_callable_projection.clone(),public_callable_declaration:self.public_callable_declaration,
             dialect:self.dialect.clone(),first_callable_registered:self.first_callable_registered,first_callable_projection:self.first_callable_projection.clone()}
     }
@@ -677,6 +682,7 @@ impl<'a> Lexer<'a> {
     }
     pub(crate) fn next_common_prefix_token(&mut self)->Result<Token,LexError>{
         self.skip_whitespace();
+        if let Some(error)=self.help_error.take(){return Err(error);}
         if self.is_eof(){return Ok(Token{kind:TokenKind::Eof,span:Span::new(self.pos,self.pos),raw:String::new()});}
         if self.peek_char()==Some('#') && self.is_line_directive_start(){
             if self.first_callable_registered{return Err(LexError::new(self.pos,"E_MULTILANG_DUPLICATE_HEADER: 先頭以外の言語ヘッダーは使えません"));}
@@ -963,6 +969,10 @@ impl<'a> Lexer<'a> {
                     if self.peek_char() == Some('=') {
                         self.advance();
                         TokenKind::DotDotEq
+                    } else if self.peek_char() == Some('<') && self.peek_ahead(1) != Some('-') {
+                        // 끝을 뺀 범위 `0..<3`. `..<-`는 넣기 화살표와 헷갈리므로 받지 않는다.
+                        self.advance();
+                        TokenKind::DotDot
                     } else {
                         TokenKind::DotDot
                     }
@@ -1153,10 +1163,12 @@ impl<'a> Lexer<'a> {
             }
         }
         if let Some(kind) = keyword_kind_for(&lexeme) {
+            // V25 reads the exact spelling `샘` as a name, never its aliases.
+            let raw = if kind == TokenKind::KwSam { text.to_string() } else { lexeme };
             return Ok(Token {
                 kind,
                 span: Span::new(start, self.pos),
-                raw: lexeme,
+                raw,
             });
         }
         self.append_prime_derivative_suffix(&mut lexeme);
@@ -1659,10 +1671,12 @@ impl<'a> Lexer<'a> {
             self.pos = checkpoint;
         }
         if let Some(kind) = keyword_kind_for(&lexeme) {
+            // V25 reads the exact spelling `샘` as a name, never its aliases.
+            let raw = if kind == TokenKind::KwSam { text.to_string() } else { lexeme };
             return Ok(Token {
                 kind,
                 span: Span::new(start, self.pos),
-                raw: lexeme,
+                raw,
             });
         }
         self.append_prime_derivative_suffix(&mut lexeme);
@@ -1752,6 +1766,13 @@ impl<'a> Lexer<'a> {
         Ok(lexer.authoring_notes)
     }
 
+    /// 원문의 도움말 블록. 원문을 쪼갤 수 없으면 비어 있고, 그 까닭은 보통 길이 알린다.
+    pub(crate) fn help_blocks(source: &'a str) -> Vec<crate::help_block::HelpBlock> {
+        if !source.contains("도움말") || source.lines().next() == Some("#!日本語") { return Vec::new(); }
+        let mut lexer = Self::new(source);
+        match lexer.tokenize() { Ok(_) => lexer.help_blocks, Err(_) => Vec::new() }
+    }
+
     fn authored_note_end(&self) -> Option<usize> {
         let rest = self.source.get(self.pos..)?;
         if !(rest.starts_with("??") || rest.starts_with("!!")) { return None; }
@@ -1775,6 +1796,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn skip_whitespace(&mut self) {
+        // 도움말은 닫는 중괄호 뒤에만 온다. 다른 자리의 `도움말`은 이름이다.
+        let after_brace = self.j1_profile.is_none() && self.source[..self.pos].ends_with('}');
         loop {
             while let Some(ch) = self.peek_char() {
                 if ch.is_whitespace() {
@@ -1787,6 +1810,20 @@ impl<'a> Lexer<'a> {
                 self.authoring_notes.push(Span::new(self.pos, end));
                 self.pos = end;
                 continue;
+            }
+            if after_brace && crate::help_block::starts_at(self.source, self.pos) {
+                match crate::help_block::read(self.source, self.pos) {
+                    Ok(help) => {
+                        self.pos = help.span.end;
+                        self.help_blocks.push(help);
+                        continue;
+                    }
+                    Err(error) => {
+                        self.help_error = Some(LexError::new(error.pos, error.message));
+                        self.pos = self.source.len();
+                        break;
+                    }
+                }
             }
             if self.peek_char() == Some('/') && self.peek_ahead(1) == Some('/') {
                 while let Some(ch) = self.peek_char() {

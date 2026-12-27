@@ -42,6 +42,11 @@ impl DdnProgram {
         let mut pending=vec![(value,type_ref)];
         while let Some((value,type_ref))=pending.pop(){
             if let TypeRef::Applied{name,args}=type_ref {
+                // 비어 있을 수 있는 씨는 여기서 벗겨야 안의 가리킴·임자·맺음을 이 검사가 본다.
+                if ddonirang_lang::stdlib::canonicalize_type_alias(name)=="있없"&&args.len()==1 {
+                    if !matches!(value,Value::None){pending.push((value,&args[0]));}
+                    continue;
+                }
                 if name=="맺음"&&args.len()==2 {
                     let expected=ddonirang_lang::sum_owner::resolve_applied_sum_owner(type_ref,ddonirang_lang::Span{start:0,end:0})
                         .map_err(|_|ddonirang_lang::runtime::TypeMismatchDetail{expected:"맺음".into(),actual:ddonirang_lang::runtime::value_type_name(value)})?;
@@ -86,7 +91,7 @@ impl DdnProgram {
                     _=>false,
                 };
                 if !matches{return Err(ddonirang_lang::runtime::TypeMismatchDetail{
-                    expected:name.clone(),actual:ddonirang_lang::runtime::value_type_name(value)});}
+                    expected:crate::condition_hooks::without_addresses(name),actual:self.nominal_value_label(value).unwrap_or_else(||ddonirang_lang::runtime::value_type_name(value))});}
                 continue;
             }
             }
@@ -94,16 +99,31 @@ impl DdnProgram {
         }
         Ok(())
     }
+    /// 이름씨 값의 씨 이름. 이름을 찾지 못하면 `None`.
+    pub(super) fn nominal_value_label(&self,value:&Value)->Option<String>{
+        let Value::NominalValueV1(value)=value else {return None};
+        self.nominal_type_ids().into_iter().find(|(_,(category,identity))|*category==2&&identity==value.name_type_identity()).map(|(name,_)|crate::condition_hooks::without_addresses(&name))
+    }
+    /// 차림 원소의 씨가 다르다는 잘못에서 이름씨의 지문을 적은 이름으로 바꾼다.
+    pub(super) fn name_nominal_mismatch(&self,error:EvalError)->EvalError{
+        match error {
+            EvalError::TypeMismatch{pin,expected,actual,original_span}=>{
+                let ids=self.nominal_type_ids();
+                let label=|key:String|match key.strip_prefix(super::NOMINAL_ELEMENT_KEY){
+                    Some(hex)=>ids.iter().find(|(_,(_,identity))|identity.iter().map(|byte|format!("{byte:02x}")).collect::<String>()==hex)
+                        .map(|(name,_)|crate::condition_hooks::without_addresses(name)).unwrap_or_else(||"이름씨 값".to_string()),
+                    None=>key,
+                };
+                EvalError::TypeMismatch{pin,expected:label(expected),actual:label(actual),original_span}
+            }
+            other=>other,
+        }
+    }
     pub(super) fn nominal_type_ids(&self)->BTreeMap<String,(u8,[u8;32])>{
         self.products.iter().filter_map(|(name,seed)|self.nominal_constructors.get(&seed.id)
             .map(|schema|(name.clone(),(schema.category,schema.name_type)))).collect()
     }
     pub(crate) fn bind_registered_project_context(&mut self,owned:&crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1)->Result<(),String> {
-        // Parsing/retaining a source is not VM admission. Native source custody
-        // must still be able to reach its actual registration producer.
-        if owned.sources().preparation().requires_registered_nominal_owner && owned.registration().is_none() {
-            return Err("E_PROJECT_REGISTERED_NOMINAL_OWNER_REQUIRED: 동명 모듈 이름씨는 실제 등록자료를 Native에 명시 보관한 뒤 실행해 주세요".into());
-        }
         if self.first_callable_context.is_some() {
             return Err("E_MULTILANG_DURABLE_CONTEXT_REQUIRED: DDL·프로필을 보존하는 실제 저장 문맥이 필요합니다".into());
         }
@@ -130,7 +150,10 @@ impl DdnProgram {
     }
 
     pub(crate) fn prepare_temporary_source_execution(&mut self)->Result<(),String>{
-        if self.saved_project_sources.is_some()||self.temporary_registration.is_some()||self.nominal_source_registration.is_some(){return Ok(())}
+        // 등록 자료가 있는 작품은 그 정체를 쓴다. 없으면 원문에서 뽑은 임시 정체로 돈다(저장은 거부).
+        let registered=self.saved_project_sources.is_some()
+            &&(self.registered_nominal_catalog.is_some()||self.first_callable_context.is_some());
+        if registered||self.temporary_registration.is_some()||self.nominal_source_registration.is_some(){return Ok(())}
         let Some(context)=crate::authored_project::registration::temporary::TemporaryRegisteredSource::prepare(self)? else{return Ok(())};
         context.bind_resolved_program(&mut self.program)?;
         self.refresh_registered_executable_copies()?;
@@ -312,7 +335,10 @@ impl DdnProgram {
 
     pub(crate) fn from_supported_source_profile_diagnostic_with_host(source:&str,path:&str,mode:ParseMode,profile:SupportedSourceProfile,age:AgeTarget,
         host:Option<crate::runtime_surface::BogaeHostNumericSupply>)->Result<Self,crate::preprocess::ExecutionDiagnostic>{
-        Self::compile_supported_profile(source, path, mode, profile, age, host, None)
+        Self::compile_supported_profile(source, path, mode, profile, age, host, None).map_err(|failure| {
+            if profile != SupportedSourceProfile::V1CoreV25 { return failure; }
+            crate::attached_call_hint::explain(failure, source, path)
+        })
     }
 
     pub(crate) fn from_linked_profile_diagnostic(
@@ -327,7 +353,8 @@ impl DdnProgram {
         Self::compile_supported_profile(source, path, ParseMode::Strict, profile, age, host, Some(entry))
     }
 
-    fn compile_supported_profile(
+    /// The checks of one source without advice on a rejection.
+    pub(crate) fn compile_supported_profile(
         source: &str,
         path: &str,
         mode: ParseMode,
@@ -377,8 +404,10 @@ impl DdnProgram {
                 failure(message, path, "execution_parse")
             })?;
         if let Some(entry) = linked_entry {
-            program.linked_entry_source = Some(entry);
+            program.linked_entry_source = Some(entry.clone());
             program.linked_compiler_text = Some(Arc::from(source));
+            program.place_linked_observations(
+                |span| entry.original_span(span).ok(), |path| entry.original_text(path));
         }
         Ok(program)
     }
@@ -494,6 +523,7 @@ impl DdnProgram {
                 .map_err(|_|"E_SOURCE_ADMISSION_CUSTODY: 저장된 프로젝트 원문 봉인이 맞지 않습니다".to_string())?;
         }
         let preparation=saved.preparation();
+        let _start = crate::branch_names::ProjectStart::named(preparation.start_definition.as_deref());
         let mut program=if let Some(context)=saved.logic_callable_context(){
             let profile=saved.saved().j1_profile().ok_or("E_LOGIC_SOURCE_PROFILE_REQUIRED")?;
             Self::parse_captured_source_registered_contexts(&preparation.source,&preparation.target_path,mode,true,age_target,None,
@@ -534,8 +564,29 @@ impl DdnProgram {
                 message
             })?
         };
+        program.place_linked_observations(
+            |span| saved.preparation().original_span(span).ok(),
+            |path| saved.captures().iter().find(|(owner, _)| owner == path).map(|(_, capture)| capture.text()));
         program.saved_project_sources=Some(saved);
         Ok(program)
+    }
+
+    /// Linking several files produces one text, and an observation field is
+    /// first located in that text. Name the file and the bytes its author
+    /// wrote. A position is replaced only when the original text holds the
+    /// same field name there. Embedded gaji code is already placed on entry.
+    fn place_linked_observations<'a>(
+        &mut self,
+        original: impl Fn(ddonirang_lang::Span) -> Option<(String, ddonirang_lang::Span)>,
+        text: impl Fn(&str) -> Option<&'a str>,
+    ) {
+        if self.embedded_gaji_canonical_source.is_some() { return; }
+        for field in self.public_observation_source_refs.values_mut() {
+            let Some((path, span)) = original(ddonirang_lang::Span::new(field.start, field.end)) else { continue };
+            if text(&path).and_then(|text| text.get(span.start..span.end)) != Some(field.name.as_str()) { continue; }
+            let Ok(path) = crate::logical_source_path::for_evidence(&path) else { continue };
+            (field.path, field.start, field.end) = (Some(path), span.start, span.end);
+        }
     }
 
     /// Compile linked J1 source without starting a world. Both the editor's
@@ -555,6 +606,10 @@ impl DdnProgram {
             program.linked_entry_source = preparation.linked_entry_source.clone();
             if program.linked_entry_source.is_some() {
                 program.linked_compiler_text = Some(Arc::from(preparation.source.as_str()));
+            }
+            if let Some(entry) = preparation.linked_entry_source.as_ref() {
+                program.place_linked_observations(
+                    |span| preparation.original_span(span).ok(), |path| entry.original_text(path));
             }
             program
         })
@@ -738,6 +793,14 @@ impl DdnProgram {
                     diagnostic.span = None;
                 }
                 diagnostic.message = message.clone();
+                // An unknown name found before the type check is the same
+                // rejection the type check gives: same code, same words.
+                if let Some(text) = diagnostic.cause.as_ref().map(|cause| cause.message.clone())
+                    .filter(|text| text.starts_with("E_CHECK_UNKNOWN_NAME: ")) {
+                    diagnostic.message = text;
+                    diagnostic.code = "E_CHECK_UNKNOWN_NAME";
+                    diagnostic.cause = None;
+                }
                 // The structured code already identifies these assignment errors.
                 // Keep the source position and correction, without internal parser labels.
                 for prefix in [
@@ -803,7 +866,25 @@ impl DdnProgram {
             if let Some((span, message)) = crate::branch_names::called_inner_name(&program, &prepared, &top_level_decl_names) {
                 return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
             }
+            if let Some((span, message)) = crate::branch_names::single_expression_changing_read(&program, &prepared) {
+                return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
+            }
             validate_v25_known_infix_operand_types(&program)?;
+        }
+        let mut authored_program = None;
+        let mut hook_warnings = Vec::new();
+        if v25 {
+            if let Some((span, message)) = crate::source_analysis::nested_hook(&program) {
+                return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
+            }
+            if let Some((span, message)) = crate::condition_hooks::unusable_condition(&program, &top_level_decl_names) {
+                return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
+            }
+            hook_warnings = crate::condition_hooks::shared_write_warnings(&program, &prepared, &top_level_decl_names);
+            if let Some(lowered) = crate::condition_hooks::lower(&program, &prepared, &top_level_decl_names) {
+                top_level_decl_names.extend(crate::condition_hooks::saved_names(&program, &prepared));
+                authored_program = Some(Arc::new(std::mem::replace(&mut program, lowered)));
+            }
         }
         let mut parse_warnings: Vec<DdnParseWarning> = report
             .warnings
@@ -816,6 +897,7 @@ impl DdnProgram {
             })
             .collect();
         parse_warnings.extend(phase_diagnostics::collect(&program));
+        parse_warnings.extend(hook_warnings);
         enforce_regex_age_gate(&program, age_target)?;
         enforce_assertion_age_gate(&program, age_target)?;
         enforce_state_machine_age_gate(&program, age_target)?;
@@ -829,7 +911,7 @@ impl DdnProgram {
                 let (_, (start, end)) = original_location(field.name_span.start, field.name_span.end)
                     .filter(|(path, (start, end))| path == file_path && source.get(*start..*end) == Some(field.name.as_str()))
                     .ok_or("E_BOIM_SOURCE_REF_MISMATCH: 공개 관찰 필드를 사용자 원문 위치와 연결할 수 없습니다")?;
-                Ok(OriginalObservationFieldRef { name: field.name.clone(), start, end })
+                Ok(OriginalObservationFieldRef { name: field.name.clone(), path: None, start, end })
             }).collect::<Result<Vec<_>, String>>()?
         } else if v25 {
             source_validation::original_public_observation_fields_v25(source, prepared, &ast_fields)?
@@ -884,7 +966,16 @@ impl DdnProgram {
                 }
             }
         }
-        let derived_plan=Arc::new(persistent_dependencies::DerivedPlan::compile(&program)?);
+        let mut derived_site=None;
+        let derived_plan=Arc::new(persistent_dependencies::DerivedPlan::compile_with_site(&program,&mut derived_site).map_err(|message|{
+            // Same code and text as before; only the source place is added.
+            if let (true,Some(slot),Some((path,range)))=(v25,diagnostic_out.as_deref_mut(),
+                derived_site.and_then(|span|original_location(span.start,span.end))) {
+                *slot=Some(crate::preprocess::ExecutionDiagnostic{code:"E_PARSE",message:message.clone(),source_path:path,span:Some(range),
+                    phase:"execution_parse",cause:None,offending_field:None,expected:None,actual:None});
+            }
+            message
+        })?);
         let numeric_constraint_plan = if v25 {
             let mut numeric_failure=None;
             Some(Arc::new(crate::numeric_constraint_plan::NumericConstraintPlan::compile_with_host_diagnostic(&program,&top_level_decl_names,host_numeric_supply.as_ref(),&mut numeric_failure)
@@ -1001,6 +1092,7 @@ impl DdnProgram {
             registered_nominal_catalog:None,
             registered_atom_contracts:Arc::new(Vec::new()),
             program,
+            authored_program,
             functions,
             ordinary_overloads,
             ordinary_callable_admission_evidence,
@@ -1010,6 +1102,7 @@ impl DdnProgram {
             derived_plan,
             top_level_decl_names,
             root_world_names: Default::default(),
+            hooked_seeds: Default::default(),
             root_branch_names: Default::default(),
             file_meta: meta_parse.meta,
             parse_warnings,
@@ -1152,8 +1245,32 @@ impl DdnProgram {
         &self.ordinary_callable_admission_evidence
     }
 
+    /// 서로 다른 이름씨를 `==`·`!=`로 견준 자리. 검사의 안내에만 쓴다.
+    pub(crate) fn distinct_nominal_comparisons(&self) -> &[(ddonirang_lang::Span, String, String)] {
+        self.numeric_constraint_plan.as_ref().map_or(&[], |plan| plan.distinct_nominal_comparisons.as_slice())
+    }
+
     pub(crate) fn canonical_program(&self) -> &CanonProgram {
         &self.program
+    }
+
+    /// Definitions that hold a lifecycle hook, each with whether the source calls it.
+    /// A hook stands at the root or directly in the start of a work, and such a
+    /// start is not called: it would work once for every call in a madi.
+    pub(super) fn hooked_seeds(&self) -> &[(String, bool)] {
+        self.hooked_seeds.get_or_init(|| {
+            let seeds = || self.program.items.iter().map(|TopLevelItem::SeedDef(seed)| seed);
+            let hooked = seeds().filter(|seed| seed.body.as_ref().and_then(source_validation::first_lifecycle_hook).is_some())
+                .map(|seed| seed.canonical_name.clone()).collect::<Vec<_>>();
+            if hooked.is_empty() || self.program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return Arc::new(Vec::new()); }
+            let owner = seeds().flat_map(|seed| seed.callable_surface_names().into_iter().map(|surface| (surface, seed.canonical_name.clone())))
+                .collect::<BTreeMap<_, _>>();
+            let mut called = source_validation::source_calls::in_stmts(&self.program.root_stmts, &owner);
+            for body in seeds().filter_map(|seed| seed.body.as_ref()) {
+                called.extend(source_validation::source_calls::in_body(body, &owner));
+            }
+            Arc::new(hooked.into_iter().map(|name| { let is_called = called.contains(&name); (name, is_called) }).collect())
+        })
     }
 
     /// Names that a branch or loop of the root body must not take as its own
@@ -1178,9 +1295,12 @@ impl DdnProgram {
         !self.root_stmts.is_empty()
     }
 
+    /// The program as written, before `이 될때` is rewritten for execution.
+    pub(crate) fn authored_program(&self) -> &CanonProgram { self.authored_program.as_deref().unwrap_or(&self.program) }
+
     pub fn canonical_ddn(&self) -> String {
         self.supplied_canonical_ddn().map(str::to_owned).unwrap_or_else(|| {
-            ddonirang_lang::normalize(&self.program, ddonirang_lang::NormalizationLevel::N1)
+            ddonirang_lang::normalize(self.authored_program(), ddonirang_lang::NormalizationLevel::N1)
         })
     }
 
@@ -1189,7 +1309,7 @@ impl DdnProgram {
             .or(self.first_callable_canonical_source.as_deref())
             .or(self.embedded_gaji_reparseable_source.as_deref())
             .map(str::to_owned).unwrap_or_else(|| {
-            ddonirang_lang::Normalizer::normalize_reparseable_source(&self.program, ddonirang_lang::NormalizationLevel::N1)
+            ddonirang_lang::Normalizer::normalize_reparseable_source(self.authored_program(), ddonirang_lang::NormalizationLevel::N1)
         })
     }
 
@@ -1211,7 +1331,7 @@ mod multilang_first_runtime_tests {
     use crate::authored_project::{ProjectArtifact, SourceFile, SourceSnapshot};
     const ORIGINAL: &str = "(총액합하다=총액합하다) 드러냄.\n(금액:나눔수~에, 세액:나눔수~을~를) 총액합하다{총액합하기}:나눔수:셈씨 := { 총액합하다 <- 금액 + 세액. }.\n";
     const DDL: &str = "#!日本語\n(金額:有理数~に, 税額:有理数~を) 合計する:有理数:関数 :={...}.\n";
-    const SOURCE: &str = "#!日本語\n金額 <- (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
+    const SOURCE: &str = "#!日本語\n金額 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
 
     fn original() -> ProjectArtifact {
         let created = ProjectArtifact::create("v1-core-v25".into(), SourceSnapshot { root_path: None,
@@ -1247,7 +1367,7 @@ mod multilang_first_runtime_tests {
         let actual = value(SOURCE, owner.clone());
         let exact = exact_numeric_from_value(&actual).unwrap().unwrap();
         assert_eq!(exact.value, BigRational::from_integer(BigInt::from(110)));
-        let korean = format!("{}\n금액 <- (금액=(100,1) 나눔수, 세액=(10,1) 나눔수) 총액합하기.",
+        let korean = format!("{}\n금액 := (금액=(100,1) 나눔수, 세액=(10,1) 나눔수) 총액합하기.",
             owner.compiler_context().original_public().directives.declaration_source);
         let korean = DdnProgram::from_v25_source(&korean, "사용.ddn").unwrap();
         let korean = DdnRunner::new(korean, DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(), &input(), &HashMap::new()).unwrap();
@@ -1328,6 +1448,24 @@ mod r31_j1_runtime_tests{
     }
 }
 
+#[test]
+fn numeric_rejection_keeps_original_utf8_span_in_run_summary() {
+    use crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic;
+    for (source, expected) in [
+        ("값들:(나눔수)차림 := 차림[2.5, 4].\n(((값들) 합계) + 1) 보여주기.", (46, 66)),
+        ("값들:(나눔수)차림 := 차림[2.5, 4].\r\n(((값들) 합계) + 1) 보여주기.", (47, 67)),
+        ("((() 무작위) < 1) 보여주기.", (2, 14)),
+        ("값:바른수 := 0.5.", (17, 20)),
+        ("값들 := 차림[1, 2]. 값들[0.5] 보여주기.", (31, 34)),
+    ] {
+        let error = run_summary_from_supported_source_profile_diagnostic(
+            source, "a.ddn", None, Some("v1-core-v25"),
+        ).expect_err("invalid source");
+        assert_eq!(error.code, "E_TYPE_MISMATCH", "{source}");
+        assert_eq!(error.span, Some(expected), "{source}");
+    }
+}
+
 #[cfg(test)]
 mod r31_j1_same_attempt_diagnostic_tests{
     use super::*;
@@ -1353,7 +1491,7 @@ mod r31_j1_static_diagnostic_tests {
             ("바꾸기", "값 |-> 값 + 1", "값 + 1"),
         ] {
             let input = format!(
-                "#!日本語\n목록 <- 列[1,2,3]. 결과 <- (목록, ({expression})) {operation}. 결과 表示.\n",
+                "#!日本語\n목록 := 列[1,2,3]. 결과 := (목록, ({expression})) {operation}. 결과 表示.\n",
             );
             let error = DdnProgram::from_j1_source_with_mode_diagnostic(
                 &input, "lambda.ddn", ParseMode::Strict, default_age_target(),

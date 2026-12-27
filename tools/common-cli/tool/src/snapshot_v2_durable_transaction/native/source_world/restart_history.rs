@@ -6,7 +6,9 @@ use crate::unit_wire::project_runtime_attachment::source_only::PreparedSourceOnl
 use std::collections::BTreeSet;
 use crate::unit_wire::resumable_complete_state as complete;
 
+#[derive(Clone,PartialEq,Eq)]
 struct Revision {revision:Vec<u8>,integrity:[u8;32],key:[u8;32],kind:u8}
+#[derive(Clone)]
 pub(in crate::snapshot_v2_durable_transaction::native) struct CheckedMixedRevisionHistory {
     pub initial_source_revision:Vec<u8>,pub initial_source_integrity:[u8;32],
     pub first_runtime_source_revision:Vec<u8>,pub first_runtime_source_integrity:[u8;32],
@@ -40,10 +42,88 @@ fn count(db:&rusqlite::Connection,table:&str,kind:Option<u8>,limit:u64)->Result<
     let value=u64::try_from(value).map_err(|_|Failure::LimitExceeded)?;
     if value>limit{return Err(Failure::LimitExceeded);}Ok(value)
 }
+#[derive(Clone,PartialEq,Eq)]
+struct CheckedInput {
+    rows:[u8;32],head:Revision,project:Vec<u8>,epoch:u64,digest:[u8;32],request:[u8;32],
+    token:[u8;32],witness:[u8;32],transition:Option<Record>,
+}
+thread_local! {
+    #[cfg(test)] static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VERIFIED: std::cell::RefCell<Option<(CheckedInput,CheckedMixedRevisionHistory)>>=const{std::cell::RefCell::new(None)};
+}
+pub(in crate::snapshot_v2_durable_transaction::native) fn clear_checked_history(){
+    VERIFIED.with(|cache|*cache.borrow_mut()=None);
+}
+
+// The only incremental case is a verified prefix plus one new source.
+// A new world, a changed witness, or any old-row difference takes the complete
+// path. No saved proof authorizes a write or replaces the grant checks.
+fn checked_append(db:&rusqlite::Connection,key:&CheckedInput)->Result<Option<CheckedMixedRevisionHistory>,Failure>{
+    let Some(next)=key.transition.as_ref().filter(|t|t.phase==Phase::Ready) else{return Ok(None)};
+    if key.head.kind!=0 || key.head.revision!=next.source_revision
+        || key.head.key!=next.source_integrity || key.head.integrity!=next.source_integrity {
+        return Ok(None);
+    }
+    VERIFIED.with(|cache|{
+        let prior=cache.borrow();
+        let Some((old,history))=prior.as_ref() else{return Ok(None)};
+        if old.project!=key.project || old.epoch!=key.epoch || old.digest!=key.digest
+            || old.request!=key.request || old.token!=key.token || old.witness!=key.witness
+            || old.head.revision!=next.parent_revision || old.head.integrity!=next.parent_integrity
+            || old.head.kind!=next.parent_kind || old.head.revision==key.head.revision {
+            return Ok(None);
+        }
+        if super::super::source_chain::history_rows(db,Some(&next.source_integrity))?!=old.rows{
+            return Ok(None);
+        }
+        let anchor=&history.last_world;
+        if next.anchor_digest!=anchor.digest || next.anchor_revision!=anchor.binding.new_revision
+            || next.anchor_integrity!=anchor.binding.revision_integrity || next.anchor_epoch!=key.epoch
+            || next.anchor_record!=key.witness || next.bound_digest!=[0;32] || next.first_bound_epoch!=0
+            || count(db,"vc04_project_heads",None,1)?!=1 || revision(db,&key.project,&key.head.revision,false)?!=key.head {
+            return Err(Failure::CustodyConflict);
+        }
+        let source=super::super::source_chain::read(db,&key.project,&key.head.revision)?;
+        let previous=super::super::source_chain::read(db,&key.project,&history.latest_source_revision)?;
+        if source.parent()!=old.head.revision || source.integrity()!=&next.source_integrity
+            || source.pesi()!=&next.source_pesi || source.profile()!=previous.profile(){
+            return Err(Failure::CustodyConflict);
+        }
+        match (previous.owned().registration(),source.owned().registration()){
+            (Some(old),Some(new))=>new.verify_retained_from(old).map_err(|_|Failure::CustodyConflict)?,
+            (Some(_),None)=>return Err(Failure::CustodyConflict),_=>{},
+        }
+        let mut extended=history.clone();
+        extended.latest_source_revision=source.revision().to_vec();
+        extended.latest_source_integrity=*source.integrity();
+        extended.latest_source_pesi=*source.pesi();
+        extended.source_count=extended.source_count.checked_add(1).ok_or(Failure::LimitExceeded)?;
+        if extended.source_count>65536{return Err(Failure::LimitExceeded);}
+        extended.current_world=None;
+        extended.current_segment_digests.clear();
+        Ok(Some(extended))
+    })
+}
+
 pub(in crate::snapshot_v2_durable_transaction::native) fn check_mixed_source_world_history(db:&rusqlite::Connection,project:&[u8],epoch:u64,
     current_digest:&[u8;32],request_hash:&[u8;32],token_hash:&[u8;32],witness_hash:&[u8;32],transition:Option<&Record>)
     ->Result<CheckedMixedRevisionHistory,Failure>{
     if project.len()!=32||epoch==0||epoch>65536{return Err(Failure::CustodyConflict);}
+    let key=if super::super::source_chain::in_request() {
+        Some(CheckedInput{rows:super::super::source_chain::history_bytes(db)?,head:revision(db,project,&[],true)?,project:project.to_vec(),
+            epoch,digest:*current_digest,request:*request_hash,token:*token_hash,witness:*witness_hash,
+            transition:transition.cloned()})
+    }else{None};
+    if let Some(key)=key.as_ref() {
+        let reused=VERIFIED.with(|cache|cache.borrow().as_ref()
+            .filter(|(old,_)|old==key).map(|(_,result)|result.clone()));
+        if let Some(result)=reused{return Ok(result);}
+        if let Some(result)=checked_append(db,key)? {
+            VERIFIED.with(|cache|*cache.borrow_mut()=Some((key.clone(),result.clone())));
+            return Ok(result);
+        }
+    }
+    #[cfg(test)] WALKS.with(|count|count.set(count.get()+1));
     let head=revision(db,project,&[],true)?;
     let head_kind=head.kind;let head_revision=head.revision.clone();
     let mut nodes=Vec::new();let mut next=head.revision.clone();let mut seen=BTreeSet::new();
@@ -135,9 +215,13 @@ pub(in crate::snapshot_v2_durable_transaction::native) fn check_mixed_source_wor
         }
     }
     let (first_runtime_source_revision,first_runtime_source_integrity)=first_runtime.ok_or(Failure::CustodyConflict)?;
-    Ok(CheckedMixedRevisionHistory{initial_source_revision:initial_revision,initial_source_integrity:initial_integrity,
+    let result=CheckedMixedRevisionHistory{initial_source_revision:initial_revision,initial_source_integrity:initial_integrity,
         first_runtime_source_revision,first_runtime_source_integrity,latest_source_revision:latest_source.revision().to_vec(),latest_source_integrity:*latest_source.integrity(),
-        latest_source_pesi:*latest_source.pesi(),current_world:(head_kind==1).then(||last.clone()),last_world:last,current_segment_digests:segment_digests,world_count,source_count})
+        latest_source_pesi:*latest_source.pesi(),current_world:(head_kind==1).then(||last.clone()),last_world:last,current_segment_digests:segment_digests,world_count,source_count};
+    if let Some(key)=key {
+        VERIFIED.with(|cache|*cache.borrow_mut()=Some((key,result.clone())));
+    }
+    Ok(result)
 }
 
 #[cfg(all(test,windows))]
@@ -166,19 +250,26 @@ mod tests {
         assert!(check_mixed_source_world_history(&db,&saved.project_identity,1,&digest,&[0;32],&token_hash,&record_hash,None).is_err());
         let old_world=read_world(&db,&digest).unwrap().unwrap();drop(db);
         let original=project.save().unwrap();let locator=saved.grant_locator.as_deref().unwrap();
+        let before=WALKS.with(|v|v.get());
+        let scope=super::super::super::SqliteAdapterV1::source_readback_scope();
         let selected=crate::runtime_surface::native_authoring_selection(&root,&saved.project_identity,locator,&original).unwrap();
         let mut snapshot=project.source_snapshot.clone();snapshot.files.iter_mut().find(|f|f.path=="main.ddn").unwrap().text=snapshot.files.iter().find(|f|f.path=="main.ddn").unwrap().text.replace("횟수 + 1","횟수 + 2");
         let changed=crate::authored_project::operate("update",&serde_json::json!({"original_json":original,"source_snapshot":snapshot}).to_string()).unwrap();
         let source=crate::runtime_surface::save_changed_authored_source_native(&changed,&original,&[3],&root,locator,&selected).unwrap();
+        assert_eq!(WALKS.with(|v|v.get()),before+1);
         assert_eq!(source.revision_identity,vec![3]);
         let cold=crate::runtime_surface::read_changed_authored_source_native(&root,&saved.project_identity,locator,&changed).unwrap();
         assert_eq!(cold.revision_identity,vec![3]);assert!(cold.project_payload_utf8.contains("횟수 + 2"));
         // A stale pre-edit selection cannot overwrite the new source head.
         assert!(crate::runtime_surface::save_changed_authored_source_native(&original,&changed,&[4],&root,locator,&selected).is_err());
+        drop(scope);
+        let scope=super::super::super::SqliteAdapterV1::source_readback_scope();
+        let before=WALKS.with(|v|v.get());
         let second=crate::runtime_surface::native_authoring_selection(&root,&saved.project_identity,locator,&changed).unwrap();
         let mut snapshot=project.source_snapshot.clone();snapshot.files.iter_mut().find(|f|f.path=="main.ddn").unwrap().text=snapshot.files.iter().find(|f|f.path=="main.ddn").unwrap().text.replace("횟수 + 1","횟수 + 3");
         let changed_again=crate::authored_project::operate("update",&serde_json::json!({"original_json":changed,"source_snapshot":snapshot}).to_string()).unwrap();
         crate::runtime_surface::save_changed_authored_source_native(&changed_again,&changed,&[4],&root,locator,&second).unwrap();
+        assert_eq!(WALKS.with(|v|v.get()),before+1);
         let db=rusqlite::Connection::open_with_flags(root.join("vc04_snapshot_v2.sqlite3"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(read_world(&db,&digest).unwrap().unwrap(),old_world);
         let after_record:Vec<u8>=db.query_row("SELECT recovery_record_bytes FROM vc04_recovery_custody_v1 WHERE journal_ordinal=2",[],|r|r.get(0)).unwrap();
@@ -186,6 +277,20 @@ mod tests {
         assert_eq!(count(&db,"vc04_prepared_payloads",Some(0),65536).unwrap(),3);
         assert_eq!(count(&db,"vc04_prepared_payloads",Some(1),65536).unwrap(),1);
         drop(db);
+        // Same request, same head, different middle payload. A proof from
+        // the earlier read must not mask this change.
+        let db=rusqlite::Connection::open(root.join("vc04_snapshot_v2.sqlite3")).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let changed_rows=db.execute("UPDATE vc04_prepared_payloads SET project_payload_bytes=zeroblob(length(project_payload_bytes))
+            WHERE payload_kind=0 AND new_history_revision_identity=?1",[&[3u8][..]]).unwrap();
+        assert_eq!(changed_rows,1);
+        let transition=VERIFIED.with(|v|v.borrow().as_ref().unwrap().0.transition.clone());
+        assert!(check_mixed_source_world_history(&db,&saved.project_identity,1,&digest,&request_hash,&token_hash,
+            &record_hash,transition.as_ref()).is_err());
+        db.execute_batch("ROLLBACK").unwrap();
+        drop(db);
+        drop(scope);
+        assert!(VERIFIED.with(|cache|cache.borrow().is_none()));
         let ready=crate::runtime_surface::native_authoring_selection(&root,&saved.project_identity,locator,&changed_again).unwrap();
         let session=crate::runtime_surface::begin_new_authored_source_native(&root,&saved.project_identity,locator,&changed_again,&ready).unwrap();
         // The one-shot protected consumption precedes creation of the new VM.

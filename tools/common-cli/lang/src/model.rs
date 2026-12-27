@@ -707,6 +707,7 @@ pub struct SolveRecipe {
     pub source_hash: String,
     pub schema_version: &'static str,
     pub name: String,
+    pub rebind: bool,
     pub fields: Vec<RecordField>,
     pub method_value: Option<SolveMethodValue>,
     pub span: ModelSpan,
@@ -724,6 +725,7 @@ pub struct ExactPreludeBinding {
     pub identity: String,
     pub source_hash: String,
     pub name: String,
+    pub rebind: bool,
     pub value: ModelExpr,
     pub span: ModelSpan,
 }
@@ -780,6 +782,7 @@ pub struct RunRequest {
     pub source_hash: String,
     pub schema_version: &'static str,
     pub binding_name: String,
+    pub rebind: bool,
     pub pins: Vec<RunPin>,
     pub instance_binding: Option<String>,
     pub input_bindings: Vec<RecordField>,
@@ -860,6 +863,7 @@ enum TokenKind {
     Colon,
     DoubleColon,
     Equal,
+    Define,
     RelationEqual,
     Assign,
     CrossingBoth,
@@ -934,6 +938,7 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         for (surface, kind) in [
             ("=:=", TokenKind::RelationEqual),
+            (":=", TokenKind::Define),
             ("::", TokenKind::DoubleColon),
             ("<-", TokenKind::Assign),
             ("><", TokenKind::CrossingBoth),
@@ -1215,13 +1220,6 @@ impl<'a> Parser<'a> {
                     format!("모형 '{}'을 두 번 정했습니다", definition.name), definition.span.start, definition.span.end));
             }
         }
-        let mut recipes = HashSet::new();
-        for recipe in &self.recipes {
-            if !recipes.insert(recipe.name.as_str()) {
-                return Err(error("E_MODEL_RECIPE_DUP_CANDIDATE",
-                    format!("방법 '{}'을 두 번 정했습니다", recipe.name), recipe.span.start, recipe.span.end));
-            }
-        }
         for request in &self.requests {
             let before = self.exact_prelude_bindings.iter()
                 .filter(|binding| binding.span.start < request.span.start)
@@ -1254,14 +1252,14 @@ impl<'a> Parser<'a> {
 
     fn is_model_definition_start(&self) -> bool {
         matches!(self.kind(0), Some(TokenKind::Ident(_)))
-            && matches!(self.kind(1), Some(TokenKind::Equal))
+            && matches!(self.kind(1), Some(TokenKind::Define | TokenKind::Equal))
             && matches!(self.kind(2), Some(TokenKind::Ident(name)) if name == "모형")
             && matches!(self.kind(3), Some(TokenKind::LBrace))
     }
 
     fn is_assignment_start(&self) -> bool {
         matches!(self.kind(0), Some(TokenKind::Ident(_)))
-            && matches!(self.kind(1), Some(TokenKind::Assign))
+            && matches!(self.kind(1), Some(TokenKind::Assign | TokenKind::Define))
     }
 
     fn is_view_start(&self) -> bool {
@@ -1282,7 +1280,12 @@ impl<'a> Parser<'a> {
     fn parse_definition(&mut self) -> Result<ModelDefinition, ModelParseError> {
         let start = self.current().span.start;
         let name = self.expect_ident("모형 이름")?;
-        self.expect_kind(TokenKind::Equal, "'='")?;
+        if matches!(self.kind(0), Some(TokenKind::Equal)) {
+            let span = self.current().span;
+            return Err(error("E_MODEL_DEFINITION_MIGRATION_REQUIRED",
+                "모형을 정의할 때는 = 대신 :=를 쓰세요. 예: 계산 := 모형 { … }.", span.start, span.end));
+        }
+        self.expect_kind(TokenKind::Define, "':='")?;
         self.expect_named("모형")?;
         self.expect_kind(TokenKind::LBrace, "'{'")?;
         let header_span = ModelSpan {
@@ -2127,7 +2130,9 @@ impl<'a> Parser<'a> {
     fn parse_top_level_assignment(&mut self) -> Result<(), ModelParseError> {
         let start_pos = self.pos;
         let name = self.expect_ident("받을 이름")?;
-        self.expect_kind(TokenKind::Assign, "'<-'")?;
+        let marker = self.current().span;
+        let rebind = matches!(self.current().kind, TokenKind::Assign);
+        self.advance();
         let expression_start = self.pos;
         let mut paren = 0i32;
         let mut brace = 0i32;
@@ -2165,13 +2170,37 @@ impl<'a> Parser<'a> {
             .is_some_and(|word| word == "풀기");
         let source_hash =
             hash_prefixed(self.source[statement_span.start..statement_span.end].as_bytes());
+        let is_recipe = !is_request && outer_paren_contents(expression).is_some();
+        let data = self.exact_prelude_bindings.iter().any(|binding| binding.name == name);
+        let recipe = self.recipes.iter().any(|recipe| recipe.name == name);
+        let result = self.requests.iter().any(|request| request.binding_name == name);
+        let exists = data || recipe || result || self.definitions.iter().any(|model| model.name == name);
+        if rebind && !exists {
+            let code = if is_request { "E_MODEL_RESULT_DEFINITION_REQUIRED" }
+                else { "E_MODEL_BINDING_DEFINITION_REQUIRED" };
+            return Err(error(code, format!("'{name}'을 처음 만들 때는 :=를 쓰세요"),
+                marker.start, marker.end));
+        }
+        if !rebind && exists {
+            let code = if is_request { "E_MODEL_RESULT_DUP_CANDIDATE" }
+                else if is_recipe { "E_MODEL_RECIPE_DUP_CANDIDATE" }
+                else { "E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE" };
+            return Err(error(code, format!("'{name}'은 이미 있습니다. 다시 담을 때는 <-를 쓰세요"),
+                marker.start, marker.end));
+        }
+        if rebind && !(if is_request { data || result } else if is_recipe { recipe } else { data }) {
+            return Err(error("E_MODEL_BINDING_KIND_CANDIDATE",
+                format!("'{name}'에 다른 종류의 값을 다시 담을 수 없습니다"), marker.start, marker.end));
+        }
         if is_request {
             let mut request =
                 parse_run_request(&name, expression, statement_span, self.source_file)?;
+            request.rebind = rebind;
             request.source_hash = source_hash;
             self.requests.push(request);
-        } else if outer_paren_contents(expression).is_some() {
+        } else if is_recipe {
             let mut recipe = parse_recipe(&name, expression, statement_span)?;
+            recipe.rebind = rebind;
             recipe.source_hash = source_hash;
             self.recipes.push(recipe);
         } else {
@@ -2193,7 +2222,7 @@ impl<'a> Parser<'a> {
                     statement_span.end,
                 ));
             }
-            let canonical = format!("{}<-{}", name, value.canonical);
+            let canonical = format!("{}{}{}", name, binding_marker(rebind), value.canonical);
             self.exact_prelude_bindings.push(ExactPreludeBinding {
                 identity: format!(
                     "exact-prelude:{}:{}",
@@ -2202,6 +2231,7 @@ impl<'a> Parser<'a> {
                 ),
                 source_hash,
                 name,
+                rebind,
                 value,
                 span: statement_span,
             });
@@ -2527,6 +2557,7 @@ fn parse_recipe(
         source_hash: hash_prefixed(canonical.as_bytes()),
         schema_version: MODEL_IR_SCHEMA_CANDIDATE,
         name: name.to_string(),
+        rebind: false,
         fields,
         method_value,
         span,
@@ -2950,6 +2981,7 @@ fn parse_run_request(
         source_hash: hash_prefixed(canonical.as_bytes()),
         schema_version: MODEL_IR_SCHEMA_CANDIDATE,
         binding_name: name.to_string(),
+        rebind: false,
         pins,
         instance_binding,
         input_bindings,
@@ -4296,10 +4328,14 @@ fn compact_tokens(tokens: &[Token]) -> String {
     tokens.iter().map(|token| token.raw.as_str()).collect()
 }
 
+fn binding_marker(rebind: bool) -> &'static str {
+    if rebind { "<-" } else { ":=" }
+}
+
 fn canonical_program(ir: &ModelIr) -> String {
     let mut fragments: Vec<(usize, String)> = Vec::new();
     for definition in &ir.definitions {
-        let mut out = format!("{} = 모형 {{\n", definition.name);
+        let mut out = format!("{} := 모형 {{\n", definition.name);
         for item in &definition.authored_order {
             let line = match item {
                 ModelBodyItem::Declaration(name) => definition
@@ -4337,11 +4373,11 @@ fn canonical_program(ir: &ModelIr) -> String {
     for binding in &ir.exact_prelude_bindings {
         fragments.push((
             binding.span.start,
-            format!("{} <- {}.\n", binding.name, binding.value.canonical),
+            format!("{} {} {}.\n", binding.name, binding_marker(binding.rebind), binding.value.canonical),
         ));
     }
     for recipe in &ir.recipes {
-        let mut out = format!("{} <- (\n", recipe.name);
+        let mut out = format!("{} {} (\n", recipe.name, binding_marker(recipe.rebind));
         for (index, field) in recipe.fields.iter().enumerate() {
             out.push_str(&format!("  {}: {}", field.name, field.value.canonical));
             if index + 1 != recipe.fields.len() {
@@ -4353,7 +4389,8 @@ fn canonical_program(ir: &ModelIr) -> String {
         fragments.push((recipe.span.start, out));
     }
     for request in &ir.requests {
-        let mut out = format!("{} <- (\n", request.binding_name);
+        let marker = binding_marker(request.rebind);
+        let mut out = format!("{} {marker} (\n", request.binding_name);
         let mut pins = request
             .pins
             .iter()
@@ -4470,7 +4507,9 @@ fn semantic_canon(ir: &ModelIr) -> String {
         .iter()
         .map(|binding| format!("exact-prelude:{}={}", binding.name, binding.value.canonical))
         .collect::<Vec<_>>();
-    exact_prelude_bindings.sort();
+    if !ir.exact_prelude_bindings.iter().any(|binding| binding.rebind) {
+        exact_prelude_bindings.sort();
+    }
     let mut recipes: Vec<String> = ir
         .recipes
         .iter()
@@ -4497,7 +4536,9 @@ fn semantic_canon(ir: &ModelIr) -> String {
             "recipe:{FIXED_DEFAULT_PRECISE_RECIPE_NAME}|방식:#정밀"
         ));
     }
-    recipes.sort();
+    if !ir.recipes.iter().any(|recipe| recipe.rebind) {
+        recipes.sort();
+    }
     let mut requests: Vec<String> = ir
         .requests
         .iter()
@@ -4578,7 +4619,7 @@ fn validate_fixed_default_recipe_name(ir: &ModelIr) -> Result<(), ModelParseErro
     if let Some(recipe) = ir
         .recipes
         .iter()
-        .find(|recipe| recipe.name == FIXED_DEFAULT_PRECISE_RECIPE_NAME)
+        .rfind(|recipe| recipe.name == FIXED_DEFAULT_PRECISE_RECIPE_NAME && recipe.span.start < request.span.start)
     {
         let is_precise = recipe.fields.len() == 1
             && recipe.fields[0].name == "방식"
@@ -4937,7 +4978,7 @@ pub fn has_model_surface(source: &str) -> bool {
 
     let has_definition = tokens.windows(4).any(|window| {
         matches!(window[0].kind, TokenKind::Ident(_))
-            && matches!(window[1].kind, TokenKind::Equal)
+            && matches!(window[1].kind, TokenKind::Define | TokenKind::Equal)
             && matches!(&window[2].kind, TokenKind::Ident(name) if name == "모형")
             && matches!(window[3].kind, TokenKind::LBrace)
     });
@@ -4950,7 +4991,7 @@ pub fn has_model_surface(source: &str) -> bool {
     });
     let has_assignment = tokens
         .iter()
-        .any(|token| matches!(token.kind, TokenKind::Assign));
+        .any(|token| matches!(token.kind, TokenKind::Assign | TokenKind::Define));
 
     has_definition || has_assignment && has_solve && has_target_pin
 }
@@ -4977,7 +5018,6 @@ pub fn parse_model_recipe_library_with_source_file(
 ) -> Result<Vec<SolveRecipe>, ModelParseError> {
     let tokens = Lexer::new(source).tokenize()?;
     let mut parser = Parser::new(source, source_file, tokens);
-    let mut names = HashSet::new();
     while !parser.at_eof() {
         let start = parser.current().span;
         if !parser.is_assignment_start() {
@@ -4989,12 +5029,6 @@ pub fn parse_model_recipe_library_with_source_file(
         if parser.recipes.len() != count + 1 {
             return Err(error("E_MODEL_RECIPE_SHAPE_CANDIDATE",
                 "일반 결속이나 풀기 요청은 방법 선언이 아닙니다", start.start, parser.previous().span.end));
-        }
-        // F5-GA[MODEL-RECIPE]: the preceding count+1 check proves a successful insertion into this same Vec before last().
-        let recipe = parser.recipes.last().expect("one recipe parsed");
-        if !names.insert(recipe.name.clone()) {
-            return Err(error("E_MODEL_RECIPE_DUP_CANDIDATE",
-                "방법 이름이 중복되었습니다", recipe.span.start, recipe.span.end));
         }
     }
     if parser.recipes.is_empty() {
@@ -5014,7 +5048,7 @@ pub fn fixed_default_precise_recipe(request: &RunRequest) -> SolveRecipe {
     let span = request.method_provenance.source_range();
     let expression_canon = "(방식:#정밀)";
     let recipe_source = format!(
-        "{FIXED_DEFAULT_PRECISE_RECIPE_NAME}<-(방식:#정밀)."
+        "{FIXED_DEFAULT_PRECISE_RECIPE_NAME}:=(방식:#정밀)."
     );
     SolveRecipe {
         identity: format!(
@@ -5025,6 +5059,7 @@ pub fn fixed_default_precise_recipe(request: &RunRequest) -> SolveRecipe {
         source_hash: hash_prefixed(recipe_source.as_bytes()),
         schema_version: MODEL_IR_SCHEMA_CANDIDATE,
         name: FIXED_DEFAULT_PRECISE_RECIPE_NAME.to_string(),
+        rebind: false,
         fields: vec![RecordField {
             name: "방식".to_string(),
             value: ModelExpr {
@@ -5297,9 +5332,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_data_and_recipe_require_definitions_before_rebinding() {
+        let model = "계산 := 모형 { 입력:나눔수::(들임, 내줌). }.";
+        let source = format!("입력자료 := 5. 방법값 := (방식: #정밀). {model}");
+        let program = parse_model_program(&source).unwrap();
+        assert!(program.canonical_ddn.contains("입력자료 := 5."));
+        assert!(program.canonical_ddn.contains("방법값 := ("));
+        for bad in ["입력자료 <- 5.", "방법값 <- (방식: #정밀).",
+                    "입력자료 := 5. 입력자료 := 6.", "방법값 := (방식: #정밀). 방법값 := (방식: #정밀)."] {
+            assert!(parse_model_program(&format!("{bad} {model}")).is_err(), "{bad}");
+        }
+        let changed = parse_model_program(&format!("{source} 입력자료 <- 6. 방법값 <- (방식: #정밀).")).unwrap();
+        assert!(changed.canonical_ddn.contains("입력자료 <- 6."));
+        assert!(changed.canonical_ddn.contains("방법값 <- ("));
+        assert!(parse_model_program(&changed.canonical_ddn).is_ok());
+    }
+
+    #[test]
+    fn model_result_definition_and_rebinding_keep_their_markers() {
+        let definition = "계산 := 모형 { 입력:나눔수::(들임, 내줌). }.";
+        let solve = "(대상=계산, 들임=(입력: 2), 내줌=(입력)) 풀기.";
+        let fresh = format!("{definition} 답 := {solve}");
+        let created = parse_model_program(&fresh).unwrap();
+        assert!(created.canonical_ddn.contains("답 := ("));
+        assert!(parse_model_program(&format!("{definition} 답 <- {solve}")).is_err());
+        assert!(parse_model_program(&format!("{fresh} 답 := {solve}")).is_err());
+        let replaced = parse_model_program(&format!("{definition} 답 := 0. 답 <- {solve}")).unwrap();
+        assert!(replaced.canonical_ddn.contains("답 <- ("));
+        assert!(parse_model_program(&replaced.canonical_ddn).is_ok());
+        assert!(has_model_surface(&format!("답 := {solve}")));
+    }
+
+    #[test]
     fn a_leading_sign_binds_weaker_than_a_power() {
         let shape = |text: &str| {
-            let source = format!("셈 = 모형 {{\n ㄱ:나눔수 :: (들임).\n ㄴ:나눔수 :: (그자리).\n ㄴ::구함.\n ㄴ =:= {text}.\n}}.\n");
+            let source = format!("셈 := 모형 {{\n ㄱ:나눔수 :: (들임).\n ㄴ:나눔수 :: (그자리).\n ㄴ::구함.\n ㄴ =:= {text}.\n}}.\n");
             parse_model_program(&source).unwrap().ir.definitions[0].relations[0].right.node.clone().unwrap()
         };
         assert!(matches!(shape("-ㄱ^2"), ModelExprNode::Unary { operand, .. } if matches!(*operand, ModelExprNode::Binary { .. })));
@@ -5310,8 +5377,8 @@ mod tests {
 
     #[test]
     fn repeated_models_and_methods_are_refused() {
-        let model = "셈 = 모형 {\n ㄱ:나눔수 :: (들임).\n}.\n";
-        let method = "방법값 <- (방식: #정밀).\n";
+        let model = "셈 := 모형 {\n ㄱ:나눔수 :: (들임).\n}.\n";
+        let method = "방법값 := (방식: #정밀).\n";
         assert_eq!(parse_model_program(&format!("{model}{model}")).err().unwrap().candidate_code, "E_MODEL_DEFINITION_DUP_CANDIDATE");
         assert_eq!(parse_model_program(&format!("{method}{method}{model}")).err().unwrap().candidate_code, "E_MODEL_RECIPE_DUP_CANDIDATE");
         assert!(parse_model_program(&format!("{method}{model}")).is_ok());
@@ -5319,12 +5386,12 @@ mod tests {
 
     #[test]
     fn initial_values_do_not_depend_on_the_order_of_their_fields() {
-        let source = |data: &str, fields: &str| format!("{data}셈 = 모형 {{\n 시간:셈수@s :: (축, 처음::고정=0@s, 내줌).\n ㄱ:셈수 :: (이어감, 처음::고정=1, 처음받음, 내줌).\n ㄴ:셈수 :: (이어감, 처음::고정=2, 처음받음, 내줌).\n ㄱ' =:= 0/1@s.\n ㄴ' =:= 0/1@s.\n}}.\n방법값 <- (방식: #고정RK4, 간격: 0.25@s, 내줌간격: 1@s).\n결과 <- (대상=셈, 처음=({fields}), 푸는법=방법값, 내줌=(시간, ㄱ, ㄴ), 끝=1@s) 풀기.\n");
+        let source = |data: &str, fields: &str| format!("{data}셈 := 모형 {{\n 시간:셈수@s :: (축, 처음::고정=0@s, 내줌).\n ㄱ:셈수 :: (이어감, 처음::고정=1, 처음받음, 내줌).\n ㄴ:셈수 :: (이어감, 처음::고정=2, 처음받음, 내줌).\n ㄱ' =:= 0/1@s.\n ㄴ' =:= 0/1@s.\n}}.\n방법값 := (방식: #고정RK4, 간격: 0.25@s, 내줌간격: 1@s).\n결과 := (대상=셈, 처음=({fields}), 푸는법=방법값, 내줌=(시간, ㄱ, ㄴ), 끝=1@s) 풀기.\n");
         for fields in ["ㄱ: ㄴ, ㄴ: ㄱ", "ㄴ: ㄱ, ㄱ: ㄴ", "ㄱ: 5, ㄴ: ㄱ + 1"] {
             assert_eq!(parse_model_program(&source("", fields)).err().expect(fields).candidate_code,
                 "E_MODEL_INITIAL_OVERRIDE_ORDER_CANDIDATE");
         }
-        for (data, fields) in [("ㄱ <- 7.\nㄴ <- 8.\n", "ㄱ: ㄴ, ㄴ: ㄱ"), ("", "ㄱ: ㄴ"), ("", "ㄱ: ㄱ + 1, ㄴ: 3")] {
+        for (data, fields) in [("ㄱ := 7.\nㄴ := 8.\n", "ㄱ: ㄴ, ㄴ: ㄱ"), ("", "ㄱ: ㄴ"), ("", "ㄱ: ㄱ + 1, ㄴ: 3")] {
             assert!(parse_model_program(&source(data, fields)).is_ok(), "{data}{fields}");
         }
     }
@@ -5332,7 +5399,7 @@ mod tests {
     #[test]
     fn rejects_wrapped_unit_exponents_without_panicking() {
         let source = |unit: &str| {
-            format!("계산 = 모형 {{\n 값:수@{unit} :: (그자리).\n 값::구함.\n 값 =:= 1.\n}}.\n")
+            format!("계산 := 모형 {{\n 값:수@{unit} :: (그자리).\n 값::구함.\n 값 =:= 1.\n}}.\n")
         };
         let control = parse_model_program(&source("m")).expect("valid unit surface");
         assert!(control.ir.diagnostics.iter().any(|diagnostic| {
@@ -5364,7 +5431,7 @@ mod tests {
     #[test]
     fn checked_expression_dimensions_reject_wrapped_composition_with_existing_diagnostic() {
         let source = |left: &str, right: &str, result: &str, operator: &str| format!(
-            "계산 = 모형 {{\n 첫째:수@{left} :: (들임).\n 둘째:수@{right} :: (들임).\n 결과:수@{result} :: (그자리).\n 결과::구함.\n 결과 =:= 첫째 {operator} 둘째.\n}}.\n"
+            "계산 := 모형 {{\n 첫째:수@{left} :: (들임).\n 둘째:수@{right} :: (들임).\n 결과:수@{result} :: (그자리).\n 결과::구함.\n 결과 =:= 첫째 {operator} 둘째.\n}}.\n"
         );
         let control = parse_model_program(&source("m", "m", "m^2", "*")).unwrap();
         assert!(control.ir.diagnostics.is_empty(), "{:?}", control.ir.diagnostics);
@@ -5382,23 +5449,23 @@ mod tests {
 
     #[test]
     fn wo03_recipe_library_preserves_existing_identity_and_rejects_other_statements() {
-        let source = "정밀한방법 <- (방식: #정밀).\n";
+        let source = "정밀한방법 := (방식: #정밀).\n";
         let recipes = parse_model_recipe_library_with_source_file(source, "method.ddn")
             .expect("explicit recipe library");
-        let full = format!("{source}계산 = 모형 {{ 입력:나눔수 :: (들임). 결과:나눔수 :: (그자리, 내줌). 결과::구함. 결과 =:= 입력. }}.");
+        let full = format!("{source}계산 := 모형 {{ 입력:나눔수 :: (들임). 결과:나눔수 :: (그자리, 내줌). 결과::구함. 결과 =:= 입력. }}.");
         let program = parse_model_program_with_source_file(&full, "method.ddn").unwrap();
         assert_eq!(recipes.len(), 1);
         assert_eq!(recipes[0].identity, program.ir.recipes[0].identity);
         assert_eq!(recipes[0].source_hash, program.ir.recipes[0].source_hash);
         assert_eq!(recipes[0].span, program.ir.recipes[0].span);
-        for invalid in ["", "값 <- 1.", "값 보여주기.", "정밀한방법 := (방식: #정밀)."] {
+        for invalid in ["", "값 <- 1.", "값 보여주기.", "정밀한방법 <- (방식: #정밀)."] {
             assert!(parse_model_recipe_library_with_source_file(invalid, "method.ddn").is_err(), "{invalid}");
         }
         assert!(parse_model_recipe_library_with_source_file(&format!("{source}{source}"), "method.ddn").is_err());
     }
 
     const FALLING: &str = r#"
-낙하운동 = 모형 {
+낙하운동 := 모형 {
   시간:수@s :: (축, 처음::고정=0@s).
   위치:수@m :: (이어감, 처음::고정=100@m, 처음받음, 내줌).
   속도:수@m/s :: (이어감, 처음::어림=0@m/s, 내줌).
@@ -5460,14 +5527,14 @@ mod tests {
 
     #[test]
     fn rejects_unknown_property() {
-        let err = parse_model_program("오류 = 모형 { 값:수 :: (알수없는성질). }.")
+        let err = parse_model_program("오류 := 모형 { 값:수 :: (알수없는성질). }.")
             .expect_err("unknown property");
         assert_eq!(err.candidate_code, "E_MODEL_PROPERTY_UNKNOWN_CANDIDATE");
     }
 
     #[test]
     fn rejects_duplicate_primary_role() {
-        let err = parse_model_program("오류 = 모형 { 값:수 :: (이어감, 그자리). }.")
+        let err = parse_model_program("오류 := 모형 { 값:수 :: (이어감, 그자리). }.")
             .expect_err("role conflict");
         assert_eq!(err.candidate_code, "E_MODEL_PRIMARY_ROLE_COUNT_CANDIDATE");
     }
@@ -5475,18 +5542,18 @@ mod tests {
     #[test]
     fn rejects_missing_role_duplicate_property_and_initialization_conflict() {
         let missing =
-            parse_model_program("오류 = 모형 { 값:수 :: (내줌). }.").expect_err("missing role");
+            parse_model_program("오류 := 모형 { 값:수 :: (내줌). }.").expect_err("missing role");
         assert_eq!(
             missing.candidate_code,
             "E_MODEL_PRIMARY_ROLE_COUNT_CANDIDATE"
         );
 
-        let duplicate = parse_model_program("오류 = 모형 { 값:수 :: (그자리, 내줌, 내줌). }.")
+        let duplicate = parse_model_program("오류 := 모형 { 값:수 :: (그자리, 내줌, 내줌). }.")
             .expect_err("duplicate property");
         assert_eq!(duplicate.candidate_code, "E_MODEL_PROPERTY_DUP_CANDIDATE");
 
         let conflict =
-            parse_model_program("오류 = 모형 { 값:수 :: (그자리, 처음::고정=1, 처음::어림=2). }.")
+            parse_model_program("오류 := 모형 { 값:수 :: (그자리, 처음::고정=1, 처음::어림=2). }.")
                 .expect_err("initialization conflict");
         assert_eq!(conflict.candidate_code, "E_MODEL_INIT_CONFLICT_CANDIDATE");
     }
@@ -5494,8 +5561,8 @@ mod tests {
     #[test]
     fn fixed_pins_and_open_fields_are_distinct() {
         let source = r#"
-방법1 <- (방식: #정밀, 허용오차: 0.000001).
-결과 <- (대상=공1, 들임=(힘: 0@N), 푸는법=방법1, 내줌=(위치, 속도), 끝=10@s) 풀기.
+방법1 := (방식: #정밀, 허용오차: 0.000001).
+결과 := (대상=공1, 들임=(힘: 0@N), 푸는법=방법1, 내줌=(위치, 속도), 끝=10@s) 풀기.
 "#;
         let program = parse_model_program(source).expect("request parse");
         assert_eq!(program.ir.recipes.len(), 1);
@@ -5523,17 +5590,17 @@ mod tests {
     #[test]
     fn exact_prelude_bindings_are_not_misclassified_as_recipes() {
         let source = r#"
-입력자료 <- 5.
-배수자료 <- 입력자료 + 1.
-계산=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 * 2.}.
-실행결과 <- (대상=계산, 들임=(입력: 배수자료), 내줌=(결과)) 풀기.
+입력자료 := 5.
+배수자료 := 입력자료 + 1.
+계산:=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 * 2.}.
+실행결과 := (대상=계산, 들임=(입력: 배수자료), 내줌=(결과)) 풀기.
 "#;
         let program = parse_model_program(source).expect("exact prelude parse");
         assert_eq!(program.ir.exact_prelude_bindings.len(), 2);
         assert!(program.ir.recipes.is_empty());
         assert_eq!(program.ir.exact_prelude_bindings[0].name, "입력자료");
         assert_eq!(program.ir.exact_prelude_bindings[1].value.canonical, "입력자료 + 1");
-        assert!(program.canonical_ddn.contains("입력자료 <- 5."));
+        assert!(program.canonical_ddn.contains("입력자료 := 5."));
         assert_eq!(
             model_ir_candidate_json(&program)["exact_prelude_bindings"][1]["name"],
             "배수자료"
@@ -5543,12 +5610,12 @@ mod tests {
     #[test]
     fn omitted_method_keeps_authorship_provenance_and_canonicalizes_to_fixed_precise() {
         let omitted = r#"
-계산=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.
-실행결과 <- (대상=계산, 들임=(입력: 2), 내줌=(결과)) 풀기.
+계산:=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.
+실행결과 := (대상=계산, 들임=(입력: 2), 내줌=(결과)) 풀기.
 "#;
         let explicit = r#"
-계산=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.
-실행결과 <- (대상=계산, 들임=(입력: 2), 푸는법=정밀풀이, 내줌=(결과)) 풀기.
+계산:=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.
+실행결과 := (대상=계산, 들임=(입력: 2), 푸는법=정밀풀이, 내줌=(결과)) 풀기.
 "#;
         let omitted = parse_model_program_with_source_file(omitted, "entry.ddn")
             .expect("omitted method parse");
@@ -5575,9 +5642,9 @@ mod tests {
     #[test]
     fn omitted_method_rejects_conflicting_fixed_canon_name() {
         let source = r#"
-계산=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.
-정밀한방법 <- (방식: #빠름).
-실행결과 <- (대상=계산, 들임=(입력: 2), 내줌=(결과)) 풀기.
+계산:=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.
+정밀한방법 := (방식: #빠름).
+실행결과 := (대상=계산, 들임=(입력: 2), 내줌=(결과)) 풀기.
 "#;
         let error = parse_model_program(source).expect_err("reserved canon conflict");
         assert_eq!(
@@ -5589,7 +5656,7 @@ mod tests {
     #[test]
     fn solve_method_surface_is_typed_without_rewriting_historical_source() {
         let historical = format!(
-            "빈모형 = 모형 {{}}. 방법 <- (방식: \"{EXACT_ACYCLIC_RELATION_BACKEND_ID}\")."
+            "빈모형 := 모형 {{}}. 방법 := (방식: \"{EXACT_ACYCLIC_RELATION_BACKEND_ID}\")."
         );
         let legacy = parse_model_program(&historical).expect("historical recipe");
         assert_eq!(
@@ -5601,7 +5668,7 @@ mod tests {
             .contains(EXACT_ACYCLIC_RELATION_BACKEND_ID));
         assert!(!legacy.canonical_ddn.contains("#정밀"));
 
-        let unsupported = parse_model_program("빈모형 = 모형 {}. 방법 <- (방식: #빠름).")
+        let unsupported = parse_model_program("빈모형 := 모형 {}. 방법 := (방식: #빠름).")
             .expect("unsupported surface remains typed for runtime diagnosis");
         assert_eq!(
             unsupported.ir.recipes[0].method_value,
@@ -5611,15 +5678,15 @@ mod tests {
 
     #[test]
     fn rejects_colon_for_outer_run_pin() {
-        let source = "결과 <- (대상: 공1, 끝=1@s) 풀기.";
+        let source = "결과 := (대상: 공1, 끝=1@s) 풀기.";
         let err = parse_model_program(source).expect_err("colon must fail");
         assert_eq!(err.candidate_code, "E_MODEL_RUN_PIN_COLON_CANDIDATE");
     }
 
     #[test]
     fn whitespace_variants_have_same_semantic_hash() {
-        let compact = "값모형=모형{값:수::(그자리,내줌).값::구함.}.";
-        let spaced = "값모형 = 모형 {\n  값 : 수 :: (그자리, 내줌).\n  값 :: 구함.\n}.";
+        let compact = "값모형:=모형{값:수::(그자리,내줌).값::구함.}.";
+        let spaced = "값모형 := 모형 {\n  값 : 수 :: (그자리, 내줌).\n  값 :: 구함.\n}.";
         let left = parse_model_program(compact).expect("compact");
         let right = parse_model_program(spaced).expect("spaced");
         assert_eq!(left.canonical_ddn, right.canonical_ddn);
@@ -5633,8 +5700,8 @@ mod tests {
 
     #[test]
     fn recipe_identity_and_source_hash_are_distinct() {
-        let compact = "빈모형 = 모형 {}. 방법 <- (방식:#정밀,허용오차:0.1).";
-        let spaced = "빈모형 = 모형 {}. 방법 <- (\n  방식: #정밀,\n  허용오차: 0.1\n).";
+        let compact = "빈모형 := 모형 {}. 방법 := (방식:#정밀,허용오차:0.1).";
+        let spaced = "빈모형 := 모형 {}. 방법 := (\n  방식: #정밀,\n  허용오차: 0.1\n).";
         let left = parse_model_program(compact).expect("compact recipe");
         let right = parse_model_program(spaced).expect("spaced recipe");
         assert_eq!(left.ir.recipes[0].identity, right.ir.recipes[0].identity);
@@ -5647,8 +5714,8 @@ mod tests {
 
     #[test]
     fn declaration_source_order_does_not_change_semantic_hash() {
-        let left = "값모형=모형{가:수::(그자리). 가::구함. 나:수::(들임). }.";
-        let right = "값모형=모형{나:수::(들임). 가:수::(그자리). 가::구함. }.";
+        let left = "값모형:=모형{가:수::(그자리). 가::구함. 나:수::(들임). }.";
+        let right = "값모형:=모형{나:수::(들임). 가:수::(그자리). 가::구함. }.";
         let left = parse_model_program(left).expect("left");
         let right = parse_model_program(right).expect("right");
         assert_ne!(left.canonical_ddn, right.canonical_ddn);
@@ -5658,7 +5725,7 @@ mod tests {
     #[test]
     fn relation_source_order_does_not_change_semantic_hash_or_define_priority() {
         let left = r#"
-계산 = 모형 {
+계산 := 모형 {
   가:수 :: (그자리). 가::구함.
   나:수 :: (그자리). 나::구함.
   입력:수 :: (들임).
@@ -5667,7 +5734,7 @@ mod tests {
 }.
 "#;
         let right = r#"
-계산 = 모형 {
+계산 := 모형 {
   가:수 :: (그자리). 가::구함.
   나:수 :: (그자리). 나::구함.
   입력:수 :: (들임).
@@ -5684,7 +5751,7 @@ mod tests {
     #[test]
     fn declarations_are_precollected_across_free_body_placement() {
         let source = r#"
-계산 = 모형 {
+계산 := 모형 {
   결과 =:= 입력.
   결과::구함.
   (결과 > 0)이 될때 { 결과 <- 0. }.
@@ -5709,7 +5776,7 @@ mod tests {
     #[test]
     fn one_explicit_unknown_and_one_producer_is_structurally_determined() {
         let source = r#"
-계산 = 모형 {
+계산 := 모형 {
   결과:수 :: (그자리, 내줌).
   입력:수 :: (들임).
   결과 =:= 입력.
@@ -5735,7 +5802,7 @@ mod tests {
             ("가진물 - 보낼물 =:= 잔량 + 0", "구할 값 '보낼물'을(를) 한쪽에 혼자 두세요: `보낼물 =:= …`"),
             ("잔량 =:= 가진물", "구할 값을 `이름::구함.`으로 적고"),
         ] {
-            let source = format!("장부 = 모형 {{ 가진물:나눔수 :: (들임). 잔량:나눔수 :: (들임). 보낼물:나눔수 :: (그자리, 내줌). 보낼물::구함. {relation}. }}.");
+            let source = format!("장부 := 모형 {{ 가진물:나눔수 :: (들임). 잔량:나눔수 :: (들임). 보낼물:나눔수 :: (그자리, 내줌). 보낼물::구함. {relation}. }}.");
             let program = parse_model_program(&source).expect("structural parse");
             assert!(program.ir.diagnostics.iter().any(|item| item.message.starts_with(advice)), "{relation}: {:?}", program.ir.diagnostics);
         }
@@ -5743,7 +5810,7 @@ mod tests {
 
     #[test]
     fn relation_target_without_explicit_unknown_is_diagnosed() {
-        let source = "계산 = 모형 { 결과:수 :: (그자리). 결과 =:= 1. }.";
+        let source = "계산 := 모형 { 결과:수 :: (그자리). 결과 =:= 1. }.";
         let program = parse_model_program(source).expect("structural parse");
         assert!(program.ir.diagnostics.iter().any(|diagnostic| {
             diagnostic.candidate_code == "E_MODEL_UNKNOWN_NOT_EXPLICIT_CANDIDATE"
@@ -5752,7 +5819,7 @@ mod tests {
 
     #[test]
     fn explicit_unknown_without_producer_is_underdetermined() {
-        let source = "계산 = 모형 { 결과:수 :: (그자리). 결과::구함. }.";
+        let source = "계산 := 모형 { 결과:수 :: (그자리). 결과::구함. }.";
         let program = parse_model_program(source).expect("structural parse");
         assert!(program.ir.diagnostics.iter().any(|diagnostic| {
             diagnostic.candidate_code == "E_MODEL_UNDERDETERMINED_CANDIDATE"
@@ -5762,7 +5829,7 @@ mod tests {
     #[test]
     fn multiple_producers_for_explicit_unknown_are_overdetermined() {
         let source = r#"
-계산 = 모형 {
+계산 := 모형 {
   결과:수 :: (그자리).
   결과::구함.
   결과 =:= 1.
@@ -5784,7 +5851,7 @@ mod tests {
 
     #[test]
     fn undeclared_relation_reference_is_diagnosed() {
-        let source = "계산 = 모형 { 없는값 =:= 1. }.";
+        let source = "계산 := 모형 { 없는값 =:= 1. }.";
         let program = parse_model_program(source).expect("structural parse");
         assert!(program.ir.diagnostics.iter().any(|diagnostic| {
             diagnostic.candidate_code == "E_MODEL_RELATION_REFERENCE_UNDECLARED_CANDIDATE"
@@ -5794,7 +5861,7 @@ mod tests {
     #[test]
     fn relation_multi_producer_and_cycle_are_diagnosed() {
         let source = r#"
-오류 = 모형 {
+오류 := 모형 {
   가:수 :: (그자리).
   나:수 :: (그자리).
   가::구함.
@@ -5823,11 +5890,11 @@ mod tests {
     #[test]
     fn directionless_relation_selects_exactly_one_unknown_on_either_side() {
         let left = parse_model_program(
-            "계산=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.",
+            "계산:=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}.",
         )
         .expect("left target");
         let right = parse_model_program(
-            "계산=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 입력 + 1 =:= 결과.}.",
+            "계산:=모형{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 입력 + 1 =:= 결과.}.",
         )
         .expect("right target");
         assert_eq!(left.ir.semantic_hash, right.ir.semantic_hash);
@@ -5847,7 +5914,7 @@ mod tests {
     #[test]
     fn directionless_relation_rejects_ambiguous_and_self_referential_targets() {
         let ambiguous = parse_model_program(
-            "계산=모형{가:나눔수::(그자리). 나:나눔수::(그자리). 가::구함. 나::구함. 가 =:= 나.}.",
+            "계산:=모형{가:나눔수::(그자리). 나:나눔수::(그자리). 가::구함. 나::구함. 가 =:= 나.}.",
         )
         .expect("ambiguous remains typed with diagnostic");
         assert!(ambiguous.ir.diagnostics.iter().any(|diagnostic| {
@@ -5855,7 +5922,7 @@ mod tests {
         }));
 
         let self_ref =
-            parse_model_program("계산=모형{가:나눔수::(그자리). 가::구함. 가 =:= 가 + 1.}.")
+            parse_model_program("계산:=모형{가:나눔수::(그자리). 가::구함. 가 =:= 가 + 1.}.")
                 .expect("self reference remains typed with diagnostic");
         assert!(self_ref.ir.diagnostics.iter().any(|diagnostic| {
             diagnostic.candidate_code == "E_MODEL_RELATION_TARGET_SELF_REFERENCE_CANDIDATE"
@@ -5865,9 +5932,9 @@ mod tests {
     #[test]
     fn run_request_and_result_table_keep_typed_ordered_fields() {
         let source = r#"
-계산=모형{입력:나눔수::(들임,내줌). 결과:나눔수::(그자리,내줌). 결과::구함. 입력 + 1 =:= 결과.}.
-정확한방법 <- (방식: "ddn.exact_acyclic_relation.v1").
-실행결과 <- (대상=계산, 들임=(입력: 2), 처음=(), 푸는법=정확한방법, 내줌=(결과, 입력)) 풀기.
+계산:=모형{입력:나눔수::(들임,내줌). 결과:나눔수::(그자리,내줌). 결과::구함. 입력 + 1 =:= 결과.}.
+정확한방법 := (방식: "ddn.exact_acyclic_relation.v1").
+실행결과 := (대상=계산, 들임=(입력: 2), 처음=(), 푸는법=정확한방법, 내줌=(결과, 입력)) 풀기.
 (계산값: 실행결과.결과, 입력값: 실행결과.입력) 내보임.
 "#;
         let program = parse_model_program(source).expect("typed run/view");
@@ -5889,7 +5956,7 @@ mod tests {
     #[test]
     fn derivative_unit_mismatch_is_diagnosed() {
         let source = r#"
-오류 = 모형 {
+오류 := 모형 {
   시간:수@s :: (축).
   위치:수@m :: (이어감).
   속도:수@m :: (들임).
@@ -5907,7 +5974,7 @@ mod tests {
     #[test]
     fn compound_arithmetic_has_typed_tree_and_checked_units() {
         let valid = r#"
-계산 = 모형 {
+계산 := 모형 {
   결과:수@m :: (그자리). 결과::구함.
   거리:수@m :: (들임).
   결과 =:= 2 * 거리 + 1@m.
@@ -5926,7 +5993,7 @@ mod tests {
             .any(|diagnostic| { diagnostic.candidate_code == "E_MODEL_UNIT_MISMATCH_CANDIDATE" }));
 
         let invalid = r#"
-계산 = 모형 {
+계산 := 모형 {
   결과:수@m :: (그자리). 결과::구함.
   거리:수@m :: (들임).
   결과 =:= 거리 + 1@s.
@@ -5943,7 +6010,7 @@ mod tests {
     #[test]
     fn all_approved_event_surfaces_have_typed_kinds() {
         let source = r#"
-사건모형 = 모형 {
+사건모형 := 모형 {
   값:수 :: (띄엄, 처음::고정=0).
   (값 > 0)이 될때 { 값 <- 1. }.
   (값 > 0)인 동안 { 값 <- 2. }.
@@ -5992,14 +6059,14 @@ mod tests {
     #[test]
     fn event_source_order_does_not_define_semantic_priority() {
         let left = r#"
-사건모형 = 모형 {
+사건모형 := 모형 {
   값:수 :: (띄엄, 처음::고정=0).
   (값 > 0)이 될때 { 값 <- 1. }.
   3마디마다 { 값 <- 2. }.
 }.
 "#;
         let right = r#"
-사건모형 = 모형 {
+사건모형 := 모형 {
   값:수 :: (띄엄, 처음::고정=0).
   3마디마다 { 값 <- 2. }.
   (값 > 0)이 될때 { 값 <- 1. }.
@@ -6016,19 +6083,19 @@ mod tests {
 
     #[test]
     fn event_aliases_and_ambiguous_markers_are_rejected() {
-        let missing_in = "사건 = 모형 { 값:수 :: (띄엄). (값 > 0) 동안 { 값 <- 1. }. }.";
+        let missing_in = "사건 := 모형 { 값:수 :: (띄엄). (값 > 0) 동안 { 값 <- 1. }. }.";
         let err = parse_model_program(missing_in).expect_err("'인 동안' is exact");
         assert_eq!(err.candidate_code, "E_MODEL_BODY_ITEM_CANDIDATE");
 
-        let arbitrary_mada = "사건 = 모형 { 값:수 :: (띄엄). 매일마다 { 값 <- 1. }. }.";
+        let arbitrary_mada = "사건 := 모형 { 값:수 :: (띄엄). 매일마다 { 값 <- 1. }. }.";
         let err = parse_model_program(arbitrary_mada).expect_err("N마디마다 is exact");
         assert_eq!(err.candidate_code, "E_MODEL_BODY_ITEM_CANDIDATE");
 
-        let ambiguous = "사건 = 모형 { 값:수 :: (띄엄). (값 > 0)이 될때 >< { 값 <- 1. }. }.";
+        let ambiguous = "사건 := 모형 { 값:수 :: (띄엄). (값 > 0)이 될때 >< { 값 <- 1. }. }.";
         let err = parse_model_program(ambiguous).expect_err("one event marker");
         assert_eq!(err.candidate_code, "E_MODEL_EVENT_KIND_CANDIDATE");
 
-        let duplicate = "사건 = 모형 { 값:수 :: (띄엄). (값 > 0)이 될때 { 값 <- 1. 값 <- 2. }. }.";
+        let duplicate = "사건 := 모형 { 값:수 :: (띄엄). (값 > 0)이 될때 { 값 <- 1. 값 <- 2. }. }.";
         let err = parse_model_program(duplicate).expect_err("duplicate reset target");
         assert_eq!(err.candidate_code, "E_MODEL_EVENT_RESET_DUP_CANDIDATE");
     }
@@ -6037,7 +6104,7 @@ mod tests {
     fn event_reset_period_after_unit_does_not_absorb_next_reset() {
         for separator in [" ", "\n"] {
             let source = format!(
-                "사건 = 모형 {{ 높이:수@m :: (띄엄). 속도:수@m/s :: (띄엄). \
+                "사건 := 모형 {{ 높이:수@m :: (띄엄). 속도:수@m/s :: (띄엄). \
                  1마디마다 {{ 높이 <- 0.375@m.{separator}속도 <- 기준.속도. }}. }}."
             );
             let program = parse_model_program(&source).expect("two resets");
@@ -6060,7 +6127,7 @@ mod tests {
             "2마디마다 { 높이 <- 0.5@m. }. 1마디마다 { 속도 <- 기준.속도. 높이 <- 0.375@m. }.",
         ] {
             let source = format!(
-                "사건 = 모형 {{ 높이:수@m :: (띄엄). 속도:수@m/s :: (띄엄). {body} }}."
+                "사건 := 모형 {{ 높이:수@m :: (띄엄). 속도:수@m/s :: (띄엄). {body} }}."
             );
             let original = parse_model_program(&source).expect("authored events");
             let roundtrip = parse_model_program(&original.canonical_ddn).expect("canonical events");
@@ -6085,7 +6152,7 @@ mod tests {
 
     #[test]
     fn undeclared_event_reset_target_is_diagnosed() {
-        let source = "사건 = 모형 { 값:수 :: (띄엄). (값 > 0)이 될때 { 없는값 <- 1. }. }.";
+        let source = "사건 := 모형 { 값:수 :: (띄엄). (값 > 0)이 될때 { 없는값 <- 1. }. }.";
         let program = parse_model_program(source).expect("typed reset");
         assert!(program.ir.diagnostics.iter().any(|diagnostic| {
             diagnostic.candidate_code == "E_MODEL_EVENT_RESET_TARGET_UNDECLARED_CANDIDATE"
@@ -6094,7 +6161,7 @@ mod tests {
 
     #[test]
     fn canonical_output_is_lf_and_identifiers_are_nfc() {
-        let decomposed = "값모형 = 모형 {\r\n  값:수 :: (그자리).\r\n  값::구함.\r\n}.";
+        let decomposed = "값모형 := 모형 {\r\n  값:수 :: (그자리).\r\n  값::구함.\r\n}.";
         let program = parse_model_program(decomposed).expect("nfc model");
         assert!(!program.canonical_ddn.contains('\r'));
         assert!(program.canonical_ddn.contains("값모형"));
@@ -6104,20 +6171,22 @@ mod tests {
     #[test]
     fn surface_probe_ignores_strings_comments_and_atoms() {
         assert!(!has_model_surface(
-            "문구 <- \"모형 풀기 대상=공1\". // 이름 = 모형 { }\n종류 <- #모형."
+            "문구 <- \"모형 풀기 대상=공1\". // 이름 := 모형 { }\n종류 <- #모형."
         ));
-        assert!(has_model_surface("낙하 = 모형 { 값:수 :: (그자리). }."));
-        assert!(has_model_surface("결과 <- (대상=공1, 끝=1) 풀기."));
+        assert!(has_model_surface("낙하 := 모형 { 값:수 :: (그자리). }."));
+        assert!(has_model_surface("낙하 = 모형 {}."));
+        assert!(parse_model_program("낙하 = 모형 {}.").is_err());
+        assert!(has_model_surface("결과 := (대상=공1, 끝=1) 풀기."));
     }
 
     #[test]
     fn surface_probe_keeps_model_header_before_later_lex_error() {
-        assert!(has_model_surface("낙하 = 모형 { 값:수 :: (그자리). ? }."));
+        assert!(has_model_surface("낙하 := 모형 { 값:수 :: (그자리). ? }."));
     }
 
     #[test]
     fn third_prime_is_rejected_in_model_relation() {
-        let source = "오류 = 모형 { 시간:수@s :: (축). 값:수 :: (이어감). 값''' =:= 값. }.";
+        let source = "오류 := 모형 { 시간:수@s :: (축). 값:수 :: (이어감). 값''' =:= 값. }.";
         let err = parse_model_program(source).expect_err("third prime");
         assert_eq!(err.candidate_code, "E_MODEL_DERIVATIVE_ORDER_CANDIDATE");
     }
@@ -6138,21 +6207,21 @@ mod tests {
 
     #[test]
     fn connector_path_and_direction_fail_closed() {
-        let bad_path = "회로 = 모형 { 왼쪽과 오른쪽을 (전압은 같게) 잇기. }.";
+        let bad_path = "회로 := 모형 { 왼쪽과 오른쪽을 (전압은 같게) 잇기. }.";
         let err = parse_model_program(bad_path).expect_err("ordinary path required");
         assert_eq!(err.candidate_code, "E_MODEL_INSTANCE_PATH_CANDIDATE");
-        let bad_direction = "회로 = 모형 { 전지.양극과 전구.왼핀을 (전압은 거슬러 같게) 잇기. }.";
+        let bad_direction = "회로 := 모형 { 전지.양극과 전구.왼핀을 (전압은 거슬러 같게) 잇기. }.";
         let err = parse_model_program(bad_direction).expect_err("direction rejected");
         assert_eq!(err.candidate_code, "E_MODEL_CONNECTION_DIRECTION_CANDIDATE");
         let conflicting_mode =
-            "회로 = 모형 { 전지.양극과 전구.왼핀을 (전압은 같게 흐르게) 잇기. }.";
+            "회로 := 모형 { 전지.양극과 전구.왼핀을 (전압은 같게 흐르게) 잇기. }.";
         let err = parse_model_program(conflicting_mode).expect_err("one mode required");
         assert_eq!(err.candidate_code, "E_MODEL_CONNECTION_MODE_CANDIDATE");
     }
 
     #[test]
     fn n_ary_connection_preserves_paths_clauses_and_runtime_capability() {
-        let source = "회로 = 모형 { 전지.양극과 전구.왼핀과 계기.입력을 (전압은 같게, 전류는 거슬러 흐르게) 잇기. }.";
+        let source = "회로 := 모형 { 전지.양극과 전구.왼핀과 계기.입력을 (전압은 같게, 전류는 거슬러 흐르게) 잇기. }.";
         let program = parse_model_program(source).expect("n-ary connection");
         let definition = &program.ir.definitions[0];
         assert_eq!(definition.connections[0].endpoints.len(), 3);
@@ -6189,8 +6258,8 @@ mod tests {
 
     #[test]
     fn connection_authored_order_is_preserved_but_not_semantic_priority() {
-        let left = "회로 = 모형 { 전지.양극과 전구.왼핀과 계기.입력을 (전압은 같게, 전류는 흐르게) 잇기. }.";
-        let right = "회로 = 모형 { 계기.입력과 전지.양극과 전구.왼핀을 (전류는 흐르게, 전압은 같게) 잇기. }.";
+        let left = "회로 := 모형 { 전지.양극과 전구.왼핀과 계기.입력을 (전압은 같게, 전류는 흐르게) 잇기. }.";
+        let right = "회로 := 모형 { 계기.입력과 전지.양극과 전구.왼핀을 (전류는 흐르게, 전압은 같게) 잇기. }.";
         let left = parse_model_program(left).expect("left connection order");
         let right = parse_model_program(right).expect("right connection order");
         let left_connection = &left.ir.definitions[0].connections[0];
@@ -6210,11 +6279,11 @@ mod tests {
     #[test]
     fn instance_override_and_output_permissions_are_validated() {
         let source = r#"
-값모형 = 모형 {
+값모형 := 모형 {
   값:수 :: (그자리).
   값::구함.
 }.
-결과 <- (대상=공1, 처음=(값: 1), 내줌=(값), 끝=1) 풀기.
+결과 := (대상=공1, 처음=(값: 1), 내줌=(값), 끝=1) 풀기.
 "#;
         let mut program = parse_model_program(source).expect("model and request");
         let definition = &program.ir.definitions[0];
@@ -6254,7 +6323,7 @@ mod tests {
     fn execution_contract_source(pin: Option<&str>) -> String {
         let pin = pin.map_or(String::new(), |pin| format!("{pin}, "));
         format!(
-            "계산=모형{{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}}.\n실행결과 <- (대상=계산, 들임=(입력: 2), {pin}내줌=(결과)) 풀기.\n"
+            "계산:=모형{{입력:나눔수::(들임). 결과:나눔수::(그자리,내줌). 결과::구함. 결과 =:= 입력 + 1.}}.\n실행결과 := (대상=계산, 들임=(입력: 2), {pin}내줌=(결과)) 풀기.\n"
         )
     }
 

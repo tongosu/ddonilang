@@ -65,8 +65,8 @@ mod tests {
     #[test]
     fn session_uses_shared_v25_context_and_fails_unknown_profile_closed() {
         let mut session = ReplSession::new("v1-core-v25").expect("supported profile");
-        session.execute_line("x <- 15.").expect("first cell");
-        session.execute_line("y <- x + 8.").expect("dependent cell");
+        session.execute_line("x := 15.").expect("first cell");
+        session.execute_line("y := x + 8.").expect("dependent cell");
         let context_before_failure = session.context_json().to_string();
         session
             .execute_line("z = 1.")
@@ -77,8 +77,8 @@ mod tests {
             .expect("context-backed observation");
         assert_eq!(stdout, "15\n");
         assert!(session.state_hash().starts_with("blake3:"));
-        assert!(session.context_json().contains("x <- 15."));
-        assert!(session.context_json().contains("y <- x + 8."));
+        assert!(session.context_json().contains("x := 15."));
+        assert!(session.context_json().contains("y := x + 8."));
 
         let error = ReplSession::new("unknown-profile").expect_err("unknown profile");
         assert!(error.contains("E_SOURCE_PROFILE_UNSUPPORTED"));
@@ -88,10 +88,10 @@ mod tests {
     fn reset_discards_prior_context_and_returns_initial_state() {
         let mut session = ReplSession::new("v1-core-v25").expect("supported profile");
         let initial_hash = session.state_hash().to_string();
-        session.execute_line("x <- 15.").expect("first cell");
+        session.execute_line("채비 { x := 15. }.").expect("first cell");
         assert_ne!(session.state_hash(), initial_hash);
         session.reset().expect("reset");
         assert_eq!(session.state_hash(), initial_hash);
-        assert!(!session.context_json().contains("x <- 15."));
+        assert!(!session.context_json().contains("x := 15."));
     }
 }

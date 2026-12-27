@@ -320,7 +320,7 @@ mod tests {
     }
     #[test]
     fn rd643_real_v25_program_keeps_raw_capture_separate_from_canonical_source() {
-        let raw="값 <- 1.\n(값) 보여주기.\n";
+        let raw="값 := 1.\n(값) 보여주기.\n";
         let first=crate::ddn_runtime::DdnProgram::from_v25_source(raw,"capture-a.ddn").unwrap();
         let cloned=first.clone();
         let second=crate::ddn_runtime::DdnProgram::from_v25_source(raw,"capture-b.ddn").unwrap();
@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(restored.sealed_source_capture().unwrap().ordinal(),a.ordinal());
         assert_eq!(restored.sealed_source_capture().unwrap().bytes(),raw.as_bytes());
         assert_eq!(restored.canonical_ddn(),first.canonical_ddn());
-        assert!(crate::ddn_runtime::DdnProgram::from_v25_source("\u{feff}값 <- 1.","bom.ddn").err().unwrap().contains("E_SOURCE_UTF8_BOM_FORBIDDEN"));
+        assert!(crate::ddn_runtime::DdnProgram::from_v25_source("\u{feff}값 := 1.","bom.ddn").err().unwrap().contains("E_SOURCE_UTF8_BOM_FORBIDDEN"));
     }
     #[test]
     fn rd643_saved_program_rejects_foreign_epoch_and_historical_mode() {
@@ -375,7 +375,7 @@ mod tests {
             assert_eq!(saved.canonical_ddn(), live.canonical_ddn());
             assert_eq!(owner.next, before, "replay never allocates an ordinal");
         }
-        let raw="값 <- 1.";
+        let raw="값 := 1.";
         let capture=owner.capture(&epoch,raw.as_bytes()).unwrap();
         let saved=DdnProgram::from_sealed_supported_source_profile_with_mode(
             capture.clone(),"saved.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25,default_age_target(),

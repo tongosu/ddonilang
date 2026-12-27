@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn restart_release_keyed_work_survives_a_source_error_and_a_cold_controller(){
         let keyed=|body:&str|format!("채비 {{ 자리:바른수 := 0. }}. 실행:움직씨 := {{ (매마디)마다 {{ {body} 자리 보여주기. }}. }}.");
-        let good="사건들 <- () 입력사상.사건들. ((사건들 길이) > 0)이면 { 자리 <- 자리 - 1. } 아니면 { 자리 <- 자리 + 1. }.";
+        let good="사건들 := () 입력사상.사건들. ((사건들 길이) > 0)이면 { 자리 <- 자리 - 1. } 아니면 { 자리 <- 자리 + 1. }.";
         let authored=crate::authored_project::operate("create",&serde_json::json!({"source_profile":"v1-core-v25","module_name":"",
             "source_snapshot":{"root_path":"root.ddn","entry_path":"main.ddn","files":[
                 {"path":"root.ddn","text":include_str!("../../../../../../solutions/seamgrim_ui_mvp/samples/beta1_logical_tetris/root.ddn")},
@@ -328,7 +328,7 @@ mod tests {
         let host=NativeSourceController::start();
         ask(&host,"save_source",&authored,serde_json::json!({})).unwrap();
         let first=save_two(&host,&authored);
-        let broken=change(&authored,"사건들 <- () 입력사상.사건들. ((사건들 길이) > 0)이면 { 자리 <- 자리 - 1. } 아니면 { 영 := 0. (1 / 영) 보여주기. }.");
+        let broken=change(&authored,"사건들 := () 입력사상.사건들. ((사건들 길이) > 0)이면 { 자리 <- 자리 - 1. } 아니면 { 영 := 0. (1 / 영) 보여주기. }.");
         let saved=ask(&host,"save_source",&broken,serde_json::json!({"previous_authored_project_json_utf8":authored,"authoring_selection":first["authoring_selection"]})).unwrap();
         let start=|host:&NativeSourceController,authored:&str,selection:&serde_json::Value|{
             let mut one=bound(authored);one.snapshots.truncate(1);

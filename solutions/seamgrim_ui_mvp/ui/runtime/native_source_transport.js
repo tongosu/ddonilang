@@ -33,6 +33,13 @@ export function sourceStorageErrorMessage(error){
   if(message==='E_NATIVE_SOURCE_SOURCE_CHANGED') {
     return message+' · 이 ID의 저장 원문과 다릅니다. 기존 저장본은 보존했습니다. 저장되지 않은 편집을 먼저 따로 보관하세요. ‘저장 자료 다시 열기’로 마지막 저장 자료를 확인하거나, 파일을 다시 가져온 뒤 ‘새 ID로 복제’ → 저장을 선택하세요.';
   }
+  // 저장 전 검사는 거부 자료를 JSON 글로 준다. 사람에게는 그 속의 까닭만 보인다.
+  if(message.startsWith('{')){
+    try{
+      const rejected=JSON.parse(message);
+      if(rejected?.phase==='source_prepare'&&typeof rejected.message==='string'&&rejected.message)return rejected.message;
+    }catch{/* JSON이 아니면 받은 글을 그대로 쓴다. */}
+  }
   if(message==='E_NATIVE_SOURCE_AUTHORING_SELECTION_REQUIRED: 원문을 열 때 받은 기준 판으로 수정 저장하세요') {
     return message+' · 기존 저장본은 보존했습니다. 저장되지 않은 편집을 먼저 따로 보관하세요. ‘저장 자료 다시 열기’로 마지막 저장 자료를 확인하거나, 파일을 다시 가져온 뒤 ‘새 ID로 복제’ → 저장을 선택하세요.';
   }

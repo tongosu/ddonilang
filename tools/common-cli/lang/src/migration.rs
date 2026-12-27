@@ -211,6 +211,7 @@ fn collect_expr(expr: &Expr, source: &str, out: &mut Vec<HistoricalAsyncMigratio
             collect_expr(target, source, out);
             collect_expr(index, source, out);
         }
+        ExprKind::Choice { condition, then_value, else_value } => { collect_expr(condition, source, out); collect_expr(then_value, source, out); collect_expr(else_value, source, out); }
         ExprKind::Infix { left, right, .. } => {
             collect_expr(left, source, out);
             collect_expr(right, source, out);

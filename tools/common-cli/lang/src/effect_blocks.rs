@@ -120,6 +120,7 @@ fn walk<'a>(expr: &'a Expr, found: &mut Vec<(NodeId, InPlace, &'a Body)>) {
         ExprKind::Pack { fields } | ExprKind::TemplateRender { inject: fields, .. }
         | ExprKind::FormulaEval { inject: fields, .. } => for (_, value) in fields { walk(value, found); },
         ExprKind::SelectionPlace { target, index } => { walk(target, found); walk(index, found); }
+        ExprKind::Choice { condition, then_value, else_value } => { walk(condition, found); walk(then_value, found); walk(else_value, found); }
         ExprKind::Infix { left, right, .. } => { walk(left, found); walk(right, found); }
         ExprKind::MultiAxisSelection(selection) => for child in selection.children() { walk(child, found); },
         ExprKind::Tensor(provider) => walk(provider.input(), found),

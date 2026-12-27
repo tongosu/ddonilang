@@ -129,14 +129,14 @@ impl SqliteAdapterV1 {
  #[test]fn nominal_source_native_cold_cas_keeps_registration_and_refuses_old_profile(){
   let root=root();let raw=artifact(SOURCE);let mut db=SqliteAdapterV1::provision_nominal_source(&root).unwrap();let a=db.save_nominal_source(&raw,None,None,[1;16],true).unwrap();let id=a.project().unwrap();let anchor=a.anchor().unwrap();drop(db);
   assert!(SqliteAdapterV1::open_code_source(&root).is_err());let mut db=SqliteAdapterV1::open_nominal_source(&root).unwrap();assert_eq!(db.read_nominal_source(&id).unwrap().encode().unwrap(),a.encode().unwrap());
-  let changed=edited(&raw,&SOURCE.replace("접수 <- 거짓으로 구매.","접수 <- 참으로 구매."));let b=db.save_nominal_source(&changed,Some(&raw),Some(&anchor),[2;16],false).unwrap();let bytes=b.encode().unwrap();drop(db);
+  let changed=edited(&raw,&SOURCE.replace("접수 := 거짓으로 구매.","접수 := 참으로 구매."));let b=db.save_nominal_source(&changed,Some(&raw),Some(&anchor),[2;16],false).unwrap();let bytes=b.encode().unwrap();drop(db);
   let mut db=SqliteAdapterV1::open_nominal_source(&root).unwrap();let cold=db.read_nominal_source(&id).unwrap();assert_eq!(cold.encode().unwrap(),bytes);cold.fresh_context().unwrap();
   assert!(db.save_nominal_source(&raw,Some(&raw),Some(&anchor),[3;16],false).is_err());assert_eq!(db.read_nominal_source(&id).unwrap().encode().unwrap(),bytes);
  }
  #[test]fn nominal_source_first_commit_gap_reuses_frozen_ids_and_existing_head_survives_failure(){
   let root=root();let raw=artifact(SOURCE);let mut db=SqliteAdapterV1::provision_nominal_source(&root).unwrap();FAULT.with(|f|f.set(1));assert!(db.save_nominal_source(&raw,None,None,[4;16],true).is_err());drop(db);
   let mut db=SqliteAdapterV1::open_nominal_source(&root).unwrap();let a=db.save_nominal_source(&raw,None,None,[5;16],false).unwrap();assert_eq!(a.anchor().unwrap().revision,[4;16]);let id=a.project().unwrap();let bytes=a.encode().unwrap();
-  let changed=edited(&raw,&SOURCE.replace("접수 <- 거짓으로 구매.","접수 <- 참으로 구매."));FAULT.with(|f|f.set(1));assert!(db.save_nominal_source(&changed,Some(&raw),Some(&a.anchor().unwrap()),[6;16],false).is_err());drop(db);
+  let changed=edited(&raw,&SOURCE.replace("접수 := 거짓으로 구매.","접수 := 참으로 구매."));FAULT.with(|f|f.set(1));assert!(db.save_nominal_source(&changed,Some(&raw),Some(&a.anchor().unwrap()),[6;16],false).is_err());drop(db);
   let mut db=SqliteAdapterV1::open_nominal_source(&root).unwrap();assert_eq!(db.read_nominal_source(&id).unwrap().encode().unwrap(),bytes);
   FAULT.with(|f|f.set(2));assert!(db.save_nominal_source(&changed,Some(&raw),Some(&a.anchor().unwrap()),[7;16],false).is_err());drop(db);
   let mut db=SqliteAdapterV1::open_nominal_source(&root).unwrap();let b=db.read_nominal_source(&id).unwrap();assert_eq!(b.anchor().unwrap().revision,[7;16]);assert_eq!(b.authored_project_json_utf8,changed);b.fresh_context().unwrap();

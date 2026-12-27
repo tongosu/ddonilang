@@ -1133,7 +1133,7 @@ fn build_project_authoring_completion(
             "동안",
             "멈추기",
             "건너뛰기",
-            "돌려줘",
+            "마침",
             "톺아보기",
             "해보고",
             "고르기",
@@ -2985,7 +2985,12 @@ impl<'a> DefinitionCollector<'a> {
                 let authored_span = self.link_origin.and_then(|origin| origin.authored_call_name_span(expr.id))
                     .and_then(|span| self.map(span));
                 if let Some(span) = authored_span {
-                    if self.link_origin.is_some_and(|origin| !origin.registered_call_candidates.contains_key(&expr.id)) {
+                    // A retirement command already owns this authored call site.
+                    // Keep its occurrence for source navigation, but do not ask
+                    // the module to supply a free callable for the same node.
+                    if self.link_origin.is_some_and(|origin|
+                        !origin.registered_call_candidates.contains_key(&expr.id)
+                        && !origin.retirement_commands.contains_key(&expr.id)) {
                         self.link_call_names.insert(span);
                     }
                 }
@@ -3010,6 +3015,7 @@ impl<'a> DefinitionCollector<'a> {
                 self.collect_expr(target, scope_id, write);
                 self.collect_expr(index, scope_id, false);
             }
+            ExprKind::Choice { condition, then_value, else_value } => { self.collect_expr(condition, scope_id, false); self.collect_expr(then_value, scope_id, false); self.collect_expr(else_value, scope_id, false); }
             ExprKind::Infix { left, right, .. } => {
                 self.collect_expr(left, scope_id, false);
                 self.collect_expr(right, scope_id, false);
@@ -3755,9 +3761,9 @@ mod tests {
     }
 
     fn model_source() -> &'static str {
-        r#"정밀한방법 <- (방식: #정밀).
+        r#"정밀한방법 := (방식: #정밀).
 
-비례계산 = 모형 {
+비례계산 := 모형 {
   입력:나눔수 :: (들임, 내줌).
   배수:나눔수 :: (들임).
   결과:나눔수 :: (그자리, 내줌).
@@ -3765,7 +3771,7 @@ mod tests {
   결과 =:= 입력 * 배수.
 }.
 
-계산 <- (
+계산 := (
   대상=비례계산,
   들임=(입력: 3, 배수: 2),
   방법=정밀한방법,
@@ -3779,14 +3785,14 @@ mod tests {
     fn exact_method_module() -> &'static str {
         r#"(정밀한방법=정밀한방법) 드러냄.
 
-정밀한방법 <- (방식: #정밀).
+정밀한방법 := (방식: #정밀).
 "#
     }
 
     fn multifile_model_entry(import_block: &str, method_path: &str, prefix: &str) -> String {
         format!(
             r#"{import_block}
-{prefix}다중파일비례 = 모형 {{
+{prefix}다중파일비례 := 모형 {{
   입력:나눔수 :: (들임, 내줌).
   배수:나눔수 :: (들임, 내줌).
   결과:나눔수 :: (그자리, 내줌).
@@ -3794,7 +3800,7 @@ mod tests {
   결과 =:= 입력 * 배수.
 }}.
 
-계산 <- (
+계산 := (
   대상=다중파일비례,
   들임=(입력: 5, 배수: 2),
   방법={method_path},
@@ -4073,7 +4079,7 @@ mod tests {
                 (
                     "lib.ddn",
                     "ddn_source",
-                    "(값=값) 드러냄.\n채비 {\n  값: 수 := 3.\n}.\n",
+                    "(값=값) 드러냄.\n채비 {\n  값: 바른수 := 3.\n}.\n",
                 ),
             ],
             "main.ddn",
@@ -4289,7 +4295,7 @@ mod tests {
                 (
                     "main.ddn",
                     "ddn_source",
-                    "(값:수) 첫째:수:셈씨 := { 값 돌려줘. }.\n(값:수) 둘째:수:셈씨 := { 값 돌려줘. }.\n",
+                    "(값:수) 첫째:수:셈씨 := { 첫째 <- 값. }.\n(값:수) 둘째:수:셈씨 := { 둘째 <- 값. }.\n",
                 ),
             ],
             "main.ddn",
@@ -5073,7 +5079,7 @@ mod tests {
             .push(local_project::VirtualProjectFileSource {
                 path: "unused/bad.ddn".to_string(),
                 role: "ddn_source".to_string(),
-                utf8_text: "실제위반.\n나쁜모형 = 모형 {}.\n".to_string(),
+                utf8_text: "실제위반.\n나쁜모형 := 모형 {}.\n".to_string(),
             });
         let unrelated = authoring_snapshot(unrelated, "w3-r1-unrelated-error");
         let unrelated_error = diagnostic(&unrelated, "E_MODEL_TOP_LEVEL_CANDIDATE");

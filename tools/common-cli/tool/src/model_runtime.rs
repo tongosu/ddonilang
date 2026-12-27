@@ -305,7 +305,7 @@ pub fn execution_envelope_json(source: &str) -> Result<JsonValue, ModelExecution
         )
     })?;
     let temporal=program.ir.requests.first().and_then(|request|request.recipe_binding.as_deref())
-        .and_then(|name|program.ir.recipes.iter().find(|recipe|recipe.name==name))
+        .and_then(|name|program.ir.recipes.iter().rfind(|recipe|recipe.name==name))
         .is_some_and(|recipe|recipe.method_value==Some(ddonirang_lang::model::SolveMethodValue::FixedStepRk4));
     let selected_backend=if temporal{ModelBackendKind::FixedRk4}else{ModelBackendKind::Exact};
     let model_ir = ddonirang_lang::model_ir_candidate_json(&program);
@@ -1280,7 +1280,7 @@ fn resolve_recipe<'a>(
         .ir
         .recipes
         .iter()
-        .find(|recipe| recipe.name == binding)
+        .rfind(|recipe| recipe.name == binding)
         .map(Cow::Borrowed)
         .ok_or_else(|| {
             failure(
@@ -2711,8 +2711,8 @@ mod tests {
     use super::*;
 
     const SUCCESS: &str = r#"
-정밀한방법 <- (방식: #정밀).
-계산 = 모형 {
+정밀한방법 := (방식: #정밀).
+계산 := 모형 {
   입력:나눔수@m :: (들임, 내줌).
   중간:나눔수@m :: (그자리, 내줌).
   결과:나눔수@m :: (그자리, 내줌).
@@ -2721,7 +2721,7 @@ mod tests {
   입력 + 1@m =:= 중간.
   결과 =:= 중간 * 2.
 }.
-실행결과 <- (대상=계산, 들임=(입력: 2@m), 푸는법=정밀한방법, 내줌=(결과, 입력, 중간)) 풀기.
+실행결과 := (대상=계산, 들임=(입력: 2@m), 푸는법=정밀한방법, 내줌=(결과, 입력, 중간)) 풀기.
 (계산값: 실행결과.결과, 입력값: 실행결과.입력) 내보임.
 "#;
 
@@ -2892,7 +2892,7 @@ mod tests {
     #[test]
     fn reverse_dependency_chain_has_linear_metered_visits_and_ready_key_order() {
         for size in [8usize, 32, 128] {
-            let mut source = String::from("계산 = 모형 {\n입력:나눔수 :: (들임, 내줌).\n");
+            let mut source = String::from("계산 := 모형 {\n입력:나눔수 :: (들임, 내줌).\n");
             for index in 0..size {
                 source.push_str(&format!("항목{index:04}:나눔수 :: (그자리, 내줌).\n항목{index:04}::구함.\n"));
             }
@@ -2900,7 +2900,7 @@ mod tests {
                 let dependency = if index + 1 == size { "입력".to_string() } else { format!("항목{:04}", index + 1) };
                 source.push_str(&format!("항목{index:04} =:= {dependency} + 1.\n"));
             }
-            source.push_str("}.\n실행결과 <- (대상=계산, 들임=(입력: 1), 내줌=(항목0000)) 풀기.\n");
+            source.push_str("}.\n실행결과 := (대상=계산, 들임=(입력: 1), 내줌=(항목0000)) 풀기.\n");
             let program = ddonirang_lang::parse_model_program(&source).expect("chain parse");
             let definition = &program.ir.definitions[0];
             let request = &program.ir.requests[0];
@@ -2968,7 +2968,7 @@ mod tests {
 
     #[test]
     fn an_integer_declaration_holds_negative_values_and_refuses_fractions() {
-        let source = |kind: &str, expression: &str, inputs: &str| format!("장부 = 모형 {{\n 오늘:{kind} :: (들임, 내줌).\n 어제:{kind} :: (들임).\n 차이값:{kind} :: (그자리, 내줌).\n 차이값::구함.\n 차이값 =:= {expression}.\n}}.\n답 <- (대상=장부, 들임=({inputs}), 내줌=(차이값, 오늘)) 풀기.\n");
+        let source = |kind: &str, expression: &str, inputs: &str| format!("장부 := 모형 {{\n 오늘:{kind} :: (들임, 내줌).\n 어제:{kind} :: (들임).\n 차이값:{kind} :: (그자리, 내줌).\n 차이값::구함.\n 차이값 =:= {expression}.\n}}.\n답 := (대상=장부, 들임=({inputs}), 내줌=(차이값, 오늘)) 풀기.\n");
         for (kind, expression, inputs, difference, today) in [
             ("바른수", "오늘 - 어제", "오늘: 7, 어제: 8", "-1", "7"),
             ("바른수", "오늘 - 어제", "오늘: -3, 어제: -5", "2", "-3"),
@@ -2993,16 +2993,16 @@ mod tests {
     #[test]
     fn exact_prelude_bindings_feed_the_single_run_in_source_order() {
         let source = r#"
-입력자료 <- 5.
-배수자료 <- 입력자료 - 3.
-관계계산 = 모형 {
+입력자료 := 5.
+배수자료 := 입력자료 - 3.
+관계계산 := 모형 {
   입력값:나눔수 :: (들임, 내줌).
   배수:나눔수 :: (들임, 내줌).
   결과값:나눔수 :: (그자리, 내줌).
   결과값::구함.
   결과값 =:= 입력값 * 배수.
 }.
-계산 <- (대상=관계계산, 들임=(입력값: 입력자료, 배수: 배수자료), 내줌=(결과값, 입력값, 배수)) 풀기.
+계산 := (대상=관계계산, 들임=(입력값: 입력자료, 배수: 배수자료), 내줌=(결과값, 입력값, 배수)) 풀기.
 "#;
         let report = execute_source(source).expect("prelude-backed exact run");
         assert_eq!(report["status"], "completed");
@@ -3017,9 +3017,23 @@ mod tests {
     }
 
     #[test]
+    fn rebinding_data_and_recipe_uses_the_new_values() {
+        let source = r#"
+입력자료 := 5.
+입력자료 <- 입력자료 + 1.
+방법값 := (방식: #빠름).
+방법값 <- (방식: #정밀).
+계산 := 모형 { 입력:나눔수::(들임, 내줌). }.
+답 := (대상=계산, 들임=(입력: 입력자료), 푸는법=방법값, 내줌=(입력)) 풀기.
+"#;
+        let report = execute_source(source).expect("rebound data and recipe");
+        assert_eq!(report["result_pack"]["ordered_fields"][0]["value_canon"], "6");
+    }
+
+    #[test]
     fn omitted_method_uses_same_exact_backend_and_seals_distinct_provenance() {
         let omitted = SUCCESS
-            .replace("정밀한방법 <- (방식: #정밀).\n", "")
+            .replace("정밀한방법 := (방식: #정밀).\n", "")
             .replace(", 푸는법=정밀한방법", "");
         let explicit = execute_source(SUCCESS).expect("explicit run");
         let omitted = execute_source_with_source_file(&omitted, "entry.ddn")
@@ -3079,8 +3093,8 @@ mod tests {
     fn historical_r1_method_executes_without_canonical_surface_disguise() {
         let historical = SUCCESS
             .replace(
-                "정밀한방법 <- (방식: #정밀).",
-                "정확한방법 <- (방식: \"ddn.exact_acyclic_relation.v1\").",
+                "정밀한방법 := (방식: #정밀).",
+                "정확한방법 := (방식: \"ddn.exact_acyclic_relation.v1\").",
             )
             .replace("푸는법=정밀한방법", "푸는법=정확한방법");
         let program = ddonirang_lang::parse_model_program(&historical).expect("historical parse");
@@ -3160,7 +3174,7 @@ mod tests {
         ];
         for (source, code) in cases {
             let omitted = source
-                .replace("정밀한방법 <- (방식: #정밀).\n", "")
+                .replace("정밀한방법 := (방식: #정밀).\n", "")
                 .replace(", 푸는법=정밀한방법", "");
             for candidate in [&source, &omitted] {
                 let error = execute_source(candidate).expect_err(code);
@@ -3305,7 +3319,7 @@ mod tests {
             ("km", "1500@m", "3/2@km", Some(3i64 << 31)),
             ("m", "1@m", "1@m", Some(1i64 << 32)),
         ] {
-            let source = format!("셈 = 모형 {{ ㄱ:셈수@{unit} :: (들임, 내줌). }}.\n결과 <- (대상=셈, 들임=(ㄱ: {input}), 내줌=(ㄱ)) 풀기.\n(ㄱ: 결과.ㄱ) 내보임.\n");
+            let source = format!("셈 := 모형 {{ ㄱ:셈수@{unit} :: (들임, 내줌). }}.\n결과 := (대상=셈, 들임=(ㄱ: {input}), 내줌=(ㄱ)) 풀기.\n(ㄱ: 결과.ㄱ) 내보임.\n");
             let whole = crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic(
                 &source,
                 "raw-form.ddn",
@@ -3358,7 +3372,7 @@ mod tests {
     fn omitted_method_rejects_relation_cycle_before_any_commit() {
         let source = crate::self_contained_test_sources::MODEL_RELATION_CYCLE
             .replace(
-                "검증방법 <- (방식: #정밀).\n\n",
+                "검증방법 := (방식: #정밀).\n\n",
                 "",
             )
             .replace("  푸는법=검증방법,\n", "");

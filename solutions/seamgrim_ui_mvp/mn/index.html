@@ -33,7 +33,7 @@
 </head>
 <body>
   <main>
-    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.5.0</p>
+    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
     <div class="hero">
       <header>
         <div class="masthead">
@@ -120,7 +120,7 @@
           <p class="result">Ажиллуулсан үр дүн <samp>7 → 7</samp></p>
           <details class="representative-source">
             <summary><span lang="ko">한국어</span></summary>
-            <pre lang="ko"><code>(기준:정수~에서, 차감:정수~을~를) 빼기:정수:셈씨 := { 기준 - 차감 -&gt; 빼기. }.
+            <pre lang="ko"><code>(기준:바른수~에서, 차감:바른수~을~를) 빼기:바른수:셈씨 := { 빼기 &lt;- 기준 - 차감. }.
 10에서 3을 빼기 보여주기.
 3을 10에서 빼기 보여주기.
 </code></pre>
@@ -133,7 +133,7 @@
           <p class="result">Ажиллуулсан үр дүн <samp>1/2</samp></p>
           <details class="representative-source">
             <summary><span lang="ko">한국어</span></summary>
-            <pre lang="ko"><code>1 / 3 + 1 / 6 -&gt; 값.
+            <pre lang="ko"><code>값 := 1 / 3 + 1 / 6.
 값 보여주기.
 </code></pre>
           </details>
@@ -145,7 +145,7 @@
           <p class="result">Ажиллуулсан үр дүн <samp>3.5@m</samp></p>
           <details class="representative-source">
             <summary><span lang="ko">한국어</span></summary>
-            <pre lang="ko"><code>2@m + 150@cm -&gt; 거리.
+            <pre lang="ko"><code>거리 := 2@m + 150@cm.
 거리 보여주기.
 </code></pre>
           </details>
@@ -157,7 +157,7 @@
           <p class="result">Ажиллуулсан үр дүн <samp>2 → 4 → 8 → 16</samp></p>
           <details class="representative-source">
             <summary><span lang="ko">한국어</span></summary>
-            <pre lang="ko"><code>채비 { 개수:정수 := 1. }.
+            <pre lang="ko"><code>채비 { 개수:바른수 := 1. }.
 (매마디)마다 { 개수 * 2 -&gt; 개수.
     개수 보여주기. }.
 </code></pre>
@@ -201,7 +201,7 @@
             <h3>Үнэ ба ашиг</h3>
             <p>Үнэ өөрчлөхөд борлуулалт, ашиг хэрхэн өөрчлөгдөхийг харьцуулна.</p>
             <div class="project-links">
-              <a href="/ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_6tWKijKT8vMSVWyUioz1E3OL0rVLTMyVdJRKkgsyQAKvtq0982COfGvNjS82rTy1eY9b-ZueTN3q97rGRNed3cAlRXnlxYlg3S_2jDndffO1ztb3sxaqWCjq2CoF5P3avOCNwumAsVAAiZAAaAQ2CAQ3xjIf9sz4fXyJa_nd4J1GCnoKhgpaClA1AClgXJvts0ByUG1aSnAdQCl32yZi7APxX4kdQraCnBngPSA3Q_SADVcVwFuDIqDXm_e8mb6mjeL97zasQHhFDRRhAvQJSDWoIkie9905HlfqRYAo68t9W8CAAA">Турших<span class="visually-hidden"> · Үнэ ба ашиг</span></a>
+              <a href="/ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_6tWKijKT8vMSVWyUioz1E3OL0rVLTMyVdJRKkgsyQAKvtq0982COfGvNjS82rTy1eY9b-ZueTN3q97rGRNed3cAlRXnlxYlg3S_2jDndffO1ztb3sxaqWBlq2CoF5P3avOCNwumAsVAAiZAAaAQ2CAQ3xjIf9sz4fXyJa_nd4J1GCnoKhgpaClA1AClgXJvts0ByUG1aSnAdQCl32yZi7APxX4kdQraCnBngPSA3Q_SADVcVwFuDIqDXm_e8mb6mjeL97zasQHhFDRRhAvQJSDWoInCvW-jq2CKYhtQAKf3gXIEvA9WQYr3gRoGwPtKtQD3kP5DbwIAAA">Турших<span class="visually-hidden"> · Үнэ ба ашиг</span></a>
               <a href="/first_steps_rc1/%EC%A4%91%EA%B8%8902_%EA%B0%80%EA%B2%8C%EC%9E%A5%EC%82%AC_%ED%95%99%EC%83%9D%EC%9A%A9.html">Сурах бичгээс сурах<span class="visually-hidden"> · Үнэ ба ашиг</span></a>
             </div>
           </div>
@@ -213,7 +213,7 @@
             <h3>Хоёр координат</h3>
             <p>Налалтыг сольж, ижил хэвтээ байрлал дахь босоо байрлалыг харьцуулна.</p>
             <div class="project-links">
-              <a href="/ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_6tWKijKT8vMSVWyUioz1E3OL0rVLTMyVdJRKkgsyQAKvumY8XbqzPjXEye8WdTzduIcvdczJrzu7gAqKM4vLUoG6Xu1oeH1wjmvdmx4M2sHkFSw0VUw1ovJe7Vxx5u5PSCeEZAXk_emZQe6MkOghAa6di0FiE5Nhdebt7yZvubN4j1AYZBKdBNwqsRqmRGNLFOqBQDqBKwIRQEAAA">Турших<span class="visually-hidden"> · Хоёр координат</span></a>
+              <a href="/ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_6tWKijKT8vMSVWyUioz1E3OL0rVLTMyVdJRKkgsyQAKvumY8XbqzPjXEye8WdTzduIcvdczJrzu7gAqKM4vLUoG6Xu1oeH1wjmvdmx4M2sHkFSwslUw1ovJe7Vxx5u5PSCeEZAXk_emZQe6MkOghAa6di0FiE5Nhdebt7yZvubN4j1AYZBKdBNwqsS0zEYX7ApaWKZUCwCCwPkqRQEAAA">Турших<span class="visually-hidden"> · Хоёр координат</span></a>
               <a href="/first_steps_rc1/%EC%A4%91%EA%B8%8901_%ED%8F%AC%EB%AC%BC%EC%84%A0_%ED%95%99%EC%83%9D%EC%9A%A9.html">Сурах бичгээс сурах<span class="visually-hidden"> · Хоёр координат</span></a>
             </div>
           </div>
@@ -225,7 +225,7 @@
             <h3>Блок эргэх үү?</h3>
             <p>Блок самбарын дээд хязгаарыг давбал эргүүлэхгүй.</p>
             <div class="project-links">
-              <a href="/ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAACCt2PwWrCUBBFf2WYVQUTjNCN-CkPiohiQV4ktW5EEHkLwSwCmipqxKKgQhdpfYgLvygz-QeJFST5BLd37j1zbxdbjl1_b9awhB3LqNpOzegUXzGPrUq7gSWM_lxeqbd47vJaxa7Ha9-kmUejIebxw_50qkmUzhP6Dng55a2CsgEFU8h4oeioabfn5U1LeQywTCHZH9JAJ0eB_x-AwgX7isZbXimBppAvaQ4UchxoOmjoCgkAkGK4HlD4lRiCC9yJ0W9Ip_6N1cvWoqPm6Q9vLtE5fPTJqEJm51nPNA97V4cjyjcFAgAA">Турших<span class="visually-hidden"> · Блок эргэх үү?</span></a>
+              <a href="/ui/workbench/work_share_reader.html#sg1=H4sIAAAAAAAC_6tWKijKT8vMSVWyUioz1E3OL0rVLTMyVdJRKkgsyQAKvtrU82ZeS_zbWT1vFrS87ZnwZsFUvdczJrzu7gCqKc4vLUoGaX29Y8rrhXPfzJn-ZkmLgpWtgoFeTN7b2S2vN295vXzFmzlgMRQ1ugqGQCVvpna8btoCkoxRgtig8HrD7DdTW15PXgK0NUYJqEYDxRwbBQPNN3O3vF65RaE6Jk8BCKBm2OiCzOiZADRgGkjB3D0KUBNfbdzwelsD2KxadGcBWW-mr3mzeM-rHRsQ7kETjclDcboNxO2oztLF4z2I0wat95RqAbT8zy0FAgAA">Турших<span class="visually-hidden"> · Блок эргэх үү?</span></a>
               <a href="/first_steps_rc1/%EC%A4%91%EA%B8%8904_%EB%B8%94%EB%A1%9D%EA%B2%8C%EC%9E%84_%ED%95%99%EC%83%9D%EC%9A%A9.html">Сурах бичгээс сурах<span class="visually-hidden"> · Блок эргэх үү?</span></a>
             </div>
           </div>
@@ -302,7 +302,7 @@
             <section id="example-language-ko-exact" data-example-panel="Яг тоо">
               <h4 class="example-panel-title">Яг тоо</h4>
               
-              <pre lang="ko"><code>1 / 3 + 1 / 6 -&gt; 값.
+              <pre lang="ko"><code>값 := 1 / 3 + 1 / 6.
 값 보여주기.
 </code></pre>
               <div class="example-footer"><p class="result">Ажиллуулсан үр дүн <samp>1/2</samp></p> <a href="/ui/workbench/?lesson=r2_landing_ko_exact&amp;ui=mn">Семгримд нээх</a></div>
@@ -310,7 +310,7 @@
             <section id="example-language-ko-units" data-example-panel="Нэгж">
               <h4 class="example-panel-title">Нэгж</h4>
               
-              <pre lang="ko"><code>2@m + 150@cm -&gt; 거리.
+              <pre lang="ko"><code>거리 := 2@m + 150@cm.
 거리 보여주기.
 </code></pre>
               <div class="example-footer"><p class="result">Ажиллуулсан үр дүн <samp>3.5@m</samp></p> <a href="/ui/workbench/?lesson=r2_landing_ko_units&amp;ui=mn">Семгримд нээх</a></div>
@@ -318,8 +318,8 @@
             <section id="example-language-ko-double" data-example-panel="Солонгосоор дуудах">
               <h4 class="example-panel-title">Солонгосоор дуудах</h4>
               
-              <pre lang="ko"><code>(기준:정수~에서, 차감:정수~을~를) 빼기:정수:셈씨 := {
-    기준 - 차감 -&gt; 빼기.
+              <pre lang="ko"><code>(기준:바른수~에서, 차감:바른수~을~를) 빼기:바른수:셈씨 := {
+    빼기 &lt;- 기준 - 차감.
 }.
 10에서 3을 빼기 보여주기.
 3을 10에서 빼기 보여주기.
@@ -329,7 +329,7 @@
             <section id="example-language-ko-condition" data-example-panel="Нөхцөлөөр">
               <h4 class="example-panel-title">Нөхцөлөөр</h4>
               
-              <pre lang="ko"><code>85 -&gt; 점수.
+              <pre lang="ko"><code>점수 := 85.
 (점수 &gt;= 90)이면 { "A" 보여주기. }
 아니면 (점수 &gt;= 80)이면 { "B" 보여주기. }
 아니면 { "C" 보여주기. }.
@@ -340,7 +340,7 @@
               <h4 class="example-panel-title">Хөдөлдөг ертөнц</h4>
               
               <pre lang="ko"><code>설정 { 마디수: 3. }.
-채비 { 위치:정수 := 0. }.
+채비 { 위치:바른수 := 0. }.
 (매마디)마다 {
     위치 + 2 -&gt; 위치.
     위치 보여주기.
@@ -357,7 +357,7 @@
               <h4 class="example-panel-title">Яг тоо</h4>
               
               <pre lang="ja"><code>#!日本語
-1 / 3 + 1 / 6 -&gt; 値.
+値 := 1 / 3 + 1 / 6.
 値 表示.
 </code></pre>
               <div class="example-footer"><p class="result">Ажиллуулсан үр дүн <samp>1/2</samp></p> <a href="/ui/workbench/?lesson=r2_landing_ja_exact&amp;ui=mn">Семгримд нээх</a></div>
@@ -366,7 +366,7 @@
               <h4 class="example-panel-title">Нэгж</h4>
               
               <pre lang="ja"><code>#!日本語
-2@m + 150@cm -&gt; 距離.
+距離 := 2@m + 150@cm.
 距離 表示.
 </code></pre>
               <div class="example-footer"><p class="result">Ажиллуулсан үр дүн <samp>3.5@m</samp></p> <a href="/ui/workbench/?lesson=r2_landing_ja_units&amp;ui=mn">Семгримд нээх</a></div>
@@ -376,7 +376,7 @@
               
               <pre lang="ja"><code>#!日本語
 (元:有理数~から, 数:有理数~を) 引く:有理数:関数 := {
-    元 - 数 -&gt; 引く.
+    引く &lt;- 元 - 数.
 }.
 (10~から 3~を 引く) 表示.
 (3~を 10~から 引く) 表示.
@@ -387,7 +387,7 @@
               <h4 class="example-panel-title">Нөхцөлөөр</h4>
               <p class="example-preview-note"><strong>Хөгжүүлж байна · Одоогоор ажиллуулах боломжгүй</strong><span>Бичлэгийн дүрэм өөрчлөгдөж болно</span></p>
               <pre lang="ja"><code>#!日本語
-85 -&gt; 得点.
+得点 := 85.
 (得点 &gt;= 90)なら { "A" 表示. }
 そうでなければ (得点 &gt;= 80)なら { "B" 表示. }
 そうでなければ { "C" 表示. }.

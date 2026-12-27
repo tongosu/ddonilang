@@ -317,7 +317,7 @@ fn handle_request_with_native(mut stream: TcpStream, root: &Path, assets: &std::
     }
     if !query_authorized && !cookie_authorized {
         return respond(&mut stream, 403, "text/plain; charset=utf-8",
-            "이 실행 창의 인증을 확인하지 못했습니다. 저장본과 원문은 변경하지 않았습니다. 작업대열기.cmd를 실행해 새로 열린 화면을 사용하세요. 이전 주소나 다른 실행 창의 주소를 다시 사용하지 마세요. 인증 자료를 직접 편집할 필요는 없습니다.".as_bytes(), None);
+            "이 실행 창의 인증을 확인하지 못했습니다. 저장본과 원문은 변경하지 않았습니다. ddonilang.exe가 있는 폴더의 PowerShell에서 .\\ddonilang.exe 작업대 를 실행해 새로 열린 화면을 사용하세요. 이전 주소나 다른 실행 창의 주소를 다시 사용하지 마세요. 인증 자료를 직접 편집할 필요는 없습니다.".as_bytes(), None);
     }
     if path=="/__ddn/vc04/source"&&native.is_some(){
         return respond(&mut stream,200,"application/json",b"{\"native_source\":true}",None);
@@ -386,7 +386,7 @@ mod tests {
         let rb=request(&b,&format!("/?token={}",b.token()),"");assert!(rb.starts_with("HTTP/1.1 200"));assert_ne!(a.port(),b.port());
         let both=format!("ddn_workbench_token_{}={}; ddn_workbench_token_{}={}",a.port(),a.token(),b.port(),b.token());
         assert!(request(&a,"/index.html",&both).starts_with("HTTP/1.1 200"));assert!(request(&b,"/index.html",&both).starts_with("HTTP/1.1 200"));
-        let wrong=format!("ddn_workbench_token_{}={}",a.port(),b.token());let denied=request(&a,"/index.html",&wrong);assert!(denied.starts_with("HTTP/1.1 403"));assert!(denied.contains("작업대열기.cmd"));
+        let wrong=format!("ddn_workbench_token_{}={}",a.port(),b.token());let denied=request(&a,"/index.html",&wrong);assert!(denied.starts_with("HTTP/1.1 403"));assert!(denied.contains("ddonilang.exe 작업대"));
         drop(a);drop(b);fs::remove_dir_all(root).unwrap();
     }
 

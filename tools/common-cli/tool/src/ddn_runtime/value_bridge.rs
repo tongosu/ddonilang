@@ -74,7 +74,22 @@ pub(crate) fn value_to_display_text(value: &Value) -> String {
 pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
     let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
         | Value::SumBranch { .. } | Value::Pack(_));
-    format_value(value, true, legacy_pack_display, (capture_intents && composite).then_some(exact_leaf_intention as LeafText))
+    format_value(value, true, legacy_pack_display, (capture_intents && composite).then_some(&exact_leaf_intention as LeafText))
+}
+
+/// `보여주기`의 글. 이름씨 값의 사람 글은 실행 쪽이 아는 이름으로 `nominal`이 짓는다.
+/// 저장과 열쇠에 쓰는 구조 글은 그대로다.
+pub(super) fn format_value_display_with_nominal(
+    value: &Value, legacy_pack_display: bool, capture_intents: bool, nominal: &dyn Fn(&Value) -> Option<String>,
+) -> (String, Option<String>) {
+    let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
+        | Value::SumBranch { .. } | Value::Pack(_));
+    let leaf = |leaf: &Value| match leaf {
+        Value::NominalValueV1(_) => nominal(leaf),
+        _ if capture_intents && composite => exact_leaf_intention(leaf),
+        _ => None,
+    };
+    format_value(value, true, legacy_pack_display, Some(&leaf))
 }
 
 pub(super) fn format_value_text(value: &Value, display_only: bool) -> String {
@@ -83,14 +98,14 @@ pub(super) fn format_value_text(value: &Value, display_only: bool) -> String {
 
 /// `글로`의 글. 저장과 열쇠의 글은 `6/1`을 그대로 쓰므로 그 길과 나눈다.
 pub(super) fn value_to_readable_text(value: &Value) -> String {
-    let (structured, readable) = format_value(value, false, false, Some(|leaf| match leaf {
+    let (structured, readable) = format_value(value, false, false, Some(&|leaf: &Value| match leaf {
         Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
         _ => None,
     }));
     readable.unwrap_or(structured)
 }
 
-type LeafText = fn(&Value) -> Option<String>;
+type LeafText<'a> = &'a dyn Fn(&Value) -> Option<String>;
 
 #[derive(Default)]
 struct ValueText {
@@ -833,7 +848,7 @@ pub(crate) fn resource_value_from_typed_value_with_output(value:&Value,kind:&ddo
     output:Option<&crate::registered_atom_contract::output_evidence::OutputValueContextV1<'_>>)->Result<ResourceValue,EvalError>{
     if value.contains_transient_subject_view(){return Err("E_VC04_READ_SNAPSHOT_ESCAPE: 임자 읽기값에는 저장 형식이 없습니다".to_string().into());}
     use ddonirang_core::platform::RecordFieldType as R;
-    enum Job<'a> { Pair(&'a Value, &'a R), Tuple(&'a [R], usize), List(usize), Record(&'a BTreeMap<String, R>) }
+    enum Job<'a> { Pair(&'a Value, &'a R), Tuple(&'a [R], usize), List(usize), Map(Vec<String>), Record(&'a BTreeMap<String, R>) }
     let unbound = || EvalError::from("E_TUPLE_PERSISTENCE_UNBOUND: 위치별 씨와 평가값의 결속이 다릅니다".to_owned());
     let mut pending = vec![Job::Pair(value, kind)];
     let mut built = Vec::<ResourceValue>::new();
@@ -879,6 +894,15 @@ pub(crate) fn resource_value_from_typed_value_with_output(value:&Value,kind:&ddo
                 pending.push(Job::List(values.len()));
                 pending.extend(values.iter().rev().map(|value| Job::Pair(value, &args[0])));
             }
+            // A 짝맞춤 written with its kinds: each key and each value is saved
+            // under the kind the source gives it, as `check_saved_type` reads it.
+            Job::Pair(Value::Map(entries), R::Applied { name, args }) if name == "짝맞춤" && args.len() == 2 => {
+                pending.push(Job::Map(entries.keys().cloned().collect()));
+                for entry in entries.values().rev() {
+                    pending.push(Job::Pair(&entry.value, &args[1]));
+                    pending.push(Job::Pair(&entry.key, &args[0]));
+                }
+            }
             Job::Pair(Value::Record { field_types, fields }, R::Record { fields: types }) => {
                 if types != field_types || !types.keys().eq(fields.keys()) { return Err(unbound()); }
                 pending.push(Job::Record(types));
@@ -895,6 +919,13 @@ pub(crate) fn resource_value_from_typed_value_with_output(value:&Value,kind:&ddo
                 built.push(ResourceValue::Tuple { element_types: types.to_vec(), items });
             }
             Job::List(n) => { let items = built.split_off(built.len() - n); built.push(ResourceValue::List(items)); }
+            Job::Map(keys) => {
+                let mut values = built.split_off(built.len() - keys.len() * 2).into_iter();
+                let entries = keys.into_iter().map(|index| (index, ResourceMapEntry {
+                    key: values.next().expect("map key"), value: values.next().expect("map value"),
+                })).collect();
+                built.push(ResourceValue::Map(entries));
+            }
             Job::Record(types) => {
                 let items = built.split_off(built.len() - types.len());
                 built.push(ResourceValue::Record { field_types: types.clone(), fields: types.keys().cloned().zip(items).collect() });
@@ -1248,6 +1279,14 @@ pub(super) fn save_paused_runtime_value(value: &Value) -> Result<ResourceValue, 
                 pending.push(Job::Sum(owner, branch, payload.keys().cloned().collect()));
                 pending.extend(payload.values().rev().map(Job::Value));
             }
+            Job::Value(Value::String(value)) => {
+                // The string carrier preserves UTF-8 bytes exactly. Avoid a
+                // second full string just to check the round trip at a pause.
+                let mut text = String::new();
+                text.try_reserve_exact(value.len()).map_err(|_| ResumeFailure::LimitExceeded)?;
+                text.push_str(value);
+                built.push(paused_row("value", ResourceValue::String(text)));
+            }
             Job::Value(Value::Template(template)) => {
                 built.push(paused_row("template", ResourceValue::List(vec![paused_text(&template.raw),
                     template.tag.as_ref().map_or(ResourceValue::None, paused_text)])));
@@ -1442,6 +1481,10 @@ fn restore_lambda(metadata: &[ResourceValue], captured: std::collections::HashMa
             let bound = param.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
             let mut free = std::collections::HashSet::new();
             crate::source_analysis::anonymous_capture_free_names(body, &bound, &mut free).map_err(|_| ResumeFailure::CustodyConflict)?;
+            if let Some(plan) = program.numeric_constraint_plan.as_ref() {
+                free.extend(crate::source_analysis::applied_free_names(body, &bound, |site, _| plan.value_applications.contains_key(&site))
+                    .map_err(|_| ResumeFailure::CustodyConflict)?);
+            }
             if free.len() != captured.len() || free.iter().any(|name| !captured.contains_key(name)) {
                 return Err(ResumeFailure::CustodyConflict);
             }
@@ -1783,7 +1826,7 @@ fn resource_value_from_value_inner(value: &Value, frame_value: bool) -> Result<R
         Value::Template(_) => Err("글무늬는 자원에 대입할 수 없습니다".to_string().into()),
         Value::Regex(_) => Err("정규식은 자원에 대입할 수 없습니다".to_string().into()),
         Value::Lambda(_) => Err("씨앗은 자원에 대입할 수 없습니다".to_string().into()),
-        Value::SumBranch {..} => Err("고름씨 갈래값은 자원에 대입할 수 없습니다".to_string().into()),
+        Value::SumBranch {..} => Err("고름씨나 맺음의 값은 아직 `채비`의 이름에 담을 수 없습니다. 참거짓이나 수, 글로 바꿔 담으세요".to_string().into()),
         Value::View(_) => Err("보기값은 세계 자원에 대입할 수 없습니다".to_string().into()),
         Value::SceneElement(_) | Value::Scene(_) | Value::SpaceScene(_) => Err("장면 값은 세계 자원에 대입할 수 없습니다".to_string().into()),
         Value::BogaeRelation(_) => Err("보개관계값은 세계 자원에 대입할 수 없습니다".to_string().into()),
@@ -2400,13 +2443,13 @@ fn format_template_value(
     Ok(out)
 }
 
-/// The digits of a 정확수, rounded from its exact value. A tie goes to the even
-/// digit, as for the other numbers in a 글무늬.
+/// The digits of a 정확수, rounded from its exact value. A tie moves away from
+/// zero, as for the other numbers in a 글무늬 and for `반올림`.
 fn format_exact_number_with_precision(
     number: &ddonirang_core::exact_statistics::ExactNumber, precision: u8,
 ) -> Result<String, EvalError> {
     use num_rational::BigRational;
-    let grid = |ratio: &BigRational| ddonirang_numeric::round_ratio_to_decimal_grid(ratio, u32::from(precision), true);
+    let grid = |ratio: &BigRational| ddonirang_numeric::round_ratio_to_decimal_grid(ratio, u32::from(precision), false);
     let ratio = match number.to_rational() {
         Ok(ratio) => ratio,
         Err(_) => number.grid_representative(grid, |_, _| Ok::<(), std::convert::Infallible>(()))
@@ -2416,11 +2459,12 @@ fn format_exact_number_with_precision(
     Ok(format_ratio_with_precision(&ratio, precision))
 }
 
-/// The digits of an exact fraction. A tie goes to the even digit.
+/// The digits of an exact value. Every number in a 글무늬 comes here, and the
+/// grid function is the one `반올림` uses: a tie moves away from zero.
 fn format_ratio_with_precision(ratio: &num_rational::BigRational, precision: u8) -> String {
     use num_bigint::BigInt; use num_rational::BigRational; use num_traits::Signed;
     let places = u32::from(precision);
-    let rounded = ddonirang_numeric::round_ratio_to_decimal_grid(ratio, places, true);
+    let rounded = ddonirang_numeric::round_ratio_to_decimal_grid(ratio, places, false);
     let scaled = (rounded.abs() * BigRational::from_integer(BigInt::from(10).pow(places))).to_integer().to_string();
     let width = precision as usize;
     let digits = format!("{scaled:0>least$}", least = width + 1);
@@ -2429,39 +2473,12 @@ fn format_ratio_with_precision(ratio: &num_rational::BigRational, precision: u8)
     if width == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
 }
 
+/// A fixed number is the exact binary value it holds, so only that value
+/// decides whether it sits on a tie.
 fn format_fixed64_with_precision(value: Fixed64, precision: u8) -> String {
-    let raw = value.raw_i64();
-    let negative = raw < 0;
-    let abs_raw = if raw == i64::MIN {
-        (i64::MAX as i128) + 1
-    } else {
-        raw.abs() as i128
-    };
-    let scale = 10i128.pow(precision as u32);
-    let den = 1i128 << 32;
-    let num = abs_raw * scale;
-    let mut q = num / den;
-    let r = num % den;
-    let half = den / 2;
-    if r > half || (r == half && (q & 1) == 1) {
-        q += 1;
-    }
-    let int_part = q / scale;
-    let frac_part = q % scale;
-    let mut out = if precision == 0 {
-        int_part.to_string()
-    } else {
-        format!(
-            "{}.{:0width$}",
-            int_part,
-            frac_part,
-            width = precision as usize
-        )
-    };
-    if negative {
-        out.insert(0, '-');
-    }
-    out
+    use num_bigint::BigInt; use num_rational::BigRational;
+    let ratio = BigRational::new(BigInt::from(value.raw_i64()), BigInt::from(1u64 << 32));
+    format_ratio_with_precision(&ratio, precision)
 }
 
 fn apply_width(value: String, width: usize, zero_pad: bool) -> String {
@@ -2482,3 +2499,30 @@ fn apply_width(value: String, width: usize, zero_pad: bool) -> String {
     }
 }
 
+
+#[cfg(test)]
+mod template_digit_tests {
+    use super::{format_fixed64_with_precision, format_ratio_with_precision};
+    use ddonirang_core::Fixed64;
+    use num_rational::BigRational;
+
+    /// A 글무늬 precision rounds as `반올림` does: a tie moves away from zero.
+    #[test]
+    fn a_tie_moves_away_from_zero_for_every_kind() {
+        for (ratio, precision, expected) in [
+            ("5/2", 0, "3"), ("-5/2", 0, "-3"), ("7/2", 0, "4"), ("1/2", 0, "1"),
+            ("1/8", 2, "0.13"), ("-1/8", 2, "-0.13"), ("3/8", 2, "0.38"),
+            ("1/200", 2, "0.01"), ("777/20", 1, "38.9"),
+            ("1/3", 2, "0.33"), ("2/3", 2, "0.67"), ("-1/1000", 2, "-0.00"), ("0/1", 2, "0.00"),
+        ] {
+            assert_eq!(format_ratio_with_precision(&ratio.parse::<BigRational>().unwrap(), precision), expected, "{ratio} @.{precision}");
+        }
+        // A fixed number rounds from the binary value it holds.
+        for (raw, precision, expected) in [
+            (5i64 << 31, 0, "3"), (-(5i64 << 31), 0, "-3"), (1i64 << 29, 2, "0.13"), (-(1i64 << 29), 2, "-0.13"),
+            (1i64 << 31, 0, "1"), ((1i64 << 31) - 1, 0, "0"), (3i64 << 32, 2, "3.00"),
+        ] {
+            assert_eq!(format_fixed64_with_precision(Fixed64::from_raw_i64(raw), precision), expected, "raw {raw} @.{precision}");
+        }
+    }
+}

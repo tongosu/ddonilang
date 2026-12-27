@@ -394,6 +394,9 @@ fn resolve_typed_result_tables_impl(projection:&Json,frames:&[Json],source_ident
                     replace_json(&mut owner["view"], &crate::scene_value::project_view(
                         &ddonirang_lang::runtime::ViewValue::Scene(scene)));
                     replace_json(&mut owner["view"]["table_projection"], &table);
+                    // The view's own name travels with the filled view, so a
+                    // reader never has to infer it from the drawn pieces.
+                    replace_json(&mut owner["view"]["form"], &json!("bar"));
                 }
                 if let Some(selected)=selections.checked_xy_selection(&composition,relation.as_ref().map(|id:&OwnedJson|&**id))? {
                     let madi=owner["resolved_madi"].as_u64().ok_or("E_BOGAE_TIME_OUT_OF_RANGE: XY 보기의 마디가 없습니다")?;
@@ -412,6 +415,12 @@ fn resolve_typed_result_tables_impl(projection:&Json,frames:&[Json],source_ident
                     };
                     replace_json(&mut owner["view"],&crate::scene_value::project_view(&ddonirang_lang::runtime::ViewValue::Scene(scene)));
                     replace_json(&mut owner["view"]["table_projection"],&table);
+                    let form=match selected.registered_mode() {
+                        None=>"timeline",
+                        Some(ddonirang_lang::stdlib::xy_registration_r1::XyMode::Scatter)=>"scatter",
+                        Some(ddonirang_lang::stdlib::xy_registration_r1::XyMode::Polyline)=>"polyline",
+                    };
+                    replace_json(&mut owner["view"]["form"],&json!(form));
                 }
             }
             if let Some(relations)=owner.get_mut("relations").and_then(Json::as_array_mut) {

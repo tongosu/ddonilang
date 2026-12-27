@@ -335,7 +335,9 @@ export class WasmVmHandle {
         if (typeof client.updateLogicWithSourceProfile !== "function") {
           throw new Error("E_WASM_SOURCE_PROFILE_API_MISSING");
         }
-        client.updateLogicWithSourceProfile(this.lastSourceText, this.sourceProfileIdentity, this.sourcePath || undefined);
+        // A linked project is read as a project only when its start is handed
+        // over with the source; the linked text itself does not name it.
+        client.updateLogicWithSourceProfile(this.lastSourceText, this.sourceProfileIdentity, this.sourcePath || undefined, this.projectEntryName);
       } else {
         client.updateLogic(this.lastBodyText);
       }

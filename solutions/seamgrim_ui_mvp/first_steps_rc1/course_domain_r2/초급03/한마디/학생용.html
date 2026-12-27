@@ -39,7 +39,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <section id="chapter-steps">
 <h2>단계별 풀이</h2>
 <h3>1단계. 마디마다 되풀이하기</h3>
-<pre><code>차례 &lt;- 0.
+<pre><code>차례 := 0.
 (매마디)마다 {
     차례 &lt;- 차례 + 1.
     차례 보여주기.
@@ -67,11 +67,12 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
 <h3>4단계. 기록과 그림 줄 읽기</h3>
 <p>완성 원문의 <code>(차례:차례, 높이:높이) 내보임.</code>은 마디마다 차례와 높이를 기록으로 남깁니다. 그 아래 <code>표준장면.원</code>, <code>표준장면.평면</code>, <code>표준보개</code>가 있는 네 줄은 점을 그려 화면에 놓습니다. <code>중심=차림[차례,높이]</code>가 점의 자리이고, 가로는 차례, 세로는 높이입니다. 이 교재에서는 그림 줄을 고치지 않습니다.</p>
 <h3>5단계. 물리 시간선 원문 읽기</h3>
-<pre><code>(시작)할때 {
-    차례 &lt;- 0.
-    높이칸 &lt;- 12.
-    관측간격 &lt;- 1@s.
+<pre><code>채비 {
+  차례 := 0.
+  높이칸 := 12.
+  관측간격 := 1@s.
 }.
+
 (매마디)마다 {
     차례 &lt;- 차례 + 1.
     높이칸 &lt;- 높이칸 - 2.
@@ -79,7 +80,7 @@ pre { overflow-x: auto; padding: .6rem .8rem; background: #f3f6f4; border-radius
     높이칸 보여주기.
 }.</code></pre>
 <p>실행 결과(세 마디): <samp>1@s, 10, 2@s, 8, 3@s, 6</samp></p>
-<p>물리의 시간선 원문은 <code>채비</code> 대신 <code>(시작)할때 { }</code>를 씁니다. 이 안의 문장은 첫 마디에만 실행되어 처음값을 놓습니다. <code>1@s</code>처럼 수 뒤에 <code>@</code>와 단위를 붙이면 단위가 있는 값이 됩니다. 차례에 1초를 곱하면 1@s, 2@s, 3@s가 됩니다. 시간선 원문의 마지막 두 줄은 내보인 시각과 높이로 시간선 그림을 만드는 줄이라 고치지 않습니다.</p>
+<p>물리의 시간선 원문도 처음값을 <code>채비 { }</code>에 둡니다. 차례와 높이 말고 관측 간격도 여기에 정해 둡니다. <code>1@s</code>처럼 수 뒤에 <code>@</code>와 단위를 붙이면 단위가 있는 값이 됩니다. 차례에 1초를 곱하면 1@s, 2@s, 3@s가 됩니다. 시간선 원문의 마지막 두 줄은 내보인 시각과 높이로 시간선 그림을 만드는 줄이라 고치지 않습니다.</p>
 </section>
 <section id="chapter-think">
 <h2>생각해 볼 것</h2>

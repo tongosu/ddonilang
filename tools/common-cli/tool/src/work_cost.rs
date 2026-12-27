@@ -762,6 +762,7 @@ pub fn expr_registry_key(expr: &ExprKind) -> &'static str {
         ExprKind::Call { .. } => "expr.call",
         ExprKind::CollectionConstructor { .. } | ExprKind::TupleConstructor { .. } => "expr.collection_constructor",
         ExprKind::SelectionPlace { .. } => "expr.selection_place",
+        ExprKind::Choice { .. } => "expr.choice",
         ExprKind::Infix { .. } => "expr.infix",
         ExprKind::Suffix { .. } => "expr.suffix",
         ExprKind::FunctionBlock{..} => "expr.function_block",

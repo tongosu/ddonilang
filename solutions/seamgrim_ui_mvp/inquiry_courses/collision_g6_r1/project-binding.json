@@ -2,7 +2,7 @@
   "source_profile": "v1-core-v25-logical-alpha2",
   "input_schema": "course.maze.controls@1",
   "channel_registry": "course.maze.channels@1",
-  "source_revision": "sha256:4b7dd6d739793d966a7972577b033f5d251d87ddcf1325502a45245b6f68bf36",
+  "source_revision": "sha256:48adede5e3cbf8199eda9bbafec955cb7fae02e7b9846110f085730787d054c7",
   "initial_world": "blake3:352bd266dae53c6e6a29244011cfa029813d0ab8434b2a2b830a487d882832ba",
   "initial_rng": 7,
   "recording_policy": "course.maze.recording@1",

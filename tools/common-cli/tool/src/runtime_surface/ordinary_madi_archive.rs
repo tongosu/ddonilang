@@ -302,7 +302,7 @@ mod tests {
     fn ordinary_native_archive_reopens_registered_display_intents() {
         let items=(1..=130).map(|n|n.to_string()).collect::<Vec<_>>().join(", ");
         let work=format!(r#"(항목) 차림[{items}]에 대해 {{
-            통계 <- (차림[1,2,4]) 표준편차.
+            통계 := (차림[1,2,4]) 표준편차.
             길잇값:바른수 := ((("{}" ,500) 되풀이하기) 코드점수).
         }}."#,"a".repeat(1000));
         for subject in [false,true] {

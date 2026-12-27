@@ -237,6 +237,17 @@ fn actual_expression_sites(program:&CanonProgram)->Vec<(ddonirang_lang::NodeId,S
     }
     let mut sites=Vec::new();scan_sum_syntax_with_visit(jobs,|expr|sites.push((expr.id,expr.span)));sites
 }
+/// 이름씨·임자의 값을 실제로 만드는 식이 있는가. 선언만으로는 정체가 필요하지 않다.
+pub(super) fn constructs_registered_value(program:&CanonProgram)->bool {
+    let mut jobs=vec![SyntaxJob::Body(&program.root_stmts,Span::new(0,program.origin.source.len()))];
+    for TopLevelItem::SeedDef(seed) in &program.items {
+        if let Some(body)=&seed.body{jobs.push(SyntaxJob::Body(&body.stmts,body.span));}
+        for pin in &seed.params{if let Some(value)=&pin.default_value{jobs.push(SyntaxJob::Expr(value,seed.span));}}
+    }
+    let mut found=false;
+    scan_sum_syntax_with_visit(jobs,|expr|found|=matches!(&expr.kind,ExprKind::ProductConstruction{category:Some(_),..}));
+    found
+}
 fn scan_sum_syntax_with_visit<'a>(mut jobs:Vec<SyntaxJob<'a>>,mut visit:impl FnMut(&'a Expr))->(Vec<(&'a Stmt,Span)>,Vec<&'a Stmt>) {
     use SyntaxJob as Job;
     let mut found=Vec::new();let mut matches=Vec::new();
@@ -294,6 +305,7 @@ fn scan_sum_syntax_with_visit<'a>(mut jobs:Vec<SyntaxJob<'a>>,mut visit:impl FnM
             ExprKind::SumBranchValue{payload,..}=>jobs.extend(payload.iter().map(|arg|Job::Expr(&arg.value,scope))),
             ExprKind::CollectionConstructor{elements}|ExprKind::TupleConstructor{elements}|ExprKind::Pipe{stages:elements}=>jobs.extend(elements.iter().map(|expr|Job::Expr(expr,scope))),
             ExprKind::SelectionPlace{target,index}=>jobs.extend([Job::Expr(target,scope),Job::Expr(index,scope)]),
+            ExprKind::Choice { condition, then_value, else_value }=>jobs.extend([Job::Expr(condition,scope),Job::Expr(then_value,scope),Job::Expr(else_value,scope)]),
             ExprKind::Infix{left,right,..}=>jobs.extend([Job::Expr(left,scope),Job::Expr(right,scope)]),
             ExprKind::Suffix{value,..}=>jobs.push(Job::Expr(value,scope)),
             ExprKind::FunctionBlock{statements,result}=>{jobs.push(Job::Expr(result,statements.span));jobs.push(Job::Body(&statements.stmts,statements.span));},
@@ -816,7 +828,7 @@ mod tests {
     }
     #[test]
     fn r3_user_pattern_scopes_keep_selected_pin_separate_from_local_binder_and_actual_definition() {
-        let source=make_source_with_body("선택:고름씨 := { $쌍(가로:바른수,세로:바른수). }. 실행:움직씨 := { 자료 <- 선택.$쌍(세로=4,가로=3). 자료에 따라 { 선택.$쌍(세로,가로)이면 { (가로+세로) 보여주기. }. }. 자료에 따라 { 선택.$쌍(가로)이면 { 가로 보여주기. }. }. }. 다음:움직씨 := { 자료 <- 선택.$쌍(세로=2,가로=1). 자료에 따라 { 선택.$쌍(가로)이면 { 가로 보여주기. }. }. }.");
+        let source=make_source_with_body("선택:고름씨 := { $쌍(가로:바른수,세로:바른수). }. 실행:움직씨 := { 자료 := 선택.$쌍(세로=4,가로=3). 자료에 따라 { 선택.$쌍(세로,가로)이면 { (가로+세로) 보여주기. }. }. 자료에 따라 { 선택.$쌍(가로)이면 { 가로 보여주기. }. }. }. 다음:움직씨 := { 자료 := 선택.$쌍(세로=2,가로=1). 자료에 따라 { 선택.$쌍(가로)이면 { 가로 보여주기. }. }. }.");
         let nominal=make_nominal(&source);
         let mut entropy=|raw:&mut [u8;32]|getrandom::fill(raw).map_err(|_|fail("난수 실패"));
         let templates=SumRoleCandidates::issue(&source,&nominal,&mut entropy).unwrap();
@@ -836,7 +848,7 @@ mod tests {
     }
     #[test]
     fn r3_pattern_candidate_entropy_failure_preserves_original_template_owner() {
-        let source=make_source_with_body("선택:고름씨 := { $값(내용:바른수). }. 실행:움직씨 := { 자료 <- 선택.$값(내용=3). 자료에 따라 { 선택.$값(내용)이면 { 내용 보여주기. }. }. }.");
+        let source=make_source_with_body("선택:고름씨 := { $값(내용:바른수). }. 실행:움직씨 := { 자료 := 선택.$값(내용=3). 자료에 따라 { 선택.$값(내용)이면 { 내용 보여주기. }. }. }.");
         let nominal=make_nominal(&source);
         let templates=SumRoleCandidates::issue(&source,&nominal,&mut |raw|getrandom::fill(raw).map_err(|_|fail("난수 실패"))).unwrap();
         let mut calls=0;
@@ -845,7 +857,7 @@ mod tests {
     }
     #[test]
     fn r3_checked_canon_consumes_source_owned_pin_order_without_changing_construction_order() {
-        let source=make_source_with_body("선택:고름씨 := { $쌍(가로:바른수,세로:바른수). }. 실행:움직씨 := { 자료 <- 선택.$쌍(세로=4,가로=3). 자료에 따라 { 선택.$쌍(가로,세로)이면 { (가로+세로) 보여주기. }. }. }.");
+        let source=make_source_with_body("선택:고름씨 := { $쌍(가로:바른수,세로:바른수). }. 실행:움직씨 := { 자료 := 선택.$쌍(세로=4,가로=3). 자료에 따라 { 선택.$쌍(가로,세로)이면 { (가로+세로) 보여주기. }. }. }.");
         let nominal=make_nominal(&source);let used=reserved(&source,&nominal).unwrap();
         // A deterministic entropy fixture makes raw order oppose spelling.
         // These fixture bytes are not evidence of production CSPRNG issuance.

@@ -99,7 +99,7 @@ impl RootDirective {
             let module_name = bare_name(fields[0], &self.source)?;
             if !names.insert(module_name.clone()) {
                 return Err(error(
-                    &entry[0],
+                    &fields[0][0],
                     "E_WORK_ROOT_DUPLICATE_MODULE: 모듈 이름이 중복됩니다",
                 ));
             }
@@ -456,7 +456,8 @@ fn parse_work_root_checked(source:&str,j1_profile:Option<crate::ddl::CheckedJ1Pr
     if !matches!(root.field(RootField::SourceEpoch).map(|value| &value.kind), Some(FieldValueKind::Text(value)) if value == "v25")
     {
         return Err(error(
-            &tokens[0],
+            root.field(RootField::SourceEpoch)
+                .and_then(|field| field.tokens.first()).unwrap_or(&tokens[0]),
             "E_WORK_ROOT_SOURCE_EPOCH: 글판=\"v25\"를 명시해야 합니다",
         ));
     }

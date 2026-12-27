@@ -6,7 +6,7 @@ use std::collections::{HashMap,HashSet};
 
 fn reject(span:Span,code:&str,reason:&str)->ParseError {ParseError{span,message:format!("{code}: {reason}")}}
 #[derive(Default)]
-struct Effects {write:Option<Span>,read:Option<Span>,output:Option<Span>,calls:Vec<(String,Span,Option<NodeId>)>,policy_sides:HashMap<NodeId,&'static str>,policy_space:HashSet<NodeId>,policy_rounding:HashSet<NodeId>}
+struct Effects {write:Option<Span>,read:Option<Span>,output:Option<Span>,calls:Vec<(String,Span,Option<NodeId>)>,policy_sides:HashMap<NodeId,&'static str>,policy_space:HashSet<NodeId>,policy_rounding:HashSet<NodeId>,conditions:Vec<(Span,bool)>,promises:Vec<Span>,outer_writes:Vec<(String,Span)>,world_write:Option<Span>}
 
 // A conservative execution-only qualifier, separate from public TypeRef T.
 // A field projection is checked by the resolved runtime slot owner. General
@@ -22,6 +22,7 @@ fn transient(expr:&Expr,aliases:&HashSet<&str>,program:&CanonProgram)->bool {
             ExprKind::SumBranchValue{payload,..}=>pending.extend(payload.iter().map(|arg|&arg.value)),
             ExprKind::CollectionConstructor{elements}|ExprKind::TupleConstructor{elements}=>pending.extend(elements),
             ExprKind::Pack{fields}|ExprKind::TemplateRender{inject:fields,..}|ExprKind::FormulaEval{inject:fields,..}=>pending.extend(fields.iter().map(|(_,value)|value)),
+            ExprKind::Choice { condition, then_value, else_value }=>{pending.push(condition);pending.push(then_value);pending.push(else_value);},
             ExprKind::Infix{left,right,..}=>{pending.push(left);pending.push(right);},
             ExprKind::Pipe{stages}=>pending.extend(stages),
             ExprKind::SelectionPlace{target,index}=>{pending.push(target);pending.push(index);},
@@ -44,6 +45,19 @@ fn transient_place<'a>(mut expr:&'a Expr,aliases:&HashSet<&str>)->bool {
     }}
 }
 enum Job<'a>{Body(&'a Body),Stmt(&'a Stmt),Expr(&'a Expr,bool),BindLocal(&'a str,&'a Expr),TransientBinder(&'a str),Restore(HashSet<&'a str>,HashSet<&'a str>)}
+// The name a written place starts from: `물`, `점.x`, `값들[0]` all start from one name.
+fn place_root(mut expr:&Expr)->Option<&str> {
+    loop {match &expr.kind {
+        ExprKind::Var(name)=>return Some(name),
+        ExprKind::FieldAccess{target,..}|ExprKind::SelectionPlace{target,..}=>expr=target,
+        ExprKind::MultiAxisSelection(selection)=>expr=&selection.target,
+        ExprKind::MathematicalSet(_)|ExprKind::Tensor(_)|ExprKind::Literal(_)|ExprKind::FunctionBlock{..}|ExprKind::SeedLiteral{..}
+        |ExprKind::Call{..}|ExprKind::SumBranchValue{..}|ExprKind::ProductConstruction{..}|ExprKind::CollectionConstructor{..}
+        |ExprKind::TupleConstructor{..}|ExprKind::Infix{..}|ExprKind::Suffix{..}|ExprKind::Thunk(_)|ExprKind::Eval{..}|ExprKind::Pipe{..}
+        |ExprKind::FlowValue|ExprKind::Pack{..}|ExprKind::Assertion(_)|ExprKind::StateMachine(_)|ExprKind::StateMachineSpec(_)
+        |ExprKind::Formula(_)|ExprKind::Template(_)|ExprKind::TemplateRender{..}|ExprKind::FormulaEval{..}|ExprKind::Nuance{..}|ExprKind::Choice{..}=>return None,
+    }}
+}
 fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin])->Result<Effects,ParseError>{
     let types:HashMap<_,_>=params.iter().map(|pin|(pin.pin_name.as_str(),&pin.type_ref)).collect();
     let mut locals:HashSet<_>=params.iter().map(|pin|pin.pin_name.as_str()).collect();
@@ -87,20 +101,26 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
                 if transient(value,&transient_values,program)&&!matches!(&target.kind,ExprKind::Var(name) if locals.contains(name.as_str())) {
                     return Err(reject(value.span,"E_VC04_READ_SNAPSHOT_ESCAPE","임자 읽기값을 세계 상태나 지속 위치에 넣을 수 없습니다"));
                 }
+                if let Some(name)=place_root(target).filter(|name|!locals.contains(name)){effects.outer_writes.push((name.to_owned(),target.span));}
                 if let ExprKind::Var(name)=&target.kind {jobs.push(Job::BindLocal(name,value));}else{jobs.push(Job::Expr(target,false));}jobs.push(Job::Expr(value,false));},
-            Stmt::ResultFlow{producer,destination,..}=>{jobs.push(Job::Expr(producer,false));jobs.push(Job::Expr(destination,false));},
+            Stmt::ResultFlow{producer,destination,..}=>{
+                if let Some(name)=place_root(destination).filter(|name|!locals.contains(name)){effects.outer_writes.push((name.to_owned(),destination.span));}
+                jobs.push(Job::Expr(producer,false));jobs.push(Job::Expr(destination,false));},
             Stmt::Expr{expr,..}=>jobs.push(Job::Expr(expr,true)),
             Stmt::Show{expr,span,..}=>{effects.output.get_or_insert(*span);jobs.push(Job::Expr(expr,false));},
             Stmt::Inspect{expr,..}=>jobs.push(Job::Expr(expr,false)),
             Stmt::Receive{sender,condition,body,..}=>{jobs.push(Job::Body(body));if let Some(e)=sender {jobs.push(Job::Expr(e,false));}if let Some(e)=condition {jobs.push(Job::Expr(e,false));}},
             Stmt::Send{sender,payload,receiver,..}=>{if let Some(e)=sender {jobs.push(Job::Expr(e,false));}jobs.push(Job::Expr(payload,false));jobs.push(Job::Expr(receiver,false));},
-            Stmt::If{condition,then_body,else_body,..}=>{jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(then_body));if let Some(body)=else_body {jobs.push(Job::Body(body));}},
-            Stmt::Choose{branches,else_body,..}=>{jobs.push(Job::Body(else_body));for branch in branches {jobs.push(Job::Expr(&branch.condition,false));jobs.push(Job::Body(&branch.body));}},
+            Stmt::If{condition,then_body,else_body,..}=>{effects.conditions.push((condition.span,false));jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(then_body));if let Some(body)=else_body {jobs.push(Job::Body(body));}},
+            Stmt::Choose{branches,else_body,..}=>{jobs.push(Job::Body(else_body));for branch in branches {effects.conditions.push((branch.condition.span,false));jobs.push(Job::Expr(&branch.condition,false));jobs.push(Job::Body(&branch.body));}},
             Stmt::Try{action,body,..}=>{jobs.push(Job::Expr(action,false));jobs.push(Job::Body(body));},
-            Stmt::While{condition,body,..}|Stmt::Guard{condition,body,..}|Stmt::HookWhenBecomes{condition,body,..}|Stmt::HookWhile{condition,body,..}=>{jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(body));},
+            Stmt::While{condition,body,..}|Stmt::Guard{condition,body,..}|Stmt::HookWhenBecomes{condition,body,..}|Stmt::HookWhile{condition,body,..}=>{
+                // A hook's condition has its own check and its own words (`condition_hooks`).
+                if matches!(stmt,Stmt::While{..}|Stmt::Guard{..}){effects.conditions.push((condition.span,matches!(stmt,Stmt::While{..})));}
+                jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(body));},
             Stmt::Repeat{body,..}|Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::ForEach{body,..}|Stmt::Quantifier{body,..}|Stmt::Hook{body,..}=>{
                 jobs.push(Job::Body(body));if let Stmt::ForEach{iterable,..}=stmt {jobs.push(Job::Expr(iterable,false));}},
-            Stmt::Contract{condition,then_body,else_body,..}=>{jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(else_body));if let Some(body)=then_body {jobs.push(Job::Body(body));}},
+            Stmt::Contract{condition,then_body,else_body,..}=>{effects.conditions.push((condition.span,false));effects.promises.push(condition.span);jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(else_body));if let Some(body)=then_body {jobs.push(Job::Body(body));}},
             Stmt::SumMatch{subject,arms,default_body,..}=>{
                 let qualified=transient(subject,&transient_values,program);
                 jobs.push(Job::Expr(subject,false));
@@ -211,6 +231,7 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
                 },
                 ExprKind::CollectionConstructor{elements}|ExprKind::TupleConstructor{elements}|ExprKind::Pipe{stages:elements}=>jobs.extend(elements.iter().map(|e|Job::Expr(e,false))),
                 ExprKind::SelectionPlace{target,index}=>{jobs.push(Job::Expr(target,false));jobs.push(Job::Expr(index,false));},
+                ExprKind::Choice { condition, then_value, else_value } => { jobs.push(Job::Expr(condition,false)); jobs.push(Job::Expr(then_value,false)); jobs.push(Job::Expr(else_value,false)); },
                 ExprKind::Infix{left,right,..}=>{jobs.push(Job::Expr(left,false));jobs.push(Job::Expr(right,false));},
                 ExprKind::Suffix{value,..}=>jobs.push(Job::Expr(value,false)),
                 ExprKind::FunctionBlock{statements,result}=>{jobs.push(Job::Expr(result,false));jobs.push(Job::Body(statements));},
@@ -237,6 +258,19 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
     let mut summaries:HashMap<NodeId,Effects>=HashMap::new();let mut pure=Vec::new();let mut call_targets:HashMap<NodeId,Vec<(Span,Vec<NodeId>)>>=HashMap::new();
     let mut output_sites=HashMap::new();
     let mut output_calls=HashMap::new();
+    // The names of the world: what the root body and the top `채비` make.
+    let mut world_names:HashSet<&str>=HashSet::new();
+    let setup=program.items.iter().flat_map(|TopLevelItem::SeedDef(seed)|seed.body.iter()
+        .flat_map(move |body|body.stmts.iter().filter(move |statement|seed.is_relocated_top_level_setup(statement))));
+    for statement in program.root_stmts.iter().chain(setup) {match statement {
+        Stmt::DeclBlock{items,..}=>world_names.extend(items.iter().map(|item|item.name.as_str())),
+        Stmt::Definition{name,..}|Stmt::DerivedBinding{name,..}=>{world_names.insert(name);},
+        Stmt::Mutate{target,..}|Stmt::ResultFlow{destination:target,..}=>world_names.extend(place_root(target)),
+        Stmt::Expr{..}|Stmt::Show{..}|Stmt::Inspect{..}|Stmt::Return{..}|Stmt::Receive{..}|Stmt::Send{..}|Stmt::If{..}|Stmt::Choose{..}
+        |Stmt::Try{..}|Stmt::While{..}|Stmt::Guard{..}|Stmt::HookWhenBecomes{..}|Stmt::HookWhile{..}|Stmt::Repeat{..}|Stmt::RequiredBlock{..}
+        |Stmt::BeatBlock{..}|Stmt::LifecycleBlock{..}|Stmt::ForEach{..}|Stmt::Quantifier{..}|Stmt::Hook{..}|Stmt::Contract{..}|Stmt::SumMatch{..}
+        |Stmt::PublicObservation{..}|Stmt::SumDefinition{..}|Stmt::MetaBlock{..}|Stmt::Pragma{..}|Stmt::Finish{..}|Stmt::Break{..}|Stmt::ContinueLoop{..}=>{},
+    }}
     for TopLevelItem::SeedDef(seed) in &program.items {
         if seed.seed_kind.is_schema(){continue;}
         if matches!(seed.seed_kind,SeedKind::Semssi|SeedKind::ValueFunc) {pure.push(seed);}
@@ -263,6 +297,8 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
             (!candidates.is_empty()).then_some((*span,candidates))
         }).collect();
         call_targets.insert(seed.id,targets);
+        let mut effect=effect;
+        effect.world_write=effect.outer_writes.iter().find(|(name,_)|name!=&seed.canonical_name&&world_names.contains(name.as_str())).map(|(_,span)|*span);
         summaries.insert(seed.id,effect);
     }
     // Only propagate actual authored call owners. An overloaded family is
@@ -284,6 +320,59 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
         }
     }
     let root=scan(program,None,&program.root_stmts,&[])?;
+    // A condition (`이면`, `인 동안`, a promise's) only looks. A call in it that surely reaches an
+    // 움직씨, itself or through the seeds it calls, is refused before the run.
+    // As above, an overloaded call counts when every definition it can reach does.
+    let mut acts:HashSet<NodeId>=program.items.iter().filter_map(|TopLevelItem::SeedDef(seed)|
+        matches!(seed.seed_kind,SeedKind::Umjikssi).then_some(seed.id)).collect();
+    loop {
+        let found=call_targets.iter().filter(|(owner,calls)|!acts.contains(*owner)
+            &&calls.iter().any(|(_,targets)|targets.iter().all(|target|acts.contains(target)))).map(|(owner,_)|*owner).collect::<Vec<_>>();
+        if found.is_empty(){break;}
+        acts.extend(found);
+    }
+    let mut refused:Option<(Span,&str,bool)>=None;
+    for effect in summaries.values().chain([&root]) {
+        for (name,span,node) in &effect.calls {
+            let Some(repeats)=effect.conditions.iter().filter(|(condition,_)|condition.start<=span.start&&span.end<=condition.end).map(|(_,repeats)|*repeats).reduce(|a,b|a||b) else {continue;};
+            let candidates=node.and_then(|node|program.origin.authored_call_candidates.get(&node).cloned())
+                .filter(|candidates|!candidates.is_empty())
+                .unwrap_or_else(||program.items.iter().filter_map(|TopLevelItem::SeedDef(target)|
+                    (!target.seed_kind.is_schema()&&target.callable_surface_names().contains(name)).then_some(target.id)).collect());
+            if candidates.is_empty()||!candidates.iter().all(|target|acts.contains(target)){continue;}
+            if refused.is_none_or(|(first,_,_)|span.start<first.start){refused=Some((*span,name.as_str(),repeats));}
+        }
+    }
+    if let Some((span,name,repeats))=refused {
+        let how=if repeats {"부른 값을 되풀이 앞에서 이름에 담아 그 이름을 조건에 적고, 몸의 끝에서 다시 담으세요. 예: `값 := () 마시기. (값 > 0)인 동안 { … 값 <- () 마시기. }.`"}
+            else {"부른 값을 먼저 이름에 담고 그 이름을 조건에 적으세요. 예: `값 := () 마시기. (값 > 0)이면 { … }.`"};
+        return Err(reject(span,"E_CONDITION_ACTION_CALL",&format!("조건에서는 움직씨를 부를 수 없습니다. 여기서 부른 `{name}`은(는) 움직씨이거나 움직씨를 부릅니다. 조건은 살피기만 합니다. {how}")));
+    }
+    // 새 것 69: a promise's condition also draws no random number, itself (refused where it is
+    // read) or through the seeds it calls. The other conditions keep what they took before.
+    let mut draws:HashSet<NodeId>=summaries.iter().filter(|(_,effect)|effect.calls.iter().any(|(name,_,_)|
+        matches!(name.as_str(),"무작위"|"무작위정수"|"무작위선택"))).map(|(id,_)|*id).collect();
+    loop {
+        let found=call_targets.iter().filter(|(owner,calls)|!draws.contains(*owner)
+            &&calls.iter().any(|(_,targets)|targets.iter().all(|target|draws.contains(target)))).map(|(owner,_)|*owner).collect::<Vec<_>>();
+        if found.is_empty(){break;}
+        draws.extend(found);
+    }
+    let mut drawn:Option<(Span,&str)>=None;
+    for effect in summaries.values().chain([&root]) {
+        for (name,span,node) in &effect.calls {
+            if !effect.promises.iter().any(|promise|promise.start<=span.start&&span.end<=promise.end){continue;}
+            let candidates=node.and_then(|node|program.origin.authored_call_candidates.get(&node).cloned())
+                .filter(|candidates|!candidates.is_empty())
+                .unwrap_or_else(||program.items.iter().filter_map(|TopLevelItem::SeedDef(target)|
+                    (!target.seed_kind.is_schema()&&target.callable_surface_names().contains(name)).then_some(target.id)).collect());
+            if candidates.is_empty()||!candidates.iter().all(|target|draws.contains(target)){continue;}
+            if drawn.is_none_or(|(first,_)|span.start<first.start){drawn=Some((*span,name.as_str()));}
+        }
+    }
+    if let Some((span,name))=drawn {
+        return Err(reject(span,"E_PROMISE_CONDITION_RANDOM",&format!("다짐의 조건에서는 난수를 뽑을 수 없습니다. 여기서 부른 `{name}`은(는) 난수를 뽑거나 난수를 뽑는 씨를 부릅니다. 조건은 살피기만 합니다. 뽑은 값을 먼저 이름에 담고 그 이름을 조건에 적으세요. 예: `값 := () {name}. 먼저 (값 > 0) 아니면 물림.`")));
+    }
     // As with output above, an overloaded call counts when every definition it can reach does.
     let spread=|direct:fn(&Effects)->Option<Span>|->HashMap<NodeId,Span> {
         let mut found:HashMap<NodeId,Span>=summaries.iter().filter_map(|(id,effect)|direct(effect).map(|span|(*id,span))).collect();
@@ -294,6 +383,11 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
             found.extend(discovered);
         }
     };
+    // 새 것 62: a 셈씨 never changes the world, itself or through what it calls.
+    let world_writes=spread(|effect|effect.world_write);
+    if let Some((seed,span))=pure.iter().filter_map(|seed|world_writes.get(&seed.id).map(|span|(seed,*span))).min_by_key(|(_,span)|span.start) {
+        return Err(reject(span,"E_SEMSSI_WORLD_WRITE",&format!("셈씨는 세계의 값을 바꿀 수 없습니다. 셈씨 `{}`이(가) 여기서 세계의 값을 바꾸거나, 바꾸는 움직씨를 부릅니다. 세계를 바꾸는 일은 움직씨로 적으세요. 이 정의의 `셈씨`를 `움직씨`로 바꾸면 됩니다",seed.canonical_name)));
+    }
     let writes=spread(|effect|effect.write);
     for seed in &pure {if let Some(span)=writes.get(&seed.id){
         return Err(reject(*span,"E_VC04_PURE_WORLD_WRITE","셈씨에서는 임자 생성·폐기를 직접 또는 간접으로 실행할 수 없습니다"));

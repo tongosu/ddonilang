@@ -422,7 +422,7 @@ mod tests {
     use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
     #[test]
     fn saved_parent_retains_actual_branch_owner_and_failure_keeps_child(){
-        let (root,artifact,saved)=fixture("채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
+        let (root,artifact,saved)=fixture("채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
         let locator=saved.grant_locator.as_deref().unwrap();
         let mut owner=begin_first_authored_source_native(&root,&saved.project_identity,locator,
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(1,0,None,None).unwrap()
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn continued_native_parent_keeps_actual_runner_for_later_branch(){
-        let (root,artifact,saved)=fixture("채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
+        let (root,artifact,saved)=fixture("채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
         let locator=saved.grant_locator.as_deref().unwrap();
         let mut owner=begin_first_authored_source_native(&root,&saved.project_identity,locator,
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(1,0,None,None).unwrap()
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn readonly_branch_session_keeps_actual_owner_and_rejects_stale_lifecycle_requests(){
-        let (root,artifact,saved)=fixture("채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
+        let (root,artifact,saved)=fixture("채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
         let locator=saved.grant_locator.as_deref().unwrap();
         let mut retained=begin_first_authored_source_native(&root,&saved.project_identity,locator,
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(4,0,None,None).unwrap()
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn readonly_branch_failed_step_preserves_child_and_durable_parent(){
-        let (root,artifact,saved)=fixture("채비 { 값:수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
+        let (root,artifact,saved)=fixture("채비 { 값:바른수 := 1. }. 실행:움직씨 := { (매마디)마다 { 값 <- 값 + 1. }. }. (거리:값 * 1@m,시각:값 * 1@s) 내보임. 보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.");
         let locator=saved.grant_locator.as_deref().unwrap();
         let mut retained=begin_first_authored_source_native(&root,&saved.project_identity,locator,
             &saved.revision_identity,&saved.revision_integrity).unwrap().execute(3,0,None,None).unwrap()
@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn vc04_subject_and_fraction_tuple_continued_candidate_preserves_actual_world(){
         use crate::unit_wire::{project_runtime_attachment as attachment,resumable_complete_state as complete};
-        let source="명찰:이름씨 := { 이름:글. }. 병사:임자 := { 이름:글. }. 채비 { 이름표:(나눔수,명찰) := (1 / 3,(이름=\"처음\")인 명찰). 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 이름표 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 병사:임자 := { 이름:글. }. 채비 { 이름표:(나눔수,명찰) := (1 / 3,(이름=\"처음\")인 명찰). 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 := (이름=\"철수\")인 병사. 이름표 보여주기. }. }.";
         let (root,_,saved)=fixture(source);let locator=saved.grant_locator.as_deref().unwrap();
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap()
             .execute(1,0,None,None).unwrap();
@@ -694,8 +694,8 @@ mod tests {
     fn vc04_compact_subject_slots_restore_the_same_protected_world(){
         use sha2::{Digest,Sha256};
         let cases=[
-            "병사:임자 := { 번호:바른수. 비율:나눔수. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 표적 <- (번호=-2000,비율=1/3)인 병사. 횟수 보여주기. }. }.",
-            "수치표:이름씨 := { 번호:바른수. 자료:(바른수)차림. }. 병사:임자 := { 번호:바른수. 비율:나눔수. 이름표:수치표. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 표적 <- (번호=-2000,비율=1/3,이름표=(번호=2147483648,자료=차림[-1,0,2000])인 수치표)인 병사. 횟수 보여주기. }. }.",
+            "병사:임자 := { 번호:바른수. 비율:나눔수. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 표적 := (번호=-2000,비율=1/3)인 병사. 횟수 보여주기. }. }.",
+            "수치표:이름씨 := { 번호:바른수. 자료:(바른수)차림. }. 병사:임자 := { 번호:바른수. 비율:나눔수. 이름표:수치표. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수+1. 표적 := (번호=-2000,비율=1/3,이름표=(번호=2147483648,자료=차림[-1,0,2000])인 수치표)인 병사. 횟수 보여주기. }. }.",
         ];
         for source in cases {
             let (root,_,saved)=fixture(source);let locator=saved.grant_locator.as_deref().unwrap();
@@ -745,7 +745,7 @@ mod tests {
     }
     #[test]
     fn vc04_actual_repeated_source_checkpoint_preserves_world_and_cache_failure(){
-        let raw="병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 횟수 보여주기. }. }.";
+        let raw="병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 := (이름=\"철수\")인 병사. 횟수 보여주기. }. }.";
         let (root,_,saved)=fixture(raw);let locator=saved.grant_locator.as_deref().unwrap();
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap().execute(1,0,None,None).unwrap();
         let baseline=run_general_input_prefix_from_owned_with_subject(execution.run.owned.clone(),&execution.run.owned.project().save().unwrap(),3,0,None,None,
@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn vc04_actual_subject_stage_hash_rollback_and_tombstone(){
         use ddonirang_core::{platform::{ResourceValue,SubjectWorldStateV1},nominal::NominalSlotTableV1};
-        let raw="병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 복제 <- 표적. (횟수 == 2)이면 { (1 / 0) 보여주기. }. 표적 보여주기. }. }.";
+        let raw="병사:임자 := { 이름:글. }. 채비 { 횟수:바른수 := 0. 표적 := 없음. 복제 := 없음. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 표적 <- (이름=\"철수\")인 병사. 복제 <- 표적. (횟수 == 2)이면 { (1 / 0) 보여주기. }. 표적 보여주기. }. }.";
         let (root,_,saved)=fixture(raw);
         let session=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),
             &saved.revision_identity,&saved.revision_integrity).unwrap();
@@ -920,13 +920,13 @@ mod tests {
     #[test]
     fn vc04_subject_reference_native_actual_cold(){
         let source=r#"병사:임자 := { 이름:글. }.
-채비 { 횟수:바른수 := 0. }.
+채비 { 횟수:바른수 := 0. 표적:((병사)가리킴)있없 := 없음. }.
 실행:움직씨 := { (매마디)마다 {
     횟수 <- 횟수 + 1.
     (횟수 == 2)이면 {
         이전표적:(병사)가리킴 := 표적.
-        이전:(병사,가리킴안됨)맺음 := 이전표적 읽기.
-        이전에 따라 {
+        앞읽음:(병사,가리킴안됨)맺음 := 이전표적 읽기.
+        앞읽음에 따라 {
             (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }.
             (병사,가리킴안됨)맺음.$안됨(까닭)이면 { "이전참조실패" 보여주기. }.
         }.
@@ -938,9 +938,10 @@ mod tests {
         }.
     }.
     철수:병사 := (이름="철수")인 병사.
-    보관 <- 철수.
-    표적 <- 철수 가리키기.
-    읽은것:(병사,가리킴안됨)맺음 := 표적 읽기.
+    보관 := 철수.
+    새표적:(병사)가리킴 := 철수 가리키기.
+    표적 <- 새표적.
+    읽은것:(병사,가리킴안됨)맺음 := 새표적 읽기.
     읽은것에 따라 {
         (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }.
         (병사,가리킴안됨)맺음.$안됨(까닭)이면 { }.
@@ -969,6 +970,69 @@ mod tests {
         assert_eq!(cold["next_tick_id"],2);
         assert_eq!(cold["output_display"]["texts"],json!(["철수","철수","폐기확인","철수"]));
         println!("VC04_SUBJECT_REFERENCE_NATIVE_COLD_PASS root={} hash={}",root.display(),cold["state_hash"]);
+    }
+    // 있없 안의 임자와 이름씨도 저장하고 다시 열어 같은 세계가 된다(집중7의 읽음, 답변 2048).
+    #[test]
+    fn vc04_optional_subject_and_noun_native_actual_cold(){
+        let source=r#"병사:임자 := { 이름:글. }.
+명찰:이름씨 := { 이름:글. }.
+채비 { 횟수:바른수 := 0. 대장:(병사)있없 := 없음. 표:(명찰)있없 := 없음. }.
+실행:움직씨 := { (매마디)마다 {
+    횟수 <- 횟수 + 1.
+    (횟수 == 1)이면 {
+        대장 <- (이름="철수")인 병사.
+        표 <- (이름="첫")인 명찰.
+        "담음" 보여주기.
+    }.
+    (횟수 == 2)이면 {
+        본대장:병사 := 대장.
+        본표:명찰 := 표.
+        가리킨:(병사)가리킴 := 본대장 가리키기.
+        읽은것:(병사,가리킴안됨)맺음 := 가리킨 읽기.
+        읽은것에 따라 {
+            (병사,가리킴안됨)맺음.$잘됨(값)이면 { 값.이름 보여주기. }.
+            (병사,가리킴안됨)맺음.$안됨(까닭)이면 { "읽기실패" 보여주기. }.
+        }.
+        본표.이름 보여주기.
+    }.
+}. }."#;
+        let (root,_,saved)=fixture(source);let locator=saved.grant_locator.as_deref().unwrap();
+        let execution=begin_first_authored_source_native(&root,&saved.project_identity,locator,&saved.revision_identity,&saved.revision_integrity).unwrap()
+            .execute(1,53,None,None).unwrap();
+        let owned=execution.run.owned.clone();let authored=owned.project().save().unwrap();
+        let baseline=run_general_input_prefix_from_owned_with_subject(owned,&authored,2,53,None,None,
+            crate::ddn_runtime::default_age_target(),execution.run.construction.subject_bootstrap.as_ref(),None).unwrap();
+        let before_resources=execution.run.summary["engine_state"]["resources"].clone();
+        let before_hash=execution.run.summary["state_hash"].clone();
+        let retained=execution.prepare(&[2]).unwrap().write_prepared().unwrap().commit().unwrap();
+        let artifact=retained.saved_runtime_artifact().unwrap().to_owned();
+        std::fs::write(root.join("saved-artifact.json"),&artifact).unwrap();
+        std::fs::write(root.join("grant-locator.txt"),locator).unwrap();drop(retained);
+        let zero=resume_first_saved_source_world_native(&artifact,&[1],&[2],&root,locator,0).unwrap();
+        assert_eq!(zero["resources"],before_resources);assert_eq!(zero["state_hash"],before_hash);
+        let child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","runtime_surface::native_source_world::tests::vc04_first_world_cold_process_entry","--ignored","--nocapture"])
+            .env("DDN_R5_FIRST_WORLD_COLD_ROOT",&root).status().unwrap();assert!(child.success());
+        let cold:JsonValue=serde_json::from_slice(&std::fs::read(root.join("cold-result.json")).unwrap()).unwrap();
+        assert_eq!(cold["state_hash"],baseline.summary["state_hash"]);
+        assert_eq!(cold["resources"],baseline.summary["engine_state"]["resources"]);
+        assert_eq!(cold["next_tick_id"],2);
+        assert_eq!(cold["output_display"]["texts"],json!(["담음","철수","첫"]));
+    }
+    // 있없을 벗겨도 안의 씨는 그대로 본다: 다른 임자의 가리킴, 다른 임자, 수는 담기지 않는다.
+    #[test]
+    fn vc04_optional_reference_refuses_another_subject(){
+        let run=|담기:&str|crate::runtime_surface::run_summary_from_supported_source_profile(&format!(
+            "병사:임자 := {{ 이름:글. }}.\n장교:임자 := {{ 이름:글. }}.\n\
+             채비 {{ 표적:((병사)가리킴)있없 := 없음. 대장:(병사)있없 := 없음. }}.\n\
+             (매마디)마다 {{ 철수:병사 := (이름=\"철수\")인 병사. 영희:장교 := (이름=\"영희\")인 장교. {담기} \"담음\" 보여주기. }}."),
+            "optional.ddn",Some(1),Some("v1-core-v25")).map(|summary|summary["output_log_texts"].clone()).map_err(|error|error.to_string());
+        for 담기 in ["맞음:(병사)가리킴 := 철수 가리키기. 표적 <- 맞음.","대장 <- (이름=\"돌이\")인 병사."] {
+            assert_eq!(run(담기),Ok(json!(["담음"])),"{담기}");
+        }
+        for 담기 in ["다름:(장교)가리킴 := 영희 가리키기. 표적 <- 다름.","표적 <- 3.","대장 <- (이름=\"순이\")인 장교.","대장 <- 3."] {
+            let error=run(담기).unwrap_err();assert!(error.contains("TYPE_MISMATCH"),"{담기}: {error}");
+        }
     }
     #[test]
     fn vc04_actual_source_acquire_then_retire_keeps_tombstone_and_ordinal(){
@@ -1034,7 +1098,7 @@ mod tests {
     }
     #[test]
     fn vc04_actual_read_snapshot_survives_retirement_and_reports_broken(){
-        let source="병사:임자 := { 이름:글. }. 실행:움직씨 := { 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. (대상=표적) 폐기하기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 이름복사 <- 값.이름. 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { \"실패\" 보여주기. }. }. 이름복사 보여주기. 표적 읽기 보여주기. }.";
+        let source="병사:임자 := { 이름:글. }. 실행:움직씨 := { 이름복사 := \"\". 철수:병사 := (이름=\"철수\")인 병사. 표적:(병사)가리킴 := 철수 가리키기. 읽은것:(병사,가리킴안됨)맺음 := 표적 읽기. (대상=표적) 폐기하기. 읽은것에 따라 { (병사,가리킴안됨)맺음.$잘됨(값)이면 { 이름복사 <- 값.이름. 값.이름 보여주기. }. (병사,가리킴안됨)맺음.$안됨(까닭)이면 { \"실패\" 보여주기. }. }. 이름복사 보여주기. 표적 읽기 보여주기. }.";
         let (root,_,saved)=fixture(source);
         let execution=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),&saved.revision_identity,&saved.revision_integrity).unwrap()
             .execute(1,53,None,None).unwrap();
@@ -1055,7 +1119,7 @@ mod tests {
     }
     #[test]
     fn r3_3_optional_source_proof_native_actual_cold_preserves_registered_identity() {
-        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표:명찰 := (이름=\"처음\")인 명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 자료 <- ((수)있없,글)맺음.$잘됨(값=없음). 자료에 따라 { ((수)있없,글)맺음.$잘됨(값)이면 { (값 == 없음) 보여주기. }. ((수)있없,글)맺음.$안됨(까닭)이면 { 까닭 보여주기. }. }. 이름표 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표:명찰 := (이름=\"처음\")인 명찰. 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 자료 := ((바른수)있없,글)맺음.$잘됨(값=없음). 자료에 따라 { ((바른수)있없,글)맺음.$잘됨(값)이면 { (값 == 없음) 보여주기. }. ((바른수)있없,글)맺음.$안됨(까닭)이면 { 까닭 보여주기. }. }. 이름표 보여주기. }. }.";
         // Reuse the actual Native first-world -> SQLite -> new-process cold
         // owner, compared with uninterrupted execution from the same owner.
         // The Optional remains a local value/None, not a new stored Sum tag.
@@ -1068,12 +1132,12 @@ mod tests {
     }
     #[test]
     fn vc04_registered_source_atom_native_actual_cold(){
-        let source="명찰:이름씨 := { 이름:글. }. 채비 { 횟수:바른수 := 0. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 이름표 <- #빨강. 이름표 보여주기. \"#빨강\" 보여주기. }. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 채비 { 횟수:바른수 := 0. 이름표 := #빨강. }. 실행:움직씨 := { (매마디)마다 { 횟수 <- 횟수 + 1. 이름표 <- #빨강. 이름표 보여주기. \"#빨강\" 보여주기. }. }.";
         assert_nominal_world_actual_cold_with_carrier(source,"registered_atom_v1");
     }
     #[test]
     fn vc04_local_atom_and_standard_side_share_spelling_not_owner(){
-        let source="명찰:이름씨 := { 이름:글. }. 실행:움직씨 := { 이름표 <- #오른쪽. 기본 := (보기=(() 표준보기.결과표)) 표준보개.으뜸. 곁 := (보기=(() 표준보기.결과표),자리=#오른쪽) 표준보개.곁. (관계들=차림[기본,곁]) 표준보개.짜임. }.";
+        let source="명찰:이름씨 := { 이름:글. }. 채비 { 이름표 := #오른쪽. }. 실행:움직씨 := { 기본 := (보기=(() 표준보기.결과표)) 표준보개.으뜸. 곁 := (보기=(() 표준보기.결과표),자리=#오른쪽) 표준보개.곁. (관계들=차림[기본,곁]) 표준보개.짜임. }.";
         let (root,_,saved)=fixture(source);
         let session=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),&saved.revision_identity,&saved.revision_integrity).unwrap();
         let owned=session.permit.source().recorded_execution_owner().unwrap();
@@ -1127,7 +1191,7 @@ mod tests {
     #[test]
     fn vc04_tuple_nominal_source_rejects_wrong_arity_order_and_identity(){
         for tuple in ["(1 / 3,)","((이름=\"가\")인 명찰,1 / 3)","(1 / 3,(이름=\"가\")인 다른명찰)"] {
-            let source=format!("명찰:이름씨 := {{ 이름:글. }}. 다른명찰:이름씨 := {{ 이름:글. }}. 쌍명찰:이름씨 := {{ 짝:(나눔수,명찰). }}. 실행:움직씨 := {{ 값 <- (짝={tuple})인 쌍명찰. 값 보여주기. }}.");
+            let source=format!("명찰:이름씨 := {{ 이름:글. }}. 다른명찰:이름씨 := {{ 이름:글. }}. 쌍명찰:이름씨 := {{ 짝:(나눔수,명찰). }}. 실행:움직씨 := {{ 값 := (짝={tuple})인 쌍명찰. 값 보여주기. }}.");
             let (root,_,saved)=fixture(&source);
             let session=begin_first_authored_source_native(&root,&saved.project_identity,saved.grant_locator.as_deref().unwrap(),&saved.revision_identity,&saved.revision_integrity).unwrap();
             assert!(session.execute(1,53,None,None).is_err(),"invalid slot admitted: {tuple}");

@@ -1828,3 +1828,10 @@ mod tests {
             .contains("E_UNIT_DIMENSION_AXIS_COUNT_MISMATCH"));
     }
 }
+
+/// Lets a test write a world table by hand with the kinds a 바른수 name saves.
+#[cfg(test)]
+pub(crate) fn encode_resource_table_with_small_integers_for_test(values:&std::collections::BTreeMap<String,ResourceValue>,
+    small:&std::collections::BTreeMap<String,std::collections::BTreeSet<usize>>)->Vec<u8> {
+    complete_state_tables::encode_resource_table_with_small_integers(values,None,None,&[],small).unwrap()
+}
