@@ -58,16 +58,24 @@ impl Parser {
     }
 
     pub(super) fn parse_body(&mut self) -> Result<Body, ParseError> {
+        self.parse_body_with_header(false)
+    }
+    pub(super) fn parse_body_with_header(&mut self, allow_promises: bool) -> Result<Body, ParseError> {
         self.body_depth+=1;
-        let result=self.parse_body_inner();
+        let result=self.parse_body_inner(allow_promises);
         self.body_depth=self.body_depth.saturating_sub(1);
         result
     }
-    pub(super) fn parse_body_inner(&mut self) -> Result<Body, ParseError> {
+    fn parse_body_inner(&mut self, allow_promises: bool) -> Result<Body, ParseError> {
         let s = self.current_span();
         self.expect(&TokenKind::LBrace, "{")?;
         self.enter_scope();
         let mut stmts = Vec::new();
+        if allow_promises && self.source_epoch == SourceEpoch::V25 {
+            while let Some(end) = self.short_promise_end() {
+                stmts.push(self.parse_short_promise(self.current_span(), end)?);
+            }
+        }
         while !self.check(&TokenKind::RBrace) {
             stmts.push(self.parse_stmt(false)?);
         }
@@ -298,7 +306,7 @@ impl Parser {
                         if matches!(value.kind, ExprKind::Call { .. }) => {
                             return Err(Self::required_recovery_conflict(value.span));
                         }
-                    // `꼭 (호출) 해보고 안되면 { … }` is refused by name below.
+                    // `꼭 (호출) 안되면 { … }` is refused by name below.
                     Stmt::Try { action, mode: TryMode::Recovery { .. }, .. }
                         if matches!(action.kind, ExprKind::Call { .. }) => {}
                     _ => return Err(ParseError { span: s, message: "E_REQUIRED_CALL_SHAPE: 꼭 뒤에는 호출 또는 호출 블록이 필요합니다".into() }),
@@ -386,8 +394,11 @@ impl Parser {
             return self.parse_continue_stmt();
         }
         if self.source_epoch == SourceEpoch::V25 {
-            if let Some(end) = self.first_promise_end() {
-                return self.parse_first_promise(s, end);
+            if self.short_promise_end().is_some() {
+                return Err(ParseError {
+                    span: s,
+                    message: "약속은 셈씨·움직씨·매마디의 맨 앞에 적으세요".into(),
+                });
             }
         }
         if self.source_epoch == SourceEpoch::V25 && self.is_current_if_start()
@@ -411,6 +422,11 @@ impl Parser {
             return self.parse_sum_definition_stmt();
         }
         if self.source_epoch == SourceEpoch::V25 && self.is_legacy_definition_stmt_start() {
+            if self.is_inside_braced_condition() {
+                if let Some(error) = self.reversed_condition_operator(self.pos + 1) {
+                    return Err(error);
+                }
+            }
             return Err(ParseError {
                 span: self.current_span(),
                 message: if self.is_inside_braced_condition() {
@@ -580,28 +596,25 @@ impl Parser {
             });
         }
 
+        if self.source_epoch == SourceEpoch::V25 && self.current().raw == "안되면" {
+            let span = self.current_span();
+            self.advance();
+            if self.pattern_name_is_bound("까닭") {
+                self.shadowed_recovery_causes.push(span);
+            }
+            let binder = SumPatternBinder { id: self.next_id(), span, pin: "까닭".into(), registered_pin_identity: None };
+            let body = self.parse_sum_match_arm_body(&[binder])?;
+            let mood = self.consume_optional_terminator()?;
+            return Ok(Stmt::Try { id: self.next_id(), span: s.merge(&self.previous_span()), mood,
+                action: e, mode: TryMode::Recovery { cause_span: Some(span) }, body });
+        }
         if self.check(&TokenKind::KwHaebogo) {
             self.advance();
             if self.source_epoch == SourceEpoch::V25 && self.current().raw == "안되면" {
-                self.advance();
-                let cause_span = if self.current().raw == "까닭에" || self.current().raw == "까닭" {
-                    let token = self.advance().clone();
-                    let span = self.to_ast_span(token.span);
-                    if token.raw == "까닭" {
-                        if self.current().raw != "에" { return Err(self.error("까닭에 따라")); }
-                        self.advance();
-                    }
-                    if self.current().raw != "따라" { return Err(self.error("까닭에 따라")); }
-                    self.advance();
-                    Some(Span::new(span.start, span.start + "까닭".len()))
-                } else { None };
-                let body = if let Some(span) = cause_span {
-                    let binder = SumPatternBinder { id: self.next_id(), span, pin: "까닭".into(), registered_pin_identity: None };
-                    self.parse_sum_match_arm_body(&[binder])?
-                } else { self.parse_body()? };
-                let mood = self.consume_optional_terminator()?;
-                return Ok(Stmt::Try { id: self.next_id(), span: s.merge(&self.previous_span()), mood,
-                    action: e, mode: TryMode::Recovery { cause_span }, body });
+                return Err(ParseError {
+                    span: self.previous_span().merge(&self.current_span()),
+                    message: "이제 `안되면 { … }`으로 적으세요. 블록 안에서 `까닭`을 바로 읽습니다".into(),
+                });
             }
             self.expect(&TokenKind::Colon, ":")?;
             let previous_probe_scope = self.j1_probe_scope_start;
@@ -766,6 +779,11 @@ impl Parser {
             })
         } else if self.consume_arrow() {
             let value = self.parse_expr()?;
+            if self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::KwHaebogo)
+                && self.tokens.get(self.pos + 1).is_some_and(|t| t.raw == "안되면")
+            {
+                return Err(ParseError { span: self.current_span(), message: "값을 유지하려면 `값 <- A 안되면 그대로둠.`으로 적으세요".into() });
+            }
             let keep_on_failure = self.consume_keep_on_failure();
             let deferred_span = self.consume_deferred_marker()?;
             let deferred = deferred_span.is_some();
@@ -1235,7 +1253,7 @@ impl Parser {
     }
 
     fn required_recovery_conflict(span: Span) -> ParseError {
-        ParseError { span, message: "E_REQUIRED_CALL_RECOVERY_CONFLICT: 같은 호출에는 꼭과 해보고 안되면을 함께 쓸 수 없습니다".into() }
+        ParseError { span, message: "E_REQUIRED_CALL_RECOVERY_CONFLICT: 같은 호출에는 꼭과 안되면을 함께 쓸 수 없습니다".into() }
     }
 
     fn mark_required_calls(stmt: &mut Stmt) -> Result<(), ParseError> {
@@ -1305,10 +1323,10 @@ impl Parser {
         None
     }
 
-    /// The closing parenthesis of `먼저 (조건)` at the cursor when `아니면`
+    /// The closing parenthesis of a short promise condition at the cursor when `아니면`
     /// directly follows it. Elsewhere `먼저` stays an ordinary name.
-    fn first_promise_end(&self) -> Option<usize> {
-        if self.current().raw != "먼저" { return None; }
+    pub(super) fn short_promise_end(&self) -> Option<usize> {
+        if !matches!(self.current().raw.as_str(), "먼저" | "마치면" | "내내") { return None; }
         let open = self.pos + 1;
         if !matches!(self.tokens.get(open)?.kind, TokenKind::LParen) { return None; }
         let mut depth = 0usize;
@@ -1329,24 +1347,51 @@ impl Parser {
         None
     }
 
-    /// 새 것 69, `먼저 (조건) 아니면 물림.`: the promise checked before the work.
-    /// It is the same statement as `{ 조건 }인것 바탕으로(물림) 아니면 { }.`;
-    /// only the spelling is new, so it runs and is saved as that one is.
-    /// `아니면 알림.` is that statement with `(알림)`.
-    fn parse_first_promise(&mut self, start: Span, end: usize) -> Result<Stmt, ParseError> {
-        self.advance(); // `먼저`
+    fn parse_short_promise(&mut self, start: Span, end: usize) -> Result<Stmt, ParseError> {
+        let timing = match self.current().raw.as_str() {
+            "먼저" => ShortPromise::Before,
+            "마치면" => ShortPromise::After,
+            "내내" => ShortPromise::Invariant,
+            _ => return Err(self.error("약속의 시점")),
+        };
+        self.advance();
         let whole = self.current_span().merge(&self.to_ast_span(self.tokens[end].span));
         let condition = self.parse_paren_condition(whole, " 아니면 물림", |parser| {
             parser.tokens.get(parser.pos + 1).is_some_and(|next| next.raw == "아니면")
         })?;
         self.advance(); // `아니면`
+        let reason = if self.current().raw == "물림" || self.current().raw == "알림" {
+            None
+        } else {
+            let expression = if let TokenKind::BranchRole(branch) = &self.current().kind {
+                let owners = self.declared_sums.iter().chain(self.sum_definitions.iter())
+                    .filter(|(_, branches)| branches.iter().any(|entry| entry.name == *branch))
+                    .map(|(owner, _)| owner.clone()).collect::<std::collections::BTreeSet<_>>();
+                if owners.len() != 1 {
+                    return Err(ParseError { span: self.current_span(),
+                        message: "물림의 갈래 앞에 고름씨 이름을 적으세요. 예: 덜기탈.$모자람(얼마=3)".into() });
+                }
+                self.parse_sum_branch_value(owners.into_iter().next().unwrap(), None, self.current_span())?
+            } else {
+                self.parse_primary_inner(false)?
+            };
+            if !matches!(expression.kind, ExprKind::Literal(Literal::String(_)) | ExprKind::SumBranchValue { .. }) {
+                return Err(ParseError { span: expression.span, message: "물림의 이유에는 글이나 고름의 갈래를 적으세요".into() });
+            }
+            if !matches!(self.current().raw.as_str(), "로" | "으로") {
+                return Err(self.error("물림의 이유 뒤에는 로를 적으세요"));
+            }
+            self.advance();
+            if self.current().raw != "물림" { return Err(self.error("물림")); }
+            Some(expression)
+        };
         // RD-042: `아니면 [물림/알림]`, the two modes of the braced promise.
         let mode = match self.current().raw.as_str() {
             "물림" => ContractMode::Abort,
             "알림" => ContractMode::Alert,
             _ => return Err(ParseError {
                 span: self.current_span(),
-                message: "E_PROMISE_FIRST_SURFACE: `먼저 (조건) 아니면` 뒤에는 `물림`이나 `알림`만 적습니다. `먼저 (물 > 0) 아니면 물림.`처럼 적으세요".into(),
+                message: "E_PROMISE_FIRST_SURFACE: 약속의 `(조건) 아니면` 뒤에는 `물림`이나 `알림`만 적습니다. `먼저 (물 > 0) 아니면 물림.`처럼 적으세요".into(),
             }),
         };
         self.advance();
@@ -1354,18 +1399,21 @@ impl Parser {
         if self.check(&TokenKind::LBrace) || self.current().raw == "맞으면" {
             return Err(ParseError {
                 span: self.current_span(),
-                message: "E_PROMISE_FIRST_SURFACE: `먼저 (조건) 아니면 물림.`에는 할 일을 붙일 수 없습니다. `물림`이나 `알림` 바로 뒤에 마침표를 찍으세요".into(),
+                message: "E_PROMISE_FIRST_SURFACE: 짧은 약속에는 할 일을 붙일 수 없습니다. `물림`이나 `알림` 바로 뒤에 마침표를 찍으세요".into(),
             });
         }
         let mood = self.consume_optional_terminator()?;
-        let else_body = Body { id: self.next_id(), span: after, stmts: Vec::new() };
+        let stmts = reason.into_iter().map(|expr| Stmt::Expr {
+            id: self.next_id(), span: expr.span, mood: Mood::Declarative, expr,
+        }).collect();
+        let else_body = Body { id: self.next_id(), span: after, stmts };
         let id = self.next_id();
-        self.first_promises.insert(id);
+        self.short_promises.insert(id, timing);
         Ok(Stmt::Contract {
             id,
             span: start.merge(&self.previous_span()),
             mood,
-            kind: ContractKind::Pre,
+            kind: if timing == ShortPromise::Before { ContractKind::Pre } else { ContractKind::Post },
             mode,
             condition,
             then_body: None,
@@ -1479,6 +1527,9 @@ impl Parser {
             });
         }
         if self.is_legacy_definition_stmt_start() {
+            if let Some(error) = self.reversed_condition_operator(self.pos + 1) {
+                return Err(error);
+            }
             return Err(self.error("E_V25_DEFINITION_MIGRATION_REQUIRED: 같은지 볼 때는 `==`를 씁니다."));
         }
         self.enter_scope();
@@ -1701,10 +1752,17 @@ impl Parser {
             return Err(ParseError{span,message:format!("E_PARSE_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED: (N마디) 훅 접미는 `마다`만 허용됩니다: {suffix}")});
         }
         self.advance();
-        let (body, mood, span) = self.parse_hook_body_and_span(
-            start,
-            "`(매마디)마다` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
-        )?;
+        if self.check(&TokenKind::Colon) {
+            return Err(self.error("`(매마디)마다` 뒤에는 ':' 없이 바로 '{'를 사용하세요"));
+        }
+        self.chaebi_forbidden_depth += 1;
+        let body = self.parse_with_loop_body(false, |parser| {
+            parser.parse_body_with_header(matches!(kind, HookKind::EveryMadi))
+        });
+        self.chaebi_forbidden_depth -= 1;
+        let body = body?;
+        let mood = self.consume_optional_terminator()?;
+        let span = start.merge(&self.previous_span());
         Ok(Stmt::Hook {
             id: self.next_id(),
             span,
@@ -2220,7 +2278,7 @@ impl Parser {
             return Some(ParseError {
                 span: self.current_span(),
                 message: format!(
-                    "宣言ブロックに「{name}:」は使えません。「채비 {{ 値:数 := 3. }}.」のように書いてください"
+                    "宣言ブロックに「{name}:」は使えません。「채비 {{ 値:整数 := 3. }}.」のように書いてください"
                 ),
             });
         }
@@ -2395,18 +2453,35 @@ impl Parser {
         Some(false)
     }
 
+    pub(super) fn reversed_condition_operator(&self, index: usize) -> Option<ParseError> {
+        let equals = self.tokens.get(index)?;
+        let sign = self.tokens.get(index + 1)?;
+        if equals.kind != TokenKind::Equals || equals.span.end != sign.span.start {
+            return None;
+        }
+        let hint = match sign.kind {
+            TokenKind::Gt => "크거나 같은지 볼 때는 `>=`를 씁니다. 부등호를 먼저 적으세요.",
+            TokenKind::Lt => "작거나 같은지 볼 때는 `<=`를 씁니다. 부등호를 먼저 적으세요.",
+            _ => return None,
+        };
+        Some(ParseError {
+            span: Span::new(equals.span.start, sign.span.end),
+            message: format!("E_V25_DEFINITION_MIGRATION_REQUIRED: {hint}"),
+        })
+    }
+
     pub(super) fn is_legacy_definition_stmt_start(&self) -> bool {
         self.check_ident() && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Equals))
     }
 
     fn consume_keep_on_failure(&mut self) -> Option<Span> {
         if self.source_epoch != SourceEpoch::V25 ||
-            !self.tokens.get(self.pos..self.pos + 3).is_some_and(|tokens|
-                tokens.iter().map(|token| token.raw.as_str()).eq(["해보고", "안되면", "그대로둠"]))
+            !self.tokens.get(self.pos..self.pos + 2).is_some_and(|tokens|
+                tokens.iter().map(|token| token.raw.as_str()).eq(["안되면", "그대로둠"]))
         {
             return None;
         }
-        self.advance(); self.advance(); self.advance();
+        self.advance(); self.advance();
         Some(self.previous_span())
     }
 

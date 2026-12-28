@@ -312,20 +312,20 @@ mod tests {
     }
     #[test]
     fn derived_graph_activates_in_topological_order_and_settles_after_each_madi() {
-        let source="채비 { 원천:셈수 := 1.0. }. 최종 <<- 중간 + 1.0. 중간 <<- 원천 * 2.0. (매마디)마다 { 원천 <- 원천 + 1.0. }.";
+        let source="채비 { 원천:셈수 := (1.0 셈수로). }. 최종 <<- 중간 + (1.0 셈수로). 중간 <<- 원천 * (2.0 셈수로). (매마디)마다 { 원천 <- 원천 + (1.0 셈수로). }.";
         let mut runner=runner(source);let mut world=DetNuri::new();
         let first=runner.run_update(world.world(),&input(0),&HashMap::new()).unwrap();
-        assert_eq!(first.resources["중간"],Value::Fixed64(Fixed64::from_i64(4)));
-        assert_eq!(first.resources["최종"],Value::Fixed64(Fixed64::from_i64(5)));
+        assert_eq!(first.resources["중간"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((4f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
+        assert_eq!(first.resources["최종"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((5f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
         world.apply_patch(&first.patch,0,&mut ddonirang_core::signals::VecSignalSink::default());
         runner.validate_restored_derived_world(world.world()).unwrap();
         let next=runner.run_update(world.world(),&input(1),&HashMap::new()).unwrap();
-        assert_eq!(next.resources["중간"],Value::Fixed64(Fixed64::from_i64(6)));
-        assert_eq!(next.resources["최종"],Value::Fixed64(Fixed64::from_i64(7)));
+        assert_eq!(next.resources["중간"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((6f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
+        assert_eq!(next.resources["최종"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((7f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
     }
     #[test]
     fn failed_settle_never_publishes_a_partial_world_or_advances_consumed_keys() {
-        let source="채비 { 원천:셈수 := 2.0. }. 결과 <<- 1.0 / 원천. (매마디)마다 { 원천 <- 원천 - 1.0. }.";
+        let source="채비 { 원천:셈수 := (2.0 셈수로). }. 결과 <<- (1.0 셈수로) / 원천. (매마디)마다 { 원천 <- 원천 - (1.0 셈수로). }.";
         let mut runner=runner(source);let mut world=DetNuri::new();
         let first=runner.run_update(world.world(),&input(0),&HashMap::new()).unwrap();
         world.apply_patch(&first.patch,0,&mut ddonirang_core::signals::VecSignalSink::default());
@@ -333,21 +333,21 @@ mod tests {
         let mut next=input(1);next.keys_pressed=1;
         assert!(runner.run_update(world.world(),&next,&HashMap::new()).is_err());
         assert_eq!(world.world().state_hash(),before);assert_eq!(runner.consumed_keys_pressed(),keys);
-        assert_eq!(world.world().get_resource_fixed64("원천"),Some(Fixed64::from_i64(1)));
+        assert_eq!(world.world().get_resource_value("원천"),Some(ddonirang_core::platform::ResourceValue::Binary64V1(ddonirang_core::binary64::Binary64Value::from_bits((1f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap())));
     }
     #[test]
     fn pure_callable_keeps_argument_and_hidden_world_dependencies() {
-        let source="채비 { 원천:셈수 := 1.0. 가산:셈수 := 1.0. }. (값:셈수) 두배:셈수:셈씨 := { 두배 <- 값 * 2.0 + 가산. }. 결과 <<- (원천) 두배. (매마디)마다 { 원천 <- 원천 + 1.0. 가산 <- 가산 + 2.0. }.";
+        let source="채비 { 원천:셈수 := (1.0 셈수로). 가산:셈수 := (1.0 셈수로). }. (값:셈수) 두배:셈수:셈씨 := { 두배 <- 값 * (2.0 셈수로) + 가산. }. 결과 <<- (원천) 두배. (매마디)마다 { 원천 <- 원천 + (1.0 셈수로). 가산 <- 가산 + (2.0 셈수로). }.";
         let mut runner=runner(source);let mut world=DetNuri::new();
         let first=runner.run_update(world.world(),&input(0),&HashMap::new()).unwrap();
-        assert_eq!(first.resources["결과"],Value::Fixed64(Fixed64::from_i64(7)));
+        assert_eq!(first.resources["결과"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((7f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
         world.apply_patch(&first.patch,0,&mut ddonirang_core::signals::VecSignalSink::default());
         let next=runner.run_update(world.world(),&input(1),&HashMap::new()).unwrap();
-        assert_eq!(next.resources["결과"],Value::Fixed64(Fixed64::from_i64(11)));
+        assert_eq!(next.resources["결과"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((11f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
     }
     #[test]
     fn derived_tuple_uses_compiler_owned_positions_for_world_storage() {
-        let source="채비 { 원천:셈수 := 1.0. }. 결과 <<- (원천, 1 / 3).";
+        let source="채비 { 원천:셈수 := (1.0 셈수로). }. 결과 <<- (원천, 1 / 3).";
         let mut runner=runner(source);let mut world=DetNuri::new();
         let first=runner.run_update(world.world(),&input(0),&HashMap::new()).unwrap();
         assert!(matches!(&first.resources["결과"],Value::Tuple(values) if matches!(&values[1],Value::Rational(_))));
@@ -356,27 +356,27 @@ mod tests {
     }
     #[test]
     fn derived_inputs_never_fall_back_to_host_defaults_or_cached_projections() {
-        let program=DdnProgram::from_v25_source("채비 { 원천:셈수 := 1.0. }. 결과 <<- 원천 * 2.0.","derived.ddn").unwrap();
-        let defaults=HashMap::from([("원천".into(),Value::Fixed64(Fixed64::from_i64(99)))]);
+        let program=DdnProgram::from_v25_source("채비 { 원천:셈수 := (1.0 셈수로). }. 결과 <<- 원천 * (2.0 셈수로).","derived.ddn").unwrap();
+        let defaults=HashMap::from([("원천".into(),Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((99f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()))]);
         let empty=NuriWorld::new();
         let mut ctx=EvalContext::new(&program,&empty,&defaults,None,InputState::new(0,0),0,0,None);
-        ctx.resources.insert("원천".into(),Value::Fixed64(Fixed64::from_i64(99)));
+        ctx.resources.insert("원천".into(),Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((99f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
         assert!(ctx.settle_derived(&mut ValueBindings::default()).unwrap_err().to_string().contains("E_DERIVED_DEPENDENCY_REQUIRED"));
         assert!(ctx.patch_ops.is_empty());
-        let mut world=NuriWorld::new();world.set_resource_fixed64("원천".into(),Fixed64::from_i64(3));
+        let mut world=NuriWorld::new();world.set_resource_value("원천".into(),ddonirang_core::platform::ResourceValue::Binary64V1(ddonirang_core::binary64::Binary64Value::from_bits((3f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
         let mut ctx=EvalContext::new(&program,&world,&defaults,None,InputState::new(0,0),0,0,None);
-        ctx.resources.insert("원천".into(),Value::Fixed64(Fixed64::from_i64(99)));
+        ctx.resources.insert("원천".into(),Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((99f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
         ctx.settle_derived(&mut ValueBindings::default()).unwrap();
-        assert_eq!(ctx.resources.get("결과"),Some(&Value::Fixed64(Fixed64::from_i64(6))));
+        assert_eq!(ctx.resources.get("결과"),Some(&Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((6f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap())));
     }
     #[test]
     fn restore_recomputes_from_source_and_rejects_wrong_or_missing_derived_values() {
-        let source="채비 { 원천:셈수 := 1.0. }. 결과 <<- 원천 * 2.0.";
+        let source="채비 { 원천:셈수 := (1.0 셈수로). }. 결과 <<- 원천 * (2.0 셈수로).";
         let mut producer=runner(source);let mut world=DetNuri::new();
         let first=producer.run_update(world.world(),&input(0),&HashMap::new()).unwrap();
         world.apply_patch(&first.patch,0,&mut ddonirang_core::signals::VecSignalSink::default());
         let consumer=runner(source);consumer.validate_restored_derived_world(world.world()).unwrap();
-        let mut wrong=world.world().clone();wrong.set_resource_fixed64("결과".into(),Fixed64::from_i64(99));let before=wrong.state_hash();
+        let mut wrong=world.world().clone();wrong.set_resource_value("결과".into(),ddonirang_core::platform::ResourceValue::Binary64V1(ddonirang_core::binary64::Binary64Value::from_bits((99f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));let before=wrong.state_hash();
         assert!(consumer.validate_restored_derived_world(&wrong).unwrap_err().contains("E_DERIVED_RECOVERY_REQUIRED"));assert_eq!(wrong.state_hash(),before);
         assert!(consumer.validate_restored_derived_world(&NuriWorld::new()).unwrap_err().contains("E_DERIVED_RECOVERY_REQUIRED"));
     }

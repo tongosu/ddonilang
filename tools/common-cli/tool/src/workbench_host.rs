@@ -55,7 +55,7 @@ impl WorkbenchHost {
         if port == 8790 { return Err("E_WORKBENCH_PORT_RESERVED".into()); }
         let listener = if port == 0 { bind_loopback()? } else {
             TcpListener::bind(("127.0.0.1", port))
-                .map_err(|error| format!("E_WORKBENCH_LOOPBACK_BIND {error}"))?
+                .map_err(|error| requested_port_error(port, &error))?
         };
         listener
             .set_nonblocking(true)
@@ -109,6 +109,13 @@ fn unavailable_automatic_port(error:&std::io::Error)->bool {
         // automatic allocator retries another candidate; an explicitly
         // requested port still returns its original permission failure.
         || cfg!(windows) && error.raw_os_error()==Some(10013)
+}
+
+fn requested_port_error(port: u16, error: &std::io::Error) -> String {
+    if port == 8787 && error.kind() == std::io::ErrorKind::AddrInUse {
+        return r"E_WORKBENCH_LOOPBACK_BIND 작업대가 쓰는 8787번 포트가 이미 사용 중입니다. 먼저 연 작업대의 명령 창에서 Enter를 누르고 다시 실행하세요. 그대로 두려면 .\ddonilang.exe 작업대 --포트 8788 을 입력하세요.".into();
+    }
+    format!("E_WORKBENCH_LOOPBACK_BIND {error}")
 }
 
 fn bind_loopback() -> Result<TcpListener, String> {
@@ -352,6 +359,18 @@ fn respond_with_native_marker(stream: &mut TcpStream, status: u16, content_type:
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn occupied_default_port_has_actionable_guidance() {
+        let busy = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let text = requested_port_error(8787, &busy);
+        assert!(text.contains("8787번 포트가 이미 사용 중입니다"));
+        assert!(text.contains("Enter"));
+        assert!(text.contains(r".\ddonilang.exe 작업대 --포트 8788"));
+        assert_eq!(requested_port_error(8788, &busy), format!("E_WORKBENCH_LOOPBACK_BIND {busy}"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(requested_port_error(8787, &denied), format!("E_WORKBENCH_LOOPBACK_BIND {denied}"));
+    }
 
     #[test]
     fn native_mutation_requires_cookie_origin_and_unambiguous_framing(){

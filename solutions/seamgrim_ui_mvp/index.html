@@ -34,7 +34,7 @@
 </head>
 <body>
   <main>
-    <p role="note" data-testid="development-release-notice" lang="ko" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
+    <p role="note" data-testid="development-release-notice" lang="ko" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.7.0</p>
     <div class="hero">
       <header>
         <div class="masthead">
@@ -87,8 +87,8 @@
           </div>
           <a href="/first_steps_rc1/course_domain_r2/초급01/첫계산/학생용.html">처음부터 배우기</a>
           <div class="landing-action">
-            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.5.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">내려받기</a>
-            <p class="platform" id="landing-cli-help">새 Windows판은 준비 중입니다. 지금의 v1.5.0에서는 작업대 명령이 브라우저를 열지 못합니다. 셈그림은 웹에서 바로 쓸 수 있습니다.</p>
+            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.7.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">내려받기</a>
+            <p class="platform" id="landing-cli-help">Windows x64용 v1.7.0을 내려받아 작업대 명령으로 셈그림을 여세요.</p>
           </div>
         </nav>
       </header>
@@ -329,26 +329,25 @@
             </section>
             <section id="example-language-ja-condition" data-example-panel="조건에 따라">
               <h4 class="example-panel-title">조건에 따라</h4>
-              <p class="example-preview-note"><strong>제작 중 · 아직 실행되지 않습니다</strong><span>문법은 바뀔 수 있습니다</span></p>
               <pre lang="ja"><code>#!日本語
 得点 := 85.
 (得点 &gt;= 90)なら { "A" 表示. }
 そうでなければ (得点 &gt;= 80)なら { "B" 表示. }
 そうでなければ { "C" 表示. }.
 </code></pre>
-              <div class="example-footer"><p class="result">예상 결과 <samp>B</samp></p></div>
+              <div class="example-footer"><p class="result">실행 결과 <samp>B</samp></p></div>
             </section>
             <section id="example-language-ja-world" data-example-panel="움직이는 세계">
               <h4 class="example-panel-title">움직이는 세계</h4>
-              <p class="example-preview-note"><strong>제작 중 · 아직 실행되지 않습니다</strong><span>문법은 바뀔 수 있습니다</span></p>
               <pre lang="ja"><code>#!日本語
+設定 { ステップ数: 3. }.
 準備 { 位置:有理数 := 0. }.
-(毎ステップ) {
+(ステップ)ごと {
     位置 + 2 -&gt; 位置.
     位置 表示.
 }.
 </code></pre>
-              <div class="example-footer"><p class="result">예상 결과 <samp>2 → 4 → 6</samp></p></div>
+              <div class="example-footer"><p class="result">실행 결과 <samp>2 → 4 → 6</samp></p></div>
             </section>
           </div>
         </section>
@@ -357,8 +356,10 @@
     <div class="landing-roadmap">
       <section class="status" aria-labelledby="available-title">
         <h2 id="available-title">지금 할 수 있는 것</h2>
-        <ul><li>초급 교재로 배우기</li><li>셈그림 작업실에서 실험하기</li><li>한국어·일본어로 쓰고 실행하기</li><li>단위와 정확한 분수로 계산하기</li></ul>
-        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/STATUS.md" hreflang="ko">지원 현황 보기</a></p>
+        <ul><li>초급·중급 공책에서 예제를 돌려 보기</li><li>셈그림 작업실에서 실험하기</li><li>한국어·일본어로 쓰고 실행하기</li><li>단위와 정확한 분수로 계산하기</li></ul>
+        <p>셈그림 화면은 한국어·영어·일본어로 볼 수 있습니다. 한국어 공책은 초급 12권과 중급 22권입니다. 화면의 말을 日本語로 바꾸면 책장에 일본어 첫 공책 「跳ねるボール」이 나옵니다. 한국어와 일본어로 코드를 쓸 수 있습니다. 영어로는 아직 코드를 쓸 수 없습니다.</p>
+        <p>책장에서 공책을 열고 차례에서 한 쪽을 고르세요. 설명을 읽고 ‘돌려 보기’ 쪽에서 ‘▷ 돌리기’를 눌러 보세요. 한 쪽에서 놀이를 하려면 돌린 뒤 ‘놀기’를 누르세요. 차례에서 ‘책으로 보기’를 고르면 이어 읽을 수 있습니다.</p>
+        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/STATUS.md" hreflang="ko">지원 현황 보기</a></p>
         <p class="platform">CLI는 Windows x64용입니다. iPhone·iPad에서는 iOS·iPadOS 16.4 이상을 지원합니다.</p>
       </section>
       <section class="status planned" aria-labelledby="planned-title">
@@ -371,10 +372,10 @@
     <nav>
       <a href="https://github.com/tongosu/ddonilang">GitHub</a>
       <span class="footer-language-links">
-        <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/docs/guide/README.md">언어 안내서</a>
+        <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/docs/guide/README.md">언어 안내서</a>
         <small><a href="https://github.com/tongosu/ddonilang/blob/main/publish/spec/v0.12.0/README.md">규범 SPEC v0.12.0</a></small>
       </span>
-      <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/LICENSE_SCOPE.md">라이선스</a>
+      <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/LICENSE_SCOPE.md">라이선스</a>
       <a href="https://github.com/tongosu/ddonilang/issues">문의 (GitHub Issues)</a>
       <a href="https://github.com/tongosu/ddonilang/issues">번역 고치기</a>
     </nav>

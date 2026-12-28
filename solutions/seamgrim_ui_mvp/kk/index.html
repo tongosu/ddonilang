@@ -33,7 +33,7 @@
 </head>
 <body>
   <main>
-    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
+    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.7.0</p>
     <div class="hero">
       <header>
         <div class="masthead">
@@ -85,7 +85,7 @@
           </div>
           <a href="/first_steps_rc1/course_domain_r2/초급01/첫계산/학생용.html">Басынан үйрену</a>
           <div class="landing-action">
-            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.5.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">Жүктеп алу</a>
+            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.7.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">Жүктеп алу</a>
             <p class="platform" id="landing-cli-help">Windows x64 жүйесіне арналған CLI терминалда жұмыс істейді.</p>
           </div>
         </nav>
@@ -380,26 +380,25 @@
             </section>
             <section id="example-language-ja-condition" data-example-panel="Шартқа қарай">
               <h4 class="example-panel-title">Шартқа қарай</h4>
-              <p class="example-preview-note"><strong>Әзірленіп жатыр · Әлі іске қосылмайды</strong><span>Синтаксис өзгеруі мүмкін</span></p>
               <pre lang="ja"><code>#!日本語
 得点 := 85.
 (得点 &gt;= 90)なら { "A" 表示. }
 そうでなければ (得点 &gt;= 80)なら { "B" 表示. }
 そうでなければ { "C" 表示. }.
 </code></pre>
-              <div class="example-footer"><p class="result">Күтілетін нәтиже <samp>B</samp></p></div>
+              <div class="example-footer"><p class="result">Іске қосу нәтижесі <samp>B</samp></p></div>
             </section>
             <section id="example-language-ja-world" data-example-panel="Қозғалатын әлем">
               <h4 class="example-panel-title">Қозғалатын әлем</h4>
-              <p class="example-preview-note"><strong>Әзірленіп жатыр · Әлі іске қосылмайды</strong><span>Синтаксис өзгеруі мүмкін</span></p>
               <pre lang="ja"><code>#!日本語
+設定 { ステップ数: 3. }.
 準備 { 位置:有理数 := 0. }.
-(毎ステップ) {
+(ステップ)ごと {
     位置 + 2 -&gt; 位置.
     位置 表示.
 }.
 </code></pre>
-              <div class="example-footer"><p class="result">Күтілетін нәтиже <samp>2 → 4 → 6</samp></p></div>
+              <div class="example-footer"><p class="result">Іске қосу нәтижесі <samp>2 → 4 → 6</samp></p></div>
             </section>
           </div>
         </section>
@@ -409,7 +408,7 @@
       <section class="status" aria-labelledby="available-title">
         <h2 id="available-title">Қазір не істеуге болады</h2>
         <ul><li>Бастапқы оқулықпен оқу</li><li>Семглим жұмыс алаңында тәжірибе жасау</li><li>Корей не жапон тілінде код жазып, іске қосу</li><li>Өлшем бірліктері мен дәл бөлшектерді пайдаланып есептеу</li></ul>
-        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/STATUS.en.md" lang="en" hreflang="en">Қолдау күйі</a></p>
+        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/STATUS.en.md" lang="en" hreflang="en">Қолдау күйі</a></p>
         <p class="platform">CLI Windows x64 жүйесіне арналған. iPhone мен iPad үшін 16.4 не кейінгі нұсқа қажет.</p>
       </section>
       <section class="status planned" aria-labelledby="planned-title">
@@ -423,10 +422,10 @@
     <nav>
       <a href="https://github.com/tongosu/ddonilang">GitHub</a>
       <span class="footer-language-links">
-        <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/docs/guide/README.md">Тіл нұсқаулығы</a>
+        <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/docs/guide/README.md">Тіл нұсқаулығы</a>
         <small><a href="https://github.com/tongosu/ddonilang/blob/main/publish/spec/v0.12.0/README.md">SPEC v0.12.0</a></small>
       </span>
-      <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/LICENSE_SCOPE.md">Лицензия</a>
+      <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/LICENSE_SCOPE.md">Лицензия</a>
       <a href="https://github.com/tongosu/ddonilang/issues">GitHub Issues</a>
       <a href="https://github.com/tongosu/ddonilang/issues">Аударманы жақсарту</a>
     </nav>

@@ -124,7 +124,7 @@ mod joint_storage_a_tests {
         assert_eq!(opened,input["consumer_project_json_utf8"].as_str().unwrap());
         let result=a::operate("public_callable_source_run",&serde_json::json!({"source_artifact_utf8":raw}).to_string()).unwrap();
         let result:serde_json::Value=serde_json::from_str(&result).unwrap();
-        assert_eq!(result["output_log_texts"],serde_json::json!(["21/1","거짓"]));
+        assert_eq!(result["output_log_texts"],serde_json::json!(["21/1","偽"]));
         let query=a::operate("source_language_support",&serde_json::json!({"source_artifact_utf8":raw,"project_hex":hex::encode(source.project()),"revision_hex":"9430"}).to_string()).unwrap();
         let query:serde_json::Value=serde_json::from_str(&query).unwrap();assert_eq!(query["evidence"].as_array().unwrap().len(),3);assert_eq!(query["verified_language_count"],1);assert_eq!(query["complete"],false);
         println!("JOINT_A_PRODUCT {}",serde_json::json!({"source_artifact_utf8":raw,"query":query,"run":result}));

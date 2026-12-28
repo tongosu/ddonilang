@@ -9,14 +9,22 @@ use ddonirang_lang::stdlib::vc17;
 /// source keeps that answer so its recorded runs replay unchanged.
 pub(super) fn pollable_key(name: &Value, epoch: ddonirang_lang::SourceEpoch) -> Result<String, EvalError> {
     let key = value_to_string(name);
-    if epoch == ddonirang_lang::SourceEpoch::V25 && ddonirang_core::key_bit_from_name(&key).is_none() {
+    if epoch == ddonirang_lang::SourceEpoch::V25 && key != "Space" && ddonirang_core::key_bit_from_name(&key).is_none() {
         return Err(format!(
             "E_INPUT_KEY_UNSUPPORTED: 눌렸나와 막눌렸나가 읽지 못하는 키 이름입니다: \"{key}\". \
-             ArrowUp, ArrowDown, ArrowLeft, ArrowRight와 w, a, s, d를 읽습니다. \
+             ArrowUp, ArrowDown, ArrowLeft, ArrowRight와 w, a, s, d, Space를 읽습니다. \
              다른 키는 `() 입력키`로 마지막에 누른 키의 이름을 읽어 주세요"
         ).into());
     }
     Ok(key)
+}
+
+// Space is already bit four in the input tape and runtime mask.
+const SPACE_BIT: u64 = 1 << 4;
+
+fn space_state(key: &str, epoch: ddonirang_lang::SourceEpoch, mask: u64) -> Option<Value> {
+    (epoch == ddonirang_lang::SourceEpoch::V25 && key == "Space")
+        .then(|| Value::Bool(mask & SPACE_BIT != 0))
 }
 
 /// RD-071: only numbers, with or without a unit, have an order of their own.
@@ -3370,13 +3378,18 @@ impl<'a> EvalContext<'a> {
                         return Err("눌렸나는 인자 1개를 받습니다".to_string().into());
                     }
                     let key = pollable_key(&args[0], self.program.program.source_epoch)?;
-                    Ok(input_pressed(&self.input, &key))
+                    Ok(space_state(&key, self.program.program.source_epoch, self.input.keys_pressed)
+                        .unwrap_or_else(|| input_pressed(&self.input, &key)))
                 }),
                 builtin::막눌렸나 => in_call_arm_frame(|| {
                     if args.len() != 1 {
                         return Err("막눌렸나는 인자 1개를 받습니다".to_string().into());
                     }
                     let key = pollable_key(&args[0], self.program.program.source_epoch)?;
+                    let edge = self.control_pressed.unwrap_or(self.input.keys_pressed & !self.input.prev_keys_pressed);
+                    if let Some(value) = space_state(&key, self.program.program.source_epoch, edge) {
+                        return Ok(value);
+                    }
                     Ok(match self.control_pressed {
                         Some(pressed) => input_pressed(&InputState::new(pressed, 0), &key),
                         None => input_just_pressed(&self.input, &key),

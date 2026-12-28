@@ -13,11 +13,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = "v1-core-v25"
-COURSE = Path("docs/guides/또니랑_프로젝트형교재_R2")
+COURSE = Path("docs/guides/또니랑_프로젝트형교재_R3")
 LESSONS = (
     (Path("publish/examples/00_first_result.ddn"), ["첫 결과", "23", "15", "8"]),
     (COURSE / "초급01/첫계산/01A_첫계산.ddn", ["7"]),
-    (COURSE / "초급02/반올림/초급02_반올림.또니", ["2"]),
+    (COURSE / "초급02/반올림/초급02_반올림.또니", ["3"]),
     (COURSE / "초급03/한마디/게임_앞으로이동.또니", ["1", "2", "3"]),
     (COURSE / "초급04/조건갈라지기/수학_영의경계.또니", ["1", "음수가 아님"]),
 )

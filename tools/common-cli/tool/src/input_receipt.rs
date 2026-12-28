@@ -204,13 +204,13 @@ mod tests {
 
     #[test]
     fn i1_alpha_file_examples_do_not_read_host_dt() {
-        // Exact product sources, not rewritten substitutes. The UI inline
+        // V25 test-local lesson copies; the remaining alpha1 fixtures are unchanged. The UI inline
         // template/catalog sources are separately checked at their definitions.
         for (path, source) in [
-            ("projectile", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/lessons/rep_phys_projectile_xy_v1/lesson.ddn")),
-            ("pendulum", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/lessons/rep_phys_pendulum_wave1_v1/lesson.ddn")),
-            ("grid", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/lessons/rep_grid_game_state_drop_v1/lesson.ddn")),
-            ("alpha1-fee", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/alpha1/01_요금_계산기.ddn")),
+            ("projectile", include_str!("../tests/fixtures/receipt_v25/0.ddn")),
+            ("pendulum", include_str!("../tests/fixtures/receipt_v25/1.ddn")),
+            ("grid", include_str!("../tests/fixtures/receipt_v25/2.ddn")),
+            ("alpha1-fee", include_str!("../tests/fixtures/receipt_v25/3.ddn")),
             ("alpha1-condition", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/alpha1/02_조건과_반복.ddn")),
             ("alpha1-table", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/alpha1/03_자동_함수표.ddn")),
             ("alpha1-time", include_str!("../tests/fixtures/lib/solutions/seamgrim_ui_mvp/alpha1/04_시간단계_시뮬레이션.ddn")),

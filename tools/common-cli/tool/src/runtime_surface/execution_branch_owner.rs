@@ -307,13 +307,16 @@ mod tests {
         parent_with_view("보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.",false)
     }
     fn parent_with_view(view:&str,emit:bool)->GeneralSuccessfulInputPrefix {
-        parent_with_output_type(view,emit,"수")
+        parent_with_output_type(view,emit,"바른수")
     }
     fn parent_with_output_type(view:&str,emit:bool,output_type:&str)->GeneralSuccessfulInputPrefix {
         use crate::authored_project::{ProjectArtifact,SourceSnapshot,SourceFile};
+        let (initial,metre,second)=if output_type=="셈수" {
+            ("(1 셈수로)","1@m","1@s")
+        } else {("1","1@m","1@s")};
         let source=SourceSnapshot{root_path:Some("root.ddn".into()),entry_path:"main.ddn".into(),files:vec![
             SourceFile{path:"root.ddn".into(),text:r#"(글판="v25",모듬=차림[(이름=앱,머리="main.ddn",원문="main.ddn")],시작=(모듈=앱,정의=실행)) 얽음."#.into()},
-            SourceFile{path:"main.ddn".into(),text:format!("채비 {{ 값:{output_type} := 1. }}. 실행:움직씨 := {{ (매마디)마다 {{ 값 <- 값 + 1.{} }}. }}. (거리:값 * 1@m,시각:값 * 1@s) 내보임. {view}",if emit{" 값 보여주기."}else{""})}]};
+            SourceFile{path:"main.ddn".into(),text:format!("채비 {{ 값:{output_type} := {initial}. 축값:바른수 := 1. }}. 실행:움직씨 := {{ (매마디)마다 {{ 값 <- 값 + {initial}. 축값 <- 축값 + 1.{} }}. }}. (거리:축값 * {metre},시각:축값 * {second}) 내보임. {view}",if emit{" 값 보여주기."}else{""})}]};
         let artifact=ProjectArtifact::create("v1-core-v25".into(),source,String::new()).unwrap().save().unwrap();
         run_authored_general_input_prefix_with_age(&artifact,4,0,None,None,crate::ddn_runtime::default_age_target()).unwrap()
     }
@@ -407,11 +410,13 @@ mod tests {
 
     #[test] fn branch_output_owner_retains_type_not_display_shape(){
         let view="보기 := (가로=관찰.시각,세로=관찰.거리) 표준보기.좌표선.";
-        let fixed=parent_with_output_type(view,true,"수");
+        let fixed=parent_with_output_type(view,true,"셈수");
         let integer=parent_with_output_type(view,true,"바른수");
         let mut a=fixed.branch_from_committed(1).unwrap();let mut b=integer.branch_from_committed(1).unwrap();
         let actual_a=a.step(&fixed.rows[2].input).unwrap();let actual_b=b.step(&integer.rows[2].input).unwrap();
-        assert_eq!(actual_a["display_outputs"][0]["text"],actual_b["display_outputs"][0]["text"]);
+        let a_text=actual_a["display_outputs"][0]["text"].as_str().unwrap();
+        let b_text=actual_b["display_outputs"][0]["text"].as_str().unwrap();
+        assert_eq!(a_text.strip_suffix(".0").unwrap_or(a_text),b_text);
         assert_ne!(a.outputs.content_bytes().unwrap(),b.outputs.content_bytes().unwrap(),"same displayed numeral must not erase the evaluator-owned result type");
     }
 

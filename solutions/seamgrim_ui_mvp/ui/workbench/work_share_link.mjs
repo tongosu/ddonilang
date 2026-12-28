@@ -1,14 +1,19 @@
 const prefix = '#sg1=';
-const profile = 'v1-core-v25';
+export function isSupportedShareProfile(profile) {
+  return profile === 'v1-core-v25' || profile === 'v1-core-v25-ja-base-r1';
+}
 const maxUrl = 8192;
 const maxBytes = 65536;
 const tooLarge = '링크로 나누기에는 큼';
 
-function validate(payload) {
-  if (payload?.profile !== profile || typeof payload.path !== 'string'
+function validate(payload, allowUnknownProfile = false) {
+  const profile = payload?.profile;
+  if (typeof profile !== 'string' || !profile.trim()
+      || (!allowUnknownProfile && !isSupportedShareProfile(profile))
+      || typeof payload.path !== 'string'
       || !/^[^/\\\u0000-\u001F]{1,120}\.(ddn|또니)$/iu.test(payload.path)
       || typeof payload.source !== 'string' || !payload.source.trim()) {
-    throw new Error('한 파일로 실행하는 v25 원문만 링크로 나눌 수 있습니다.');
+    throw new Error('한 파일로 실행하는 한국어 v25 또는 일본어 J1 원문만 링크로 나눌 수 있습니다.');
   }
   return { profile, path: payload.path, source: payload.source };
 }
@@ -47,13 +52,13 @@ export async function makeWorkShareLink(base, payload, locale = 'ko') {
   return url.href;
 }
 
-export async function readWorkShareLink(hash) {
+export async function readWorkShareLink(hash, { allowUnknownProfile = false } = {}) {
   if (hash.length > maxUrl) throw new Error(tooLarge);
   const token = hash.slice(prefix.length);
   if (!hash.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/.test(token)) throw new Error('작품 링크 형식을 확인하세요.');
   const bytes = Uint8Array.from(atob(token.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
   const raw = await readBounded(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')), maxBytes);
-  return validate(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)));
+  return validate(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)), allowUnknownProfile);
 }
 
 import { currentDisplayLocale, uiMessage } from './display_locale.js';

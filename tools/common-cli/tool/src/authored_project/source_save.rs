@@ -691,9 +691,11 @@ mod first_callable_product_caller_tests {
         let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,
             last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:Vec::new(),net_events:Vec::new(),
             frame_source:ddonirang_core::InputSource::Person,rng_seed:0};
-        let result=crate::ddn_runtime::DdnRunner::new(program,crate::runtime_surface::DEFAULT_UPDATE_NAME)
+        let mut runner=crate::ddn_runtime::DdnRunner::new(program,crate::runtime_surface::DEFAULT_UPDATE_NAME);
+        let result=runner
             .run_update(&ddonirang_core::NuriWorld::new(),&input,&std::collections::HashMap::new()).unwrap();
-        let ddonirang_lang::runtime::Value::Rational(value)=&result.resources["金額"] else{panic!("정확 나눔수 아님")};
+        assert!(!result.resources.contains_key("금액"));
+        let ddonirang_lang::runtime::Value::Rational(value)= &runner.first_callable_root_value() else{panic!("정확 나눔수 아님")};
         assert_eq!(value.ratio().numer().to_string(),"110");assert_eq!(value.ratio().denom().to_string(),"1");
         assert!(crate::ddn_runtime::DdnProgram::from_first_callable_authored_source(
             "#!日本語\n金額 := (金額=(100,1) 有理数) 合計する.\n","利用.ddn",owner).is_err());

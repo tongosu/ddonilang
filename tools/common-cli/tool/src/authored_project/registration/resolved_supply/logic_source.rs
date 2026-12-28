@@ -640,7 +640,7 @@ mod r31_logic_source_scope_tests {
         super::super::super::admit_logic_source_program(&actual,&mut executable,&mut |_|Err("unexpected nominal issue".into())).unwrap();
         let result=run(executable).unwrap();
         let outputs=result.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>();
-        assert_eq!(outputs,vec!["거짓","참","참","거짓"]);
+        assert_eq!(outputs,vec!["偽","真","真","偽"]);
         // Preserve the runner's existing output/log resources. Only argument
         // and module-alias leakage is forbidden here, not all normal output.
         let leaked=["左","右","値","論理","logic"].into_iter().filter(|name|result.resources.contains_key(*name)).collect::<Vec<_>>();
@@ -655,7 +655,7 @@ mod r31_logic_source_scope_tests {
         let source=LOGIC_CALLS.replacen("実行:手続き", "위험하다:真偽:関数 := { 위험하다 <- 1 / 0 > 0. }.\n実行:手続き",1)
             .replacen("右=偽, 左=真","右=(() 위험하다), 左=偽",1)
             .replacen("左=真, 右=偽","左=真, 右=(() 위험하다)",1);
-        assert_eq!(run_actual_logic(&source).unwrap(),vec!["거짓","참","참","거짓"]);
+        assert_eq!(run_actual_logic(&source).unwrap(),vec!["偽","真","真","偽"]);
         let needed=source.replacen("左=偽","左=真",1);let failure=run_actual_logic(&needed).unwrap_err();
         assert!(failure.contains("0으로 나눌 수 없습니다"),"{failure}");
         let wrong=LOGIC_CALLS.replacen("右=偽","右=1",1);let failure=run_actual_logic(&wrong).unwrap_err();
@@ -666,9 +666,9 @@ mod r31_logic_source_scope_tests {
         assert!(baseline_error.contains("E_RUNTIME_CONDITION_TYPE"),"{baseline_error}");
         println!("R31_B1_KO_BASELINE_RAW {}",serde_json::json!({"source":korean,"phase":"run_update","error":baseline_error}));
         let effectful=source.replacen("위험하다:真偽:関数 := { 위험하다 <- 1 / 0 > 0. }.","위험하다:真偽:手続き := { 真 表示. 위험하다 <- 真. }.",1);
-        assert_eq!(run_actual_logic(&effectful).unwrap(),vec!["거짓","참","참","거짓"]);
+        assert_eq!(run_actual_logic(&effectful).unwrap(),vec!["偽","真","真","偽"]);
         let needed=effectful.replacen("左=偽","左=真",1);
-        assert_eq!(run_actual_logic(&needed).unwrap(),vec!["참","참","참","참","거짓"]);
+        assert_eq!(run_actual_logic(&needed).unwrap(),vec!["真","真","真","真","偽"]);
     }
     #[test]fn r31_logic_actual_project_rejects_foreign_and_stale_source_owners(){
         let context=logic_compiler_context();let actual=actual_logic_source(LOGIC_CALLS,context.clone()).unwrap();
@@ -729,7 +729,7 @@ mod r31_logic_source_scope_tests {
         // first explicit runner operation and the only producer of output.
         let result=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap();
         let outputs=result.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>();
-        assert_eq!(outputs,vec!["거짓","참","참","거짓"]);
+        assert_eq!(outputs,vec!["偽","真","真","偽"]);
         println!("R31_B1_REPLAY_RAW {}",serde_json::json!({"kind":"PRIVATE_TYPED_REPLAY_NOT_NATIVE_OR_COLD",
             "catalog_equal":true,"registration_equal":true,"profile_identity":restored_context.profile().identity(),
             "project_identity":restored.project().authored_identity.logical_dependency_id.as_str(),
@@ -758,13 +758,13 @@ mod r31_logic_source_scope_tests {
             LOGIC_CALLS.replacen("実行:手続き := {", "実行:手続き := { 아님 := 偽.",1),
             LOGIC_CALLS.replacen("実行:手続き", "否定する:真偽:関数 := { 否定する <- 偽. }.\n実行:手続き",1),
         ] {
-            assert_eq!(run_actual_logic(&source).unwrap(),vec!["거짓","참","참","거짓"]);
+            assert_eq!(run_actual_logic(&source).unwrap(),vec!["偽","真","真","偽"]);
         }
     }
     #[test]fn r31_logic_same_japanese_spelling_selects_user_and_builtin_by_owner(){
         let source=LOGIC_CALLS.replacen("実行:手続き", "否定する:真偽:関数 := { 否定する <- 偽. }.\n実行:手続き",1)
             .replacen("実行:手続き := {", "実行:手続き := { (() 否定する) 表示.",1);
-        assert_eq!(run_actual_logic(&source).unwrap(),vec!["거짓","거짓","참","참","거짓"]);
+        assert_eq!(run_actual_logic(&source).unwrap(),vec!["偽","偽","真","真","偽"]);
     }
 
     #[test]fn r31_logic_batch_reuses_checked_export_but_keeps_all_actual_sites(){
@@ -780,7 +780,7 @@ mod r31_logic_source_scope_tests {
         for (node,span) in &sites{assert_eq!(scopes[node].site(),*span);scopes[node].verify_source_generation(&program).unwrap();}
         program.bind_logic_source_scopes(scopes).unwrap();
         let result=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap();
-        assert_eq!(result.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),vec!["거짓";64]);
+        assert_eq!(result.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),vec!["偽";64]);
         println!("R31_B1_BATCH_RAW {}",serde_json::json!({"kind":"PRIVATE_ACTUAL_SOURCE_BATCH_NOT_NATIVE","source_sha256":hex::encode(<sha2::Sha256 as sha2::Digest>::digest(source.as_bytes())),"call_count":64,"shared_exact_export":true,"explicit_output_count":64}));
     }
     #[test]fn r31_logic_batch_refuses_duplicate_forged_sites_and_partial_runtime_attachment(){
@@ -880,7 +880,7 @@ mod r31_logic_source_scope_tests {
         let mut program=DdnProgram::from_saved_v25_project_with_mode(owned.sources().clone(),ddonirang_lang::ParseMode::Strict,crate::ddn_runtime::default_age_target()).unwrap();
         super::super::super::admit_logic_source_program(&owned,&mut program,&mut |_|panic!("no nominal issue expected")).unwrap();
         let result=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap();
-        assert_eq!(result.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),vec!["거짓","참","참","거짓"]);
+        assert_eq!(result.display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),vec!["偽","真","真","偽"]);
         let error=crate::project_revision_envelope_supply::admit_fresh_precanon_authored_source_with_logic_diagnostic(b"{}",context).err().unwrap();
         assert_eq!(error.phase,"source_preparation");assert!(error.span.is_none());assert!(error.source_path.is_empty());
         // A generic earlier failure is not relabelled as a specific parser code.
@@ -939,7 +939,7 @@ mod r31_logic_source_scope_tests {
         let draft=super::super::super::prepare_precanon_under_candidate_owner(&replay,None,&mut |_|panic!("no nominal issue")).unwrap();
         super::super::super::bind_recorded_logic_source_program(&replay,&mut program,&draft).unwrap();
         let result=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap();
-        assert_eq!(result.display_outputs.iter().map(|row|row.text.as_str()).collect::<Vec<_>>(),vec!["거짓","참","참","거짓"]);
+        assert_eq!(result.display_outputs.iter().map(|row|row.text.as_str()).collect::<Vec<_>>(),vec!["偽","真","真","偽"]);
         println!("R31_B1_DEPENDENCY_REPLAY_RAW {}",serde_json::json!({"record_bytes":bytes.len(),"profile":replay.sources().logic_callable_context().unwrap().profile().identity(),"capture_bytes_equal":true,"result":[false,true,true,false],"public_admission":false}));
     }
     #[test]fn r31_logic_dependency_rejects_fields_duplicates_null_nested_and_limit(){
@@ -1008,7 +1008,7 @@ mod r31_logic_source_scope_tests {
         let mut program=DdnProgram::from_saved_v25_project_with_mode(source.sources().clone(),ddonirang_lang::ParseMode::Strict,crate::ddn_runtime::default_age_target()).unwrap();
         super::super::super::bind_recorded_logic_source_program(&source,&mut program,restored.registration().unwrap()).unwrap();
         let outputs=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap().display_outputs;
-        assert_eq!(outputs.iter().map(|o|o.text.as_str()).collect::<Vec<_>>(),["거짓","참","참","거짓"]);
+        assert_eq!(outputs.iter().map(|o|o.text.as_str()).collect::<Vec<_>>(),["偽","真","真","偽"]);
         println!("R31_B1_DEPENDENCY_V2_PRIVATE_RAW {}",serde_json::json!({"registration_byte_equal":true,"capture_byte_equal":true,"start_identity_equal":true,"payload_byte_equal":true,"public_gate":"E_LOGIC_PHYSICAL_REVIEW_REQUIRED","db_cold":false}));
     }
     #[test]fn r31_logic_dependency_v2_private_rejects_missing_duplicate_and_mixed_carriers(){
@@ -1113,7 +1113,7 @@ mod r31_logic_source_scope_tests {
             }}}
             assert_eq!(definitions.len(),4);assert_eq!(pins.len(),6);
             outputs=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap().display_outputs.into_iter().map(|o|o.text).collect();
-            assert_eq!(outputs,["거짓","참","참","거짓"]);
+            assert_eq!(outputs,["偽","真","真","偽"]);
         }else{assert_eq!(mode,"open");}
         println!("R31_B1_NATIVE_PROCESS_RAW {}",serde_json::json!({"mode":mode,"pid":std::process::id(),"profile":original["profile"],"actual_db_read":true,"owner_capture_registration_start_pesi_equal":true,"explicit_run":mode=="run","outputs":outputs,"resolved_bindings":resolved_bindings,"public_cli":false}));
     }
@@ -1229,7 +1229,7 @@ flagValue:真偽:関数 := { flagValue <- ((右=偽, 左=真) 論理.かつ). }.
         let result=crate::ddn_runtime::DdnRunner::new(program,"実行").run_update(
             &ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new(),
         ).unwrap();
-        assert_eq!(result.display_outputs.iter().map(|row|row.text.as_str()).collect::<Vec<_>>(),["거짓"]);
+        assert_eq!(result.display_outputs.iter().map(|row|row.text.as_str()).collect::<Vec<_>>(),["偽"]);
         println!("B1_LINKED_RUNTIME_RAW path=Logic.ddn start=実行 output=거짓");
         let wrapper = body.lines().last().unwrap();
         let foreign = wrapper.replace("flagValue", "foreignValue");
@@ -1270,7 +1270,7 @@ flagValue:真偽:関数 := { flagValue <- ((右=偽, 左=真) 論理.かつ). }.
         assert_eq!(invoke("source_open",&open.to_string()).unwrap(),original);
         assert_eq!(authored::operate("source_open",&open.to_string()).unwrap(),original);
         let run=serde_json::json!({"source_artifact_utf8":prepared}).to_string();let result:serde_json::Value=serde_json::from_str(&invoke("public_callable_source_run",&run).unwrap()).unwrap();
-        assert_eq!(result["output_log_texts"],serde_json::json!(["거짓","참","참","거짓"]));assert!(result.get("original_binding").is_none());
+        assert_eq!(result["output_log_texts"],serde_json::json!(["偽","真","真","偽"]));assert!(result.get("original_binding").is_none());
         assert_eq!(serde_json::from_str::<serde_json::Value>(&authored::operate("public_callable_source_run",&run).unwrap()).unwrap(),result);
         let mut bad=request.clone();bad["trusted"]=true.into();assert!(invoke("source_prepare",&bad.to_string()).is_err());
         let mut update=request.clone();update["previous_source_artifact_utf8"]=prepared.into();assert!(invoke("source_prepare",&update.to_string()).unwrap_err().contains("E_SOURCE_SAVE_PARENT"));
@@ -1295,7 +1295,7 @@ flagValue:真偽:関数 := { flagValue <- ((右=偽, 左=真) 論理.かつ). }.
         let stored=invoke("public_callable_source_save_native",&request).unwrap();assert_eq!(stored,artifact);
         let db=root.join("vc04_snapshot_v2.sqlite3");let before=std::fs::read(&db).unwrap();
         assert_eq!(invoke("public_callable_source_reopen_native",&request).unwrap(),artifact);
-        let run=serde_json::json!({"source_artifact_utf8":stored}).to_string();let result:serde_json::Value=serde_json::from_str(&invoke("public_callable_source_run",&run).unwrap()).unwrap();assert_eq!(result["output_log_texts"],serde_json::json!(["거짓","참","참","거짓"]));
+        let run=serde_json::json!({"source_artifact_utf8":stored}).to_string();let result:serde_json::Value=serde_json::from_str(&invoke("public_callable_source_run",&run).unwrap()).unwrap();assert_eq!(result["output_log_texts"],serde_json::json!(["偽","真","真","偽"]));
         assert_eq!(std::fs::read(&db).unwrap(),before);assert!(invoke("public_callable_source_save_native",&request).is_err());assert_eq!(std::fs::read(&db).unwrap(),before);
         assert_eq!(authored::operate("public_callable_source_reopen_native",&request).unwrap(),artifact);
         println!("R31_B1_CONSUMER_NATIVE_DTO_RAW {}",serde_json::json!({"existing_requests":true,"native_save_reopen":true,"db_sha256":hex::encode(Sha256::digest(before)),"db_preserved":true,"checked_public_native_transport":true,"separate_process":false}));
@@ -1385,7 +1385,7 @@ flagValue:真偽:関数 := { flagValue <- ((右=偽, 左=真) 論理.かつ). }.
         let invoke=authored::source_save::logic_consumer::operate_private_diagnostic;
         assert_eq!(invoke("source_probe",&serde_json::json!({"artifact_json_utf8":raw}).to_string()).unwrap(),"true");
         let prepare=serde_json::json!({"artifact_json_utf8":raw,"expected_parent_hex":"","revision_hex":"05","previous_source_artifact_utf8":null}).to_string();let artifact=invoke("source_prepare",&prepare).unwrap();
-        let request=serde_json::json!({"source_artifact_utf8":artifact}).to_string();let result:serde_json::Value=serde_json::from_str(&invoke("public_callable_source_run",&request).unwrap()).unwrap();assert_eq!(result["output_log_texts"],serde_json::json!(["거짓","참","참","거짓"]));
+        let request=serde_json::json!({"source_artifact_utf8":artifact}).to_string();let result:serde_json::Value=serde_json::from_str(&invoke("public_callable_source_run",&request).unwrap()).unwrap();assert_eq!(result["output_log_texts"],serde_json::json!(["偽","真","真","偽"]));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&authored::operate("public_callable_source_run",&request).unwrap()).unwrap(),result);
     }
 

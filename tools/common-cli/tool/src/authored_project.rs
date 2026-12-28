@@ -2877,7 +2877,9 @@ use super::*;
   let activated=export.activate_for_consumer(&consumer,consumer.authored_identity.modules[0].id.as_str(),"利用.ddn").unwrap();assert!(activated.public_export.is_some());
   let program=crate::ddn_runtime::DdnProgram::from_first_callable_authored_source(&raw,"利用.ddn",std::sync::Arc::new(activated)).unwrap();
   let input=ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:Vec::new(),net_events:Vec::new(),frame_source:ddonirang_core::InputSource::Person,rng_seed:0};
-  let result=crate::ddn_runtime::DdnRunner::new(program,crate::runtime_surface::DEFAULT_UPDATE_NAME).run_update(&ddonirang_core::NuriWorld::new(),&input,&std::collections::HashMap::new()).unwrap();let ddonirang_lang::runtime::Value::Rational(value)=&result.resources["金額"] else{panic!("결과 형식")};assert_eq!(value.ratio().numer().to_string(),"110");assert_eq!(value.ratio().denom().to_string(),"1");
+  let mut runner=crate::ddn_runtime::DdnRunner::new(program,crate::runtime_surface::DEFAULT_UPDATE_NAME);
+        let result=runner.run_update(&ddonirang_core::NuriWorld::new(),&input,&std::collections::HashMap::new()).unwrap();assert!(!result.resources.contains_key("금액"));
+        let ddonirang_lang::runtime::Value::Rational(value)= &runner.first_callable_root_value() else{panic!("결과 형식")};assert_eq!(value.ratio().numer().to_string(),"110");assert_eq!(value.ratio().denom().to_string(),"1");
  }
 
  #[test]fn r14_v3_roundtrip_rebuilds_original_g1_and_refuses_forged_binding(){

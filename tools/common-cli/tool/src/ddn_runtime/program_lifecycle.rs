@@ -1325,6 +1325,23 @@ impl DdnProgram {
 }
 
 #[cfg(test)]
+impl DdnRunner {
+    // A V25 root definition is local to the root body, not a persistent world resource.
+    pub(crate) fn first_callable_root_value(&self) -> Value {
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let mut context = EvalContext::new(&self.program, &world, &defaults, None,
+            InputState::new(0, 0), 0, 0, None);
+        context.tuple_type_plan = Rc::clone(&self.tuple_type_plan);
+        let mut locals = ValueBindings::default();
+        for statement in &self.program.root_stmts {
+            context.eval_root_stmt(&mut locals, statement).unwrap();
+        }
+        locals.get("金額").expect("registered root value").clone()
+    }
+}
+
+#[cfg(test)]
 mod multilang_first_runtime_tests {
     use super::*;
     use crate::runtime_surface::DEFAULT_UPDATE_NAME;
@@ -1356,9 +1373,10 @@ mod multilang_first_runtime_tests {
         assert!(canonical.starts_with("#!日本語\n") && !canonical.contains("총액합하다"));
         let again = DdnProgram::from_first_callable_authored_source(&canonical, "正本.ddn", owner.clone()).unwrap();
         assert_eq!(again.canonical_ddn(), canonical);
-        let output = DdnRunner::new(program, DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(), &input(), &HashMap::new()).unwrap();
+        let mut runner = DdnRunner::new(program, DEFAULT_UPDATE_NAME);
+        let output = runner.run_update(&NuriWorld::new(), &input(), &HashMap::new()).unwrap();
         assert!(!output.resources.contains_key("금액") && !output.resources.contains_key("세액"));
-        output.resources["金額"].clone()
+        runner.first_callable_root_value()
     }
 
     #[test]
@@ -1367,7 +1385,7 @@ mod multilang_first_runtime_tests {
         let actual = value(SOURCE, owner.clone());
         let exact = exact_numeric_from_value(&actual).unwrap().unwrap();
         assert_eq!(exact.value, BigRational::from_integer(BigInt::from(110)));
-        let korean = format!("{}\n금액 := (금액=(100,1) 나눔수, 세액=(10,1) 나눔수) 총액합하기.",
+        let korean = format!("{}\n채비 {{ 금액 := (금액=(100,1) 나눔수, 세액=(10,1) 나눔수) 총액합하기. }}.",
             owner.compiler_context().original_public().directives.declaration_source);
         let korean = DdnProgram::from_v25_source(&korean, "사용.ddn").unwrap();
         let korean = DdnRunner::new(korean, DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(), &input(), &HashMap::new()).unwrap();
@@ -1412,6 +1430,7 @@ mod multilang_first_runtime_tests {
     fn multilang_first_runtime_analysis_stale_context_is_not_a_current_binding_or_profile() {
         use crate::source_analysis::*;
         let original = original(); let first = owner(&original); let other = owner(&original);
+        const SOURCE: &str = "#!日本語\n金額 := (金額=(100,1) 有理数, 税額=(10,1) 有理数) 合計する.\n";
         let request = || SourceAnalysisRequest { source_text: SOURCE.into(), path: "利用.ddn".into(),
             analysis_generation: 7, source_profile_identity: "v1-core-v25".into() };
         let analysis = analyze_source_with_first_callable_context(request(), first.compiler_context().clone());
@@ -1440,7 +1459,7 @@ mod r31_j1_runtime_tests{
         let profile=resolve_supported_source_profile(Some(ddonirang_lang::ddl::J1_SOURCE_PROFILE)).unwrap();
         let program=DdnProgram::from_supported_source_profile_with_mode(raw,"main.ddn",ParseMode::Strict,profile).unwrap();
         let result=DdnRunner::new(program,"実行").run_update(&ddonirang_core::NuriWorld::new(),&input(),&std::collections::HashMap::new()).unwrap();
-        assert_eq!(result.display_outputs.iter().map(|r|r.text.as_str()).collect::<Vec<_>>(),vec!["15/1","참","거짓"]);
+        assert_eq!(result.display_outputs.iter().map(|r|r.text.as_str()).collect::<Vec<_>>(),vec!["15/1","真","偽"]);
         assert!(DdnProgram::from_supported_source_profile_with_mode(raw,"main.ddn",ParseMode::Strict,SupportedSourceProfile::V1CoreV25).is_err());
         assert!(DdnProgram::from_supported_source_profile_with_mode("実行:手続き := {}.","main.ddn",ParseMode::Strict,profile).is_err());
         assert!(resolve_supported_source_profile(Some(" v1-core-v25-ja-base-r1 ")).is_err());
@@ -1452,8 +1471,8 @@ mod r31_j1_runtime_tests{
 fn numeric_rejection_keeps_original_utf8_span_in_run_summary() {
     use crate::runtime_surface::run_summary_from_supported_source_profile_diagnostic;
     for (source, expected) in [
-        ("값들:(나눔수)차림 := 차림[2.5, 4].\n(((값들) 합계) + 1) 보여주기.", (46, 66)),
-        ("값들:(나눔수)차림 := 차림[2.5, 4].\r\n(((값들) 합계) + 1) 보여주기.", (47, 67)),
+        ("값들:(나눔수)차림 := 차림[2.5, 4.0].\n(((값들) 합계) + 1) 보여주기.", (48, 68)),
+        ("값들:(나눔수)차림 := 차림[2.5, 4.0].\r\n(((값들) 합계) + 1) 보여주기.", (49, 69)),
         ("((() 무작위) < 1) 보여주기.", (2, 14)),
         ("값:바른수 := 0.5.", (17, 20)),
         ("값들 := 차림[1, 2]. 값들[0.5] 보여주기.", (31, 34)),

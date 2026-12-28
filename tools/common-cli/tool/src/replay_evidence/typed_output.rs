@@ -116,8 +116,11 @@ mod tests {
         assert_eq!(rows.len(),2);
         let a=rows[0].as_ref().unwrap();let b=rows[1].as_ref().unwrap();
         assert_ne!(a.type_bytes,b.type_bytes);
-        assert_eq!(a.value_bytes,b.value_bytes);
-        assert_eq!(output.display_outputs[0].text,output.display_outputs[1].text);
+        assert_ne!(a.value_bytes,b.value_bytes);
+        assert_eq!(output.display_outputs[0].text,"1");
+        assert_eq!(output.display_outputs[1].text,"1/1");
+        let number = |text:&str| text.strip_suffix("/1").unwrap_or(text).to_owned();
+        assert_eq!(number(&output.display_outputs[0].text),number(&output.display_outputs[1].text));
     }
 
     #[test]
@@ -126,7 +129,13 @@ mod tests {
         let a=output.result_emissions.rows[0].as_ref().unwrap();
         let b=output.result_emissions.rows[1].as_ref().unwrap();
         assert_eq!(a.type_bytes,b.type_bytes);assert_ne!(a.value_bytes,b.value_bytes);
-        assert_eq!(output.display_outputs[0].text,output.display_outputs[1].text);
+        let rounded = |text:&str| {
+            let (n,d)=text.split_once('/').unwrap();
+            let (n,d)=(n.parse::<u64>().unwrap(),d.parse::<u64>().unwrap());
+            (n*1_000_000+d/2)/d
+        };
+        assert_eq!(rounded(&output.display_outputs[0].text),1_000_000);
+        assert_eq!(rounded(&output.display_outputs[0].text),rounded(&output.display_outputs[1].text));
     }
 
     #[test]

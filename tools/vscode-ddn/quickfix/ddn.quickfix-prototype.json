@@ -18,8 +18,8 @@
       "position_hint": "diagnostic_end",
       "source_pack": "diag_fixit_json_schema_v1",
       "one_code_one_edit_shell": {
-        "before": "보임 {\n  값: x.\n.",
-        "after": "보임 {\n  값: x.\n}."
+        "before": "채비 {\n  값 := 1.\n.",
+        "after": "채비 {\n  값 := 1.\n}."
       }
     },
     {
@@ -31,8 +31,8 @@
       "position_hint": "diagnostic_end",
       "source_pack": "diag_fixit_coverage_v1",
       "one_code_one_edit_shell": {
-        "before": "살림.x <- (1 + 2.\n",
-        "after": "살림.x <- (1 + 2).\n"
+        "before": "x := 0.\nx <- (1 + 2.\n",
+        "after": "x := 0.\nx <- (1 + 2).\n"
       }
     }
   ]

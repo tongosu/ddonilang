@@ -16,8 +16,33 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             }
         }
     }
+    if code == "E_PARSE" && detail.starts_with("文の最後に半角のピリオド") {
+        return Some("文の最後に半角のピリオドを付けてください。例: 1 表示.");
+    }
+    if code == "E_PARSE" && detail.starts_with("値を表示するには「表示」") {
+        return Some("値を表示するには「表示」を使います。例: 1 表示.");
+    }
+    if code == "E_MULTILANG_FULLWIDTH_SYNTAX" {
+        if let Some(advice) = detail.strip_prefix("E_MULTILANG_FULLWIDTH_SYNTAX: ") {
+            if advice.starts_with("文字列は半角の二重引用符") {
+                return Some("文字列は半角の二重引用符で囲みます。例: \"こんにちは\" 表示.");
+            }
+            if advice.starts_with("全角の「") {
+                if let Some((hint, _)) = advice.split_once("に直してください。") {
+                    return Some(&advice[..hint.len() + "に直してください。".len()]);
+                }
+            }
+        }
+    }
+    if code == "E_J1_UNREGISTERED_SURFACE" && detail.contains("ブロックの名前を確認") {
+        return Some("ブロックの名前を確認してください。例: 準備 { 高さ:整数 := 1. }.");
+    }
     Some(match code {
         "E_PARSE" if message.contains("일본어 표시 명령을 쓰려면 원문 첫 줄에 #!日本語") => "日本語のソースは先頭に「#!日本語」と書き、日本語プロファイルで実行してください。",
+        "E_PARSE" if detail.starts_with("같은 지역 범위에 같은 이름을 중복 결속할 수 없습니다") =>
+            "同じ範囲に同じ名前がすでにあります。値を変えるときは「<-」を使います。例: 水 <- 4.",
+        "E_PARSE" if detail.starts_with("`数`という型はありません。") =>
+            "「数」という型はありません。「整数」か「有理数」を選んでください。",
         "E_PARSE" if message.contains("괄호 안 값 사이에 연산자·쉼표 또는 호출 조사가 필요합니다") => "括弧内の値と値の間には演算子、コンマ、または呼び出しの助詞が必要です。",
         "E_PARSE" if message.contains("핀 '") && message.contains("'을 찾을 수 없습니다") => "指定された引数名が見つかりません。呼び出す関数の宣言で引数名を確認してください。",
         "E_PARSE" if detail.starts_with("E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT:")
@@ -41,7 +66,11 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "対応する開き角括弧「[」のない「]」があります。前に「[」が抜けていないか確認してください。",
         "E_PARSE" if message.contains("문장 종결") =>
             "文がここで終わらず、別の語が続いています。この位置の前に抜けている記号や名前がないか確認してください。",
-        "E_PARSE" if message.contains("문자열이 닫히지") => "文字列を閉じる引用符がありません。",
+        "E_PARSE" if detail.starts_with("알 수 없는 문자: `×`") =>
+            "掛け算には半角の「*」を使ってください。",
+        "E_PARSE" if detail.starts_with("알 수 없는 문자: `“`") || detail.starts_with("알 수 없는 문자: `”`") =>
+            "文字列には半角の二重引用符（\"）を使ってください。",
+        "E_PARSE" if message.contains("문자열이 닫히지") => "文字列を閉じる引用符がありません。例: \"水\" 表示.",
         "E_PARSE" if detail == "표현식" || detail.starts_with("표현식 (") => "この位置には値か式が必要です。",
         "E_PARSE" if detail == "파라미터" || detail.starts_with("파라미터 (") =>
             "引数の書き方が正しくありません。括弧の中の式や、引数の区切りを確認してください。",
@@ -91,9 +120,13 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "旧式の実行方針ブロックは実行契約に置き換わりました。現在の実行環境の既定の実行契約を使用する場合に限り、このブロックを削除してください。",
         "E_V1_RESERVED_BLOCK_UNSUPPORTED" =>
             "この予約済みのブロック見出しは、現在の実行環境ではまだ使用できません。",
-        "E_CHECK_UNKNOWN_NAME" => "定義されていない名前です。名前の綴りと定義を確認してください。",
-        "E_STATIC_VALIDATION" if message.contains("정의되지 않은 이름입니다") =>
-            "定義されていない名前です。名前の綴りと定義を確認してください。",
+        "E_V25_IF_SURFACE" if detail.contains("중괄호") || detail.contains("조건문은") =>
+            "条件全体を丸かっこで囲んでください。例: (高さ <= 0)なら { 高さ <- 0. }.",
+        "E_CHECK_UNKNOWN_NAME" | "E_STATIC_VALIDATION" if message.contains("`<-`와 `->`") =>
+            "初めて使う名前に「<-」や「->」は使えません。最初の値は「:=」で決めてください。例: 高さ := 3.",
+        "E_CHECK_UNKNOWN_NAME" | "E_STATIC_VALIDATION" if message.contains("정의되지 않은 이름입니다") =>
+            "この名前が見つかりません。前に決めた名前と同じ文字か確かめてください。",
+        "E_CHECK_UNKNOWN_NAME" => "定義されていない名前です。例: 高さ := 1. 高さ 表示.",
         "E_RUNTIME_EXECUTION" if message.starts_with("정의되지 않은 변수: ") =>
             "定義されていない名前を参照しています。元の診断に示された名前の定義と使用できる範囲を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("E_RUNTIME_UNSUPPORTED_STMT:") && message.contains("끝 훅") =>
@@ -119,7 +152,7 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
         "E_RUNTIME_EXECUTION" if message.contains("0으로 나눌 수 없습니다") =>
             "0で割ることはできません。割る数が0になる条件を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("함수 '") && message.ends_with("'를 찾을 수 없습니다") =>
-            "呼び出した関数が見つかりません。関数名と、その定義を利用できるか確認してください。",
+            "呼び出した関数が見つかりません。関数名と引数を確認してください。例: (1, 1) 有理数 表示.",
         "E_RUNTIME_EXECUTION" if message.starts_with("실행할 문장이 없습니다") =>
             "実行する文がありません。定義したものを呼び出すか、表示する文を書いてください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("업데이트 함수 '") && message.ends_with("'를 찾을 수 없습니다") =>
@@ -163,8 +196,14 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "値を代入するときは「<-」を使います。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("이름을 처음 정하면 `:=`를, 이미 있는 이름에 값을 넣으면 `<-`를 씁니다") =>
             "名前を初めて定めるときは「:=」を、すでにある名前に値を代入するときは「<-」を使います。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("크거나 같은지 볼 때는 `>=`") =>
+            "以上かどうかを比べるには「>=」を使います。不等号を先に書いてください。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("작거나 같은지 볼 때는 `<=`") =>
+            "以下かどうかを比べるには「<=」を使います。不等号を先に書いてください。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("같은지 볼 때는 `==`") =>
             "等しいかどうかを調べるときは「==」を使います。",
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("처음 정할 때는") && message.contains(" = ") =>
+            "初めて使う名前に「=」は使えません。最初の値は「:=」で決めてください。例: 高さ := 3.",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("처음 정할 때는 `:=`") || message.contains("처음 정의할 때는 `:=`") =>
             "名前や定義を初めて定めるときは「:=」を使います。",
         "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("V25 정의에는 `:=`가 필요") =>
@@ -182,6 +221,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "約分した分子または分母が現在の上限を超えています。元の診断に示された上限を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("차림의 합계·평균에는 정확한 수 또는 같은 차원의 단위값을 넣어 주세요") =>
             "列の合計・平均には、正確な数または同じ次元の単位を持つ値を入れてください。",
+        "E_TYPE_MISMATCH" if message.contains("나눗셈의 답은 나누어떨어져도 나눔수입니다") =>
+            "割り算の結果は、割り切れても有理数です。分数をそのまま使うなら、名前の型を「有理数」にしてください。",
         "E_TYPE_MISMATCH" if message.starts_with("E_TYPE_MISMATCH: 수 종류의 정적 공급을 확정할 수 없습니다:") =>
             "数の型を実行前に確定できません。候補の値や呼び出す関数の引数の型を確認してください。自動変換はされません。",
         "E_RUNTIME_EXECUTION" if message.starts_with("범위의 처음과 끝에는 정수가 필요합니다") =>
@@ -195,6 +236,8 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "この旧式のヘッダーは使えません。現在のソース例に合わせてください。",
         "E_J1_HEADER_PROFILE_MISMATCH" =>
             "ソース先頭の言語指定と実行時のプロファイルが一致しません。日本語の例では先頭に「#!日本語」と書きます。",
+        "E_CHECK_TYPE_MISMATCH" if message.contains("연산자 +의 피연산자 형식이 맞지 않습니다: 글 + 수") =>
+            "文字列と数は「+」で足せません。別々に表示するなら、\"水\" 表示. と 3 表示. のように書きます。",
         "E_CHECK_TYPE_MISMATCH" | "E_RUNTIME_TYPE_MISMATCH" =>
             "値の型が合いません。元の診断に示された型と値を確認してください。",
         "E_PARSE_CALL_PIN_DUPLICATE" => "同じ引数に値が二つ指定されています。",
@@ -288,7 +331,7 @@ mod tests {
     fn name_repair_and_receiving_place_advice_each_have_their_own_text() {
         const CODE: &str = "E_V25_DEFINITION_MIGRATION_REQUIRED";
         let cases = [
-            (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 이름을 처음 정할 때는 `:=`를 씁니다. (1:1)\n물 = 10.\n^", "名前や定義を初めて定めるときは「:=」を使います。"),
+            (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 이름을 처음 정할 때는 `:=`를 씁니다. (1:1)\n물 = 10.\n^", "初めて使う名前に「=」は使えません。最初の値は「:=」で決めてください。例: 高さ := 3."),
             (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 값을 넣을 때는 `<-`를 씁니다. (1:9)\n물 := 1. 물 = 10.\n        ^", "値を代入するときは「<-」を使います。"),
             (CODE, "E_V25_DEFINITION_MIGRATION_REQUIRED: 이름을 처음 정하면 `:=`를, 이미 있는 이름에 값을 넣으면 `<-`를 씁니다. (1:9)\n물 보여주기. 물 = 10.\n        ^",
                 "名前を初めて定めるときは「:=」を、すでにある名前に値を代入するときは「<-」を使います。"),

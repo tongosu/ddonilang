@@ -473,16 +473,34 @@ impl LogicalInputSession {
     }
     /// Explicit fresh-run source binding, never a replay mismatch fallback.
     /// All caller-supplied contract fields except source_revision remain exact.
-    pub fn bind_source_for_fresh_run(source: &str, mut binding: LogicalInputBinding)
+    pub fn bind_source_for_fresh_run(source: &str, binding: LogicalInputBinding)
+        -> Result<LogicalInputBinding, String>
+    {
+        Self::bind_with_source_profile(source, binding, crate::ddn_runtime::SupportedSourceProfile::V1CoreV25)
+    }
+
+    pub(crate) fn bind_with_source_profile(
+        source: &str, mut binding: LogicalInputBinding,
+        profile: crate::ddn_runtime::SupportedSourceProfile,
+    )
         -> Result<LogicalInputBinding, String>
     {
         binding.source_revision = format!("sha256:{}", hex::encode(Sha256::digest(source.as_bytes())));
         // Same admission/ingress as execution; this creates no accepted madi.
-        Self::new(source, binding.clone())?;
+        Self::new_with_source_profile(source, binding.clone(), profile)?;
         Ok(binding)
     }
 
     pub fn new(source: &str, binding: LogicalInputBinding) -> Result<Self, String> {
+        Self::new_with_source_profile(source, binding, crate::ddn_runtime::SupportedSourceProfile::V1CoreV25)
+    }
+
+    // The input protocol and the source grammar have distinct identities.
+    pub(crate) fn new_with_source_profile(
+        source: &str,
+        binding: LogicalInputBinding,
+        profile: crate::ddn_runtime::SupportedSourceProfile,
+    ) -> Result<Self, String> {
         use ddonirang_core::Nuri;
         let empty = LogicalTape {
         binding: binding.clone(),
@@ -504,7 +522,10 @@ impl LogicalInputSession {
         ));
     }
     // Shared source ingress rejects BOM and retired source forms without JS lowering.
-    let mut program = crate::ddn_runtime::DdnProgram::from_v25_source(source, "logical-input.ddn")?;
+    let mut program = crate::ddn_runtime::DdnProgram::from_supported_source_profile_diagnostic(
+        source, "logical-input.ddn", crate::ddn_runtime::default_parse_mode(),
+        profile, crate::ddn_runtime::default_age_target(),
+    ).map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
     crate::runtime_surface::prepare_supported_source_for_execution_with_program(
         source, "logical-input.ddn", &program,
     ).map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))?;
@@ -1099,6 +1120,30 @@ pub fn replay_source(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_source_profile_first_calculation() {
+        use crate::ddn_runtime::SupportedSourceProfile;
+        for (source, profile) in [
+            ("#!日本語\n(3 + 4) 表示.\n", SupportedSourceProfile::V1CoreV25JaBaseR1),
+            ("(3 + 4) 보여주기.\n", SupportedSourceProfile::V1CoreV25),
+        ] {
+            let req = request(source, false);
+            let mut session = LogicalInputSession::new_with_source_profile(
+                source, req.binding.clone(), profile,
+            ).unwrap();
+            let result = session.step(&req.snapshots[0]).unwrap();
+            assert_eq!(result["output_display"]["texts"], serde_json::json!(["7"]));
+            if profile == SupportedSourceProfile::V1CoreV25JaBaseR1 {
+                assert!(LogicalInputSession::new(source, req.binding).is_err());
+            }
+        }
+        let source = "(3 + 4) 보여주기.\n";
+        let req = request(source, false);
+        assert!(LogicalInputSession::new_with_source_profile(
+            source, req.binding, SupportedSourceProfile::V1CoreV25JaBaseR1,
+        ).is_err());
+    }
+
     #[test]
     fn retained_logical_json_is_released_on_bounded_stack() {
         // Runner is thread-local (not Send), so construct it on its own normal

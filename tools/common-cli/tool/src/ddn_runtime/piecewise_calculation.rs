@@ -446,7 +446,7 @@ mod tests {
     }
     #[test] fn piecewise_application_location_higher_order_uses_actual_map_call(){
         let call="(자료, 계산) 바꾸기";
-        let source=format!("{FEE}\n(자료:(나눔수)차림, 계산:나눔수 --> 나눔수) 여러계산:(나눔수)차림:셈씨 := {{ 여러계산 <- {call}. }}.\n입력들 := [0,7]. 결과 := (자료=입력들, 계산=요금) 여러계산. 결과 보여주기.");
+        let source=format!("{FEE}\n(자료:(나눔수)차림, 계산:나눔수 --> 나눔수) 여러계산:(나눔수)차림:셈씨 := {{ 여러계산 <- {call}. }}.\n입력들 := [0.0,7.0]. 결과 := (자료=입력들, 계산=요금) 여러계산. 결과 보여주기.");
         let (code,message,span)=application_failure(&source).diagnostic_parts();
         assert_eq!(code,"E_RUNTIME_EXECUTION");
         assert_eq!(message,"조건별 계산: 입력이 정의역 밖입니다");

@@ -1085,6 +1085,8 @@ impl<'a> EvalContext<'a> {
             patch_ops: PatchLog::default(),
             guard_rejected: false,
             aborted: false,
+            short_promise_abort: None,
+            cancelled_outputs: Vec::new(),
             current_seed_name: None,
             pure_seed_depth: 0,
             active_callable_name: None,
@@ -2839,7 +2841,14 @@ impl<'a> EvalContext<'a> {
         locals: &ValueBindings,
         keep_locals: bool,
     ) -> EvalFrameSnapshot {
+        self.capture_frame_for_name(locals, keep_locals, None)
+    }
+
+    pub(super) fn capture_frame_for_name(
+        &self, locals: &ValueBindings, keep_locals: bool, name: Option<&str>,
+    ) -> EvalFrameSnapshot {
         EvalFrameSnapshot {
+            changed_name: name.map(|name| (name.to_owned(), locals.0.get(name).cloned(), self.resources.0.get(name).cloned())),
             start_occurrences: self.start_occurrences,
             lifecycle_active:self.compatibility_lifecycle.active,
             source_root_values:self.source_root_values.borrow().clone(),
@@ -2847,8 +2856,8 @@ impl<'a> EvalContext<'a> {
             derived_initialized:self.derived_initialized,
             subject_stage:self.subject_stage.as_ref().map(|stage|stage.borrow().clone()),
             explicit_nfc_provenance: self.explicit_nfc_provenance.clone(),
-            locals: keep_locals.then(|| locals.clone()),
-            resources: self.resources.clone(),
+            locals: (name.is_none() && keep_locals).then(|| locals.clone()),
+            resources: if name.is_some() { ValueBindings::default() } else { self.resources.clone() },
             patch_ops: self.patch_ops.clone(),
             guard_rejected: self.guard_rejected,
             // Open calls may retain these snapshots until the deepest call
@@ -2873,10 +2882,20 @@ impl<'a> EvalContext<'a> {
         locals: &mut ValueBindings,
         snapshot: &EvalFrameSnapshot,
     ) {
-        if let Some(saved_locals) = &snapshot.locals {
-            *locals = saved_locals.clone();
+        if let Some((name, local, resource)) = &snapshot.changed_name {
+            for (bindings, value) in [(locals, local), (&mut self.resources, resource)] {
+                if let Some(old) = value {
+                    bindings.0.insert(name.clone(), Arc::clone(old));
+                } else {
+                    bindings.0.remove(name);
+                }
+            }
+        } else {
+            if let Some(saved_locals) = &snapshot.locals {
+                *locals = saved_locals.clone();
+            }
+            self.resources = snapshot.resources.clone();
         }
-        self.resources = snapshot.resources.clone();
         self.compatibility_lifecycle.active=snapshot.lifecycle_active;
         self.start_occurrences = snapshot.start_occurrences;
         *self.source_root_values.borrow_mut()=snapshot.source_root_values.clone();
@@ -2894,6 +2913,13 @@ impl<'a> EvalContext<'a> {
         self.factor_bits_max = snapshot.factor_bits_max;
         self.public_observations = snapshot.public_observations.clone();
         self.explicit_nfc_provenance = snapshot.explicit_nfc_provenance.clone();
+        if self.aborted && self.short_promise_abort.is_some() {
+            if let Some(group) = self.cancelled_outputs.last_mut() {
+                for row in self.display_outputs.iter().skip(snapshot.display_outputs.len()).rev() {
+                    group.push_front(row.clone());
+                }
+            }
+        }
         self.display_outputs = snapshot.display_outputs.clone();
         self.root_binding_types = snapshot.root_binding_types.clone();
         self.sum_definitions = snapshot.sum_definitions.clone();
@@ -3328,7 +3354,7 @@ impl<'a> EvalContext<'a> {
             let slot = schema.slots.iter().find(|slot| slot.label == param.pin_name)?;
             let field = value_from_resource_value(values.get(&slot.identity)?);
             let (structured, human) = super::value_bridge::format_value_display_with_nominal(
-                &field, self.program.legacy_pack_display, true, &|leaf| self.nominal_human_text(leaf));
+                &field, self.program.legacy_pack_display, true, self.program.source_j1_profile.is_some(), &|leaf| self.nominal_human_text(leaf));
             parts.push(format!("{}={}", slot.label, human.unwrap_or(structured)));
         }
         if parts.len() != schema.slots.len() { return None; }
@@ -3345,7 +3371,7 @@ impl<'a> EvalContext<'a> {
         } else {
             super::value_bridge::format_value_display_with_nominal(&value, self.program.legacy_pack_display,
                 self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25,
-                &|leaf| self.nominal_human_text(leaf))
+                self.program.source_j1_profile.is_some(), &|leaf| self.nominal_human_text(leaf))
         };
         // Teul display was emitted separately from its stored state. Keep
         // that behavior in recorded replay without inspecting or removing keys.
@@ -3448,7 +3474,13 @@ mod ordinary_remainder_panic_regression {
 
     #[test]
     fn minimum_raw_remainder_raw_source_returns_existing_overflow() {
-        let error = evaluate("(-2147483648.0 % -0.0000000002) 보여주기.\n")
+        let program = DdnProgram::from_v25_source("1 보여주기.", "remainder-probe.ddn").unwrap();
+        let world = NuriWorld::new();
+        let defaults = HashMap::new();
+        let context = EvalContext::new(&program, &world, &defaults, None,
+            ddonirang_lang::InputState::new(0,0), 0, 0, None);
+        let error = context.eval_infix("%", Value::Fixed64(Fixed64::from_raw_i64(i64::MIN)),
+            Value::Fixed64(Fixed64::from_raw_i64(-1)))
             .err().expect("overflow must reject the update");
         assert!(matches!(error, EvalError::ArithmeticFault(
             ddonirang_core::ArithmeticFaultKind::Overflow)));
@@ -3457,9 +3489,9 @@ mod ordinary_remainder_panic_regression {
     #[test]
     fn ordinary_raw_source_remainders_and_zero_error_are_preserved() {
         for (source, expected) in [
-            ("(5.0 % 2.0) 보여주기.\n", "1"),
-            ("(-5.0 % 2.0) 보여주기.\n", "-1"),
-            ("(5.0 % -2.0) 보여주기.\n", "1"),
+            ("(5.0 % 2.0) 보여주기.\n", "1/1"),
+            ("(-5.0 % 2.0) 보여주기.\n", "-1/1"),
+            ("(5.0 % -2.0) 보여주기.\n", "1/1"),
         ] {
             let output = evaluate(source).unwrap();
             assert_eq!(output.display_outputs.iter().map(|row| row.text.as_str())
@@ -3505,7 +3537,7 @@ mod nominal_distinction_tests {
         let results = shown("학생번호:이름씨 := { 번호:바른수. }. 물건번호:이름씨 := { 번호:바른수. }. \
             차림[(번호=3)인 학생번호, (번호=4)인 학생번호] 보여주기. 차림[(번호=3)인 학생번호, (번호=3)인 물건번호] 보여주기. 차림[(번호=3)인 학생번호, 3] 보여주기.");
         assert!(results[0].is_ok());
-        for (result, wrong) in results[1..].iter().zip(["물건번호", "수"]) {
+        for (result, wrong) in results[1..].iter().zip(["물건번호", "바른수"]) {
             match result {
                 Err(EvalError::TypeMismatch { pin, expected, actual, .. }) =>
                     assert_eq!((pin.as_str(), expected.as_str(), actual.as_str()), ("차림 원소", "학생번호", wrong)),

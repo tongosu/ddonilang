@@ -3793,6 +3793,27 @@ impl Projection<'_> {
         Ok(())
     }
 
+    // An explicit element kind is a boundary, not a request to widen
+    // integer literals or scalar assignments into fractions.
+    fn check_declared_list_element(&self, kind: &TypeRef, item: &Shape, site: NodeId) -> Result<(), String> {
+        if self.program.source_epoch != ddonirang_lang::SourceEpoch::V25
+            || NumericKind::from_type(kind) != Some(NumericKind::Rational) {
+            return Ok(());
+        }
+        if let Shape::Numeric(variable) = item {
+            let integer = self.graph.explicit_kind(*variable) == Some(NumericKind::Integer)
+                || (self.graph.explicit_kind(*variable).is_none()
+                    && self.graph.components[self.graph.root(*variable)].preference == DefaultPreference::Integer
+                    && !self.holds_fraction(*variable)
+                    && self.literal_sites.values().any(|literal| literal.0 == variable.0));
+            if integer {
+                return Err(self.located_type_failure(site,
+                    "나눔수 차림에는 바른수를 그대로 담을 수 없습니다. 나눔수로 바꾸어 넣으세요"));
+            }
+        }
+        Ok(())
+    }
+
     fn same_shape(&mut self, left: &Shape, right: &Shape, site: NodeId) -> Result<(), String> {
         let selected=|shape:&Shape|matches!(shape,Shape::SelectionCandidates(_)|Shape::DeferredSelection{..});
         if let Some((role,owner))=self.supplied(left) {
@@ -3826,6 +3847,7 @@ impl Projection<'_> {
             if ddonirang_lang::stdlib::canonicalize_type_alias(name)=="차림" && args.len()==1 {
                 if let Some(items)=self.source_selections(right,None,&mut BTreeSet::new()) {
                     for item in items {
+                        self.check_declared_list_element(&args[0], &item, site)?;
                         let expected=self.declared(&args[0],site)?;
                         self.same_shape(&expected,&item,site)?;
                     }
@@ -3903,6 +3925,7 @@ impl Projection<'_> {
             (Shape::Declared(TypeRef::Applied{name,args}),Shape::Collection(items))
                 if ddonirang_lang::stdlib::canonicalize_type_alias(name)=="차림" && args.len()==1 => {
                 for item in items.iter() {
+                    self.check_declared_list_element(&args[0], &item, site)?;
                     let expected=self.declared(&args[0],site)?;
                     self.same_shape(&expected,item,site)?;
                 }
@@ -6390,6 +6413,18 @@ impl Projection<'_> {
                 let (held, at) = (scope.get(name).cloned(), self.write_place(value, callable));
                 self.note_named_write(name, value, &actual, held.as_ref(), true, at);
             }
+            let collection = match &target.kind {
+                ExprKind::SelectionPlace { target, .. } => Some(target.as_ref()),
+                ExprKind::MultiAxisSelection(selection) if selection.selectors.len() == 1 => Some(&*selection.target),
+                _ => None,
+            };
+            if let Some(Shape::Declared(TypeRef::Applied { name, args })) =
+                collection.and_then(|list| self.shapes.get(&list.id))
+            {
+                if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "차림" && args.len() == 1 {
+                    self.check_declared_list_element(&args[0], &actual, value.id)?;
+                }
+            }
             // The existing non-scalar place owner still checks
             // writes. Unknown grants no numeric saved descriptor.
             if !matches!(expected,Shape::Unknown(_)) {
@@ -6566,17 +6601,36 @@ impl Projection<'_> {
                         nested.insert("그것".into(), (owner, shape));
                     }
                     ddonirang_lang::TryMode::Recovery { cause_span } => {
-                        let Shape::Declared(TypeRef::Applied { name, args }) = &shape else {
-                            return Err(self.failure(action.id, "해보고 안되면에는 맺음 씨의 값이 필요합니다"));
-                        };
-                        let (_, failure) = ddonirang_lang::sum_owner::resolve_result_type_arguments(name, args)
-                            .map_err(|_| self.failure(action.id, "해보고 안되면에는 맺음 씨의 값이 필요합니다"))?;
-                        if cause_span.is_some() {
-                            let default_failure = TypeRef::Named("글".into());
-                            let cause = self.declared(failure.unwrap_or(&default_failure), *id)?;
+                        let movement = matches!(&action.kind, ExprKind::Call { func, .. }
+                            if !scope.contains_key(func) && self.callables.get(func).is_some_and(|seeds|
+                                matches!(seeds.as_slice(), [seed] if seed.seed_kind == ddonirang_lang::SeedKind::Umjikssi && seed.result_type.is_none())));
+                        let promised = matches!(&action.kind, ExprKind::Call { func, .. }
+                            if !scope.contains_key(func) && self.callables.get(func).is_some_and(|seeds|
+                                matches!(seeds.as_slice(), [seed] if seed.body.as_ref().is_some_and(|body|
+                                    body.stmts.iter().any(|stmt| matches!(stmt, Stmt::Contract { id, .. }
+                                        if self.program.origin.short_promise(*id).is_some()))))));
+                        if movement || promised {
+                            if !movement && !matches!(&shape, Shape::Declared(TypeRef::Applied { name, args })
+                                if ddonirang_lang::sum_owner::resolve_result_type_arguments(name, args).is_ok())
+                            {
+                                return Err(self.failure(action.id, "안되면에는 맺음 씨의 값이나 움직씨 호출이 필요합니다"));
+                            }
                             self.lexical_locals.insert(owner);
                             self.branch_previous_sources.entry((*id, "까닭".into())).or_default().push(scope.get("까닭").cloned());
-                            nested.insert("까닭".into(), (owner, cause));
+                            nested.insert("까닭".into(), (owner, Shape::Unknown(*id)));
+                        } else {
+                            let Shape::Declared(TypeRef::Applied { name, args }) = &shape else {
+                                return Err(self.failure(action.id, "안되면에는 맺음 씨의 값이나 움직씨 호출이 필요합니다"));
+                            };
+                            let (_, failure) = ddonirang_lang::sum_owner::resolve_result_type_arguments(name, args)
+                                .map_err(|_| self.failure(action.id, "안되면에는 맺음 씨의 값이나 움직씨 호출이 필요합니다"))?;
+                            if cause_span.is_some() {
+                                let default_failure = TypeRef::Named("글".into());
+                                let cause = self.declared(failure.unwrap_or(&default_failure), *id)?;
+                                self.lexical_locals.insert(owner);
+                                self.branch_previous_sources.entry((*id, "까닭".into())).or_default().push(scope.get("까닭").cloned());
+                                nested.insert("까닭".into(), (owner, cause));
+                            }
                         }
                     }
                 }
@@ -7052,10 +7106,17 @@ mod tests {
 
     #[test]
     fn collection_pin_source_owner_through_alias_issues_literal_kind() {
-        let (_,plan)=projection("(자료:(나눔수)차림) 소비:나눔수:셈씨 := { 소비 <- 0. }. 입력들 <- [0,3,4,6]. 사본 <- 입력들. 결과 <- (자료=사본) 소비.").unwrap();
-        // Four authored list elements and the callable's declared result.
-        assert_eq!(plan.literals.len(),5);
-        assert!(plan.literals.values().all(|kind|*kind==NumericKind::Rational));
+        let (program,plan)=projection("(자료:(나눔수)차림) 소비:나눔수:셈씨 := { 소비 <- 0.0. }. 입력들 := 차림[0.0,3.0,4.0,6.0]. 사본 := 입력들. 결과 := (자료=사본) 소비.").unwrap();
+        // Preserve the declared rational element kind through the alias.
+        let input = program.root_stmts.iter().find_map(|stmt| match stmt {
+            Stmt::Definition { name, value, .. } if name == "입력들" => Some(value),
+            _ => None,
+        }).expect("input list");
+        let ExprKind::CollectionConstructor { elements } = &input.kind else { panic!("list") };
+        assert_eq!(elements.len(), 4);
+        for element in elements {
+            assert_eq!(plan.position_types[&element.id], RecordFieldType::Named { name: "나눔수".into() });
+        }
     }
 
     #[test]

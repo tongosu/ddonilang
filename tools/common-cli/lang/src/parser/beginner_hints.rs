@@ -38,6 +38,12 @@ impl Parser {
             return ParseError { span: error.span, message: "조건 뒤에 `이면`이 필요한지 확인하세요. 예: `(값 > 0)이면 { 값 보여주기. }.`".to_string() };
         }
         let before = |count: usize| index.checked_sub(count).map(|at| &self.tokens[at]);
+        if token.kind == TokenKind::Equals
+            && (error.message == ")" || error.message.contains("여기의 `=`를 `==`로 바꾸세요")) {
+            if let Some(error) = self.reversed_condition_operator(index) {
+                return error;
+            }
+        }
         let message = match error.message.as_str() {
             "명시 꼴바꿈" if before(1).is_some_and(|token| token.kind == TokenKind::LBrace)
                 && before(2).is_some_and(|token| token.raw == "도움말") => Some(crate::help_block::PLACE.to_string()),
@@ -293,6 +299,30 @@ mod tests {
         }
         let error = parse_v25(&format!("{head}(없는것(3)) 보여주기."), "own.ddn").unwrap_err();
         assert!(error.message.contains("((0 - 3) 절댓값)"), "{}", error.message);
+    }
+
+    #[test]
+    fn reversed_comparisons_point_to_both_marks() {
+        for source in [
+            "(주문 => 8)이면 { 1 보여주기. }.",
+            "(주문 =< 8)이면 { 1 보여주기. }.",
+            "(주문 + 1 => 8)이면 { 1 보여주기. }.",
+            "(줄[1] => 8)이면 { 1 보여주기. }.",
+            "(주문 > 1 그리고 주문 => 8)이면 { 1 보여주기. }.",
+            "(8 => 주문)이면 { 1 보여주기. }.",
+            "(주문 => 8)이 될때 { 1 보여주기. }.",
+            "{ 주문 => 9 }인 동안 { 주문 <- 0. }.",
+        ] {
+            let error = parse_v25(source, "compare.ddn").unwrap_err();
+            let given = &source[error.span.start..error.span.end];
+            let expected = if source.contains("=<") { "<=" } else { ">=" };
+            assert_eq!(given, if expected == "<=" { "=<" } else { "=>" }, "{source}");
+            assert!(error.message.contains(expected), "{source}: {}", error.message);
+        }
+        for source in ["(주문 = 8)이면 { 1 보여주기. }.", "(주문 = > 8)이면 { 1 보여주기. }."] {
+            let error = parse_v25(source, "compare.ddn").unwrap_err();
+            assert!(!error.message.contains("부등호를 먼저"), "{source}");
+        }
     }
 
     #[test]

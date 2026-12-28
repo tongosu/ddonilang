@@ -738,7 +738,7 @@ function drawCommittedSideGraphs(ctx, width, height, model, payload) {
     ctx.beginPath(); ctx.moveTo(42, top + 28); ctx.lineTo(42, bottom); ctx.lineTo(width - 18, bottom); ctx.stroke();
     ctx.fillStyle = "#64748b";
     ctx.fillText(formatNumber(maxY), 2, top + 30); ctx.fillText(formatNumber(minY), 2, bottom);
-    ctx.fillText(`${formatNumber(minT)} → ${formatNumber(maxT)} ${canvasText("마디","steps","マディ")}`, 42, bottom + 14);
+    ctx.fillText(`${formatNumber(minT)} → ${formatNumber(maxT)} ${canvasText("마디","steps","ステップ")}`, 42, bottom + 14);
     keys.forEach((key, index) => {
       ctx.strokeStyle = colors[index]; ctx.fillStyle = colors[index]; ctx.lineWidth = 2;
       ctx.fillText(key, 100 + index * 135, top + 14);

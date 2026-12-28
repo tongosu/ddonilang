@@ -120,7 +120,19 @@ fn scan(program:&CanonProgram,body:Option<&Body>,root:&[Stmt],params:&[ParamPin]
                 jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(body));},
             Stmt::Repeat{body,..}|Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock{body,..} | Stmt::LifecycleBlock{body,..}|Stmt::ForEach{body,..}|Stmt::Quantifier{body,..}|Stmt::Hook{body,..}=>{
                 jobs.push(Job::Body(body));if let Stmt::ForEach{iterable,..}=stmt {jobs.push(Job::Expr(iterable,false));}},
-            Stmt::Contract{condition,then_body,else_body,..}=>{effects.conditions.push((condition.span,false));effects.promises.push(condition.span);jobs.push(Job::Expr(condition,false));jobs.push(Job::Body(else_body));if let Some(body)=then_body {jobs.push(Job::Body(body));}},
+            Stmt::Contract { id, condition, then_body, else_body, .. } => {
+                effects.conditions.push((condition.span, false));
+                effects.promises.push(condition.span);
+                jobs.push(Job::Expr(condition, false));
+                if program.origin.short_promise(*id).is_some() {
+                    if let [Stmt::Expr { expr, .. }] = else_body.stmts.as_slice() {
+                        effects.conditions.push((expr.span, false));
+                        effects.promises.push(expr.span);
+                    }
+                }
+                jobs.push(Job::Body(else_body));
+                if let Some(body) = then_body { jobs.push(Job::Body(body)); }
+            },
             Stmt::SumMatch{subject,arms,default_body,..}=>{
                 let qualified=transient(subject,&transient_values,program);
                 jobs.push(Job::Expr(subject,false));
@@ -366,7 +378,10 @@ pub(crate) fn validate(program:&mut CanonProgram)->Result<(),ParseError>{
                 .filter(|candidates|!candidates.is_empty())
                 .unwrap_or_else(||program.items.iter().filter_map(|TopLevelItem::SeedDef(target)|
                     (!target.seed_kind.is_schema()&&target.callable_surface_names().contains(name)).then_some(target.id)).collect());
-            if candidates.is_empty()||!candidates.iter().all(|target|draws.contains(target)){continue;}
+            let direct = candidates.is_empty() && matches!(name.as_str(), "무작위" | "무작위정수" | "무작위선택");
+            if !direct && (candidates.is_empty() || !candidates.iter().all(|target| draws.contains(target))) {
+                continue;
+            }
             if drawn.is_none_or(|(first,_)|span.start<first.start){drawn=Some((*span,name.as_str()));}
         }
     }

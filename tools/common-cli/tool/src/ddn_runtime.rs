@@ -874,27 +874,68 @@ impl PatchLog {
 // Binding payloads are immutable. Snapshots share their values while
 // replacement and removal change only the owning map.
 #[derive(Clone, Debug, Default)]
-struct ValueBindings(HashMap<String, Arc<Value>>);
+struct ValueBindings(HashMap<String, Arc<Value>>, Vec<HashMap<String, Option<Arc<Value>>>>);
 
 impl ValueBindings {
+    fn begin_changes(&mut self) {
+        self.1.push(HashMap::new());
+    }
+
+    fn record_change(&mut self, name: &str) {
+        if let Some(changes) = self.1.last_mut() {
+            if !changes.contains_key(name) {
+                changes.insert(name.to_owned(), self.0.get(name).cloned());
+            }
+        }
+    }
+
+    fn finish_changes(&mut self, undo: bool) {
+        let changes = self.1.pop().expect("a change boundary must be open");
+        if undo {
+            for (name, old) in changes {
+                if let Some(value) = old { self.0.insert(name, value); }
+                else { self.0.remove(&name); }
+            }
+        } else if let Some(parent) = self.1.last_mut() {
+            for (name, old) in changes {
+                parent.entry(name).or_insert(old);
+            }
+        }
+    }
+
     fn get(&self, name: &str) -> Option<&Value> { self.0.get(name).map(Arc::as_ref) }
     fn contains_key(&self, name: &str) -> bool { self.0.contains_key(name) }
     fn insert(&mut self, name: String, value: Value) {
+        self.record_change(&name);
         self.0.insert(name, Arc::new(value));
     }
     fn replace(&mut self, name: String, value: Value) -> Option<Value> {
+        self.record_change(&name);
         self.0.insert(name, Arc::new(value)).map(Arc::unwrap_or_clone)
     }
     fn remove(&mut self, name: &str) -> Option<Value> {
+        self.record_change(name);
         self.0.remove(name).map(Arc::unwrap_or_clone)
     }
-    fn discard(&mut self, name: &str) { self.0.remove(name); }
+    fn discard(&mut self, name: &str) {
+        self.record_change(name);
+        self.0.remove(name);
+    }
     fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
         self.0.iter().map(|(name, value)| (name, value.as_ref()))
     }
     fn keys(&self) -> impl Iterator<Item = &String> { self.0.keys() }
     fn retain(&mut self, mut keep: impl FnMut(&String, &Value) -> bool) {
-        self.0.retain(|name, value| keep(name, value.as_ref()));
+        let mut changes = self.1.last_mut();
+        self.0.retain(|name, value| {
+            let kept = keep(name, value.as_ref());
+            if !kept {
+                if let Some(changes) = changes.as_deref_mut() {
+                    changes.entry(name.clone()).or_insert_with(|| Some(Arc::clone(value)));
+                }
+            }
+            kept
+        });
     }
     #[cfg(test)]
     fn len(&self) -> usize { self.0.len() }
@@ -906,7 +947,7 @@ impl ValueBindings {
 
 impl From<HashMap<String, Value>> for ValueBindings {
     fn from(values: HashMap<String, Value>) -> Self {
-        Self(values.into_iter().map(|(name, value)| (name, Arc::new(value))).collect())
+        Self(values.into_iter().map(|(name, value)| (name, Arc::new(value))).collect(), Vec::new())
     }
 }
 
@@ -941,6 +982,8 @@ struct EvalContext<'a> {
     patch_ops: PatchLog,
     guard_rejected: bool,
     aborted: bool,
+    short_promise_abort: Option<Value>,
+    cancelled_outputs: Vec<std::collections::VecDeque<crate::output_display::CapturedOutput>>,
     current_seed_name: Option<String>,
     // Actual invocation owners, including pure callers hidden by nested calls.
     pure_seed_depth: usize,
@@ -1103,6 +1146,7 @@ fn restore_local_binding(locals: &mut ValueBindings, name: &str, previous: Optio
 
 #[derive(Clone)]
 struct EvalFrameSnapshot {
+    changed_name: Option<(String, Option<Arc<Value>>, Option<Arc<Value>>)>,
     start_occurrences: Option<u64>,
     lifecycle_active: (Option<usize>,Option<usize>),
     source_root_values:BTreeMap<NodeId,Value>,
@@ -1209,7 +1253,11 @@ fn collection_element_type_label(value: &Value) -> String {
 
 fn collection_element_type_key(value: &Value) -> String {
     // RD-130 gives authored relation roles a shared collection element kind.
-    if matches!(value, Value::BogaeRelation(_)) {
+    if matches!(value, Value::Rational(_) | Value::ExactNumber(_)) {
+        // Exact numeric values share the integer element category. The source
+        // planner still checks explicit element declarations separately.
+        "수".to_owned()
+    } else if matches!(value, Value::BogaeRelation(_)) {
         "보개관계값".to_owned()
     } else if let Value::NominalValueV1(value) = value {
         format!("{NOMINAL_ELEMENT_KEY}{}", value.name_type_identity().iter().map(|byte| format!("{byte:02x}")).collect::<String>())

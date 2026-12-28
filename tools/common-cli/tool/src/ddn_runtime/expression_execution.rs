@@ -5819,7 +5819,10 @@ impl<'a> EvalContext<'a> {
     }
 
     fn encode_rollback_frame(&self, snapshot: &EvalFrameSnapshot, local_binding_floor: Option<usize>) -> Result<SealedRollbackFrame, SnapshotFailure> {
-        if !snapshot.explicit_nfc_provenance.is_empty()
+        // A one-name frame cannot reconstruct the remaining resources in a fresh context.
+        if snapshot.changed_name.is_some() || !snapshot.resources.1.is_empty()
+            || snapshot.locals.as_ref().is_some_and(|locals| !locals.1.is_empty())
+            || !snapshot.explicit_nfc_provenance.is_empty()
             || !static_sum_definitions_match(self.program, &snapshot.sum_definitions)
         {
             return Err(SnapshotFailure::UnsupportedDurability);
@@ -6373,6 +6376,24 @@ impl<'a> EvalContext<'a> {
                 self.finish_expression_evaluation(expression, answer)
             };
 
+            // A short promise already owns the failure. Do not consume its
+            // placeholder as an operand or evaluate the remaining operands.
+            if self.aborted && self.short_promise_abort.is_some() {
+                self.completed_storage_producer = None;
+                while let Some(frame) = pending.pop() {
+                    match frame {
+                        PendingExpression::PipeStage { flow_slot, .. } => self.flow_stack.truncate(flow_slot),
+                        PendingExpression::ValueBody { expression, mode, jobs, request } => {
+                            input = ExpressionInput::ValueBody {
+                                expression, mode, jobs, input: Some((request, Ok(Value::None))),
+                            };
+                            continue 'evaluate;
+                        }
+                        _ => {}
+                    }
+                }
+                return ExpressionStep::Complete(Ok(Value::None));
+            }
             while let Some(frame) = pending.pop() {
                 let mut storage_override = None;
                 let (expression, answer) = match frame {
@@ -7934,7 +7955,7 @@ mod expression_run_tests {
 
     #[test]
     fn paused_rollback_keeps_caller_integer_roles_across_failed_child_call() {
-        let source = "(값:바른수) 시도값:(바른수,글)맺음:셈씨 := { 기존:셈수 := 7 셈수로. 지역:바른수 := 값 + 1. 시도값 <- (바른수,글)맺음.$안됨(까닭=\"실패\"). }. 실행:움직씨 := { 기존:바른수 := 7. 근사:셈수 := 7 셈수로. 기존 <- ((값=기존) 시도값) 해보고 안되면 그대로둠. 기존 보여주기. 근사 보여주기. }.";
+        let source = "(값:바른수) 시도값:(바른수,글)맺음:셈씨 := { 기존:셈수 := 7 셈수로. 지역:바른수 := 값 + 1. 시도값 <- (바른수,글)맺음.$안됨(까닭=\"실패\"). }. 실행:움직씨 := { 기존:바른수 := 7. 근사:셈수 := 7 셈수로. 기존 <- ((값=기존) 시도값) 안되면 그대로둠. 기존 보여주기. 근사 보여주기. }.";
         let program = DdnProgram::from_v25_source(source, "rollback-local-roles.ddn").unwrap();
         let seed = program.functions.get("실행").unwrap();
         let world = NuriWorld::default();
@@ -8230,13 +8251,13 @@ mod expression_run_tests {
                 차림값:값 := 차림[정확, (() 잠깐)].
                 중첩:값 := 차림[차림[정확,9], 차림[9,정확]].
                 넓은:값 := 7 셈수로.
-                넓은 <- ((바른수,글)맺음.$잘됨(값=7)) 해보고 안되면 그대로둠.
-                넓은 <- ((바른수,글)맺음.$안됨(까닭="실패")) 해보고 안되면 그대로둠.
+                넓은 <- ((바른수,글)맺음.$잘됨(값=7)) 안되면 그대로둠.
+                넓은 <- ((바른수,글)맺음.$안됨(까닭="실패")) 안되면 그대로둠.
                 사본:값 := 넓은.
                 맺은:값 := (값,글)맺음.$잘됨(값=정확).
                 넓은맺음:값 := 7 셈수로.
-                넓은맺음 <- ((값,글)맺음.$잘됨(값=정확)) 해보고 안되면 그대로둠.
-                넓은맺음 <- ((값,글)맺음.$안됨(까닭="실패")) 해보고 안되면 그대로둠.
+                넓은맺음 <- ((값,글)맺음.$잘됨(값=정확)) 안되면 그대로둠.
+                넓은맺음 <- ((값,글)맺음.$안됨(까닭="실패")) 안되면 그대로둠.
                 갈래:포장씨 := 포장씨.$값(앞=정확, 뒤=(() 잠깐)).
                 자료:포장기록 := (앞=정확, 뒤=(() 잠깐)) 포장기록.
                 꾸러미:값 := (앞:정확, 뒤:(() 잠깐)).
@@ -10392,11 +10413,15 @@ mod expression_run_tests {
     fn paused_branch_unwind_and_value_tail_keep_source_integer_roles() {
         let source = r#"(대상:바른수) 실패값:(바른수,글)맺음:셈씨 := { 실패값 <- (바른수,글)맺음.$안됨(까닭="실패"). }.
             선택씨:고름씨 := { $값(받은값:글). }.
-            실행:움직씨 := { 까닭:바른수 := 99. ((대상=3) 실패값) 해보고 안되면 까닭에 따라 { 까닭 보여주기. }. 까닭 보여주기.
+            실행:움직씨 := { 바깥값:바른수 := 99. ((대상=3) 실패값) 안되면 { 까닭 보여주기. }. 바깥값 보여주기.
                 선택씨.$값(받은값="갈래") 에 따라 { 선택씨.$값(받은값)이면 { 받은값 보여주기. }. }.
                 그것:바른수 := 7. (9 셈수로) 해보고: { 그것 보여주기. }. 그것 보여주기.
                 (참)이면 { 그것:셈수 := 7 셈수로. 9 해보고: { 그것 보여주기. }. 그것 보여주기. }.
                 ({ (참)이면 { 11. }. 12. }한것) 보여주기. }."#;
+        // A bound pattern may not capture an existing outer name in V25.
+        let shadowed = source.replace("바깥값", "받은값");
+        let rejected = DdnProgram::from_v25_source(&shadowed, "shadowed.ddn").err().unwrap();
+        assert!(rejected.contains("E_SUM_MATCH_BINDER_CAPTURE"), "{rejected}");
         let program = DdnProgram::from_v25_source(source, "branch-value-tail-roles.ddn").unwrap();
         let seed = program.functions.get("실행").unwrap();
         let world = NuriWorld::default();
@@ -10437,7 +10462,7 @@ mod expression_run_tests {
                     let view = PausedViewSource { program: Some(&program), ..PausedViewSource::default() };
                     for (frame, positions) in frames.iter().zip(&roles) {
                         for (key, value) in frame {
-                            if key.contains("/rollback/pattern/") && positions.contains_key(key) { checked.insert("pattern"); }
+                            assert!(!key.contains("/rollback/pattern/"), "fresh pattern binding has no previous value");
                             if key.ends_with("/rollback/try") {
                                 if positions.contains_key(key) { checked.insert("prior-probe"); }
                                 if matches!(view.restore(value).unwrap(), Value::Binary64(_)) {
@@ -10469,7 +10494,7 @@ mod expression_run_tests {
                 _ => panic!("unexpected branch progress"),
             }
         }
-        assert_eq!(checked, std::collections::BTreeSet::from(["pattern", "prior-probe", "approx-probe", "active-probe", "last"]));
+        assert_eq!(checked, std::collections::BTreeSet::from(["prior-probe", "approx-probe", "active-probe", "last"]));
         assert_eq!(result, Some(expected));
         assert_eq!(context.work_cost.borrow().receipt(), direct.work_cost.borrow().receipt());
         let outputs = context.display_outputs.iter().map(|row| row.structured.text.as_str()).collect::<Vec<_>>();

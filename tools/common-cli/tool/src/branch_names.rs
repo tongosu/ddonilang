@@ -916,6 +916,8 @@ fn bound_bodies(statement: &Stmt) -> Vec<(&Body, Names)> {
     match statement {
         Stmt::ForEach { item, body, .. } => vec![(body, Names::from([item.clone()]))],
         Stmt::Quantifier { variable, body, .. } => vec![(body, Names::from([variable.clone()]))],
+        Stmt::Try { body, mode: ddonirang_lang::TryMode::Recovery { cause_span: Some(_) }, .. } =>
+            vec![(body, Names::from(["까닭".to_owned()]))],
         Stmt::SumMatch { arms, default_body, .. } => arms.iter()
             .map(|arm| (&arm.body, arm.binder.iter().map(|binder| binder.pin.clone()).collect()))
             .chain(default_body.iter().map(|body| (body, Names::new())))
@@ -1054,6 +1056,10 @@ impl<'m> Mentions<'m> {
                 }
                 self.joined = after;
                 self.body(&else_body.stmts);
+            }
+            Stmt::Try { action, mode: ddonirang_lang::TryMode::Recovery { cause_span: Some(_) }, body, .. } => {
+                self.expr(action);
+                self.inside(Names::from(["까닭".to_owned()]), |found| found.body(&body.stmts));
             }
             Stmt::Try { action: value, body, .. } | Stmt::While { condition: value, body, .. }
             | Stmt::Guard { condition: value, body, .. } | Stmt::HookWhenBecomes { condition: value, body, .. }

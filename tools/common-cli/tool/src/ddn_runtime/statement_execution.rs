@@ -306,6 +306,7 @@ impl<'body> StatementSource<'body> {
 struct BodyCursor<'body> {
     statements: &'body [Stmt],
     position: StatementPosition,
+    change_depth: Option<(usize, usize)>,
 }
 
 impl<'body> BodyCursor<'body> {
@@ -328,7 +329,7 @@ impl<'body> BodyCursor<'body> {
         if source.owner() != position.owner || next_statement > statements.len() {
             return None;
         }
-        Some(Self { statements, position })
+        Some(Self { statements, position, change_depth: None })
     }
 
     fn next(&mut self) -> Option<&'body Stmt> {
@@ -2101,6 +2102,11 @@ impl<'a> EvalContext<'a> {
             }
         };
         if resultful {
+            // Unwind to the recovery statement without publishing a result place.
+            // The abort flag stays set until that statement restores the call boundary.
+            if self.aborted && self.short_promise_abort.is_some() {
+                return Ok(Value::None);
+            }
             if self.aborted || self.guard_rejected {
                 return Err("E_RESULTPLACE_ABORTED: 중단된 호출은 성공 결과를 게시할 수 없습니다"
                     .to_string()
@@ -2413,6 +2419,71 @@ impl<'a> EvalContext<'a> {
         self.run_statement_body(locals, BodyJobs::new(body))
     }
 
+    // Trial: short promises belong to the whole body, not to individual writes.
+    fn check_short_promises(
+        &mut self, locals: &mut ValueBindings, statements: &[Stmt],
+        timing: ddonirang_lang::ShortPromise,
+    ) -> Result<(), EvalError> {
+        let origin = &self.program.program.origin;
+        for statement in statements {
+            let Stmt::Contract { id, span, condition, kind, mode, else_body, .. } = statement else { break };
+            let Some(when) = origin.short_promise(*id) else { break };
+            if when != timing { continue; }
+            self.charge_statement_dispatch(statement)?;
+            let value = self.eval_expr(locals, condition)?;
+            if self.aborted { break; }
+            if !is_truthy(&value)? {
+                let message = match timing {
+                    ddonirang_lang::ShortPromise::Before => "먼저 조건이 맞지 않습니다",
+                    ddonirang_lang::ShortPromise::After => "마치면 조건이 맞지 않습니다",
+                    ddonirang_lang::ShortPromise::Invariant => "내내 조건이 맞지 않습니다",
+                };
+                let reason = if let [Stmt::Expr { expr, .. }] = else_body.stmts.as_slice() {
+                    let value = self.eval_expr(locals, expr)?;
+                    if self.aborted { break; }
+                    if !matches!(value, Value::String(_) | Value::SumBranch { .. }) {
+                        return Err(EvalError::from("물림의 이유는 글이나 고름의 갈래여야 합니다".to_owned()));
+                    }
+                    Some(value)
+                } else { None };
+                self.emit_contract_violation(kind.clone(), *mode, condition, message.to_owned());
+                if self.aborted {
+                    self.short_promise_abort = Some(match reason {
+                        Some(value) => value,
+                        None => Value::String(origin.source.get(span.start..span.end)
+                            .ok_or_else(|| EvalError::from("물린 약속의 원문 위치를 찾을 수 없습니다".to_owned()))?.to_owned()),
+                    });
+                    self.cancelled_outputs.push(std::collections::VecDeque::new());
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_short_promises(&mut self, locals: &mut ValueBindings, statements: &[Stmt]) -> Result<(), EvalError> {
+        use ddonirang_lang::ShortPromise;
+        if matches!(statements.first(), Some(Stmt::Contract { .. })) {
+            self.check_short_promises(locals, statements, ShortPromise::After)?;
+            if !self.aborted {
+                self.check_short_promises(locals, statements, ShortPromise::Invariant)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn close_short_changes(
+        &mut self, locals: &mut ValueBindings, cursor: &mut BodyCursor<'_>, undo: bool,
+    ) -> Result<(), EvalError> {
+        let Some(depth) = cursor.change_depth.take() else { return Ok(()) };
+        if depth != (self.resources.1.len(), locals.1.len()) {
+            return Err(EvalError::from("약속의 변경 기록이 호출 경계와 맞지 않습니다".to_owned()));
+        }
+        locals.finish_changes(undo);
+        self.resources.finish_changes(undo);
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn resume_body_jobs<'body>(
         &mut self, locals: &mut ValueBindings, jobs: &mut BodyJobs<'body>, input: BodyInput,
@@ -2421,11 +2492,27 @@ impl<'a> EvalContext<'a> {
         match self.advance_body_jobs(locals, jobs, input, budget) {
             Ok(step @ (BodyStep::Paused | BodyStep::Expression(..) | BodyStep::Statement(_))) => step,
             done => {
-                // Return and error skip statement rollback, but every branch
-                // still releases its lexical scope before leaving the body.
+                let mut done = done;
+                let owner = jobs.branches.first().map_or(&jobs.remaining, |branch| &branch.remaining);
+                let statements = owner.statements;
+                // A nested return leaves each scope before the owning body checks its promises.
                 for mut branch in jobs.branches.drain(..).rev() {
+                    if let Err(error) = self.close_short_changes(locals, &mut jobs.remaining, self.aborted || done.is_err()) {
+                        done = Err(error);
+                    }
                     self.leave_body_branch_scope(locals, &mut branch);
                     self.finish_body_loop_binding(locals, branch.iteration);
+                    jobs.remaining = branch.remaining;
+                }
+                if matches!(&done, Ok(BodyStep::Complete(Ok(FlowControl::Continue | FlowControl::Return(..)))))
+                    && !self.aborted
+                {
+                    if let Err(error) = self.finish_short_promises(locals, statements) {
+                        done = Err(error);
+                    }
+                }
+                if let Err(error) = self.close_short_changes(locals, &mut jobs.remaining, self.aborted || done.is_err()) {
+                    done = Err(error);
                 }
                 match done {
                     Ok(step) => step,
@@ -2441,6 +2528,15 @@ impl<'a> EvalContext<'a> {
     ) -> Result<BodyStep<'body>, EvalError> {
         match (jobs.pending.take(), input) {
             (None, BodyInput::Start) => {}
+            (Some(PendingBodyWork::Condition { snapshot, .. }
+                | PendingBodyWork::WhileCondition { snapshot, .. }
+                | PendingBodyWork::ChooseCondition { snapshot, .. }
+                | PendingBodyWork::ForEachIterable { snapshot, .. }
+                | PendingBodyWork::SumSubject { snapshot, .. }), BodyInput::Expression(_))
+                if self.aborted && self.short_promise_abort.is_some() =>
+            {
+                self.restore_aborted_statement(locals, snapshot)?;
+            }
             (Some(PendingBodyWork::GuardCondition { condition, body, snapshot }), BodyInput::Expression(result)) => {
                 if self.apply_guard_condition(condition, result?)? {
                     self.enter_body_branch(locals, jobs, body, None, snapshot);
@@ -2473,7 +2569,7 @@ impl<'a> EvalContext<'a> {
                         if branch.has_scope { self.bind_probe_source_type(action); }
                     }
                     ddonirang_lang::TryMode::Recovery { cause_span } => {
-                        if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some())? {
+                        if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some(), snapshot.as_deref())? {
                             self.enter_body_branch(locals, jobs, body, None, snapshot);
                             jobs.branches.last_mut().expect("new recovery body").sum_pattern_scope = pattern;
                         } else { self.restore_aborted_statement(locals, snapshot)?; }
@@ -2614,6 +2710,22 @@ impl<'a> EvalContext<'a> {
 
         loop {
             if !self.aborted {
+                if jobs.remaining.position.next_statement == 0 {
+                    let statements = jobs.remaining.statements;
+                    while let Some(Stmt::Contract { id, .. }) = jobs.remaining.peek() {
+                        if self.program.program.origin.short_promise(*id).is_none() { break; }
+                        jobs.remaining.next();
+                    }
+                    if jobs.remaining.position.next_statement != 0 {
+                        if budget.is_none() && self.live_slice.is_none() {
+                            self.resources.begin_changes();
+                            locals.begin_changes();
+                            jobs.remaining.change_depth = Some((self.resources.1.len(), locals.1.len()));
+                        }
+                        self.check_short_promises(locals, statements, ddonirang_lang::ShortPromise::Before)?;
+                        if self.aborted { continue; }
+                    }
+                }
                 let has_work = jobs.next_iteration.is_some() || jobs.remaining.peek().is_some();
                 if has_work && budget.is_some_and(|budget| budget.reached(&self.work_cost.borrow())) {
                     return Ok(BodyStep::Paused);
@@ -2785,7 +2897,12 @@ impl<'a> EvalContext<'a> {
             let Some(mut branch) = jobs.branches.pop() else {
                 return Ok(BodyStep::Complete(Ok(FlowControl::Continue)));
             };
+            let checked = if self.aborted { Ok(()) } else {
+                self.finish_short_promises(locals, jobs.remaining.statements)
+            };
+            self.close_short_changes(locals, &mut jobs.remaining, self.aborted || checked.is_err())?;
             self.leave_body_branch_scope(locals, &mut branch);
+            checked?;
             if branch.iteration.is_some() {
                 if let Some(step) = self.resume_body_loop(locals, jobs, branch)? {
                     return Ok(step);
@@ -3207,7 +3324,7 @@ impl<'a> EvalContext<'a> {
                             if branch.has_scope { self.bind_probe_source_type(action); }
                         }
                         ddonirang_lang::TryMode::Recovery { cause_span } => {
-                            if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some())? {
+                            if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some(), snapshot.as_deref())? {
                                 let body = Box::new(ValueStatementBody {
                                     completion: ValueStatementCompletion::Sum { pattern, snapshot },
                                     jobs: BodyJobs::new(body),
@@ -3744,7 +3861,7 @@ impl<'a> EvalContext<'a> {
             Stmt::Try { action, mode, body, .. } => {
                 let value = self.eval_expr(locals, action)?;
                 if let ddonirang_lang::TryMode::Recovery { cause_span } = mode {
-                    let Some(pattern) = self.prepare_recovery_branch(locals, action, value, cause_span.is_some())? else {
+                    let Some(pattern) = self.prepare_recovery_branch(locals, action, value, cause_span.is_some(), None)? else {
                         return Ok(ThunkResult::Value(Value::None));
                     };
                     let result = self.eval_body_for_value_inner(locals, body);
@@ -4239,7 +4356,12 @@ impl<'a> EvalContext<'a> {
             || self.current_call_binds(target_name);
         let keep_locals = !(local_only_destination && selection_indices.is_empty()
             && expression_preserves_local_bindings(value));
-        let snapshot = Box::new(self.capture_frame_snapshot_with_locals(locals, keep_locals));
+        // An active synchronous promise boundary already records the first write.
+        // Only the single-name, call-free statement may omit both name tables.
+        let one_name = (!self.resources.1.is_empty() && !locals.1.is_empty()
+            && !keep_on_failure && selection_indices.is_empty() && statement_cannot_abort(stmt))
+            .then_some(target_name.as_str());
+        let snapshot = Box::new(self.capture_frame_for_name(locals, keep_locals, one_name));
         let expected = (!keep_on_failure && selection_indices.is_empty()).then(|| {
             self.result_place_frames.last()
                 .filter(|frame| frame.canonical_name == *target_name)
@@ -4533,6 +4655,11 @@ impl<'a> EvalContext<'a> {
         } = assignment;
         let has_selection = !selection_indices.is_empty();
         if self.aborted {
+            if keep_on_failure && self.short_promise_abort.is_some() {
+                self.restore_frame_snapshot(locals, &assignment_snapshot);
+                self.short_promise_abort = None;
+                self.aborted = false;
+            }
             return Ok(FlowControl::Continue);
         }
         let mut val = match evaluated_value {
@@ -4851,9 +4978,24 @@ impl<'a> EvalContext<'a> {
     /// None skips a successful result; a failure creates only its lexical cause scope.
     fn prepare_recovery_branch(
         &mut self, locals: &mut ValueBindings, action: &Expr, mut value: Value, bind_cause: bool,
+        snapshot: Option<&EvalFrameSnapshot>,
     ) -> Result<Option<Option<SumPatternScope>>, EvalError> {
+        if self.aborted {
+            if self.short_promise_abort.is_none() { return Ok(None); }
+            let saved = snapshot.ok_or_else(|| EvalError::from("물림을 받으려면 호출 전 복원 지점이 필요합니다".to_owned()))?;
+            self.restore_frame_snapshot(locals, saved);
+            let reason = self.short_promise_abort.take().expect("unwinding a short promise");
+            self.aborted = false;
+            if !bind_cause { return Ok(Some(None)); }
+            return Ok(Some(Some(self.bind_recovery_cause(locals, Self::trial_cause("물림", reason), TypeRef::Infer))));
+        }
+        if matches!(value, Value::None) && matches!(&action.kind, ExprKind::Call {func, ..}
+            if self.program.functions.get(func).is_some_and(|seed| seed.seed_kind == SeedKind::Umjikssi && seed.result_type.is_none()))
+        {
+            return Ok(None);
+        }
         use ddonirang_lang::sum_owner::{resolve_applied_sum_owner, resolve_result_type_arguments, RESULT_FAILURE_PIN};
-        let invalid = || EvalError::from("E_SUM_MATCH_SUBJECT_TYPE: 해보고 안되면에는 맺음 씨의 값이 필요합니다".to_owned());
+        let invalid = || EvalError::from("E_SUM_MATCH_SUBJECT_TYPE: 안되면에는 맺음 씨의 값이나 움직씨 호출이 필요합니다".to_owned());
         let kind = self.program.numeric_constraint_plan.as_deref()
             .and_then(|plan| plan.expressions.get(&action.id)).ok_or_else(invalid)?;
         let TypeRef::Applied { name, args } = kind else { return Err(invalid()); };
@@ -4867,17 +5009,39 @@ impl<'a> EvalContext<'a> {
                 if !bind_cause { return Ok(Some(None)); }
                 let cause_type = cause_type.cloned().unwrap_or_else(|| TypeRef::Named("글".into()));
                 let cause = Arc::make_mut(payload).remove(RESULT_FAILURE_PIN).ok_or_else(invalid)?;
-                let name = "까닭".to_owned();
-                let previous = locals.get(&name).cloned();
-                let pattern_depth = self.sum_pattern_bindings.len();
-                self.enter_const_scope();
-                self.declare_binding_type(&name, &cause_type);
-                self.sum_pattern_bindings.push(name.clone());
-                locals.insert(name.clone(), cause);
-                Ok(Some(Some(SumPatternScope { previous: vec![(name, previous)], pattern_depth })))
+                let promised = matches!(&action.kind, ExprKind::Call { func, .. }
+                    if self.program.functions.get(func).and_then(|seed| seed.body.as_ref()).is_some_and(|body|
+                        body.stmts.iter().any(|stmt| matches!(stmt, Stmt::Contract { id, .. }
+                            if self.program.program.origin.short_promise(*id).is_some()))));
+                let (cause, cause_type) = if promised {
+                    (Self::trial_cause("안됨", cause), TypeRef::Infer)
+                } else {
+                    (cause, cause_type)
+                };
+                Ok(Some(Some(self.bind_recovery_cause(locals, cause, cause_type))))
             }
             _ => Err(invalid()),
         }
+    }
+
+    // Private trial only. The branch name is kept independently of its payload.
+    fn trial_cause(branch: &str, cause: Value) -> Value {
+        Value::SumBranch {
+            owner: "까닭".into(),
+            branch: branch.into(),
+            payload: Arc::new([("까닭".into(), cause)].into_iter().collect()),
+        }
+    }
+
+    fn bind_recovery_cause(&mut self, locals: &mut ValueBindings, cause: Value, kind: TypeRef) -> SumPatternScope {
+        let name = "까닭".to_owned();
+        let previous = locals.get(&name).cloned();
+        let pattern_depth = self.sum_pattern_bindings.len();
+        self.enter_const_scope();
+        self.declare_binding_type(&name, &kind);
+        self.sum_pattern_bindings.push(name.clone());
+        locals.insert(name.clone(), cause);
+        SumPatternScope { previous: vec![(name, previous)], pattern_depth }
     }
 
     fn prepare_sum_branch<'stmt>(
@@ -5116,7 +5280,7 @@ impl<'a> EvalContext<'a> {
             Stmt::Try { action, mode, body, .. } => in_statement_frame(|| {
                 let value = self.eval_expr(locals, action)?;
                 if let ddonirang_lang::TryMode::Recovery { cause_span } = mode {
-                    let Some(pattern) = self.prepare_recovery_branch(locals, action, value, cause_span.is_some())? else {
+                    let Some(pattern) = self.prepare_recovery_branch(locals, action, value, cause_span.is_some(), None)? else {
                         return Ok(FlowControl::Continue);
                     };
                     let result = self.eval_body(locals, body);
@@ -5716,16 +5880,16 @@ mod lexical_body_scope_tests {
 
     #[test]
     fn runtime_error_unwinds_only_successfully_shadowed_bindings() {
-        let source="정리:수:셈씨 := { 지역:수 := 1. (참)이면 { 지역 <- 지역 + 1. 지역:수 := 지역 + 10. 없는값 보여주기. }. 정리 <- 지역. }.";
+        let source="정리:셈수:셈씨 := { 지역:셈수 := (1 셈수로). (참)이면 { 지역 <- 지역 + 1. 지역:셈수 := 지역 + 10. 지역 <- 지역 / (0 셈수로). }. 정리 <- 지역. }.";
         let program=DdnProgram::from_v25_source(source,"scope-error.ddn").unwrap();
         let body=program.functions.get("정리").unwrap().body.as_ref().unwrap();
         let Stmt::If {then_body,..}=&body.stmts[1] else {panic!("if body")};
         let world=NuriWorld::new();let defaults=HashMap::new();
         let mut context=crate::ddn_runtime::EvalContext::new(&program,&world,&defaults,None,
             ddonirang_lang::InputState::new(0,0),0,0,None);
-        let mut locals=ValueBindings::from([("지역".to_string(),Value::Fixed64(Fixed64::from_i64(1)))]);
+        let mut locals=ValueBindings::from([("지역".to_string(),Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((1f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()))]);
         assert!(context.eval_body(&mut locals,then_body).is_err());
-        assert_eq!(locals.get("지역"),Some(&Value::Fixed64(Fixed64::from_i64(2))));
+        assert_eq!(locals.get("지역"),Some(&Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((2f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap())));
         assert_eq!(locals.len(),1);assert!(context.local_body_scopes.is_empty());
         assert_eq!(context.binding_type_scopes.len(),1);
     }

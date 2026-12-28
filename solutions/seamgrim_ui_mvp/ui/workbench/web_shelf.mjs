@@ -1,4 +1,6 @@
-import { DISPLAY_LOCALES, DISPLAY_STORAGE_KEY, uiMessage } from './display_locale.js';
+import {books, importBook, manageBook, readBook, bookMode} from './book_store.mjs';
+import {bookLocale,bookWords} from './book_words.mjs';
+import { DISPLAY_STORAGE_KEY, uiMessage } from './display_locale.js';
 import { deleteShelfWork, importShelfFile, listShelf, renameShelfWork, shelfFile, shelfPreview } from './web_shelf_store.mjs';
 
 const list = document.querySelector('ul');
@@ -11,13 +13,13 @@ const sort = document.querySelector('[data-shelf-sort]');
 const requested = new URL(location.href).searchParams.get('ui');
 let remembered;
 try { remembered = localStorage.getItem(DISPLAY_STORAGE_KEY); } catch { /* UI preference unavailable */ }
-const locale = DISPLAY_LOCALES.includes(requested) ? requested : DISPLAY_LOCALES.includes(remembered) ? remembered : 'ko';
+const locale = bookLocale(requested, remembered);
 document.documentElement.lang = locale;
 const text = (key, values = {}) => uiMessage(key, values, locale);
 for (const node of document.querySelectorAll('[data-display-key]')) node.textContent = text(node.dataset.displayKey);
 for (const node of document.querySelectorAll('[data-display-aria-key]')) node.setAttribute('aria-label', text(node.dataset.displayAriaKey));
 const back = document.querySelector('a');
-back.href = './index.html?ui=' + encodeURIComponent(locale);
+back.href = './index.html?browse=1&ui=' + encodeURIComponent(locale);
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
 const fold = value => value.normalize('NFC').toLocaleLowerCase('ko');
 const newest = row => row.lastOpenedAt ?? 0;
@@ -42,6 +44,7 @@ function button(label, handler) {
 
 async function refresh() {
   rows = await listShelf();
+  toolTitle.textContent = bookWord.works + ' (' + rows.length + ')';
   renderList();
 }
 
@@ -76,7 +79,7 @@ function renderList() {
     controls.className = 'controls';
     const open = document.createElement('a');
     open.textContent = text('work.open');
-    open.href = './index.html?shelf=' + encodeURIComponent(row.id) + '&ui=' + encodeURIComponent(locale);
+    open.href = './book.html?work=' + encodeURIComponent(row.id) + '&ui=' + encodeURIComponent(locale);
     open.setAttribute('aria-label', text('shelf.openNamed', {name: row.name}));
     const change = button(text('shelf.rename'), opener => {
       closeAction({ focus: false });
@@ -151,4 +154,214 @@ picker.addEventListener('change', () => {
 });
 search.addEventListener('input', renderList);
 sort.addEventListener('change', renderList);
-refresh().catch(error => { status.textContent = error.message; });
+
+const bookWord=bookWords(locale);
+back.removeAttribute('data-display-key');
+back.textContent=({ko:'옛 수업',en:'Earlier lessons',ja:'以前の授業'})[locale]??'Earlier lessons';
+document.querySelector('h1').textContent=bookWord.shelfTitle;
+const titles={"중급1부_01장": ["중급 1부 1장 · 공이 그리는 포물선", 10], "중급1부_02장": ["중급 1부 2장 · 가격과 이익", 8], "중급1부_03장": ["중급 1부 3장 · 저금과 이자", 8], "중급1부_04장": ["중급 1부 4장 · 벽에 닿았나?", 12], "중급1부_05장": ["중급 1부 5장 · 한 학생의 장부", 8], "중급1부_06장": ["중급 1부 6장 · 우리 반 장부", 9], "중급1부_07장": ["중급 1부 7장 · 주사위 백 번", 8], "중급1부_08장": ["중급 1부 8장 · 종과 불빛", 11], "중급1부_09장": ["중급 1부 9장 · 점수 카드를 골라요", 9], "중급1부_10장": ["중급 1부 10장 · 세금과 자판기", 12], "중급1부_11장": ["중급 1부 11장 · 용돈 통장", 11], "중급1부_12장": ["중급 1부 12장 · 촘촘히 보기", 8], "중급1부_13장": ["중급 1부 13장 · 지난자리와 이동", 10], "중급1부_14장": ["중급 1부 14장 · 내 미로", 11], "중급2부_01장": ["중급 2부 1장 · 계단 수 세기", 10], "중급2부_02장": ["중급 2부 2장 · 문을 여는 종", 8], "중급2부_03장": ["중급 2부 3장 · 이틀의 기온표", 8], "중급2부_04장": ["중급 2부 4장 · 영수증에서 번호 찾기", 8], "중급2부_05장": ["중급 2부 5장 · 수식으로 만드는 점수판", 9], "중급2부_06장": ["중급 2부 6장 · 둘로 나눈 장부", 8], "중급2부_07장": ["중급 2부 7장 · 두 말로 읽는 첫 계산", 10], "중급2부_08장": ["중급 2부 8장 · 다음 날 다시 여는 점수판", 10], "초급01장": ["초급 1장 · 공은 모두 몇 칸을 굴렀을까?", 9], "초급02장": ["초급 2장 · 센서가 읽은 값과 적은 값은 같을까?", 9], "초급03장": ["초급 3장 · 공은 얼마나 낮아질까?", 15], "초급04장": ["초급 4장 · 몇 개를 주문하면 배송비가 없어질까?", 9], "초급05장": ["초급 5장 · 물건 세 개의 값을 한꺼번에 더할까?", 10], "초급06장": ["초급 6장 · 용돈으로 모두 살 수 있을까?", 9], "초급07장": ["초급 7장 · 별을 네 개 잡으면 몇 점일까?", 9], "초급08장": ["초급 8장 · 몇 점부터 보너스를 받을까?", 9], "초급09장": ["초급 9장 · 세 판의 점수를 이어서 모을까?", 10], "초급10장": ["초급 10장 · 둘째 판에는 몇 점을 얻었을까?", 9], "초급11장": ["초급 11장 · 목표까지 몇 점이 남았을까?", 9], "초급12장": ["초급 12장 · 내 점수판 만들기", 9]};
+const subjects=[
+ ['elementary','science','faster',12],
+ ['middleSchool','math','constantSpeed',12],
+ ['highSchool','physics','acceleratingBall',11],
+ ['university','physics','airResistance',14]
+];
+const main=document.querySelector('main');
+const header=document.createElement('header'),heading=document.querySelector('h1');
+heading.removeAttribute('data-display-key');heading.textContent='셈그림';
+const mark=document.createElement('template');
+mark.innerHTML='<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M9 32L24 9l15 23" fill="none" stroke="#2e8fdf" stroke-width="5" stroke-linejoin="round"/><path d="M6 42h36" stroke="#0f3d91" stroke-width="5" stroke-linecap="round"/><g fill="#fff" stroke-width="3.4"><circle cx="24" cy="10" r="5" stroke="#f6a21e"/><circle cx="10" cy="31" r="5" stroke="#0f3d91"/><circle cx="38" cy="31" r="5" stroke="#39b5e8"/></g></svg>';
+const emblem=mark.content.firstElementChild;
+const home=document.createElement('a');
+home.href=locale==='ko'?'/':'/'+locale+'/';home.textContent=bookWord.home;
+const language=document.createElement('select');
+language.setAttribute('aria-label',bookWord.language);
+for(const [key,label] of [['ko','한국어'],['en','English'],['ja','日本語']]){
+ language.add(new Option(label,key,false,key===locale));
+}
+language.onchange=()=>{
+ const url=new URL(location.href);url.searchParams.set('ui',language.value);
+ try{localStorage.setItem(DISPLAY_STORAGE_KEY,language.value)}catch{}
+ location.assign(url);
+};
+const version=document.querySelector('[data-testid="development-release-notice"]');
+version.style.cssText='margin:0;font-size:0.82rem;white-space:nowrap';
+header.append(emblem,heading,version,language);
+const destinations=document.createElement('nav');
+destinations.append(home);
+main.prepend(header,destinations);
+const tabs=document.createElement('nav');
+tabs.setAttribute('aria-label',bookWord.shelfTitle);
+const active=new URLSearchParams(location.search).get('tab');
+const sections=['mine','learn','subject','explore'];
+const groups=new Map();
+for(const key of sections){
+ const button=document.createElement('button');
+ button.textContent=bookWord[key];button.type='button';
+ const group=document.createElement('section');
+ group.dataset.shelf=key;
+ groups.set(key,group);
+ button.onclick=()=>select(key);
+ button.dataset.key=key;
+ tabs.append(button);
+}
+function select(key){
+ for(const [id,section] of groups)section.hidden=id!==key;
+ for(const button of tabs.children)button.setAttribute('aria-pressed',String(button.dataset.key===key));
+ const url=new URL(location.href);url.searchParams.set('tab',key);
+ history.replaceState(null,'',url);
+}
+const searchLabel=search.closest('label');
+search.setAttribute('aria-label',bookWord.find);
+search.placeholder=bookWord.find;
+main.append(searchLabel,tabs,...groups.values());
+const shelf=()=>{const row=document.createElement('div');row.className='sh';return row};
+const card=(title,count,color,params)=>{
+ const link=document.createElement('a');link.className='bk';link.dataset.c=color;
+ const b=document.createElement('b'),small=document.createElement('small');
+ b.textContent=title;small.textContent=count+bookWord.pages;
+ link.append(b,small);
+ link.href='./book.html?'+new URLSearchParams({...params,ui:locale});
+ return link;
+};
+const japanese='跳ねるボール';
+const japaneseCard=()=>card(japanese,21,1,{course:japanese});
+const koreanTitle=title=>locale==='ja'?title+'（韓国語）':title;
+const courseCard=(name,color)=>card(koreanTitle(titles[name][0]),titles[name][1],color,{course:name});
+const subtitle=text=>{const h=document.createElement('h2');h.textContent=text;return h};
+const mine=groups.get('mine'),learn=groups.get('learn'),subject=groups.get('subject'),explore=groups.get('explore');
+const bookList=shelf();
+const create=document.createElement('a');
+create.className='bk';create.dataset.c='n';create.textContent=bookWord.newBook;
+create.href='./book.html?'+new URLSearchParams({new:'1',ui:locale});
+const pickerBook=document.createElement('input');
+pickerBook.type='file';pickerBook.accept='.공책';pickerBook.hidden=true;
+const label=document.createElement('button');
+label.type='button';label.textContent=bookWord.received;label.onclick=()=>pickerBook.click();
+mine.append(bookList,label,pickerBook);
+const tools=document.createElement('details'),toolTitle=document.createElement('summary');
+toolTitle.textContent=bookWord.works;tools.append(toolTitle);
+for(const el of [...main.querySelectorAll(':scope>p,:scope>label')])if(el!==searchLabel&&!el.matches('[role=status]'))tools.append(el);
+tools.append(list);mine.append(tools);
+refresh().then(() => { tools.open = rows.length > 0; })
+  .catch(error => { status.textContent = error.message; });
+if(locale==='ja'){
+ const group=shelf();group.append(japaneseCard());
+ learn.append(subtitle('日本語'),group);
+}
+const levels=[bookWord.beginner,bookWord.intermediate1,bookWord.intermediate2];
+const intros=[bookWord.introBeginner,bookWord.introIntermediate1,bookWord.introIntermediate2];
+for(const [index,prefix] of ['초급','중급1부_','중급2부_'].entries()){
+ const group=shelf();
+ learn.append(subtitle(levels[index]));
+ const intro=document.createElement('p');intro.textContent=intros[index];learn.append(intro);
+ for(const name of Object.keys(titles).filter(x=>x.startsWith(prefix)))group.append(courseCard(name,index+1));
+ learn.append(group);
+}
+const levelSelect=document.createElement('select');
+levelSelect.setAttribute('aria-label',bookWord.school);
+for(const level of new Set(subjects.map(x=>x[0])))levelSelect.add(new Option(bookWord[level],level));
+subject.append(levelSelect);
+const topics=document.createElement('div');subject.append(topics);
+const renderSubjects=()=>{
+ topics.replaceChildren();
+ const colors={math:1,physics:2,science:3};
+ subjects.forEach(([level,name,title,count],index)=>{
+   if(level!==levelSelect.value)return;
+   const row=shelf();row.append(card(koreanTitle(bookWord[title]),count,colors[name],{subject:index}));
+   topics.append(subtitle(bookWord[name]),row);
+ });
+};
+levelSelect.onchange=renderSubjects;renderSubjects();
+const recommended=shelf();
+for(const [name,color] of [['초급03장',1],['중급1부_14장',2],['중급2부_07장',3]])recommended.append(courseCard(name,color));
+explore.append(recommended,back);
+select(sections.includes(active)?active:'mine');
+const filterBooks=()=>{
+ const query=fold(search.value.trim());
+ for(const link of main.querySelectorAll('.bk:not([data-c=n])'))link.hidden=!fold(link.textContent).includes(query);
+ for(const row of bookList.querySelectorAll('.managed-book'))row.hidden=row.querySelector('a.bk').hidden;
+};
+search.addEventListener('input',filterBooks);
+const mode=bookMode()==='ga';
+let refreshing=0;
+async function bookAction(item,action){
+ const title=item.book.이름;
+ if(action==='download'){
+   const current=await readBook(item.id);
+   if(!current)throw Error('missing');
+   const file=document.createElement('a');
+   file.download=current.book.이름+'.공책';
+   file.href=URL.createObjectURL(new Blob([JSON.stringify(current.book)],{type:'application/json'}));
+   file.click();
+   setTimeout(()=>URL.revokeObjectURL(file.href),30000);
+   return;
+ }
+ const name=action==='rename'?prompt(bookWord.rename,title):null;
+ if(action==='rename'&&!name?.trim())return;
+ if(action==='remove'&&!confirm(title+' · '+bookWord.remove+'\n'+bookWord.undo))return;
+ await manageBook(item,action,name);
+ await refreshBooks();
+ status.textContent=action==='remove'?bookWord.undo:action==='restore'?bookWord.restore:name;
+}
+function actionsFor(item){
+ const options=item.removed?['restore']:['rename','download','remove'];
+ const title=item.book.이름;
+ const perform=action=>bookAction(item,action).catch(()=>status.textContent=bookWord.failed);
+ const details=document.createElement('details'),summary=document.createElement('summary');
+ summary.textContent=bookWord.manage;
+ summary.setAttribute('aria-label',title+' · '+bookWord.manage);
+ details.append(summary);
+ for(const action of options){
+   const link=document.createElement('a');
+   link.href='#';link.textContent=bookWord[action];
+   link.onclick=event=>{event.preventDefault();perform(action)};
+   details.append(link,document.createTextNode(' '));
+ }
+ return details;
+}
+const refreshBooks=async()=>{
+ const token=++refreshing,items=await books();
+ if(token!==refreshing)return;
+ bookList.replaceChildren();
+ const first=locale==='ja'?'course:'+japanese:'course-first-book-v1';
+ if(!items.some(item=>item.id===first))bookList.append(locale==='ja'?japaneseCard():courseCard('초급01장',1));
+ const removed=document.createElement('details'),summary=document.createElement('summary');
+ summary.textContent=bookWord.removed;
+ removed.append(summary);
+ for(const item of items){
+  if(item.removed){
+   if(mode){
+     const row=document.createElement('div');
+     row.append(document.createTextNode(item.book.이름),actionsFor(item));
+     removed.append(row);
+   }
+   continue;
+  }
+  const link=document.createElement('a');
+  link.className='bk';
+  if(item.id===first||item.id==='course-first-book-v1'||item.id.startsWith('course:초급')||item.id==='course:'+japanese)link.dataset.c='1';
+  else if(item.id.startsWith('course:중급1부_'))link.dataset.c='2';
+  else if(item.id.startsWith('course:중급2부_'))link.dataset.c='3';
+  const title=document.createElement('b'),count=document.createElement('small');
+  title.textContent=item.id==='course-first-book-v1'||item.id.startsWith('course:')&&item.id!=='course:'+japanese?koreanTitle(item.book.이름):item.book.이름;count.textContent=item.book.쪽들.length+bookWord.pages;
+  link.append(title,count);
+  link.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:locale});
+  if(mode){
+   const row=document.createElement('div');
+   row.className='managed-book';
+   row.append(link,actionsFor(item));
+   bookList.append(row);
+  }else bookList.append(link);
+ }
+ bookList.append(create);
+ if(mode&&removed.childElementCount>1)bookList.append(removed);
+ for(const row of bookList.querySelectorAll('.managed-book'))row.hidden=row.querySelector('a.bk').hidden;
+ filterBooks();
+};
+pickerBook.onchange=async()=>{
+ if(!pickerBook.files.length)return;
+ try{await importBook(pickerBook.files[0]);await refreshBooks()}
+ catch{status.textContent=bookWord.failed}
+};
+refreshBooks().catch(()=>status.textContent=bookWord.failed);

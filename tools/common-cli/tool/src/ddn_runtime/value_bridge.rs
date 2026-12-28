@@ -74,13 +74,13 @@ pub(crate) fn value_to_display_text(value: &Value) -> String {
 pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
     let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
         | Value::SumBranch { .. } | Value::Pack(_));
-    format_value(value, true, legacy_pack_display, (capture_intents && composite).then_some(&exact_leaf_intention as LeafText))
+    format_value(value, true, legacy_pack_display, false, (capture_intents && composite).then_some(&exact_leaf_intention as LeafText))
 }
 
 /// `보여주기`의 글. 이름씨 값의 사람 글은 실행 쪽이 아는 이름으로 `nominal`이 짓는다.
 /// 저장과 열쇠에 쓰는 구조 글은 그대로다.
 pub(super) fn format_value_display_with_nominal(
-    value: &Value, legacy_pack_display: bool, capture_intents: bool, nominal: &dyn Fn(&Value) -> Option<String>,
+    value: &Value, legacy_pack_display: bool, capture_intents: bool, japanese: bool, nominal: &dyn Fn(&Value) -> Option<String>,
 ) -> (String, Option<String>) {
     let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
         | Value::SumBranch { .. } | Value::Pack(_));
@@ -89,16 +89,16 @@ pub(super) fn format_value_display_with_nominal(
         _ if capture_intents && composite => exact_leaf_intention(leaf),
         _ => None,
     };
-    format_value(value, true, legacy_pack_display, Some(&leaf))
+    format_value(value, true, legacy_pack_display, japanese, Some(&leaf))
 }
 
 pub(super) fn format_value_text(value: &Value, display_only: bool) -> String {
-    format_value(value, display_only, false, None).0
+    format_value(value, display_only, false, false, None).0
 }
 
 /// `글로`의 글. 저장과 열쇠의 글은 `6/1`을 그대로 쓰므로 그 길과 나눈다.
 pub(super) fn value_to_readable_text(value: &Value) -> String {
-    let (structured, readable) = format_value(value, false, false, Some(&|leaf: &Value| match leaf {
+    let (structured, readable) = format_value(value, false, false, false, Some(&|leaf: &Value| match leaf {
         Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
         _ => None,
     }));
@@ -134,7 +134,7 @@ impl ValueText {
     }
 }
 
-fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, leaf_text: Option<LeafText>) -> (String, Option<String>) {
+fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, japanese: bool, leaf_text: Option<LeafText>) -> (String, Option<String>) {
     // Restored saved values can be much deeper than the host call stack.
     // Preserve existing display spelling/rounding, but traverse containers
     // and the existing equation/solver carriers through heap jobs.
@@ -154,6 +154,9 @@ fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, le
     while let Some(job) = jobs.pop() {
         match job {
             Job::Text(text) => out.push_str(&text),
+            Job::Value(Value::Bool(value), _) if japanese => {
+                out.push_str(if *value { "真" } else { "偽" });
+            }
             Job::Value(Value::SumBranch { owner, branch, .. }, _)
                 if owner == ddonirang_lang::sum_owner::RNG_STATE
                     && branch == ddonirang_lang::sum_owner::RNG_STATE_INTERNAL_BRANCH => {
@@ -168,7 +171,7 @@ fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, le
                 }
             }
             Job::Value(Value::List(items), display) => {
-                out.push_str("차림["); jobs.push(Job::Text(Cow::Borrowed("]")));
+                out.push_str(if japanese { "列[" } else { "차림[" }); jobs.push(Job::Text(Cow::Borrowed("]")));
                 for (index, value) in items.iter().enumerate().rev() {
                     jobs.push(Job::Value(value, display));
                     if index != 0 { jobs.push(Job::Text(Cow::Borrowed(", "))); }

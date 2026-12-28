@@ -699,10 +699,15 @@ mod tests {
         let issued=SumRoleCandidates::issue(&source,&nominal,&mut |raw|getrandom::fill(raw).map_err(|_|fail("난수 실패"))).unwrap();
         let proofs=typeproof::StaticTypeOwner::from_source(&source,&nominal,&issued.templates).unwrap().pin_proofs(&source).unwrap();
         let proof=proofs.values().next().unwrap();let bytes=proof.encode().unwrap();let p=typeproof::DOMAIN.len();
-        assert_eq!(bytes.len(),61);assert_eq!(&bytes[p..p+2],&[3,4]);
+        let mut leaf=Vec::new();
+        ddonirang_core::platform::RecordFieldType::Named { name:"8셈수".into() }.encode_canon(&mut leaf);
+        assert_eq!(bytes.len(),p+18+9+leaf.len());
+        assert_eq!(&bytes[p..p+2],&[3,4]);
         assert_eq!(&bytes[p+2..p+10],&1u64.to_le_bytes());
-        assert_eq!(&bytes[p+10..p+18],&24u64.to_le_bytes());
+        assert_eq!(&bytes[p+10..p+18],&((9+leaf.len()) as u64).to_le_bytes());
         assert_eq!(bytes[p+18],0);
+        assert_eq!(&bytes[p+19..p+27],&(leaf.len() as u64).to_le_bytes());
+        assert_eq!(&bytes[p+27..],leaf.as_slice());
         for (offset,value) in [(p+1,5),(p+2,0),(p+2,2),(p+10,23)] {
             let mut changed=bytes.clone();changed[offset]=value;assert!(proof.verify_recorded(&changed).is_err());
         }

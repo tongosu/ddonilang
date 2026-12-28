@@ -953,8 +953,10 @@ mod tests {
             artifact.save().unwrap().as_bytes()).unwrap();
         let sources=admitted.sources();
         let (_,capture)=sources.captures().iter().find(|(path,_)|path=="main.ddn").unwrap();
-        // The old individual-file parser cannot resolve an imported callable.
-        assert!(ddonirang_lang::parse_v25_with_mode(capture.text(),"main.ddn",ddonirang_lang::ParseMode::Strict).is_err());
+        // Parsing a file does not resolve its imported callable. Keep the original
+        // qualified name and require the project-bound capture below.
+        ddonirang_lang::parse_v25_with_mode(capture.text(),"main.ddn",ddonirang_lang::ParseMode::Strict).unwrap();
+        assert!(capture.text().contains("수학.괄호결론보이기"));
         let declarations=saved_module_declarations(admitted.project(),sources,"main.ddn",capture).unwrap();
         assert_eq!(declarations.len(),2);
         assert!(declarations.iter().any(|seed|seed.canonical_name=="실행"));

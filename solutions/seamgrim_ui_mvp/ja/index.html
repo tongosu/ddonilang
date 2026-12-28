@@ -33,7 +33,7 @@
 </head>
 <body>
   <main>
-    <p role="note" data-testid="development-release-notice" lang="ja" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
+    <p role="note" data-testid="development-release-notice" lang="ja" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.7.0</p>
     <div class="hero">
       <header>
         <div class="masthead">
@@ -85,8 +85,8 @@
           </div>
           <a href="/first_steps_rc1/course_domain_r2/초급01/첫계산/학생용.html">最初から学ぶ</a>
           <div class="landing-action">
-            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.5.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">ダウンロード</a>
-            <p class="platform" id="landing-cli-help">新しいWindows版は準備中です。現在のv1.5.0では、作業台を開くコマンド「작업대」でブラウザーを開けません。セムグリムはウェブですぐに使えます。</p>
+            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.7.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">ダウンロード</a>
+            <p class="platform" id="landing-cli-help">Windows x64版 v1.7.0をダウンロードし、コマンド「작업대」でセムグリムを開きます。</p>
           </div>
         </nav>
       </header>
@@ -282,26 +282,25 @@
             </section>
             <section id="example-language-ja-condition" data-example-panel="条件に応じて">
               <h4 class="example-panel-title">条件に応じて</h4>
-              <p class="example-preview-note"><strong>開発中 · まだ実行できません</strong><span>文法は変わる可能性があります</span></p>
               <pre lang="ja"><code>#!日本語
 得点 := 85.
 (得点 &gt;= 90)なら { "A" 表示. }
 そうでなければ (得点 &gt;= 80)なら { "B" 表示. }
 そうでなければ { "C" 表示. }.
 </code></pre>
-              <div class="example-footer"><p class="result">予想される結果 <samp>B</samp></p></div>
+              <div class="example-footer"><p class="result">実行結果 <samp>B</samp></p></div>
             </section>
             <section id="example-language-ja-world" data-example-panel="動く世界">
               <h4 class="example-panel-title">動く世界</h4>
-              <p class="example-preview-note"><strong>開発中 · まだ実行できません</strong><span>文法は変わる可能性があります</span></p>
               <pre lang="ja"><code>#!日本語
+設定 { ステップ数: 3. }.
 準備 { 位置:有理数 := 0. }.
-(毎ステップ) {
+(ステップ)ごと {
     位置 + 2 -&gt; 位置.
     位置 表示.
 }.
 </code></pre>
-              <div class="example-footer"><p class="result">予想される結果 <samp>2 → 4 → 6</samp></p></div>
+              <div class="example-footer"><p class="result">実行結果 <samp>2 → 4 → 6</samp></p></div>
             </section>
           </div>
         </section>
@@ -364,8 +363,10 @@
     <div class="landing-roadmap">
       <section class="status" aria-labelledby="available-title">
         <h2 id="available-title">今できること</h2>
-        <ul><li>初級教材で学ぶ</li><li>セムグリムの作業室で実験する</li><li>韓国語と日本語で書いて実行する</li><li>単位と正確な分数で計算する</li></ul>
-        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/STATUS.ja.md" hreflang="ja">対応状況を見る</a></p>
+        <ul><li>初級・中級のノートで例題を実行する</li><li>セムグリムの作業室で実験する</li><li>韓国語と日本語で書いて実行する</li><li>単位と正確な分数で計算する</li></ul>
+        <p>セムグリムの画面は韓国語・英語・日本語で表示できます。韓国語のノートは初級12冊と中級22冊です。画面を日本語にすると、本棚に日本語のノート「跳ねるボール」が出ます。コードは韓国語と日本語で書けます。英語ではまだ書けません。</p>
+        <p>本棚でノートを開き、目次からページを選びます。説明を読んだら、例題のページで「実行」を押してみましょう。ゲームのあるページでは、実行してから「遊ぶ」を押します。目次で「本として読む」を選ぶと、続けて読めます。</p>
+        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/STATUS.ja.md" hreflang="ja">対応状況を見る</a></p>
         <p class="platform">CLIはWindows x64用です。iPhone・iPadではiOS・iPadOS 16.4以降に対応しています。</p>
       </section>
       <section class="status planned" aria-labelledby="planned-title">
@@ -373,16 +374,15 @@
         <ul><li>より幅広い数の計算</li><li>より多くの言語</li><li>シミュレーションと数値解法</li><li>自ら学ぶ人工知能（ヌリジム）</li><li>数学の証明（セウム・ボイム）</li></ul>
       </section>
     </div>
-    <p class="locale-note">セムグリム作業室と教材は、いまは韓国語で提供しています。</p>
   </main>
   <footer>
     <nav>
       <a href="https://github.com/tongosu/ddonilang">GitHub</a>
       <span class="footer-language-links">
-        <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/docs/guide/README.md">言語ガイド</a>
+        <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/docs/guide/README.md">言語ガイド</a>
         <small><a href="https://github.com/tongosu/ddonilang/blob/main/publish/spec/v0.12.0/README.md">規範SPEC v0.12.0</a></small>
       </span>
-      <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/LICENSE_SCOPE.md">ライセンス</a>
+      <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/LICENSE_SCOPE.md">ライセンス</a>
       <a href="https://github.com/tongosu/ddonilang/issues">お問い合わせ（GitHub Issues）</a>
       <a href="https://github.com/tongosu/ddonilang/issues">翻訳を直す</a>
     </nav>

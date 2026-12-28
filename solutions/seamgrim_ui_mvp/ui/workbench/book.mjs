@@ -1,0 +1,325 @@
+import {bookText} from './book_text.mjs';
+import {openSubject,openCourse,addBook,openFirstBook,newBook,bookMode,readBook,movePage,savePage,validateImage} from './book_store.mjs';
+import {readShelfWork} from './web_shelf_store.mjs';
+import {bookLocale,bookWords} from './book_words.mjs';
+const params=new URLSearchParams(location.search);
+const lang=bookLocale(params.get('ui'));
+document.documentElement.lang=lang;
+const word=bookWords(lang);
+const back=document.querySelector('#back');
+back.textContent=word.shelf;
+back.href='./web_shelf.html?ui='+lang;
+const heading=document.querySelector('h1');
+heading.textContent=word.order;
+const list=document.querySelector('#pages');
+try{
+ if(params.has('subject')){
+   const item=await openSubject(params.get('subject'));
+   location.replace('./book.html?'+new URLSearchParams({notebook:item.id,ui:lang}));
+ }else if(params.get('first-course')==='1'){
+   const item=await openFirstBook();
+   location.replace('./book.html?'+new URLSearchParams({notebook:item.id,ui:lang}));
+ }else if(params.has('course')){
+   const course=await openCourse(params.get('course'));
+   location.replace('./book.html?'+new URLSearchParams({notebook:course.id,ui:lang}));
+ }else if(params.has('new')){
+   const item=await (bookMode()?newBook(word.newBook):addBook({꼴:'셈그림 공책',이름:word.newBook,쪽들:[]}));
+   location.replace('./book.html?'+new URLSearchParams({notebook:item.id,ui:lang}));
+ }else if(params.has('notebook')){
+   const item=await readBook(params.get('notebook'));
+   if(!item)throw Error('missing');
+   heading.textContent=item.book.이름;
+   if(params.has('page')){
+     const index=Number(params.get('page')),page=item.book.쪽들[index];
+     if(!Number.isInteger(index)||!page||Object.hasOwn(page,'구분'))throw Error('page');
+     const {displayBook}=await import('./book_read.mjs');
+     back.textContent=word.order;
+     back.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:lang});
+     const nav=document.createElement('nav');
+     const links=item.book.쪽들.map((p,i)=>Object.hasOwn(p,'구분')?null:i).filter(i=>i!==null);
+     const pos=links.indexOf(index);
+     const go=(n,label)=>{
+       const link=document.createElement('a');
+       link.textContent=n<index?'‹':'›';
+       link.setAttribute('aria-label',label);link.title=label;
+       link.href='./book.html?'+new URLSearchParams({ui:lang,notebook:item.id,page:n});
+       nav.append(link);
+     };
+     if(pos>0)go(links[pos-1],word.previous);
+     nav.append(document.createTextNode((pos+1)+' / '+links.length));
+     if(pos+1<links.length)go(links[pos+1],word.next);
+     heading.textContent=page.이름||word.newPage;
+     back.textContent='‹ '+item.book.이름;
+     back.title=word.order;
+     document.querySelector('header').append(nav);
+     list.classList.add('book-single');
+     const editor=document.createElement('textarea'),status=document.createElement('span');
+     const fields=document.createElement('div');
+     if(page.설명){
+       const description=bookText(page.설명, page.이름);
+       const details=document.createElement('details');
+       const summary=document.createElement('summary');
+       summary.textContent=word.description;
+       details.append(summary,description);fields.append(details);
+     }
+     editor.value=page.글;
+     editor.setAttribute('aria-label',page.이름||word.newPage);
+     editor.rows=page.글쪽?8:Math.min(18,Math.max(5,page.글.split('\n').length+1));
+     const save=document.createElement('button');
+     save.textContent=word.pageSave;save.disabled=true;save.hidden=true;
+     status.setAttribute('role','status');status.id='st';
+     document.querySelector('header').append(save,status);
+     status.textContent=word.pageSaved;
+     const copy=document.createElement('button');
+     copy.textContent=word.copyText;copy.hidden=true;
+     copy.onclick=async()=>{
+       const value=editor.value;
+       try{
+         await navigator.clipboard.writeText(value);
+         if(editor.value===value)status.textContent=word.copied;
+       }catch{
+         editor.focus();editor.select();status.textContent=word.selectedText;
+       }
+     };
+     document.querySelector('header').append(copy);
+     let saved=page.글,revision=item.revision??0;
+     const dirty=()=>editor.value!==saved;
+     const leave=event=>{if(dirty()){event.preventDefault();event.returnValue=true}};
+     window.addEventListener('beforeunload',leave);
+     save.onclick=async()=>{
+       const held=document.activeElement===save;
+       save.disabled=true;
+       copy.hidden=true;
+       const value=editor.value;
+       try{
+         revision=await savePage(item.id,revision,index,{...page,글:value});
+         saved=value;
+         status.textContent=dirty()?word.unsaved:word.pageSaved;
+       status.classList.toggle("no",dirty());
+       }catch(error){
+         status.textContent=error.message==='changed'?word.otherSaved:
+           error.message==='size'?word.tooLarge:
+           error.name==='QuotaExceededError'?word.noSpace:word.failed;
+         copy.hidden=false;
+       }
+       finally{
+         save.disabled=!dirty();save.hidden=!dirty();status.classList.toggle("no",dirty());
+         // 저장한 단추는 숨는다. 글 칸으로 보내면 손전화에서 글쇠판이 올라온다.
+         if(held&&(document.activeElement===save||document.activeElement===document.body))(save.hidden?more:save).focus({preventScroll:true});
+       }
+     };
+     const output=document.createElement('section');
+     output.setAttribute('aria-live','polite');
+     const run=document.createElement('button');
+     run.textContent=word.run;run.id="go";
+     let token=0;
+     editor.oninput=()=>{
+       save.disabled=!dirty();save.hidden=!dirty();
+       copy.hidden=true;
+       status.textContent=dirty()?word.unsaved:word.pageSaved;
+       status.classList.toggle("no",dirty());
+       token++;
+       output.replaceChildren();
+       run.disabled=false;
+     };
+     if(page.글쪽){
+       editor.style.fieldSizing='content';
+       editor.style.minHeight='8lh';
+       fields.append(editor);
+     }
+     else{
+       const outer=document.createElement('div'),inner=document.createElement('div');
+       const numbers=document.createElement('pre'),paint=document.createElement('pre');
+       outer.id='f';inner.id='in';numbers.className='lines';paint.id='o';
+       numbers.setAttribute('aria-hidden','true');paint.setAttribute('aria-hidden','true');
+       editor.wrap='off';editor.spellcheck=false;
+       const color=()=>{
+         const lines=editor.value.split('\n');
+         numbers.textContent=lines.map((_,i)=>i+1).join('\n');
+         inner.style.setProperty('--gutter',numbers.offsetWidth+'px');
+         paint.replaceChildren();
+         const tokens=editor.value.matchAll(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|[\p{L}_][\p{L}\p{N}_]*|\d+(?:\.\d+)?/gu);
+         let at=0;
+         for(const m of tokens){
+           paint.append(editor.value.slice(at,m.index));
+           const span=document.createElement('span');
+           span.className=m[0].startsWith('//')?'c':m[0].startsWith('"')?'quote':/^\d/.test(m[0])?'num':'word';
+           span.textContent=m[0];paint.append(span);at=m.index+m[0].length;
+         }
+         paint.append(editor.value.slice(at)+'\n');
+       };
+       inner.append(numbers,paint,editor);outer.append(inner);fields.append(outer);
+       editor.addEventListener('input',color);color();
+       requestAnimationFrame(color);
+     }
+     list.append(fields);
+     const menu=document.createElement('details'),more=document.createElement('summary');
+     menu.id='mo';more.textContent='⋯';more.setAttribute('aria-label',word.more);
+     menu.append(more);
+     const toRead=document.createElement('a');
+     toRead.href='./book.html?'+new URLSearchParams({notebook:item.id,read:'1',ui:lang});
+     toRead.textContent=word.read;
+     menu.append(toRead);
+     document.querySelector('header').append(menu);
+     if(!page.글쪽){
+       run.onclick=async()=>{
+         const current=++token,held=document.activeElement===run;
+         run.disabled=true;
+         const view=document.createElement('div');
+         output.replaceChildren(view);
+         try{
+           await displayBook({쪽들:[{...page,글:editor.value}]},view,word);
+           const duplicate=view.querySelector('article>h2');
+           if(duplicate)duplicate.hidden=true;
+         }
+         catch{if(current===token)view.textContent=word.error}
+         finally{if(current===token){
+           run.disabled=false;
+           if(held&&document.activeElement===document.body)run.focus({preventScroll:true});
+         }}
+       };
+       fields.append(run);
+     }else{
+       for(const [name,url] of Object.entries(page.그림들??{})){
+         const image=document.createElement('img');image.alt=name;image.src=url;fields.append(image);
+       }
+     }
+     if(!page.글쪽)list.append(output);
+   }else if(params.has('read')){
+     document.body.classList.add('책이다');
+     back.textContent=word.order;
+     back.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:lang});
+     const {displayBook}=await import('./book_read.mjs');
+     await displayBook(item.book,list,word);
+   }else{
+   const read=document.createElement('a');
+   read.textContent=word.read;
+   read.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:lang,read:'1'});
+   list.append(read);
+   let moving=false;
+   const change=async(index,to)=>{
+     if(moving||to<0||to>=item.book.쪽들.length||index===to)return;
+     moving=true;
+     try{
+       await movePage(item.id,item.revision??0,index,to);
+       location.replace(location.href.split('#')[0]+'#page-'+to);
+       location.reload();
+     }catch{moving=false;heading.textContent=word.failed}
+   };
+   let number=0;
+   for(const [index,page] of item.book.쪽들.entries()){
+     const row=document.createElement('p');
+     row.textContent=Object.hasOwn(page,'구분')?page.구분:page.이름||word.newPage;
+     row.dataset.kind=Object.hasOwn(page,'구분')?'section':page.글쪽?'text':'source';
+     const open=document.createElement('a');
+     open.textContent=row.textContent;
+     if(row.dataset.kind!=='section'){
+       open.href='./book.html?'+new URLSearchParams({ui:lang,notebook:item.id,page:index});
+       const order=document.createElement('span');
+       order.className='page-number';order.textContent=String(++number);
+       row.replaceChildren(order,open);
+       const short=page.설명?.trim()||page.글.split('\n').find(line=>line.trim()&&!line.startsWith('#'))?.trim()||'';
+       if(short){
+         const desc=document.createElement('small');
+         const plain=short.replace(/`([^`\n]+)`/gu,'$1');
+         desc.textContent=plain.length>62?plain.slice(0,61)+'…':plain;
+         row.append(desc);
+       }
+     }
+     row.id='page-'+index;
+     const handle=document.createElement('button');
+     handle.textContent='⠿';
+     handle.className='handle';
+     handle.setAttribute('aria-label',open.textContent+' · '+word.move);
+     handle.onkeydown=e=>{
+       if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return;
+       e.preventDefault();
+       change(index,index+(e.key==='ArrowUp'?-1:1));
+     };
+     handle.onpointerdown=e=>{if(e.button===0)handle.setPointerCapture(e.pointerId)};
+     handle.onpointerup=e=>{
+       if(!handle.hasPointerCapture(e.pointerId))return;
+       const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-kind]');
+       if(target)change(index,Number(target.id.slice(5)));
+     };
+     row.prepend(handle);
+     list.append(row);
+     if(location.hash==='#'+row.id)handle.focus();
+   }
+   const add=document.createElement('button');
+   add.textContent=word.newPage;
+   add.style.minHeight='44px';
+   add.onclick=()=>{
+     const source=document.createElement('a');
+     source.textContent=word.code;
+     source.href='./index.html?'+new URLSearchParams({ui:lang,newPage:item.id});
+     const text=document.createElement('button');
+     text.textContent=word.text;
+     text.onclick=()=>{
+       const editor=document.createElement('textarea');
+       editor.setAttribute('aria-label',word.text);
+       const save=document.createElement('button');
+       save.textContent=word.save;
+       const file=document.createElement('input');
+       file.type='file';file.accept='image/png,image/jpeg';
+       file.setAttribute('aria-label',word.picture);
+       const picture=document.createElement('img');
+       picture.hidden=true;
+       let image=null;
+       file.onchange=async()=>{
+         image=null;picture.hidden=true;save.disabled=true;
+         try{
+           const selected=file.files[0];
+           if(!selected||selected.size>750000)throw Error('image');
+           const src=await new Promise((resolve,reject)=>{
+             const reader=new FileReader();
+             reader.onload=()=>resolve(reader.result);reader.onerror=reject;
+             reader.readAsDataURL(selected);
+           });
+           image=await validateImage(src);
+           picture.src=image;picture.alt=word.picture;picture.hidden=false;
+           save.disabled=false;
+         }catch{heading.textContent=word.failed}
+       };
+       save.onclick=async()=>{
+         if(save.disabled)return;
+         save.disabled=true;
+         editor.disabled=true;
+         file.disabled=true;
+         try{
+           await savePage(item.id,item.revision??0,item.book.쪽들.length,{이름:word.text,글:editor.value,글쪽:true,...(image?{그림들:{그림1:image}}:{})});
+           location.reload();
+         }catch{
+           heading.textContent=word.failed;
+           editor.disabled=false;
+           file.disabled=false;
+           save.disabled=false;
+           editor.focus();
+         }
+       };
+       text.replaceWith(editor,file,picture,save);
+       source.remove();
+       editor.focus();
+     };
+     add.replaceWith(text,source);
+     source.focus();
+   };
+   list.append(add);
+   const file=document.createElement('a');
+   file.textContent=word.download;
+   file.download=item.book.이름+'.공책';
+   file.href=URL.createObjectURL(new Blob([JSON.stringify(item.book)],{type:'application/json'}));
+   window.addEventListener('pagehide',()=>URL.revokeObjectURL(file.href),{once:true});
+   list.append(document.createElement('br'),file);
+   }
+ }else{
+
+ const row=await readShelfWork(params.get('work'));
+ if(!row)throw Error();
+ const open=document.createElement('a');
+ open.textContent=row.name;
+ open.href='./index.html?'+new URLSearchParams({shelf:row.id,book:row.id,ui:lang});
+ list.append(open);
+ open.focus();
+ }
+}catch{list.textContent=word.missing}

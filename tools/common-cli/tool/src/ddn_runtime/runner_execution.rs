@@ -1289,6 +1289,10 @@ impl DdnRunner {
                     self.prev_keys_pressed = prev_keys_pressed;
                     return Err(error);
                 }
+                if project_entry && ctx.aborted {
+                    self.prev_keys_pressed = prev_keys_pressed;
+                    return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+                }
                 for stmt in ctx.program.root_stmts.iter().filter(|stmt| crate::condition_hooks::ends_madi(stmt)) {
                     if let Err(error) = ctx.eval_root_stmt(&mut locals, stmt) {
                         self.prev_keys_pressed = prev_keys_pressed;
@@ -1365,6 +1369,10 @@ impl DdnRunner {
             if let Err(error) = result {
                 self.prev_keys_pressed = prev_keys_pressed;
                 return Err(error);
+            }
+            if project_entry && ctx.aborted {
+                self.prev_keys_pressed = prev_keys_pressed;
+                return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
             }
         }
         }

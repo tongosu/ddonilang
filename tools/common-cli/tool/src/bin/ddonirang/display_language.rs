@@ -71,6 +71,11 @@ fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Opti
  if code == "E_PARSE" && message.contains(ddonirang_lang::parser::MISSING_STMT_PERIOD_MESSAGE) {
      return Some(message.to_owned());
  }
+ if (matches!(code, "E_PARSE" | "E_SELECTION_BOUNDS" | "E_RUNTIME_EXECUTION")
+        && message.contains("CHARIM_INDEX_OUT_OF_RANGE") && message.contains("번 칸은 없습니다."))
+    || (code == "E_V25_DEFINITION_MIGRATION_REQUIRED" && message.contains("부등호를 먼저 적으세요.")) {
+     return Some(message.to_owned());
+ }
  let rows:Vec<KoreanWords>=serde_json::from_str(include_str!("diagnostic_words_ko.json")).ok()?;
  let row=rows.iter().find(|r|r.codes.iter().any(|c|c==code)&&r.contains.iter().all(|s|message.contains(s)))?;
  let mut what=row.what.clone();let mut facts:Vec<(&str,String)>=Vec::new();let m=message.lines().next().unwrap_or("");
@@ -121,6 +126,25 @@ fn korean_value(value:&serde_json::Value)->Option<String>{
 }
 pub(super) fn korean_diagnostic(d:&ddonirang_tool::preprocess::ExecutionDiagnostic)->Option<String>{korean_value(&d.to_json_value())}
 
+fn japanese_reason(code: &str, message: &str) -> Option<String> {
+    if matches!(code, "E_RUNTIME_EXECUTION" | "E_SELECTION_BOUNDS" | "E_PARSE")
+        && message.contains("CHARIM_INDEX_OUT_OF_RANGE") {
+        if message.contains("빈 차림에는 선택할 칸이 없습니다") {
+            return Some("列が空なので、選べる要素はありません。".into());
+        }
+        if message.contains("차림에 값이 하나 있습니다") {
+            return Some("列の要素は1個だけです。[0]を使ってください。".into());
+        }
+        if let Some(parts) = regex::Regex::new(
+            r"(-?[0-9]+)번 칸은 없습니다[.] 차림에 값이 ([0-9]+)개 있습니다[.] 첫 칸은 \[0\], 마지막 칸은 \[([0-9]+)\]"
+        ).ok()?.captures(message) {
+            return Some(format!("{}番の要素はありません。列の要素は{}個です。先頭は[0]、末尾は[{}]です。",
+                &parts[1], &parts[2], &parts[3]));
+        }
+    }
+    ddonirang_tool::diagnostic_display::japanese_message(code, message).map(str::to_owned)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ErrorPhase { Command, Operation, Output }
 
@@ -129,7 +153,13 @@ pub(super) enum ErrorPhase { Command, Operation, Output }
 pub(super) fn error_text(language: Language, terminal: bool, phase: ErrorPhase, original: &str) -> String {
     if !terminal { return original.into(); }
     if language == Language::Ko {
-        return serde_json::from_str::<serde_json::Value>(original).ok().and_then(|value|korean_value(&value)).unwrap_or_else(||original.into());
+        return serde_json::from_str::<serde_json::Value>(original).ok().and_then(|value| {
+            korean_value(&value).or_else(|| {
+                let message = value.get("message")?.as_str()?;
+                value.get("code")?.as_str()?;
+                (!message.trim().is_empty()).then(|| format!("{message}\n{original}"))
+            })
+        }).unwrap_or_else(||original.into());
     }
     let guidance = match phase {
         ErrorPhase::Command => "コマンドと指定したオプションを確認してください。元の診断は次のとおりです。",
@@ -152,7 +182,8 @@ pub(super) fn analysis_guidance(language: Language, terminal: bool,
             let source=std::fs::read_to_string(&d.path).ok().filter(|s|format!("blake3:{}",blake3::hash(s.as_bytes()).to_hex())==snapshot.source_revision_identity);
             let span = d.span.as_ref();
             let fragment=span.and_then(|span|source.as_deref()?.get(span.start..span.end)).filter(|s|!s.is_empty());
-            if let Some(mut words)=korean_words_details(&d.code,&d.message,None,None,None,fragment) {
+            let mapped = korean_words_details(&d.code, &d.message, None, None, None, fragment);
+            if let Some(mut words) = mapped.or_else(|| (!d.message.trim().is_empty()).then(|| d.message.clone())) {
                 if fragment.is_some() {
                     if let Some(prefix)=span.and_then(|span|source.as_deref()?.get(..span.start))
                         .map(|s|s.rsplit('\n').next().unwrap_or("")).filter(|s|!s.is_empty()) {
@@ -168,8 +199,8 @@ pub(super) fn analysis_guidance(language: Language, terminal: bool,
     }
     let mut lines = Vec::new();
     for diagnostic in snapshot.diagnostics.iter().filter(|item| item.severity == "error") {
-        let reason = ddonirang_tool::diagnostic_display::japanese_message(&diagnostic.code, &diagnostic.message)
-            .unwrap_or("[ko] この診断の理由は未翻訳です。下にある元の診断を確認してください。");
+        let reason = japanese_reason(&diagnostic.code, &diagnostic.message)
+            .unwrap_or_else(|| format!("[ko] {}", diagnostic.message.lines().next().unwrap_or("")));
         let position = match diagnostic.span.as_ref() {
             Some(span) if span.encoding == "utf-8-byte" =>
                 format!("（開始位置 {}、UTF-8バイト範囲 {}..{}）", span.start, span.start, span.end),
@@ -193,7 +224,7 @@ pub(super) fn error_text_with_analysis(language: Language, terminal: bool, phase
 pub(super) fn error_text_with_diagnostic(language: Language, terminal: bool, original: &str,
     diagnostic: &ddonirang_tool::preprocess::ExecutionDiagnostic) -> String {
     if language != Language::Ja || !terminal { return original.into(); }
-    let Some(reason) = ddonirang_tool::diagnostic_display::japanese_message(diagnostic.code, &diagnostic.message) else {
+    let Some(reason) = japanese_reason(diagnostic.code, &diagnostic.message) else {
         return error_text(language, terminal, ErrorPhase::Operation, original);
     };
     let location = match diagnostic.span {
@@ -210,7 +241,8 @@ pub(super) fn runtime_summary_error_text_ja(original: &str) -> String {
         let diagnostic: serde_json::Value = serde_json::from_str(original).ok()?;
         let code = diagnostic.get("code")?.as_str()?;
         let message = diagnostic.get("message")?.as_str()?;
-        let reason = ddonirang_tool::diagnostic_display::japanese_message(code, message)?;
+        let reason = japanese_reason(code, message)
+            .unwrap_or_else(|| format!("[ko] {message}"));
         let location = diagnostic.get("source_span").and_then(|span| {
             let start = span.get("start")?.as_u64()?;
             let end = span.get("end")?.as_u64()?;
@@ -314,6 +346,27 @@ mod tests {
             assert!(select(args, None).is_err());
         }
         assert!(select(words(&["run"]), Some("en".into())).is_err());
+    }
+
+    #[test]
+    fn terminal_preserves_specific_repairs_and_first_message() {
+        for message in ["파싱 실패: 알 수 없는 문자: `×`를 `*`로 바꿔 주세요",
+                        "파싱 실패: 알 수 없는 문자: `“`를 `\"`로 바꿔 주세요"] {
+            assert!(korean_words("E_PARSE", message).unwrap().contains("바꿔 주세요"));
+            assert!(japanese_reason("E_PARSE", message).is_some());
+        }
+        let index = "3번 칸은 없습니다. 차림에 값이 3개 있습니다. 첫 칸은 [0], 마지막 칸은 [2]입니다. (FATAL:CHARIM_INDEX_OUT_OF_RANGE (2:10))";
+        assert_eq!(korean_words("E_RUNTIME_EXECUTION", index).as_deref(), Some(index));
+        assert!(japanese_reason("E_RUNTIME_EXECUTION", index).unwrap().contains("[2]"));
+        for detail in ["차림에 값이 하나 있습니다. [0]을 쓰세요.", "빈 차림에는 선택할 칸이 없습니다."] {
+            let message = format!("3번 칸은 없습니다. {detail} (FATAL:CHARIM_INDEX_OUT_OF_RANGE (2:10))");
+            assert_eq!(korean_words("E_RUNTIME_EXECUTION", &message).as_deref(), Some(message.as_str()));
+            assert!(japanese_reason("E_RUNTIME_EXECUTION", &message).is_some());
+        }
+        let original = r#"{"code":"E_RUNTIME_EXECUTION","message":"수치가 필요합니다"}"#;
+        let shown = error_text(Language::Ko, true, ErrorPhase::Operation, original);
+        assert!(shown.starts_with("수치가 필요합니다"));
+        assert_eq!(error_text(Language::Ko, false, ErrorPhase::Operation, original), original);
     }
 
     #[test]
@@ -459,7 +512,10 @@ mod typed_analysis_tests {
         let original="E_CALL_REQUIRED_PIN_MISSING: 두배하다의 값 누락";
         let shown=error_text_with_analysis(Language::Ja,true,ErrorPhase::Operation,original,Some(&analysis));
         assert!(shown.contains("必須の引数"));assert!(!shown.contains("金額"));assert!(!shown.contains("税額"));assert!(shown.ends_with(original));
-        assert_eq!(error_text_with_analysis(Language::Ko,true,ErrorPhase::Operation,original,Some(&analysis)),original);
+        let korean = error_text_with_analysis(Language::Ko,true,ErrorPhase::Operation,original,Some(&analysis));
+        assert!(korean.starts_with(&analysis.diagnostics[0].message));
+        assert!(korean.contains("E_CALL_REQUIRED_PIN_MISSING"));
+        assert!(!korean.contains("세액"));
         assert_eq!(error_text_with_analysis(Language::Ja,false,ErrorPhase::Operation,original,Some(&analysis)),original);
     }
 

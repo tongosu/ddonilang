@@ -9,7 +9,7 @@ This folder contains the current-line VS Code shell for `.ddn` files.
 
 ## Current-Line Surface
 - Syntax highlighting for `.ddn`.
-- Starter snippets for `설정 {}`, `(시작)할때`, `(매마디)마다`, `보임 {}` 구조화 관찰, 조사/핀 예시.
+- Starter snippets for `설정 {}`, `(시작)할때`, `(매마디)마다`, `(이름:값) 내보임.` 구조화 관찰, 조사/핀 예시.
 - Fix-it rail stays in Semglim studio autofix. This package does not run semantic rewrite locally.
 
 ## Immediate Dev Priority
@@ -21,7 +21,7 @@ This folder contains the current-line VS Code shell for `.ddn` files.
 ## 지금 되는 것 / candidate-ready helper / 다음 것 / 아직 안 되는 것
 - 지금 되는 것:
   - 설정/훅/snippet shell
-  - `보임 {}` 구조화 관찰 snippet
+  - `(이름:값) 내보임.` 구조화 관찰 snippet
   - 조사/핀 예시 snippet
   - `값~조사` / `값:핀` helper snippet
 - candidate-ready helper:
@@ -43,7 +43,7 @@ This folder contains the current-line VS Code shell for `.ddn` files.
   - 조사 role이 문맥상 자연스럽고 모호하지 않을 때
 - `값:핀`을 쓴다.
   - 조사 role이 모호하거나 특정 핀으로 고정해야 할 때
-- `보임 {}` snippet은 구조화 관찰 template다.
+- `(이름:값) 내보임.` snippet은 구조화 관찰 template다.
 - 조사/핀 helper는 호출 표면 helper다.
 - quick-fix는 parser/frontdoor diagnostic rail에 붙을 다음 승격 후보다.
 - 이 shell은 현재 snippet helper까지만 제공한다.
@@ -61,9 +61,9 @@ This folder contains the current-line VS Code shell for `.ddn` files.
   - `E_PARSE_EXPECTED_RBRACE` -> insert `}`
   - `E_PARSE_EXPECTED_RPAREN` -> insert `)`
 - one-code/one-edit shell:
-  - before: `보임 {` block missing closing `}`
+  - before: `채비 {` block missing closing `}`
   - after: closing `}` inserted at diagnostic end
-  - before: `(1 + 2.` missing closing `)`
+  - before: `x := 0.` 다음 줄의 `x <- (1 + 2.` missing closing `)`
   - after: closing `)` inserted at diagnostic end
 - 이것은 semantic rewrite가 아니라 attach point proof용 machine-readable prototype이다.
 - 지금 되는 것:

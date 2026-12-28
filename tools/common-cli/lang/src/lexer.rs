@@ -313,6 +313,7 @@ pub enum TokenKind {
     KwTolabogi,
     KwAllyeo,
     KwHaebogo,
+    KwAndoemyeon,
     KwGoreugi,
     KwMajeumyeon,
     KwJeonjehae,
@@ -605,6 +606,10 @@ impl<'a> Lexer<'a> {
             span: Span::new(self.pos, self.pos),
             raw: String::new(),
         });
+        // The web runtime must report excessive bracket nesting before recursive
+        // parsing and value construction. Quoted text and comments are not tokens.
+        #[cfg(target_arch = "wasm32")]
+        check_web_bracket_depth(&tokens)?;
         self.keep_authored_names(&mut tokens);
         Ok(tokens)
     }
@@ -709,10 +714,16 @@ impl<'a> Lexer<'a> {
             | '〖' | '〗' | '〘' | '〙' | '〚' | '〛' | '・');
         if self.j1_profile.is_some() {
             let start=self.pos;let ch=self.peek_char().ok_or_else(||LexError::new(start,"EOF"))?;
-            if is_fullwidth_syntax(ch){return Err(LexError::new(start,match halfwidth_syntax(ch) {
-                Some(syntax)=>format!("E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다: `{ch}`를 `{syntax}`로 바꿔 주세요"),
-                None=>"E_MULTILANG_FULLWIDTH_SYNTAX: ASCII 구문 기호가 필요합니다".to_string(),
-            }));}
+            if is_fullwidth_syntax(ch) {
+                let advice = match ch {
+                    '「' | '」' => "文字列は半角の二重引用符で囲みます。例: \"こんにちは\" 表示.".to_string(),
+                    _ => match halfwidth_syntax(ch) {
+                        Some(syntax) => format!("全角の「{ch}」を半角の「{syntax}」に直してください。"),
+                        None => "半角の記号を使ってください。例: (1 + 2) 表示.".to_string(),
+                    },
+                };
+                return Err(LexError::new(start, format!("E_MULTILANG_FULLWIDTH_SYNTAX: {advice}")));
+            }
             if ch=='#'&&self.source[start..].starts_with("#!"){return Err(LexError::new(start,"E_J1_DUPLICATE_HEADER"));}
             if !ch.is_ascii() && !ch.is_whitespace()
                 && !is_ident_continue(ch) && !is_japanese_name_start(ch)
@@ -2031,6 +2042,7 @@ fn keyword_kind_for(canon: &str) -> Option<TokenKind> {
         "되돌림" | "반환" | "돌려줘" => Some(TokenKind::KwDollyeojwo),
         "톺아보기" | "감사" => Some(TokenKind::KwTolabogi),
         "해보고" => Some(TokenKind::KwHaebogo),
+        "안되면" => Some(TokenKind::KwAndoemyeon),
         "고르기" => Some(TokenKind::KwGoreugi),
         "맞으면" | "이면" => Some(TokenKind::KwMajeumyeon),
         "바탕으로" | "전제하에" => Some(TokenKind::KwJeonjehae),
@@ -2042,6 +2054,27 @@ fn keyword_kind_for(canon: &str) -> Option<TokenKind> {
         "미루기" => Some(TokenKind::KwReserve),
         _ => None,
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn check_web_bracket_depth(tokens: &[Token]) -> Result<(), LexError> {
+    const LIMIT: usize = 128;
+    let mut depth = 0usize;
+    for token in tokens {
+        match token.kind {
+            TokenKind::LBracket => {
+                depth += 1;
+                if depth > LIMIT {
+                    return Err(LexError::new(token.span.start, format!(
+                        "E_WEB_BRACKET_DEPTH: 대괄호가 너무 깊습니다. 웹에서는 {LIMIT}겹까지 쓸 수 있습니다."
+                    )));
+                }
+            }
+            TokenKind::RBracket => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -2095,6 +2128,24 @@ mod tests {
             assert_eq!(tokens[0].kind, TokenKind::Ident(name.to_owned()));
             assert_eq!(tokens[0].span.end, name.len());
         }
+    }
+
+    #[test]
+    fn web_bracket_depth_counts_only_nested_tokens() {
+        for depth in [128, 129] {
+            let text = format!("{}1{} 보여주기.", "차림[".repeat(depth), "]".repeat(depth));
+            let check = Lexer::new(&text).tokenize().and_then(|tokens| check_web_bracket_depth(&tokens));
+            if depth == 128 {
+                assert!(check.is_ok());
+            } else {
+                let error = check.unwrap_err();
+                assert_eq!(error.pos, "차림[".len() * 128 + "차림".len());
+                assert!(error.message.contains("128겹"));
+            }
+        }
+        let text = format!("\"{}\" 보여주기. // {}\n{}", "[".repeat(200), "[".repeat(200), "차림[1] 보여주기. ".repeat(200));
+        let tokens = Lexer::new(&text).tokenize().unwrap();
+        assert!(check_web_bracket_depth(&tokens).is_ok());
     }
 
     #[test]

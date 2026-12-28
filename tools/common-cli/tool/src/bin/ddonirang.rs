@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "1.6.0";
+const PRODUCT_VERSION: &str = "1.7.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -2860,6 +2860,13 @@ fn display_execution_error(language: display_language::Language, error: &Executi
         display_language::error_text_with_analysis(language, terminal,
             display_language::ErrorPhase::Operation, &error.message, error.analysis.as_deref())
     };
+    if terminal && language == display_language::Language::Ko && shown.starts_with('{') {
+        if let Some(diagnostic) = error.diagnostic.as_deref() {
+            if !diagnostic.message.trim().is_empty() {
+                eprintln!("{}", diagnostic.message);
+            }
+        }
+    }
     eprintln!("{shown}");
 }
 

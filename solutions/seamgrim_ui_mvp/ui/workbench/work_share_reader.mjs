@@ -1,5 +1,5 @@
 import { courseName, sharedCourseName } from './screen_r1_course_names.mjs';
-import { readWorkShareLink } from './work_share_link.mjs';
+import { isSupportedShareProfile, readWorkShareLink } from './work_share_link.mjs';
 import { installDisplayLocale, uiMessage, currentDisplayLocale } from './display_locale.js';
 import { mountGuideLine } from './guide_line.mjs';
 import { mountTemporaryEditorRun } from './co_creation/temporary_run.mjs';
@@ -68,7 +68,10 @@ async function openLink() {
   player?.dispose();
   player = null;
   run.replaceChildren();
+  run.hidden = true;
   work.hidden = true;
+  sourceBox.value = '';
+  refreshGuideLine();
   copyLink.remove();
   copyLink.removeAttribute('href');
   paintStopped = () => {};
@@ -77,7 +80,15 @@ async function openLink() {
   document.title = nameWindow();
   say(status, 'share.page.loading');
   try {
-    const { path, source, profile } = await readWorkShareLink(hash);
+    const { path, source, profile } = await readWorkShareLink(hash, { allowUnknownProfile: true });
+    if (id !== generation) return;
+    if (!isSupportedShareProfile(profile)) {
+      sourceBox.value = source;
+      work.hidden = false;
+      say(status, 'share.page.unknownProfile');
+      restoreLostFocus();
+      return;
+    }
     const course = await sharedCourseName(path, source);
     // 원문이 수업과 다르면 수업 이름만 쓰지 않는다. 작업대의 이름과 같은 꼴이다.
     const edited = course ? null : courseName(path);
@@ -85,6 +96,7 @@ async function openLink() {
     if (id !== generation) return;
     sourceBox.value = source;
     refreshGuideLine();
+    run.hidden = false;
     player = mountTemporaryEditorRun(run, {
       readContext: () => ({ projectId: 'share-link', documentId: path, source, profile, revision: hash }),
     });

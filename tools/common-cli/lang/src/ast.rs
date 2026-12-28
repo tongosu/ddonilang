@@ -124,6 +124,13 @@ pub(crate) const COORDINATE_GOAL_MEMBERS: [&str; 8] = [
     "합성가로성공", "합성세로성공", "합성반환성공", "적용합성법칙",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortPromise {
+    Before,
+    After,
+    Invariant,
+}
+
 #[derive(Debug, Clone)]
 pub struct OriginMap {
     pub(crate) registered_public_sites: Vec<RegisteredPublicCallSite>,
@@ -136,9 +143,8 @@ pub struct OriginMap {
     /// Rebuilt by the common parser, never a saved identity or binding authority.
     pub(crate) authored_pin_label_spans: HashMap<NodeId,Span>,
     pub(crate) authored_particle_spans: HashMap<NodeId,Span>,
-    /// 새 것 69: promises written `먼저 (조건) 아니면 물림.`. Only the spelling
-    /// to write back; the statement means what the braced one means.
-    pub(crate) first_promises: std::collections::HashSet<NodeId>,
+    pub(crate) shadowed_recovery_causes: Vec<Span>,
+    pub(crate) short_promises: std::collections::HashMap<NodeId, ShortPromise>,
     pub(crate) lexical_names: Option<crate::name_resolution::NameResolutionFacts>,
     /// 원문에 처음 나오는 없는 씨 이름과 안내. 실행 준비가 거부한다.
     /// 씨를 등록하는 길은 자기 검사를 따로 가진다.
@@ -1339,6 +1345,10 @@ impl RegisteredPublicCallSite {
 }
 
 impl OriginMap {
+    pub fn short_promise(&self, id: NodeId) -> Option<ShortPromise> {
+        self.short_promises.get(&id).copied()
+    }
+
     /// Exact range of an explicit receiving-place label in the source.
     pub fn authored_pin_label_span(&self, argument: NodeId) -> Option<Span> {
         self.authored_pin_label_spans.get(&argument).copied()

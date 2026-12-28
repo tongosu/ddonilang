@@ -947,6 +947,7 @@ pub(super) fn engine_owned_write(program:&CanonProgram) -> Option<(ddonirang_lan
 }
 
 fn top_level_decl_ranges(source:&str) -> Vec<std::ops::Range<usize>> {
+    let japanese = crate::ddn_runtime::first_callable_header_requires_context(source);
     let mut ranges=Vec::new();
     let mut depth = 0usize;
     let mut i = 0usize;
@@ -959,8 +960,9 @@ fn top_level_decl_ranges(source:&str) -> Vec<std::ops::Range<usize>> {
             i = end;
             continue;
         }
-        if depth == 0 && rest.starts_with("채비") && is_ident_boundary(source, i, "채비") {
-            let mut cursor = i + "채비".len();
+        let declaration = if japanese && rest.starts_with("準備") { "準備" } else { "채비" };
+        if depth == 0 && rest.starts_with(declaration) && is_ident_boundary(source, i, declaration) {
+            let mut cursor = i + declaration.len();
             cursor = skip_ws(source, cursor);
             if source[cursor..].starts_with(':') {
                 cursor += ':'.len_utf8();
@@ -1070,11 +1072,12 @@ fn collect_decl_names_from_block(block: &str, names: &mut HashSet<String>) {
 }
 pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
     // 글과 주석 속의 `설정`은 설정이 아니다. 자리와 줄은 그대로 두고 빈칸으로 가린다.
+    let japanese = crate::ddn_runtime::first_callable_header_requires_context(source);
     let source = &blank_text_and_comments(source);
     let mut search_start = 0;
-    while let Some(rel_idx) = source[search_start..].find("설정") {
+    while let Some((rel_idx, setting)) = next_setting_header(&source[search_start..], japanese) {
         let setting_start = search_start + rel_idx;
-        let after_name = setting_start + "설정".len();
+        let after_name = setting_start + setting.len();
         let rest = &source[after_name..];
         let leading_ws = rest
             .char_indices()
@@ -1084,7 +1087,8 @@ pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
         let brace_idx = after_name + leading_ws;
         if source[brace_idx..].starts_with('{') {
             if let Some((body, end_idx)) = extract_braced_body(source, brace_idx) {
-                if let Some(value) = parse_madi_from_setting_body(body)? {
+                let key = if setting == "設定" { "ステップ数" } else { "마디수" };
+                if let Some(value) = parse_madi_from_setting_body(body, key)? {
                     return Ok(Some(value));
                 }
                 search_start = end_idx;
@@ -1135,8 +1139,14 @@ fn extract_braced_body(source: &str, open_brace_idx: usize) -> Option<(&str, usi
     None
 }
 
-fn parse_madi_from_setting_body(body: &str) -> Result<Option<u64>, String> {
-    let Some((_, after_key)) = find_setting_key(body, "마디수") else {
+fn next_setting_header(source: &str, japanese: bool) -> Option<(usize, &'static str)> {
+    let korean = source.find("설정").map(|idx| (idx, "설정"));
+    let local = japanese.then(|| source.find("設定")).flatten().map(|idx| (idx, "設定"));
+    korean.into_iter().chain(local).min_by_key(|(idx, _)| *idx)
+}
+
+fn parse_madi_from_setting_body(body: &str, key: &str) -> Result<Option<u64>, String> {
+    let Some((_, after_key)) = find_setting_key(body, key) else {
         return Ok(None);
     };
     let after_ws = after_key.trim_start();

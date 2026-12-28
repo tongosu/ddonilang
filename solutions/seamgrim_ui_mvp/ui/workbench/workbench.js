@@ -3796,6 +3796,58 @@ const ddnWorkOpen=installDdnWorkOpen({bridge:runtimeBridge,
     await selectProject(id,{selectedFilePath:projected.entry_path});
   }});
 window.addEventListener('pagehide',()=>ddnWorkOpen.dispose(),{once:true});
+async function readSavedRuntimeSources(text, openAuthored) {
+  const saved = JSON.parse(text);
+  const invalid = () => new Error('저장 실행 파일의 원문이나 확인값이 맞지 않습니다.');
+  const match = async (value, expected) => {
+    if (typeof value !== 'string' || typeof expected !== 'string') throw invalid();
+    const bytes = new TextEncoder().encode(value);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    if (hex !== expected) throw invalid();
+    return bytes.length;
+  };
+  if (saved.schema !== 'seamgrim.project_snapshot_artifact.v2' ||
+      saved.project_snapshot?.schema !== 'ddn.saved_runtime_project.v1' ||
+      saved.runtime_attachment?.schema !== 'ddn.workbench.project_runtime_attachment.v1' ||
+      Object.keys(saved).length !== 8 || JSON.stringify(saved) !== text ||
+      JSON.stringify({project_snapshot: saved.project_snapshot, runtime_attachment: saved.runtime_attachment}) !== saved.canonical_json ||
+      await match(saved.canonical_json, saved.content_sha256) !== saved.canonical_byte_length) throw invalid();
+  await match(saved.reproduction_manifest_json_utf8, saved.reproduction_manifest_sha256);
+  const raw = saved.project_snapshot.authored_project_json_utf8;
+  const verified = await openAuthored(raw);
+  if (verified !== raw) throw invalid();
+  const {files, entry_path} = JSON.parse(verified).source_snapshot;
+  if (!Array.isArray(files) || !files.some(file => file.path === entry_path)) throw invalid();
+  return {files, entry_path};
+}
+
+function showSavedRuntimeSources({files, entry_path}) {
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-label', '저장 실행 파일 원문');
+  const notice = document.createElement('p');
+  notice.textContent = '저장된 원문만 보여 드립니다. 실행 상태는 복원하지 않았습니다. 시작 파일은 ' + entry_path + '입니다.';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = '닫기';
+  close.addEventListener('click', () => dialog.close());
+  dialog.append(notice, close);
+  for (const file of files) {
+    const label = document.createElement('label');
+    label.textContent = file.path;
+    const source = document.createElement('textarea');
+    source.readOnly = true;
+    source.rows = 6;
+    source.cols = 48;
+    source.value = file.text;
+    label.append(source);
+    dialog.append(label);
+  }
+  dialog.addEventListener('close', () => dialog.remove(), {once: true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 els.portableImportInput?.addEventListener("change", async () => {
   const file = els.portableImportInput.files?.[0] ?? null;
   if(!file)return;
@@ -3803,6 +3855,14 @@ els.portableImportInput?.addEventListener("change", async () => {
     if(file.size>64*1024*1024)throw new Error('저장 자료가 64MiB를 넘습니다.');
     const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
     const schema=JSON.parse(text)?.schema;
+    if (schema === 'seamgrim.project_snapshot_artifact.v2') {
+      const sources = await readSavedRuntimeSources(text, raw =>
+        runtimeBridge.authoredProjectOperation({operation: 'open', text: raw}));
+      if (els.portableImportInput.files?.[0] !== file) return;
+      els.portableImportInput.value = '';
+      showSavedRuntimeSources(sources);
+      return;
+    }
     if(schema==='ddn.authored_project_artifact.v1'||schema==='ddn.authored_project_artifact.v2') {
       await workbenchAuthoredPanelAccess.current.importFile(file);
       els.saveStatus.textContent='작품 자료를 열었습니다. 저장·다시 열기는 위쪽 단추를 사용하세요. 실행은 직접 시작하세요.';
@@ -4727,9 +4787,9 @@ mountWorkShare(() => {
     const [{ easyDiagnostic }, items] = await Promise.all([import('./diagnostic_display.js'), sourceNotices(context.source, context.documentId, workbenchSourceProfile(project))]);
     return items.map(item => easyDiagnostic(item.code, item.message, document.documentElement.dataset.displayLocale ?? 'ko'));
   };
-  return { key: context.revision, notices, payload: { source: context.source,
+  return { key: JSON.stringify([context.revision, context.profile]), notices, payload: { source: context.source,
     path: project.id.startsWith('새작품_') ? sourceDownloadName(context.documentId, project) : context.documentId,
-    profile: workbenchSourceProfile(project) } };
+    profile: context.profile } };
 });
 temporaryRunRoot.querySelector('[data-temp="status"]').after(modelCompareOpen);
 temporaryRunRoot.querySelector('[data-temp="madi-bar"]').before(pastResult.panel);
@@ -4975,6 +5035,7 @@ sourceViewport?.addEventListener('resize', syncSourceViewport);
 window.addEventListener('pagehide',()=>cleanupShell.dispose(),{once:true});
 let openStandaloneSource = null;
 mountMyWorks({ newWork: () => document.querySelector('[data-testid="cleanup-new"]').click() });
+let newBookPageBinding=null;
 continueEdit = mountContinueEdit({
   // 여러 파일 작품은 뿌리를 알 수 없어 이 줄로 열지 않는다.
   pending: () => { const ids = allProjects().map(project => project.id);
@@ -4992,10 +5053,21 @@ continueEdit = mountContinueEdit({
       if (state.projectId === id) return;
     }
     await selectProject(id); if (state.projectId !== id) throw new Error(state.diagnostics[0]?.message ?? 'E_PROJECT_FILE_LOAD'); },
-  openSource: (title, snapshot) => openStandaloneSource(title, snapshot),
+  openSource: (title, snapshot) => {
+    const binding=newBookPageBinding;
+    const pageDraft=binding?.id===state.projectId && !binding.saved && snapshot.files.length===1
+      && snapshot.entry==='쪽.ddn' && snapshot.profile===binding.profile;
+    return openStandaloneSource(title,snapshot,pageDraft?id=>{binding.recovering=id}:undefined);
+  },
   restore: () => editRecoveryGuard.restore(),
   showWork: () => cleanupShell.showWork(),
-  opened: id => editRecoveryGuard.carryFrom(id),
+  opened: id => {
+    editRecoveryGuard.carryFrom(id);
+    if(newBookPageBinding?.recovering===state.projectId && !state.projectLoadError){
+      newBookPageBinding.id=state.projectId;
+      newBookPageBinding.recovering=null;
+    }
+  },
 });
 if(lastEditRecoveryNotice)renderEditRecoveryNotice(lastEditRecoveryNotice);
 let wordCards;
@@ -5104,6 +5176,12 @@ mountLearningFlow({ drafts: editRecoveryGuard,
     workbenchProjectRegistryState.receivedPortableProjects.unshift(project);
     await selectProject(id, { selectedFilePath: entry });
     cleanupShell.showWork();
+    const params = new URLSearchParams(location.search);
+    if (params.get('book') && params.get('book') === params.get('shelf')) {
+      const { mountBookPage } = await import('./book_page.mjs');
+      mountBookPage({ id, editor: els.sourceEditor, read: readWorkForCopy,
+        isCurrent: () => state.projectId === id });
+    }
   },
 });
 
@@ -5165,4 +5243,32 @@ refreshGuideLine = mountGuideLine({ layout: document.querySelector('[data-testid
 els.sourceEditor.addEventListener('input', () => queueMicrotask(refreshGuideLine));
 refreshGuideLine();
 mountFullView({ panel: document.querySelector('[data-testid="bogae-panel"]'), canvas: els.canvas, readTitle: () => document.querySelector('[data-testid="cleanup-title-text"]')?.textContent.trim() ?? '' });
+const bookParams=new URLSearchParams(location.search);
+const bookId=bookParams.get('newPage')??bookParams.get('notebook');
+if(bookId!==null){
+  const {readBook}=await import('./book_store.mjs');
+  const item=await readBook(bookId);
+  if(!item){
+    const {words}=await import('./book_words.mjs');
+    const notice=document.createElement('p');
+    notice.setAttribute('role','alert');
+    notice.textContent=(words[bookParams.get('ui')]??words.ko).missing;
+    document.body.prepend(notice);
+  }else{
+  const fresh=bookParams.has('newPage');
+  const index=fresh?item.book.쪽들.length:Number(bookParams.get('page'));
+  const page=fresh?{이름:item.book.이름,글:bookParams.get('ui')==='ja'?'#!日本語\n':''}:item.book.쪽들[index];
+  if(page&&typeof page.글==='string'&&!page.글쪽){
+    const {bookSettings}=await import('./book_play.mjs');
+    const {profile}=bookSettings(page.글);
+    await openStandaloneSource(page.이름, {profile,root:'',entry:'쪽.ddn',files:[{path:'쪽.ddn',role:'main',source:page.글}]});
+    const {mountBookPage}=await import('./book_page.mjs');
+    const id=state.projectId;
+    const binding={id,profile,recovering:null};
+    if(fresh)newBookPageBinding=binding;
+    mountBookPage({id,editor:els.sourceEditor,read:readWorkForCopy,bookId,index,revision:item.revision??0,saved:()=>{binding.saved=true},
+      isCurrent:(projectId=binding.id)=>state.projectId===binding.id&&projectId===binding.id});
+  }
+  }
+}
 performance.mark('seamgrim:workbench-ready');

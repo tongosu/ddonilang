@@ -33,7 +33,7 @@
 </head>
 <body>
   <main>
-    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
+    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.7.0</p>
     <div class="hero">
       <header>
         <div class="masthead">
@@ -85,8 +85,8 @@
           </div>
           <a href="/first_steps_rc1/course_domain_r2/초급01/첫계산/학생용.html">Learn from the beginning</a>
           <div class="landing-action">
-            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.5.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">Download</a>
-            <p class="platform" id="landing-cli-help">The new Windows version is in preparation. In v1.5.0, the 작업대 command cannot open the browser. You can use Semglim directly on the web.</p>
+            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.7.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">Download</a>
+            <p class="platform" id="landing-cli-help">Download v1.7.0 for Windows x64 and run the 작업대 command to open Semglim.</p>
           </div>
         </nav>
       </header>
@@ -385,26 +385,25 @@ setup { position:number := 0. }.
             </section>
             <section id="example-language-ja-condition" data-example-panel="Conditions">
               <h4 class="example-panel-title">Conditions</h4>
-              <p class="example-preview-note"><strong>In development · Cannot run yet</strong><span>The syntax may change</span></p>
               <pre lang="ja"><code>#!日本語
 得点 := 85.
 (得点 &gt;= 90)なら { "A" 表示. }
 そうでなければ (得点 &gt;= 80)なら { "B" 表示. }
 そうでなければ { "C" 表示. }.
 </code></pre>
-              <div class="example-footer"><p class="result">Expected result <samp>B</samp></p></div>
+              <div class="example-footer"><p class="result">Run result <samp>B</samp></p></div>
             </section>
             <section id="example-language-ja-world" data-example-panel="A moving world">
               <h4 class="example-panel-title">A moving world</h4>
-              <p class="example-preview-note"><strong>In development · Cannot run yet</strong><span>The syntax may change</span></p>
               <pre lang="ja"><code>#!日本語
+設定 { ステップ数: 3. }.
 準備 { 位置:有理数 := 0. }.
-(毎ステップ) {
+(ステップ)ごと {
     位置 + 2 -&gt; 位置.
     位置 表示.
 }.
 </code></pre>
-              <div class="example-footer"><p class="result">Expected result <samp>2 → 4 → 6</samp></p></div>
+              <div class="example-footer"><p class="result">Run result <samp>2 → 4 → 6</samp></p></div>
             </section>
           </div>
         </section>
@@ -413,8 +412,10 @@ setup { position:number := 0. }.
     <div class="landing-roadmap">
       <section class="status" aria-labelledby="available-title">
         <h2 id="available-title">What you can do now</h2>
-        <ul><li>Learn with the beginner textbook</li><li>Experiment in the Semglim workbench</li><li>Write and run code in Korean or Japanese</li><li>Calculate with units and exact fractions</li></ul>
-        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/STATUS.en.md" hreflang="en">View support status</a></p>
+        <ul><li>Run examples in the beginner and intermediate notebooks. You can write code in Korean or Japanese. You cannot write code in English yet.</li><li>Experiment in the Semglim workbench</li><li>Write and run code in Korean or Japanese</li><li>Calculate with units and exact fractions</li></ul>
+        <p>Semglim menus are available in Korean, English and Japanese. There are 12 beginner and 22 intermediate notebooks in Korean. Switch the menu language to Japanese to find 「跳ねるボール」 (Bouncing Ball) on your shelf.</p>
+        <p>Open a notebook on the bookshelf and choose a page from the contents. Read the explanation, then open the example and select “Run”. To play a game on that page, run the example first and select “Play”. Select “Read as a book” in the contents to read the pages in order.</p>
+        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/STATUS.en.md" hreflang="en">View support status</a></p>
         <p class="platform">The CLI is for Windows x64. On iPhone and iPad, iOS/iPadOS 16.4 or later is supported.</p>
       </section>
       <section class="status planned" aria-labelledby="planned-title">
@@ -422,16 +423,15 @@ setup { position:number := 0. }.
         <ul><li>A wider range of number calculations</li><li>More languages</li><li>Simulation and numerical methods</li><li>AI that learns on its own (Nurijim)</li><li>Mathematical proofs (Seum and Boim)</li></ul>
       </section>
     </div>
-    <p class="locale-note">The Semglim workbench and the textbooks are currently in Korean.</p>
   </main>
   <footer>
     <nav>
       <a href="https://github.com/tongosu/ddonilang">GitHub</a>
       <span class="footer-language-links">
-        <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/docs/guide/README.md">Language guide</a>
+        <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/docs/guide/README.md">Language guide</a>
         <small><a href="https://github.com/tongosu/ddonilang/blob/main/publish/spec/v0.12.0/README.md">Normative SPEC v0.12.0</a></small>
       </span>
-      <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/LICENSE_SCOPE.md">License</a>
+      <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/LICENSE_SCOPE.md">License</a>
       <a href="https://github.com/tongosu/ddonilang/issues">Contact (GitHub Issues)</a>
       <a href="https://github.com/tongosu/ddonilang/issues">Improve this translation</a>
     </nav>

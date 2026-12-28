@@ -850,12 +850,13 @@ mod tests{
         assert_eq!(call(&controller,"load",None)["authored_project_json_utf8"],project);
         let first=call(&controller,"run",Some(1));
         assert_eq!(first["summary"]["output_log_texts"],serde_json::json!(["참"]));
+        assert_eq!(first["summary"]["output_display"]["texts"],serde_json::json!(["真"]));
         controller.close_for_cold_test();
         let cold=NativeSourceController::start();
         let loaded=call(&cold,"load",None);
         assert_eq!(loaded["summary"]["state_hash"],first["summary"]["state_hash"]);
         assert_eq!(loaded["saved_artifact_json_utf8"],first["saved_artifact_json_utf8"]);
-        assert_eq!(call(&cold,"run",Some(1))["summary"]["output_display"]["texts"],serde_json::json!(["참","참"]));
+        assert_eq!(call(&cold,"run",Some(1))["summary"]["output_display"]["texts"],serde_json::json!(["真","真"]));
         cold.close_for_cold_test();
     }
     #[test]

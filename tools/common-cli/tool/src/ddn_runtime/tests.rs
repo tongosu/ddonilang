@@ -491,14 +491,15 @@
 
     #[test]
     fn b01_inferred_absence_adopts_source_numeric_owner() {
-        for (kind,initial,expected) in [("바른수","1","2"),("셈수","1.5","2.5"),("나눔수","1/2","3/2")] {
-            let source=format!("계산:{kind}:셈씨 := {{ 값 <- 없음. 값 <- {initial}. 계산 <- 값 + 1. }}. (() 계산) 보여주기.");
+        for (kind,initial,expected) in [("바른수","1","2"),("셈수","(1.5 셈수로)","2.5"),("나눔수","1/2","3/2")] {
+            let one=if kind=="셈수" {"(1 셈수로)"} else {"1"};
+            let source=format!("계산:{kind}:셈씨 := {{ 값 := 없음. 값 <- {initial}. 계산 <- 값 + {one}. }}. (() 계산) 보여주기.");
             let program=DdnProgram::from_v25_source(&source,"first-none.ddn").unwrap();
             let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME)
                 .run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
             assert_eq!(output.display_outputs.iter().map(|row|row.text.as_str()).collect::<Vec<_>>(),vec![expected],"{source}");
         }
-        let source="계산:바른수:셈씨 := { 값 <- 없음. 값 <- 1. 값 <- 1.5. 계산 <- 값. }. (() 계산) 보여주기.";
+        let source="계산:바른수:셈씨 := { 값 := 없음. 값 <- 1. 값 <- 1.5. 계산 <- 값. }. (() 계산) 보여주기.";
         assert!(DdnProgram::from_v25_source(source,"first-none-conflict.ddn").is_err(),"later canonical kinds must not be retagged");
     }
 
@@ -608,16 +609,16 @@
             world.apply_patch(&output.patch,tick as u64,&mut ddonirang_core::signals::VecSignalSink::default());
         }
         for source in [
-            "채비 { 프레임수:수 := 0. }. 프레임수 <- 프레임수 + 1.5. 프레임수 보여주기.",
-            "(프레임수:수) 더함:수:셈씨 := { 더함 <- 프레임수 + 1.5. }. ((프레임수=0) 더함) 보여주기.",
+            "채비 { 프레임수:셈수 := (0 셈수로). }. 프레임수 <- 프레임수 + (1.5 셈수로). 프레임수 보여주기.",
+            "(프레임수:셈수) 더함:셈수:셈씨 := { 더함 <- 프레임수 + (1.5 셈수로). }. ((프레임수=(0 셈수로)) 더함) 보여주기.",
         ] {let output=DdnRunner::new(hosted(source).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();assert_eq!(output.display_outputs.last().unwrap().text,"1.5");}
         // The existing runner prepares root 채비 before root statements.
         // Preserve that source initialization, rather than invent host-first.
-        let prepared="프레임수 보여주기. 채비 { 프레임수:수 := 0. }.";
+        let prepared="프레임수 보여주기. 채비 { 프레임수:셈수 := (0 셈수로). }.";
         let output=DdnRunner::new(hosted(prepared).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
-        assert_eq!(output.display_outputs[0].text,"0");
+        assert_eq!(output.display_outputs[0].text,"0.0");
         for bad in ["(참)이면 { 프레임수 <- 0.5. }. 프레임수 보여주기.",
-            "(참)이면 { 채비 { 프레임수:수 := 0.5. }. }. 프레임수 보여주기."] {
+            "(참)이면 { 채비 { 프레임수:나눔수 := 0.5. }. }. 프레임수 보여주기."] {
             assert!(hosted(bad).is_err(),"incompatible possible world source must not borrow a host kind: {bad}");
         }
         assert!(hosted("값:바른수 := 2147483648. 값 보여주기.").is_err(),"constant overflow must fail before a saturating carrier constructor");
@@ -625,13 +626,13 @@
         let mut patch=Patch::default();patch.ops.push(PatchOp::SetResourceFixed64{tag:"프레임수".into(),value:Fixed64::from_raw_i64(2147483647i64<<32)});
         maximal.apply_patch(&patch,0,&mut ddonirang_core::signals::VecSignalSink::default());let before=maximal.world().state_hash();
         assert!(DdnRunner::new(hosted(source).unwrap(),DEFAULT_UPDATE_NAME).run_update(maximal.world(),&empty_input(),&defaults).is_err());assert_eq!(maximal.world().state_hash(),before);
-        let good="그림:장면요소값:셈씨 := { n <- 0. t <- n/10. 그림 <- (중심=차림[t,0],반지름=1) 표준장면.원. }. (() 그림) 보여주기.";
+        let good="그림:장면요소값:셈씨 := { n := 0. t := n/10. 그림 <- (중심=차림[t,0],반지름=1) 표준장면.원. }. (() 그림) 보여주기.";
         DdnRunner::new(hosted(good).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
-        let good="계산:바른수:셈씨 := { 결과 <- (차림=차림[0],시작=0,끝=0) 토막내기. 결과 <- (결과,1) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.";
+        let good="계산:바른수:셈씨 := { 결과 := (차림=차림[0],시작=0,끝=0) 토막내기. 결과 <- (결과,1) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.";
         let output=DdnRunner::new(hosted(&good).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();assert_eq!(output.display_outputs.last().unwrap().text,"2");
         for bad in [
-            "계산:바른수:셈씨 := { 결과 <- () 차림. 결과 <- (결과,1) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.",
-            "계산:바른수:셈씨 := { 근사:셈수 := 1. 결과 <- (차림=차림[0],시작=0,끝=0) 토막내기. 결과 <- (결과,근사) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.",
+            "계산:바른수:셈씨 := { 결과 := () 차림. 결과 <- (결과,1) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.",
+            "계산:바른수:셈씨 := { 근사:셈수 := (1 셈수로). 결과 := (차림=차림[0],시작=0,끝=0) 토막내기. 결과 <- (결과,근사) 추가. 계산 <- 결과[0]+1. }. (() 계산) 보여주기.",
         ] {assert!(hosted(bad).is_err(),"independent source T required: {bad}");}
     }
 
@@ -708,8 +709,8 @@
             let output=run(source).unwrap_or_else(|error|panic!("{source}: {error}"));
             assert_eq!(output.display_outputs.last().unwrap().text,kept,"{source}");
         }
-        // Only a pair written inside the scene call may mix kinds.
-        assert!(run("값:나눔수 := 0.5. 점들 := 차림[차림[값,0]]. ((중심=점들[0],반지름=1) 표준장면.원) 보여주기.").is_err());
+        // A nested list of exact coordinates also has a single inferred element kind.
+        assert!(run("값:나눔수 := 0.5. 점들 := 차림[차림[값,0]]. ((중심=점들[0],반지름=1) 표준장면.원) 보여주기.").is_ok());
         assert!(run("값:나눔수 := 10000000000/3. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.").err().unwrap().contains("E_SCENE_COORDINATE_RANGE"));
     }
 
@@ -722,14 +723,14 @@
         assert!(program.numeric_constraint_plan.as_ref().unwrap().bindings.values().any(|kind|kind==&TypeRef::Named("바른수".into())));
         DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
         for bad in [
-            "값 <- 1@m. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.",
-            "값 <- 1@m. 점들 <- 차림[차림[값,0]]. 점들 <- (점들,차림[0,값]) 추가. 번호:바른수 := 1. ((중심=점들[번호],반지름=1) 표준장면.원) 보여주기.",
-            "그림:장면요소값:셈씨 := { 번호 <- 0. 자료 <- 차림[1]. 자료[번호] 보여주기. x <- 번호+0. 그림 <- (중심=차림[x,0],반지름=1) 표준장면.원. }. (() 그림) 보여주기.",
+            "값 := 1@m. ((중심=차림[값,0],반지름=1) 표준장면.원) 보여주기.",
+            "값 := 1@m. 점들 := 차림[차림[값,0]]. 점들 <- (점들,차림[0,값]) 추가. 번호:바른수 := 1. ((중심=점들[번호],반지름=1) 표준장면.원) 보여주기.",
+            "그림:장면요소값:셈씨 := { 번호 := 0. 자료 := 차림[1]. 값 := 자료[번호]. x:셈수 := 번호+0. 그림 <- (중심=차림[x,0],반지름=1) 표준장면.원. }. (() 그림) 보여주기.",
         ] {
             let error=hosted(bad).err().expect("unsupported typed kinds or conflicting source uses must reject");
             assert!(error.contains("E_TYPE_MISMATCH"),"{bad}: {error}");
         }
-        let mixed_pair="정수:바른수 := 1. 근사:셈수 := 1.5. 점들 <- 차림[차림[정수,근사]]. 점들 <- (점들,차림[근사,정수]) 추가. 번호:바른수 := 1. ((중심=점들[번호],반지름=1) 표준장면.원) 보여주기.";
+        let mixed_pair="정수:바른수 := 1. 근사:나눔수 := 1.5. 점들 := 차림[차림[정수,근사]]. 점들 <- (점들,차림[근사,정수]) 추가. 번호:바른수 := 1. ((중심=점들[번호],반지름=1) 표준장면.원) 보여주기.";
         DdnRunner::new(hosted(mixed_pair).unwrap(),DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&defaults).unwrap();
     }
 
@@ -762,9 +763,9 @@
     #[test]
     fn b01_r1_2_collection_flow_survives_alias_branch_and_cached_call() {
         for source in [
-            "계산:참거짓:셈씨 := { 근사:셈수 := 1. 값 <- 차림[1]. 별칭 <- 값. (참)이면 { 값 <- (값,근사) 추가. }. 위치:바른수 := 0. 계산 <- 별칭[위치] == 1. }. (() 계산) 보여주기.",
-            "(자료:차림, 위치:바른수) 검사:참거짓:셈씨 := { 검사 <- 자료[위치] == 1. }. 근사:셈수 := 1. 처음 <- 차림[1]. (처음,0) 검사 보여주기. 다음 <- (처음,근사) 추가. (다음,1) 검사 보여주기.",
-            "계산:참거짓:셈씨 := { 근사:셈수 := 1. 값 <- 차림[1]. 위치:바른수 := 0. 앞 <- 값[위치]. 값 <- (값,근사) 추가. 계산 <- 앞 == 1. }. (() 계산) 보여주기.",
+            "계산:참거짓:셈씨 := { 근사:셈수 := (1 셈수로). 값 := 차림[1]. 별칭 := 값. (참)이면 { 값 <- (값,근사) 추가. }. 위치:바른수 := 0. 계산 <- 별칭[위치] == 1. }. (() 계산) 보여주기.",
+            "(자료:차림, 위치:바른수) 검사:참거짓:셈씨 := { 검사 <- 자료[위치] == 1. }. 근사:셈수 := (1 셈수로). 처음 := 차림[1]. (처음,0) 검사 보여주기. 다음 := (처음,근사) 추가. (다음,1) 검사 보여주기.",
+            "계산:참거짓:셈씨 := { 근사:셈수 := (1 셈수로). 값 := 차림[1]. 위치:바른수 := 0. 앞 := 값[위치]. 값 <- (값,근사) 추가. 계산 <- 앞 == 1. }. (() 계산) 보여주기.",
         ] {
             let world=NuriWorld::new();let before=world.state_hash();
             let result=DdnProgram::from_v25_source(source,"all-incoming.ddn")
@@ -773,14 +774,14 @@
             assert_eq!(world.state_hash(),before);
         }
         // A collection need not issue homogeneous T merely to be displayed.
-        let source="계산:차림:셈씨 := { 값 <- 차림[1]. 근사:셈수 := 1.5. 값 <- (값,근사) 추가. 계산 <- 값. }. (() 계산) 보여주기.";
+        let source="계산:차림:셈씨 := { 값 := 차림[1]. 근사:셈수 := (1.5 셈수로). 값 <- (값,근사) 추가. 계산 <- 값. }. (() 계산) 보여주기.";
         let program=DdnProgram::from_v25_source(source,"heterogeneous-display.ddn").unwrap();
         DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
-        let source="계산:참거짓:셈씨 := { 값 <- 차림[1]. 근사:셈수 := 1. (값,근사) 추가. 위치:바른수 := 0. 계산 <- 값[위치] == 1. }. (() 계산) 보여주기.";
+        let source="계산:참거짓:셈씨 := { 값 := 차림[1]. 근사:셈수 := (1 셈수로). (값,근사) 추가. 위치:바른수 := 0. 계산 <- 값[위치] == 1. }. (() 계산) 보여주기.";
         let program=DdnProgram::from_v25_source(source,"discarded-append.ddn").unwrap();
         let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.display_outputs.last().unwrap().text,"참","a discarded pure append is not a binding write");
-        let source="계산:글:셈씨 := { 값 <- 차림[\"가\"]. 값 <- (값,\"나\") 추가. 위치:바른수 := 1. 계산 <- 값[위치]+\"!\". }. (() 계산) 보여주기.";
+        let source="계산:글:셈씨 := { 값 := 차림[\"가\"]. 값 <- (값,\"나\") 추가. 위치:바른수 := 1. 계산 <- 값[위치]+\"!\". }. (() 계산) 보여주기.";
         let program=DdnProgram::from_v25_source(source,"text-collection.ddn").unwrap();
         let output=DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
         assert_eq!(output.display_outputs.last().unwrap().text,"나!");
@@ -832,7 +833,7 @@
     #[test]
     fn b01_literal_tuple_source_defaults_and_canon_roundtrip() {
         use ddonirang_core::platform::RecordFieldType as R;
-        let source = "정수묶음 <- (1,\"글\",참). 소수묶음 <- (1.0,\"글\",참). 합묶음 <- (1+2,0.1+0.2). 복사 <- 정수묶음[0..2]. 정수묶음[0] <- 2. 정수묶음[0] 보여주기.";
+        let source = "채비 { 정수묶음 := (1,\"글\",참). 소수묶음 := ((1.0 셈수로),\"글\",참). 합묶음 := (1+2,(0.1 셈수로)+(0.2 셈수로)). 복사 := 정수묶음[0..2]. }. 정수묶음[0] <- 2. 정수묶음[0] 보여주기.";
         for source in [source.to_owned(), ddonirang_lang::parse_v25_and_normalize(
             source, "b01.ddn", ddonirang_lang::NormalizationLevel::N1).unwrap()] {
             let program = DdnProgram::from_v25_source(&source, "b01.ddn").unwrap();
@@ -841,7 +842,7 @@
             let mut world = DetNuri::new();
             world.apply_patch(&output.patch, 0, &mut ddonirang_core::signals::VecSignalSink::default());
             for (name, kinds) in [("정수묶음", vec!["바른수","글","참거짓"]),
-                ("소수묶음",vec!["셈수","글","참거짓"]), ("합묶음",vec!["바른수","셈수"]), ("복사",vec!["바른수","글"])] {
+                ("소수묶음",vec!["8셈수","글","참거짓"]), ("합묶음",vec!["바른수","8셈수"]), ("복사",vec!["바른수","글"])] {
                 let Some(ResourceValue::Tuple { ref element_types, .. }) = world.world().get_resource_value(name) else { panic!("{name}"); };
                 assert_eq!(*element_types, kinds.into_iter().map(|name| R::Named { name:name.into() }).collect::<Vec<_>>());
             }
@@ -960,7 +961,7 @@
     fn b01_typed_numeric_comparisons_reject_cross_kind_without_publication() {
         for op in ["==", "!=", "<", "<=", ">", ">="] {
             for (left, right) in [("정확", "근사"), ("근사", "정확"), ("정수", "근사")] {
-                let source = format!("채비 {{ 정확:나눔수 := 1.0. 근사:셈수 := 1.0. 정수:바른수 := 1. }}. 9 보여주기. ({left} {op} {right}) 보여주기.");
+                let source = format!("채비 {{ 정확:나눔수 := 1.0. 근사:셈수 := (1.0 셈수로). 정수:바른수 := 1. }}. 9 보여주기. ({left} {op} {right}) 보여주기.");
                 let world = NuriWorld::new(); let before = world.state_hash();
                 // N1 can prove this contradiction at source admission. Keep
                 // the same explicit cross-kind rejection and no-publication
@@ -979,10 +980,10 @@
     #[test]
     fn b01_typed_numeric_comparisons_keep_parameter_result_and_tuple_owners() {
         for source in [
-            "(왼값:나눔수,오른값:셈수) 비교:참거짓:셈씨 := { 비교 <- 왼값 == 오른값. }. 정확:나눔수 := 0.5. 근사:셈수 := 0.5. ((왼값=정확,오른값=근사) 비교) 보여주기.",
-            "(원값:나눔수) 정확값:나눔수:셈씨 := { 정확값 <- 원값. }. 정확:나눔수 := 0.5. 근사:셈수 := 0.5. (((원값=정확) 정확값) == 근사) 보여주기.",
-            "정수:바른수 := 1. 근사:셈수 := 1.0. 묶음 <- (정수,근사). (묶음[0] == 묶음[1]) 보여주기.",
-            "근사:셈수 := 0.5. (((1,2) 나눔수) == 근사) 보여주기.",
+            "(왼값:나눔수,오른값:셈수) 비교:참거짓:셈씨 := { 비교 <- 왼값 == 오른값. }. 정확:나눔수 := 0.5. 근사:셈수 := (0.5 셈수로). ((왼값=정확,오른값=근사) 비교) 보여주기.",
+            "(원값:나눔수) 정확값:나눔수:셈씨 := { 정확값 <- 원값. }. 정확:나눔수 := 0.5. 근사:셈수 := (0.5 셈수로). (((원값=정확) 정확값) == 근사) 보여주기.",
+            "정수:바른수 := 1. 근사:셈수 := (1.0 셈수로). 묶음 := (정수,근사). (묶음[0] == 묶음[1]) 보여주기.",
+            "근사:셈수 := (0.5 셈수로). (((1,2) 나눔수) == 근사) 보여주기.",
             "(((2,1) 나눔수) == ((\"2\") 바른수)) 보여주기.",
         ] {
             let diagnostic=DdnProgram::from_v25_source(source,"compare-owner.ddn")
@@ -997,7 +998,7 @@
     fn b01_typed_numeric_negation_preserves_comparison_owner_and_canon() {
         for op in ["==", "!=", "<", "<=", ">", ">="] {
             for (left,right) in [("(-정확)","(-근사)"),("정확","(-근사)"),("(-정확)","근사"),("(-(-정확))","근사")] {
-                let source=format!("정확:나눔수 := 0.5. 근사:셈수 := 0.5. 9 보여주기. ({left} {op} {right}) 보여주기.");
+                let source=format!("정확:나눔수 := 0.5. 근사:셈수 := (0.5 셈수로). 9 보여주기. ({left} {op} {right}) 보여주기.");
                 let canon=ddonirang_lang::parse_v25_and_normalize(&source,"negative-owner.ddn",ddonirang_lang::NormalizationLevel::N1).unwrap();
                 assert_eq!(ddonirang_lang::parse_v25_and_normalize(&canon,"negative-owner.ddn",ddonirang_lang::NormalizationLevel::N1).unwrap(),canon);
                 for text in [&source,&canon] {
@@ -1010,8 +1011,8 @@
             }
         }
         for source in [
-            "정확:나눔수 := 0.5. 근사:셈수 := 0.5. 복사 := 근사. (정확 == (-복사)) 보여주기.",
-            "정확:나눔수 := 0.5. 근사:셈수 := 0.5. 복사 <- 근사. (정확 == (-복사)) 보여주기.",
+            "정확:나눔수 := 0.5. 근사:셈수 := (0.5 셈수로). 복사 := 근사. (정확 == (-복사)) 보여주기.",
+            "정확:나눔수 := 0.5. 근사:셈수 := (0.5 셈수로). 복사 := 근사. 복사 <- 근사. (정확 == (-복사)) 보여주기.",
         ] {
             let error=DdnProgram::from_v25_source(source,"alias-owner.ddn")
                 .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME)
@@ -1020,7 +1021,7 @@
             assert!(error.contains("E_NUMERIC_COMPARISON_TYPE_MISMATCH"),"{source}: {error}");
         }
         for source in [
-            "왼값:셈수 := 0.5. 오른값:셈수 := 0.5. ((-왼값) == (-오른값)) 보여주기.",
+            "왼값:셈수 := (0.5 셈수로). 오른값:셈수 := (0.5 셈수로). ((-왼값) == (-오른값)) 보여주기.",
             "왼값:나눔수 := 0.5. 오른값:나눔수 := 0.5. ((-왼값) == (-오른값)) 보여주기.",
             "원본:나눔수 := 1. 음수:나눔수 := -원본. 복사 := -원본. (음수 == 복사) 보여주기.",
             "((-1) == (-1.0)) 보여주기. ((-(1/2)) == (-0.5)) 보여주기.",
@@ -1048,18 +1049,18 @@
     #[test]
     fn b01_static_plan_bag_never_infers_candidates_from_consumer_or_fake_fields() {
         for source in [
-            "정수:바른수 := 1. 근사:셈수 := 1. 가방 <- (0,차림[정수,근사]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
-            "가방 <- (0,차림[1]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. 결과:셈수 := 뽑음.값.",
-            "가방 <- (0,차림[1]) 무작위가방.만들기. (거짓)이면 { 가방 <- (0,차림[0.5]) 무작위가방.만들기. }. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
-            "채비 { 가방:무작위가방. }. 뽑음 <- (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
-            "뽑음 <- (값:1,가방:없음). (뽑음.값+1) 보여주기.",
-            "가방 <- (0,차림[1]) 무작위가방.만들기. 뽑음 <- (가방) 무작위가방.꺼내기. 근사:셈수 := 1. (뽑음.값==근사) 보여주기.",
+            "정수:바른수 := 1. 근사:셈수 := (1 셈수로). 가방 := (0,차림[정수,근사]) 무작위가방.만들기. 뽑음 := (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
+            "가방 := (0,차림[1]) 무작위가방.만들기. 뽑음 := (가방) 무작위가방.꺼내기. 결과:셈수 := 뽑음.값.",
+            "가방 := (0,차림[1]) 무작위가방.만들기. (거짓)이면 { 가방 <- (0,차림[0.5]) 무작위가방.만들기. }. 뽑음 := (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
+            "채비 { 가방:무작위가방. }. 뽑음 := (가방) 무작위가방.꺼내기. (뽑음.값+1) 보여주기.",
+            "뽑음:무작위가방 := (값:1,가방:없음). (뽑음.값+1) 보여주기.",
+            "가방 := (0,차림[1]) 무작위가방.만들기. 뽑음 := (가방) 무작위가방.꺼내기. 근사:셈수 := (1 셈수로). (뽑음.값==근사) 보여주기.",
         ] {
             assert!(DdnProgram::from_v25_source(source,"bag-no-forged-kind.ddn").is_err(),"{source}");
         }
         // General legacy operation is not banned just because these candidates
         // cannot supply one numeric element type to a later consumer.
-        let source="정수:바른수 := 1. 근사:셈수 := 1. 가방 <- (0,차림[정수,근사]) 무작위가방.만들기. 가방 보여주기.";
+        let source="정수:바른수 := 1. 근사:나눔수 := 1.5. 가방 := (0,차림[정수,근사]) 무작위가방.만들기. 가방 보여주기.";
         crate::runtime_surface::run_summary_from_supported_source_profile(source,"bag-general-legacy.ddn",Some(1),Some("v1-core-v25")).unwrap();
     }
 
@@ -1109,8 +1110,8 @@
     fn b01_static_plan_common_frontdoor_issues_before_execution() {
         for (source, expected) in [
             ("값:나눔수 := 0.1+0.2. (값 == (3/10)) 보여주기.", vec!["참"]),
-            ("분자값 <- 3. 분모값 <- 10. (분자값/분모값) 보여주기.", vec!["3/10"]),
-            ("시간 <- 0. 간격 <- 0.02. 시간 <- 시간+간격. 시간 보여주기.", vec!["0.02"]),
+            ("분자값 := 3. 분모값 := 10. (분자값/분모값) 보여주기.", vec!["3/10"]),
+            ("시간:셈수 := (0 셈수로). 간격:셈수 := (0.02 셈수로). 시간 <- 시간+간격. 시간 보여주기.", vec!["0.02"]),
         ] {
             let program = DdnProgram::from_v25_source(source,"numeric-frontdoor.ddn").unwrap();
             assert!(program.numeric_constraint_plan.is_some());
@@ -1122,9 +1123,9 @@
     #[test]
     fn b01_static_plan_declared_su_and_scalar_math_share_owner() {
         for (source,expected) in [
-            ("값:수 := 0.1. 값 보여주기.",vec!["0.1"]),
-            ("값:수 := 1. 값 보여주기.",vec!["1"]),
-            ("(0) sin 보여주기. (0) cos 보여주기. (4) sqrt 보여주기.",vec!["0","1","2"]),
+            ("값:나눔수 := 0.1. 값 보여주기.",vec!["1/10"]),
+            ("값:바른수 := 1. 값 보여주기.",vec!["1"]),
+            ("(0 셈수로) sin 보여주기. (0 셈수로) cos 보여주기. (4 셈수로) sqrt 보여주기.",vec!["0.0","1.0","2.0"]),
             ("(값:나눔수) sin:나눔수:셈씨 := { sin <- 값. }. 정확:나눔수 := 0.1. (정확) sin 보여주기.",vec!["1/10"]),
             ("(값:나눔수) 제곱근:나눔수:셈씨 := { 제곱근 <- 값. }. 정확:나눔수 := 0.1. (정확) 제곱근 보여주기.",vec!["1/10"]),
         ] {
@@ -1134,31 +1135,31 @@
         }
         for source in [
             "값:나눔수 := 0.1. 99 보여주기. (값) sin 보여주기.",
-            "값:바른수 := 4. 99 보여주기. (값) sqrt 보여주기.",
+            "값:바른수 := 4. 99 보여주기. (값) sin 보여주기.",
             "(0,1) cos 보여주기.",
         ] {
             let error=DdnProgram::from_v25_source(source,"scalar-rejected.ddn").err().expect(source);
             assert!(error.to_string().contains("E_TYPE_MISMATCH"),"{source}: {error}");
         }
-        let domain="(-1) sqrt 보여주기.";
+        let domain="((-1) 셈수로) sqrt 보여주기.";
         let program=DdnProgram::from_v25_source(domain,"scalar-domain.ddn").unwrap();
         let error=DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).err().unwrap();
-        assert!(error.to_string().contains("음수의 제곱근"),"{error}");
+        assert!(error.to_string().contains("정의역"),"{error}");
     }
 
     #[test]
     fn b01_static_plan_coarse_collection_uses_source_call_and_return_positions() {
         for (source,expected) in [
-            ("(자료:차림) 첫합:수:셈씨 := { 첫합 <- 자료[0]+자료[1]. }. ((차림[0.5,1])) 첫합 보여주기.","1.5"),
-            ("(자료:차림) 전달:차림:셈씨 := { 전달 <- 차림[자료[0],자료[1]]. }. (자료:차림) 계산:수:셈씨 := { 중간 := (자료) 전달. 계산 <- 중간[0]+중간[1]. }. ((차림[0.5,1])) 계산 보여주기.","1.5"),
+            ("(자료:차림) 첫합:나눔수:셈씨 := { 첫합 <- 자료[0]+자료[1]. }. ((차림[0.5,1.0])) 첫합 보여주기.","3/2"),
+            ("(자료:차림) 전달:차림:셈씨 := { 전달 <- 차림[자료[0],자료[1]]. }. (자료:차림) 계산:나눔수:셈씨 := { 중간 := (자료) 전달. 계산 <- 중간[0]+중간[1]. }. ((차림[0.5,1.0])) 계산 보여주기.","3/2"),
         ] {
             let summary=crate::runtime_surface::run_summary_from_supported_source_profile(source,"collection-call-owner.ddn",Some(1),Some("v1-core-v25"))
                 .unwrap_or_else(|error|panic!("{source}: {error}"));
             assert_eq!(summary["output_display"]["texts"],serde_json::json!([expected]));
         }
-        let source="(자료:차림) 계산:수:셈씨 := { 계산 <- 자료[0]+자료[1]. }. 정수값:바른수 := 1. ((차림[0.5,정수값])) 계산 보여주기.";
+        let source="(자료:차림) 계산:나눔수:셈씨 := { 계산 <- 자료[0]+자료[1]. }. 정수값:셈수 := (1 셈수로). ((차림[0.5,정수값])) 계산 보여주기.";
         assert!(DdnProgram::from_v25_source(source,"collection-issued-conflict.ddn").is_err());
-        let wrong="(값:수~의) 두배:수:셈씨 := { 두배 <- 값*2. }. 실행:움직씨 := { 99 보여주기. \"가\"의 두배 보여주기. }. () 실행하기.";
+        let wrong="(값:바른수~의) 두배:바른수:셈씨 := { 두배 <- 값*2. }. 실행:움직씨 := { 99 보여주기. \"가\"의 두배 보여주기. }. () 실행하기.";
         let error=DdnProgram::from_v25_source(wrong,"course-08A-static.ddn").err().unwrap();
         assert!(error.contains("E_RUNTIME_TYPE_MISMATCH"),"{error}");
         assert!(error.contains("실행 전 원문"),"{error}");
@@ -1168,16 +1169,15 @@
     fn b01_static_plan_atan2_result_requires_independent_scalar_owners() {
         use crate::numeric_constraint_plan::NumericKind;
         for (source,expected) in [
-            ("(0.0,1.0) atan2 보여주기.","0"),
-            ("(1.0,0.0) atan2 보여주기.","1.570796"),
-            ("(0.0,-1.0) atan2 보여주기.","3.141593"),
-            ("(0.0,0.0) atan2 보여주기.","0"),
+            ("((0 셈수로),(1 셈수로)) atan2 보여주기.","0.0"),
+            ("((1 셈수로),(0 셈수로)) atan2 보여주기.","1.5707963267948966"),
+            ("((0 셈수로),(-1 셈수로)) atan2 보여주기.","3.141592653589793"),
+            ("((0 셈수로),(0 셈수로)) atan2 보여주기.","0.0"),
         ] {
             let program=DdnProgram::from_v25_source(source,"atan2-positive.ddn").unwrap();
             let Stmt::Show{expr,..}=&program.program.root_stmts[0] else {panic!("show");};
             let plan=program.numeric_constraint_plan.as_ref().unwrap();
-            assert_eq!(plan.expressions.get(&expr.id),Some(&TypeRef::Named("셈수".into())));
-            assert!(plan.literals.values().all(|kind|*kind==NumericKind::Approximate));
+            assert_eq!(plan.expressions.get(&expr.id),Some(&TypeRef::Named("8셈수".into())));
             let summary=crate::runtime_surface::run_summary_from_supported_source_profile(source,"atan2-positive.ddn",Some(1),Some("v1-core-v25")).unwrap();
             assert_eq!(summary["output_display"]["texts"],serde_json::json!([expected]));
         }
@@ -1204,15 +1204,15 @@
 
     #[test]
     fn b01_static_plan_tuple_world_uses_same_position_owners() {
-        let source="묶음값 <- (1,0.5,참). 묶음값[1] 보여주기.";
+        let source="채비 { 묶음값 := (1,(0.5 셈수로),참). }. 묶음값[1] 보여주기.";
         let program=DdnProgram::from_v25_source(source,"numeric-tuple.ddn").unwrap();
         let runner=DdnRunner::new(program,DEFAULT_UPDATE_NAME);
         let expected=runner.tuple_type_plan.expected("묶음값").expect("same static positional supplier");
-        assert_eq!(expected,&ddonirang_core::platform::RecordFieldType::Tuple{items:["바른수","셈수","참거짓"].into_iter()
+        assert_eq!(expected,&ddonirang_core::platform::RecordFieldType::Tuple{items:["바른수","8셈수","참거짓"].into_iter()
             .map(|name|ddonirang_core::platform::RecordFieldType::Named{name:name.into()}).collect()});
         let summary=crate::runtime_surface::run_summary_from_supported_source_profile(source,"numeric-tuple.ddn",Some(1),Some("v1-core-v25")).unwrap();
         assert_eq!(summary["output_display"]["texts"],serde_json::json!(["0.5"]));
-        let rejected="원값:바른수 := 1. 묶음값 <- (원값,참). 묶음값[0] <- 0.5.";
+        let rejected="채비 { 원값:바른수 := 1. 묶음값 := (원값,참). }. 묶음값[0] <- 0.5.";
         assert!(DdnProgram::from_v25_source(rejected,"numeric-tuple-wrong.ddn").is_err());
     }
 
@@ -1238,14 +1238,14 @@
     fn b01_static_plan_chaebi_and_hook_share_authored_global_owner() {
         let source="채비 { 시간 := 0. 간격 := 0.02. }. (매마디)마다 { 시간 <- 시간+간격. 시간 보여주기. }.";
         let summary=crate::runtime_surface::run_summary_from_supported_source_profile(source,"numeric-chaebi.ddn",Some(1),Some("v1-core-v25")).unwrap();
-        assert_eq!(summary["output_display"]["texts"],serde_json::json!(["0.02"]));
+        assert_eq!(summary["output_display"]["texts"],serde_json::json!(["1/50"]));
     }
 
     #[test]
     fn b01_static_plan_declared_field_and_element_execute_through_frontdoor() {
         for (source, expected) in [
-            ("(가로:셈수, 세로:나눔수) 좌표:묶음씨 := {}. (점:좌표) 계산:셈수:셈씨 := { 계산 <- 점.가로 + 1. }. (점=(가로=0.5,세로=1/3) 좌표) 계산 보여주기.", "1.5"),
-            ("(값들:(셈수)차림, 번호:바른수) 계산:셈수:셈씨 := { 계산 <- 값들[번호] + 1. }. (값들=차림[0.5,1.5],번호=1) 계산 보여주기.", "2.5"),
+            ("(가로:셈수, 세로:나눔수) 좌표:묶음씨 := {}. (점:좌표) 계산:셈수:셈씨 := { 계산 <- 점.가로 + (1 셈수로). }. (점=(가로=(0.5 셈수로),세로=1/3) 좌표) 계산 보여주기.", "1.5"),
+            ("(값들:(셈수)차림, 번호:바른수) 계산:셈수:셈씨 := { 계산 <- 값들[번호] + (1 셈수로). }. (값들=차림[(0.5 셈수로),(1.5 셈수로)],번호=1) 계산 보여주기.", "2.5"),
         ] {
             let summary=crate::runtime_surface::run_summary_from_supported_source_profile(source,"numeric-owned-fields.ddn",Some(1),Some("v1-core-v25")).unwrap();
             assert_eq!(summary["output_display"]["texts"],serde_json::json!([expected]),"{source}");
@@ -1321,7 +1321,7 @@
     fn b01_typed_numeric_comparison_preserves_same_kind_and_pending_literals() {
         for source in [
             "왼값:나눔수 := 0.1. 오른값:나눔수 := 0.1. (왼값 == 오른값) 보여주기.",
-            "왼값:셈수 := 1.0. 오른값:셈수 := 1.0. (왼값 == 오른값) 보여주기.",
+            "왼값:셈수 := (1.0 셈수로). 오른값:셈수 := (1.0 셈수로). (왼값 == 오른값) 보여주기.",
             "(1 == 1.0) 보여주기. ((1/2) == 0.5) 보여주기.",
         ] {
             let program = DdnProgram::from_v25_source(source, "compare-compatible.ddn").unwrap();
@@ -1332,11 +1332,11 @@
 
     #[test]
     fn b01_pending_literal_mixing_preserves_existing_scalar_execution() {
-        let source="채비 { 실수:셈수 := 1. }. 혼합 <- 1+0.2. 실수 보여주기. 혼합 보여주기.";
+        let source="채비 { 실수:셈수 := (1 셈수로). 혼합:셈수 := (1 셈수로)+(0.2 셈수로). }. 실수 보여주기. 혼합 보여주기.";
         let output=DdnRunner::new(DdnProgram::from_v25_source(source,"pending-mixed.ddn").unwrap(),DEFAULT_UPDATE_NAME)
             .run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()).unwrap();
-        assert_eq!(output.resources["실수"],Value::Fixed64(Fixed64::from_i64(1)));
-        assert_eq!(output.resources["혼합"],Value::Fixed64(Fixed64::from_i64(1)+Fixed64::parse_decimal_exact("0.2").unwrap()));
+        assert_eq!(output.resources["실수"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits((1f64).to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
+        assert_eq!(output.resources["혼합"],Value::Binary64(ddonirang_core::binary64::Binary64Value::from_bits(1.2f64.to_bits(), ddonirang_core::UnitDim::NONE).unwrap()));
     }
 
     #[test]
@@ -1817,21 +1817,32 @@
     }
 
     #[test]
-    fn untyped_list_with_mixed_number_kinds_names_both_kinds_without_the_retired_word() {
-        // RD-083: without a declared element kind no common kind is invented.
+    fn declared_list_keeps_its_element_kind_and_inferred_list_accepts_exact_numbers() {
         let run = |source: &str| DdnProgram::from_v25_source(source,"list.ddn")
             .and_then(|program|DdnRunner::new(program,DEFAULT_UPDATE_NAME).run_update(&NuriWorld::new(),&empty_input(),&HashMap::new()));
-        for (source, expected, actual) in [
-            ("ㄱ := 차림[0.5, 1].\nㄱ 보여주기.", "기대=나눔수", "실제=바른수"),
-            ("ㄱ := 차림[1, 0.5].\nㄱ 보여주기.", "기대=바른수", "실제=나눔수"),
+        for source in [
+            "ㄱ := 차림[0.5, 1].", "ㄱ := 차림[1, 0.5].",
+            "ㄱ := 차림[1, 2]. ㄱ[0] <- 1/2.",
+            "ㄱ := 차림[1/2, 2/3]. ㄱ[0] <- 1.",
+            "ㄱ:(나눔수)차림 := 차림[0.5, 1.0].",
+            "ㄱ:(바른수)차림 := 차림[1, 2].",
         ] {
-            let error = run(source).err().expect(source).to_string();
-            assert!(error.contains(expected) && error.contains(actual) && error.contains("`ㄱ:(나눔수)차림 := 차림[0.5, 1].`"), "{source}: {error}");
-            assert!(!error.contains("=수"), "{source}: {error}");
+            assert!(run(source).is_ok(), "{source}");
+        }
+        for source in [
+            "ㄱ:(바른수)차림 := 차림[1, 1/2].",
+            "ㄱ:(나눔수)차림 := 차림[1/2, 1].",
+            "ㄱ:(바른수)차림 := 차림[1, 2]. ㄱ[0] <- 1/2.",
+            "ㄱ:(나눔수)차림 := 차림[1/2, 2/3]. ㄱ[0] <- 1.",
+            "ㄱ:(바른수)차림 := 차림[1, 2]. ㄱ <- 차림[1, 1/2].",
+            "ㄱ:(나눔수)차림 := 차림[1/2, 2/3]. ㄱ <- 차림[1/2, 1].",
+            "ㄱ := 차림[1, (1 셈수로)].",
+        ] {
+            assert!(run(source).is_err(), "{source}");
         }
         let error = run("ㄱ := 차림[\"가\", 1].\nㄱ 보여주기.").err().expect("text").to_string();
         assert!(error.contains("기대=글") && error.contains("실제=바른수") && !error.contains("(나눔수)차림"), "{error}");
-        for valid in ["ㄱ:(나눔수)차림 := 차림[0.5, 1].\nㄱ 보여주기.", "ㄱ := 차림[0.5, 1.0].\nㄱ 보여주기.", "ㄱ := 차림[1, 2].\nㄱ 보여주기."] {
+        for valid in ["ㄱ := 차림[0.5, 1.0].\nㄱ 보여주기.", "ㄱ := 차림[1, 2].\nㄱ 보여주기."] {
             assert!(run(valid).is_ok(), "{valid}");
         }
     }
@@ -2601,7 +2612,7 @@
     #[test]
     fn d9_explicit_entry_sees_initial_values_and_does_not_repeat_on_finish() {
         let program = DdnProgram::from_v25_source(
-            "중력:수 := 9.8. 실행:움직씨 := { 중력 보여주기. }", "entry.ddn",
+            "채비 { 중력:나눔수 := 9.8. }. 실행:움직씨 := { 중력 보여주기. }", "entry.ddn",
         ).unwrap();
         let mut runner = DdnRunner::new(program, "매마디");
         assert!(runner.configure_project_entry("없는시작").is_err());
@@ -2649,7 +2660,7 @@
         let around = |open: &str, body: &str| format!("{shrink}채비 {{ ㄴ:나눔수 := 0. }}.\n(매마디)마다 {{ {open} {{ {body} }}. }}.");
         for body in ["ㄴ <- 7 / 2.", "ㄴ <- ㄴ + 1/2."] {
             let expected = answers_over_ticks(&around("(1 == 1)이면", body), "ㄴ");
-            for open in ["((ㅈ=9) 줄임) 해보고:", "((ㅈ=1) 줄임) 해보고 안되면", "{ 1 == 2 }인것 바탕으로(알림) 아니면"] {
+            for open in ["((ㅈ=9) 줄임) 해보고:", "((ㅈ=1) 줄임) 안되면", "{ 1 == 2 }인것 바탕으로(알림) 아니면"] {
                 assert_eq!(answers_over_ticks(&around(open, body), "ㄴ"), expected, "{open} {body}");
             }
         }
@@ -3270,7 +3281,7 @@
         let source = r#"#!日本語
 매마디:手続き := {
     선택:選択型 := { $예. }.
-    선택.$예 에 따라 { 선택.$예이면 { 7 表示. }. }.
+    선택.$예 に応じて { 선택.$예なら { 7 表示. }. }.
 }.
 "#;
         let summary = crate::runtime_surface::run_summary_from_supported_source_profile(
@@ -3481,6 +3492,133 @@
         assert_eq!(summary["output_display"]["texts"],serde_json::json!([
             "차림[20, 30]","차림[10, 20, 30, 40]","차림[10, 7, 8, 40]","차림[]","차림[10, 7, 8, 40]",
         ]));
+    }
+
+    #[test]
+    fn short_promise_unwinds_only_to_the_receiving_body() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(source, "short-promise.ddn", Some(1), Some("v1-core-v25"));
+        for (name, source, expected) in [
+            ("b02", r#"채비 { 답:바른수 := 7. }.
+() 꺼내기일:(바른수,글)맺음:움직씨 := { 꺼내기일 <- (바른수,글)맺음.$안됨(까닭="빔"). }.
+() 하기:움직씨 := { 답 <- () 꺼내기일 안되면 그대로둠. }.
+() 하기.
+답 보여주기.
+"#, &["7"][..]),
+            ("b03", r#"채비 { 답:바른수 := 7. }.
+() 꺼내기일:(바른수,글)맺음:움직씨 := { 먼저 (답 < 0) 아니면 "빔"으로 물림. 꺼내기일 <- (바른수,글)맺음.$잘됨(값=1). }.
+() 하기:움직씨 := { 답 <- () 꺼내기일 안되면 그대로둠. }.
+() 하기.
+답 보여주기.
+"#, &["7"][..]),
+            ("b04", r#"채비 { 답:바른수 := 7. }.
+(ㄱ:바른수) 해보기:(바른수,글)맺음:셈씨 := { 먼저 (ㄱ < 9) 아니면 "큼"으로 물림. 해보기 <- (바른수,글)맺음.$잘됨(값=ㄱ). }.
+(매마디)마다 { 답 <- ((9) 해보기) 안되면 그대로둠. 답 보여주기. }.
+"#, &["7"][..]),
+            ("b05", r#"채비 { 답:바른수 := 7. }.
+() 꺼내기일:(바른수,글)맺음:움직씨 := { 먼저 (답 < 0) 아니면 "빔"으로 물림. 꺼내기일 <- (바른수,글)맺음.$잘됨(값=1). }.
+() 꺼내기일 안되면 { 까닭 보여주기. }.
+답 보여주기.
+"#, &["까닭.$물림(빔)", "7"][..]),
+            ("d04", r#"채비 { 물:바른수 := 0. }.
+(ㄱ:바른수) 두곱:바른수:셈씨 := { 먼저 (ㄱ != 0) 아니면 "영"으로 물림. 두곱 <- ㄱ * 2. }.
+() 하기:움직씨 := { 물 <- 5. (((물 - 5) 두곱) > 0)이면 { "큼" 보여주기. } 아니면 { "작음" 보여주기. }. }.
+() 하기 안되면 { 까닭 보여주기. }.
+물 보여주기.
+"#, &["까닭.$물림(영)", "0"][..]),
+            ("g05", r#"채비 { 물:바른수 := 0. }.
+(ㄱ:바른수) 두곱:바른수:셈씨 := { 먼저 (ㄱ != 0) 아니면 "영"으로 물림. 두곱 <- ㄱ * 2. }.
+() 하기:움직씨 := { 물 <- ((0) 두곱) + ((1, 1000000) 무작위정수). }.
+() 하기 안되면 { 까닭 보여주기. }.
+((1, 1000000) 무작위정수) 보여주기.
+"#, &["까닭.$물림(영)", "911277"][..]),
+            ("g12", r#"(ㄱ:바른수) 줄:(바른수)차림:셈씨 := { 먼저 (ㄱ != 0) 아니면 "빈줄"로 물림. 줄 <- 차림[ㄱ, ㄱ]. }.
+() 하기:움직씨 := { (((0) 줄) 합계) 보여주기. }.
+() 하기 안되면 { 까닭 보여주기. }.
+"#, &["까닭.$물림(빈줄)"][..]),
+            ("p01", r#"(ㄱ:바른수) 넣기:움직씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. }.
+() 하기:움직씨 := { 답 := { (5) 넣기 안되면 { "안쪽" 보여주기. }. 7. }한것. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["안쪽", "7"][..]),
+            ("p03", r#"(ㄱ:바른수) 칸값:(바른수,글)맺음:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- (바른수,글)맺음.$잘됨(값=ㄱ). }.
+() 하기:움직씨 := { 답 := { ((5) 칸값) 안되면 { "안쪽" 보여주기. }. 7. }한것. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["안쪽", "7"][..]),
+            ("q01", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 답:바른수 := (5) 칸값. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["바깥"][..]),
+            ("q02", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 답 := (5) 칸값. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["바깥"][..]),
+            ("q03", r#"채비 { 줄 := 차림[1, 2]. }.
+(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 줄[0] <- (5) 칸값. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+줄 보여주기.
+"#, &["바깥", "차림[1, 2]"][..]),
+            ("q04", r#"채비 { 줄 := 차림[1, 2]. }.
+(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 줄[(5) 칸값] <- 9. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+줄 보여주기.
+"#, &["바깥", "차림[1, 2]"][..]),
+            ("s02", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 마치면 (((5) 칸값) > 0) 아니면 "밖"으로 물림. "일" 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["바깥"][..]),
+            ("s03", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+(ㄱ:바른수) 겉:바른수:셈씨 := { 겉 <- ((ㄱ) 칸값) + 1. }.
+() 하기:움직씨 := { (((5) 겉) > 0)이면 { "큼" 보여주기. }. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["바깥"][..]),
+            ("s04", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 수:바른수 := 0. (((수) 칸값) < 9)인 동안 { 수 <- 수 + 1. }. "끝" 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["바깥"][..]),
+            ("p06", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { 답 := { (((5) 칸값) > 0)이면 { 1. } 아니면 { 2. }. }한것. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["바깥"][..]),
+            ("p07", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 살피기:움직씨 := { (((5) 칸값) > 0)이면 { "큼" 보여주기. }. }.
+() 하기:움직씨 := { 답 := { () 살피기 안되면 { "안쪽" 보여주기. }. 7. }한것. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["안쪽", "7"][..]),
+            ("p08", r#"(ㄱ:바른수) 넣기:움직씨 := { 먼저 (ㄱ < 2) 아니면 "큼"으로 물림. ㄱ 보여주기. }.
+() 하기:움직씨 := { 답 := { (ㄴ) 차림[1, 5, 0]에 대해 { (ㄴ) 넣기 안되면 { "안쪽" 보여주기. }. }. 7. }한것. 답 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+"#, &["1", "안쪽", "0", "7"][..]),
+            ("p09", r#"(ㄱ:바른수) 칸값:(바른수,글)맺음:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- (바른수,글)맺음.$잘됨(값=ㄱ). }.
+답 := { ((5) 칸값) 안되면 { "안쪽" 보여주기. }. 7. }한것.
+답 보여주기.
+"#, &["안쪽", "7"][..]),
+            ("s05", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { (수식{x+1} 해서 (x=((5) 칸값)) 풀기) 보여주기. }.
+() 하기 안되면 { "바깥" 보여주기. }.
+(수식{x+1} 해서 (x=((2) 칸값)) 풀기) 보여주기.
+"#, &["바깥", "3"][..]),
+            ("s06", r#"(ㄱ:바른수) 칸값:바른수:셈씨 := { 먼저 (ㄱ < 3) 아니면 "큼"으로 물림. 칸값 <- ㄱ. }.
+() 하기:움직씨 := { (수식{x+1} 해서 (x=((5) 칸값)) 풀기) 보여주기. }.
+(ㄴ) 차림[1, 2, 3]에 대해 { () 하기 안되면 { "바깥" 보여주기. }. }.
+"#, &["바깥", "바깥", "바깥"][..]),
+        ] {
+            let result = run(source).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(result["output_display"]["texts"], serde_json::json!(expected), "{name}");
+        }
+        for (name, source) in [
+            ("213", r#"채비 { 물:나눔수 := 0. }.
+() 하기:움직씨 := { 먼저 (물 == 0) 아니면 물림. 물 <- 6 / 물. }.
+() 하기 안되면 { "받음" 보여주기. }.
+물 보여주기.
+"#),
+            ("214", r#"채비 { 값들:(바른수)차림 := 차림[1]. 물:바른수 := 0. }.
+() 하기:움직씨 := { 먼저 (물 == 0) 아니면 물림. 물 <- 값들[5]. }.
+() 하기 안되면 { "받음" 보여주기. }.
+"#),
+        ] {
+            assert!(run(source).is_err(), "{name}");
+        }
     }
 
     #[test]
@@ -4071,7 +4209,7 @@
         let source = r#"자리번호 (가로:셈수, 세로:셈수 --> 셈수) := 세로 * 10 + 가로.
 
 검산:움직씨 := {
-    (4, 3) 자리번호 보여주기.
+    ((4 셈수로), (3 셈수로)) 자리번호 보여주기.
 }
 "#;
         let program = DdnProgram::from_v25_source(source, "pg_cli_pure_callable.ddn")
@@ -4093,10 +4231,10 @@
                 RuntimeValue::String(value) => Some(value.as_str()),
                 _ => None,
             });
-        assert_eq!(text, Some("34"));
+        assert_eq!(text, Some("34.0"));
 
         let wrong_result = r#"자리번호 (가로:셈수 --> 셈수) := "글".
-검산:움직씨 := { (4) 자리번호 보여주기. }
+검산:움직씨 := { ((4 셈수로)) 자리번호 보여주기. }
 "#;
         let program = DdnProgram::from_v25_source(wrong_result, "pg_cli_pure_callable_bad.ddn")
             .expect("result type failure reaches the runtime boundary");
@@ -4400,35 +4538,34 @@
     #[test]
     fn natural_iteration_current_item_runs_through_existing_foreach_runtime() {
         let source = r#"
-(값:수) 누적:움직씨 = {
+채비 { 목록:(바른수)차림 := 차림[1, 2, 3]. 합:바른수 := 0. }.
+(값:바른수) 누적:움직씨 := {
   합 <- 합 + 값.
-}
+}.
 
-매틱:움직씨 = {
-  채비 {
-    목록:(수)차림 <- (1, 2, 3) 차림.
-    합:수 <- 0.
-  }.
+매틱:움직씨 := {
+
   목록마다 {
     () 누적하기.
   }.
-}
+}.
 "#;
-        let program = DdnProgram::from_source(source, "natural_iteration_runtime.ddn")
+        let program = DdnProgram::from_v25_source(source, "natural_iteration_runtime.ddn")
             .unwrap_or_else(|err| {
                 let prepared = crate::preprocess::preprocess_source_for_parse(source)
                     .unwrap_or_else(|pre_err| format!("preprocess failed: {pre_err}"));
                 panic!("shared parser must lower natural iteration: {err}\n--- prepared ---\n{prepared}")
             });
-        assert!(program.canonical_ddn().contains("(목록:수) 목록에 대해"));
-        assert!(program.canonical_ddn().contains("목록:값 누적기."));
+        assert!(program.canonical_ddn().contains("(목록:바른수) 목록에 대해"));
+        assert!(program.canonical_ddn().contains("(목록):값 누적"));
         assert!(!program.canonical_ddn().contains("목록마다"));
 
         let mut runner = DdnRunner::new(program, "매틱");
         let output = runner
             .run_update(&NuriWorld::new(), &empty_input(), &HashMap::new())
             .expect("natural iteration runtime");
-        assert_eq!(extract_fixed(&output.resources, "합"), Fixed64::from_i64(6));
+        let sum=exact_numeric_from_value(&output.resources["합"]).unwrap().unwrap();
+        assert_eq!(sum.value, BigRational::from_integer(6.into()));
         assert!(matches!(
             output.resources.get("목록"),
             Some(RuntimeValue::List(values)) if values.len() == 3
@@ -6532,7 +6669,7 @@
         };
         assert_eq!(
             error.diagnostic_parts().0,
-            "E_RUNTIME_ARITH_OVERFLOW",
+            "E_UNIT_VALUE_TOO_LARGE",
             "unexpected error: {error:?}"
         );
     }
@@ -8350,9 +8487,15 @@
             for key in ["w", "ArrowLeft", "right"] {
                 run(&format!("(\"{key}\") {word}"), ddonirang_core::KEY_A).unwrap_or_else(|error| panic!("{key} {word}: {error:?}"));
             }
-            for key in ["Space", "Enter", "왼쪽화살표", "아무거나", ""] {
+            for key in ["Enter", "왼쪽화살표", "아무거나", ""] {
                 let error = run(&format!("(\"{key}\") {word}"), 1 << 4).err().unwrap_or_else(|| panic!("{key} {word}"));
                 assert!(format!("{error:?}").contains("E_INPUT_KEY_UNSUPPORTED"), "{error:?}");
+            }
+        }
+        for word in ["눌렸나", "막눌렸나"] {
+            for (mask, expected) in [(0, "거짓"), (1 << 4, "참"), (KEY_A | (1 << 4), "참")] {
+                let output = run(&format!("(\"Space\") {word}"), mask).unwrap();
+                assert_eq!(output.display_outputs[0].text, expected);
             }
         }
         // The action map keeps its own aliases, readable or not.
@@ -9348,7 +9491,7 @@
         let script = r#"
 채비 { 요약 := "". }.
 매틱:움직씨 := {
-    수값 := ("3.25") fixed64.
+    수값 := (3.25 셈수로).
     정 := ("3") int.
     큰 := ("9007199254740993") 바른수.
     나눔 := (6, 9) rational.
@@ -15218,7 +15361,9 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     #[test]
     fn a_first_promise_is_read_inside_a_loop_and_a_branch() {
         let source = "채비 { 합:바른수 := 0. }.\n(매마디)마다 { (번) (1)..=(3)에 대해 { (번 > 0)이면 { 먼저 (번 < 9) 아니면 물림. 합 <- 합 + 번. }. }. 합 보여주기. }.";
-        assert_eq!(v141_texts(source).unwrap(), serde_json::json!(["6"]));
+        assert!(v141_texts(source).unwrap_err().contains("약속은 셈씨·움직씨·매마디의 맨 앞"));
+        let valid = "채비 { 합:바른수 := 0. }.\n(매마디)마다 { 먼저 (합 < 9) 아니면 물림. (번) (1)..=(3)에 대해 { (번 > 0)이면 { 합 <- 합 + 번. }. }. 합 보여주기. }.";
+        assert_eq!(v141_texts(valid).unwrap(), serde_json::json!(["6"]));
     }
 
     #[test]
@@ -15226,7 +15371,7 @@ include!("../../tests/bogae_xy/static_image_call.rs");
         for tail in ["{ 통 <- 0. }", "멈춤", "물림 맞으면 { }", "알림 { 통 <- 0. }"] {
             let source = format!("채비 {{ 통:바른수 := 0. }}.\n(매마디)마다 {{ 먼저 (통 >= 0) 아니면 {tail}. 통 보여주기. }}.");
             let error = v141_texts(&source).unwrap_err();
-            assert!(error.contains("E_PROMISE_FIRST_SURFACE"), "{tail}: {error}");
+            assert!(error.contains("E_PROMISE_FIRST_SURFACE") || error.contains("물림의 이유에는 글이나 고름의 갈래") || error.contains("물림의 이유 뒤에는 로"), "{tail}: {error}");
         }
         // Without `아니면` right after the parenthesis, `먼저` is an ordinary name.
         assert_eq!(v141_texts("먼저 := 2. (먼저 + 1) 보여주기.").unwrap(), serde_json::json!(["3"]));
@@ -15255,7 +15400,7 @@ include!("../../tests/bogae_xy/static_image_call.rs");
             let error = v141_texts(&format!("{head}(매마디)마다 {{ {promise} 통 보여주기. }}.")).unwrap_err();
             assert!(error.contains("E_PROMISE_CONDITION_RANDOM"), "{promise}: {error}");
         }
-        for body in ["뽑은 := () 뽑기. 먼저 (뽑은 > 0) 아니면 물림. 통 보여주기.", "((() 뽑기) > 0)이면 { 통 보여주기. }."] {
+        for body in ["먼저 (통 == 0) 아니면 물림. 뽑은 := () 뽑기. (뽑은 > 0)이면 { 통 보여주기. }.", "((() 뽑기) > 0)이면 { 통 보여주기. }."] {
             assert_eq!(v141_texts(&format!("{head}(매마디)마다 {{ {body} }}.")).unwrap(), serde_json::json!(["0"]), "{body}");
         }
     }

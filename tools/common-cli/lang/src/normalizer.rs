@@ -31,7 +31,7 @@ pub struct Normalizer {
     output: String,
     call_signatures: HashMap<String, Vec<ParamPin>>,
     authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
-    first_promises: std::collections::HashSet<NodeId>,
+    short_promises: std::collections::HashMap<NodeId, ShortPromise>,
     legacy_ddl_call_rendering: bool,
     source_epoch: SourceEpoch,
     render_authored_type_names: bool,
@@ -52,7 +52,7 @@ impl Normalizer {
             output: String::new(),
             call_signatures: HashMap::new(),
             authored_argument_order: HashMap::new(),
-            first_promises: std::collections::HashSet::new(),
+            short_promises: std::collections::HashMap::new(),
             legacy_ddl_call_rendering: false,
             source_epoch: SourceEpoch::PreV25,
             render_authored_type_names: false,
@@ -90,7 +90,7 @@ impl Normalizer {
         self.source_epoch = program.source_epoch;
         self.call_signatures = collect_call_signatures(program);
         self.authored_argument_order = program.origin.authored_argument_order.clone();
-        self.first_promises = program.origin.first_promises.clone();
+        self.short_promises = program.origin.short_promises.clone();
         if self.render_authored_type_names {
             self.authored_source = Some(program.origin.source.clone());
             self.definition_help = program.origin.definition_help.iter().map(|(id, help)|
@@ -667,7 +667,7 @@ impl Normalizer {
                     self.normalize_expr(value);
                 }
                 if keep_on_failure.is_some() {
-                    self.write(" 해보고 안되면 그대로둠");
+                    self.write(" 안되면 그대로둠");
                 }
                 if *deferred {
                     self.write(" 미루기");
@@ -858,9 +858,8 @@ impl Normalizer {
                 self.normalize_expr(action);
                 match mode {
                     TryMode::Probe => self.write(" 해보고: "),
-                    TryMode::Recovery { cause_span } => {
-                        self.write(" 해보고 안되면 ");
-                        if cause_span.is_some() { self.write("까닭에 따라 "); }
+                    TryMode::Recovery { .. } => {
+                        self.write(" 안되면 ");
                     }
                 }
                 self.normalize_body(body);
@@ -1009,10 +1008,19 @@ impl Normalizer {
                 self.write("건너뛰기");
                 self.write_stmt_terminator(stmt);
             }
-            Stmt::Contract { id, mode, condition, .. } if self.first_promises.contains(id) => {
-                self.write("먼저 (");
+            Stmt::Contract { id, mode, condition, else_body, .. } if self.short_promises.contains_key(id) => {
+                self.write(match self.short_promises[id] {
+                    ShortPromise::Before => "먼저 (",
+                    ShortPromise::After => "마치면 (",
+                    ShortPromise::Invariant => "내내 (",
+                });
                 self.normalize_expr(if_condition_value(condition));
-                self.write(if matches!(mode, ContractMode::Alert) { ") 아니면 알림." } else { ") 아니면 물림." });
+                self.write(") 아니면 ");
+                if let [Stmt::Expr { expr, .. }] = else_body.stmts.as_slice() {
+                    self.normalize_expr(expr);
+                    self.write("로 ");
+                }
+                self.write(if matches!(mode, ContractMode::Alert) { "알림." } else { "물림." });
             }
             Stmt::Contract {
                 kind,
@@ -1731,7 +1739,7 @@ impl Normalizer {
         normalizer.call_signatures = self.call_signatures.clone();
         normalizer.source_epoch = self.source_epoch;
         normalizer.authored_argument_order = self.authored_argument_order.clone();
-        normalizer.first_promises = self.first_promises.clone();
+        normalizer.short_promises = self.short_promises.clone();
         normalizer.legacy_ddl_call_rendering = self.legacy_ddl_call_rendering;
         normalizer.normalize_expr(expr);
         Some(normalizer.output)

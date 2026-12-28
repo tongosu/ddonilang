@@ -7,11 +7,11 @@ fn parse(body: &str) -> Result<(), String> {
 #[test]
 fn a_designated_call_cannot_also_recover() {
     for body in [
-        "꼭 { ((0) 해보기) 해보고 안되면 { 점 <- 3. }. }.",
-        "꼭 { ((0) 해보기) 해보고 안되면 까닭에 따라 { 까닭 보여주기. }. }.",
-        "꼭 { (점 == 1)이면 { ((0) 해보기) 해보고 안되면 { 점 <- 3. }. }. }.",
-        "꼭 { (번) 1..=2에 대해 { ((0) 해보기) 해보고 안되면 { 점 <- 3. }. }. }.",
-        "꼭 ((0) 해보기) 해보고 안되면 { 점 <- 3. }.",
+        "꼭 { ((0) 해보기) 안되면 { 점 <- 3. }. }.",
+        "꼭 { ((0) 해보기) 안되면 { 까닭 보여주기. }. }.",
+        "꼭 { (점 == 1)이면 { ((0) 해보기) 안되면 { 점 <- 3. }. }. }.",
+        "꼭 { (번) 1..=2에 대해 { ((0) 해보기) 안되면 { 점 <- 3. }. }. }.",
+        "꼭 ((0) 해보기) 안되면 { 점 <- 3. }.",
     ] {
         let message = parse(body).unwrap_err();
         assert!(message.contains("E_REQUIRED_CALL_RECOVERY_CONFLICT"), "{body}\n{message}");
@@ -21,13 +21,13 @@ fn a_designated_call_cannot_also_recover() {
 #[test]
 fn recovery_outside_a_designated_call_still_parses() {
     for body in [
-        "((0) 해보기) 해보고 안되면 { 점 <- 3. }.",
+        "((0) 해보기) 안되면 { 점 <- 3. }.",
         "꼭 { 점 <- 2. (0) 해보기. }.",
         "꼭 (0) 해보기.",
         // A value that is already there is not a call, so nothing is designated.
-        "값 := (0) 해보기.\n꼭 { 값 해보고 안되면 { 점 <- 3. }. }.",
+        "값 := (0) 해보기.\n꼭 { 값 안되면 { 점 <- 3. }. }.",
         // `꼭` does not reach into the recovery body of another statement.
-        "((0) 해보기) 해보고 안되면 { 꼭 { (0) 해보기. }. }.",
+        "((0) 해보기) 안되면 { 꼭 { (0) 해보기. }. }.",
     ] {
         parse(body).unwrap_or_else(|message| panic!("{body}\n{message}"));
     }

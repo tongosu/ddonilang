@@ -41,7 +41,7 @@ def main() -> int:
     if not snippets or str(snippets[0].get("path", "")).strip() != "./snippets/ddn.code-snippets":
         return fail("snippet_contribution_missing")
     readme_text = (VSCODE_ROOT / "README.md").read_text(encoding="utf-8")
-    if "No semantic LSP yet." not in readme_text or "Fix-it rail stays in Seamgrim studio autofix." not in readme_text:
+    if "No semantic LSP yet." not in readme_text or "Fix-it rail stays in Semglim studio autofix." not in readme_text:
         return fail("readme_boundary_missing")
     snippet_doc = json.loads((VSCODE_ROOT / "snippets" / "ddn.code-snippets").read_text(encoding="utf-8"))
     required_snippet_prefixes = {
@@ -60,7 +60,7 @@ def main() -> int:
         return fail("snippet_prefixes_missing")
     if "candidate-ready helper" not in readme_text or "조사/핀 helper bundle" not in readme_text:
         return fail("readme_candidate_helper_missing")
-    if "`보임 {}` snippet은 구조화 관찰 template다." not in readme_text:
+    if "`(이름:값) 내보임.` snippet은 구조화 관찰 template다." not in readme_text:
         return fail("readme_boim_boundary_missing")
     if "조사/핀 helper는 호출 표면 helper다." not in readme_text:
         return fail("readme_helper_role_missing")
@@ -90,8 +90,8 @@ def main() -> int:
             "insert_text": "}",
             "position_hint": "diagnostic_end",
             "source_pack": "diag_fixit_json_schema_v1",
-            "shell_before": "보임 {\n  값: x.\n.",
-            "shell_after": "보임 {\n  값: x.\n}.",
+            "shell_before": "채비 {\n  값 := 1.\n.",
+            "shell_after": "채비 {\n  값 := 1.\n}.",
         },
         "expected_rparen_insert": {
             "diagnostic_code": "E_PARSE_EXPECTED_RPAREN",

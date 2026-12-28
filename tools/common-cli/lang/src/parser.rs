@@ -84,7 +84,8 @@ pub struct Parser {
     authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
     authored_pin_label_spans: HashMap<NodeId,Span>,
     authored_particle_spans: HashMap<NodeId,Span>,
-    first_promises: std::collections::HashSet<NodeId>,
+    shadowed_recovery_causes: Vec<Span>,
+    short_promises: std::collections::HashMap<NodeId, ShortPromise>,
     implicit_j1_numeric_particles: HashSet<NodeId>,
     static_structure_calls: HashMap<NodeId, StaticStructureBinding>,
     static_algebra_calls: HashMap<NodeId, StaticAlgebraBinding>,
@@ -405,7 +406,8 @@ impl Parser {
             authored_argument_order: HashMap::new(),
             authored_pin_label_spans: HashMap::new(),
             authored_particle_spans: HashMap::new(),
-            first_promises: std::collections::HashSet::new(),
+            shadowed_recovery_causes: Vec::new(),
+            short_promises: std::collections::HashMap::new(),
             implicit_j1_numeric_particles: HashSet::new(),
                 static_structure_calls: HashMap::new(),
                 static_algebra_calls: HashMap::new(),
@@ -1374,7 +1376,8 @@ impl Parser {
         self.authored_argument_order.clear();
         self.authored_pin_label_spans.clear();
         self.authored_particle_spans.clear();
-        self.first_promises.clear();
+        self.shadowed_recovery_causes.clear();
+        self.short_promises.clear();
         self.implicit_j1_numeric_particles.clear();
         self.piecewise_definitions.clear();
         self.static_structure_calls.clear();
@@ -1519,7 +1522,8 @@ impl Parser {
             authored_argument_order: HashMap::new(),
             authored_pin_label_spans: HashMap::new(),
             authored_particle_spans: HashMap::new(),
-            first_promises: std::collections::HashSet::new(),
+            shadowed_recovery_causes: Vec::new(),
+            short_promises: std::collections::HashMap::new(),
                 static_structure_calls: HashMap::new(),
                 static_algebra_calls: HashMap::new(),
                 bytes_calls: HashMap::new(),
@@ -1540,7 +1544,8 @@ impl Parser {
         program.origin.authored_definition_name_spans = self.authored_definition_name_spans.clone();
         program.origin.authored_pin_label_spans = self.authored_pin_label_spans.clone();
         program.origin.authored_particle_spans = self.authored_particle_spans.clone();
-        program.origin.first_promises = self.first_promises.clone();
+        program.origin.shadowed_recovery_causes = self.shadowed_recovery_causes.clone();
+        program.origin.short_promises = self.short_promises.clone();
         if let Some(context)=&self.public_callable_context {
             crate::canonicalizer::bind_public_callable_registered_program(&mut program,context,self.public_callable_module)?;
         }
@@ -2552,7 +2557,9 @@ impl Parser {
         if error.message == "문장 종결" {
             if self.source_epoch == SourceEpoch::V25 {
                 if let Some(hint) = show_statement_hint(&self.current().raw) {
-                    error.message = format!("문장 종결: {hint}");
+                    error.message = if self.j1_executable_type_roles {
+                        "値を表示するには「表示」を使います。例: 1 表示.".into()
+                    } else { format!("문장 종결: {hint}") };
                     return Err(error);
                 }
             }
@@ -2586,7 +2593,9 @@ impl Parser {
         }
         Some(ParseError {
             span: Span::new(end, end),
-            message: MISSING_STMT_PERIOD_MESSAGE.into(),
+            message: if self.j1_executable_type_roles {
+                "文の最後に半角のピリオドを付けてください。例: 1 表示.".into()
+            } else { MISSING_STMT_PERIOD_MESSAGE.into() },
         })
     }
 
@@ -4004,9 +4013,59 @@ fn split_attached_j1_arm_conditions(tokens: &mut Vec<Token>, condition: &str) {
 }
 
 /// J1 role resolution operates on shared tokens, never translated source text.
+// Trial 2252. Resolve only the eight J1 structural positions, never user
+// strings or a name merely because its spelling matches an instruction.
+fn bind_j1_trial_structure(tokens: &mut [Token]) {
+    let mut blocks: Vec<Option<&str>> = Vec::new();
+    let mut head = None;
+    for i in 0..tokens.len() {
+        match tokens[i].kind {
+            TokenKind::LBrace => {
+                blocks.push(head.take());
+                continue;
+            }
+            TokenKind::RBrace => {
+                blocks.pop();
+                continue;
+            }
+            TokenKind::Ident(_) | TokenKind::Josa(_) => {}
+            _ => continue,
+        }
+        let next = tokens.get(i + 1).map(|t| &t.kind);
+        let previous = i.checked_sub(1).and_then(|p| tokens.get(p)).map(|t| &t.kind);
+        let initial = i == 0 || matches!(previous, Some(TokenKind::Dot));
+        let field = matches!(previous, Some(TokenKind::LBrace | TokenKind::Dot))
+            && matches!(next, Some(TokenKind::Colon));
+        let key = match tokens[i].raw.as_str() {
+            "設定" if blocks.is_empty() && initial && matches!(next, Some(TokenKind::LBrace)) => {
+                head = Some("설정");
+                "설정"
+            }
+            "準備" if blocks.is_empty() && initial && matches!(next, Some(TokenKind::LBrace)) => "채비",
+            "案内" if field && blocks.last() == Some(&Some("설정")) => "길잡이",
+            "ステップ数" if field && blocks.last() == Some(&Some("설정")) => "마디수",
+            "ステップ" if blocks.is_empty() && matches!(previous, Some(TokenKind::LParen))
+                && matches!(next, Some(TokenKind::RParen))
+                && tokens.get(i + 2).is_some_and(|t| t.raw == "ごと")
+                && tokens.get(i + 3).is_some_and(|t| matches!(t.kind, TokenKind::LBrace)) => "매마디",
+            "調整" if matches!(previous, Some(TokenKind::RParen))
+                && matches!(next, Some(TokenKind::LBrace)) => {
+                head = Some("매김");
+                "매김"
+            }
+            "範囲" if field && blocks.last() == Some(&Some("매김")) => "범위",
+            "刻み" if field && blocks.last() == Some(&Some("매김")) => "간격",
+            _ => continue,
+        };
+        tokens[i].kind = TokenKind::Ident(key.into());
+        tokens[i].raw = key.into();
+    }
+}
+
 pub(crate) fn j1_role_tokens(source:&str,profile:crate::ddl::CheckedJ1Profile)->Result<Vec<Token>,ParseError>{
     let mut tokens = Lexer::tokenize_j1_source(source, profile)
         .map_err(|(error, span)| ParseError { span: Span::new(span.start, span.end), message: error.message })?;
+    bind_j1_trial_structure(&mut tokens);
     let (procedure, retired_procedure) = crate::dialect::changed_j1_term("움직씨")
         .expect("the J1 procedure term is registered in the dialect table");
     let (then, _) = crate::dialect::j1_role_term("이면")
@@ -5585,7 +5644,7 @@ mod v131_period_diagnostic_tests {
         ] {
             let error = Parser::parse_j1_v25_with_mode(source, "main.ddn", profile, ParseMode::Strict).unwrap_err();
             let end = source.find(text).unwrap() + text.len();
-            assert_eq!(error.message, MISSING_STMT_PERIOD_MESSAGE, "{source:?}");
+            assert_eq!(error.message, "文の最後に半角のピリオドを付けてください。例: 1 表示.", "{source:?}");
             assert_eq!((error.span.start, error.span.end), (end, end), "{source:?}");
         }
         assert!(Parser::parse_j1_v25_with_mode("#!日本語\n3 表示.\n4 表示.", "main.ddn", profile, ParseMode::Strict).is_ok());

@@ -294,7 +294,7 @@ mod tests {
         let previous = execute_currentline_with_supported_profile(
             "(1/2) 보여주기.", file, None, profile,
         ).unwrap();
-        assert_eq!(previous.stdout, "0.5\n");
+        assert_eq!(previous.stdout, "1/2\n");
         let next = execute_currentline_with_supported_profile(
             r#"("1/3") 보여주기. (0.1 + 0.2) 보여주기."#,
             file, Some(&previous.context_json), profile,

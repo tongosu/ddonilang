@@ -7,15 +7,61 @@
 <link rel="stylesheet" href="./screen_r1_tokens.css">
 <link rel="stylesheet" href="./screen_r1.css">
 <script type="module" src="./web_shelf.mjs"></script>
-</head>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fbfaf6;color:#1c2321;font:17px/1.6 "Noto Sans KR","Noto Sans CJK KR","Malgun Gothic",sans-serif;word-break:keep-all}
+.sh{display:flex;flex-wrap:wrap;gap:18px;padding:12px 4px 0;border-bottom:7px solid #cfc3a8;margin:6px 0 22px;align-items:flex-end}.bk{width:132px;height:168px;border:0;border-radius:3px 9px 9px 3px;padding:16px 12px 12px 20px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;color:#1c2321;background:#e7e2d0;box-shadow:inset 9px 0 0 #0000001c;word-break:keep-all;overflow:hidden}.bk b{font-size:18px;line-height:1.35}.bk small{color:#3c4744;font-size:14px}.bk:hover{translate:0 -5px}@media(prefers-reduced-motion:no-preference){.bk{transition:translate .12s}}
+header{max-width:1240px;margin:0 auto;padding:14px 18px 0;display:flex;gap:14px;align-items:center;min-height:54px}header button,#list .m button{border:0;background:none;color:#1c5d4a;min-height:44px;padding:0 6px;border-radius:6px}header button:hover,#list button:hover{text-decoration:underline}#st{margin-left:auto;color:#61706b!important}
+main.sg-page{max-width:980px;margin:auto;padding:26px 18px 110px}
+main.sg-page header{padding:0}main.sg-page header h1{margin:0;font-size:26px}main.sg-page .sh{display:flex;flex-wrap:wrap;gap:18px}main.sg-page .sh .bk{height:auto;min-height:168px}main.sg-page .sh .bk[hidden]{display:none}main.sg-page .sh .bk b{overflow-wrap:anywhere}main.sg-page details>summary{min-height:44px;color:#1c5d4a}
+.sg-screen .sh .bk{color:#1c2321;text-decoration:none}
+@media(prefers-color-scheme:dark){body,main.sg-page{color-scheme:dark;background:Canvas;color:CanvasText}main a:not(.bk),main.sg-page details>summary{color:LinkText}}
+.bk[data-c="1"]{background:#f1c9b4}.bk[data-c="2"]{background:#bcd7ea}.bk[data-c="3"]{background:#c4dfc6}.bk[data-c="4"]{background:#efdc9f}.bk[data-c="5"]{background:#d9cbe6}.bk[data-c=n]{background:none;box-shadow:none;border:2px dashed #b3bab5;padding-left:14px}.bk[data-c=n] b{font-size:30px;color:#1c5d4a}
+body.sg-screen{min-height:100vh}
+main.sg-page header{display:flex;align-items:center;gap:10px}
+main.sg-page header select{margin-left:auto}
+main.sg-page nav{display:flex;flex-wrap:wrap;gap:0 20px}
+main.sg-page nav button,main.sg-page section>button{font:inherit;color:#1c5d4a;background:none;min-height:44px;border:0;padding:0}
+main.sg-page nav button[aria-pressed=true]{font-weight:700;border-bottom:3px solid #c4521b}
+main.sg-page .sh .bk{color:#1c2321}
+main.sg-page .sh .bk[data-c=n]{color:inherit;justify-content:center;align-items:center}
+main.sg-page .sh .bk[hidden],main.sg-page [hidden]{display:none!important}
+main.sg-page input[type=search]{font:inherit;max-width:100%;width:100%;min-height:44px}
+main.sg-page section>h2{font-size:22px}
+main.sg-page header img{width:40px;height:40px}
+main.sg-page label{display:block}
+@media(prefers-color-scheme:dark){main.sg-page nav button,main.sg-page section>button,main.sg-page nav a{color:LinkText;background:transparent}}
+html,body.sg-screen,body.sg-screen main.sg-page{background:#fbfaf6;color:#1c2321}
+body.sg-screen main.sg-page nav button,body.sg-screen main.sg-page section>button{
+ background:transparent;box-shadow:none;border:none;border-radius:0;padding:0;color:#1c5d4a;
+}
+body.sg-screen main.sg-page nav button[aria-pressed=true]{color:#1c2321;border-bottom:3px solid #c4521b}
+body.sg-screen main.sg-page .book-search{display:block;width:100%;max-width:100%;margin:12px 0}
+body.sg-screen main.sg-page .book-search input{display:block;width:100%;max-width:none;min-width:0;box-sizing:border-box}
+body.sg-screen main.sg-page header svg{width:40px;height:40px;flex:none}
+body.sg-screen main.sg-page a:not(.bk){color:#1c5d4a}
+@media(prefers-color-scheme:dark){
+ html,body.sg-screen,body.sg-screen main.sg-page{background:#1c2321;color:#fbfaf6;color-scheme:dark}
+ body.sg-screen main.sg-page a:not(.bk),body.sg-screen main.sg-page nav button,body.sg-screen main.sg-page section>button,body.sg-screen main.sg-page details>summary{color:#c4dfc6}
+ body.sg-screen main.sg-page nav button[aria-pressed=true]{color:#fbfaf6}
+ body.sg-screen main.sg-page .book-search input{background:#1c2321;color:#fbfaf6;border:1px solid #9aa49f}
+ body.sg-screen main.sg-page .book-search input::placeholder{color:#c4dfc6}
+}
+body.sg-screen main.sg-page .sh .bk small{
+ text-align:left;align-self:flex-start;min-width:0;margin:0;padding:0;
+}
+body.sg-screen main.sg-page .book-search input{padding-inline:12px}
+main.sg-page .managed-book{max-width:100%;width:132px;overflow-wrap:anywhere}
+main.sg-page .managed-book summary{cursor:pointer}
+main.sg-page .managed-book details a{display:block;min-height:44px}
+</style></head>
 <body class="sg-screen">
 <main class="sg-page">
-<p role="note" data-testid="development-release-notice" data-display-key="release.developmentNotice" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
+<p role="note" data-testid="development-release-notice" data-display-key="release.developmentNotice" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.7.0</p>
 <a href="./index.html" data-display-key="shelf.back">작업대로 돌아가기</a>
 <h1 data-display-key="shelf.title">보관함</h1>
 <p data-display-key="shelf.browser">이 브라우저에만 보관합니다. 브라우저 저장소를 지우면 작품도 지워집니다.</p>
 <p data-display-key="shelf.scope">원문 파일을 보관합니다. 실행 기록이나 외부 자산은 포함하지 않습니다.</p>
-<label><span data-display-key="shelf.search">작품 이름 검색</span> <input type="search" data-shelf-search></label>
+<label class="book-search"><input type="search" data-shelf-search aria-label="찾기"></label>
 <label><span data-display-key="shelf.sort">정렬</span> <select data-shelf-sort><option value="recent" data-display-key="shelf.recent">최근 연 순서</option><option value="name" data-display-key="shelf.name">이름순</option></select></label>
 <label><span data-display-key="shelf.import">보관 파일 가져오기</span> <input type="file" accept=".json,application/json"></label>
 <p role="status"></p>
@@ -30,7 +76,7 @@
 <button type="button" data-remove data-display-key="shelf.confirmDelete">지우기 확인</button>
 <button type="button" data-cancel data-display-key="work.cancel">취소</button>
 </section>
-<footer class="sg-version">셈그림</footer>
+
 </main>
 </body>
 </html>

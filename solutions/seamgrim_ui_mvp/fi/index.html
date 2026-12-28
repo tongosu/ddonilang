@@ -33,7 +33,7 @@
 </head>
 <body>
   <main>
-    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.6.0</p>
+    <p role="note" data-testid="development-release-notice" lang="en" style="margin:0.25rem 0 0.65rem;padding:0.5rem 0.65rem;font-size:0.875rem;line-height:1.5;border:1px solid currentColor;border-radius:0.35rem;overflow-wrap:anywhere;flex:none;">v1.7.0</p>
     <div class="hero">
       <header>
         <div class="masthead">
@@ -85,7 +85,7 @@
           </div>
           <a href="/first_steps_rc1/course_domain_r2/초급01/첫계산/학생용.html">Opi alusta lähtien</a>
           <div class="landing-action">
-            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.5.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">Lataa</a>
+            <a href="https://github.com/tongosu/ddonilang/releases/download/v1.7.0/ddonilang-v1-windows-x64.zip" class="cli-download" aria-describedby="landing-cli-help">Lataa</a>
             <p class="platform" id="landing-cli-help">Windows x64:n komentorivityökalu toimii päätteessä.</p>
           </div>
         </nav>
@@ -380,26 +380,25 @@ muuten { "C" näytä. }.
             </section>
             <section id="example-language-ja-condition" data-example-panel="Ehdon mukaan">
               <h4 class="example-panel-title">Ehdon mukaan</h4>
-              <p class="example-preview-note"><strong>Kehitteillä · Ei vielä ajettavissa</strong><span>Syntaksi voi muuttua</span></p>
               <pre lang="ja"><code>#!日本語
 得点 := 85.
 (得点 &gt;= 90)なら { "A" 表示. }
 そうでなければ (得点 &gt;= 80)なら { "B" 表示. }
 そうでなければ { "C" 表示. }.
 </code></pre>
-              <div class="example-footer"><p class="result">Odotettu tulos <samp>B</samp></p></div>
+              <div class="example-footer"><p class="result">Ajon tulos <samp>B</samp></p></div>
             </section>
             <section id="example-language-ja-world" data-example-panel="Liikkuva maailma">
               <h4 class="example-panel-title">Liikkuva maailma</h4>
-              <p class="example-preview-note"><strong>Kehitteillä · Ei vielä ajettavissa</strong><span>Syntaksi voi muuttua</span></p>
               <pre lang="ja"><code>#!日本語
+設定 { ステップ数: 3. }.
 準備 { 位置:有理数 := 0. }.
-(毎ステップ) {
+(ステップ)ごと {
     位置 + 2 -&gt; 位置.
     位置 表示.
 }.
 </code></pre>
-              <div class="example-footer"><p class="result">Odotettu tulos <samp>2 → 4 → 6</samp></p></div>
+              <div class="example-footer"><p class="result">Ajon tulos <samp>2 → 4 → 6</samp></p></div>
             </section>
           </div>
         </section>
@@ -409,7 +408,7 @@ muuten { "C" näytä. }.
       <section class="status" aria-labelledby="available-title">
         <h2 id="available-title">Mitä voit tehdä nyt</h2>
         <ul><li>Opi alkeisoppikirjasta</li><li>Tee kokeita Semglimin työtilassa</li><li>Kirjoita ja suorita koodia koreaksi tai japaniksi</li><li>Laske yksiköillä ja tarkoilla murtoluvuilla</li></ul>
-        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/STATUS.en.md" lang="en" hreflang="en">Tuen tila</a></p>
+        <p><a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/STATUS.en.md" lang="en" hreflang="en">Tuen tila</a></p>
         <p class="platform">CLI on Windows x64:lle. iPhone ja iPad vaativat version 16.4 tai uudemman.</p>
       </section>
       <section class="status planned" aria-labelledby="planned-title">
@@ -423,10 +422,10 @@ muuten { "C" näytä. }.
     <nav>
       <a href="https://github.com/tongosu/ddonilang">GitHub</a>
       <span class="footer-language-links">
-        <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/docs/guide/README.md">Kieliopas</a>
+        <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/docs/guide/README.md">Kieliopas</a>
         <small><a href="https://github.com/tongosu/ddonilang/blob/main/publish/spec/v0.12.0/README.md">SPEC v0.12.0</a></small>
       </span>
-      <a href="https://github.com/tongosu/ddonilang/blob/v1.5.0/LICENSE_SCOPE.md">Lisenssi</a>
+      <a href="https://github.com/tongosu/ddonilang/blob/v1.7.0/LICENSE_SCOPE.md">Lisenssi</a>
       <a href="https://github.com/tongosu/ddonilang/issues">GitHub Issues</a>
       <a href="https://github.com/tongosu/ddonilang/issues">Paranna käännöstä</a>
     </nav>

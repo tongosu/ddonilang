@@ -250,6 +250,7 @@ fn token_type(
         | TokenKind::KwTolabogi
         | TokenKind::KwAllyeo
         | TokenKind::KwHaebogo
+        | TokenKind::KwAndoemyeon
         | TokenKind::KwGoreugi
         | TokenKind::KwMajeumyeon
         | TokenKind::KwJeonjehae

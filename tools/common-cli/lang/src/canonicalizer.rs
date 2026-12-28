@@ -679,6 +679,13 @@ pub fn canonicalize_ddl_wave1(document: &DdlDocument) -> String {
 
 pub fn canonicalize(program: &mut CanonProgram) -> Result<CanonicalizeReport, ParseError> {
     let mut warnings = Vec::new();
+    for &span in &program.origin.shadowed_recovery_causes {
+        warnings.push(LintWarning {
+            code: "W_RECOVERY_CAUSE_SHADOW",
+            span,
+            message: "안되면 안에서 까닭은 이번 실패의 까닭입니다. 바깥의 같은 이름은 블록을 벗어나면 다시 읽을 수 있습니다".into(),
+        });
+    }
     let signatures = collect_seed_signatures(program);
     for item in &mut program.items {
         canonicalize_top_level_item(item, &signatures, &mut warnings)?;

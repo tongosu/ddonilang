@@ -159,6 +159,9 @@ impl Parser {
     }
 
     pub(super) fn is_root_statement_start(&self) -> bool {
+        if self.source_epoch == SourceEpoch::V25 && self.short_promise_end().is_some() {
+            return true;
+        }
         if self.is_required_call_stmt_start() {
             return true;
         }
@@ -573,7 +576,9 @@ impl Parser {
                 &mut self.named_terminal_allowed,
                 matches!(kind, SeedKind::Semssi | SeedKind::Umjikssi),
             );
-            let body = self.parse_with_loop_body(false, Self::parse_body);
+            let body = self.parse_with_loop_body(false, |parser| {
+                parser.parse_body_with_header(matches!(kind, SeedKind::Semssi | SeedKind::Umjikssi))
+            });
             self.named_terminal_allowed = previous_terminal_scope;
             self.result_place_owner = previous_place;
             match body {
@@ -844,6 +849,13 @@ impl Parser {
                 continue;
             }
             break;
+        }
+        // A declaration inside an unknown J1 block is not an unclosed alias list.
+        if self.j1_executable_type_roles && (self.check(&TokenKind::Colon) || self.check(&TokenKind::Define)) {
+            return Err(ParseError {
+                span: start,
+                message: "E_J1_UNREGISTERED_SURFACE: ブロックの名前を確認してください。例: 準備 { 高さ:整数 := 1. }.".into(),
+            });
         }
         self.expect(&TokenKind::RBrace, "}")
             .map_err(|_| ParseError {

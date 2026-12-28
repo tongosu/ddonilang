@@ -148,21 +148,49 @@ impl DdnLogicalInputVm {
 }
 
 #[cfg(not(feature = "web-course-starter"))]
+fn logical_source_profile(identity: Option<&str>) -> Result<crate::ddn_runtime::SupportedSourceProfile, JsValue> {
+    match identity {
+        None => Ok(crate::ddn_runtime::SupportedSourceProfile::V1CoreV25),
+        Some(id) => resolve_supported_source_profile(Some(id))
+            .map_err(|error| JsValue::from_str(&format!("{}: {}", error.code, error.message))),
+    }
+}
+
+#[cfg(not(feature = "web-course-starter"))]
+fn check_logical_project_profile(actual: &str, requested: Option<&str>) -> Result<(), JsValue> {
+    if let Some(id) = requested {
+        if logical_source_profile(Some(id))? != logical_source_profile(Some(actual))? {
+            return Err(JsValue::from_str("E_SOURCE_PROFILE_MISMATCH: 작품과 요청의 원문 글판이 다릅니다"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "web-course-starter"))]
+fn check_logical_authored_profile(authored: &str, requested: Option<&str>) -> Result<(), JsValue> {
+    if requested.is_some() {
+        let project = crate::authored_project::open(authored.as_bytes()).map_err(|e| JsValue::from_str(&e))?;
+        check_logical_project_profile(&project.source_profile, requested)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
 impl DdnLogicalInputVm {
-    pub fn bind_source_json(source: &str, binding_json: &str) -> Result<String, JsValue> {
+    pub fn bind_source_json(source: &str, binding_json: &str, source_profile_identity: Option<String>) -> Result<String, JsValue> {
         let binding = serde_json::from_str(binding_json)
             .map_err(|error| JsValue::from_str(&format!("E_LOGICAL_INPUT_BINDING_JSON: {error}")))?;
-        let bound = crate::logical_input_tape::LogicalInputSession::bind_source_for_fresh_run(source, binding)
+        let bound = crate::logical_input_tape::LogicalInputSession::bind_with_source_profile(source, binding, logical_source_profile(source_profile_identity.as_deref())?)
             .map_err(|error| JsValue::from_str(&error))?;
         serde_json::to_string(&bound).map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     #[wasm_bindgen(constructor)]
-    pub fn new(source: &str, binding_json: &str) -> Result<DdnLogicalInputVm, JsValue> {
+    pub fn new(source: &str, binding_json: &str, source_profile_identity: Option<String>) -> Result<DdnLogicalInputVm, JsValue> {
         let binding = serde_json::from_str(binding_json)
             .map_err(|_| JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
-        let mut session = crate::logical_input_tape::LogicalInputSession::new(source, binding)
+        let mut session = crate::logical_input_tape::LogicalInputSession::new_with_source_profile(source, binding, logical_source_profile(source_profile_identity.as_deref())?)
             .map_err(|reason| JsValue::from_str(&reason))?;
         let recording=crate::input_tape_v3::LiveRecording::for_logical(&mut session).map_err(|reason|JsValue::from_str(&reason))?;
         Ok(Self { execution:LogicalVmExecution::SingleFile(session),recording })
@@ -170,7 +198,8 @@ impl DdnLogicalInputVm {
 
     /// Explicit project admission preserves modules and the named Start.
     /// No linked-text fallback or durable browser receipt is manufactured.
-    pub fn from_authored_project(authored: &str,binding_json: &str)->Result<DdnLogicalInputVm,JsValue> {
+    pub fn from_authored_project(authored: &str,binding_json: &str, source_profile_identity: Option<String>)->Result<DdnLogicalInputVm,JsValue> {
+        check_logical_authored_profile(authored, source_profile_identity.as_deref())?;
         let binding=serde_json::from_str(binding_json)
             .map_err(|_|JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
         let mut run=runtime_surface::fresh_authored_logical_run(authored,binding)
@@ -180,7 +209,8 @@ impl DdnLogicalInputVm {
         Ok(Self {execution:LogicalVmExecution::Authored(run),recording})
     }
 
-    pub fn bind_authored_project_json(authored: &str,binding_json: &str)->Result<String,JsValue> {
+    pub fn bind_authored_project_json(authored: &str,binding_json: &str, source_profile_identity: Option<String>)->Result<String,JsValue> {
+        check_logical_authored_profile(authored, source_profile_identity.as_deref())?;
         let mut binding:crate::logical_input_tape::LogicalInputBinding=serde_json::from_str(binding_json)
             .map_err(|_|JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
         let owned=crate::project_revision_envelope_supply::admit_fresh_authored_project(authored.as_bytes())
@@ -194,12 +224,12 @@ impl DdnLogicalInputVm {
 
     /// Existing source-bound carrier only; not a committed durable receipt.
     pub fn from_saved_project_checkpoint(
-        artifact:&str,checkpoint:&[u8],parent:&[u8],revision:&[u8],binding_json:&str,
-    )->Result<DdnLogicalInputVm,JsValue> {
+        artifact:&str,checkpoint:&[u8],parent:&[u8],revision:&[u8],binding_json:&str, source_profile_identity: Option<String>)->Result<DdnLogicalInputVm,JsValue> {
         use crate::unit_wire::project_runtime_attachment as attachment;
         let binding=serde_json::from_str(binding_json)
             .map_err(|_|JsValue::from_str("E_LOGICAL_INPUT_BINDING: 논리 입력 결속 필드가 올바르지 않습니다"))?;
         let checked=attachment::check_bytes(artifact.as_bytes()).map_err(|reason|JsValue::from_str(&reason))?;
+        check_logical_project_profile(&checked.source_profile, source_profile_identity.as_deref())?;
         let owned=attachment::restore_saved_runtime_payload(&checked).map_err(|reason|JsValue::from_str(&reason))?;
         let context=attachment::check_saved_revision_context(&checked,&owned,parent,revision)
             .map_err(|reason|JsValue::from_str(&reason))?;
@@ -399,14 +429,15 @@ impl DdnLogicalInputVm {
 /// These entrypoints do not accept old tape versions or raw device inputs.
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
-pub fn logical_input_record_v3(source:&str,request_json:&str)->Result<String,JsValue> {
+pub fn logical_input_record_v3(source:&str,request_json:&str, source_profile_identity: Option<String>)->Result<String,JsValue> {
     let request=serde_json::from_str(request_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 입력 요청 필드 오류"))?;
-    let (bytes,summary)=crate::input_tape_v3::record_logical(source,&request).map_err(|e|JsValue::from_str(&e))?;
+    let (bytes,summary)=crate::input_tape_v3::record_logical_with_profile(source,&request, logical_source_profile(source_profile_identity.as_deref())?).map_err(|e|JsValue::from_str(&e))?;
     Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
 }
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
-pub fn authored_logical_input_record_v3(authored:&str,request_json:&str)->Result<String,JsValue> {
+pub fn authored_logical_input_record_v3(authored:&str,request_json:&str, source_profile_identity: Option<String>)->Result<String,JsValue> {
+        check_logical_authored_profile(authored, source_profile_identity.as_deref())?;
     let request=serde_json::from_str(request_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 작품 입력 요청 필드 오류"))?;
     let (bytes,summary)=crate::input_tape_v3::record_authored_logical(authored,&request).map_err(|e|JsValue::from_str(&e))?;
     Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
@@ -417,16 +448,17 @@ fn input_replay_mode(allow_partial: Option<bool>) -> crate::input_tape_v3::Repla
 }
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
-pub fn authored_logical_input_replay_v3(authored:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>)->Result<String,JsValue> {
+pub fn authored_logical_input_replay_v3(authored:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>, source_profile_identity: Option<String>)->Result<String,JsValue> {
+        check_logical_authored_profile(authored, source_profile_identity.as_deref())?;
     let binding=serde_json::from_str(binding_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 작품 기대 입력 계약 오류"))?;
     crate::input_tape_v3::replay_authored_logical_with_mode(authored,tape,&binding,input_replay_mode(allow_partial))
         .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|e|JsValue::from_str(&e))
 }
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
-pub fn logical_input_replay_v3(source:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>)->Result<String,JsValue> {
+pub fn logical_input_replay_v3(source:&str,tape:&[u8],binding_json:&str,allow_partial:Option<bool>, source_profile_identity: Option<String>)->Result<String,JsValue> {
     let binding=serde_json::from_str(binding_json).map_err(|_|JsValue::from_str("E_INPUT_TAPE_V3: 기대 입력 계약 오류"))?;
-    crate::input_tape_v3::replay_with_mode(source,tape,crate::input_tape_v3::ExpectedBinding::Logical(&binding),input_replay_mode(allow_partial))
+    crate::input_tape_v3::replay_with_source_profile(source,tape,crate::input_tape_v3::ExpectedBinding::Logical(&binding),input_replay_mode(allow_partial),logical_source_profile(source_profile_identity.as_deref())?)
         .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|e|JsValue::from_str(&e))
 }
 #[cfg(not(feature = "web-course-starter"))]
@@ -445,20 +477,20 @@ pub fn manipulation_input_replay_v3(source:&str,tape:&[u8],binding_json:&str,all
 }
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
-pub fn logical_input_record(source: &str, request_json: &str) -> Result<String, JsValue> {
+pub fn logical_input_record(source: &str, request_json: &str, source_profile_identity: Option<String>) -> Result<String, JsValue> {
     let request = serde_json::from_str(request_json)
         .map_err(|_| JsValue::from_str("E_LOGICAL_INPUT_REQUEST: 입력 요청 필드가 올바르지 않습니다"))?;
-    let (bytes, summary) = crate::input_tape_v3::record_logical(source, &request)
+    let (bytes, summary) = crate::input_tape_v3::record_logical_with_profile(source, &request, logical_source_profile(source_profile_identity.as_deref())?)
         .map_err(|error| JsValue::from_str(&error))?;
     Ok(json!({"tape_bytes": bytes, "summary": summary}).to_string())
 }
 
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
-pub fn logical_input_replay(source: &str, tape: &[u8], binding_json: &str) -> Result<String, JsValue> {
+pub fn logical_input_replay(source: &str, tape: &[u8], binding_json: &str, source_profile_identity: Option<String>) -> Result<String, JsValue> {
     let binding = serde_json::from_str(binding_json)
         .map_err(|_| JsValue::from_str("E_LOGICAL_INPUT_BINDING: 입력 계약 필드가 올바르지 않습니다"))?;
-    crate::input_tape_v3::replay(source, tape, crate::input_tape_v3::ExpectedBinding::Logical(&binding))
+    crate::input_tape_v3::replay_with_source_profile(source, tape, crate::input_tape_v3::ExpectedBinding::Logical(&binding), input_replay_mode(None), logical_source_profile(source_profile_identity.as_deref())?)
         .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text()).map_err(|error| JsValue::from_str(&error))
 }
 const SPACE2D_SCHEMA: &str = "seamgrim.space2d.v0";

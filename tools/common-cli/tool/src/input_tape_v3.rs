@@ -460,7 +460,14 @@ pub fn failed_prefix_manipulation(session:&manipulation::ManipulationSession)->R
 }
 /// Finite controller owns the original request, not a host 'complete' Boolean.
 pub fn record_logical(source:&str,request:&logical::LogicalRecordRequest)->Result<(Vec<u8>,serde_json::Value),String> {
-    let mut session=logical::LogicalInputSession::new(source,request.binding.clone())?;
+    record_logical_with_profile(source, request, crate::ddn_runtime::SupportedSourceProfile::V1CoreV25)
+}
+
+pub(crate) fn record_logical_with_profile(
+    source: &str, request: &logical::LogicalRecordRequest,
+    profile: crate::ddn_runtime::SupportedSourceProfile,
+) -> Result<(Vec<u8>, serde_json::Value), String> {
+    let mut session = logical::LogicalInputSession::new_with_source_profile(source, request.binding.clone(), profile)?;
     record_logical_snapshots(request, |input| session.step(input))?;
     encode_finite_logical(&session,request.snapshots.len())
 }
@@ -549,11 +556,18 @@ pub fn replay(source:&str,bytes:&[u8],expected:ExpectedBinding<'_>)->Result<serd
     replay_with_mode(source,bytes,expected,ReplayMode::CompleteOnly)
 }
 pub fn replay_with_mode(source:&str,bytes:&[u8],expected:ExpectedBinding<'_>,mode:ReplayMode)->Result<serde_json::Value,String> {
+    replay_with_source_profile(source, bytes, expected, mode, crate::ddn_runtime::SupportedSourceProfile::V1CoreV25)
+}
+
+pub(crate) fn replay_with_source_profile(
+    source: &str, bytes: &[u8], expected: ExpectedBinding<'_>, mode: ReplayMode,
+    profile: crate::ddn_runtime::SupportedSourceProfile,
+) -> Result<serde_json::Value, String> {
     let tape=Tape::decode(bytes,&expected)?;
     let partial=replay_is_partial(&tape,mode)?;
     let summary=match expected {
         ExpectedBinding::Logical(binding)=>{
-            let mut session=logical::LogicalInputSession::new(source,binding.clone())?;
+            let mut session = logical::LogicalInputSession::new_with_source_profile(source, binding.clone(), profile)?;
             for frame in &tape.frames {session.replay_v3_frame(&frame.logical()?)?;}
             session.summary()
         }
