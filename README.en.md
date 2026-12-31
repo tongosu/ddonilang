@@ -1,4 +1,4 @@
-# 또니랑 v1.11.0
+# 또니랑 v1.11.1
 
 
 This release brings together the changes from v1.8 through v1.11. Keep your original programs and saves. Run a copy from the beginning first.

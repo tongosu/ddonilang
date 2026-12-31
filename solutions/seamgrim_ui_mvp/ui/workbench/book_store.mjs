@@ -134,7 +134,7 @@ export async function openSubject(key){
  return storeCourse(id,validate(matches[0].book));
 }
 export async function openCourse(name){
- if(!japaneseCourses.includes(name)&&!/^(?:초급(?:0[1-9]|1[0-4])|중급1부_(?:0[1-9]|1[0-6])|중급2부_0[1-9])장$/u.test(name))throw Error('course');
+ if(!japaneseCourses.includes(name)&&!/^(?:초급(?:0[1-9]|1[0-4])|중급1부_(?:0[1-9]|1[0-6])|중급2부_(?:0[1-9]|10)|고급(?:게임|수학)0[1-4]|고급(?:경제|물리)0[1-3]|명령줄0[1-5])장$|^(?:강낭콩|물방울|벽돌깨기|용돈기록장)$/u.test(name))throw Error('course');
  if(name==='초급01장')return openFirstBook();
  const id=courseId(name);
  const stored=await readBook(id);

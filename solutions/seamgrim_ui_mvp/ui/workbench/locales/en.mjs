@@ -755,7 +755,7 @@ export default Object.freeze({
   "shelf.archive": "Store in this browser",
   "shelf.archived": "Source for “{name}” stored in this browser.",
   "shelf.recentFailed": "Work opened. The recently opened order could not be updated.",
-  "release.developmentNotice": "v1.11.0",
+  "release.developmentNotice": "v1.11.1",
   "lesson.originalGoal": "Original lesson goal: {goal}",
   "lesson.currentSource": "Current source: {file} · {lines} lines",
   "lesson.madiLimit": "This lesson runs only {count} steps.",
