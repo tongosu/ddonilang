@@ -123,13 +123,14 @@ impl ExecutionDiagnostic {
 
 impl fmt::Display for ExecutionDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.source_path.rsplit(['/', '\\']).next().unwrap_or(&self.source_path);
         match self.span {
             Some((start, end)) => write!(
                 f,
                 "{}: {} ({}#bytes={}:{})",
-                self.code, self.message, self.source_path, start, end
+                self.code, self.message, name, start, end
             ),
-            None => write!(f, "{}: {} ({})", self.code, self.message, self.source_path),
+            None => write!(f, "{}: {} ({})", self.code, self.message, name),
         }?;
         if let Some(cause) = self.cause.as_deref() {
             write!(f, "; cause={}", cause.message)?;

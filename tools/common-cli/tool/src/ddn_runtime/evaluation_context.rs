@@ -1091,6 +1091,7 @@ impl<'a> EvalContext<'a> {
             pure_seed_depth: 0,
             active_callable_name: None,
             project_entry_seed: None,
+            work_end_requested: false,
             start_occurrences: None,
             invocation_ordinal: 0,
             result_place_frames: Vec::new(),
@@ -1464,10 +1465,27 @@ impl<'a> EvalContext<'a> {
                 return Ok(());
             }
             if let Err(detail) = self.check_value_type(value, type_ref) {
+                if matches!(type_ref, TypeRef::Named(kind) if self.exact_answer_may_alternate(kind, value)) {
+                    return Ok(());
+                }
                 return Err(type_mismatch_error(name, &detail.expected, &detail.actual));
             }
         }
         Ok(())
+    }
+
+    /// `숫자로`, `지니` and others answer with a 바른수, a 나눔수 or a 정확수 that only the
+    /// run decides, so a name that holds one answer may hold the next. A name whose
+    /// kind the source tells is refused before the run and does not come here.
+    pub(super) fn exact_answer_may_alternate(&self, expected: &str, value: &Value) -> bool {
+        self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && matches!(expected, "수" | "나눔수" | "정확수")
+            && match value {
+                Value::Integer(_) | Value::Rational(_) => true,
+                Value::Fixed64(number) => number.frac_part() == 0,
+                Value::ExactNumber(number) => number.dim().is_dimensionless(),
+                _ => false,
+            }
     }
 
     pub(super) fn current_call_types(&self,name:&str)->bool {
@@ -1582,7 +1600,7 @@ impl<'a> EvalContext<'a> {
             }
             if let ddonirang_lang::TypeRef::Function{params,..}=target.function_type() {
                 if params.len()!=args.len(){return Err("함수 받는자리 수가 다릅니다".to_string().into());}
-                for (arg,kind) in args.iter().zip(params){ddonirang_lang::runtime::check_value_type(arg,kind).map_err(|_|EvalError::from("함수 입력씨가 다릅니다".to_string()))?;}
+                for (arg,kind) in args.iter().zip(params){self.program.check_value_type(arg,kind).map_err(|_|EvalError::from("함수 입력씨가 다릅니다".to_string()))?;}
             }
         }
         let params = lambda_param_names(&lambda.param);
@@ -1631,7 +1649,7 @@ impl<'a> EvalContext<'a> {
         let value=result?;
         if value.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
         if let Some(target)=&lambda.anonymous_target {
-            if let ddonirang_lang::TypeRef::Function{result,..}=target.function_type(){ddonirang_lang::runtime::check_value_type(&value,result).map_err(|_|EvalError::from("함수 결과씨가 다릅니다".to_string()))?;}
+            if let ddonirang_lang::TypeRef::Function{result,..}=target.function_type(){self.program.check_value_type(&value,result).map_err(|_|EvalError::from("함수 결과씨가 다릅니다".to_string()))?;}
         }
         self.completed_storage_producer = producer.map(|producer| (lambda.body.id, producer));
         Ok(value)
@@ -2008,9 +2026,11 @@ impl<'a> EvalContext<'a> {
                 refs.push(ratio.numer());
                 if !ratio.is_integer() { refs.push(ratio.denom()); }
             } else if let Some(exact) = exact_numeric_from_value(value)? {
-                parts.push(exact.value.numer().clone());
-                if !exact.value.is_integer() {
-                    parts.push(exact.value.denom().clone());
+                let integer = exact.value.is_integer();
+                let (numerator, denominator) = exact.value.into_raw();
+                parts.push(numerator);
+                if !integer {
+                    parts.push(denominator);
                 }
             } else if let Value::String(text) = value {
                 if let Ok(integer) = parse_bigint_text(text, "WorkCostV1 operand") {
@@ -2352,6 +2372,7 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn eval_infix(&self, op: &str, left: Value, right: Value) -> Result<Value, EvalError> {
+        super::role_evidence::infix(op, &left, &right);
         match op {
             "relation_eq" | "=:=" => {
                 let Value::Formula(left_formula) = &left else {
@@ -2668,6 +2689,40 @@ impl<'a> EvalContext<'a> {
         });
     }
 
+    pub(super) fn notice_discarded_result(&mut self, value: &Value) {
+        if self.aborted || self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25 {
+            return;
+        }
+        let Value::SumBranch { owner, branch, payload, .. } = value else { return };
+        if !owner.starts_with('(') || !owner.ends_with(")맺음") || branch != "안됨"
+            || !payload.contains_key(ddonirang_lang::sum_owner::RESULT_FAILURE_PIN)
+        {
+            return;
+        }
+        let origin = self.current_seed_name.as_ref()
+            .map(|name| format!("seed:{name}")).unwrap_or_else(|| "#system:ddn".to_owned());
+        let event = DiagEvent {
+            madi: self.tick_id,
+            seq: 0,
+            fault_id: "W_DISCARDED_FAILURE".into(),
+            rule_id: "W_DISCARDED_FAILURE".into(),
+            reason: "DISCARDED_FAILURE".into(),
+            sub_reason: None,
+            mode: Some("알림".into()),
+            contract_kind: None,
+            targets: vec![origin.clone()],
+            origin,
+            sam_hash: None,
+            source_span: None,
+            expr: None,
+            message: Some("안됨을 받지 않고 버렸습니다. 실패할 때 할 일은 안되면으로 적으세요.".into()),
+        };
+        self.patch_ops.push(PatchOp::EmitSignal {
+            signal: Signal::Diag { event },
+            targets: Vec::new(),
+        });
+    }
+
     pub(super) fn emit_guard_violation(&mut self, expr_id: u64) {
         self.patch_ops.push(PatchOp::GuardViolation {
             entity: EntityId(0),
@@ -2848,7 +2903,8 @@ impl<'a> EvalContext<'a> {
         &self, locals: &ValueBindings, keep_locals: bool, name: Option<&str>,
     ) -> EvalFrameSnapshot {
         EvalFrameSnapshot {
-            changed_name: name.map(|name| (name.to_owned(), locals.0.get(name).cloned(), self.resources.0.get(name).cloned())),
+            changed_name: name.map(|name| (name.to_owned(), locals.lookup(name).cloned(), self.resources.lookup(name).cloned())),
+            work_end_requested: self.work_end_requested,
             start_occurrences: self.start_occurrences,
             lifecycle_active:self.compatibility_lifecycle.active,
             source_root_values:self.source_root_values.borrow().clone(),
@@ -2874,6 +2930,11 @@ impl<'a> EvalContext<'a> {
             root_binding_types: self.root_binding_types.clone(),
             sum_definitions: self.sum_definitions.clone(),
             sum_pattern_bindings: self.sum_pattern_bindings.clone(),
+            async_marks: super::AsyncMarks {
+                queue_tail: self.pending_async_signals.tail(),
+                outbox: self.async_outbox.mark(),
+                wait_receipts: self.async_wait_receipts.len(),
+            },
         }
     }
 
@@ -2884,11 +2945,7 @@ impl<'a> EvalContext<'a> {
     ) {
         if let Some((name, local, resource)) = &snapshot.changed_name {
             for (bindings, value) in [(locals, local), (&mut self.resources, resource)] {
-                if let Some(old) = value {
-                    bindings.0.insert(name.clone(), Arc::clone(old));
-                } else {
-                    bindings.0.remove(name);
-                }
+                bindings.put_back(name.clone(), value.clone());
             }
         } else {
             if let Some(saved_locals) = &snapshot.locals {
@@ -2897,6 +2954,7 @@ impl<'a> EvalContext<'a> {
             self.resources = snapshot.resources.clone();
         }
         self.compatibility_lifecycle.active=snapshot.lifecycle_active;
+        self.work_end_requested = snapshot.work_end_requested;
         self.start_occurrences = snapshot.start_occurrences;
         *self.source_root_values.borrow_mut()=snapshot.source_root_values.clone();
         self.result_emissions = snapshot.result_emissions.clone();
@@ -2924,6 +2982,29 @@ impl<'a> EvalContext<'a> {
         self.root_binding_types = snapshot.root_binding_types.clone();
         self.sum_definitions = snapshot.sum_definitions.clone();
         self.sum_pattern_bindings = snapshot.sum_pattern_bindings.clone();
+        // Work that did not happen sent nothing (RD-283).
+        self.pending_async_signals.withdraw_after(snapshot.async_marks.queue_tail);
+        self.async_outbox.withdraw_after(snapshot.async_marks.outbox);
+        self.async_wait_receipts.truncate(snapshot.async_marks.wait_receipts);
+    }
+
+    /// The outer boundary reports an unhandled short promise after rollback.
+    /// A receiver has already taken the reason and cleared the abort flag.
+    pub(super) fn root_abort_error(&self) -> EvalError {
+        EvalError::from(match self.short_promise_reason() {
+            Some(text) => format!("E_ROOT_PROGRAM_ABORTED: 물림: {text}"),
+            None => "E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_owned(),
+        })
+    }
+
+    /// Why the short promise that is unwinding was broken, as a person reads it.
+    pub(super) fn short_promise_reason(&self) -> Option<String> {
+        self.short_promise_abort.as_ref().map(|reason| {
+            super::value_bridge::format_value_display_with_nominal(
+                reason, self.program.legacy_pack_display, true,
+                self.program.source_j1_profile.is_some(), &|leaf| self.nominal_human_text(leaf),
+            ).0
+        })
     }
 
     pub(super) fn restore_frame_snapshot_preserving_abort_contract_diag(
@@ -3000,7 +3081,7 @@ impl<'a> EvalContext<'a> {
     }
 
     pub(super) fn committed_resource_exists(&self, name: &str) -> bool {
-        self.world.get_resource_value(name).is_some()
+        self.world.resource_value_ref(name).is_some()
             || self.world.get_resource_fixed64(name).is_some()
             || self.world.get_resource_handle(name).is_some()
     }
@@ -3015,13 +3096,16 @@ impl<'a> EvalContext<'a> {
         if name == "입력키" && self.resources.contains_key(name) {
             self.input_reads.borrow_mut().insert("last_key_name".into());
         }
+        if name == "output_log" && self.patch_ops.output_start.is_some() {
+            return self.output_log_for_export().map(|(value, _)| value);
+        }
         if let Some(value) = self.resources.get(name) {
             return Some(value.clone());
         }
-        if let Some(value) = self.world.get_resource_value(name) {
+        if let Some(value) = self.world.resource_value_ref(name) {
             let v = if self.tuple_type_plan.equation_result(name) {
-                equation_saved_value::decode(&value).ok()?
-            } else { value_from_resource_value(&value) };
+                equation_saved_value::decode(value).ok()?
+            } else { value_from_resource_value(value) };
             self.resources.insert(name.to_string(), v.clone());
             return Some(v);
         }
@@ -3058,6 +3142,14 @@ impl<'a> EvalContext<'a> {
         let kind = self.tuple_type_plan.for_write(site, name).cloned();
         if self.program.derived_plan.contains(name){return Err(format!("E_DERIVED_DIRECT_WRITE: {name}: 파생 대상에 직접 값을 넣을 수 없습니다").into());}
         let equation=self.tuple_type_plan.equation_write(site,name);
+        // The source plan widened the inferred slot, not its initializer.
+        // Convert only the stored copy, before checking the exact wire owner.
+        let value = if self.program.numeric_constraint_plan.as_ref()
+            .is_some_and(|plan| plan.inferred_exact_storage.contains(&site))
+            && matches!(&kind, Some(ddonirang_core::platform::RecordFieldType::Named { name }) if name == "정확수")
+        {
+            super::numeric_values::bind_declared_exact_number(value, &TypeRef::Named("정확수".into()))?
+        } else { value };
         self.set_resource_with_source_owner(name, value, kind.as_ref(), equation)
     }
 
@@ -3083,14 +3175,8 @@ impl<'a> EvalContext<'a> {
         };
         let wrong_committed=(lane!=0 && self.world.get_resource_fixed64(name).is_some())
             || (lane!=1 && self.world.get_resource_handle(name).is_some())
-            || (lane!=2 && self.world.get_resource_value(name).is_some());
-        let wrong_staged=self.patch_ops.iter().rev().take_while(|op|!matches!(op,PatchOp::RemoveResource{tag} if tag==name)).any(|op|match op {
-            PatchOp::SetResourceFixed64 {tag,..} => tag==name && lane!=0,
-            PatchOp::SetResourceHandle {tag,..} => tag==name && lane!=1,
-            PatchOp::SetResourceValue {tag,..} => tag==name && lane!=2,
-            PatchOp::SetResourceJson {tag,..} => tag==name,
-            _=>false,
-        });
+            || (lane!=2 && self.world.resource_value_ref(name).is_some());
+        let wrong_staged=self.patch_ops.stored_in_other_lane(name,lane);
         if wrong_committed || wrong_staged {
             // The small and large carriers are representations of one
             // source-owned integer. Replace the previous lane explicitly,
@@ -3098,7 +3184,7 @@ impl<'a> EvalContext<'a> {
             use ddonirang_core::platform::RecordFieldType;
             let integer_owner = matches!(kind, Some(RecordFieldType::Named { name }) if name == "바른수");
             let previous = self.resources.get(name).cloned().or_else(|| {
-                self.world.get_resource_value(name).map(|value| value_from_resource_value(&value))
+                self.world.resource_value_ref(name).map(value_from_resource_value)
                     .or_else(|| self.world.get_resource_fixed64(name).map(Value::Fixed64))
             });
             // A name without one source kind may hold a small number and then a
@@ -3107,8 +3193,8 @@ impl<'a> EvalContext<'a> {
             let crosses_integer_carriers = match (&value, previous.as_ref()) {
                 (Value::Integer(_), Some(Value::Fixed64(v)))
                 | (Value::Fixed64(v), Some(Value::Integer(_))) => integer_owner && v.frac_part() == 0,
-                (Value::ExactNumber(_), Some(Value::Fixed64(_)))
-                | (Value::Fixed64(_), Some(Value::ExactNumber(_))) => exact_owner,
+                (Value::ExactNumber(_) | Value::Rational(_), Some(Value::Fixed64(_)))
+                | (Value::Fixed64(_), Some(Value::ExactNumber(_) | Value::Rational(_))) => exact_owner,
                 _ => false,
             };
             if !crosses_integer_carriers || parse_resource_unit_tag(name).is_some() {
@@ -3116,10 +3202,11 @@ impl<'a> EvalContext<'a> {
                 // preceding integer conversion in this candidate patch.
                 let staged_integer = (integer_owner || exact_owner) && !wrong_staged
                     && matches!((&value, previous.as_ref()),
+                        (Value::Rational(_), Some(Value::ExactNumber(_) | Value::Rational(_))) | (Value::ExactNumber(_), Some(Value::Rational(_))) |
                         (Value::Integer(_), Some(Value::Integer(_)))
                         | (Value::ExactNumber(_), Some(Value::ExactNumber(_)))
                         | (Value::Fixed64(_), Some(Value::Fixed64(_))))
-                    && self.patch_ops.iter().any(|op| matches!(op, PatchOp::RemoveResource { tag } if tag == name));
+                    && self.patch_ops.removed(name);
                 if !staged_integer {
                     return Err("E_RESOURCE_SNAPSHOT_INVALID: 같은 자원 이름이 여러 저장 통로에 있습니다".to_string().into());
                 }
@@ -3163,7 +3250,8 @@ impl<'a> EvalContext<'a> {
             Value::SourceReadRef(_) => { return Err(super::source_snapshot_calls::reference_escape()); }
             Value::SumBranch {..} => return Err("고름씨나 맺음의 값은 아직 `채비`의 이름에 담을 수 없습니다. 참거짓이나 수, 글로 바꿔 담으세요".to_string().into()),
             Value::FrozenSubjectViewV1(_) => return Err("E_VC04_READ_SNAPSHOT_ESCAPE".to_string().into()),
-            Value::ExactNumber(_) if kind.is_none() && self.tuple_type_plan.written_without_kind(name) => {
+            // `숫자로` answers with a 나눔수 whose kind the source does not name.
+            Value::ExactNumber(_) | Value::Rational(_) if kind.is_none() && self.tuple_type_plan.written_without_kind(name) => {
                 let resource = super::value_bridge::resource_value_from_frame_value(&value)?;
                 self.patch_ops.push(PatchOp::SetResourceValue { tag: name.to_owned(), value: resource });
                 self.resources.insert(name.to_owned(), value);
@@ -3373,6 +3461,12 @@ impl<'a> EvalContext<'a> {
                 self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25,
                 self.program.source_j1_profile.is_some(), &|leaf| self.nominal_human_text(leaf))
         };
+        #[cfg(test)]
+        let human_composite = if self.program.english_trial && matches!(&value, Value::Bool(_) | Value::List(_)) {
+            Some(super::value_bridge::english_trial_display(&value))
+        } else {
+            human_composite
+        };
         // Teul display was emitted separately from its stored state. Keep
         // that behavior in recorded replay without inspecting or removing keys.
         if self.program.legacy_replay_display_only {
@@ -3382,8 +3476,29 @@ impl<'a> EvalContext<'a> {
             ));
             return Ok(());
         }
-        let mut entries = self.take_list_resource("output_log");
-        let line_no = entries.len().saturating_add(1).min(i64::MAX as usize) as i64;
+        // Only the engine's own plain log can borrow its committed prefix.
+        // A user resource, a restored full log or a nonstandard row keeps
+        // the existing path, including all of its admission checks.
+        let start = if self.patch_ops.output_start.is_none()
+            && !self.patch_ops.stored("output_log")
+            && !self.patch_ops.removed("output_log")
+            && !self.resources.contains_key("output_log")
+            && !self.program.top_level_decl_names.contains("output_log")
+            && !self.program.program.origin.source.contains("output_log")
+            && !self.tuple_type_plan.equation_result("output_log")
+        {
+            self.world.resource_value_iter().find_map(|(name, value)| {
+                let ResourceValue::List(rows) = value else { return None; };
+                (name == "output_log" && !rows.is_empty()
+                    && rows.iter().all(|row| crate::output_display::plain_log_row(row).is_some()))
+                    .then_some((self.patch_ops.len(), rows.len()))
+            })
+        } else { None };
+        let mut entries = if start.is_some() { Vec::new() } else {
+            self.take_list_resource("output_log")
+        };
+        let prefix = start.or(self.patch_ops.output_start).map_or(0, |(_, len)| len);
+        let line_no = prefix.saturating_add(entries.len()).saturating_add(1).min(i64::MAX as usize) as i64;
         let mut row = BTreeMap::new();
         let insert = |row: &mut BTreeMap<String, MapEntry>, key: &str, value: Value| {
             let key_value = Value::String(key.to_string());
@@ -3417,23 +3532,75 @@ impl<'a> EvalContext<'a> {
         // lines only mark their place: copying the whole log for each one made
         // a madi cost the square of its lines. `settle_output_log` fills the
         // last mark, the only one that reaches the world.
-        if self.patch_ops.last_value_mut("output_log").is_some() {
+        if self.patch_ops.last_value_at("output_log").is_some() {
             self.patch_ops.push(PatchOp::SetResourceValue {
                 tag: "output_log".into(), value: ResourceValue::List(Vec::new()),
             });
             self.resources.insert("output_log".into(), Value::List(entries));
             return Ok(());
         }
-        self.set_resource("output_log", Value::List(entries))
+        self.set_resource("output_log", Value::List(entries))?;
+        if let Some(start) = start { self.patch_ops.output_start = Some(start); }
+        Ok(())
+    }
+
+    // Rebuild the old full shape only at a boundary. The first write used
+    // to contain the previous rows and the first new one, not the entire madi.
+    pub(super) fn output_log_for_export(&self) -> Option<(Value, PatchLog)> {
+        let (at, count) = self.patch_ops.output_start?;
+        let (_, ResourceValue::List(prefix)) = self.world.resource_value_iter()
+            .find(|(name, _)| *name == "output_log")? else { return None; };
+        let Value::List(suffix) = self.resources.get("output_log")? else { return None; };
+        if prefix.len() != count || suffix.is_empty() { return None; }
+        // append_output_log already checked every row of this immutable
+        // prefix. Restore the plain fields directly, without running the
+        // general map decoder for every previous line at each boundary.
+        let mut rows = Vec::with_capacity(prefix.len() + suffix.len());
+        for row in prefix {
+            let ResourceValue::Map(fields) = row else { return None; };
+            let mut restored = BTreeMap::new();
+            for (key, field) in fields {
+                let ResourceValue::String(name) = &field.key else { return None; };
+                let value = match &field.value {
+                    ResourceValue::Fixed64(number) => Value::Fixed64(*number),
+                    ResourceValue::String(text) => Value::String(text.clone()),
+                    _ => return None,
+                };
+                restored.insert(key.clone(), MapEntry { key: Value::String(name.clone()), value });
+            }
+            rows.push(Value::Map(restored));
+        }
+        rows.extend_from_slice(suffix);
+        let log = Value::List(rows);
+        let mut patch = self.patch_ops.clone();
+        let mut first = prefix.clone();
+        first.push(resource_value_from_value(&suffix[0]).ok()?);
+        patch.replace_value_at(at, "output_log", ResourceValue::List(first));
+        patch.output_start = None;
+        Some((log, patch))
+    }
+
+    pub(super) fn expand_output_log(&mut self) -> Result<(), EvalError> {
+        if self.patch_ops.output_start.is_some() {
+            let (log, patch) = self.output_log_for_export()
+                .ok_or_else(|| EvalError::from("보여주기 기록을 이어 붙일 수 없습니다".to_string()))?;
+            self.resources.insert("output_log".into(), log);
+            self.patch_ops = patch;
+        }
+        Ok(())
     }
 
     /// Give the last staged output log its real rows before the patch leaves.
     pub(super) fn settle_output_log(&mut self) -> Result<(), EvalError> {
-        let Some(op) = self.patch_ops.last_value_mut("output_log") else { return Ok(()); };
+        self.expand_output_log()?;
+        let Some(staged) = self.patch_ops.last_value("output_log") else { return Ok(()); };
+        // Only a mark is empty. A log staged in full already holds every row.
+        if matches!(staged, ResourceValue::List(rows) if !rows.is_empty()) {
+            return Ok(());
+        }
         if let Some(log @ Value::List(_)) = self.resources.get("output_log") {
-            *op = std::sync::Arc::new(PatchOp::SetResourceValue {
-                tag: "output_log".into(), value: resource_value_from_value(log)?,
-            });
+            let rows = resource_value_from_value(log)?;
+            self.patch_ops.replace_last_value("output_log", rows);
         }
         Ok(())
     }
@@ -3441,6 +3608,13 @@ impl<'a> EvalContext<'a> {
     pub(super) fn take_list_resource(&mut self, name: &str) -> Vec<Value> {
         if let Some(mut value) = self.resources.remove(name) {
             if let Value::List(items) = &mut value { return std::mem::take(items); }
+        }
+        // The first line of a madi takes the log from the world. Going through
+        // `get_resource` would copy it twice more only to drop both copies.
+        if name == "output_log" && !self.tuple_type_plan.equation_result(name) {
+            if let Some((_, log @ ResourceValue::List(_))) = self.world.resource_value_iter().find(|(tag, _)| *tag == name) {
+                if let Value::List(items) = &mut value_from_resource_value(log) { return std::mem::take(items); }
+            }
         }
         match &mut self.get_resource(name) {
             Some(Value::List(items)) => {

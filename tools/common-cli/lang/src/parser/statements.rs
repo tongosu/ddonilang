@@ -112,6 +112,9 @@ impl Parser {
         self.value_block_depth -= 1;
         self.exit_scope();
         let stmts = parsed?;
+        if self.source_epoch == SourceEpoch::V25 {
+            self.check_value_block_expressions(&stmts, true)?;
+        }
         Ok(Body {
             id: self.next_id(),
             span: start.merge(&self.previous_span()),
@@ -225,8 +228,145 @@ impl Parser {
         Ok(Stmt::LifecycleBlock{id:self.next_id(),span:start.merge(&self.previous_span()),mood,name,kind,body})
     }
 
+    fn check_discarded_expression(&mut self, stmt: &Stmt, empty_body: bool) -> Result<(), ParseError> {
+        let Stmt::Expr { expr, .. } = stmt else { return Ok(()); };
+        if empty_body && Self::is_none_value(expr) { return Ok(()); }
+        self.check_discarded_value(expr)
+    }
+
+    fn is_none_value(expr: &Expr) -> bool {
+        matches!(expr.kind, ExprKind::Literal(Literal::None))
+            || matches!(&expr.kind, ExprKind::Var(name) if name == "없음")
+    }
+
+    // A call may do work, and so may a form that only chooses or groups
+    // calls. A bare calculation inside such a form is still refused.
+    fn check_discarded_value(&mut self, expr: &Expr) -> Result<(), ParseError> {
+        match &expr.kind {
+            // The last stage of a pipe is always a call.
+            ExprKind::Call { .. } | ExprKind::Pipe { .. } => return Ok(()),
+            // Resolve discarded name statements with the same lexical owners
+            // as other niladic calls. During module discovery defer only
+            // possible RD714 forms until the linked text is parsed.
+            ExprKind::Var(name) if !self.discovering_module_declarations || name.ends_with('기') => {
+                self.discarded_call_candidates.insert(expr.id, (expr.span, DiscardedName::Unused));
+                return Ok(());
+            }
+            // A qualified form is still a field access during module discovery.
+            // Linking checks the export and reparses the rewritten execution text.
+            ExprKind::FieldAccess { target, field, .. }
+                if self.discovering_module_declarations && field.ends_with('기')
+                    && matches!(&target.kind, ExprKind::Var(alias)
+                        if self.schema_header_names.contains(&format!("{alias}."))) =>
+            {
+                return Ok(());
+            }
+            ExprKind::Choice { then_value, else_value, .. }
+                if !(Self::is_none_value(then_value) && Self::is_none_value(else_value)) =>
+            {
+                for side in [then_value, else_value] {
+                    if !Self::is_none_value(side) { self.check_discarded_value(side)?; }
+                }
+                return Ok(());
+            }
+            ExprKind::Eval { thunk, mode: ThunkEvalMode::Value } => {
+                if let ExprKind::Thunk(body) = &thunk.kind {
+                    let only_none = matches!(body.stmts.as_slice(),
+                        [Stmt::Expr { expr, .. }] if Self::is_none_value(expr));
+                    if !only_none { return self.check_value_block_expressions(&body.stmts, false); }
+                }
+            }
+            _ => {}
+        }
+        Err(self.unused_expression_error(expr.span))
+    }
+
+    pub(super) fn unused_expression_error(&self, span: Span) -> ParseError {
+        if !self.j1_executable_type_roles {
+            if let (Some(number), Some(rest)) = (self.source.get(span.start..span.end), self.source.get(span.end..)) {
+                if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
+                    if let Some(tail) = rest.strip_prefix('.') {
+                        let shown = tail.trim_start();
+                        if shown.starts_with("보여주기.") {
+                            return ParseError { span, message: format!(
+                                "E_UNUSED_EXPRESSION: 온점은 문장을 끝냅니다. 수를 보이려면 `{number} 보여주기.`처럼 적으세요.") };
+                        }
+                        if let Some((power, after)) = tail.split_once(char::is_whitespace) {
+                            if power.starts_with(['e', 'E']) && power.len() > 1
+                                && power[1..].bytes().all(|byte| byte.is_ascii_digit())
+                                && after.trim_start().starts_with("보여주기.")
+                            {
+                                return ParseError { span, message: format!(
+                                    "E_UNUSED_EXPRESSION: 지수 앞의 온점을 빼고 `{number}{power} 보여주기.`처럼 적으세요.") };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ParseError {
+            span,
+            message: if self.j1_executable_type_roles {
+                "E_UNUSED_EXPRESSION: 式の値が使われていません。名前に入れるか、式の後に「表示」を書いてください。"
+            } else {
+                "E_UNUSED_EXPRESSION: 이 식의 값을 쓰는 곳이 없습니다. 이름에 담거나 식 뒤에 ‘보여주기’를 적으세요."
+            }.into(),
+        }
+    }
+
+    // An explicit period inside a branch does not discard the branch's
+    // result. Check the enclosing value block once its tail is known.
+    // `없음` as the block's own result calculates nothing, so it may stay
+    // even when nobody uses that result.
+    fn check_value_block_expressions(&mut self, stmts: &[Stmt], value_used: bool) -> Result<(), ParseError> {
+        let mut pending = vec![(stmts, true)];
+        while let Some((body, gives_result)) = pending.pop() {
+            for (index, stmt) in body.iter().enumerate() {
+                let tail = gives_result && index + 1 == body.len();
+                if !(tail && value_used) { self.check_discarded_expression(stmt, tail || body.len() == 1)?; }
+                match stmt {
+                    Stmt::If { then_body, else_body, .. } => {
+                        pending.push((&then_body.stmts, tail));
+                        if let Some(other) = else_body { pending.push((&other.stmts, tail)); }
+                    }
+                    Stmt::Choose { branches, else_body, .. } => {
+                        for branch in branches { pending.push((&branch.body.stmts, tail)); }
+                        pending.push((&else_body.stmts, tail));
+                    }
+                    Stmt::SumMatch { arms, default_body, .. } => {
+                        for arm in arms { pending.push((&arm.body.stmts, tail)); }
+                        if let Some(other) = default_body { pending.push((&other.stmts, tail)); }
+                    }
+                    Stmt::ForEach { body, .. } | Stmt::While { body, .. } | Stmt::Repeat { body, .. } =>
+                        pending.push((&body.stmts, false)),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn parse_stmt(&mut self, allow_implicit_terminator: bool) -> Result<Stmt, ParseError> {
+        let start = self.pos;
         let mut stmt=self.parse_stmt_inner(allow_implicit_terminator)?;
+        if self.source_epoch == SourceEpoch::V25 && self.value_block_depth == 0 {
+            if matches!(&stmt, Stmt::Expr { expr, .. } if expr.is_work_end_request()) {
+                return Ok(stmt);
+            }
+            let anonymous_tail = allow_implicit_terminator && self.check(&TokenKind::RBrace)
+                && !matches!(self.tokens[self.pos.saturating_sub(1)].kind, TokenKind::Dot);
+            if !anonymous_tail {
+                let empty_body = start > 0 && matches!(self.tokens[start - 1].kind, TokenKind::LBrace)
+                    && self.check(&TokenKind::RBrace);
+                let help_comparison = matches!(&stmt, Stmt::Expr { expr, .. }
+                    if self.help_example_start.is_some_and(|start| expr.span.start >= start)
+                        && matches!(&expr.kind, ExprKind::Infix { op, .. }
+                            if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "=:=")));
+                if !help_comparison {
+                    self.check_discarded_expression(&stmt, empty_body)?;
+                }
+            }
+        }
         if self.source_epoch==SourceEpoch::PreV25 {
             if let Stmt::Expr{expr,..}=&mut stmt {
                 if let ExprKind::Var(name)=&expr.kind {
@@ -293,6 +433,14 @@ impl Parser {
 
     pub(super) fn parse_stmt_inner(&mut self, allow_implicit_terminator: bool) -> Result<Stmt, ParseError> {
         let s = self.current_span();
+        if self.source_epoch == SourceEpoch::V25 && Self::token_text_is(&self.current().kind, "작품끝내기")
+            && self.peek_kind_n_is(1, |token| matches!(token, TokenKind::Dot))
+        {
+            self.advance();
+            let expr = Expr::new(self.next_id(), s, ExprKind::Var("작품끝내기".into()));
+            let mood = self.consume_stmt_terminator()?;
+            return Ok(Stmt::Expr { id: self.next_id(), span: s.merge(&self.previous_span()), mood, expr });
+        }
         if let Some(error) = self.unsupported_guseil_relation(false) { return Err(error); }
         if self.is_required_call_stmt_start() {
             self.advance();
@@ -384,6 +532,9 @@ impl Parser {
             if let Some(error) = self.retired_choose() { return Err(error); }
             return self.parse_choose_stmt();
         }
+        if self.counted_repeat_start() {
+            return self.parse_counted_repeat();
+        }
         if self.check(&TokenKind::KwBanbok) {
             return self.parse_repeat_stmt();
         }
@@ -397,7 +548,7 @@ impl Parser {
             if self.short_promise_end().is_some() {
                 return Err(ParseError {
                     span: s,
-                    message: "약속은 셈씨·움직씨·매마디의 맨 앞에 적으세요".into(),
+                    message: "약속은 셈씨·움직씨·매마디의 맨 앞에만 적으세요. 시작·될때·알림을 받는 몸에서는 약속을 넣은 보통 움직씨를 부르세요".into(),
                 });
             }
         }
@@ -472,6 +623,9 @@ impl Parser {
         }
 
         if self.is_ordinary_while_start() {
+            if self.source_epoch == SourceEpoch::V25 && self.mode != ParseMode::HistoricalMigrationEvidence {
+                return Err(self.error("E_WHILE_SURFACE: 되풀이의 조건은 소괄호로 싸세요. 예: `(수 < 10)인 동안 { 수 <- 수 + 1. }.`"));
+            }
             self.advance(); // 여는 중괄호
             let thunk_body = self.parse_thunk_body_after_lbrace(s)?;
             self.validate_eval_body(&thunk_body, ThunkEvalMode::Bool, thunk_body.span)?;
@@ -518,6 +672,7 @@ impl Parser {
                 MessageTransfer::RENDEZVOUS
             };
             self.advance();
+            let sender = self.try_parse_message_sender_prefix()?;
             let payload = self.parse_expr()?;
             let mood = self.consume_stmt_terminator()?;
             return Ok(Stmt::Send {
@@ -525,7 +680,7 @@ impl Parser {
                 span: s.merge(&self.previous_span()),
                 mood,
                 transfer,
-                sender: None,
+                sender,
                 payload,
                 receiver: e,
             });
@@ -578,6 +733,9 @@ impl Parser {
             });
         }
 
+        if sender.is_some() {
+            return Err(self.error("E_SEND_RECEIVER_REQUIRED: 보내는 문장에만 보낸 이의 이름을 적으세요. 알림을 보내려면 받을 곳을 적으세요."));
+        }
         let e = payload;
 
         // A J1 guard word belongs to this slot only before its body.
@@ -700,7 +858,7 @@ impl Parser {
             let deferred_span = self.consume_deferred_marker()?;
             let deferred = deferred_span.is_some();
             let mood = self.consume_stmt_terminator()?;
-            if !self.is_simple_target(&e) {
+            if !matches!(&e.kind, ExprKind::Var(_)) {
                 return Err(self.error("복합 갱신(+<-, -<-)은 이름 대상만 허용됩니다"));
             }
             self.ensure_root_declared_for_write(&e)?;
@@ -783,6 +941,14 @@ impl Parser {
                 && self.tokens.get(self.pos + 1).is_some_and(|t| t.raw == "안되면")
             {
                 return Err(ParseError { span: self.current_span(), message: "값을 유지하려면 `값 <- A 안되면 그대로둠.`으로 적으세요".into() });
+            }
+            if self.source_epoch == SourceEpoch::V25 && self.current().raw == "안되면"
+                && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::LBrace))
+            {
+                return Err(ParseError {
+                    span: self.current_span(),
+                    message: "값을 넣는 문장 뒤에 `안되면 { … }`을 붙일 수 없습니다. 실패할 때 앞의 값을 지키려면 `이름 <- 부름 안되면 그대로둠.`으로 적으세요. 실패한 까닭을 보려면 부름을 따로 적으세요. 예: `부름 안되면 { 까닭 보여주기. }.`".into(),
+                });
             }
             let keep_on_failure = self.consume_keep_on_failure();
             let deferred_span = self.consume_deferred_marker()?;
@@ -981,7 +1147,7 @@ impl Parser {
         if !self.in_imja_seed_body() {
             return Err(ParseError {
                 span: start,
-                message: "`받으면` 훅은 `임자` 본문 안에서만 사용할 수 있습니다".to_string(),
+                message: "`받으면`은 `임자` 본문 안에서만 사용할 수 있습니다".to_string(),
             });
         }
         self.advance();
@@ -1012,7 +1178,7 @@ impl Parser {
         if self.pos != sender_end {
             return Err(ParseError {
                 span: self.current_span(),
-                message: "E_ASYNC_SENDER_IDENTITY_PARSE_CANDIDATE: message sender 앞에는 하나의 identity 식이 필요합니다".to_string(),
+                message: "E_ASYNC_SENDER_IDENTITY_PARSE_CANDIDATE: 하나의 알림에는 보낸 이 하나를 적으세요. 예: `(문)의 (() 켜라) ~> 등.`".to_string(),
             });
         }
         self.advance();
@@ -1021,14 +1187,29 @@ impl Parser {
 
     pub(super) fn message_sender_possessive_index(&self) -> Option<usize> {
         let mut possessive = None;
+        let mut depth = 0usize;
+        let reversed = self.pos.checked_sub(1).is_some_and(|previous| {
+            matches!(self.tokens[previous].kind, TokenKind::AsyncLeftArrow | TokenKind::RendezvousLeftArrow)
+        });
         for (index, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            // Only a possessive at the send boundary can identify the sender.
+            // Keep nested payload expressions, including their arrows, opaque.
             match token.kind {
-                TokenKind::Dot | TokenKind::Question | TokenKind::Bang | TokenKind::Eof => {
-                    return None
+                // A recovery body starts a different statement.
+                TokenKind::LBrace if depth == 0 && index > self.pos
+                    && self.tokens[index - 1].raw == "안되면" => return None,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.checked_sub(1)?;
                 }
+                TokenKind::Eof => return None,
+                _ if depth != 0 => continue,
+                TokenKind::Dot | TokenKind::Question | TokenKind::Bang => return None,
+                TokenKind::Josa(ref josa) if reversed && josa == "의" => return Some(index),
                 TokenKind::Josa(ref josa) if josa == "의" && possessive.is_none() => {
                     possessive = Some(index)
                 }
+                TokenKind::AsyncLeftArrow | TokenKind::RendezvousLeftArrow => return None,
                 TokenKind::AsyncRightArrow | TokenKind::DoubleArrow => return possessive,
                 _ => {}
             }
@@ -1212,6 +1393,10 @@ impl Parser {
         None
     }
 
+    fn is_j1_when_becomes(&self, token: &TokenKind) -> bool {
+        self.j1_executable_type_roles && Self::token_text_is(token, JA.when_becomes)
+    }
+
     pub(super) fn is_condition_hook_start(&self) -> bool {
         if !self.check(&TokenKind::LParen) {
             return false;
@@ -1226,6 +1411,9 @@ impl Parser {
         let Some(first) = self.tokens.get(after).map(|t| &t.kind) else {
             return false;
         };
+        if self.is_j1_when_becomes(first) {
+            return true;
+        }
         if matches!(first, TokenKind::Josa(name) if name == "이" || name == "가")
             && self
                 .tokens
@@ -1323,7 +1511,16 @@ impl Parser {
         None
     }
 
-    /// The closing parenthesis of a short promise condition at the cursor when `아니면`
+    fn short_promise_otherwise(&self, token: &Token) -> bool {
+        if !self.j1_executable_type_roles { return token.raw == "아니면"; }
+        // The J1 lexer leaves the word as an identifier here: the preceding
+        // token closes a condition, not an if body. Recognize the retired
+        // spelling only to let the ordinary statement reader diagnose it.
+        crate::dialect::changed_j1_term("아니면").is_some_and(|(current, retired)|
+            matches!(token.kind, TokenKind::Ident(_)) && (token.raw == current || token.raw == retired))
+    }
+
+    /// The closing parenthesis of a short promise condition at the cursor when the otherwise term
     /// directly follows it. Elsewhere `먼저` stays an ordinary name.
     pub(super) fn short_promise_end(&self) -> Option<usize> {
         if !matches!(self.current().raw.as_str(), "먼저" | "마치면" | "내내") { return None; }
@@ -1338,7 +1535,7 @@ impl Parser {
                     if depth == 0 {
                         let end = open + offset;
                         return self.tokens.get(end + 1)
-                            .is_some_and(|next| next.raw == "아니면").then_some(end);
+                            .is_some_and(|next| self.short_promise_otherwise(next)).then_some(end);
                     }
                 }
                 _ => {}
@@ -1357,19 +1554,45 @@ impl Parser {
         self.advance();
         let whole = self.current_span().merge(&self.to_ast_span(self.tokens[end].span));
         let condition = self.parse_paren_condition(whole, " 아니면 물림", |parser| {
-            parser.tokens.get(parser.pos + 1).is_some_and(|next| next.raw == "아니면")
+            parser.tokens.get(parser.pos + 1).is_some_and(|next| parser.short_promise_otherwise(next))
         })?;
-        self.advance(); // `아니면`
+        if !self.consume_j1_statement_term(TokenKind::KwAniramyeon, "아니면")? {
+            return Err(self.error("아니면"));
+        }
         let reason = if self.current().raw == "물림" || self.current().raw == "알림" {
             None
         } else {
+            // At this one reason position, a declared nullary branch can
+            // own the name before an attached 로/으로. A full declared spelling wins.
+            if let TokenKind::BranchRole(full) = &self.current().kind {
+                let branches = || self.declared_sums.iter().chain(self.sum_definitions.iter())
+                    .flat_map(|(_, entries)| entries.iter());
+                if !branches().any(|entry| entry.name == *full) {
+                    if let Some((name, suffix)) = ["으로", "로"].into_iter().find_map(|suffix| {
+                        let name = full.strip_suffix(suffix)?;
+                        (self.current().raw.ends_with(suffix) && branches().any(|entry|
+                            entry.name == name && entry.payload.is_empty())).then_some((name.to_owned(), suffix))
+                    }) {
+                        let token = &mut self.tokens[self.pos];
+                        let end = token.span.end;
+                        let split = end - suffix.len();
+                        token.raw.truncate(token.raw.len() - suffix.len());
+                        token.span.end = split;
+                        token.kind = TokenKind::BranchRole(name);
+                        self.tokens.insert(self.pos + 1, Token {
+                            kind: TokenKind::Josa(suffix.into()), raw: suffix.into(),
+                            span: crate::lexer::Span::new(split, end),
+                        });
+                    }
+                }
+            }
             let expression = if let TokenKind::BranchRole(branch) = &self.current().kind {
                 let owners = self.declared_sums.iter().chain(self.sum_definitions.iter())
                     .filter(|(_, branches)| branches.iter().any(|entry| entry.name == *branch))
                     .map(|(owner, _)| owner.clone()).collect::<std::collections::BTreeSet<_>>();
                 if owners.len() != 1 {
                     return Err(ParseError { span: self.current_span(),
-                        message: "물림의 갈래 앞에 고름씨 이름을 적으세요. 예: 덜기탈.$모자람(얼마=3)".into() });
+                        message: "물림의 갈래 앞에 고름씨 이름을 적으세요. 예: (덜기탈.$잠김)으로 물림 또는 덜기탈.$모자람(얼마=3)로 물림".into() });
                 }
                 self.parse_sum_branch_value(owners.into_iter().next().unwrap(), None, self.current_span())?
             } else {
@@ -1578,7 +1801,7 @@ impl Parser {
     }
 
     /// `(조건)인 동안 { … }.`: a loop. The condition is read as `(조건)이면`
-    /// reads it, and the loop is the one `{ 조건 }인 동안` makes.
+    /// reads it. The body is evaluated repeatedly within the current tick.
     fn parse_paren_while_stmt(&mut self, start: Span) -> Result<Stmt, ParseError> {
         let end = self.paren_while_end().expect("the caller found `인 동안`");
         let whole = self.current_span().merge(&self.to_ast_span(self.tokens[end].span));
@@ -1749,7 +1972,7 @@ impl Parser {
         if !self.is_hook_word(&self.current().kind,"마다") {
             let span=self.current_span();
             let suffix=self.source.get(span.start..span.end).unwrap_or("");
-            return Err(ParseError{span,message:format!("E_PARSE_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED: (N마디) 훅 접미는 `마다`만 허용됩니다: {suffix}")});
+            return Err(ParseError{span,message:format!("E_PARSE_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED: (N마디) 뒤에는 `마다`만 허용됩니다: {suffix}")});
         }
         self.advance();
         if self.check(&TokenKind::Colon) {
@@ -1775,6 +1998,11 @@ impl Parser {
     pub(super) fn parse_start_end_hook_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current_span();
         self.expect(&TokenKind::LParen, "(")?;
+        // The selected start is known only after linking, as for the other hooks.
+        let hook_place = self.body_depth == 0
+            || (self.body_depth == 1 && matches!(self.seed_kind_stack.last(), Some(SeedKind::Umjikssi)));
+        let cleanup = Self::token_text_is(&self.current().kind, "마무리");
+        let closing = self.source_epoch == SourceEpoch::V25 && hook_place && cleanup;
         let kind = self.start_end_hook_kind(&self.current().kind)
             .ok_or_else(|| self.error("시작 또는 끝"))?;
         self.advance();
@@ -1782,8 +2010,8 @@ impl Parser {
         if !self.is_hook_word(&self.current().kind, "할때") {
             return Err(self.error("할때"));
         }
-        if matches!(kind, HookKind::End) {
-            if let Some(error) = self.unready_end_hook(start) {
+        if matches!(kind, HookKind::End) && !closing {
+            if let Some(error) = self.unready_end_hook(start, cleanup) {
                 return Err(error);
             }
         }
@@ -1792,6 +2020,30 @@ impl Parser {
             start,
             "`(시작)할때` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
         )?;
+        if closing {
+            // Only the directly checkable cleanup subset is admitted in this candidate.
+            fn plain(expr: &Expr) -> bool {
+                match &expr.kind {
+                    ExprKind::Literal(_) | ExprKind::Var(_) => true,
+                    ExprKind::Infix { left, right, .. } => plain(left) && plain(right),
+                    _ => false,
+                }
+            }
+            for stmt in &body.stmts {
+                let allowed = match stmt {
+                    Stmt::Show { expr, .. } => plain(expr),
+                    Stmt::Mutate { target, value, deferred: false, keep_on_failure: None, .. } =>
+                        matches!(target.kind, ExprKind::Var(_)) && plain(value),
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(ParseError {
+                        span: Self::stmt_span(stmt),
+                        message: "E_WORK_END_CLEANUP_ONLY: 마무리에는 값 정리와 보여주기만 적으세요. 새 알림·예약·끝내기는 쓸 수 없습니다".into(),
+                    });
+                }
+            }
+        }
         Ok(Stmt::Hook {
             id: self.next_id(),
             span,
@@ -1806,12 +2058,15 @@ impl Parser {
         self.expect(&TokenKind::LParen, "(")?;
         let condition = self.parse_expr()?;
         self.expect(&TokenKind::RParen, ")")?;
-        if matches!(&self.current().kind, TokenKind::Josa(name) if name == "이" || name == "가") {
+        let japanese = self.is_j1_when_becomes(&self.current().kind);
+        if japanese || matches!(&self.current().kind, TokenKind::Josa(name) if name == "이" || name == "가") {
             self.advance();
-            if !Self::token_text_is(&self.current().kind, "될때") {
-                return Err(self.error("될때"));
+            if !japanese {
+                if !Self::token_text_is(&self.current().kind, "될때") {
+                    return Err(self.error("될때"));
+                }
+                self.advance();
             }
-            self.advance();
             let (body, mood, span) = self.parse_hook_body_and_span(
                 start,
                 "`(조건)이 될때` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
@@ -1845,7 +2100,7 @@ impl Parser {
                 body,
             });
         }
-        Err(self.error("훅 조건 머릿말"))
+        Err(self.error("일을 시작할 때를 적으세요"))
     }
 
     pub(super) fn parse_hook_body_and_span(
@@ -2005,7 +2260,7 @@ impl Parser {
             if self.peek_is_equals() {
                 return Err(ParseError {
                     span: self.current_span(),
-                    message: "E_BOIM_FIXED_BINDING_FORBIDDEN: 공개 관찰 필드는 `=`가 아니라 `:`을 사용해야 합니다".to_string(),
+                    message: "E_BOIM_FIXED_BINDING_FORBIDDEN: 내보일 칸은 `=`가 아니라 `:`으로 적으세요. 예: `(날:1) 내보임.`".to_string(),
                 });
             }
 
@@ -2099,6 +2354,9 @@ impl Parser {
             if self.check(&TokenKind::Eof) {
                 return Err(self.error("}"));
             }
+            if track_nested_setting && !self.check(&TokenKind::Dot) {
+                self.check_control_entry(true)?;
+            }
             let mut entry = String::new();
             let mut setting_depth = 0;
             loop {
@@ -2137,6 +2395,10 @@ impl Parser {
             TokenKind::BogeaMadangBlock(s) => s.clone(),
             _ => unreachable!(),
         };
+        if self.source_epoch == SourceEpoch::V25 && raw.contains('(') {
+            self.authored_advice.push((start, "W_BOGAE_MADANG_NOT_DRAWN",
+                "이 실행에서는 보개마당 안의 동작으로 그림을 그리지 않습니다. 화면에 보일 값을 내보임으로 적었는지 확인하세요".into()));
+        }
         let mood = self.consume_optional_terminator()?;
         Ok(Stmt::MetaBlock {
             id: self.next_id(),
@@ -2308,7 +2570,7 @@ impl Parser {
             return Err(ParseError {
                 span: s,
                 message:
-                    "E_CHAEBI_IN_LOOP: `채비 {}`는 루프/훅/순회 body 안에서 사용할 수 없습니다."
+                    "E_CHAEBI_IN_LOOP: `채비 {}`는 되풀이하거나 정해진 때에 하는 일 안에 적을 수 없습니다. 원문의 맨 바깥에 적으세요."
                         .to_string(),
             });
         }
@@ -2316,6 +2578,7 @@ impl Parser {
         while !self.check(&TokenKind::RBrace) {
             let item_start = self.current_span();
             let name = self.expect_ident("선언 이름")?.name().to_owned();
+            self.check_new_binding_name(&name, item_start)?;
             if name == "없음" && self.check(&TokenKind::Dot) {
                 return Err(ParseError {
                     span: self.current_span(),
@@ -2345,7 +2608,7 @@ impl Parser {
                     message: if self.check(&TokenKind::Equals) {
                         format!("E_V25_DEFINITION_BINDING_CATEGORY: `채비`의 이름 도입에는 `:=`를 사용하세요. `=`가 아니라 `{name} := 값.`처럼 적습니다")
                     } else {
-                        "E_V25_DEFINITION_BINDING_CATEGORY: `채비`의 이름 도입에는 `:=`를 사용하고 이후 다시결속에만 `<-`를 사용하세요".to_string()
+                        "E_V25_DEFINITION_BINDING_CATEGORY: `채비`의 이름 도입에는 `:=`를 사용하고 이미 만든 이름의 값을 바꿀 때만 `<-`를 사용하세요".to_string()
                     },
                 });
             }
@@ -2486,12 +2749,34 @@ impl Parser {
     }
 
     pub(super) fn conditional_rebinding_error(span: Span) -> ParseError {
-        ParseError { span, message: "E_CONDITIONAL_REBINDING_UNASSIGNED: 그대로둠은 이미 값이 있는 이름의 즉시 다시결속에만 쓸 수 있습니다".into() }
+        ParseError { span, message: "E_CONDITIONAL_REBINDING_UNASSIGNED: 이미 값이 들어 있는 이름에 새 값을 바로 담을 때만 그대로둠을 쓸 수 있습니다".into() }
+    }
+
+    fn check_new_binding_name(&self, name: &str, span: Span) -> Result<(), ParseError> {
+        if self.source_epoch == SourceEpoch::V25 && name == "없으면" {
+            return Err(ParseError {
+                span,
+                message: "E_V25_RESERVED_BINDING: `없으면`은 값을 찾지 못했을 때 쓰는 말입니다. 새 이름은 `대신값 := 3.`처럼 다른 이름으로 적으세요".into(),
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn parse_definition_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current_span();
         let name = self.expect_ident("정의 이름")?.name().to_owned();
+        self.check_new_binding_name(&name, start)?;
+        if self.source_epoch == SourceEpoch::V25 && self.declared_scopes.len() > 1
+            && self.is_declared(&name)
+            && !self.declared_scopes.last().is_some_and(|scope| scope.explicit.contains(&name))
+        {
+            let message = if matches!(self.seed_kind_stack.last(), Some(SeedKind::Semssi | SeedKind::ValueFunc)) {
+                format!("여기서 만든 `{name}`은 이 블록 안에서만 쓰입니다. 바깥 이름과 구별하려면 새 이름을 정하세요.")
+            } else {
+                format!("여기서 만든 `{name}`은 이 블록 안에서만 쓰입니다. 바깥의 값을 바꾸려면 `{name} <- 값.`처럼 적으세요")
+            };
+            self.authored_advice.push((start, "W_INNER_DEFINITION_SHADOW", message));
+        }
         let type_ref = if self.check(&TokenKind::Colon) {
             self.advance();
             self.parse_type_ref()?
@@ -2552,6 +2837,12 @@ impl Parser {
             return self.parse_expr();
         }
         if !concrete_empty_sequence_element(element, &self.schema_header_names, |name| self.known_sum(name).is_some()) {
+            if matches!(element, TypeRef::Named(name) if name == "묶음") {
+                return Err(ParseError {
+                    span: self.to_ast_span(word.span).merge(&self.to_ast_span(right.span)),
+                    message: "E_COLLECTION_CONSTRUCTOR_ELEMENT_TYPE_REQUIRED: `묶음`만으로는 빈 차림의 원소 씨를 정할 수 없습니다. 첫 묶음을 넣어 시작하세요. 예: `점들 := 차림[(가로:1, 세로:2)].`".into(),
+                });
+            }
             return self.parse_expr();
         }
         let span = self.to_ast_span(word.span).merge(&self.to_ast_span(right.span));
@@ -2597,9 +2888,17 @@ impl Parser {
         // supplies the only eligible alert name, even for forward definitions.
         // Do not restore the lexer's suffix guessing for ordinary names.
         let attached_alert = match &payload.type_ref {
-            TypeRef::Named(expected) if !self.j1_executable_type_roles
-                && Self::token_text_is(&self.current().kind,"받으면")
-                && ["을","를"].into_iter().any(|suffix| alert_type.strip_suffix(suffix)==Some(expected.as_str())) => Some(expected),
+            TypeRef::Named(expected) if Self::token_text_is(&self.current().kind,"받으면") => {
+                let matches = |suffix: &str| alert_type.strip_suffix(suffix) == Some(expected.as_str());
+                let attached = if self.j1_executable_type_roles {
+                    crate::dialect::j1_role_term("~을/~를")
+                        .and_then(|(term, _)| term.strip_prefix('~'))
+                        .is_some_and(matches)
+                } else {
+                    ["을","를"].into_iter().any(matches)
+                };
+                attached.then_some(expected)
+            }
             _ => None,
         };
         if let Some(expected)=attached_alert {
@@ -2652,22 +2951,93 @@ impl Parser {
             }
             self.expect(&TokenKind::LBrace, "{")?;
             let mut depth = 1usize;
+            let mut entry_start = true;
             while depth > 0 {
                 if self.is_at_end() {
                     return Err(self.error("`매김/조건` 블록 닫는 `}`가 필요합니다"));
+                }
+                if self.source_epoch == SourceEpoch::V25 && depth == 1 && entry_start
+                    && !matches!(self.current().kind, TokenKind::RBrace | TokenKind::Dot)
+                {
+                    self.check_control_entry(false)?;
                 }
                 if matches!(self.current().kind, TokenKind::DotDot) && self.current().raw == "..<" {
                     // 매김 `범위:`의 끝 표기는 정본이 아직 정하지 않았다(연구 71 §3.2).
                     return Err(self.error("E_MAEGIM_RANGE_END_MARK_UNDECIDED: 매김의 `범위:`에는 아직 `..<`를 쓸 수 없습니다. `범위: 0..40`처럼 `..`로 적으세요"));
                 }
+                entry_start = false;
                 match self.advance().kind {
                     TokenKind::LBrace => depth += 1,
-                    TokenKind::RBrace => depth -= 1,
+                    TokenKind::RBrace => {
+                        depth -= 1;
+                        entry_start = depth == 1;
+                    }
+                    TokenKind::Dot if depth == 1 => entry_start = true,
                     _ => {}
                 }
             }
         }
         Ok(())
+    }
+
+    fn check_control_entry(&self, setting: bool) -> Result<(), ParseError> {
+        let token = self.current();
+        let name = token.raw.as_str();
+        let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
+        let block = matches!(next, Some(TokenKind::LBrace));
+        let field = matches!(next, Some(TokenKind::Colon));
+        let valid = if setting {
+            matches!(name, "마디수" | "제목" | "설명" | "길잡이" | "ステップ数" | "案内" | "題名")
+                || (name == "보개" && block)
+        } else {
+            matches!(name, "범위" | "간격" | "분할수" | "範囲" | "刻み")
+                || (matches!(name, "가늠" | "갈래") && block)
+        };
+        if field && matches!(self.tokens.get(self.pos + 2).map(|t| &t.kind),
+            Some(TokenKind::Dot | TokenKind::RBrace | TokenKind::Eof))
+        {
+            return Err(ParseError { span: self.current_span(), message: if self.j1_executable_type_roles {
+                "E_CONTROL_ITEM_VALUE: 項目名の後に値を書いてください。".into()
+            } else {
+                "E_CONTROL_ITEM_VALUE: 항목 이름 뒤에 값을 적으세요.".into()
+            }});
+        }
+        if !setting && matches!(name, "범위" | "範囲") && field {
+            let has_range = self.tokens.iter().skip(self.pos + 2)
+                .take_while(|t| !matches!(t.kind, TokenKind::Dot | TokenKind::RBrace | TokenKind::Eof))
+                .any(|t| matches!(t.kind, TokenKind::DotDot | TokenKind::DotDotEq));
+            if !has_range {
+                return Err(ParseError { span: self.current_span(), message: if self.j1_executable_type_roles {
+                    "E_ADJUST_RANGE: 範囲の両端を「1..5」のように二つの点でつないでください。".into()
+                } else {
+                    "E_ADJUST_RANGE: 매김의 범위는 ‘1..5’처럼 두 수 사이에 점을 두 개 적으세요.".into()
+                }});
+            }
+        }
+        if valid && (field || block) {
+            return Ok(());
+        }
+        let message = if self.j1_executable_type_roles {
+            if setting {
+                "E_UNKNOWN_SETTING_ITEM: 設定には「ステップ数: 3.」のように書いてください。"
+            } else {
+                "E_UNKNOWN_ADJUST_ITEM: 調整には「範囲: 1..5. 刻み: 1.」のように書いてください。"
+            }.to_owned()
+        } else if !valid && (field || block) {
+            let block_name = if setting { "설정" } else { "매김" };
+            let hint = match (setting, name) {
+                (true, "마디슈" | "마디숫자" | "마디수수") => " 혹시 ‘마디수’를 쓰려 했나요? 예: 마디수: 5.",
+                (false, "간겨" | "간긱") => " 혹시 ‘간격’을 쓰려 했나요? 예: 간격: 1.",
+                (false, "범우" | "범위이") => " 혹시 ‘범위’를 쓰려 했나요? 예: 범위: 1..5.",
+                _ => "",
+            };
+            format!("E_UNKNOWN_CONTROL_ITEM: {block_name}에 ‘{name}’ 항목은 없습니다.{hint}")
+        } else if setting {
+            "E_UNKNOWN_SETTING_ITEM: 설정에는 ‘마디수: 5.’처럼 항목 이름과 값을 적으세요.".to_owned()
+        } else {
+            "E_UNKNOWN_ADJUST_ITEM: 매김에는 ‘범위: 1..5. 간격: 1.’처럼 항목 이름과 값을 적으세요.".to_owned()
+        };
+        Err(ParseError { span: self.current_span(), message })
     }
 
     pub(super) fn is_decl_item_control_suffix_head(&self) -> bool {
@@ -2713,6 +3083,40 @@ impl Parser {
             mood,
             branches,
             else_body,
+        })
+    }
+
+    // Only an attached, unsigned decimal count followed by the exact loop head.
+    fn counted_repeat_start(&self) -> bool {
+        if self.source_epoch != SourceEpoch::V25 || self.j1_executable_type_roles {
+            return false;
+        }
+        self.tokens.get(self.pos..self.pos + 3).is_some_and(|head| {
+            matches!(head[0].kind, TokenKind::Integer(_))
+                && head[0].span.end == head[1].span.start
+                && head[1].raw == "번"
+                && matches!(head[2].kind, TokenKind::KwBanbok)
+                && head[2].raw == "되풀이"
+        })
+    }
+
+    fn parse_counted_repeat(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.current_span();
+        let count = self.parse_primary_inner(false)?;
+        self.advance(); // 번
+        self.expect(&TokenKind::KwBanbok, "되풀이")?;
+
+        let mut zero = Expr::new(self.next_id(), start, ExprKind::Literal(Literal::Fixed64(Fixed64::from_i64(0))));
+        // The generated start is the integer zero, not an approximate Fixed64.
+        zero.numeric_literal_source = Some(crate::ast::NumericLiteralSource::from_token("0", false));
+        let args = vec![self.new_arg_binding(zero), self.new_arg_binding(count)];
+        let iterable = self.progression_range(start.merge(&self.previous_span()), args, &["시작", "끝앞"], None)?;
+        let body = self.parse_loop_body()?;
+        let mood = self.consume_optional_terminator()?;
+        let id = self.next_id();
+        Ok(Stmt::ForEach {
+            id, span: start.merge(&self.previous_span()), mood,
+            item: format!("횟수#{id}"), item_type: None, iterable, body,
         })
     }
 

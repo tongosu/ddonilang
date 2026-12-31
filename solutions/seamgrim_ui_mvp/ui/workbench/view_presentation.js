@@ -1,6 +1,624 @@
-var Ie=Object.defineProperty;var h=(y,S)=>Ie(y,"name",{value:S,configurable:!0});import{appendDiagnosticPresentation as ae,diagnosticSummary as Le}from"./diagnostic_display.js";import{runStatusPresentation as ne,persistencePresentation as Pe,displayMessage as ie,uiMessage as k,currentDisplayLocale as Te}from"./display_locale.js";import{extractHumanOutputLogFromState as Me}from"../seamgrim_runtime_state.js";import{committedObservationRows as Be}from"./committed_observation_display.mjs";import{observationCellDisplay as Ve}from"./authored_bogae_renderer.js";import{space3PrimaryProjection as Ae}from"./bogae/xy/space3_primary_view.mjs";function Ye({activeFrame:y,activeRun:S,activeRuntimeSourceText:oe,applyExplorationPreset:F,applySourceReadinessFixIt:re,authoredCompositionHost:X,buildCommittedCanonicalViewHistory:z,buildCommittedFrameCanonicalViewPayloads:P,buildCommittedSemanticViewPayload:G,canShowSpace3Run:se,currentLogicalPresentation:T,currentProject:M,currentVirtualProjectSourceHash:ce,describePersistenceStatus:de,els:e,escapeHtml:l,EXECUTION_STATES:qe,executionStatusLabel:Ne,extractObservationOutputRowsFromState:ue,formatNumber:B,getSourceReadinessCandidate:le,loadLocalFallbackSnapshot:pe,localProjectRunEvidenceFromProject:U,overlayViewInstances:Y,primaryViewInstance:me,pushDiagnostic:j,reconcileViewWorkspace:he,renderAll:O,renderCommittedSemanticView:ve,renderCurrentMadi:_e,resizeCanvasToDisplaySize:ge,selectCommittedOutputView:fe,selectViewTarget:V,sideViewInstances:ye,sourceReadinessViewOnly:be,sourceAdmissionPending:we=h(()=>!1,"sourceAdmissionPending"),stableHash:H,state:o,viewRoleCapabilities:Se,workbenchHostExecutionState:A}){let I=null,q=null;function J(){if(!q)return;const n=document.documentElement.dataset.displayLocale??"ko",i=Pe(q,n),a=document.querySelector("[data-testid='project-save']");a&&(a.textContent=i.buttonText),e.saveStatus.textContent=i.text,e.saveStatus.title=i.title,i.fallback?e.saveStatus.dataset.displayFallback="ko":delete e.saveStatus.dataset.displayFallback}h(J,"paintPersistenceFeedback");function xe(){if(!e.runStatus||!I||e.root?.dataset.executionOwner==="logical_input")return;const n=document.documentElement.dataset.displayLocale??"ko",i=ne(I,n);e.runStatus.textContent=i.text,i.fallback?e.runStatus.dataset.displayFallback="ko":delete e.runStatus.dataset.displayFallback}h(xe,"paintRunStatus");function $(n,i=void 0){I=Object.freeze({kind:we()?"source_admission":n,code:i,lifecycle:Object.freeze({...o.executionLifecycle}),stepInFlight:!!A.hostStepInFlight});const a=document.documentElement.dataset.displayLocale??"ko",r=ne(I,a);e.runStatus.textContent=r.text,r.fallback?e.runStatus.dataset.displayFallback="ko":delete e.runStatus.dataset.displayFallback}h($,"rememberRunStatus");function $e(){e.layout.dataset.mode=o.mode,document.querySelector(".app-frame").dataset.experimentMode=String(o.mode==="bogae-full"),document.querySelectorAll("button[data-mode]").forEach(i=>{i.classList.toggle("active",i.dataset.mode===o.mode),i.setAttribute("aria-selected",i.dataset.mode===o.mode?"true":"false")});const n=Number.parseFloat(e.layout.style.getPropertyValue("--source-width"))||(o.mode==="bogae-main"?40:60);e.ratioLabel.textContent=o.mode==="bogae-full"?"\uBCF4\uAC1C \uC804\uCCB4 \uBCF4\uAE30":`\uC6D0\uBB38 ${Math.round(n)} / \uBCF4\uAC1C ${Math.round(100-n)}`}h($e,"renderMode");function K(n,i){const a=i.role==="primary"?Y(o.viewWorkspace):[],r=S(),t=y();return G({project:n,run:r,frame:t,viewConfig:{primary_view:i.family??n.primaryView,role:i.role,mode:o.mode,view_instance_id:i.view_instance_id,target_view_instance_id:i.target_view_instance_id,overlay_instance_ids:a.map(c=>c.view_instance_id),overlay_enabled:a.length>0,focus_target:i.target},canonicalViewPayloads:P(r,t),canonicalViewHistory:z(r,t,i.family??n.primaryView)})}h(K,"buildViewInstanceSemanticPayload");function E(n,{visible:i,enabled:a,reason:r="",active:t=!1,pressed:c=null}){n&&(n.dataset.enabledTitle||(n.dataset.enabledTitle=n.title||""),n.hidden=!i,n.disabled=!a,n.dataset.disabledReason=a?"":r,n.title=a?n.dataset.enabledTitle:r,n.classList.toggle("active",t),c!==null&&n.setAttribute("aria-pressed",c?"true":"false"))}h(E,"setViewActionState");function Q(n,i){e.sideViewList&&(e.sideViewList.innerHTML=i.map((a,r)=>{const t=a.role==="magnifier"?"\uB3CB\uBCF4\uAE30":`\uACC1\uBCF4\uAE30 ${r+1}`,c=a.target?.target_id?`\uAD00\uCC30 \uB300\uC0C1 ${a.target.target_id}`:"\uD655\uC815\uB41C \uAD00\uCC30\uAC12";return`<section class="side-view-instance" data-view-instance-id="${l(a.view_instance_id)}" data-view-instance-role="${l(a.role)}" data-temporary="${a.temporary?"true":"false"}">
-      <div class="side-view-instance-header"><strong>${l(t)}</strong><button type="button" class="panel-action" data-view-instance-close="${l(a.view_instance_id)}" title="\uC774 \uBCF4\uAE30 \uB2EB\uAE30" aria-label="${l(t)} \uB2EB\uAE30">\u2715</button></div>
-      <canvas width="360" height="220" data-view-instance-canvas="${l(a.view_instance_id)}" aria-label="${l(t)} canvas"></canvas>
-      <span class="side-view-instance-meta">${l(c)} \xB7 ${l(a.view_instance_id)}</span>
-    </section>`}).join(""),i.forEach(a=>{const r=e.sideViewList.querySelector(`[data-view-instance-canvas='${a.view_instance_id}']`);if(!r)return;const t=r.getContext("2d",{willReadFrequently:!0}),{width:c,height:d}=ge(r);t.clearRect(0,0,c,d),t.fillStyle="#f8fbf7",t.fillRect(0,0,c,d);const s=K(n,a),p=ve(t,c,d,s);r.dataset.viewInstanceId=a.view_instance_id,r.dataset.viewInstanceRole=a.role,r.dataset.targetViewInstanceId=a.target_view_instance_id,r.dataset.committedStateHash=s.committed_frame?.state_hash??"",r.dataset.semanticPayloadHash=s.semantic_payload_hash,r.dataset.rendererStatus=p.status,r.dataset.sideGraphSamples=String(p.side_graph_samples??0),r.dataset.sideGraphPanels=String(p.side_graph_panels??0)}))}h(Q,"renderSideViewInstances");let C=null;function N(n,i){const a=e.canvas.getBoundingClientRect(),r=X.camera,t=e.canvas.width,c=e.canvas.height,d=r?.zoom??1,s=((n.clientX-a.left)*t/a.width-t/2-(r?.x??0))/d+t/2,p=((n.clientY-a.top)*c/a.height-c/2-(r?.y??0))/d+c/2,[u,m]=i.horizontal.map(R=>Number(BigInt(R))/4294967296),[g,w]=i.vertical.map(R=>Number(BigInt(R))/4294967296),v=Math.min((t-36)/(m-u),(c-36)/(w-g));return[u+(s-(t-(m-u)*v)/2)/v,g+((c+(w-g)*v)/2-p)/v]}h(N,"initialDragPoint"),e.canvas.addEventListener("pointerdown",n=>{if(n.button!==0)return;const i=M().course?.lab_id??M().id;if(!["alpha3_double_pendulum_lab","alpha4_lrl_lab"].includes(i)||e.sourceEditor.readOnly)return;const a=y()?.wasm_state?.bogae_projection?.candidates?.[0]?.artifact?.view;if(a?.kind!=="scene")return;const r=N(n,a);if(i==="alpha4_lrl_lab"){const d=a.elements[0]?.center?.map(s=>Number(BigInt(s))/4294967296);if(!d||Math.hypot(r[0]-d[0],r[1]-d[1])>=.18)return;C={pointer:n.pointerId,view:a,lab:i,anchor:d},e.canvas.setPointerCapture(n.pointerId);return}const t=[3,4].map(d=>a.elements[d]?.center?.map(s=>Number(BigInt(s))/4294967296)),c=t.findIndex(d=>d&&Math.hypot(r[0]-d[0],r[1]-d[1])<.18);c<0||(C={pointer:n.pointerId,view:a,index:c,anchor:c===0?[0,0]:t[0]},e.canvas.setPointerCapture(n.pointerId))}),e.canvas.addEventListener("pointerup",n=>{const i=C;if(!i||i.pointer!==n.pointerId)return;C=null;const a=N(n,i.view);if(i.lab==="alpha4_lrl_lab"){try{const t=F(e.sourceEditor.value,{\uBC1C\uC0AC\uC124\uC815:{min:0,max:1,integer:!0},\uBC1C\uC0AC\uAC00\uB85C\uC18D\uB3C4:{min:-3,max:3},\uBC1C\uC0AC\uC138\uB85C\uC18D\uB3C4:{min:.2,max:3}},{\uBC1C\uC0AC\uC124\uC815:1,\uBC1C\uC0AC\uAC00\uB85C\uC18D\uB3C4:Number((a[0]-i.anchor[0]).toFixed(6)),\uBC1C\uC0AC\uC138\uB85C\uC18D\uB3C4:Number((a[1]-i.anchor[1]).toFixed(6))});e.sourceEditor.value=t,e.sourceEditor.dispatchEvent(new Event("input",{bubbles:!0})),j("W_EXPLORATION_SOURCE_EDIT","\uBC1C\uC0AC \uC18D\uB3C4\uB97C \uC6D0\uBB38\uC5D0 \uBC18\uC601\uD588\uC2B5\uB2C8\uB2E4. \u25B6\uB85C \uB2E4\uC2DC \uACC4\uC0B0\uD558\uC138\uC694.")}catch(t){j("E_EXPLORATION_PRESET",String(t.message),"error"),O()}return}const r=Math.atan2(a[0]-i.anchor[0],-(a[1]-i.anchor[1]));if(Number.isFinite(r))try{const t=F(e.sourceEditor.value,M().exploration.parameters,{[i.index===0?"\uCD08\uAE30\uAC011":"\uCD08\uAE30\uAC012"]:Number(r.toFixed(6))});e.sourceEditor.value=t,e.sourceEditor.dispatchEvent(new Event("input",{bubbles:!0})),j("W_EXPLORATION_SOURCE_EDIT","\uCD94\uC758 \uCD08\uAE30\uAC01\uC744 \uC6D0\uBB38\uC5D0 \uBC18\uC601\uD588\uC2B5\uB2C8\uB2E4. \u25B6\uB85C \uB2E4\uC2DC \uACC4\uC0B0\uD558\uC138\uC694.")}catch(t){j("E_EXPLORATION_PRESET",String(t.message),"error"),O()}}),e.canvas.addEventListener("pointercancel",()=>{C=null});function Oe(n){const i=A.pendingBogaeDisplay??A.rejectedBogaeDisplay,a=T(),r=a?{wasm_state:a.value}:i?.projectId===o.projectId?i.frame:y(),t=i?.projectId===o.projectId?i.run:S(),c=!a&&Ae(r?.wasm_state)&&!se(t),d=X.render({projectId:a?`${o.projectId}:logical:${a.generation}`:`${o.projectId}:${t?.run_id??"none"}`,wasmState:c?null:r?.wasm_state,list:e.sideViewList,stage:e.bogaeStage,toolbar:document.querySelector('[data-testid="authored-view-controls"]'),canvas:e.canvas}),s=document.querySelector('[data-testid="authored-side-chip"]');if(s.hidden=!d?.sideTotal,s.textContent=`\uACC1 ${d?.sideTotal??0}`,s.setAttribute("aria-expanded",String(!!d?.sideCount)),e.viewRoleSummary.hidden=!!d,c){for(const _ of[e.viewPrimary,e.viewSide,e.viewOverlay,e.viewMagnifier])_.hidden=!0;e.viewRoleSummary.hidden=!0,document.querySelector('[data-testid="example-guide"]').textContent="";return}const p=document.querySelector('[data-testid="bogae-entry"]'),u=p.closest("details"),m=u.hidden,g=!!(r?.wasm_state?.bogae_projection?.candidates?.length>1||o.diagnostics.some(_=>_.code==="E_BOGAE_SELECTION_REQUIRED"));u.hidden=!(g||p.value.trim()),g&&m&&(u.open=!0),e.bogaeSourceAccess&&(e.bogaeSourceAccess.hidden=!!d);const v=(!d&&r?fe(P(t,r),r,t?.source_hash):null)?.family==="console";if(e.viewPrimary.closest(".view-roles").hidden=!!v,v){e.viewRoleSummary.hidden=!0,e.bogaeSourceAccess&&(e.bogaeSourceAccess.hidden=!0),e.bogaeStage.dataset.sideOpen="false",e.sideViewList.innerHTML="",document.querySelector('[data-testid="example-guide"]').textContent="";return}if(d){for(const _ of[e.viewSide,e.viewOverlay,e.viewMagnifier])_.hidden=!0;e.viewPrimary.hidden=!0,e.bogaeSourceAccess&&(e.bogaeSourceAccess.hidden=!0),e.sideViewTitle.textContent=`\uC5F4\uB9B0 \uACC1\uBCF4\uAE30 ${d.sideCount}`,e.sideViewBody.textContent="\uC6D0\uBB38\uC774 \uC120\uC5B8\uD55C \uACC1\uBCF4\uAE30\uC785\uB2C8\uB2E4. \uB2EB\uC544\uB3C4 \uAD00\uACC4\uC640 \uD654\uBA74 \uC0C1\uD0DC\uB97C \uBCF4\uC874\uD569\uB2C8\uB2E4.",e.viewRoleSummary.textContent=`\uC6D0\uBB38 \uAD00\uACC4 ${d.relationCount}`,document.querySelector('[data-testid="example-guide"]').textContent="\uC6D0\uBB38 \uBCF4\uAC1C\uC9DC\uC784 \uC120\uC5B8\uB300\uB85C \uD45C\uC2DC\uD569\uB2C8\uB2E4.";return}if(a){for(const _ of[e.viewPrimary,e.viewSide,e.viewOverlay,e.viewMagnifier])_.hidden=!0;e.viewRoleSummary.hidden=!0,e.bogaeSourceAccess&&(e.bogaeSourceAccess.hidden=!0),document.querySelector('[data-testid="spatial-trail"]').hidden=!0,document.querySelector('[data-testid="example-guide"]').textContent="";return}const R={line:"\uC815\uC801\uC778 \uC9C1\uC120\uC740 \uD55C \uBC88 \uACC4\uC0B0\uD569\uB2C8\uB2E4. a\uC640 b\uB97C \uACE0\uCCD0 \uB2E4\uC2DC \uC2E4\uD589\uD558\uACE0 \uAE30\uC6B8\uAE30\uC640 \uC808\uD3B8\uC744 \uBE44\uAD50\uD574 \uBCF4\uC138\uC694.",grid:"\uAC00\uB85C 10\uCE78\xB7\uC138\uB85C 20\uCE78\uC785\uB2C8\uB2E4. 0.5\uCD08 \uC7AC\uC0DD\uC73C\uB85C \uC544\uB798\uB85C \uB5A8\uC5B4\uC838 \uBC14\uB2E5\uC5D0 \uACE0\uC815\uB418\uB294 \uBAA8\uC2B5\uC744 \uAD00\uCC30\uD558\uC138\uC694. \uC77C\uC2DC\uC815\uC9C0 \uD6C4 \uD55C \uB9C8\uB514\uC529 \uC9C4\uD589\uD558\uACE0 \uBC29\uD5A5\uD0A4\uB85C \uC6C0\uC9C1\uC77C \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uC644\uC131\uB41C \uD14C\uD2B8\uB9AC\uC2A4 \uC81C\uD488\uC740 \uC544\uB2D9\uB2C8\uB2E4.",pendulum:"\uC77C\uC2DC\uC815\uC9C0\uD558\uACE0 \uACB9\uC744 \uCF1C\uBA74 \uC218\uC9C1 \uAE30\uC900\uC120\uACFC \uD604\uC7AC \uAC01\uB3C4\uAC00 \uB098\uD0C0\uB0A9\uB2C8\uB2E4. \uACC1\uC5D0\uC11C\uB294 \uAC19\uC740 \uB9C8\uB514\uC758 \uAC01\uB3C4\xB7\uAC01\uC18D\uB3C4\xB7\uC5D0\uB108\uC9C0 \uAE30\uB85D\uC744 \uBE44\uAD50\uD569\uB2C8\uB2E4.",projectile:"\uC9C0\uB098\uC628 \uC790\uB9AC\uB294 \uC2E4\uD589\uC774 \uD655\uC815\uB41C \uC704\uCE58\uB97C \uD654\uBA74\uC5D0\uC11C \uC5F0\uACB0\uD55C \uAE30\uB85D\uC774\uBA70 \uC608\uCE21 \uADA4\uB3C4\uAC00 \uC544\uB2D9\uB2C8\uB2E4. \uACB9\uC740 \uD604\uC7AC \uC18D\uB3C4 \uBCA1\uD130, \uACC1\uC740 \uC704\uCE58\uC640 \uC18D\uB3C4 \uAE30\uB85D\uC785\uB2C8\uB2E4."};document.querySelector('[data-testid="example-guide"]').textContent=n.viewGrade==="output-only"?"":n.viewGrade==="source-only"?"DDN \uC6D0\uBB38\uC744 \uD3B8\uC9D1\uD55C \uB4A4 \u2018\uD3B8\uC9D1\uD310 \uC2E4\uD589\u2019\uC744 \uC120\uD0DD\uD558\uC138\uC694. \uC544\uB798 \uD3B8\uC9D1\uD310 \uACB0\uACFC\uC5D0\uC11C \uD655\uC778\uD558\uACE0 \uD544\uC694\uD560 \uB54C \uC800\uC7A5\uD558\uC138\uC694.":R[n.primaryView]??"",document.querySelector('[data-testid="spatial-trail"]').hidden=n.primaryView!=="projectile";const te=y();o.viewWorkspace=he(o.viewWorkspace,n,te?{...te,run_id:S()?.run_id}:null);const W=n.viewPolicy??{},f=Se(n,o.semanticViewPayload,o.semanticRenderModel),b=ye(o.viewWorkspace),x=Y(o.viewWorkspace),D=o.viewWorkspace.selected_target,ke=me(o.viewWorkspace);E(e.viewPrimary,{visible:!0,enabled:!0,active:o.viewWorkspace.active_view_instance_id===ke?.view_instance_id}),e.viewPrimary.textContent="\uC73C\uB738 1",e.viewPrimary.title=String(W.primary??"\uC73C\uB738\uBCF4\uAE30"),E(e.viewSide,{visible:f.side.supported||b.some(_=>_.role==="side"),enabled:f.side.supported&&f.side.enabled,reason:f.side.reason}),e.viewSide.textContent=b.some(_=>_.role==="side")?"\uACC1\uBCF4\uAE30 \uC5F4\uB9BC":"\uACC1\uBCF4\uAE30 \uC5F4\uAE30",f.side.supported&&(e.viewSide.title=String(W.side??"\uD655\uC815\uB41C \uAD00\uCC30\uAC12")),E(e.viewOverlay,{visible:f.overlay.supported||x.length>0,enabled:x.length>0||f.overlay.supported&&f.overlay.enabled,reason:f.overlay.reason,active:x.length>0,pressed:x.length>0}),e.viewOverlay.textContent=x.length?"\uACB9 \uB044\uAE30":"\uACB9 \uCF1C\uAE30",f.overlay.supported&&(e.viewOverlay.title=String(W.overlay??"")),E(e.viewMagnifier,{visible:f.magnifier.supported||b.some(_=>_.role==="magnifier"),enabled:f.magnifier.supported&&f.magnifier.enabled&&!!D,reason:D?f.magnifier.reason:"\uC73C\uB738\uBCF4\uAE30\uC5D0\uC11C \uC6C0\uC9C1\uC774\uB294 \uB300\uC0C1\uC744 \uBA3C\uC800 \uC120\uD0DD\uD558\uC138\uC694."}),e.bogaeStage.dataset.sideOpen=b.length?"true":"false",e.bogaeStage.dataset.viewInstanceCount=String(o.viewWorkspace.instances.length),e.bogaeStage.dataset.sideInstanceCount=String(b.length),e.bogaeStage.dataset.overlayInstanceCount=String(x.length),e.bogaeStage.dataset.selectedTarget=D?.target_id??"",e.sideViewTitle.textContent=`\uC5F4\uB9B0 \uACC1\uBCF4\uAE30 ${b.length}`,e.sideViewBody.textContent="";const je=o.mode==="ddn-main"?"\uC6D0\uBB38 \uC911\uC2EC":o.mode==="bogae-main"?"\uBCF4\uAC1C \uC911\uC2EC":"\uBCF4\uAC1C \uC804\uCCB4";e.layoutPolicy.textContent=je,e.viewRoleSummary.textContent=b.length||x.length?`\uACC1\uBCF4\uAE30 ${b.filter(_=>_.role==="side").length} \xB7 \uACB9\uBCF4\uAE30 ${x.length} \xB7 \uB3CB\uBCF4\uAE30 ${b.filter(_=>_.role==="magnifier").length}`:"",Q(n,b)}h(Oe,"renderViewPolicy");function Ee(n){if(e.canvas?.dataset.authoredBogaeStatus==="ready")return!1;const i=y(),a=o.semanticRenderModel,r=e.canvas;if(!i||a?.status!=="ready"||!r)return!1;const t=a.canvas_projection??{},c=t.canvas_bob??t.canvas_current??null;if(!c)return o.viewWorkspace=V(o.viewWorkspace,null),O(),!1;const d=r.getBoundingClientRect(),s=r.width/Math.max(1,d.width),p=r.height/Math.max(1,d.height),u={x:(n.clientX-d.left)*s,y:(n.clientY-d.top)*p},m=Math.hypot(u.x-c.x,u.y-c.y),g=56*Math.max(s,p);if(m>g)return o.viewWorkspace=V(o.viewWorkspace,null),O(),!1;const w=a.family==="pendulum"?"bob":"current_point";return o.viewWorkspace=V(o.viewWorkspace,{target_id:`${a.family}:${w}:${i.state_hash}`,kind:"committed_renderer_current",family:a.family,run_id:S()?.run_id??"",frame_id:i.frame_id,madi:i.madi,state_hash:i.state_hash,canvas_point:{x:c.x,y:c.y}}),O(),!0}h(Ee,"selectPrimaryCanvasTarget");function L(n){const i=n?.wasm_state,a=Object.values(i?.resources?.value_json??{}).some(u=>u?.type==="rational_v1"&&u.version===1&&u.resource_value_tag==="10"),r=i?.output_display,t=Number(e.semanticObservations.dataset.rowCount||0)===0,c=h(u=>String(u).replace(/[\s,@]/gu,""),"plain"),d=new Set(a?[]:[...e.semanticObservations.querySelectorAll(".semantic-observation")].flatMap(u=>{const m=u.querySelector("span")?.textContent.trim()??"";return[m,m.replace(/^(.*@(\S+)) \2$/u,"$1"),u.dataset.projectObservationValue??m].map(c)})),s=r?.schema==="ddn.output-display.v1"&&r.world_state_hash===n?.state_hash?Me(i).filter(u=>u.kind==="output"&&u.tick===n.madi&&(t||!d.has(c(u.text)))).slice(-4):[];t&&s.length&&(e.semanticObservations.innerHTML="");const p=ie("output",document.documentElement.dataset.displayLocale??"ko").text;e.semanticObservations.innerHTML+=s.map(u=>`<span class="semantic-observation" data-committed-output="${l(u.text)}" data-committed-madi="${n.madi}" data-state-hash-participation="0"><strong data-committed-output-label>${l(p)}</strong><span>${l(u.text)}</span></span>`).join(""),e.semanticObservations.dataset.rowCount=String(Number(e.semanticObservations.dataset.rowCount||0)+s.length)}h(L,"appendCommittedExactOutput");function Ce(n){if(!e.semanticObservations)return;const i=T()?.value;if(i){const s=Object.entries(i.resources?.fixed64??{});e.semanticObservations.dataset.projectRunBound="false",e.semanticObservations.dataset.traceSha256="",e.semanticObservations.dataset.semanticPayloadHash="",e.semanticObservations.dataset.rowCount=String(s.length),e.semanticObservations.dataset.committedStateHash=i.state_hash??i.frame?.state_hash??"",e.semanticObservations.innerHTML=s.map(([p,u])=>`<span class="semantic-observation" data-logical-resource-name="${l(p)}"><strong>${l(p)}</strong><span>${l(B(u))}</span></span>`).join(""),L(y());return}const a=U(n),r=S(),t=y(),c=Be(t);if(c.length){e.semanticObservations.dataset.projectRunBound="true",e.semanticObservations.dataset.traceSha256=c[0].source_trace_hash??"",e.semanticObservations.dataset.semanticPayloadHash="",e.semanticObservations.dataset.rowCount=String(c.reduce((s,p)=>s+p.cells.length,0)),e.semanticObservations.dataset.committedStateHash=t.state_hash,e.semanticObservations.innerHTML=c.map(s=>s.cells.map((p,u)=>{const m=s.columns[u],g=Ve(p,m),w=typeof g=="string"?g:JSON.stringify(g);return`<span class="semantic-observation" data-public-observation-source-ref="${l(m.identity?.source_ref??"")}" data-project-observation-name="${l(m.label??m.identity?.name??"")}" data-observation-status="${l(p.status)}"><strong>${l(m.label??m.identity?.name??"")}</strong><span>${l(w??"")} ${l(m.unit??"")}</span></span>`}).join("")).join(""),L(t);return}const d=o.semanticViewPayload??G({project:n,run:r,frame:t,viewConfig:{primary_view:n.primaryView,role:"primary",mode:o.mode},canonicalViewPayloads:P(r,t),canonicalViewHistory:z(r,t,n.primaryView)});if(d.ordered_observations.length){if(e.semanticObservations.dataset.projectRunBound="true",e.semanticObservations.dataset.traceSha256=a?.trace_sha256??d.semantic_payload_hash,e.semanticObservations.dataset.semanticPayloadHash=d.semantic_payload_hash,e.semanticObservations.dataset.rowCount=String(d.ordered_observations.length),e.semanticObservations.dataset.committedStateHash=d.committed_frame?.state_hash??"",e.semanticObservations.innerHTML=d.ordered_observations.map(s=>{const p=B(s.value??s.value_text);return`<span class="semantic-observation" title="${l(s.value_text)}" data-project-observation-id="${l(s.observation_id)}" data-project-observation-name="${l(s.name)}" data-project-observation-value="${l(s.value_text)}" data-state-hash-participation="${s.state_hash_participation?"1":"0"}"><strong>${l(s.name)}</strong><span>${l(p)} ${l(s.unit)}</span></span>`}).join(""),L(t),n.lessonDisposition==="\uC54C\uD30C1 \uC0C8 \uAD6C\uD604"&&t?.wasm_state){const s=ue(t.wasm_state);if(s.length){const p=document.createElement("table");p.setAttribute("data-testid","lesson-output-table"),p.setAttribute("aria-label","\uC2E4\uD589 \uCD9C\uB825 \uAD00\uCC30\uD45C"),p.dataset.committedStateHash=t.state_hash,p.innerHTML=`<caption>\uC2E4\uD589 \uCD9C\uB825 \uAD00\uCC30\uD45C</caption><thead><tr><th scope="col">\uAD00\uCC30\uAC12</th><th scope="col">\uAC12</th></tr></thead><tbody>${s.map(u=>`<tr><th scope="row">${l(u.key)}</th><td>${l(B(u.value))}</td></tr>`).join("")}</tbody>`,e.semanticObservations.appendChild(p)}}return}e.semanticObservations.dataset.projectRunBound="false",e.semanticObservations.dataset.traceSha256="",e.semanticObservations.dataset.semanticPayloadHash="",e.semanticObservations.dataset.rowCount="0",e.semanticObservations.dataset.committedStateHash="",e.semanticObservations.innerHTML=`<span class="semantic-observation" data-observation-status="awaiting-committed-frame"><strong data-display-key="work.view.observations">${l(k("work.view.observations"))}</strong>${t?`<span data-display-key="work.view.none">${l(k("work.view.none"))}</span>`:`<span data-awaiting-text="committed" data-display-key="work.view.awaiting">${l(k("work.view.awaiting"))}</span><span data-awaiting-text="temporary" data-display-key="work.view.temporaryResult">${l(k("work.view.temporaryResult"))}</span>`}</span>`,L(t)}h(Ce,"renderSemanticObservations");function Re(n){const i=oe(n),a=S(),r=y(),t=U(n),c=`candidate:fnv1a32:${H(`${n.id}
-${i}`)}`,d=ce(n)||`candidate:fnv1a32:${H(i)}`,s=!!(a&&a.source_hash!==d),p=r?.state_hash??"-",u=t?"current_success":o.projectExecution?.failure?"current_failure":o.projectExecution?.previousSuccess?"previous_success":o.projectExecution?.importedRecord?"imported_record":"idle";if(e.root.dataset.sourceDirty=s?"true":"false",e.root.dataset.projectRunBound=t?"true":"false",e.root.dataset.projectExecutionState=u,e.root.dataset.projectRunTraceSha256=t?.trace_sha256??"",e.root.dataset.projectRunBoundedStateSha256=t?.bounded_state_sha256??"",e.root.dataset.projectRunRuntimeStateHash=t?.runtime_state_hash??"",e.root.dataset.projectRunLineageHash=t?.run_lineage?.lineage_hash??"",e.root.dataset.projectRunRequestHash=t?.run_lineage?.run_request_hash??"",e.root.dataset.projectRunCreatedRevision=t?.run_lineage?.created_revision??"",e.root.dataset.projectRunOutputRows=t?.output_rows?.join("|")??"",e.root.dataset.previousProjectRunLineageHash=o.projectExecution?.previousSuccess?.evidence?.run_lineage?.lineage_hash??"",e.root.dataset.projectRunFailureSourceHash=o.projectExecution?.failure?.source_hash??"",e.root.dataset.importedProjectRecordSourceHash=o.projectExecution?.importedRecord?.source_hash??"",o.sourceReadinessRunBlocked)$("readiness_blocked"),e.runHash.textContent=`source_hash: ${c}`;else if(t)$("lifecycle"),e.runHash.textContent=t.bounded_state_sha256?`state_hash: ${t.runtime_state_hash||"-"} \xB7 bounded_state: ${t.bounded_state_sha256}`:`state_hash: ${t.runtime_state_hash||p}`;else if(o.projectExecution?.failure){const v=o.projectExecution.failure;$("failure",v.diagnostic?.code),e.runHash.textContent=`failed_source: ${v.source_hash||"-"}`}else if(o.projectExecution?.previousSuccess){const v=o.projectExecution.previousSuccess;$("previous_success"),e.runHash.textContent=`previous_state_hash: ${v.evidence?.runtime_state_hash||"-"}`}else o.projectExecution?.importedRecord?($("imported_record"),e.runHash.textContent=`imported_source: ${o.projectExecution.importedRecord.source_hash||"-"}`):($(s?"dirty_source":"lifecycle"),e.runHash.textContent=p==="-"?`source_hash: ${c}`:`state_hash: ${p}`);const m=T()?.value;_e(m,r?.madi),e.runLineage.textContent=t?`project-run: ${t.frontdoor} \xB7 lineage ${String(t.run_lineage?.lineage_hash??"").slice(0,24)} \xB7 revision ${t.run_lineage?.created_revision||"-"}`:a?`run: ${a.run_id}${a.parent_run_id?` / parent ${a.parent_run_id}@${a.parent_madi}`:""}`:o.projectExecution?.previousSuccess?`previous-project-run: ${String(o.projectExecution.previousSuccess.evidence?.run_lineage?.lineage_hash??"").slice(0,24)}`:"run: -",e.runArchiveStatus.textContent=a?.server_run_id?`\uBCF4\uAD00 \uAE30\uB85D: ${a.server_run_id} \xB7 \uD655\uC778 \uC9C0\uC810 ${a.server_checkpoint_count??0} \xB7 ${a.server_final_status??"\uC2E4\uD589 \uC911"}`:t?`\uBCF4\uAD00 \uAE30\uB85D: \uD604\uC7AC \uC2E4\uD589 \xB7 \uCD9C\uB825 ${t.output_rows.length}\uC904 \xB7 \uC694\uCCAD ${String(t.run_lineage?.run_request_hash??"").slice(0,24)}`:`\uBCF4\uAD00 \uAE30\uB85D: \uC11C\uBC84 \uC2E4\uD589 ${o.runArchives.length}\uAC1C`,e.viewGradeLabel.textContent=n.files.length===1?"\uC6D0\uBB38 1\uAC1C":`\uD504\uB85C\uC81D\uD2B8 \uD30C\uC77C ${n.files.length}\uAC1C`,e.viewStatus.textContent="\uBCF4\uAE30 \uBCC0\uACBD\uC740 \uACC4\uC0B0 \uACB0\uACFC\uB97C \uBC14\uAFB8\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.";const g=o.capabilitySession?.role||o.serverProject.role||"",w=!!((o.serverProject.projectId||o.capabilitySession?.project_id)&&g==="view");if(e.sourceEditor.readOnly=w||!!(a&&o.cursorIndex>=0&&o.cursorIndex<a.frames.length-1),!o.persistenceStatus)try{const v=pe(n.id);v&&(o.persistenceStatus={schema:"seamgrim.workbench.persistence_status.v1",mode:"local_fallback",server_saved:!1,local_saved:!0,user_label:`\uC774 \uAE30\uAE30\uC5D0\uB9CC \uC784\uC2DC \uC800\uC7A5 ${v.canonical_hash}`,snapshot:v})}catch{o.persistenceStatus=null}Z()}h(Re,"renderRunMetadata");function Z(n=null){const i=o.persistenceOperation?.phase==="saving",a=document.querySelector("[data-testid='project-save']");a&&(a.dataset.disabledReason=i?"persistence_in_flight":a.disabled?"view_write_forbidden":"",a.setAttribute("aria-busy",String(i)),a.setAttribute("aria-disabled",String(i||a.disabled))),q=Object.freeze({phase:n?.phase??o.persistenceOperation?.phase??"",outcome:o.persistenceOperation?.outcome??"",statusMode:o.persistenceStatus?.mode??"",failed:!i&&!!o.persistenceStatus?.last_error,original:i?"":n?.original??de(o.persistenceStatus)}),J()}h(Z,"renderPersistenceFeedback");function ee(){if(!e.diagnostics)return;const n=Te(),i=o.diagnostics.filter(t=>t.severity==="error").length,a=Le(n,o.diagnostics.length,i);e.projectVerificationOpen&&(e.projectVerificationOpen.textContent=a.label,e.projectVerificationOpen.dataset.hasErrors=i?"true":"false",e.projectVerificationOpen.setAttribute("aria-label",a.aria)),e.diagnostics.innerHTML="";const r=o.sourceReadiness?.diagnostics?.[0]??null;if(!r&&!o.diagnostics.length){const t=document.createElement("li");t.textContent=a.empty,e.diagnostics.appendChild(t);return}if(r){const t=document.createElement("li");t.dataset.severity=r.severity,t.dataset.diagnosticCode=r.code;const c=document.createElement("span");ae(c,r,`${r.code}: ${r.message} `,n),t.append(c);const d=le();if(d&&r.fix_it){const s=document.createElement("button");s.type="button",s.className="project-graph-diagnostic",s.dataset.testid="source-readiness-fixit",s.textContent=k("work.diagnostic.fixColon"),s.disabled=be(),s.dataset.disabledReason=s.disabled?"view_only":"",s.addEventListener("click",()=>re(d)),t.append(s)}e.diagnostics.appendChild(t)}[...o.diagnostics].sort((t,c)=>+(c.severity==="error")-+(t.severity==="error")).forEach(t=>{const c=document.createElement("li");c.dataset.severity=t.severity;const d=t.message.includes(t.code)||["E_PROJECT_RUN_FAILED","E_WASM_STEP_FAILED"].includes(t.code)?t.message:`${t.code}: ${t.message}`;ae(c,t,d,n),e.diagnostics.appendChild(c)})}return h(ee,"renderDiagnostics"),document.addEventListener?.("ddn-display-locale-change",()=>{ee(),xe(),J();const n=ie("output",document.documentElement.dataset.displayLocale??"ko").text;e.semanticObservations?.querySelectorAll("[data-committed-output-label]").forEach(i=>{i.textContent=n})}),{renderMode:$e,buildViewInstanceSemanticPayload:K,setViewActionState:E,renderSideViewInstances:Q,initialDragPoint:N,renderViewPolicy:Oe,selectPrimaryCanvasTarget:Ee,renderSemanticObservations:Ce,renderRunMetadata:Re,renderPersistenceFeedback:Z,renderDiagnostics:ee}}h(Ye,"createViewPresentation");export{Ye as createViewPresentation};
+// Existing view controls, observation and diagnostic presentation; original state references and bodies retained.
+import { appendDiagnosticPresentation, diagnosticSummary } from './diagnostic_display.js';
+import {uiMessage,runStatusPresentation,persistencePresentation,displayMessage} from './display_locale.js';
+import {extractObservationOutputLogFromState} from '../seamgrim_runtime_state.js';
+import {committedObservationRows} from './committed_observation_display.mjs';
+import {observationCellDisplay} from './authored_bogae_renderer.js';
+import {space3PrimaryProjection} from './bogae/xy/space3_primary_view.mjs';
+import { appendCancelledOutput } from './cancelled_output.mjs';
+export { appendCancelledOutput };
+
+export function createViewPresentation({ activeFrame, activeRun, activeRuntimeSourceText, applyExplorationPreset, applySourceReadinessFixIt, authoredCompositionHost, buildCommittedCanonicalViewHistory, buildCommittedFrameCanonicalViewPayloads, buildCommittedSemanticViewPayload, canShowSpace3Run, currentLogicalPresentation, currentProject, currentVirtualProjectSourceHash, describePersistenceStatus, els, escapeHtml, EXECUTION_STATES, executionStatusLabel, extractObservationOutputRowsFromState, formatNumber, getSourceReadinessCandidate, loadLocalFallbackSnapshot, localProjectRunEvidenceFromProject, overlayViewInstances, primaryViewInstance, pushDiagnostic, reconcileViewWorkspace, renderAll, renderCommittedSemanticView, renderCurrentMadi, resizeCanvasToDisplaySize, selectCommittedOutputView, selectViewTarget, sideViewInstances, sourceReadinessViewOnly, sourceAdmissionPending = () => false, stableHash, state, viewRoleCapabilities, workbenchHostExecutionState }) {
+let lastRunStatus = null;
+let lastPersistenceFeedback = null;
+function paintPersistenceFeedback() {
+  if (!lastPersistenceFeedback) return;
+  const locale = document.documentElement.dataset.displayLocale ?? 'ko';
+  const shown = persistencePresentation(lastPersistenceFeedback,locale);
+  const saveButton = document.querySelector("[data-testid='project-save']");
+  if (saveButton) saveButton.textContent = shown.buttonText;
+  els.saveStatus.textContent = shown.text;
+  els.saveStatus.title = shown.title;
+  if (shown.fallback) els.saveStatus.dataset.displayFallback = 'ko';
+  else delete els.saveStatus.dataset.displayFallback;
+}
+function paintRunStatus() {
+  if (!els.runStatus || !lastRunStatus || els.root?.dataset.executionOwner === 'logical_input') return;
+  const locale = document.documentElement.dataset.displayLocale ?? 'ko';
+  const shown = runStatusPresentation(lastRunStatus, locale);
+  els.runStatus.textContent = shown.text;
+  if (shown.fallback) els.runStatus.dataset.displayFallback = 'ko';
+  else delete els.runStatus.dataset.displayFallback;
+}
+function rememberRunStatus(kind, code = undefined) {
+  lastRunStatus = Object.freeze({kind:sourceAdmissionPending() ? "source_admission" : kind, code,
+    lifecycle:Object.freeze({...state.executionLifecycle}),
+    stepInFlight:Boolean(workbenchHostExecutionState.hostStepInFlight)});
+  // The normal render order may subsequently display the logical-input owner.
+  const locale = document.documentElement.dataset.displayLocale ?? 'ko';
+  const shown = runStatusPresentation(lastRunStatus, locale);
+  els.runStatus.textContent = shown.text;
+  if (shown.fallback) els.runStatus.dataset.displayFallback = 'ko';
+  else delete els.runStatus.dataset.displayFallback;
+}
+function renderMode() {
+  els.layout.dataset.mode = state.mode;
+  document.querySelector('.app-frame').dataset.experimentMode = String(state.mode === 'bogae-full');
+  document.querySelectorAll("button[data-mode]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.mode === state.mode);
+    button.setAttribute("aria-selected", button.dataset.mode === state.mode ? "true" : "false");
+  });
+  const sourceWidth = Number.parseFloat(els.layout.style.getPropertyValue("--source-width"))
+    || (state.mode === "bogae-main" ? 40 : 60);
+  els.ratioLabel.textContent = state.mode === "bogae-full" ? "보개 전체 보기"
+    : `원문 ${Math.round(sourceWidth)} / 보개 ${Math.round(100 - sourceWidth)}`;
+}
+
+function buildViewInstanceSemanticPayload(project, instance) {
+  const overlays = instance.role === "primary" ? overlayViewInstances(state.viewWorkspace) : [];
+  const run = activeRun();
+  const frame = activeFrame();
+  return buildCommittedSemanticViewPayload({
+    project,
+    run,
+    frame,
+    viewConfig: {
+      primary_view: instance.family ?? project.primaryView,
+      role: instance.role,
+      mode: state.mode,
+      view_instance_id: instance.view_instance_id,
+      target_view_instance_id: instance.target_view_instance_id,
+      overlay_instance_ids: overlays.map((overlay) => overlay.view_instance_id),
+      overlay_enabled: overlays.length > 0,
+      focus_target: instance.target,
+    },
+    canonicalViewPayloads: buildCommittedFrameCanonicalViewPayloads(run, frame),
+    canonicalViewHistory: buildCommittedCanonicalViewHistory(run, frame, instance.family ?? project.primaryView),
+  });
+}
+
+function setViewActionState(button, { visible, enabled, reason = "", active = false, pressed = null }) {
+  if (!button) return;
+  if (!button.dataset.enabledTitle) button.dataset.enabledTitle = button.title || "";
+  button.hidden = !visible;
+  button.disabled = !enabled;
+  button.dataset.disabledReason = enabled ? "" : reason;
+  button.title = enabled ? button.dataset.enabledTitle : reason;
+  button.classList.toggle("active", active);
+  if (pressed !== null) button.setAttribute("aria-pressed", pressed ? "true" : "false");
+}
+
+function renderSideViewInstances(project, instances) {
+  if (!els.sideViewList) return;
+  els.sideViewList.innerHTML = instances.map((instance, index) => {
+    const roleLabel = instance.role === "magnifier" ? "돋보기" : `곁보기 ${index + 1}`;
+    const targetLabel = instance.target?.target_id ? `관찰 대상 ${instance.target.target_id}` : "확정된 관찰값";
+    return `<section class="side-view-instance" data-view-instance-id="${escapeHtml(instance.view_instance_id)}" data-view-instance-role="${escapeHtml(instance.role)}" data-temporary="${instance.temporary ? "true" : "false"}">
+      <div class="side-view-instance-header"><strong>${escapeHtml(roleLabel)}</strong><button type="button" class="panel-action" data-view-instance-close="${escapeHtml(instance.view_instance_id)}" title="이 보기 닫기" aria-label="${escapeHtml(roleLabel)} 닫기">✕</button></div>
+      <canvas width="360" height="220" data-view-instance-canvas="${escapeHtml(instance.view_instance_id)}" aria-label="${escapeHtml(roleLabel)} canvas"></canvas>
+      <span class="side-view-instance-meta">${escapeHtml(targetLabel)} · ${escapeHtml(instance.view_instance_id)}</span>
+    </section>`;
+  }).join("");
+  instances.forEach((instance) => {
+    const canvas = els.sideViewList.querySelector(`[data-view-instance-canvas='${instance.view_instance_id}']`);
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const { width, height } = resizeCanvasToDisplaySize(canvas);
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#f8fbf7";
+    ctx.fillRect(0, 0, width, height);
+    const payload = buildViewInstanceSemanticPayload(project, instance);
+    const model = renderCommittedSemanticView(ctx, width, height, payload);
+    canvas.dataset.viewInstanceId = instance.view_instance_id;
+    canvas.dataset.viewInstanceRole = instance.role;
+    canvas.dataset.targetViewInstanceId = instance.target_view_instance_id;
+    canvas.dataset.committedStateHash = payload.committed_frame?.state_hash ?? "";
+    canvas.dataset.semanticPayloadHash = payload.semantic_payload_hash;
+    canvas.dataset.rendererStatus = model.status;
+    canvas.dataset.sideGraphSamples = String(model.side_graph_samples ?? 0);
+    canvas.dataset.sideGraphPanels = String(model.side_graph_panels ?? 0);
+  });
+}
+
+// Initial-condition authoring only: dragging edits a visible literal. It does
+// not mutate the committed world or synthesize an execution input snapshot.
+let initialConditionDrag = null;
+function initialDragPoint(event, view) {
+  const rect=els.canvas.getBoundingClientRect(), camera=authoredCompositionHost.camera;
+  const width=els.canvas.width,height=els.canvas.height,zoom=camera?.zoom ?? 1;
+  const px=((event.clientX-rect.left)*width/rect.width-width/2-(camera?.x ?? 0))/zoom+width/2;
+  const py=((event.clientY-rect.top)*height/rect.height-height/2-(camera?.y ?? 0))/zoom+height/2;
+  const [xmin,xmax]=view.horizontal.map(raw=>Number(BigInt(raw))/4294967296);
+  const [ymin,ymax]=view.vertical.map(raw=>Number(BigInt(raw))/4294967296);
+  const scale=Math.min((width-36)/(xmax-xmin),(height-36)/(ymax-ymin));
+  return [xmin+(px-(width-(xmax-xmin)*scale)/2)/scale,
+    ymin+((height+(ymax-ymin)*scale)/2-py)/scale];
+}
+els.canvas.addEventListener('pointerdown',event=>{
+  if(event.button!==0)return; // Middle-button navigation never edits initial conditions.
+  const lab=currentProject().course?.lab_id ?? currentProject().id;
+  if(!['alpha3_double_pendulum_lab','alpha4_lrl_lab'].includes(lab) || els.sourceEditor.readOnly) return;
+  const view=activeFrame()?.wasm_state?.bogae_projection?.candidates?.[0]?.artifact?.view;
+  if(view?.kind!=='scene') return;
+  const point=initialDragPoint(event,view);
+  if(lab==='alpha4_lrl_lab') {
+    const center=view.elements[0]?.center?.map(raw=>Number(BigInt(raw))/4294967296);
+    if(!center || Math.hypot(point[0]-center[0],point[1]-center[1])>=0.18) return;
+    initialConditionDrag={pointer:event.pointerId,view,lab,anchor:center};
+    els.canvas.setPointerCapture(event.pointerId);return;
+  }
+  const centers=[3,4].map(index=>view.elements[index]?.center?.map(raw=>Number(BigInt(raw))/4294967296));
+  const index=centers.findIndex(center=>center && Math.hypot(point[0]-center[0],point[1]-center[1])<0.18);
+  if(index<0) return;
+  initialConditionDrag={pointer:event.pointerId,view,index,anchor:index===0?[0,0]:centers[0]};
+  els.canvas.setPointerCapture(event.pointerId);
+});
+els.canvas.addEventListener('pointerup',event=>{
+  const drag=initialConditionDrag;
+  if(!drag || drag.pointer!==event.pointerId) return;
+  initialConditionDrag=null;
+  const point=initialDragPoint(event,drag.view);
+  if(drag.lab==='alpha4_lrl_lab') {
+    try {
+      const source=applyExplorationPreset(els.sourceEditor.value,
+        {발사설정:{min:0,max:1,integer:true},발사가로속도:{min:-3,max:3},발사세로속도:{min:0.2,max:3}},
+        {발사설정:1,발사가로속도:Number((point[0]-drag.anchor[0]).toFixed(6)),발사세로속도:Number((point[1]-drag.anchor[1]).toFixed(6))});
+      els.sourceEditor.value=source;els.sourceEditor.dispatchEvent(new Event('input',{bubbles:true}));
+      pushDiagnostic('W_EXPLORATION_SOURCE_EDIT','발사 속도를 원문에 반영했습니다. ▶로 다시 계산하세요.');
+    } catch(error) {pushDiagnostic('E_EXPLORATION_PRESET',String(error.message),'error');renderAll();}
+    return;
+  }
+  const angle=Math.atan2(point[0]-drag.anchor[0],-(point[1]-drag.anchor[1]));
+  if(!Number.isFinite(angle)) return;
+  try {
+    const source=applyExplorationPreset(els.sourceEditor.value,currentProject().exploration.parameters,
+      {[drag.index===0?'초기각1':'초기각2']:Number(angle.toFixed(6))});
+    els.sourceEditor.value=source;els.sourceEditor.dispatchEvent(new Event('input',{bubbles:true}));
+    pushDiagnostic('W_EXPLORATION_SOURCE_EDIT','추의 초기각을 원문에 반영했습니다. ▶로 다시 계산하세요.');
+  } catch(error) {
+    pushDiagnostic('E_EXPLORATION_PRESET',String(error.message),'error');renderAll();
+  }
+});
+els.canvas.addEventListener('pointercancel',()=>{initialConditionDrag=null;});
+
+function renderViewPolicy(project) {
+  // Preparing/rejected requests retain the last committed presentation, including
+  // side instances and their local hidden state. Never carry it across projects.
+  const frozenDisplay = workbenchHostExecutionState.pendingBogaeDisplay ?? workbenchHostExecutionState.rejectedBogaeDisplay;
+  const logical = currentLogicalPresentation();
+  const presentationFrame = logical ? {wasm_state:logical.value} : frozenDisplay?.projectId === state.projectId
+    ? frozenDisplay.frame : activeFrame();
+  const presentationRun=frozenDisplay?.projectId===state.projectId ? frozenDisplay.run : activeRun();
+  const retiredSpace3=!logical&&space3PrimaryProjection(presentationFrame?.wasm_state)&&!canShowSpace3Run(presentationRun);
+  const authored = authoredCompositionHost.render({projectId:logical ? `${state.projectId}:logical:${logical.generation}` : `${state.projectId}:${presentationRun?.run_id ?? "none"}`,
+    wasmState:retiredSpace3?null:presentationFrame?.wasm_state, list:els.sideViewList, stage:els.bogaeStage,
+    toolbar:document.querySelector('[data-testid="authored-view-controls"]'),canvas:els.canvas});
+  const sideChip=document.querySelector('[data-testid="authored-side-chip"]');
+  sideChip.hidden=!authored?.sideTotal;
+  sideChip.textContent=`곁 ${authored?.sideTotal??0}`;
+  sideChip.setAttribute('aria-expanded',String(Boolean(authored?.sideCount)));
+  els.viewRoleSummary.hidden=Boolean(authored);
+  if(retiredSpace3) {
+    for(const button of [els.viewPrimary,els.viewSide,els.viewOverlay,els.viewMagnifier])button.hidden=true;
+    els.viewRoleSummary.hidden=true;
+    document.querySelector('[data-testid="example-guide"]').textContent='';
+    return;
+  }
+  const entry=document.querySelector('[data-testid="bogae-entry"]');
+  const entryDetails=entry.closest('details');
+  const entryWasHidden=entryDetails.hidden;
+  const requiresEntry=Boolean(presentationFrame?.wasm_state?.bogae_projection?.candidates?.length>1
+    || state.diagnostics.some(row=>row.code==="E_BOGAE_SELECTION_REQUIRED"));
+  entryDetails.hidden=!(requiresEntry || entry.value.trim());
+  if (requiresEntry && entryWasHidden) entryDetails.open=true;
+  if(els.bogaeSourceAccess)els.bogaeSourceAccess.hidden=Boolean(authored);
+  const outputView = !authored && presentationFrame
+    ? selectCommittedOutputView(buildCommittedFrameCanonicalViewPayloads(presentationRun,presentationFrame),
+        presentationFrame,presentationRun?.source_hash) : null;
+  const textOnly = outputView?.family === 'console';
+  els.viewPrimary.closest('.view-roles').hidden=Boolean(textOnly);
+  if (textOnly) {
+    els.viewRoleSummary.hidden=true;
+    if(els.bogaeSourceAccess)els.bogaeSourceAccess.hidden=true;
+    els.bogaeStage.dataset.sideOpen='false';
+    els.sideViewList.innerHTML='';
+    document.querySelector('[data-testid="example-guide"]').textContent='';
+    return;
+  }
+  if (authored) {
+    for (const button of [els.viewSide,els.viewOverlay,els.viewMagnifier]) button.hidden=true;
+    els.viewPrimary.hidden=true;
+    if(els.bogaeSourceAccess)els.bogaeSourceAccess.hidden=true;
+    els.sideViewTitle.textContent=`열린 곁보기 ${authored.sideCount}`;
+    els.sideViewBody.textContent="원문이 선언한 곁보기입니다. 닫아도 관계와 화면 상태를 보존합니다.";
+    els.viewRoleSummary.textContent=`원문 관계 ${authored.relationCount}`;
+    document.querySelector('[data-testid="example-guide"]').textContent="원문 보개짜임 선언대로 표시합니다.";
+    return;
+  }
+  if (logical) {
+    for (const button of [els.viewPrimary,els.viewSide,els.viewOverlay,els.viewMagnifier]) button.hidden=true;
+    els.viewRoleSummary.hidden=true;
+    if(els.bogaeSourceAccess)els.bogaeSourceAccess.hidden=true;
+    document.querySelector('[data-testid="spatial-trail"]').hidden=true;
+    document.querySelector('[data-testid="example-guide"]').textContent='';
+    return;
+  }
+  const guides = {
+    line: "정적인 직선은 한 번 계산합니다. a와 b를 고쳐 다시 실행하고 기울기와 절편을 비교해 보세요.",
+    grid: "가로 10칸·세로 20칸입니다. 0.5초 재생으로 아래로 떨어져 바닥에 고정되는 모습을 관찰하세요. 일시정지 후 한 마디씩 진행하고 방향키로 움직일 수 있습니다. 완성된 테트리스 제품은 아닙니다.",
+    pendulum: "일시정지하고 겹을 켜면 수직 기준선과 현재 각도가 나타납니다. 곁에서는 같은 마디의 각도·각속도·에너지 기록을 비교합니다.",
+    projectile: "지나온 자리는 실행이 확정된 위치를 화면에서 연결한 기록이며 예측 궤도가 아닙니다. 겹은 현재 속도 벡터, 곁은 위치와 속도 기록입니다.",
+  };
+  // The fallback renderer kind is not an authored lesson identity. Imported
+  // and newly created projects must not inherit the built-in linear guide.
+  document.querySelector('[data-testid="example-guide"]').textContent = project.viewGrade === "output-only"
+    ? "" : project.viewGrade === "source-only" ? "DDN 원문을 편집한 뒤 ‘편집판 실행’을 선택하세요. 아래 편집판 결과에서 확인하고 필요할 때 저장하세요." : (guides[project.primaryView] ?? "");
+  document.querySelector('[data-testid="spatial-trail"]').hidden = project.primaryView !== "projectile";
+  const committedFrame = activeFrame();
+  state.viewWorkspace = reconcileViewWorkspace(state.viewWorkspace, project,
+    committedFrame ? { ...committedFrame, run_id: activeRun()?.run_id } : null);
+  const policy = project.viewPolicy ?? {};
+  const capabilities = viewRoleCapabilities(project, state.semanticViewPayload, state.semanticRenderModel);
+  const sideInstances = sideViewInstances(state.viewWorkspace);
+  const overlays = overlayViewInstances(state.viewWorkspace);
+  const selectedTarget = state.viewWorkspace.selected_target;
+  const primary = primaryViewInstance(state.viewWorkspace);
+  setViewActionState(els.viewPrimary, {
+    visible: true,
+    enabled: true,
+    active: state.viewWorkspace.active_view_instance_id === primary?.view_instance_id,
+  });
+  els.viewPrimary.textContent = "으뜸 1";
+  els.viewPrimary.title = String(policy.primary ?? "으뜸보기");
+  setViewActionState(els.viewSide, {
+    visible: capabilities.side.supported || sideInstances.some((instance) => instance.role === "side"),
+    enabled: capabilities.side.supported && capabilities.side.enabled,
+    reason: capabilities.side.reason,
+  });
+  els.viewSide.textContent = sideInstances.some((instance) => instance.role === "side") ? "곁보기 열림" : "곁보기 열기";
+  if (capabilities.side.supported) els.viewSide.title = String(policy.side ?? "확정된 관찰값");
+  setViewActionState(els.viewOverlay, {
+    visible: capabilities.overlay.supported || overlays.length > 0,
+    enabled: overlays.length > 0 || (capabilities.overlay.supported && capabilities.overlay.enabled),
+    reason: capabilities.overlay.reason,
+    active: overlays.length > 0,
+    pressed: overlays.length > 0,
+  });
+  els.viewOverlay.textContent = overlays.length ? "겹 끄기" : "겹 켜기";
+  if (capabilities.overlay.supported) els.viewOverlay.title = String(policy.overlay ?? "");
+  setViewActionState(els.viewMagnifier, {
+    visible: capabilities.magnifier.supported || sideInstances.some((instance) => instance.role === "magnifier"),
+    enabled: capabilities.magnifier.supported && capabilities.magnifier.enabled && Boolean(selectedTarget),
+    reason: selectedTarget ? capabilities.magnifier.reason : "으뜸보기에서 움직이는 대상을 먼저 선택하세요.",
+  });
+  els.bogaeStage.dataset.sideOpen = sideInstances.length ? "true" : "false";
+  els.bogaeStage.dataset.viewInstanceCount = String(state.viewWorkspace.instances.length);
+  els.bogaeStage.dataset.sideInstanceCount = String(sideInstances.length);
+  els.bogaeStage.dataset.overlayInstanceCount = String(overlays.length);
+  els.bogaeStage.dataset.selectedTarget = selectedTarget?.target_id ?? "";
+  els.sideViewTitle.textContent = `열린 곁보기 ${sideInstances.length}`;
+  els.sideViewBody.textContent = "";
+  const layoutText = state.mode === "ddn-main"
+    ? "원문 중심"
+    : state.mode === "bogae-main"
+      ? "보개 중심"
+      : "보개 전체";
+  els.layoutPolicy.textContent = layoutText;
+  els.viewRoleSummary.textContent = sideInstances.length || overlays.length
+    ? `곁보기 ${sideInstances.filter((instance) => instance.role === "side").length} · 겹보기 ${overlays.length} · 돋보기 ${sideInstances.filter((instance) => instance.role === "magnifier").length}` : "";
+  renderSideViewInstances(project, sideInstances);
+}
+
+function selectPrimaryCanvasTarget(event) {
+  if (els.canvas?.dataset.authoredBogaeStatus==='ready') return false;
+  const frame = activeFrame();
+  const model = state.semanticRenderModel;
+  const canvas = els.canvas;
+  if (!frame || model?.status !== "ready" || !canvas) return false;
+  const projection = model.canvas_projection ?? {};
+  const targetPoint = projection.canvas_bob ?? projection.canvas_current ?? null;
+  if (!targetPoint) {
+    state.viewWorkspace = selectViewTarget(state.viewWorkspace, null);
+    renderAll();
+    return false;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / Math.max(1, rect.width);
+  const scaleY = canvas.height / Math.max(1, rect.height);
+  const pointer = {
+    x: (event.clientX - rect.left) * scaleX,
+    y: (event.clientY - rect.top) * scaleY,
+  };
+  const distance = Math.hypot(pointer.x - targetPoint.x, pointer.y - targetPoint.y);
+  const threshold = 56 * Math.max(scaleX, scaleY);
+  if (distance > threshold) {
+    state.viewWorkspace = selectViewTarget(state.viewWorkspace, null);
+    renderAll();
+    return false;
+  }
+  const targetKind = model.family === "pendulum" ? "bob" : "current_point";
+  state.viewWorkspace = selectViewTarget(state.viewWorkspace, {
+    target_id: `${model.family}:${targetKind}:${frame.state_hash}`,
+    kind: "committed_renderer_current",
+    family: model.family,
+    run_id: activeRun()?.run_id ?? "",
+    frame_id: frame.frame_id,
+    madi: frame.madi,
+    state_hash: frame.state_hash,
+    canvas_point: { x: targetPoint.x, y: targetPoint.y },
+  });
+  renderAll();
+  return true;
+}
+
+function appendCommittedExactOutput(frame) {
+  const committed=frame?.wasm_state;
+  // Opaque rational resources must not be decoded/coerced in JavaScript.
+  // Show the existing committed Rust output text verbatim; this is display,
+  // never a numeric type, mathematical participation, or observation issuer.
+  const exact=Object.values(committed?.resources?.value_json ?? {}).some(value=>
+    value?.type==='rational_v1'&&value.version===1&&value.resource_value_tag==='10');
+  const display=committed?.output_display;
+  // Ordinary output remains visible when no observations were declared.
+  const noObservations=Number(els.semanticObservations.dataset.rowCount||0)===0;
+  const outputRows=(exact||noObservations)&&display?.schema==='ddn.output-display.v1'
+    &&display.world_state_hash===frame?.state_hash
+    ?extractObservationOutputLogFromState(committed).filter(row=>row.kind==='output'&&row.tick===frame.madi).slice(-4):[];
+  if (noObservations && outputRows.length) els.semanticObservations.innerHTML='';
+  const label=displayMessage('output',document.documentElement.dataset.displayLocale ?? 'ko').text;
+  els.semanticObservations.innerHTML+=outputRows.map(row=>`<span class="semantic-observation" data-committed-output="${escapeHtml(row.text)}" data-committed-madi="${frame.madi}" data-state-hash-participation="0"><strong data-committed-output-label>${escapeHtml(label)}</strong><span>${escapeHtml(row.text)}</span></span>`).join('');
+  els.semanticObservations.dataset.rowCount=String(Number(els.semanticObservations.dataset.rowCount||0)+outputRows.length);
+  appendCancelledOutput(els.semanticObservations, frame);
+}
+
+function renderSemanticObservations(project) {
+  if (!els.semanticObservations) return;
+  const logical=currentLogicalPresentation()?.value;
+  if (logical) {
+    const rows=Object.entries(logical.resources?.fixed64 ?? {});
+    els.semanticObservations.dataset.projectRunBound='false';
+    els.semanticObservations.dataset.traceSha256='';
+    els.semanticObservations.dataset.semanticPayloadHash='';
+    els.semanticObservations.dataset.rowCount=String(rows.length);
+    els.semanticObservations.dataset.committedStateHash=logical.state_hash ?? logical.frame?.state_hash ?? '';
+    els.semanticObservations.innerHTML=rows.map(([name,value])=>`<span class="semantic-observation" data-logical-resource-name="${escapeHtml(name)}"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(formatNumber(value))}</span></span>`).join('');
+    appendCommittedExactOutput(activeFrame());
+    return;
+  }
+  const runEvidence = localProjectRunEvidenceFromProject(project);
+  const activeRunValue = activeRun();
+  const activeFrameValue = activeFrame();
+  const suppliedRows=committedObservationRows(activeFrameValue);
+  if (suppliedRows.length) {
+    els.semanticObservations.dataset.projectRunBound='true';
+    els.semanticObservations.dataset.traceSha256=suppliedRows[0].source_trace_hash ?? '';
+    els.semanticObservations.dataset.semanticPayloadHash='';
+    els.semanticObservations.dataset.rowCount=String(suppliedRows.reduce((n,row)=>n+row.cells.length,0));
+    els.semanticObservations.dataset.committedStateHash=activeFrameValue.state_hash;
+    els.semanticObservations.innerHTML=suppliedRows.map(row=>row.cells.map((cell,index)=>{
+      const column=row.columns[index];
+      const display=observationCellDisplay(cell,column);
+      const text=typeof display==='string'?display:JSON.stringify(display);
+      return `<span class="semantic-observation" data-public-observation-source-ref="${escapeHtml(column.identity?.source_ref ?? '')}" data-project-observation-name="${escapeHtml(column.label ?? column.identity?.name ?? '')}" data-observation-status="${escapeHtml(cell.status)}"><strong>${escapeHtml(column.label ?? column.identity?.name ?? '')}</strong><span>${escapeHtml(text ?? '')} ${escapeHtml(column.unit ?? '')}</span></span>`;
+    }).join('')).join('');
+    appendCommittedExactOutput(activeFrameValue);
+    return;
+  }
+  const semanticPayload = state.semanticViewPayload ?? buildCommittedSemanticViewPayload({
+    project,
+    run: activeRunValue,
+    frame: activeFrameValue,
+    viewConfig: { primary_view: project.primaryView, role: "primary", mode: state.mode },
+    canonicalViewPayloads: buildCommittedFrameCanonicalViewPayloads(activeRunValue, activeFrameValue),
+    canonicalViewHistory: buildCommittedCanonicalViewHistory(activeRunValue, activeFrameValue, project.primaryView),
+  });
+  if (semanticPayload.ordered_observations.length) {
+    els.semanticObservations.dataset.projectRunBound = "true";
+    els.semanticObservations.dataset.traceSha256 = runEvidence?.trace_sha256 ?? semanticPayload.semantic_payload_hash;
+    els.semanticObservations.dataset.semanticPayloadHash = semanticPayload.semantic_payload_hash;
+    els.semanticObservations.dataset.rowCount = String(semanticPayload.ordered_observations.length);
+    els.semanticObservations.dataset.committedStateHash = semanticPayload.committed_frame?.state_hash ?? "";
+    els.semanticObservations.innerHTML = semanticPayload.ordered_observations.map((row) => {
+      const display = formatNumber(row.value ?? row.value_text);
+      return `<span class="semantic-observation" title="${escapeHtml(row.value_text)}" data-project-observation-id="${escapeHtml(row.observation_id)}" data-project-observation-name="${escapeHtml(row.name)}" data-project-observation-value="${escapeHtml(row.value_text)}" data-state-hash-participation="${row.state_hash_participation ? "1" : "0"}"><strong>${escapeHtml(row.name)}</strong><span>${escapeHtml(display)} ${escapeHtml(row.unit)}</span></span>`;
+    }).join("");
+    appendCommittedExactOutput(activeFrameValue);
+    if (project.lessonDisposition === "알파1 새 구현" && activeFrameValue?.wasm_state) {
+      // Presentation of existing committed DDN output rows only. This does not
+      // synthesize a canonical Table, world value, source lowering or library.
+      const rows = extractObservationOutputRowsFromState(activeFrameValue.wasm_state);
+      if (rows.length) {
+        const table = document.createElement("table");
+        table.setAttribute("data-testid", "lesson-output-table");
+        table.setAttribute("aria-label", uiMessage('work.view.outputTable'));
+        table.dataset.committedStateHash = activeFrameValue.state_hash;
+        table.innerHTML = `<caption>${escapeHtml(uiMessage('work.view.outputTable'))}</caption><thead><tr><th scope="col">${escapeHtml(uiMessage('work.view.observations'))}</th><th scope="col">${escapeHtml(uiMessage('work.view.value'))}</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escapeHtml(row.key)}</th><td>${escapeHtml(formatNumber(row.value))}</td></tr>`).join("")}</tbody>`;
+        els.semanticObservations.appendChild(table);
+      }
+    }
+    return;
+  }
+  els.semanticObservations.dataset.projectRunBound = "false";
+  els.semanticObservations.dataset.traceSha256 = "";
+  els.semanticObservations.dataset.semanticPayloadHash = "";
+  els.semanticObservations.dataset.rowCount = "0";
+  els.semanticObservations.dataset.committedStateHash = "";
+  els.semanticObservations.innerHTML = `<span class="semantic-observation" data-observation-status="awaiting-committed-frame"><strong>${escapeHtml(uiMessage('work.view.observations'))}</strong>${activeFrameValue ? `<span>${escapeHtml(uiMessage('work.view.none'))}</span>` : `<span data-awaiting-text="committed">${escapeHtml(uiMessage('work.view.awaiting'))}</span><span data-awaiting-text="temporary">${escapeHtml(uiMessage('work.view.temporaryResult'))}</span>`}</span>`;
+  appendCommittedExactOutput(activeFrameValue);
+}
+
+function renderRunMetadata(project) {
+  const source = activeRuntimeSourceText(project);
+  const run = activeRun();
+  const frame = activeFrame();
+  const runEvidence = localProjectRunEvidenceFromProject(project);
+  const sourceHash = `candidate:fnv1a32:${stableHash(`${project.id}\n${source}`)}`;
+  const activeSourceHash = currentVirtualProjectSourceHash(project) || `candidate:fnv1a32:${stableHash(source)}`;
+  const sourceDirty = Boolean(run && run.source_hash !== activeSourceHash);
+  // Display labels are derived from typed presentation inputs below; hashes stay unchanged.
+  const frameHash = frame?.state_hash ?? "-";
+  const executionState = runEvidence
+    ? "current_success"
+    : state.projectExecution?.failure
+      ? "current_failure"
+      : state.projectExecution?.previousSuccess
+        ? "previous_success"
+        : state.projectExecution?.importedRecord
+          ? "imported_record"
+          : "idle";
+  els.root.dataset.sourceDirty = sourceDirty ? "true" : "false";
+  els.root.dataset.projectRunBound = runEvidence ? "true" : "false";
+  els.root.dataset.projectExecutionState = executionState;
+  els.root.dataset.projectRunTraceSha256 = runEvidence?.trace_sha256 ?? "";
+  els.root.dataset.projectRunBoundedStateSha256 = runEvidence?.bounded_state_sha256 ?? "";
+  els.root.dataset.projectRunRuntimeStateHash = runEvidence?.runtime_state_hash ?? "";
+  els.root.dataset.projectRunLineageHash = runEvidence?.run_lineage?.lineage_hash ?? "";
+  els.root.dataset.projectRunRequestHash = runEvidence?.run_lineage?.run_request_hash ?? "";
+  els.root.dataset.projectRunCreatedRevision = runEvidence?.run_lineage?.created_revision ?? "";
+  els.root.dataset.projectRunOutputRows = runEvidence?.output_rows?.join("|") ?? "";
+  els.root.dataset.previousProjectRunLineageHash = state.projectExecution?.previousSuccess?.evidence?.run_lineage?.lineage_hash ?? "";
+  els.root.dataset.projectRunFailureSourceHash = state.projectExecution?.failure?.source_hash ?? "";
+  els.root.dataset.importedProjectRecordSourceHash = state.projectExecution?.importedRecord?.source_hash ?? "";
+  if (state.sourceReadinessRunBlocked) {
+    rememberRunStatus('readiness_blocked');
+    els.runHash.textContent = `source_hash: ${sourceHash}`;
+  } else if (runEvidence) {
+    rememberRunStatus('lifecycle');
+    els.runHash.textContent = runEvidence.bounded_state_sha256
+      ? `state_hash: ${runEvidence.runtime_state_hash || "-"} · bounded_state: ${runEvidence.bounded_state_sha256}`
+      : `state_hash: ${runEvidence.runtime_state_hash || frameHash}`;
+  } else if (state.projectExecution?.failure) {
+    const failure = state.projectExecution.failure;
+    rememberRunStatus('failure', failure.diagnostic?.code);
+    els.runHash.textContent = `failed_source: ${failure.source_hash || "-"}`;
+  } else if (state.projectExecution?.previousSuccess) {
+    const previous = state.projectExecution.previousSuccess;
+    rememberRunStatus('previous_success');
+    els.runHash.textContent = `previous_state_hash: ${previous.evidence?.runtime_state_hash || "-"}`;
+  } else if (state.projectExecution?.importedRecord) {
+    rememberRunStatus('imported_record');
+    els.runHash.textContent = `imported_source: ${state.projectExecution.importedRecord.source_hash || "-"}`;
+  } else {
+    rememberRunStatus(sourceDirty ? 'dirty_source' : 'lifecycle');
+    els.runHash.textContent = frameHash === "-" ? `source_hash: ${sourceHash}` : `state_hash: ${frameHash}`;
+  }
+  const logicalCommitted = currentLogicalPresentation()?.value;
+  renderCurrentMadi(logicalCommitted,frame?.madi);
+  els.runLineage.textContent = runEvidence
+    ? `project-run: ${runEvidence.frontdoor} · lineage ${String(runEvidence.run_lineage?.lineage_hash ?? "").slice(0, 24)} · revision ${runEvidence.run_lineage?.created_revision || "-"}`
+    : run
+      ? `run: ${run.run_id}${run.parent_run_id ? ` / parent ${run.parent_run_id}@${run.parent_madi}` : ""}`
+      : state.projectExecution?.previousSuccess
+        ? `previous-project-run: ${String(state.projectExecution.previousSuccess.evidence?.run_lineage?.lineage_hash ?? "").slice(0, 24)}`
+        : "run: -";
+  els.runArchiveStatus.textContent = run?.server_run_id
+    ? `보관 기록: ${run.server_run_id} · 확인 지점 ${run.server_checkpoint_count ?? 0} · ${run.server_final_status ?? "실행 중"}`
+    : runEvidence
+      ? `보관 기록: 현재 실행 · 출력 ${runEvidence.output_rows.length}줄 · 요청 ${String(runEvidence.run_lineage?.run_request_hash ?? "").slice(0, 24)}`
+      : `보관 기록: 서버 실행 ${state.runArchives.length}개`;
+  els.viewGradeLabel.textContent = project.files.length === 1
+    ? "원문 1개"
+    : `프로젝트 파일 ${project.files.length}개`;
+  els.viewStatus.textContent = "보기 변경은 계산 결과를 바꾸지 않습니다.";
+  const capabilityRole = state.capabilitySession?.role || state.serverProject.role || "";
+  const viewOnly = Boolean((state.serverProject.projectId || state.capabilitySession?.project_id) && capabilityRole === "view");
+  els.sourceEditor.readOnly = viewOnly || Boolean(run && state.cursorIndex >= 0 && state.cursorIndex < run.frames.length - 1);
+  if (!state.persistenceStatus) {
+    try {
+      const localSnapshot = loadLocalFallbackSnapshot(project.id);
+      if (localSnapshot) {
+        state.persistenceStatus = {
+          schema: "seamgrim.workbench.persistence_status.v1",
+          mode: "local_fallback",
+          server_saved: false,
+          local_saved: true,
+          user_label: `이 기기에만 임시 저장 ${localSnapshot.canonical_hash}`,
+          snapshot: localSnapshot,
+        };
+      }
+    } catch (_) {
+      state.persistenceStatus = null;
+    }
+  }
+  renderPersistenceFeedback();
+}
+
+function renderPersistenceFeedback(presentation = null) {
+  const saving = state.persistenceOperation?.phase === "saving";
+  const saveButton = document.querySelector("[data-testid='project-save']");
+  // Keep focus on the admitted input control: disabling it can emit focusout
+  // and change the logical input snapshot while a save is frozen.
+  if (saveButton) {
+    saveButton.dataset.disabledReason = saving ? "persistence_in_flight" : saveButton.disabled ? "view_write_forbidden" : "";
+    saveButton.setAttribute("aria-busy", String(saving));
+    saveButton.setAttribute("aria-disabled", String(saving || saveButton.disabled));
+  }
+  lastPersistenceFeedback = Object.freeze({phase:presentation?.phase ?? state.persistenceOperation?.phase ?? '',
+    outcome:state.persistenceOperation?.outcome ?? '',statusMode:state.persistenceStatus?.mode ?? '',
+    original:saving?'':presentation?.original ?? describePersistenceStatus(state.persistenceStatus)});
+  paintPersistenceFeedback();
+}
+
+function renderDiagnostics() {
+  if (!els.diagnostics) return;
+  const locale = document.documentElement?.dataset.displayLocale === 'ja' ? 'ja' : 'ko';
+  const errorCount = state.diagnostics.filter((diag) => diag.severity === "error").length;
+  const labels = diagnosticSummary(locale, state.diagnostics.length, errorCount);
+  if (els.projectVerificationOpen) {
+    els.projectVerificationOpen.textContent = labels.label;
+    els.projectVerificationOpen.dataset.hasErrors = errorCount ? "true" : "false";
+    els.projectVerificationOpen.setAttribute("aria-label", labels.aria);
+  }
+  els.diagnostics.innerHTML = "";
+  const names = state.sourceReadiness?.new_world_names;
+  if (state.sourceReadiness?.ready && !state.sourceReadiness.stale && Array.isArray(names)) {
+    const row = document.createElement("li");
+    row.textContent = '새 세계 이름 · ' + (names.length ? names.join(", ") : "없음");
+    els.diagnostics.appendChild(row);
+  }
+  const readinessDiagnostic = state.sourceReadiness?.diagnostics?.[0] ?? null;
+  if (!readinessDiagnostic && !state.diagnostics.length) {
+    const row = document.createElement("li");
+    row.textContent = labels.empty;
+    els.diagnostics.appendChild(row);
+    return;
+  }
+  if (readinessDiagnostic) {
+    const row = document.createElement("li");
+    row.dataset.severity = readinessDiagnostic.severity;
+    row.dataset.diagnosticCode = readinessDiagnostic.code;
+    const message = document.createElement("span");
+    appendDiagnosticPresentation(message, readinessDiagnostic,
+      `${readinessDiagnostic.code}: ${readinessDiagnostic.message} `, locale);
+    row.append(message);
+    const candidate = getSourceReadinessCandidate();
+    if (candidate && readinessDiagnostic.fix_it) {
+      const fixButton = document.createElement("button");
+      fixButton.type = "button";
+      fixButton.className = "project-graph-diagnostic";
+      fixButton.dataset.testid = "source-readiness-fixit";
+      fixButton.textContent = "콜론 제거하기";
+      fixButton.disabled = sourceReadinessViewOnly();
+      fixButton.dataset.disabledReason = fixButton.disabled ? "view_only" : "";
+      fixButton.addEventListener("click", () => applySourceReadinessFixIt(candidate));
+      row.append(fixButton);
+    }
+    els.diagnostics.appendChild(row);
+  }
+  [...state.diagnostics].sort((a, b) => Number(b.severity === "error") - Number(a.severity === "error")).forEach((diag) => {
+    const row = document.createElement("li");
+    row.dataset.severity = diag.severity;
+    const original = diag.message.includes(diag.code) || ["E_PROJECT_RUN_FAILED", "E_WASM_STEP_FAILED"].includes(diag.code)
+      ? diag.message : `${diag.code}: ${diag.message}`;
+    appendDiagnosticPresentation(row, diag, original, locale);
+    els.diagnostics.appendChild(row);
+  });
+}
+
+  document.addEventListener?.('ddn-display-locale-change', () => {
+    renderDiagnostics();paintRunStatus();paintPersistenceFeedback();
+    const label=displayMessage('output',document.documentElement.dataset.displayLocale ?? 'ko').text;
+    els.semanticObservations?.querySelectorAll('[data-committed-output-label]').forEach(node=>{node.textContent=label;});
+  });
+  return { renderMode, buildViewInstanceSemanticPayload, setViewActionState, renderSideViewInstances, initialDragPoint, renderViewPolicy, selectPrimaryCanvasTarget, renderSemanticObservations, renderRunMetadata, renderPersistenceFeedback, renderDiagnostics };
+}

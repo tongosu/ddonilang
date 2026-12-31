@@ -212,7 +212,7 @@ impl World {
     pub(crate) fn sentences(&self, snippet: &str) -> Vec<(Span, bool)> {
         let source = format!("{}\n{snippet}\n", self.definitions);
         let start = self.definitions.len() + 1;
-        let Ok(program) = ddonirang_lang::parse_v25(&source, &self.path) else { return Vec::new(); };
+        let Ok(program) = ddonirang_lang::parse_v25_help_example(&source, &self.path, start) else { return Vec::new(); };
         program.root_stmts.iter().map(|statement| (stmt_span(statement), matches!(statement,
             Stmt::Expr { expr, .. } if matches!(&expr.kind, ExprKind::Infix { op, .. }
                 if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "=:=")))))
@@ -329,6 +329,12 @@ mod tests {
         let mut checked = check_help(&source, "help.ddn").unwrap_or_else(|error| panic!("{source}\n{error}"));
         assert_eq!(checked.len(), 1);
         checked.remove(0)
+    }
+
+    #[test]
+    fn help_comparisons_do_not_allow_discarded_values_in_ordinary_source() {
+        assert!(ddonirang_lang::parse_v25("3 == 3.", "ordinary.ddn").is_err());
+        assert!(matches!(check("예 { 3 == 3. 4. }.").example, Some(ExampleOutcome::Fails(_))));
     }
 
     #[test]

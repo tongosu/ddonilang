@@ -178,6 +178,10 @@ struct StaticDiagnostic {
     end: usize,
 }
 
+pub(crate) fn arithmetic_type_message(op: &str, left: &StaticType, right: &StaticType) -> String {
+    format!("연산자 {op}의 피연산자 형식이 맞지 않습니다: {} {op} {}", left.label(), right.label())
+}
+
 fn static_error(code: &'static str, message: impl Into<String>, expr: &Expr) -> StaticDiagnostic {
     StaticDiagnostic {
         code,
@@ -360,9 +364,18 @@ fn infer_expr(
                     && !call_results.inner_names.contains_key(name)).then_some(StaticType::Unknown))
                 .ok_or_else(|| {
                     if let Some(form) = call_results.program.and_then(|program| explicit_niladic_form(program, name)) {
+                        if call_results.program.is_some_and(|program| {
+                            program.origin.source.trim_start_matches('\u{feff}').lines().next() == Some("#!日本語")
+                        }) {
+                            return static_error(
+                                "E_CHECK_NILADIC_CALL_REQUIRED",
+                                format!("「{name}」は値ではありません。手続きを呼ぶには「() {name}.」と書いてください。"),
+                                expr,
+                            );
+                        }
                         return static_error(
                             "E_CHECK_NILADIC_CALL_REQUIRED",
-                            format!("'{name}'은 값 자리가 아닙니다. 무인자 호출은 '{form}'처럼 명시하세요."),
+                            format!("'{name}'은 값 자리가 아닙니다. 받을 값이 없는 일을 부를 때는 '{form}'처럼 명시하세요."),
                             expr,
                         );
                     }
@@ -370,6 +383,7 @@ fn infer_expr(
                         "E_CHECK_UNKNOWN_NAME",
                         match call_results.inner_names.get(name) {
                             Some(place) => format!("정의되지 않은 이름입니다: {name} ({})", crate::branch_names::advice(*place)),
+                            None if name == "그침" => "정의되지 않은 이름입니다: 그침 (되풀이를 끝내는 말은 멈추기로 바뀌었습니다. 되풀이 안에서 `멈추기.`를 쓰세요.)".to_owned(),
                             None => format!("정의되지 않은 이름입니다: {name}"),
                         },
                         expr,
@@ -389,15 +403,24 @@ fn infer_expr(
         ExprKind::Infix { left, op, right } => {
             let left_type = infer_expr(left, symbols, call_results, unknown_names_allowed)?;
             let right_type = infer_expr(right, symbols, call_results, unknown_names_allowed)?;
+            // The coarse source check cannot settle the per-position numeric
+            // owners. Leave those and the tuple-pair diagnostic to vector_scale.
+            if op == "*" && call_results.program.is_some_and(|program|
+                program.source_epoch == ddonirang_lang::SourceEpoch::V25)
+            {
+                match (&left_type, &right_type) {
+                    (StaticType::Tuple(_), StaticType::Tuple(_)) => return Ok(StaticType::Unknown),
+                    (StaticType::Tuple(_), StaticType::Number | StaticType::Unknown) => return Ok(left_type),
+                    (StaticType::Number | StaticType::Unknown, StaticType::Tuple(_)) => return Ok(right_type),
+                    _ => {}
+                }
+            }
             use ddonirang_lang::source_types::InfixTypeMismatch::*;
             infix_result(&left_type, op, &right_type).map_err(|mismatch| {
                 let (message, location) = match mismatch {
                     LogicalLeft => (format!("{op}의 피연산자는 참거짓이어야 합니다: {}", left_type.label()), &**left),
                     LogicalRight => (format!("{op}의 피연산자는 참거짓이어야 합니다: {}", right_type.label()), &**right),
-                    Arithmetic => (format!(
-                        "연산자 {op}의 피연산자 형식이 맞지 않습니다: {} {op} {}",
-                        left_type.label(), right_type.label()
-                    ), expr),
+                    Arithmetic => (arithmetic_type_message(op, &left_type, &right_type), expr),
                 };
                 static_error("E_CHECK_TYPE_MISMATCH", message, location)
             })
@@ -797,6 +820,9 @@ fn validate_root_statements(
                 }
             }
             Stmt::Expr { expr, .. }
+                if call_results.program.is_some_and(|p| p.source_epoch == ddonirang_lang::SourceEpoch::V25)
+                    && expr.is_work_end_request() => {}
+            Stmt::Expr { expr, .. }
             | Stmt::Show { expr, .. }
             | Stmt::Inspect { expr, .. }
             | Stmt::Return { value: expr, .. } => {
@@ -1168,20 +1194,20 @@ fn reject_nested_hooks(source: &str, statements: &[Stmt], around: Option<&Around
         };
         if let (Some((head, span)), Some(around)) = (&hook, around) {
             let (outer, way) = match around {
-                Around::Branch(word) => (word, format!("훅을 밖에 두고 조건을 그 안에 적으세요: `{head} {{ (조건)이면 {{ … }}. }}.`")),
+                Around::Branch(word) => (word, format!("때를 정한 일을 밖에 두고 조건을 그 안에 적으세요: `{head} {{ (조건)이면 {{ … }}. }}.`")),
                 Around::Arms(word) => {
                     // The example ends as the author's own branch does.
                     let tail = ["해보고 안되면", "해보고", "바탕으로"].into_iter()
                         .find(|tail| word.contains(tail)).unwrap_or("에 따라");
-                    (word, format!("훅을 밖에 두고 갈래를 그 안에 적으세요: `{head} {{ … {tail} {{ … }}. }}.`"))
+                    (word, format!("때를 정한 일을 밖에 두고 갈래를 그 안에 적으세요: `{head} {{ … {tail} {{ … }}. }}.`"))
                 }
-                Around::Loop(word) => (word, format!("훅을 밖에 두고 되풀이를 그 안에 적으세요: `{head} {{ (번) 1..=3에 대해 {{ … }}. }}.`")),
-                Around::Hook(word) => (word, "두 훅을 나란히 적으세요. 바깥 훅이 도는 때에만 할 일이면 안쪽 훅의 머리를 빼고 그 일만 적으세요".to_string()),
-                Around::Other(word) => (word, "훅을 그 밖으로 옮겨 적으세요".to_string()),
+                Around::Loop(word) => (word, format!("때를 정한 일을 밖에 두고 되풀이를 그 안에 적으세요: `{head} {{ (번) 1..=3에 대해 {{ … }}. }}.`")),
+                Around::Hook(word) => (word, "두 일을 나란히 적으세요. 바깥 일이 도는 때에만 할 일이면 안쪽에서 때를 적은 말을 빼고 그 일만 적으세요".to_string()),
+                Around::Other(word) => (word, "때를 정한 일을 그 밖으로 옮겨 적으세요".to_string()),
             };
             return Err(StaticDiagnostic {
                 code: "E_HOOK_NESTED",
-                message: format!("`{outer}` 안에 `{head}` 훅이 있습니다. 훅은 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에만 적습니다. {way}"),
+                message: format!("`{outer}` 안에 `{head}`로 시작하는 일이 있습니다. 때를 정한 일은 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에만 적습니다. {way}"),
                 start: span.start,
                 end: span.end,
             });
@@ -1362,6 +1388,36 @@ pub(crate) fn existing_static_rejection_diagnostic(program:&CanonProgram,path:&s
     // Invalid coordinates must remove only the location, never the rejection.
     // The checker remains the sole producer of code/message/span facts.
     let span=static_span_in_original_source(program,source,error.start,error.end);
+    let diagnostic = render_static_diagnostic(error, path, source, span);
+    // Only the caller's own source can be checked again in its spaced form.
+    Some(match original_source {
+        Some(source) if program.source_epoch==ddonirang_lang::SourceEpoch::V25 =>
+            crate::attached_call_hint::explain(diagnostic,source,path),
+        _ => diagnostic,
+    })
+}
+
+pub(crate) fn authored_static_rejection(
+    program: &DdnProgram, path: &str, source: &str,
+) -> Option<crate::preprocess::ExecutionDiagnostic> {
+    let canonical = program.canonical_program();
+    let error = validate_minimal_root_program(canonical).err()?;
+    let span = ddonirang_lang::Span::new(error.start, error.end);
+    if let Some((original_path, original, text)) = program.embedded_original_site(span) {
+        return Some(render_static_diagnostic(
+            error, &original_path, text, Some((original.start, original.end)),
+        ));
+    }
+    let span = static_span_in_original_source(canonical, source, error.start, error.end);
+    let diagnostic = render_static_diagnostic(error, path, source, span);
+    Some(if canonical.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+        crate::attached_call_hint::explain(diagnostic, source, path)
+    } else { diagnostic })
+}
+
+fn render_static_diagnostic(
+    error: StaticDiagnostic, path: &str, source: &str, span: Option<(usize, usize)>,
+) -> crate::preprocess::ExecutionDiagnostic {
     let message=if let Some((start,_))=span {
         let prefix=&source[..start];
         let line=prefix.bytes().filter(|byte|*byte==b'\n').count()+1;
@@ -1374,12 +1430,7 @@ pub(crate) fn existing_static_rejection_diagnostic(program:&CanonProgram,path:&s
         code:error.code,message,source_path:path.into(),span,phase:"source_type_check",
         cause:None,offending_field:None,expected:None,actual:None,
     };
-    // Only the caller's own source can be checked again in its spaced form.
-    Some(match original_source {
-        Some(source) if program.source_epoch==ddonirang_lang::SourceEpoch::V25 =>
-            crate::attached_call_hint::explain(diagnostic,source,path),
-        _ => diagnostic,
-    })
+    diagnostic
 }
 
 /// The last check before execution, for a caller that needs no message.
@@ -1449,6 +1500,9 @@ pub struct SourceAnalysisSnapshot {
     /// Read-only parsed-source fact; absence means unknown, never proved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_source_present: Option<bool>,
+    /// Names found in the source, independent of whether their values are ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_world_names: Option<Vec<String>>,
 }
 
 fn parsed_proof_source_present(program: &CanonProgram) -> bool {
@@ -1710,7 +1764,7 @@ pub fn analyze_source(request: SourceAnalysisRequest) -> SourceAnalysisSnapshot 
                     analysis_generation: request.analysis_generation,
                     source_profile_identity: request.source_profile_identity,
                     outcome: "UNSUPPORTED",
-                    proof_source_present: None,
+                    proof_source_present: None, new_world_names: None,
                     diagnostics: vec![SourceAnalysisDiagnostic {
                         code: error.code.to_string(),
                         severity: "error",
@@ -1753,7 +1807,7 @@ fn analyze_model_source(request: SourceAnalysisRequest, revision: String) -> Sou
     let outcome = if diagnostics.iter().any(|item| item.severity == "error") { "REJECTED" } else { "ACCEPTED" };
     SourceAnalysisSnapshot { schema: SOURCE_ANALYSIS_SNAPSHOT_SCHEMA, source_revision_identity: revision,
         analysis_generation: request.analysis_generation, source_profile_identity: request.source_profile_identity,
-        proof_source_present: if outcome == "ACCEPTED" { Some(false) } else { None }, outcome, diagnostics }
+        new_world_names: None, proof_source_present: if outcome == "ACCEPTED" { Some(false) } else { None }, outcome, diagnostics }
 }
 
 /// Compilation-local facts stay bound to the actual supplied context. The
@@ -1849,7 +1903,7 @@ fn finish_source_analysis_diagnostic(request:SourceAnalysisRequest,revision:Stri
             diagnostic_identity:None,repair_proposal:None});
         SourceAnalysisSnapshot {schema:SOURCE_ANALYSIS_SNAPSHOT_SCHEMA,
             source_revision_identity:revision,analysis_generation:request.analysis_generation,
-            source_profile_identity:request.source_profile_identity,outcome:"REJECTED",proof_source_present:None,
+            source_profile_identity:request.source_profile_identity,outcome:"REJECTED",proof_source_present:None,new_world_names:None,
             diagnostics}
     } else {
         finish_source_analysis(request,revision,Err(error.message))
@@ -1909,6 +1963,9 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
                 analysis_generation: request.analysis_generation,
                 source_profile_identity: request.source_profile_identity,
                 outcome,
+                new_world_names: (outcome == "ACCEPTED"
+                    && program.canonical_program().source_epoch == ddonirang_lang::SourceEpoch::V25)
+                    .then(|| crate::branch_names::new_world_names(program.canonical_program())),
                 proof_source_present: Some(parsed_proof_source_present(program.canonical_program())),
                 diagnostics,
             }
@@ -1926,7 +1983,7 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
             analysis_generation: request.analysis_generation,
             source_profile_identity: request.source_profile_identity,
             outcome: if code == "E_MULTILANG_CONTEXT_REQUIRED" { "UNSUPPORTED" } else { "REJECTED" },
-            proof_source_present: None,
+            proof_source_present: None, new_world_names: None,
             diagnostics: spans.into_iter().map(|span|SourceAnalysisDiagnostic {
                 code: code.clone(),
                 severity: "error",
@@ -2115,6 +2172,16 @@ mod tests {
             analysis_generation: generation,
             source_profile_identity: profile.to_string(),
         }
+    }
+
+    #[test]
+    fn check_lists_world_places_once_without_locals_or_implicit_start() {
+        let source = "채비 { 물:바른수 := 0. }. 잠깐 := 1. (매마디)마다 { 물 <- 물 + 1. }.";
+        let snapshot = analyze_source(request(source, 1, P1A_V1_CORE_PROFILE));
+        assert_eq!(snapshot.outcome, "ACCEPTED");
+        assert_eq!(snapshot.new_world_names.unwrap(), ["물"]);
+        let bad = analyze_source(request("물 보여주기.", 2, P1A_V1_CORE_PROFILE));
+        assert!(bad.new_world_names.is_none());
     }
 
     #[test]
@@ -2396,6 +2463,42 @@ mod tests {
                 "{source}: {:?}",
                 snapshot.diagnostics
             );
+        }
+    }
+
+    #[test]
+    fn recovery_shadow_is_reported_once_at_the_recovery_word() {
+        let source = "까닭 := \"바깥\".\n(금액:바른수) 사기:(바른수,글)맺음:셈씨 := {\n    (금액 < 5)이면 { 사기 <- (바른수,글)맺음.$안됨(까닭=\"모자라요\"). } 아니면 { 사기 <- (바른수,글)맺음.$잘됨(값=금액 - 5). }.\n}.\n(3) 사기 안되면 { 까닭 보여주기. }.";
+        for (text, expected) in [(source, 1), (source.split_once('\n').unwrap().1, 0)] {
+            let result = analyze_source(request(text, 1, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+            assert_eq!(result.outcome, "ACCEPTED");
+            let warnings: Vec<_> = result.diagnostics.iter()
+                .filter(|d| d.code == "W_RECOVERY_CAUSE_SHADOW").collect();
+            assert_eq!(warnings.len(), expected);
+            for warning in warnings {
+                let span = warning.span.as_ref().unwrap();
+                assert_eq!(&text[span.start..span.end], "안되면");
+                assert_eq!(warning.severity, "warning");
+            }
+        }
+    }
+
+    #[test]
+    fn bare_range_warns_at_its_end_marker_but_adjustment_and_steps_do_not() {
+        let source = "(ㄱ) 0..3에 대해 { ㄱ 보여주기. }.";
+        let result = analyze_source(request(source, 1, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        let warning = result.diagnostics.iter().find(|d| d.code == "W_RANGE_END_MARK").unwrap();
+        let span = warning.span.as_ref().unwrap();
+        assert_eq!(&source[span.start..span.end], "..");
+        for source in [
+            "(ㄱ) 0..<3에 대해 { ㄱ 보여주기. }.",
+            "(ㄱ) 0..=3에 대해 { ㄱ 보여주기. }.",
+            "(ㄱ) 0..1..=3에 대해 { ㄱ 보여주기. }.",
+            "채비 { 물 := (1) 매김 { 범위: 0..3. 간격: 1. }. }. 물 보여주기.",
+        ] {
+            let result = analyze_source(request(source, 1, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+            assert_eq!(result.outcome, "ACCEPTED", "{source}");
+            assert!(!result.diagnostics.iter().any(|d| d.code == "W_RANGE_END_MARK"));
         }
     }
 

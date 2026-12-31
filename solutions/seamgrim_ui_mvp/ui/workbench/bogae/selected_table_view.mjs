@@ -1,1 +1,673 @@
-var ke=Object.defineProperty;var a=(n,l)=>ke(n,"name",{value:l,configurable:!0});import{readXyPointLinks as fe,pickXyPointLinks as _e}from"./xy/xy_point_links.mjs";const TABLE_TEXT=new Map([["\uAC70\uBD80\uB41C \uAD00\uCE21",["Rejected value","\u62D2\u5426\u3055\u308C\u305F\u5024"]],["\uACB9\uCE5C \uADF8\uB798\uD504 \uC810\uC758 \uAD00\uCE21\uD589 \uC120\uD0DD",["Choose a row for overlapping graph points","\u91CD\u306A\u3063\u305F\u30B0\u30E9\u30D5\u306E\u70B9\u306E\u884C\u3092\u9078\u3076"]],["\uACE0\uC815 ",["fixed ","\u56FA\u5B9A "]],["\uACF5\uAC1C \uAD00\uCE21 \uAE30\uD68C\uAC00 \uC5C6\uC5C8\uC2B5\uB2C8\uB2E4. \u00B7 no_opportunity",["There was no chance to output a value. \u00B7 no_opportunity","\u5024\u3092\u51FA\u3059\u6A5F\u4F1A\u304C\u3042\u308A\u307E\u305B\u3093\u3067\u3057\u305F\u3002 \u00B7 no_opportunity"]],["\uACF5\uAE09 \uC6D0\uBB38",["Original data","\u5143\u306E\u30C7\u30FC\u30BF"]],["\uACF5\uAE09\uB41C \uAD00\uACC4 \uC6D0\uBB38\uACFC \uCD9C\uCC98",["Original relation data and origin","\u95A2\u4FC2\u306E\u5143\u30C7\u30FC\u30BF\u3068\u51FA\u3069\u3053\u308D"]],["\uACF5\uAE09\uB41C \uC140 \uC6D0\uBB38",["Original cell data","\u30BB\u30EB\u306E\u5143\u30C7\u30FC\u30BF"]],["\uACF5\uAE09\uB41C \uC2E4\uD589 \uC2E4\uD328",["Reported run failure","\u5831\u544A\u3055\u308C\u305F\u5B9F\u884C\u306E\u5931\u6557"]],["\uACF5\uAE09\uB41C \uC5F4 \uC815\uBCF4",["Column details","\u5217\u306E\u60C5\u5831"]],["\uACF5\uAE09\uB41C \uC694\uC18C \uC6D0\uBB38",["Original element data","\u8981\u7D20\u306E\u5143\u30C7\u30FC\u30BF"]],["\uACF5\uAE09\uB41C \uC7A5\uBA74 \uC124\uC815\uACFC \uCD9C\uCC98",["Picture settings and origin","\u7D75\u306E\u8A2D\u5B9A\u3068\u51FA\u3069\u3053\u308D"]],["\uACF5\uAE09\uB41C \uC7A5\uBA74 \uC88C\uD45C\uC640 \uBAA8\uC591\uC785\uB2C8\uB2E4.",["These are the positions and shapes in the picture.","\u7D75\u306E\u4E2D\u306E\u4F4D\u7F6E\u3068\u5F62\u3067\u3059\u3002"]],["\uACF5\uAE09\uB41C \uC9C4\uB2E8",["Reported problem","\u5831\u544A\u3055\u308C\u305F\u554F\u984C"]],["\uACF5\uAE09\uB41C \uD45C \uAD00\uCE21",["Values in the table","\u8868\u306E\u5024"]],["\uACF5\uAE09\uB41C \uD45C \uAD00\uCE21\uC744 \uC77D\uC5C8\uC2B5\uB2C8\uB2E4.",["The table values were read.","\u8868\u306E\u5024\u3092\u8AAD\u307F\u8FBC\u307F\u307E\u3057\u305F\u3002"]],["\uACF5\uAE09\uB41C \uD45C\uC5D0 \uD45C\uC2DC\uD560 \uD589\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.",["This table has no rows to show.","\u3053\u306E\u8868\u306B\u306F\u8868\u793A\u3059\u308B\u884C\u304C\u3042\u308A\u307E\u305B\u3093\u3002"]],["\uACF5\uAE09\uB41C \uD45C\uC758 \uC5F4\u00B7\uD589\u00B7\uC140 \uAD6C\uC870\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.",["The columns, rows and cells of this table cannot be shown.","\u3053\u306E\u8868\u306E\u5217\u30FB\u884C\u30FB\u30BB\u30EB\u3092\u8868\u793A\u3067\u304D\u307E\u305B\u3093\u3002"]],["\uACF5\uAE09\uB41C \uD589 \uCD9C\uCC98",["Row origin","\u884C\u306E\u51FA\u3069\u3053\u308D"]],["\uACF5\uD1B5 \uC2DC\uAC04",["shared time","\u5171\u901A\u306E\u6642\u9593"]],["\uAD00\uACC4 \uC790\uB8CC \uAD6C\uC870\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.",["The relation data cannot be shown.","\u95A2\u4FC2\u306E\u30C7\u30FC\u30BF\u3092\u8868\u793A\u3067\u304D\u307E\u305B\u3093\u3002"]],["\uAD00\uACC4 \uC790\uB8CC",["Relation data","\u95A2\u4FC2\u306E\u30C7\u30FC\u30BF"]],["\uAD00\uCE21 \uD589",["Row","\u884C"]],["\uADF8\uB798\uD504 \uC810 \uC120\uD0DD\uC73C\uB85C \uB3CC\uC544\uAC00\uAE30",["Back to choosing a graph point","\u30B0\u30E9\u30D5\u306E\u70B9\u306E\u9078\u629E\u306B\u623B\u308B"]],["\uAE00",["Text","\u6587\u5B57"]],["\uAE30\uBCF8 \uBCF4\uAE30 \uD45C \uAD00\uCE21",["Table values in the main view","\u57FA\u672C\u306E\u8868\u793A\u306E\u8868\u306E\u5024"]],["\uAE30\uBCF8 \uBCF4\uAE30",["Main view","\u57FA\u672C\u306E\u8868\u793A"]],["\uAF2D\uC9D3\uC810",["corners","\u9802\u70B9"]],["\uB2E4\uAC01\uD615",["Polygon","\u591A\u89D2\u5F62"]],["\uB2E8\uC704: \uBBF8\uD45C\uAE30",["Unit: not written","\u5358\u4F4D: \u8A18\u8F09\u306A\u3057"]],["\uB9C8\uB514",["step","\u30B9\u30C6\u30C3\u30D7"]],["\uBBF8\uACF5\uAE09",["not given","\u306A\u3057"]],["\uBBF8\uD45C\uAE30",["not written","\u8A18\u8F09\u306A\u3057"]],["\uBCF4\uAE30\u00B7\uD45C \uC6D0\uC790\uB8CC\uC640 \uCD9C\uCC98",["Original view and table data, and origin","\u8868\u793A\u3068\u8868\u306E\u5143\u30C7\u30FC\u30BF\u3068\u51FA\u3069\u3053\u308D"]],["\uBCF4\uAE30\uBCC4 \uACF5\uAE09 \uC0C1\uD0DC\uC640 \uD45C\uB97C \uD655\uC778\uD558\uC138\uC694.",["Check the state and table of each view.","\u8868\u793A\u3054\u3068\u306E\u72B6\u614B\u3068\u8868\u3092\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044\u3002"]],["\uC120\uBD84",["Line segment","\u7DDA\u5206"]],["\uC22B\uC790\uB294 \uD654\uBA74 \uBC30\uCE58\uC758 \uADFC\uC0AC\uC785\uB2C8\uB2E4. \uAC01 \uD589\uC5D0\uC11C \uC815\uD655\uD55C \uACF5\uAE09 \uC6D0\uBB38\uC744 \uD655\uC778\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.",["These numbers are rounded for the screen. Each row has the exact original data.","\u6570\u5B57\u306F\u753B\u9762\u7528\u306E\u304A\u3088\u305D\u306E\u5024\u3067\u3059\u3002\u6B63\u78BA\u306A\u5143\u30C7\u30FC\u30BF\u306F\u5404\u884C\u3067\u78BA\u304B\u3081\u3089\u308C\u307E\u3059\u3002"]],["\uC2E4\uD589 \uC2E4\uD328\uAC00 \uACF5\uAE09\uB410\uC2B5\uB2C8\uB2E4. \u00B7 run_failed",["The run failed. \u00B7 run_failed","\u5B9F\u884C\u306B\u5931\u6557\u3057\u307E\u3057\u305F\u3002 \u00B7 run_failed"]],["\uC694\uC18C",["elements","\u8981\u7D20"]],["\uC6D0",["Circle","\u5186"]],["\uC774 \uAD00\uACC4\uC758 \uBCF4\uAE30\uAC00 \uC544\uC9C1 \uACF5\uAE09\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED",["There is no view for this relation yet. \u00B7 NOT_PRODUCED","\u3053\u306E\u95A2\u4FC2\u306E\u8868\u793A\u306F\u307E\u3060\u3042\u308A\u307E\u305B\u3093\u3002 \u00B7 NOT_PRODUCED"]],["\uC774 \uAE30\uBCF8 \uBCF4\uAE30\uC758 \uD45C\uC5D0 \uD45C\uC2DC\uD560 \uACF5\uAE09 \uD45C\uBCF8\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.",["The main view's table has no values to show.","\u57FA\u672C\u306E\u8868\u793A\u306E\u8868\u306B\u306F\u8868\u793A\u3059\u308B\u5024\u304C\u3042\u308A\u307E\u305B\u3093\u3002"]],["\uC774 \uBCF4\uAE30\uAC00 \uC544\uC9C1 \uACF5\uAE09\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED",["This view is not ready yet. \u00B7 NOT_PRODUCED","\u3053\u306E\u8868\u793A\u306F\u307E\u3060\u3042\u308A\u307E\u305B\u3093\u3002 \u00B7 NOT_PRODUCED"]],["\uC774 \uBCF4\uAE30\uC758 \uAD00\uCE21\uD45C\uB294 \uBBF8\uACF5\uAE09\uC785\uB2C8\uB2E4. \uC7A5\uBA74 \uC88C\uD45C\uB294 \uBCC4\uB3C4\uB85C \uD655\uC778\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED",["This view has no table. You can check the picture positions separately. \u00B7 NOT_PRODUCED","\u3053\u306E\u8868\u793A\u306B\u306F\u8868\u304C\u3042\u308A\u307E\u305B\u3093\u3002\u7D75\u306E\u4E2D\u306E\u4F4D\u7F6E\u306F\u5225\u306B\u78BA\u304B\u3081\u3089\u308C\u307E\u3059\u3002 \u00B7 NOT_PRODUCED"]],["\uC774 \uBCF4\uAE30\uC758 \uD45C\uAC00 \uC544\uC9C1 \uACF5\uAE09\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED",["This view has no table yet. \u00B7 NOT_PRODUCED","\u3053\u306E\u8868\u793A\u306E\u8868\u306F\u307E\u3060\u3042\u308A\u307E\u305B\u3093\u3002 \u00B7 NOT_PRODUCED"]],["\uC774 \uC790\uB9AC\uC5D0 \uC5EC\uB7EC \uAD00\uCE21\uC810\uC774 \uC788\uC2B5\uB2C8\uB2E4. \uD45C\uC2DC \uC0AC\uAC74\uC744 \uACE8\uB77C \uD45C \uD589\uC744 \uD655\uC778\uD558\uC138\uC694.",["There are several points here. Choose one to see its row.","\u3053\u3053\u306B\u306F\u70B9\u304C\u3044\u304F\u3064\u304B\u3042\u308A\u307E\u3059\u3002\u4E00\u3064\u9078\u3093\u3067\u8868\u306E\u884C\u3092\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044\u3002"]],["\uC774 \uC7A5\uBA74\uC758 \uC88C\uD45C \uD45C\uC2DC\uB97C \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uACF5\uAE09 \uC6D0\uBB38\uC744 \uD655\uC778\uD558\uC138\uC694.",["The positions in this picture cannot be listed. Check the original data.","\u3053\u306E\u7D75\u306E\u4F4D\u7F6E\u306F\u4E00\u89A7\u306B\u3067\u304D\u307E\u305B\u3093\u3002\u5143\u306E\u30C7\u30FC\u30BF\u3092\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044\u3002"]],["\uC774\uB984 \uBBF8\uACF5\uAE09",["no name","\u540D\u524D\u306A\u3057"]],["\uC7A5\uBA74 \uC694\uC18C \uC88C\uD45C \u00B7 \uAC00\uB85C \uC2A4\uD06C\uB864",["Positions of picture elements \u00B7 scroll sideways","\u7D75\u306E\u8981\u7D20\u306E\u4F4D\u7F6E \u00B7 \u6A2A\u306B\u30B9\u30AF\u30ED\u30FC\u30EB"]],["\uC7A5\uBA74 \uC694\uC18C",["Picture elements","\u7D75\u306E\u8981\u7D20"]],["\uC7A5\uBA74 \uC88C\uD45C\uC640 \uBAA8\uC591",["Positions and shapes in the picture","\u7D75\u306E\u4E2D\u306E\u4F4D\u7F6E\u3068\u5F62"]],["\uC815\uD655\uAC12\u00B7\uCD9C\uCC98",["Exact value and origin","\u6B63\u78BA\u306A\u5024\u3068\u51FA\u3069\u3053\u308D"]],["\uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uAD00\uCE21 \uC140 \uC0C1\uD0DC\uAC00 \uC788\uC2B5\uB2C8\uB2E4. \uC6D0\uBB38\uC744 \uD655\uC778\uD558\uC138\uC694.",["Some cells are in a state that cannot be shown. Check the original data.","\u8868\u793A\u3067\u304D\u306A\u3044\u72B6\u614B\u306E\u30BB\u30EB\u304C\u3042\u308A\u307E\u3059\u3002\u5143\u306E\u30C7\u30FC\u30BF\u3092\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044\u3002"]],["\uD398\uC774\uC9C0 ",["page ","\u30DA\u30FC\u30B8 "]],["\uD45C \uAD00\uCE21 \uACF5\uAE09 \uB300\uAE30 \u00B7 NOT_PRODUCED",["Waiting for table values \u00B7 NOT_PRODUCED","\u8868\u306E\u5024\u3092\u5F85\u3063\u3066\u3044\u307E\u3059 \u00B7 NOT_PRODUCED"]],["\uD45C \uAD00\uCE21 \uB2E4\uC2DC \uC77D\uAE30",["Read the table again","\u8868\u3092\u3082\u3046\u4E00\u5EA6\u8AAD\u3080"]],["\uD45C \uB9C8\uC9C0\uB9C9 \uC5F4",["Last column","\u6700\u5F8C\u306E\u5217"]],["\uD45C \uBCF4\uAE30 \uB9C8\uB514 ",["Table at step ","\u8868\u306E\u30B9\u30C6\u30C3\u30D7 "]],["\uD45C \uCC98\uC74C \uC5F4",["First column","\u6700\u521D\u306E\u5217"]],["\uD45C\uB97C \uAC00\uB85C\uB85C \uBC00\uAC70\uB098 \uC544\uB798 \uBC84\uD2BC\uC73C\uB85C \uCC98\uC74C\u00B7\uB9C8\uC9C0\uB9C9 \uC5F4\uC744 \uBCF4\uC138\uC694.",["Swipe the table sideways, or use the buttons below to see the first and last columns.","\u8868\u3092\u6A2A\u306B\u52D5\u304B\u3059\u304B\u3001\u4E0B\u306E\u30DC\u30BF\u30F3\u3067\u6700\u521D\u3068\u6700\u5F8C\u306E\u5217\u3092\u898B\u3066\u304F\u3060\u3055\u3044\u3002"]],["\uD45C\uC2DC \uBBF8\uC9C0\uC6D0",["cannot be shown","\u8868\u793A\u3067\u304D\u307E\u305B\u3093"]],["\uD45C\uC2DC \uC694\uC18C",["Element","\u8981\u7D20"]],["\uD45C\uC2DC\uD558\uC9C0 \uBABB\uD55C \uC7A5\uBA74 \uC6D0\uBB38",["Original data of the picture that could not be shown","\u8868\u793A\u3067\u304D\u306A\u304B\u3063\u305F\u7D75\u306E\u5143\u30C7\u30FC\u30BF"]],["\uD558\uB098\uC758 \uBCF4\uAE30 \uD6C4\uBCF4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4. \u00B7 \uD45C\uC2DC \uBBF8\uC9C0\uC6D0",["Exactly one view is needed. \u00B7 cannot be shown","\u8868\u793A\u306F\u4E00\u3064\u3060\u3051\u5FC5\u8981\u3067\u3059\u3002 \u00B7 \u8868\u793A\u3067\u304D\u307E\u305B\u3093"]],["\uD589",["rows","\u884C"]],["\uD604\uC7AC \uB9C8\uB514 \uAE30\uC900 ",["from the current step ","\u4ECA\u306E\u30B9\u30C6\u30C3\u30D7\u304B\u3089 "]],["\uD604\uC7AC \uB9C8\uB514 \uAE30\uC900",["from the current step","\u4ECA\u306E\u30B9\u30C6\u30C3\u30D7\u304B\u3089"]],["\uD604\uC7AC \uD45C \uAD00\uCE21\uC744 \uC77D\uB294 \uC911\uC785\uB2C8\uB2E4. \uC774\uC804 \uD45C\uB294 \uD3D0\uAE30\uD588\uC2B5\uB2C8\uB2E4.",["Reading the current table. The earlier table was removed.","\u4ECA\u306E\u8868\u3092\u8AAD\u307F\u8FBC\u3093\u3067\u3044\u307E\u3059\u3002\u524D\u306E\u8868\u306F\u6D88\u3057\u307E\u3057\u305F\u3002"]],["\uD654\uBA74 \uBC30\uCE58\u00B7\uB0B4\uC6A9",["Position and content","\u4F4D\u7F6E\u3068\u5185\u5BB9"]],["\uD654\uBA74 \uD45C\uC2DC",["shown","\u8868\u793A"]],[" \u00B7 \uAC00\uB85C \uC2A4\uD06C\uB864",[" \u00B7 scroll sideways"," \u00B7 \u6A2A\u306B\u30B9\u30AF\u30ED\u30FC\u30EB"]],[" \u00B7 \uACF5\uAE09 \uC21C\uC11C \u00B7 ",[" \u00B7 in the original order \u00B7 "," \u00B7 \u5143\u306E\u9806 \u00B7 "]],[" \u00B7 \uACF5\uAE09 \uC6D0\uBB38 \uD655\uC778",[" \u00B7 check the original data"," \u00B7 \u5143\u306E\u30C7\u30FC\u30BF\u3092\u78BA\u304B\u3081\u308B"]],[" \u00B7 \uB2E8\uC704: ",[" \u00B7 unit: "," \u00B7 \u5358\u4F4D: "]],[" \u00B7 \uC0AC\uAC74: ",[" \u00B7 event: "," \u00B7 \u51FA\u6765\u4E8B: "]],[" \u00B7 \uD45C \uD45C\uC2DC \uBBF8\uC9C0\uC6D0",[" \u00B7 table cannot be shown"," \u00B7 \u8868\u3092\u8868\u793A\u3067\u304D\u307E\u305B\u3093"]],[" \u00B7 \uD45C\uC2DC \uBBF8\uC9C0\uC6D0",[" \u00B7 cannot be shown"," \u00B7 \u8868\u793A\u3067\u304D\u307E\u305B\u3093"]],[" \u00B7 \uD45C\uC2DC \uC0AC\uAC74 ",[" \u00B7 display event "," \u00B7 \u8868\u793A\u306E\u51FA\u6765\u4E8B "]],[" \u00B7 \uD45C\uC2DC \uC0AC\uAC74: ",[" \u00B7 display event: "," \u00B7 \u8868\u793A\u306E\u51FA\u6765\u4E8B: "]],[" \uAD00\uCE21 \uD589",[" rows"," \u884C"]],[" \uAF2D\uC9D3\uC810",[" corners"," \u9802\u70B9"]],[" \uD398\uC774\uC9C0 \u00B7 1\uBD80\uD130 ",[" pages \u00B7 1 to "," \u30DA\u30FC\u30B8 \u00B7 1\u304B\u3089 "]],[" \uD398\uC774\uC9C0",[" page"," \u30DA\u30FC\u30B8"]],[" \uD45C\uC2DC",[" shown"," \u8868\u793A"]],["\uAC1C \u00B7 \uACF5\uAE09 \uC21C\uC11C \u00B7 ",[" \u00B7 in the original order \u00B7 ","\u500B \u00B7 \u5143\u306E\u9806 \u00B7 "]],["\uAC1C",["","\u500B"]],["\uACF5\uAE09 \uB9C8\uB514: ",["Step: ","\u30B9\u30C6\u30C3\u30D7: "]],["\uACF5\uAE09 \uC0C1\uD0DC: ",["State: ","\u72B6\u614B: "]],["\uAD00\uACC4 \uBCF4\uAE30: ",["Related view: ","\u95A2\u4FC2\u306E\u8868\u793A: "]],["\uAD00\uCE21 \uC0C1\uD0DC: ",["Value state: ","\u5024\u306E\u72B6\u614B: "]],["\uAF2D\uC9D3\uC810 ",["Corners ","\u9802\u70B9 "]],["\uB05D: ",["End: ","\u7D42\u308F\u308A: "]],["\uB2E4\uC74C ",["Next ","\u6B21\u306E"]],["\uB2E8\uC704: ",["Unit: ","\u5358\u4F4D: "]],["\uB3CB\uBCF4\uAE30: ",["Magnifier: ","\u866B\u3081\u304C\u306D: "]],["\uB9C8\uB514 ",["step ","\u30B9\u30C6\u30C3\u30D7 "]],["\uB9C8\uB514: ",["Step: ","\u30B9\u30C6\u30C3\u30D7: "]],["\uBC18\uC9C0\uB984: ",["Radius: ","\u534A\u5F84: "]],["\uBCF4\uAE30 \uC885\uB958: ",["Kind of view: ","\u8868\u793A\u306E\u7A2E\u985E: "]],["\uC2E4\uD589 \uACF5\uAE09 \uC0C1\uD0DC: ",["Run state: ","\u5B9F\u884C\u306E\u72B6\u614B: "]],["\uC694\uC18C ",["Element ","\u8981\u7D20 "]],["\uC774 \uC810\uC758 \uAD00\uCE21 \uD589 \u00B7 \uD45C\uC2DC \uC0AC\uAC74 ",["Row for this point \u00B7 display event ","\u3053\u306E\u70B9\u306E\u884C \u00B7 \u8868\u793A\u306E\u51FA\u6765\u4E8B "]],["\uC774\uC804 ",["Previous ","\u524D\u306E"]],["\uC790\uB9AC: ",["Position: ","\u4F4D\u7F6E: "]],["\uC7A5\uBA74 \uACF5\uAC04: ",["Picture space: ","\u7D75\u306E\u7A7A\u9593: "]],["\uC7A5\uBA74 \uC694\uC18C ",["Picture elements ","\u7D75\u306E\u8981\u7D20 "]],["\uC911\uC2EC: ",["Center: ","\u4E2D\u5FC3: "]],["\uCC98\uC74C: ",["Start: ","\u59CB\u307E\u308A: "]],["\uD0C0\uC785: ",["Kind: ","\u7A2E\u985E: "]],["\uD398\uC774\uC9C0 \u00B7 \uC804\uCCB4 ",["pages \u00B7 all ","\u30DA\u30FC\u30B8 \u00B7 \u5168\u4F53 "]],["\uD45C ",["Table ","\u8868 "]],["\uD45C \uACF5\uAE09 \uC0C1\uD0DC: ",["Table state: ","\u8868\u306E\u72B6\u614B: "]],["\uD45C \uAD00\uCE21\uC744 \uC77D\uAC70\uB098 \uD45C\uC2DC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. ",["The table could not be read or shown. ","\u8868\u3092\u8AAD\u307F\u8FBC\u3081\u306A\u3044\u304B\u3001\u8868\u793A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002 "]],["\uD45C \uD615\uC2DD: ",["Table format: ","\u8868\u306E\u5F62\u5F0F: "]],["\uD589 \u00B7 ",[" rows \u00B7 ","\u884C \u00B7 "]]]);function tableText(t){const l=globalThis.document?.documentElement?.dataset?.displayLocale;return l==="en"?TABLE_TEXT.get(t)[0]:l==="ja"?TABLE_TEXT.get(t)[1]:t}import{observationCellDisplay as me,observationRowsForDisplay as ye}from"../authored_bogae_renderer.js";const xe="ddn.public_observation_table_projection.v2",Ae=new Set(["present","gap","missing","pruned"]),ee=a(n=>n!==null&&typeof n=="object"&&!Array.isArray(n),"object"),Z=a(n=>n===void 0?tableText("\uBBF8\uACF5\uAE09"):JSON.stringify(n,null,2),"rawText");function ce(n){if(n?.kind!=="scene")return null;const l=a(i=>typeof i=="string"&&i.length<=20&&/^-?(?:0|[1-9]\d*)$/.test(i)&&BigInt(i)>=-9223372036854775808n&&BigInt(i)<=9223372036854775807n,"raw"),v=a(i=>Array.isArray(i)&&i.length===2&&i.every(l),"pair"),h=n.spatial_profile==="plane2"&&n.coordinate_encoding==="fixed64_raw_decimal.v1"&&v(n.horizontal)&&v(n.vertical)&&Array.isArray(n.elements)&&n.elements.every(i=>ee(i)&&(i.kind==="circle"?v(i.center)&&l(i.radius):i.kind==="segment"?v(i.start)&&v(i.end):i.kind==="polygon"?Array.isArray(i.vertices)&&i.vertices.every(v):i.kind==="text"?v(i.position)&&typeof i.content=="string":!1));return{kind:h?"ready":"unsupported",message:h?tableText("\uACF5\uAE09\uB41C \uC7A5\uBA74 \uC88C\uD45C\uC640 \uBAA8\uC591\uC785\uB2C8\uB2E4."):tableText("\uC774 \uC7A5\uBA74\uC758 \uC88C\uD45C \uD45C\uC2DC\uB97C \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uACF5\uAE09 \uC6D0\uBB38\uC744 \uD655\uC778\uD558\uC138\uC694.")}}a(ce,"inspectScene");function ge(n){const l=n?.bogae_projection;if(!l)return{kind:"not_produced",message:tableText("\uD45C \uAD00\uCE21 \uACF5\uAE09 \uB300\uAE30 \u00B7 NOT_PRODUCED")};if(l.status!=="ready"||l.diagnostic!=null){const e=l.diagnostic!=null||["rejected","invalid","failed","error"].includes(l.status);return{kind:e?"rejected":"unsupported",message:`${tableText("\uACF5\uAE09 \uC0C1\uD0DC: ")}${l.status??tableText("\uBBF8\uACF5\uAE09")} \xB7 ${e?tableText("\uAC70\uBD80\uB41C \uAD00\uCE21"):tableText("\uD45C\uC2DC \uBBF8\uC9C0\uC6D0")}`,diagnostic:l.diagnostic}}if(!Array.isArray(l.candidates)||l.candidates.length!==1)return{kind:"unsupported",message:tableText("\uD558\uB098\uC758 \uBCF4\uAE30 \uD6C4\uBCF4\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4. \u00B7 \uD45C\uC2DC \uBBF8\uC9C0\uC6D0")};const v=l.candidates[0],h=v?.artifact,i=[{scope:"primary",label:tableText("\uAE30\uBCF8 \uBCF4\uAE30"),view:h?.view,resolvedMadi:h?.resolved_madi,timePolicy:h?.time_policy,...he(h?.view)}];if(h?.relations!=null&&!Array.isArray(h.relations))i.push({scope:"relation",label:tableText("\uAD00\uACC4 \uC790\uB8CC"),kind:"unsupported",message:tableText("\uAD00\uACC4 \uC790\uB8CC \uAD6C\uC870\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.")});else for(const[e,m]of(h?.relations??[]).entries()){const D=ee(m)?m.view==null?{kind:"not_produced",message:tableText("\uC774 \uAD00\uACC4\uC758 \uBCF4\uAE30\uAC00 \uC544\uC9C1 \uACF5\uAE09\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED"),diagnostic:m.diagnostic}:he(m.view):{kind:"unsupported",message:tableText("\uAD00\uACC4 \uC790\uB8CC \uAD6C\uC870\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.")};i.push({scope:"relation",label:`${tableText("\uAD00\uACC4 \uBCF4\uAE30: ")}${m?.authored_name??m?.kind??tableText("\uC774\uB984 \uBBF8\uACF5\uAE09")}`,index:e,relation:m,view:m?.view,resolvedMadi:m?.resolved_madi,timePolicy:m?.time_policy,...D})}return{kind:new Set(i.map(e=>e.kind)).size===1?i[0].kind:"mixed",candidate:v,views:i,message:i.length===1?i[0].message:tableText("\uBCF4\uAE30\uBCC4 \uACF5\uAE09 \uC0C1\uD0DC\uC640 \uD45C\uB97C \uD655\uC778\uD558\uC138\uC694.")}}a(ge,"inspect");function $e(n){return n?.kind==="fixed"&&Number.isSafeInteger(n.madi)&&n.madi>=0?tableText("\uACE0\uC815 ")+n.madi+tableText("\uB9C8\uB514"):n?.kind==="relative"&&Number.isSafeInteger(n.offset)?n.offset===0?tableText("\uD604\uC7AC \uB9C8\uB514 \uAE30\uC900"):tableText("\uD604\uC7AC \uB9C8\uB514 \uAE30\uC900 ")+(n.offset>0?"+":"")+n.offset:n?.kind==="common"?tableText("\uACF5\uD1B5 \uC2DC\uAC04"):""}a($e,"suppliedTimeLabel");function he(n){if(n==null)return{kind:"not_produced",message:tableText("\uC774 \uBCF4\uAE30\uAC00 \uC544\uC9C1 \uACF5\uAE09\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED")};if(n?.kind==="scene"&&n.spatial_profile!=="plane2")return{kind:"unsupported",message:`${tableText("\uC7A5\uBA74 \uACF5\uAC04: ")}${n.spatial_profile??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uD45C \uD45C\uC2DC \uBBF8\uC9C0\uC6D0")}`};if(n?.kind==="scene"&&n.table_projection==null&&ce(n)?.kind==="ready")return{kind:"not_produced",message:tableText("\uC774 \uBCF4\uAE30\uC758 \uAD00\uCE21\uD45C\uB294 \uBBF8\uACF5\uAE09\uC785\uB2C8\uB2E4. \uC7A5\uBA74 \uC88C\uD45C\uB294 \uBCC4\uB3C4\uB85C \uD655\uC778\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED")};if(n?.kind!=="result_table"&&!(n?.kind==="scene"&&n.table_projection!=null))return{kind:"unsupported",message:`${tableText("\uBCF4\uAE30 \uC885\uB958: ")}${n?.kind??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uD45C \uD45C\uC2DC \uBBF8\uC9C0\uC6D0")}`};const l=n.table_projection;return l?l.schema!==xe?{kind:"unsupported",message:`${tableText("\uD45C \uD615\uC2DD: ")}${l.schema??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uD45C\uC2DC \uBBF8\uC9C0\uC6D0")}`}:l.presentation_state==="no_opportunity"?{kind:"no_opportunity",message:tableText("\uACF5\uAC1C \uAD00\uCE21 \uAE30\uD68C\uAC00 \uC5C6\uC5C8\uC2B5\uB2C8\uB2E4. \u00B7 no_opportunity")}:l.presentation_state==="run_failed"?{kind:"run_failed",message:tableText("\uC2E4\uD589 \uC2E4\uD328\uAC00 \uACF5\uAE09\uB410\uC2B5\uB2C8\uB2E4. \u00B7 run_failed"),diagnostic:l.diagnostic}:l.presentation_state!=="ready"?{kind:["rejected","invalid","failed","error"].includes(l.presentation_state)?"rejected":"unsupported",message:`${tableText("\uD45C \uACF5\uAE09 \uC0C1\uD0DC: ")}${l.presentation_state??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uACF5\uAE09 \uC6D0\uBB38 \uD655\uC778")}`,diagnostic:l.diagnostic}:!Array.isArray(l.tables)||l.tables.some(h=>!ee(h)||!Array.isArray(h.columns)||!h.columns.every(ee)||!Array.isArray(h.rows)||h.rows.some(i=>!ee(i)||!Array.isArray(i.cells)||i.cells.length!==h.columns.length||!i.cells.every(ee)||i.cells.some(S=>S.status==="present"&&(!Object.hasOwn(S,"value_text")||!Object.hasOwn(S,"value_canon")))))?{kind:"unsupported",message:tableText("\uACF5\uAE09\uB41C \uD45C\uC758 \uC5F4\u00B7\uD589\u00B7\uC140 \uAD6C\uC870\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.")}:l.tables.some(h=>h.rows.some(i=>i.cells.some(S=>!Ae.has(S.status))))?{kind:"unsupported",message:tableText("\uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uAD00\uCE21 \uC140 \uC0C1\uD0DC\uAC00 \uC788\uC2B5\uB2C8\uB2E4. \uC6D0\uBB38\uC744 \uD655\uC778\uD558\uC138\uC694.")}:{kind:"ready",message:tableText("\uACF5\uAE09\uB41C \uD45C \uAD00\uCE21\uC744 \uC77D\uC5C8\uC2B5\uB2C8\uB2E4."),tables:l.tables}:{kind:"not_produced",message:tableText("\uC774 \uBCF4\uAE30\uC758 \uD45C\uAC00 \uC544\uC9C1 \uACF5\uAE09\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \u00B7 NOT_PRODUCED")}}a(he,"inspectView");function Ie(n,l){if(!n?.ownerDocument)throw new TypeError("\uD45C \uAD00\uCE21 \uC694\uC57D\uC744 \uD45C\uC2DC\uD560 \uC601\uC5ED\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");const v=a((D,E,_)=>{const j=n.ownerDocument.createElement(E);return _!==void 0&&(j.textContent=_),D.append(j),j},"node"),h=ge(l),i=h.views?.[0],S=i??h;n.replaceChildren(),Object.assign(n.dataset,{selectedTableSummaryState:S.kind,projectRunBound:"false",traceSha256:"",semanticPayloadHash:"",rowCount:"0",committedStateHash:""});const e=a(D=>{const E=v(n,"span");E.className="semantic-observation",E.dataset.observationStatus=S.kind,v(E,"strong",tableText("\uAE30\uBCF8 \uBCF4\uAE30 \uD45C \uAD00\uCE21")),v(E,"span",D)},"notice");if(S.kind!=="ready"){e(S.message);const D=S.diagnostic??h.diagnostic??i?.view?.table_projection?.run?.failure;if(D!==void 0){const E=v(n,"pre",Z(D));E.style.whiteSpace="pre-wrap",E.style.overflowWrap="anywhere"}return S.kind}let m=0;for(const D of i.tables)for(const E of ye(D,"current"))for(const[_,j]of E.cells.entries()){const w=D.columns[_],b=v(n,"span");b.className="semantic-observation",b.dataset.observationStatus=j.status,b.dataset.observationSource="authored_table",b.dataset.stateHashParticipation="0",v(b,"strong",w.label??w.identity?.name??tableText("\uC774\uB984 \uBBF8\uACF5\uAE09"));const X=me(j,w),H=v(b,"span",`${j.status==="present"?tableText("\uD654\uBA74 \uD45C\uC2DC"):j.status}: ${typeof X=="string"?X:Z(X)}`);H.style.whiteSpace="normal",H.style.overflowWrap="anywhere",v(b,"small",`${tableText("\uACF5\uAE09 \uB9C8\uB514: ")}${E.committed_madi??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uC0AC\uAC74: ")}${E.display_event_index??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uB2E8\uC704: ")}${w.unit===""?tableText("\uBBF8\uD45C\uAE30"):w.unit??tableText("\uBBF8\uACF5\uAE09")}`);const K=v(b,"details");v(K,"summary",tableText("\uC815\uD655\uAC12\u00B7\uCD9C\uCC98")).style.minHeight="32px";const{cells:U,...te}=E,Q=i.view.table_projection,q=v(K,"pre",Z({column:w,row:te,cell:j,run:Q.run,projection_hash:Q.projection_hash,source_trace_hash:Q.source_trace_hash}));q.style.whiteSpace="pre-wrap",q.style.overflowWrap="anywhere",m++}return n.dataset.rowCount=String(m),m||e(tableText("\uC774 \uAE30\uBCF8 \uBCF4\uAE30\uC758 \uD45C\uC5D0 \uD45C\uC2DC\uD560 \uACF5\uAE09 \uD45C\uBCF8\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.")),S.kind}a(Ie,"renderSelectedTableSummary");function Te(n,{readState:l,subscribeState:v,onReveal:h,onReturnFocus:i}={}){if(!n?.ownerDocument||typeof l!="function"||v!==void 0&&typeof v!="function"||h!==void 0&&typeof h!="function"||i!==void 0&&typeof i!="function")throw new TypeError("\uD45C \uAD00\uCE21\uC744 \uC77D\uC744 \uD45C\uC2DC \uC601\uC5ED\uACFC \uC0C1\uD0DC \uC5F0\uACB0\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");const S=n.ownerDocument;function e(c,o,r){const y=S.createElement(o);return r!==void 0&&(y.textContent=r),c.append(y),y}a(e,"node");const m=e(n,"section");m.dataset.selectedTableView="true",m.style.minWidth="0",m.style.maxWidth="100%",e(m,"h3",tableText("\uACF5\uAE09\uB41C \uD45C \uAD00\uCE21"));const D=e(m,"button",tableText("\uD45C \uAD00\uCE21 \uB2E4\uC2DC \uC77D\uAE30"));D.type="button",D.style.minHeight="44px";const E=e(m,"p");E.setAttribute("role","status"),E.setAttribute("aria-live","polite");const _=e(m,"div");_.setAttribute("role","group"),_.setAttribute("aria-label",tableText("\uACB9\uCE5C \uADF8\uB798\uD504 \uC810\uC758 \uAD00\uCE21\uD589 \uC120\uD0DD")),_.hidden=!0;const j=e(m,"div");let w=0,b=!1,X=null,H=null,K=new WeakMap,U=a(()=>{},"clearPointSelection");const te=[],Q=[];function q(){for(const c of Q)c();Q.length=0}a(q,"retireSourceDisclosures");function re(){for(const c of te)c.disconnect();te.length=0}a(re,"stopTableObservers");function R(c,o,r,y=!1){const k=e(c,"details");e(k,"summary",o).style.minHeight="32px";const $=e(k,"pre",y?"":Z(r));if($.style.whiteSpace="pre-wrap",$.style.overflowWrap="anywhere",y){const x=w;k.dataset.deferredSource="true";const P=a(()=>{let t=k;for(;t&&t!==j;)t=t.parentNode;if(b||x!==w||t!==j||!k.open){$.textContent="";return}$.textContent=Z(r)},"onToggle");k.addEventListener("toggle",P),Q.push(()=>{k.removeEventListener("toggle",P),$.textContent="",r=void 0})}return k}a(R,"details");function be(c,o,r,y,k,$){const x=ye(o,"history"),P=oe(c,x.length,`${tableText("\uD45C ")}${r+1}${tableText(" \uAD00\uCE21 \uD589")}`,tableText("\uD589"),y,V),t=e(c,"div");t.hidden=!0,e(t,"p",tableText("\uD45C\uB97C \uAC00\uB85C\uB85C \uBC00\uAC70\uB098 \uC544\uB798 \uBC84\uD2BC\uC73C\uB85C \uCC98\uC74C\u00B7\uB9C8\uC9C0\uB9C9 \uC5F4\uC744 \uBCF4\uC138\uC694."));const s=e(t,"button",tableText("\uD45C \uCC98\uC74C \uC5F4")),f=e(t,"button",tableText("\uD45C \uB9C8\uC9C0\uB9C9 \uC5F4")),d=e(c,"div");for(const u of[s,f])u.type="button",u.style.minHeight="44px";s.onclick=()=>{d.scrollLeft=0},f.onclick=()=>{d.scrollLeft=d.scrollWidth-d.clientWidth},d.style.overflow="auto",d.tabIndex=0,d.setAttribute("role","region"),d.setAttribute("aria-label",`${tableText("\uD45C ")}${r+1}${tableText(" \u00B7 \uAC00\uB85C \uC2A4\uD06C\uB864")}`);const g=e(d,"table");g.style.width="100%",g.style.borderCollapse="collapse";const I=e(g,"caption");I.style.textAlign="left";const O=e(e(g,"thead"),"tr"),W=e(O,"th",tableText("\uAD00\uCE21 \uD589"));W.setAttribute("scope","col"),W.style.minWidth="9rem";for(const u of o.columns){const C=e(O,"th");C.setAttribute("scope","col"),C.style.minWidth="9rem",C.style.textAlign="left",C.style.padding="0.5rem",e(C,"span",u.label??u.identity?.name??tableText("\uC774\uB984 \uBBF8\uACF5\uAE09")),e(C,"p",`${tableText("\uD0C0\uC785: ")}${u.dtype??tableText("\uBBF8\uACF5\uAE09")}`),e(C,"p",u.unit===""?tableText("\uB2E8\uC704: \uBBF8\uD45C\uAE30"):`${tableText("\uB2E8\uC704: ")}${u.unit===void 0?tableText("\uBBF8\uACF5\uAE09"):Z(u.unit)}`),R(C,tableText("\uACF5\uAE09\uB41C \uC5F4 \uC815\uBCF4"),u)}const L=e(g,"tbody");function V(u,C){I.textContent=`${tableText("\uD45C ")}${r+1}${tableText(" \u00B7 \uACF5\uAE09 \uC21C\uC11C \u00B7 ")}${x.length}${tableText("\uD589 \u00B7 ")}${x.length?`${u+1}\u2013${C}`:"0"}${tableText(" \uD45C\uC2DC")}`,L.replaceChildren();for(let z=u;z<C;z++){const N=x[z],M=e(L,"tr"),T=e(M,"th");T.setAttribute("scope","row"),T.style.verticalAlign="top",T.style.textAlign="left",T.style.padding="0.5rem",e(T,"span",`${tableText("\uB9C8\uB514: ")}${N.committed_madi??tableText("\uBBF8\uACF5\uAE09")}${tableText(" \u00B7 \uD45C\uC2DC \uC0AC\uAC74: ")}${N.display_event_index??tableText("\uBBF8\uACF5\uAE09")}`);const{cells:se,...G}=N;R(T,tableText("\uACF5\uAE09\uB41C \uD589 \uCD9C\uCC98"),G);for(const[F,p]of se.entries()){const A=e(M,"td");A.style.verticalAlign="top",A.style.padding="0.5rem",A.style.borderTop="1px solid currentColor",A.dataset.observationStatus=p.status,e(A,"p",p.status==="present"?tableText("\uD654\uBA74 \uD45C\uC2DC"):`${tableText("\uAD00\uCE21 \uC0C1\uD0DC: ")}${p.status}`);const B=me(p,o.columns[F]),J=e(A,"span",typeof B=="string"?B:Z(B));J.style.whiteSpace="normal",J.style.overflowWrap="anywhere",R(A,tableText("\uACF5\uAE09\uB41C \uC140 \uC6D0\uBB38"),p)}}}if(a(V,"renderRows"),P(0),$.size)for(const[u,C]of x.entries())$.has(C)&&k.set(C,z=>{P(Math.floor(u/50));const N=L.children[u%50];if(!N)return!1;N.setAttribute("aria-current","true"),N.style.outline="2px solid currentColor";const M=N.children[0];M.tabIndex=-1,M.focus(),N.scrollIntoView?.({block:"nearest"});let T=null;return z?.ownerDocument===S&&z.isConnected&&typeof z.focus=="function"&&(T=e(M,"button",tableText("\uADF8\uB798\uD504 \uC810 \uC120\uD0DD\uC73C\uB85C \uB3CC\uC544\uAC00\uAE30")),T.type="button",T.style.minHeight="44px",T.addEventListener("click",()=>{!b&&y===w&&T.isConnected&&z.isConnected&&(i?.(z),!b&&y===w&&z.isConnected&&z.focus())})),U=a(()=>{N.removeAttribute("aria-current"),N.style.outline="",T?.remove()},"clearPointSelection"),!0});const Y=S.defaultView?.ResizeObserver;if(Y){const u=new Y(()=>{t.hidden=d.scrollWidth<=d.clientWidth});u.observe(d),u.observe(g),te.push(u)}else t.hidden=!1;x.length||e(c,"p",tableText("\uACF5\uAE09\uB41C \uD45C\uC5D0 \uD45C\uC2DC\uD560 \uD589\uC774 \uC5C6\uC2B5\uB2C8\uB2E4."))}a(be,"renderTable");function oe(c,o,r,y,k,$,x=()=>!0){const t=Math.max(1,Math.ceil(o/50));let s=0;const f=t>1?e(c,"div"):null;let d,g,I,O;if(f){f.setAttribute("role","group"),f.setAttribute("aria-label",`${r}${tableText(" \uD398\uC774\uC9C0")}`),Object.assign(f.style,{display:"flex",flexWrap:"wrap",gap:"0.5rem",alignItems:"center"}),d=e(f,"button",`${tableText("\uC774\uC804 ")}${y}`);const L=e(f,"label",tableText("\uD398\uC774\uC9C0 "));I=e(L,"input"),I.type="number",I.min="1",I.max=String(t),I.step="1",I.setAttribute("aria-label",`${r}${tableText(" \uD398\uC774\uC9C0 \u00B7 1\uBD80\uD130 ")}${t}`),I.style.width="5rem",I.style.minHeight="44px",g=e(f,"button",`${tableText("\uB2E4\uC74C ")}${y}`);for(const V of[d,g])V.type="button",V.style.minHeight="44px";O=e(f,"span"),O.setAttribute("role","status"),O.setAttribute("aria-live","polite")}function W(L){if(b||k!==w||!x())return;const V=S.activeElement;s=Math.max(0,Math.min(t-1,L));const Y=s*50,u=Math.min(Y+50,o);f&&(d.disabled=s===0,g.disabled=s===t-1,I.value=String(s+1),O.textContent=`${s+1} / ${t}${tableText("\uD398\uC774\uC9C0 \u00B7 \uC804\uCCB4 ")}${o}${tableText("\uAC1C")}`),$(Y,u),f&&(V===d&&d.disabled||V===g&&g.disabled)&&I.focus()}return a(W,"showPage"),f&&(d.addEventListener("click",()=>W(s-1)),g.addEventListener("click",()=>W(s+1)),I.addEventListener("change",()=>{const L=Number(I.value);Number.isInteger(L)&&L>=1&&L<=t?W(L-1):I.value=String(s+1)})),W}a(oe,"pageControls");function ve(c,o,r,y,k=[],$=[],x){const P=new Map($.map(u=>[u.elementIndex,u])),t=ce(o);if(!t)return;const s=e(c,"section");if(s.dataset.sceneGeometryState=t.kind,s.style.minWidth="0",e(s,"h4",tableText("\uC7A5\uBA74 \uC88C\uD45C\uC640 \uBAA8\uC591")),e(s,"p",t.message),R(s,tableText("\uACF5\uAE09\uB41C \uC7A5\uBA74 \uC124\uC815\uACFC \uCD9C\uCC98"),{identity:r?.identity,resolved_madi:r?.resolved_madi,time_policy:r?.time_policy,spatial_profile:o.spatial_profile,coordinate_encoding:o.coordinate_encoding,horizontal:o.horizontal,vertical:o.vertical}),t.kind!=="ready"){R(s,tableText("\uD45C\uC2DC\uD558\uC9C0 \uBABB\uD55C \uC7A5\uBA74 \uC6D0\uBB38"),o);return}e(s,"p",tableText("\uC22B\uC790\uB294 \uD654\uBA74 \uBC30\uCE58\uC758 \uADFC\uC0AC\uC785\uB2C8\uB2E4. \uAC01 \uD589\uC5D0\uC11C \uC815\uD655\uD55C \uACF5\uAE09 \uC6D0\uBB38\uC744 \uD655\uC778\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.")),e(s,"p",`${tableText("\uACF5\uAE09 \uB9C8\uB514: ")}${r?.resolved_madi??tableText("\uBBF8\uACF5\uAE09")}`);const f=oe(s,o.elements.length,tableText("\uC7A5\uBA74 \uC694\uC18C"),tableText("\uC694\uC18C"),y,Y),d=e(s,"div");d.style.overflow="auto",d.tabIndex=0,d.setAttribute("role","region"),d.setAttribute("aria-label",tableText("\uC7A5\uBA74 \uC694\uC18C \uC88C\uD45C \u00B7 \uAC00\uB85C \uC2A4\uD06C\uB864"));const g=e(d,"table");g.dataset.sceneGeometryTable="true",g.style.width="100%",g.style.borderCollapse="collapse";const I=e(g,"caption"),O=e(e(g,"thead"),"tr");for(const u of[tableText("\uD45C\uC2DC \uC694\uC18C"),tableText("\uD654\uBA74 \uBC30\uCE58\u00B7\uB0B4\uC6A9"),tableText("\uACF5\uAE09 \uC6D0\uBB38")]){const C=e(O,"th",u);C.setAttribute("scope","col"),C.style.textAlign="left",C.style.padding="0.5rem"}const W=a(u=>`\u2248 ${Number((Number(BigInt(u))/4294967296).toFixed(6))}`,"approximate"),L=a(u=>`(${u.map(W).join(", ")})`,"pair"),V=e(g,"tbody");function Y(u,C){const z=o.elements.length?`${u+1}\u2013${C}`:"0";I.textContent=`${tableText("\uC7A5\uBA74 \uC694\uC18C ")}${o.elements.length}${tableText("\uAC1C \u00B7 \uACF5\uAE09 \uC21C\uC11C \u00B7 ")}${z}${tableText(" \uD45C\uC2DC")}`,V.replaceChildren();for(let N=u;N<C;N++){const M=o.elements[N],T=e(V,"tr"),se=e(T,"th");se.setAttribute("scope","row"),se.textContent=`${N+1} \xB7 ${{segment:tableText("\uC120\uBD84"),circle:tableText("\uC6D0"),polygon:tableText("\uB2E4\uAC01\uD615"),text:tableText("\uAE00")}[M.kind]}`;const G=e(T,"td");if(M.kind==="circle")e(G,"p",`${tableText("\uC911\uC2EC: ")}${L(M.center)}`),e(G,"p",`${tableText("\uBC18\uC9C0\uB984: ")}${W(M.radius)}`);else if(M.kind==="segment")e(G,"p",`${tableText("\uCC98\uC74C: ")}${L(M.start)}`),e(G,"p",`${tableText("\uB05D: ")}${L(M.end)}`);else if(M.kind==="polygon"){const p=e(G,"div");p.dataset.sceneVertices="true";const A=e(p,"p"),B=oe(p,M.vertices.length,`${tableText("\uC694\uC18C ")}${N+1}${tableText(" \uAF2D\uC9D3\uC810")}`,tableText("\uAF2D\uC9D3\uC810"),y,(ae,pe)=>{A.textContent=`${tableText("\uAF2D\uC9D3\uC810 ")}${M.vertices.length}${tableText("\uAC1C \u00B7 \uACF5\uAE09 \uC21C\uC11C \u00B7 ")}${M.vertices.length?`${ae+1}\u2013${pe}`:"0"}${tableText(" \uD45C\uC2DC")}`,J.start=ae+1,J.replaceChildren();for(let le=ae;le<pe;le++)e(J,"li",L(M.vertices[le]))},()=>T.parentNode===V),J=e(p,"ol");B(0)}else{e(G,"p",`${tableText("\uC790\uB9AC: ")}${L(M.position)}`);const p=e(G,"p",M.content);p.style.whiteSpace="pre-wrap",p.style.overflowWrap="anywhere"}const F=P.get(N);if(F&&typeof x=="function"){const p=e(G,"button",`${tableText("\uC774 \uC810\uC758 \uAD00\uCE21 \uD589 \u00B7 \uD45C\uC2DC \uC0AC\uAC74 ")}${F.displayEventIndex}`);p.type="button",p.style.minHeight="44px",p.dataset.suppliedXyPointEvent=String(F.displayEventIndex),p.addEventListener("click",()=>{let A=p;for(;A&&A!==j;)A=A.parentNode;b||y!==w||A!==j||x(F,p)})}R(e(T,"td"),tableText("\uACF5\uAE09\uB41C \uC694\uC18C \uC6D0\uBB38"),M);for(const p of k.filter(A=>A.indices.includes(N))){const A=e(G,"button",`${tableText("\uB3CB\uBCF4\uAE30: ")}${p.label}`);A.type="button",A.style.minHeight="44px",A.dataset.suppliedMagnifierRelation=p.relation.relation_id,A.addEventListener("click",()=>{let B=T;for(;B&&B!==j;)B=B.parentNode;if(!(b||y!==w||B!==j)){for(const J of k)J.scope.removeAttribute?.("aria-current"),J.scope.style.outline="";p.scope.setAttribute("aria-current","true"),p.scope.style.outline="2px solid currentColor",p.scope.tabIndex=-1,p.scope.focus(),p.scope.scrollIntoView?.({block:"nearest"})}})}for(const p of T.children)p.style.verticalAlign="top",p.style.textAlign="left",p.style.padding="0.5rem",p.style.borderTop="1px solid currentColor"}}a(Y,"renderPage"),f(0)}a(ve,"renderScene");async function ne(){if(b)return null;const c=++w;H=null,K=new WeakMap,re(),q(),_.replaceChildren(),_.hidden=!0,U(),U=a(()=>{},"clearPointSelection"),j.replaceChildren(),m.dataset.selectedTableState="loading",m.setAttribute("aria-busy","true"),E.textContent=tableText("\uD604\uC7AC \uD45C \uAD00\uCE21\uC744 \uC77D\uB294 \uC911\uC785\uB2C8\uB2E4. \uC774\uC804 \uD45C\uB294 \uD3D0\uAE30\uD588\uC2B5\uB2C8\uB2E4.");try{const o=await l();if(b||c!==w)return null;const r=ge(o),y=S.createElement("div");r.diagnostic!==void 0&&R(y,tableText("\uACF5\uAE09\uB41C \uC9C4\uB2E8"),r.diagnostic),r.candidate!==void 0&&R(y,tableText("\uBCF4\uAE30\u00B7\uD45C \uC6D0\uC790\uB8CC\uC640 \uCD9C\uCC98"),r.candidate,!0);const k=new Map((r.views??[]).map(t=>[t,e(y,"section")])),$=r.candidate?.artifact?.relations??[],x=r.candidate?.artifact?.view?.elements,P=(r.views??[]).flatMap(t=>{const s=t.relation,f=s?.selection?.element_indices,d=s?.relation_id;return s?.kind!=="magnifier"||s.selection?.kind!=="primary_scene_element.v1"||typeof d!="string"||!d||!Array.isArray($)||$.filter(g=>g?.relation_id===d).length!==1||!Array.isArray(x)||!Array.isArray(f)||!f.length||!f.every(g=>Number.isInteger(g)&&g>=0&&g<x.length)||!(ce(t.view)?.kind==="ready"||["ready","no_opportunity","run_failed"].includes(t.kind))?[]:[{relation:s,indices:f,scope:k.get(t),label:s.authored_name??tableText("\uC774\uB984 \uBBF8\uACF5\uAE09")}]});for(const t of r.views??[]){const s=k.get(t);s.dataset.selectedTableScope=t.scope,s.dataset.selectedTableState=t.kind,t.index!==void 0&&(s.dataset.suppliedRelationIndex=String(t.index)),r.views.length>1&&e(s,"h4",t.label),e(s,"p",t.message);const f=t.view?.table_projection?.run;e(s,"p",`${tableText("\uC2E4\uD589 \uACF5\uAE09 \uC0C1\uD0DC: ")}${f?.status??tableText("\uBBF8\uACF5\uAE09")}`),f?.failure!=null&&R(s,tableText("\uACF5\uAE09\uB41C \uC2E4\uD589 \uC2E4\uD328"),f.failure),t.relation!==void 0&&R(s,tableText("\uACF5\uAE09\uB41C \uAD00\uACC4 \uC6D0\uBB38\uACFC \uCD9C\uCC98"),t.relation,!0),t.diagnostic!==void 0&&R(s,tableText("\uACF5\uAE09\uB41C \uC9C4\uB2E8"),t.diagnostic);const d=new Map,g=t.kind==="ready"?fe(o,r.candidate,t.relation??null)??[]:[],I=new Set(g.map(O=>O.row));if(t.kind==="ready"){if(Number.isSafeInteger(t.resolvedMadi)&&t.resolvedMadi>=0){const O=$e(t.timePolicy),W=e(s,"p",tableText("\uD45C \uBCF4\uAE30 \uB9C8\uB514 ")+t.resolvedMadi+(O?" \xB7 "+O:""));W.dataset.tableViewMadi=String(t.resolvedMadi)}t.tables.forEach((O,W)=>be(s,O,W,c,d,I))}t.view&&K.set(t.view,d),ve(s,t.view,t.relation??r.candidate?.artifact,c,t.scope==="primary"?P:[],g,(O,W)=>ie({state:o,candidate:r.candidate,relation:t.relation??null,elementIndex:O.elementIndex,returnFocus:W}))}return b||c!==w?null:(j.replaceChildren(y),H=o,m.dataset.selectedTableState=r.kind,E.textContent=r.message,r.kind)}catch(o){return b||c!==w?null:(re(),q(),j.replaceChildren(),m.dataset.selectedTableState="read_error",E.textContent=`${tableText("\uD45C \uAD00\uCE21\uC744 \uC77D\uAC70\uB098 \uD45C\uC2DC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. ")}${o?.message??String(o)}`,"read_error")}finally{!b&&c===w&&m.setAttribute("aria-busy","false")}}a(ne,"refresh");function ie({state:c,candidate:o,relation:r=null,elementIndex:y,returnFocus:k}={}){if(b||!H||c!==H||!Number.isSafeInteger(y)||y<0)return!1;const x=fe(H,o,r)?.find(d=>d.elementIndex===y),P=(r??o?.artifact)?.view,t=x&&K.get(P)?.get(x.row);if(!t)return!1;const s=w;if(h?.(),b||s!==w||c!==H)return!1;let f=k;for(;f&&f!==_;)f=f.parentNode;return f!==_&&(_.replaceChildren(),_.hidden=!0),U(),U=a(()=>{},"clearPointSelection"),t(k)}a(ie,"selectPoint");function we({state:c,candidate:o,relation:r=null,returnFocus:y,...k}={}){if(b||!H||c!==H)return!1;const $=_e(c,o,r,k);if(!$.length)return!1;if(_.replaceChildren(),_.hidden=!0,$.length===1)return ie({state:c,candidate:o,relation:r,elementIndex:$[0].elementIndex,returnFocus:y});const x=w;if(h?.(),b||x!==w||c!==H)return!1;U(),U=a(()=>{},"clearPointSelection"),_.hidden=!1,e(_,"p",tableText("\uC774 \uC790\uB9AC\uC5D0 \uC5EC\uB7EC \uAD00\uCE21\uC810\uC774 \uC788\uC2B5\uB2C8\uB2E4. \uD45C\uC2DC \uC0AC\uAC74\uC744 \uACE8\uB77C \uD45C \uD589\uC744 \uD655\uC778\uD558\uC138\uC694."));for(const P of $){const t=e(_,"button",`${tableText("\uB9C8\uB514 ")}${P.row.committed_madi}${tableText(" \u00B7 \uD45C\uC2DC \uC0AC\uAC74 ")}${P.displayEventIndex}`);t.type="button",t.style.minHeight="44px",t.addEventListener("click",()=>{b||x!==w||!t.isConnected||ie({state:c,candidate:o,relation:r,elementIndex:P.elementIndex,returnFocus:t})})}return _.children[1].focus(),!0}a(we,"selectCanvasPoint");function de(){if(!b){b=!0,++w,H=null,K=new WeakMap,re(),q(),_.replaceChildren(),_.hidden=!0,U(),U=a(()=>{},"clearPointSelection"),D.removeEventListener("click",ue);try{X?.()}finally{m.remove()}}}a(de,"dispose");function ue(){ne()}a(ue,"onRead"),D.addEventListener("click",ue);try{if(v&&(X=v(ne),X!==void 0&&typeof X!="function"))throw X=null,new TypeError("\uD45C \uAD00\uCE21 \uAD6C\uB3C5 \uD574\uC81C \uD568\uC218\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4.");ne()}catch(c){throw de(),c}return{refresh:ne,selectPoint:ie,selectCanvasPoint:we,dispose:de}}a(Te,"mountSelectedTableView");export{Te as mountSelectedTableView,Ie as renderSelectedTableSummary};
+import {readXyPointLinks, pickXyPointLinks} from './xy/xy_point_links.mjs';
+import {bindObservation, markObservation, markPoint} from './observation_link.mjs';
+import {observationCellDisplay, observationRowsForDisplay} from '../authored_bogae_renderer.js';
+
+const schema = 'ddn.public_observation_table_projection.v2';
+const cellStates = new Set(['present', 'gap', 'missing', 'pruned']);
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const rawText = value => value === undefined ? '미공급' : JSON.stringify(value, null, 2);
+
+// Display admission only, never a scene validator/sealer or an observation
+// table producer. Keep authored plane coordinates distinct from world units,
+// persistent objects, trajectories and sample identities.
+function inspectScene(view) {
+  if (view?.kind !== 'scene') return null;
+  const raw = value => typeof value === 'string' && value.length <= 20
+    && /^-?(?:0|[1-9]\d*)$/.test(value)
+    && BigInt(value) >= -9223372036854775808n && BigInt(value) <= 9223372036854775807n;
+  const pair = value => Array.isArray(value) && value.length === 2 && value.every(raw);
+  const supported = view.spatial_profile === 'plane2'
+    && view.coordinate_encoding === 'fixed64_raw_decimal.v1'
+    && pair(view.horizontal) && pair(view.vertical) && Array.isArray(view.elements)
+    && view.elements.every(element => object(element) && (
+      element.kind === 'circle' ? pair(element.center) && raw(element.radius)
+      : element.kind === 'polygon' ? Array.isArray(element.vertices) && element.vertices.every(pair)
+      : element.kind === 'text' ? pair(element.position) && typeof element.content === 'string'
+      : false));
+  return {kind: supported ? 'ready' : 'unsupported',
+    message: supported ? '공급된 장면 좌표와 모양입니다.' : '이 장면의 좌표 표시를 지원하지 않습니다. 공급 원문을 확인하세요.'};
+}
+
+// Renderability only. Registration, observation ownership and sealing belong
+// to the producer. In particular, the global full table is never a fallback.
+function inspect(state) {
+  const projection = state?.bogae_projection;
+  if (!projection) return {kind: 'not_produced', message: '표 관측 공급 대기 · NOT_PRODUCED'};
+  if (projection.status !== 'ready' || projection.diagnostic != null) {
+    const rejected = projection.diagnostic != null || ['rejected', 'invalid', 'failed', 'error'].includes(projection.status);
+    return {kind: rejected ? 'rejected' : 'unsupported',
+      message: `공급 상태: ${projection.status ?? '미공급'} · ${rejected ? '거부된 관측' : '표시 미지원'}`,
+      diagnostic: projection.diagnostic};
+  }
+  if (!Array.isArray(projection.candidates) || projection.candidates.length !== 1)
+    return {kind: 'unsupported', message: '하나의 보기 후보가 필요합니다. · 표시 미지원'};
+  const candidate = projection.candidates[0], artifact = candidate?.artifact;
+  const views = [{scope: 'primary', label: '기본 보기', view: artifact?.view, resolvedMadi: artifact?.resolved_madi,
+    timePolicy: artifact?.time_policy, ...inspectView(artifact?.view)}];
+  if (artifact?.relations != null && !Array.isArray(artifact.relations))
+    views.push({scope: 'relation', label: '관계 자료', kind: 'unsupported', message: '관계 자료 구조를 표시할 수 없습니다.'});
+  else for (const [index, relation] of (artifact?.relations ?? []).entries()) {
+    // Keep an unsupplied or unsupported owner visible alongside supported
+    // views. Dropping it would make partial delivery look wholly supported.
+    const outcome = !object(relation)
+      ? {kind: 'unsupported', message: '관계 자료 구조를 표시할 수 없습니다.'}
+      : relation.view == null
+        ? {kind: 'not_produced', message: '이 관계의 보기가 아직 공급되지 않았습니다. · NOT_PRODUCED', diagnostic: relation.diagnostic}
+        : inspectView(relation.view);
+    views.push({scope: 'relation', label: `관계 보기: ${relation?.authored_name ?? relation?.kind ?? '이름 미공급'}`,
+      index, relation, view: relation?.view, resolvedMadi: relation?.resolved_madi, timePolicy: relation?.time_policy, ...outcome});
+  }
+  // Each supplied view keeps its own projection, run and outcome. Never sort,
+  // merge or borrow one view's table for another (even a primary relation).
+  const kinds = new Set(views.map(view => view.kind));
+  return {kind: kinds.size === 1 ? views[0].kind : 'mixed', candidate, views,
+    message: views.length === 1 ? views[0].message : '보기별 공급 상태와 표를 확인하세요.'};
+}
+
+function suppliedTimeLabel(policy) {
+  if (policy?.kind === 'fixed' && Number.isSafeInteger(policy.madi) && policy.madi >= 0)
+    return '고정 ' + policy.madi + '마디';
+  if (policy?.kind === 'relative' && Number.isSafeInteger(policy.offset)) {
+    if (policy.offset === 0) return '현재 마디 기준';
+    return '현재 마디 기준 ' + (policy.offset > 0 ? '+' : '') + policy.offset;
+  }
+  return policy?.kind === 'common' ? '공통 시간' : '';
+}
+
+function inspectView(view) {
+  if (view == null) return {kind: 'not_produced', message: '이 보기가 아직 공급되지 않았습니다. · NOT_PRODUCED'};
+  if (view?.kind === 'scene' && view.spatial_profile !== 'plane2')
+    return {kind: 'unsupported', message: `장면 공간: ${view.spatial_profile ?? '미공급'} · 표 표시 미지원`};
+  if (view?.kind === 'scene' && view.table_projection == null && inspectScene(view)?.kind === 'ready')
+    return {kind: 'not_produced', message: '이 보기의 관측표는 미공급입니다. 장면 좌표는 별도로 확인할 수 있습니다. · NOT_PRODUCED'};
+  if (view?.kind !== 'result_table' && !(view?.kind === 'scene' && view.table_projection != null))
+    return {kind: 'unsupported', message: `보기 종류: ${view?.kind ?? '미공급'} · 표 표시 미지원`};
+  const table = view.table_projection;
+  if (!table) return {kind: 'not_produced', message: '이 보기의 표가 아직 공급되지 않았습니다. · NOT_PRODUCED'};
+  if (table.schema !== schema)
+    return {kind: 'unsupported', message: `표 형식: ${table.schema ?? '미공급'} · 표시 미지원`};
+  if (table.presentation_state === 'no_opportunity')
+    return {kind: 'no_opportunity', message: '공개 관측 기회가 없었습니다. · no_opportunity'};
+  if (table.presentation_state === 'run_failed')
+    return {kind: 'run_failed', message: '실행 실패가 공급됐습니다. · run_failed', diagnostic: table.diagnostic};
+  if (table.presentation_state !== 'ready')
+    return {kind: ['rejected', 'invalid', 'failed', 'error'].includes(table.presentation_state) ? 'rejected' : 'unsupported',
+      message: `표 공급 상태: ${table.presentation_state ?? '미공급'} · 공급 원문 확인`,
+      diagnostic: table.diagnostic};
+  const malformed = !Array.isArray(table.tables) || table.tables.some(t => !object(t)
+    || !Array.isArray(t.columns) || !t.columns.every(object) || !Array.isArray(t.rows)
+    || t.rows.some(row => !object(row) || !Array.isArray(row.cells)
+      || row.cells.length !== t.columns.length || !row.cells.every(object)
+      || row.cells.some(cell => cell.status === 'present'
+        && (!Object.hasOwn(cell, 'value_text') || !Object.hasOwn(cell, 'value_canon')))));
+  if (malformed) return {kind: 'unsupported', message: '공급된 표의 열·행·셀 구조를 표시할 수 없습니다.'};
+  if (table.tables.some(t => t.rows.some(row => row.cells.some(cell => !cellStates.has(cell.status)))))
+    return {kind: 'unsupported', message: '지원하지 않는 관측 셀 상태가 있습니다. 원문을 확인하세요.'};
+  return {kind: 'ready', message: '공급된 표 관측을 읽었습니다.',
+    tables: table.tables};
+}
+
+// Primary summary cards use the same supplied view/table checks as the full
+// inspector. The host supplies its already source/run-fenced snapshot; this
+// function never reads another run, joins views or issues observation IDs.
+export function renderSelectedTableSummary(root, state) {
+  if (!root?.ownerDocument) throw new TypeError('표 관측 요약을 표시할 영역이 필요합니다.');
+  const node = (parent, tag, text) => {
+    const element = root.ownerDocument.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    parent.append(element);
+    return element;
+  };
+  const result = inspect(state), primary = result.views?.[0];
+  const outcome = primary ?? result;
+  root.replaceChildren();
+  Object.assign(root.dataset, {selectedTableSummaryState: outcome.kind,
+    projectRunBound: 'false', traceSha256: '', semanticPayloadHash: '', rowCount: '0', committedStateHash: ''});
+  const notice = text => {
+    const card = node(root, 'span'); card.className = 'semantic-observation';
+    card.dataset.observationStatus = outcome.kind;
+    node(card, 'strong', '기본 보기 표 관측'); node(card, 'span', text);
+  };
+  if (outcome.kind !== 'ready') {
+    notice(outcome.message);
+    const diagnostic = outcome.diagnostic ?? result.diagnostic ?? primary?.view?.table_projection?.run?.failure;
+    if (diagnostic !== undefined) {
+      const raw = node(root, 'pre', rawText(diagnostic));
+      raw.style.whiteSpace = 'pre-wrap'; raw.style.overflowWrap = 'anywhere';
+    }
+    return outcome.kind;
+  }
+  let count = 0;
+  for (const table of primary.tables) {
+    // Existing presentation mode only; label the actual supplied madi/event,
+    // rather than presenting an older emission as a new current-frame value.
+    for (const row of observationRowsForDisplay(table, 'current')) {
+      for (const [index, cell] of row.cells.entries()) {
+        const column = table.columns[index], card = node(root, 'span');
+        card.className = 'semantic-observation';
+        card.dataset.observationStatus = cell.status;
+        card.dataset.observationSource = 'authored_table';
+        card.dataset.stateHashParticipation = '0';
+        node(card, 'strong', column.label ?? column.identity?.name ?? '이름 미공급');
+        const shown = observationCellDisplay(cell, column);
+        const value = node(card, 'span', `${cell.status === 'present' ? '화면 표시' : cell.status}: ${typeof shown === 'string' ? shown : rawText(shown)}`);
+        value.style.whiteSpace = 'normal'; value.style.overflowWrap = 'anywhere';
+        node(card, 'small', `공급 마디: ${row.committed_madi ?? '미공급'} · 사건: ${row.display_event_index ?? '미공급'} · 단위: ${column.unit === '' ? '미표기' : column.unit ?? '미공급'}`);
+        const details = node(card, 'details');
+        node(details, 'summary', '정확값·출처').style.minHeight = '32px';
+        const {cells, ...metadata} = row, supplied = primary.view.table_projection;
+        const raw = node(details, 'pre', rawText({column, row: metadata, cell,
+          run: supplied.run, projection_hash: supplied.projection_hash, source_trace_hash: supplied.source_trace_hash}));
+        raw.style.whiteSpace = 'pre-wrap'; raw.style.overflowWrap = 'anywhere';
+        count++;
+      }
+    }
+  }
+  root.dataset.rowCount = String(count);
+  if (!count) notice('이 기본 보기의 표에 표시할 공급 표본이 없습니다.');
+  return outcome.kind;
+}
+
+export function mountSelectedTableView(root, {readState, subscribeState, onReveal, onReturnFocus, onMark} = {}) {
+  if (!root?.ownerDocument || typeof readState !== 'function'
+    || (subscribeState !== undefined && typeof subscribeState !== 'function')
+    || (onReveal !== undefined && typeof onReveal !== 'function')
+    || (onReturnFocus !== undefined && typeof onReturnFocus !== 'function'))
+    throw new TypeError('표 관측을 읽을 표시 영역과 상태 연결이 필요합니다.');
+  const document = root.ownerDocument;
+  function node(parent, tag, text) {
+    const element = document.createElement(tag);
+    if (text !== undefined) element.textContent = text;
+    parent.append(element);
+    return element;
+  }
+  const container = node(root, 'section');
+  container.dataset.selectedTableView = 'true';
+  container.style.minWidth = '0';
+  container.style.maxWidth = '100%';
+  node(container, 'h3', '공급된 표 관측');
+  const button = node(container, 'button', '표 관측 다시 읽기');
+  button.type = 'button';
+  button.style.minHeight = '44px';
+  const status = node(container, 'p');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  const pointChoices = node(container, 'div');
+  pointChoices.setAttribute('role', 'group'); pointChoices.setAttribute('aria-label', '겹친 그래프 점의 관측행 선택');
+  pointChoices.hidden = true;
+  const content = node(container, 'div');
+  let generation = 0, disposed = false, unsubscribe = null;
+  let currentState = null, rowTargets = new WeakMap(), clearPointSelection = () => {};
+
+  const tableObservers = [];
+  const sourceDisclosures = [];
+  function retireSourceDisclosures() {
+    for (const retire of sourceDisclosures) retire();
+    sourceDisclosures.length = 0;
+  }
+  function stopTableObservers() {
+    for (const observer of tableObservers) observer.disconnect();
+    tableObservers.length = 0;
+  }
+
+  function details(parent, label, value, deferred = false) {
+    const disclosure = node(parent, 'details');
+    node(disclosure, 'summary', label).style.minHeight = '32px';
+    const pre = node(disclosure, 'pre', deferred ? '' : rawText(value));
+    pre.style.whiteSpace = 'pre-wrap';
+    pre.style.overflowWrap = 'anywhere';
+    if (deferred) {
+      const request = generation;
+      disclosure.dataset.deferredSource = 'true';
+      const onToggle = () => {
+        let owner = disclosure;
+        while (owner && owner !== content) owner = owner.parentNode;
+        if (disposed || request !== generation || owner !== content || !disclosure.open) {
+          pre.textContent = '';
+          return;
+        }
+        pre.textContent = rawText(value);
+      };
+      disclosure.addEventListener('toggle', onToggle);
+      sourceDisclosures.push(() => {
+        disclosure.removeEventListener('toggle', onToggle);
+        pre.textContent = '';
+        value = undefined;
+      });
+    }
+    return disclosure;
+  }
+  function renderTable(parent, table, index, request, targets, pointRows, chooseRow) {
+    const rows = observationRowsForDisplay(table, 'history');
+    const showPage = pageControls(parent, rows.length, `표 ${index + 1} 관측 행`, '행', request, renderRows);
+    const controls = node(parent, 'div');
+    controls.hidden = true;
+    node(controls, 'p', '표를 가로로 밀거나 아래 버튼으로 처음·마지막 열을 보세요.');
+    const first = node(controls, 'button', '표 처음 열');
+    const last = node(controls, 'button', '표 마지막 열');
+    const scroll = node(parent, 'div');
+    for (const button of [first, last]) {
+      button.type = 'button';
+      button.style.minHeight = '44px';
+    }
+    first.onclick = () => { scroll.scrollLeft = 0; };
+    last.onclick = () => { scroll.scrollLeft = scroll.scrollWidth - scroll.clientWidth; };
+    scroll.style.overflow = 'auto';
+    scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', `표 ${index + 1} · 가로 스크롤`);
+    const element = node(scroll, 'table');
+    element.style.width = '100%';
+    element.style.borderCollapse = 'collapse';
+    const caption = node(element, 'caption');
+    caption.style.textAlign = 'left';
+    const head = node(node(element, 'thead'), 'tr');
+    const rowHeading = node(head, 'th', '관측 행');
+    rowHeading.setAttribute('scope', 'col');
+    rowHeading.style.minWidth = '9rem';
+    for (const column of table.columns) {
+      const th = node(head, 'th');
+      th.setAttribute('scope', 'col');
+      th.style.minWidth = '9rem';
+      th.style.textAlign = 'left';
+      th.style.padding = '0.5rem';
+      node(th, 'span', column.label ?? column.identity?.name ?? '이름 미공급');
+      node(th, 'p', `타입: ${column.dtype ?? '미공급'}`);
+      node(th, 'p', column.unit === '' ? '단위: 미표기'
+        : `단위: ${column.unit === undefined ? '미공급' : rawText(column.unit)}`);
+      details(th, '공급된 열 정보', column);
+    }
+    const body = node(element, 'tbody');
+    function renderRows(start, end) {
+      caption.textContent = `표 ${index + 1} · 공급 순서 · ${rows.length}행 · ${rows.length ? `${start + 1}–${end}` : '0'} 표시`;
+      body.replaceChildren();
+      for (let rowIndex = start; rowIndex < end; rowIndex++) {
+        const row = rows[rowIndex];
+        const tr = node(body, 'tr'), rowHead = node(tr, 'th');
+        if (pointRows.has(row)) bindObservation(tr, () => {
+          if (!disposed && request === generation && tr.parentNode === body) chooseRow(row);
+        });
+        rowHead.setAttribute('scope', 'row');
+        rowHead.style.verticalAlign = 'top';
+        rowHead.style.textAlign = 'left';
+        rowHead.style.padding = '0.5rem';
+        node(rowHead, 'span', `마디: ${row.committed_madi ?? '미공급'} · 표시 사건: ${row.display_event_index ?? '미공급'}`);
+        const {cells, ...metadata} = row;
+        details(rowHead, '공급된 행 출처', metadata);
+        for (const [i, cell] of cells.entries()) {
+          const td = node(tr, 'td');
+          td.style.verticalAlign = 'top';
+          td.style.padding = '0.5rem';
+          td.style.borderTop = '1px solid currentColor';
+          td.dataset.observationStatus = cell.status;
+          node(td, 'p', cell.status === 'present' ? '화면 표시' : `관측 상태: ${cell.status}`);
+          const displayed = observationCellDisplay(cell, table.columns[i]);
+          const value = node(td, 'span', typeof displayed === 'string' ? displayed : rawText(displayed));
+          value.style.whiteSpace = 'normal';
+          value.style.overflowWrap = 'anywhere';
+          details(td, '공급된 셀 원문', cell);
+        }
+      }
+    }
+    showPage(0);
+    if (pointRows.size) for (const [rowIndex, row] of rows.entries()) {
+      if (!pointRows.has(row)) continue;
+      targets.set(row, (returnFocus) => {
+        showPage(Math.floor(rowIndex / 50));
+        const selected = body.children[rowIndex % 50];
+        if (!selected) return false;
+        const unmark = markObservation(selected);
+        const heading = selected.children[0];
+        heading.tabIndex = -1;
+        heading.focus();
+        selected.scrollIntoView?.({block: 'nearest'});
+        let back = null;
+        if (returnFocus?.ownerDocument === document && returnFocus.isConnected
+            && typeof returnFocus.focus === 'function') {
+          back = node(heading, 'button', '그래프 점 선택으로 돌아가기');
+          back.type = 'button'; back.style.minHeight = '44px';
+          back.addEventListener('click', () => {
+            if (!disposed && request === generation && back.isConnected && returnFocus.isConnected) {
+              onReturnFocus?.(returnFocus);
+              if (!disposed && request === generation && returnFocus.isConnected) returnFocus.focus();
+            }
+          });
+        }
+        clearPointSelection = () => {
+          unmark(); back?.remove();
+        };
+        return true;
+      });
+    }
+    const ResizeObserver = document.defaultView?.ResizeObserver;
+    if (ResizeObserver) {
+      const observer = new ResizeObserver(() => {
+        controls.hidden = scroll.scrollWidth <= scroll.clientWidth;
+      });
+      observer.observe(scroll);
+      observer.observe(element);
+      tableObservers.push(observer);
+    } else {
+      controls.hidden = false;
+    }
+    if (!rows.length) node(parent, 'p', '공급된 표에 표시할 행이 없습니다.');
+  }
+  // Internal paging of supplied arrays only. Controls stay mounted for focus;
+  // invalidation and removal of an owning element retire its controls too.
+  function pageControls(parent, count, label, noun, request, render, isCurrent = () => true) {
+    const pageSize = 50, pageCount = Math.max(1, Math.ceil(count / pageSize));
+    let page = 0;
+    const navigation = pageCount > 1 ? node(parent, 'div') : null;
+    let previous, next, pageInput, pageStatus;
+    if (navigation) {
+      navigation.setAttribute('role', 'group');
+      navigation.setAttribute('aria-label', `${label} 페이지`);
+      Object.assign(navigation.style, {display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center'});
+      previous = node(navigation, 'button', `이전 ${noun}`);
+      const inputLabel = node(navigation, 'label', '페이지 ');
+      pageInput = node(inputLabel, 'input');
+      pageInput.type = 'number'; pageInput.min = '1'; pageInput.max = String(pageCount); pageInput.step = '1';
+      pageInput.setAttribute('aria-label', `${label} 페이지 · 1부터 ${pageCount}`);
+      pageInput.style.width = '5rem'; pageInput.style.minHeight = '44px';
+      next = node(navigation, 'button', `다음 ${noun}`);
+      for (const control of [previous, next]) { control.type = 'button'; control.style.minHeight = '44px'; }
+      pageStatus = node(navigation, 'span');
+      pageStatus.setAttribute('role', 'status'); pageStatus.setAttribute('aria-live', 'polite');
+    }
+    function showPage(target) {
+      if (disposed || request !== generation || !isCurrent()) return;
+      const focusedControl = document.activeElement;
+      page = Math.max(0, Math.min(pageCount - 1, target));
+      const start = page * pageSize, end = Math.min(start + pageSize, count);
+      if (navigation) {
+        previous.disabled = page === 0; next.disabled = page === pageCount - 1;
+        pageInput.value = String(page + 1);
+        pageStatus.textContent = `${page + 1} / ${pageCount}페이지 · 전체 ${count}개`;
+      }
+      render(start, end);
+      // Browsers drop focus when the activated boundary button is disabled.
+      // Keep the reader in this pager, including at the first/last page.
+      if (navigation && ((focusedControl === previous && previous.disabled)
+        || (focusedControl === next && next.disabled))) pageInput.focus();
+    }
+    if (navigation) {
+      previous.addEventListener('click', () => showPage(page - 1));
+      next.addEventListener('click', () => showPage(page + 1));
+      pageInput.addEventListener('change', () => {
+        const target = Number(pageInput.value);
+        if (Number.isInteger(target) && target >= 1 && target <= pageCount) showPage(target - 1);
+        else pageInput.value = String(page + 1);
+      });
+    }
+    return showPage;
+  }
+  function renderScene(parent, view, owner, request, linkedViews = [], pointLinks = [], choosePoint) {
+    const pointsByElement = new Map(pointLinks.map(point => [point.elementIndex, point]));
+    const result = inspectScene(view);
+    if (!result) return;
+    const section = node(parent, 'section');
+    section.dataset.sceneGeometryState = result.kind;
+    section.style.minWidth = '0';
+    node(section, 'h4', '장면 좌표와 모양');
+    node(section, 'p', result.message);
+    details(section, '공급된 장면 설정과 출처', {identity: owner?.identity,
+      resolved_madi: owner?.resolved_madi, time_policy: owner?.time_policy,
+      spatial_profile: view.spatial_profile, coordinate_encoding: view.coordinate_encoding,
+      horizontal: view.horizontal, vertical: view.vertical});
+    if (result.kind !== 'ready') {
+      details(section, '표시하지 못한 장면 원문', view);
+      return;
+    }
+    node(section, 'p', '숫자는 화면 배치의 근사입니다. 각 행에서 정확한 공급 원문을 확인할 수 있습니다.');
+    node(section, 'p', `공급 마디: ${owner?.resolved_madi ?? '미공급'}`);
+    const showPage = pageControls(section, view.elements.length, '장면 요소', '요소', request, renderPage);
+    const scroll = node(section, 'div');
+    scroll.style.overflow = 'auto'; scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region'); scroll.setAttribute('aria-label', '장면 요소 좌표 · 가로 스크롤');
+    const table = node(scroll, 'table'); table.dataset.sceneGeometryTable = 'true';
+    table.style.width = '100%'; table.style.borderCollapse = 'collapse';
+    const caption = node(table, 'caption');
+    const head = node(node(table, 'thead'), 'tr');
+    for (const text of ['표시 요소', '화면 배치·내용', '공급 원문']) {
+      const th = node(head, 'th', text); th.setAttribute('scope', 'col');
+      th.style.textAlign = 'left'; th.style.padding = '0.5rem';
+    }
+    const approximate = raw => `≈ ${Number((Number(BigInt(raw)) / 4294967296).toFixed(6))}`;
+    const pair = values => `(${values.map(approximate).join(', ')})`;
+    const body = node(table, 'tbody');
+    function renderPage(start, end) {
+      const range = view.elements.length ? `${start + 1}–${end}` : '0';
+      caption.textContent = `장면 요소 ${view.elements.length}개 · 공급 순서 · ${range} 표시`;
+      body.replaceChildren();
+      for (let index = start; index < end; index++) {
+        const element = view.elements[index];
+        const row = node(body, 'tr'), label = node(row, 'th');
+        label.setAttribute('scope', 'row');
+        label.textContent = `${index + 1} · ${{circle: '원', polygon: '다각형', text: '글'}[element.kind]}`;
+        const shown = node(row, 'td');
+        if (element.kind === 'circle') {
+          node(shown, 'p', `중심: ${pair(element.center)}`);
+          node(shown, 'p', `반지름: ${approximate(element.radius)}`);
+        } else if (element.kind === 'polygon') {
+          const verticesSection = node(shown, 'div');
+          verticesSection.dataset.sceneVertices = 'true';
+          const range = node(verticesSection, 'p');
+          const showVertices = pageControls(verticesSection, element.vertices.length,
+            `요소 ${index + 1} 꼭짓점`, '꼭짓점', request, (start, end) => {
+              range.textContent = `꼭짓점 ${element.vertices.length}개 · 공급 순서 · ${element.vertices.length ? `${start + 1}–${end}` : '0'} 표시`;
+              vertices.start = start + 1;
+              vertices.replaceChildren();
+              for (let i = start; i < end; i++) node(vertices, 'li', pair(element.vertices[i]));
+            }, () => row.parentNode === body);
+          const vertices = node(verticesSection, 'ol');
+          showVertices(0);
+        } else {
+          node(shown, 'p', `자리: ${pair(element.position)}`);
+          const text = node(shown, 'p', element.content);
+          text.style.whiteSpace = 'pre-wrap'; text.style.overflowWrap = 'anywhere';
+        }
+        const point = pointsByElement.get(index);
+        if (point && typeof choosePoint === 'function') {
+          // Native buttons expose supplied addresses without taking game keys
+          // or inferring a row from coincident coordinates/element order.
+          const choose = node(shown, 'button', `이 점의 관측 행 · 표시 사건 ${point.displayEventIndex}`);
+          choose.type = 'button'; choose.style.minHeight = '44px';
+          choose.dataset.suppliedXyPointEvent = String(point.displayEventIndex);
+          choose.addEventListener('click', () => {
+            let owner = choose;
+            while (owner && owner !== content) owner = owner.parentNode;
+            if (disposed || request !== generation || owner !== content) return;
+            choosePoint(point, choose);
+          });
+        }
+        details(node(row, 'td'), '공급된 요소 원문', element);
+        for (const link of linkedViews.filter(link => link.indices.includes(index))) {
+          const button = node(shown, 'button', `돋보기: ${link.label}`);
+          button.type = 'button'; button.style.minHeight = '44px';
+          button.dataset.suppliedMagnifierRelation = link.relation.relation_id;
+          button.addEventListener('click', () => {
+            let owner = row;
+            while (owner && owner !== content) owner = owner.parentNode;
+            if (disposed || request !== generation || owner !== content) return;
+            for (const previous of linkedViews) {
+              previous.scope.removeAttribute?.('aria-current');
+              previous.scope.style.outline = '';
+            }
+            link.scope.setAttribute('aria-current', 'true');
+            link.scope.style.outline = '2px solid currentColor';
+            link.scope.tabIndex = -1;
+            link.scope.focus();
+            link.scope.scrollIntoView?.({block: 'nearest'});
+          });
+        }
+        for (const cell of row.children) {
+          cell.style.verticalAlign = 'top'; cell.style.textAlign = 'left';
+          cell.style.padding = '0.5rem'; cell.style.borderTop = '1px solid currentColor';
+        }
+      }
+    }
+    showPage(0);
+  }
+  async function refresh() {
+    if (disposed) return null;
+    const request = ++generation;
+    currentState = null; rowTargets = new WeakMap();
+    stopTableObservers(); retireSourceDisclosures();
+    pointChoices.replaceChildren(); pointChoices.hidden = true;
+    clearPointSelection(); clearPointSelection = () => {};
+    content.replaceChildren();
+    container.dataset.selectedTableState = 'loading';
+    container.setAttribute('aria-busy', 'true');
+    status.textContent = '현재 표 관측을 읽는 중입니다. 이전 표는 폐기했습니다.';
+    try {
+      const state = await readState();
+      if (disposed || request !== generation) return null;
+      const result = inspect(state);
+      const fragment = document.createElement('div');
+      if (result.diagnostic !== undefined) details(fragment, '공급된 진단', result.diagnostic);
+      if (result.candidate !== undefined) details(fragment, '보기·표 원자료와 출처', result.candidate, true);
+      const scopes = new Map((result.views ?? []).map(view => [view, node(fragment, 'section')]));
+      const relations = result.candidate?.artifact?.relations ?? [];
+      const primaryElements = result.candidate?.artifact?.view?.elements;
+      // Only the producer's explicit primary-element selection links a row.
+      // Labels, geometry equality and relation array positions are not targets.
+      const links = (result.views ?? []).flatMap(view => {
+        const relation = view.relation, indices = relation?.selection?.element_indices;
+        const id = relation?.relation_id;
+        if (relation?.kind !== 'magnifier' || relation.selection?.kind !== 'primary_scene_element.v1'
+          || typeof id !== 'string' || !id || !Array.isArray(relations)
+          || relations.filter(item => item?.relation_id === id).length !== 1
+          || !Array.isArray(primaryElements) || !Array.isArray(indices) || !indices.length
+          || !indices.every(index => Number.isInteger(index) && index >= 0 && index < primaryElements.length)
+          || !(inspectScene(view.view)?.kind === 'ready' || ['ready', 'no_opportunity', 'run_failed'].includes(view.kind))) return [];
+        return [{relation, indices, scope: scopes.get(view), label: relation.authored_name ?? '이름 미공급'}];
+      });
+      for (const view of result.views ?? []) {
+        const scope = scopes.get(view);
+        scope.dataset.selectedTableScope = view.scope;
+        scope.dataset.selectedTableState = view.kind;
+        if (view.index !== undefined) scope.dataset.suppliedRelationIndex = String(view.index);
+        if (result.views.length > 1) node(scope, 'h4', view.label);
+        node(scope, 'p', view.message);
+        const run = view.view?.table_projection?.run;
+        node(scope, 'p', `실행 공급 상태: ${run?.status ?? '미공급'}`);
+        if (run?.failure != null) details(scope, '공급된 실행 실패', run.failure);
+        if (view.relation !== undefined) details(scope, '공급된 관계 원문과 출처', view.relation, true);
+        if (view.diagnostic !== undefined) details(scope, '공급된 진단', view.diagnostic);
+        const targets = new Map();
+        const pointLinks = view.kind === 'ready' ? readXyPointLinks(state, result.candidate, view.relation ?? null) ?? [] : [];
+        const pointRows = new Set(pointLinks.map(point => point.row));
+        if (view.kind === 'ready') {
+          if (Number.isSafeInteger(view.resolvedMadi) && view.resolvedMadi >= 0) {
+            const policy = suppliedTimeLabel(view.timePolicy);
+            const time = node(scope, 'p', '표 보기 마디 ' + view.resolvedMadi + (policy ? ' · ' + policy : ''));
+            time.dataset.tableViewMadi = String(view.resolvedMadi);
+          }
+          const chooseRow = row => {
+            const matches = pointLinks.filter(point => point.row === row);
+            if (matches.length !== 1) return;
+            selectPoint({state, candidate: result.candidate, relation: view.relation ?? null,
+              elementIndex: matches[0].elementIndex});
+          };
+          view.tables.forEach((table, i) => renderTable(scope, table, i, request, targets, pointRows, chooseRow));
+        }
+        if (view.view) rowTargets.set(view.view, targets);
+        renderScene(scope, view.view, view.relation ?? result.candidate?.artifact, request,
+          view.scope === 'primary' ? links : [], pointLinks,
+          (point, returnFocus) => selectPoint({state, candidate: result.candidate,
+            relation: view.relation ?? null, elementIndex: point.elementIndex, returnFocus}));
+      }
+      if (disposed || request !== generation) return null;
+      content.replaceChildren(fragment);
+      currentState = state;
+      container.dataset.selectedTableState = result.kind;
+      status.textContent = result.message;
+      return result.kind;
+    } catch (error) {
+      if (disposed || request !== generation) return null;
+      stopTableObservers(); retireSourceDisclosures();
+      content.replaceChildren();
+      container.dataset.selectedTableState = 'read_error';
+      status.textContent = `표 관측을 읽거나 표시하지 못했습니다. ${error?.message ?? String(error)}`;
+      return 'read_error';
+    } finally {
+      if (!disposed && request === generation) container.setAttribute('aria-busy', 'false');
+    }
+  }
+  // Internal renderer callback only: require the exact displayed snapshot and
+  // owner objects; never match by coordinates, labels, row offsets or madi.
+  function selectPoint({state, candidate, relation = null, elementIndex, returnFocus} = {}) {
+    if (disposed || !currentState || state !== currentState
+        || !Number.isSafeInteger(elementIndex) || elementIndex < 0) return false;
+    const links = readXyPointLinks(currentState, candidate, relation);
+    const link = links?.find(point => point.elementIndex === elementIndex);
+    const view = (relation ?? candidate?.artifact)?.view;
+    const reveal = link && rowTargets.get(view)?.get(link.row);
+    if (!reveal) return false;
+    const request = generation;
+    onReveal?.();
+    if (disposed || request !== generation || state !== currentState) return false;
+    // Only selection from the current chooser keeps that chooser as a return
+    // target. Another supplied point retires its previous owner's options.
+    let origin = returnFocus;
+    while (origin && origin !== pointChoices) origin = origin.parentNode;
+    if (origin !== pointChoices) {
+      pointChoices.replaceChildren(); pointChoices.hidden = true;
+    }
+    clearPointSelection(); clearPointSelection = () => {};
+    if (!reveal(returnFocus)) return false;
+    const clearRow = clearPointSelection, clearPoint = markPoint(view, elementIndex);
+    clearPointSelection = () => { clearRow(); clearPoint(); onMark?.(); };
+    onMark?.();
+    return true;
+  }
+  function selectCanvasPoint({state, candidate, relation = null, returnFocus, ...display} = {}) {
+    if (disposed || !currentState || state !== currentState) return false;
+    const hits = pickXyPointLinks(state, candidate, relation, display);
+    if (!hits.length) return false;
+    // A miss does not retire the current row or its live return target.
+    pointChoices.replaceChildren(); pointChoices.hidden = true;
+    if (hits.length === 1) return selectPoint({state, candidate, relation, elementIndex: hits[0].elementIndex, returnFocus});
+    const request = generation;
+    onReveal?.();
+    if (disposed || request !== generation || state !== currentState) return false;
+    // No new event is selected while an overlapping-point choice is pending.
+    clearPointSelection(); clearPointSelection = () => {};
+    pointChoices.hidden = false;
+    node(pointChoices, 'p', '이 자리에 여러 관측점이 있습니다. 표시 사건을 골라 표 행을 확인하세요.');
+    for (const hit of hits) {
+      const choose = node(pointChoices, 'button', `마디 ${hit.row.committed_madi} · 표시 사건 ${hit.displayEventIndex}`);
+      choose.type = 'button'; choose.style.minHeight = '44px';
+      choose.addEventListener('click', () => {
+        if (disposed || request !== generation || !choose.isConnected) return;
+        selectPoint({state, candidate, relation, elementIndex: hit.elementIndex, returnFocus: choose});
+      });
+    }
+    pointChoices.children[1].focus();
+    return true;
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    ++generation;
+    currentState = null; rowTargets = new WeakMap();
+    stopTableObservers(); retireSourceDisclosures();
+    pointChoices.replaceChildren(); pointChoices.hidden = true;
+    clearPointSelection(); clearPointSelection = () => {};
+    button.removeEventListener('click', onRead);
+    try { unsubscribe?.(); } finally { container.remove(); }
+  }
+  function onRead() { void refresh(); }
+  button.addEventListener('click', onRead);
+  try {
+    if (subscribeState) {
+      unsubscribe = subscribeState(refresh);
+      if (unsubscribe !== undefined && typeof unsubscribe !== 'function') {
+        unsubscribe = null;
+        throw new TypeError('표 관측 구독 해제 함수가 필요합니다.');
+      }
+    }
+    void refresh();
+  } catch (error) { dispose(); throw error; }
+  return {refresh, selectPoint, selectCanvasPoint, dispose};
+}

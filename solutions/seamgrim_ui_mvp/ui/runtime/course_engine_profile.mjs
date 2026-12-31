@@ -1,5 +1,5 @@
 export const STARTER_PATH = "./wasm/starter/ddonirang_tool.js";
-export const STARTER_TAG = "starter-course-maegim-fbc721552c261949";
+export const STARTER_TAG = "starter-course-maegim-53d4adc98df57757";
 // 작은 엔진으로 여는 수업 원문. 원문을 고치면 해시도 바꾼다. 웹을 묶는 도구가 어긋난 줄을 찾으면 멈춘다.
 const COURSE_SOURCES = new Set([
   "254c62cc63b1dbe26e6b8737c29efec60d3000fccda919548cb881886e0e6047", // 초급01/첫계산/게임_두번의보상.또니

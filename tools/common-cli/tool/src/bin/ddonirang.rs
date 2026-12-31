@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "1.7.0";
+const PRODUCT_VERSION: &str = "v1.11.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -27,16 +27,17 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   입력 기록 하나만으로 모든 재생 문맥이 보존되지는 않습니다.\n\
   저장한 작품은 보존된 정체를 그대로 사용합니다. 임시 정체를 저장·내보내는 권한은 생기지 않습니다.\n\
 사용법:\n\
+글판을 적지 않으면 .ddn·.또니 파일의 첫 줄을 보고 한국어나 일본어 글판을 고릅니다.\n\
   ddonilang 일차문제 <원문.ddn> <선택.json|--대상목록>\n\
   ddonilang 수학노트 <원문.ddn> --글판 v1-core-v25 | 수학노트 --작품자료 <작품.json>\n\
-  ddonilang 실행 <파일.ddn> --글판 <프로필> [--마디수 <N>] [--구조출력] [--요약파일 <요약.detjson>] [--외부접근 거부|기록|재생 --외부기록 <기록.json> --외부자원 <목록.json>]\n\
-  ddonilang 실행 <파일.ddn> --글판 <프로필> --구조출력 [--마디수 <N>] [--마디중간-보관 <봉인본>] [--마디중간-재열기 <봉인본>]: 일반 실행조각 보호 저장·재열기(Windows).\n\
-  ddonilang 검사 <파일.ddn> --글판 <프로필> [--조건부대수]\n\
-  ddonilang 검사 <파일.ddn> --글판 <프로필> --도움말: 도움말의 예와 틀린예를 따로 만든 세계에서 돌려 봅니다.\n\
+  ddonilang 실행 <파일.ddn> [--글판 <프로필>] [--마디수 <N>] [--구조출력] [--요약파일 <요약.detjson>] [--외부접근 거부|기록|재생 --외부기록 <기록.json> --외부자원 <목록.json>]\n\
+  ddonilang 실행 <파일.ddn> [--글판 <프로필>] --구조출력 [--마디수 <N>] [--마디중간-보관 <봉인본>] [--마디중간-재열기 <봉인본>]: 일반 실행조각 보호 저장·재열기(Windows).\n\
+  ddonilang 검사 <파일.ddn> [--글판 <프로필>] [--조건부대수]\n\
+  ddonilang 검사 <파일.ddn> [--글판 <프로필>] --도움말: 도움말의 예와 틀린예를 따로 만든 세계에서 돌려 봅니다.\n\
   ddonilang 시험 <적합성_사례_폴더>  (Node.js 필요)\n\
-  ddonilang 짓기 <파일.ddn> --글판 <프로필>\n\
-  ddonilang 개발 정본 <파일.ddn> --글판 <프로필>  (직접 명령: 정본)\n\
-  ddonilang 다듬기 <파일.ddn> --글판 <프로필> [--수정제안] [--출력 <수정안.json>]\n\
+  ddonilang 짓기 <파일.ddn> [--글판 <프로필>]\n\
+  ddonilang 개발 정본 <파일.ddn> [--글판 <프로필>]  (직접 명령: 정본)\n\
+  ddonilang 다듬기 <파일.ddn> [--글판 <프로필>] [--수정제안] [--출력 <수정안.json>]\n\
   ddonilang 작품정리 <작품요청.json>\n\
   ddonilang 작품글내보내기 <요청.json> [--작품 <뿌리.ddn>]: 편집 계획 출력, 작품을 지정하면 새 파일로 적용\n\
   ddonilang 작품찾기 <작품머리.ddn> [--작품 <작품머리.ddn>]\n\
@@ -47,7 +48,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang 작품실행 <작품머리.ddn> [--작품 <작품머리.ddn>] [--대상 <대상정체>] [--관계검사] [--잠금검사] [--출력 <결과.detjson>]\n\
   ddonilang 작품실행 --가상입력 <작품요청.json> [--관계검사] [--잠금검사] [--외부접근 거부|기록|재생 --외부기록 <기록.json> --외부자원 <목록.json>] [--출력 <결과.detjson>]\n\
   작품찾기/작품실행의 파일 입력과 --가상입력은 함께 쓰지 않습니다. 외부 묶음을 사용할 때는 --외부묶음 <묶음.json>을 명시합니다.\n\
-  ddonilang 한줄실행 --한줄 <파일.ddn> --글판 <프로필> [--문맥입력 <문맥.detjson>] [--문맥출력 <문맥.detjson>] [--요약파일 <요약.detjson>]\n\
+  ddonilang 한줄실행 --한줄 <파일.ddn> [--글판 <프로필>] [--문맥입력 <문맥.detjson>] [--문맥출력 <문맥.detjson>] [--요약파일 <요약.detjson>]\n\
   ddonilang 작업대 [--브라우저없이] [--포트 <번호>]\n\
   ddonilang 논리입력기록 <파일.ddn> <입력요청.json> <기록파일> [--형식=v3]\n\
   ddonilang 조작입력기록 <파일.ddn> <입력요청.json> <기록파일> [--형식=v3]\n\
@@ -61,7 +62,7 @@ J1 이름은 현행 구문팩의 허용 범위를 따릅니다. 여러 파일 �
   ddonilang 작품자료 저장본보기 <저장.json>: 이전 기록을 읽기 전용으로 열람\n\
   ddonilang 작품자료 linked_callable_source_run <요청.json>: 검증된 사용자 DDL과 B1을 한 작품에서 명시 실행 (비공개 검증용, 저장 없음)\n\
   ddonilang 작품자료 실행 <파일.json> [--마디수 N]: 저장된 보개 정체로 실행\n\
-  Native 원문 저장: 작품자료 원문저장 <작품.json> --판 <정체hex> --저장소 <새폴더>\n\
+  Native 원문 저장: 작품자료 원문저장 <작품.json> --판 <정체hex> --저장소 <미리 만든 빈 폴더의 절대경로>\n\
   Native 첫 실행: 작품자료 첫실행 <원문저장보고.json> --판 <새정체hex> --저장소 <폴더> --마디수 N [--저장파일 <새파일>]\n\
   Native 원문 이어 실행: 작품자료 원문이어실행 <저장.json> --부모 <정체hex> --판 <정체hex> --저장소 <폴더> --허가 <locator> --마디수 N [--저장판 <다음정체hex> --저장파일 <새파일>]\n\
   저장파일은 시도 전 보관하는 복원 준비 자료이며 완료 증명은 아닙니다. 재열기 때 Native 저장소 검증을 거치며 기존 파일은 덮어쓰지 않습니다.\n\
@@ -109,6 +110,7 @@ enum Command {
     ProjectDiscover(ProjectDiscoverCommand),
     ProjectGraph(ProjectCommand),
     ProjectSymbols(ProjectCommand),
+    ProjectGajiCompare(ProjectCommand),
     ProjectLock(ProjectLockCommand),
     ProjectRun(ProjectRunCommand),
     CurrentlineRun(CurrentlineCommand),
@@ -557,6 +559,30 @@ fn publish_invocation_artifacts(
         .map_err(ExecutionError::runtime)
 }
 
+/// Infer a profile only at a local source-file entry point. Saved records
+/// and explicit profiles keep their existing validation rules.
+fn file_source_profile(path: &Path, explicit: Option<String>) -> Result<String, String> {
+    use std::io::Read;
+    if let Some(profile) = explicit {
+        return Ok(profile);
+    }
+    if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("ddn" | "또니")) {
+        return Err(format!("E_SOURCE_PROFILE_REQUIRED {SOURCE_PROFILE_FLAG}\n{}", usage()));
+    }
+    let header = ddonirang_lang::lexer::lesson_words::JA.header.as_bytes();
+    let mut prefix = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take((header.len() + 2) as u64).read_to_end(&mut prefix))
+        .map_err(|error| format!("E_CLI_SOURCE_READ {} {error}", path.display()))?;
+    let first = prefix.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let profile = if first.strip_suffix(b"\r").unwrap_or(first) == header {
+        ddonirang_lang::ddl::J1_SOURCE_PROFILE
+    } else {
+        ddonirang_tool::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY
+    };
+    Ok(profile.to_owned())
+}
+
 fn parse_source_command(
     command: &str,
     args: Vec<String>,
@@ -737,12 +763,7 @@ fn parse_source_command(
 
     let path =
         path.ok_or_else(|| format!("E_CLI_SOURCE_REQUIRED command={command}\n{}", usage()))?;
-    let source_profile = source_profile.ok_or_else(|| {
-        format!(
-            "E_SOURCE_PROFILE_REQUIRED {SOURCE_PROFILE_FLAG}\n{}",
-            usage()
-        )
-    })?;
+    let source_profile = file_source_profile(&path, source_profile)?;
     validate_host_resource_options(&host_resources)?;
     control_input.validate(requested_madi)?;
     if control_input.active() && !matches!(host_resources.mode.as_deref(), None | Some("deny")) {
@@ -1117,12 +1138,7 @@ fn parse_currentline_command(args: &[String]) -> Result<CurrentlineCommand, Stri
         index += 1;
     }
     let cell = cell.ok_or_else(|| format!("E_CURRENTLINE_CELL_REQUIRED --cell\n{}", usage()))?;
-    let source_profile = source_profile.ok_or_else(|| {
-        format!(
-            "E_SOURCE_PROFILE_REQUIRED {SOURCE_PROFILE_FLAG}\n{}",
-            usage()
-        )
-    })?;
+    let source_profile = file_source_profile(&cell, source_profile)?;
     Ok(CurrentlineCommand {
         cell,
         context_json,
@@ -1207,12 +1223,7 @@ fn parse_lint_command(args: &[String]) -> Result<LintCommand, String> {
         ));
     }
     let path = path.ok_or_else(|| format!("E_CLI_SOURCE_REQUIRED command=lint\n{}", usage()))?;
-    let source_profile = source_profile.ok_or_else(|| {
-        format!(
-            "E_SOURCE_PROFILE_REQUIRED {SOURCE_PROFILE_FLAG}\n{}",
-            usage()
-        )
-    })?;
+    let source_profile = file_source_profile(&path, source_profile)?;
     Ok(LintCommand {
         path,
         source_profile,
@@ -1248,6 +1259,7 @@ fn command_help_requested(command: &str, rest: &[String]) -> bool {
                 | "project-discover"
                 | "project-graph"
                 | "project-symbols"
+                | "project-gaji-compare"
                 | "project-lock"
                 | "project-run"
                 | "currentline-run"
@@ -1352,7 +1364,7 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
             }
             if rest.first().map(String::as_str)==Some("원문저장") {
                 if rest.len()!=6||rest[2]!="--판"||rest[4]!="--저장소"{
-                    return Err("작품자료 원문저장 <작품.json> --판 <정체hex> --저장소 <새폴더>".into());
+                    return Err("작품자료 원문저장 <작품.json> --판 <정체hex> --저장소 <미리 만든 빈 폴더의 절대경로>".into());
                 }
                 return Ok(Command::NativeSourceSave{input:PathBuf::from(&rest[1]),revision:parse_storage_identity(&rest[3])?,root:PathBuf::from(&rest[5])});
             }
@@ -1668,6 +1680,7 @@ fn parse_args(args: Vec<String>) -> Result<Command, String> {
         "project-discover" => parse_project_discover(rest).map(Command::ProjectDiscover),
         "project-graph" => parse_project_input(command, rest).map(Command::ProjectGraph),
         "project-symbols" => parse_project_input(command, rest).map(Command::ProjectSymbols),
+        "project-gaji-compare" => parse_project_input(command, rest).map(Command::ProjectGajiCompare),
         "project-lock" => parse_project_lock(rest).map(Command::ProjectLock),
         "project-run" => parse_project_run(rest).map(Command::ProjectRun),
         "currentline-run" => parse_currentline_command(rest).map(Command::CurrentlineRun),
@@ -1719,6 +1732,48 @@ fn pretty_json(value: &ddonirang_tool::runtime_surface::RuntimeJsonOutput) -> Re
 #[cfg(test)]
 fn human_run_output(summary: &ddonirang_tool::serde_json::Value) -> Result<String, ExecutionError> {
     human_run_output_with_overrides(summary, &std::collections::BTreeMap::new())
+}
+
+// Japanese draft, pending native-speaker review.
+fn japanese_promise_alert(message: &str) -> String {
+    let (location, detail) = message.rsplit_once(": ").unwrap_or(("", message));
+    let translated = match detail {
+        "먼저 조건이 맞지 않습니다" | "전제하에 조건이 실패했습니다" => "始める前の条件が成り立っていません。",
+        "마치면 조건이 맞지 않습니다" | "보장하고 조건이 실패했습니다" => "終わったときの条件が成り立っていません。",
+        "내내 조건이 맞지 않습니다" => "実行中に守る条件が成り立っていません。",
+        _ => return message.to_owned(),
+    };
+    if location.is_empty() { return translated.to_owned(); }
+    let place = location.strip_suffix("줄").map(|line| format!("{line}行目"))
+        .unwrap_or_else(|| location.to_owned());
+    format!("{place}: {translated}")
+}
+
+fn recovery_shadow_notices(summary: &serde_json::Value) -> impl Iterator<Item = &str> {
+    summary.get("parse_warnings").and_then(serde_json::Value::as_array)
+        .into_iter().flatten()
+        .filter(|warning| warning.get("code").and_then(serde_json::Value::as_str)
+            == Some("W_RECOVERY_CAUSE_SHADOW"))
+        .filter_map(|warning| warning.get("message").and_then(serde_json::Value::as_str))
+}
+
+fn print_promise_alerts(summary: &serde_json::Value, language: display_language::Language) {
+    for message in recovery_shadow_notices(summary) {
+        if language == display_language::Language::Ja {
+            eprintln!("お知らせ: このブロックでは、失敗の理由を表す名前が外側の同名の値を隠します。");
+        } else {
+            eprintln!("알림: {message}");
+        }
+    }
+    if let Some(alerts) = summary.get("promise_alerts").and_then(serde_json::Value::as_array) {
+        for message in alerts.iter().filter_map(serde_json::Value::as_str) {
+            if language == display_language::Language::Ja {
+                eprintln!("お知らせ: {}", japanese_promise_alert(message));
+            } else {
+                eprintln!("알림: {message}");
+            }
+        }
+    }
 }
 
 fn human_run_output_with_overrides(
@@ -1773,7 +1828,7 @@ fn read_utf8_input(path: &PathBuf, error_code: &str) -> Result<String, Execution
     })
 }
 
-fn execute_control_input(command: &SourceCommand, source: &str) -> Result<(String, i32), ExecutionError> {
+fn execute_control_input(command: &SourceCommand, source: &str, language: display_language::Language) -> Result<(String, i32), ExecutionError> {
     use ddonirang_tool::artifact_output::{preflight_artifact_targets, write_artifact_set_atomic, ArtifactPayload};
     use ddonirang_tool::live_input::{LiveInput, LiveInputMode};
     let options = &command.control_input;
@@ -1815,8 +1870,13 @@ fn execute_control_input(command: &SourceCommand, source: &str) -> Result<(Strin
         human_overrides = overrides;
         (summary, None)
     };
+    let mut summary = summary;
+    if let Some(path) = summary.get("source_path").and_then(|path| path.as_str()) {
+        summary["source_path"] = display_language::file_name(path).to_owned().into();
+    }
     let summary = ddonirang_tool::runtime_surface::RuntimeJsonOutput::new(summary);
     let summary_json = pretty_json(&summary)?;
+    print_promise_alerts(&summary, language);
     let stdout = if command.json_stdout { summary_json.clone() } else { human_run_output_with_overrides(&summary, &human_overrides)? };
     let mut payloads = Vec::new();
     if let Some((path, bytes)) = &tape_candidate {
@@ -1852,7 +1912,7 @@ fn run_native_conformance(root: &Path) -> Result<i32, ExecutionError> {
     status.code().ok_or_else(|| ExecutionError::runtime("E_CLI_TEST_RUNNER: 적합성 실행이 중단됐습니다"))
 }
 
-fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
+fn execute(command: Command, language: display_language::Language) -> Result<(String, i32), ExecutionError> {
     match command {
         Command::Test(root) => Ok((String::new(), run_native_conformance(&root)?)),
         Command::LinearProblem{input,target}=>{
@@ -2224,9 +2284,14 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 return execute_ordinary_archive(&command, &source, &path);
             }
             if command.control_input.active() {
-                return execute_control_input(&command, &source);
+                return execute_control_input(&command, &source, language);
             }
             let prepared = prepare_host_resources_for_cli(&command.host_resources, &outputs)?;
+            #[cfg(windows)]
+            let _interrupt = ddonirang_tool::work_cost::cli_interrupt::Guard::install()
+                .map_err(|error| ExecutionError::runtime(format!(
+                    "E_CLI_INTERRUPT_HANDLER Ctrl+C 중지 요청을 받을 수 없습니다. {error}"
+                )))?;
             let mut human_rational_overrides = std::collections::BTreeMap::new();
             let summary = if let Some(entry) = &command.bogae_entry {
                 ddonirang_tool::runtime_surface::run_summary_with_bogae_entry(
@@ -2258,8 +2323,13 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             .map_err(|message| ExecutionError {
                 runtime_summary_diagnostic: true, ..ExecutionError::runtime(message)
             })?;
+            let mut summary = summary;
+            if let Some(path) = summary.get("source_path").and_then(|path| path.as_str()) {
+                summary["source_path"] = display_language::file_name(path).to_owned().into();
+            }
             let summary = ddonirang_tool::runtime_surface::RuntimeJsonOutput::new(summary);
             let summary_json = pretty_json(&summary)?;
+            print_promise_alerts(&summary, language);
             let output = if command.json_stdout {
                 summary_json.clone()
             } else {
@@ -2379,6 +2449,10 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
                 ddonirang_tool::local_project::build_project_symbol_boundary_json(&source_json),
             )
         }
+        Command::ProjectGajiCompare(command) => {
+            let request = read_project_json(&command.path, "E_GAJI_COMPARE_READ")?;
+            project_result(ddonirang_tool::local_project::build_gaji_comparison_json(&request))
+        }
         Command::ProjectLock(command) => {
             let source_json = read_project_json(&command.path, "E_PROJECT_LOCK_READ")?;
             let result = if command.frozen {
@@ -2436,6 +2510,7 @@ fn execute(command: Command) -> Result<(String, i32), ExecutionError> {
             };
             let output =
                 result.map_err(|error| ExecutionError::input(error.to_json_value().to_string()))?;
+            if let Ok(summary) = serde_json::from_str(&output) { print_promise_alerts(&summary, language); }
             if let Some(path) = command.out {
                 if command.host_resources.mode.as_deref() == Some("record") {
                     publish_invocation_artifacts(
@@ -2803,9 +2878,20 @@ fn execute_with_display(command: Command, language: display_language::Language) 
                 // A supplemental display failure never replaces the check result.
                 let _ = writeln!(io::stderr(), "{guidance}");
             }
-            Ok(checked.into_output())
+            let (output, exit) = checked.into_output();
+            Ok((display_language::summary_text(&output), exit))
         }
-        command => execute(command),
+        Command::Run(command) if io::stderr().is_terminal() => {
+            let path = command.path.clone();
+            execute(Command::Run(command), language).map_err(|error| {
+                let exit_code = error.exit_code;
+                fs::read_to_string(&path).ok()
+                    .and_then(|source| display_language::import_needs_project_words(language, &source, &path.to_string_lossy()))
+                    .map_or(error, |words| ExecutionError { message: words, exit_code, analysis: None,
+                        diagnostic: None, runtime_summary_diagnostic: false })
+            })
+        }
+        command => execute(command, language),
     }
 }
 
@@ -2821,7 +2907,10 @@ fn display_execution_error(language: display_language::Language, error: &Executi
             )
         } else if let Some((start, end)) = diagnostic.span.filter(|_| diagnostic.phase == "project_root") {
             if terminal {
-                format!("{} · UTF-8 {start}..{end}\n{}", diagnostic.source_path, diagnostic.message)
+                let words = (language == display_language::Language::Ja)
+                    .then(|| display_language::japanese_file_words(&diagnostic.message)).flatten()
+                    .map_or_else(String::new, |words| format!("{words}\n"));
+                format!("{} · UTF-8 {start}..{end}\n{words}{}", display_language::file_name(&diagnostic.source_path), diagnostic.message)
             } else {
                 diagnostic.to_json_value().to_string()
             }
@@ -2833,9 +2922,10 @@ fn display_execution_error(language: display_language::Language, error: &Executi
                 && diagnostic.code == "E_DDL_PUBLIC_BODY_SCOPE"
         })
         {
-            format!("{} · UTF-8 바이트 {start}..{end}\n{}", diagnostic.source_path, error.message)
+            format!("{} · UTF-8 바이트 {start}..{end}\n{}", display_language::file_name(&diagnostic.source_path), error.message)
         } else if matches!(diagnostic.code,"E_LOGIC_CALL_ARITY" | "E_MULTILANG_CALL_UNREGISTERED"
             | "E_MULTILANG_PIN_UNREGISTERED" | "E_LOGIC_CALL_PIN_OWNER"
+            | "E_MULTILANG_PARTICLE_UNREGISTERED" | "E_MULTILANG_PARTICLE_AMBIGUOUS"
             | "E_J1_UNREGISTERED_SURFACE" | "E_J1_ROLE_AMBIGUOUS" | "E_RUNTIME_TYPE_MISMATCH"
             | "E_CALL_REQUIRED_PIN_MISSING" | "E_PARSE_CALL_PIN_DUPLICATE")
             && diagnostic.span.is_some()
@@ -2867,7 +2957,7 @@ fn display_execution_error(language: display_language::Language, error: &Executi
             }
         }
     }
-    eprintln!("{shown}");
+    eprintln!("{}", display_language::summary_text(&shown));
 }
 
 fn display_cli_error(language: display_language::Language, phase: display_language::ErrorPhase, original: &str) {

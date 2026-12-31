@@ -325,8 +325,8 @@ pub(super) fn from_project_diagnostic(
     }
     let rational_constructor_unshadowed=!definitions.keys().any(|name|
         ddonirang_lang::stdlib::canonicalize_stdlib_alias(name)=="나눔수" || name=="有理数");
-    use ddonirang_lang::stdlib::builtin_registry::{COS, SIN, SQRT, 길이, 글로, 바른수, 아님, 풀기, 변환};
-    let unshadowed_builtins: BTreeSet<_> = [SQRT, SIN, COS, 길이, 글로, 바른수, 아님, 풀기, 변환, "참", "거짓"].into_iter().filter(|builtin| {
+    use ddonirang_lang::stdlib::builtin_registry::{COS, SIN, SQRT, 길이, 글로, 바른수, 아님, 풀기, 변환, 반올림, 바닥};
+    let unshadowed_builtins: BTreeSet<_> = [SQRT, SIN, COS, 길이, 글로, 바른수, 아님, 풀기, 변환, 반올림, 바닥, "참", "거짓"].into_iter().filter(|builtin| {
         directives.imports.is_empty() && !definitions.keys().any(|name|
             ddonirang_lang::stdlib::canonicalize_stdlib_alias(name) == *builtin)
     }).collect();
@@ -729,6 +729,52 @@ impl<'a> PublicBodyAudit<'a> {
         }
     }
 
+    // Keep exact division local to the default rounding operand.
+    fn exact_round_operand(
+        expr: &ddonirang_lang::Expr,
+        seed: &SeedDef,
+        locals: &BTreeMap<&str, &ddonirang_lang::TypeRef>,
+        depth: usize,
+    ) -> Option<String> {
+        use ddonirang_lang::{ExprKind, Literal, TypeRef};
+        if depth > 32 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Var(name) => {
+                let pin = seed.params.iter().find(|pin| pin.pin_name == *name);
+                let kind = locals.get(name.as_str()).copied().or_else(|| pin.map(|p| &p.type_ref));
+                if !matches!(kind, Some(TypeRef::Named(kind)) if matches!(kind.as_str(), "바른수" | "나눔수")) {
+                    return None;
+                }
+                let role = if pin.is_some() { "pin" } else { "local" };
+                Some(format!("{role}:{name}"))
+            }
+            ExprKind::Literal(Literal::Int(_) | Literal::Fixed64(_))
+                if Self::is_exact_integer(expr, seed, locals) =>
+            {
+                let token = expr.numeric_literal_source.as_ref()?;
+                Some(format!("literal({})", token.raw()))
+            }
+            ExprKind::Literal(Literal::ExactDecimal { spelling, .. }) => Some(format!("literal({spelling})")),
+            ExprKind::Infix { left, op, right } => {
+                let operation = match op.as_str() {
+                    "+" => "add",
+                    "-" => "sub",
+                    "*" => "mul",
+                    "/" if right.numeric_literal_source.as_ref()
+                        .and_then(|token| token.raw().parse::<i64>().ok())
+                        .is_some_and(|value| value != 0) => "div",
+                    _ => return None,
+                };
+                let left = Self::exact_round_operand(left, seed, locals, depth + 1)?;
+                let right = Self::exact_round_operand(right, seed, locals, depth + 1)?;
+                Some(format!("{operation}({left},{right})"))
+            }
+            _ => None,
+        }
+    }
+
     // Only authored unit basis values prove a closed compound denominator here.
     fn unit_basis_product(expr: &ddonirang_lang::Expr, depth: usize) -> bool {
         use ddonirang_lang::{AtSuffix, ExprKind, Literal};
@@ -1021,6 +1067,26 @@ impl<'a> PublicBodyAudit<'a> {
                 Ok(format!("binary64-map({},{})",
                     self.audit(&items.expr, seed, declaration, locals, depth + 1)?,
                     self.audit(&callable.expr, seed, declaration, locals, depth + 1)?))
+            }
+            ExprKind::Call { func, args }
+                if matches!(func.as_str(), ddonirang_lang::stdlib::builtin_registry::반올림
+                    | ddonirang_lang::stdlib::builtin_registry::바닥)
+                    && Self::unshadowed_builtin(func, seed, declaration, locals) =>
+            {
+                let [arg] = args.as_slice() else {
+                    return Err(public_callable_scope_error("공개 반올림과 바닥에는 수 하나가 필요합니다"));
+                };
+                if arg.josa.is_some() || arg.resolved_pin.is_some()
+                    || arg.binding_reason != ddonirang_lang::BindingReason::Positional
+                {
+                    return Err(public_callable_scope_error("공개 반올림과 바닥은 기본 호출만 받습니다"));
+                }
+                let operand = Self::exact_round_operand(&arg.expr, seed, locals, depth + 1)
+                    .ok_or(PublicCallableScopeError {
+                        message: "공개 반올림과 바닥에는 단위 없는 정확한 수가 필요합니다",
+                        source_span: Some(arg.expr.span),
+                    })?;
+                Ok(format!("numeric({func:?},{operand})"))
             }
             ExprKind::Call { func, args } if func == ddonirang_lang::ast::BINARY64_CONVERSION_FORM
                 || (matches!(func.as_str(), ddonirang_lang::stdlib::builtin_registry::SQRT

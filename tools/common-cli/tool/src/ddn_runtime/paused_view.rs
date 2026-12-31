@@ -58,8 +58,7 @@ impl<'a> PausedViewSource<'a> {
 
     fn check_observation_source(self, source: &str) -> Result<(), Failure> {
         if let Some(program) = self.program {
-            let expected = format!("sha256:{}", crate::runtime_surface::sha256_hex(program.program.origin.source.as_bytes()));
-            if expected != source { return Err(Failure::CustodyConflict); }
+            if program.observation_source_identity() != source { return Err(Failure::CustodyConflict); }
         }
         Ok(())
     }
@@ -180,6 +179,10 @@ fn read_camera(value: &Saved) -> Result<SpaceCamera, Failure> {
 }
 fn save_element(element: &PlaneElement) -> Saved {
     match element {
+        PlaneElement::Measured { coordinates, geometry } => row("measured", [
+            Saved::List(coordinates.iter().cloned().map(Saved::ExactUnitV1).collect()),
+            save_element(geometry),
+        ]),
         PlaneElement::Face3 { vertices, source } => row("face", [Saved::List(vertices.iter().map(points).collect()), span(source.as_ref())]),
         PlaneElement::Camera3(camera) => row("camera", [save_camera(camera)]),
         PlaneElement::Circle { center, radius } => row("circle", [points(center), Saved::Fixed64(*radius)]),
@@ -196,6 +199,22 @@ fn save_element(element: &PlaneElement) -> Saved {
 }
 fn read_element(value: &Saved, source: PausedViewSource<'_>) -> Result<PlaneElement, Failure> {
     Ok(match tag(value)? {
+        ("measured", [values, geometry]) => {
+            let coefficients = read_quantities(values)?;
+            let name = match tag(geometry)?.0 {
+                "circle" => "표준장면.원", "segment" => "표준장면.선분",
+                "polygon" => "표준장면.다각형", "text" => "표준장면.글",
+                _ => return Err(Failure::InvalidInput),
+            };
+            let expected = read_element(geometry, source)?;
+            let content = match &expected { PlaneElement::Text { content, .. } => Some(content.clone()), _ => None };
+            let element = crate::scene_value::measured_element(name, coefficients, content, None)
+                .map_err(|_| Failure::InvalidInput)?;
+            if !matches!(&element, PlaneElement::Measured { geometry, .. } if **geometry == expected) {
+                return Err(Failure::CustodyConflict);
+            }
+            element
+        }
         ("face", [vertices, span]) => PlaneElement::Face3 { vertices: list(vertices)?.iter().map(read_points).collect::<Result<_, _>>()?, source: read_span(span)? },
         ("camera", [camera]) => PlaneElement::Camera3(read_camera(camera)?),
         ("circle", [center, radius]) => PlaneElement::Circle { center: read_points(center)?, radius: fixed(radius)? },
@@ -231,12 +250,36 @@ fn save_elements(elements: &[PlaneElement]) -> Saved { Saved::List(elements.iter
 fn read_elements(value: &Saved, source: PausedViewSource<'_>) -> Result<Vec<PlaneElement>, Failure> {
     list(value)?.iter().map(|value| read_element(value, source)).collect()
 }
+fn read_quantities(value: &Saved) -> Result<Vec<ddonirang_core::exact_unit::ExactUnitValue>, Failure> {
+    list(value)?.iter().map(|q| match q {
+        Saved::ExactUnitV1(value) => Ok(value.clone()),
+        _ => Err(Failure::InvalidInput),
+    }).collect()
+}
 fn save_scene(scene: &PlaneScene) -> Saved {
-    Saved::List(vec![save_elements(&scene.elements), points(&scene.horizontal), points(&scene.vertical)])
+    let mut fields = vec![save_elements(&scene.elements), points(&scene.horizontal), points(&scene.vertical)];
+    if let Some(bounds) = &scene.measured_bounds {
+        fields.push(Saved::List(bounds.iter().flatten().cloned().map(Saved::ExactUnitV1).collect()));
+    }
+    Saved::List(fields)
 }
 fn read_scene(value: &Saved, source: PausedViewSource<'_>) -> Result<PlaneScene, Failure> {
-    let [elements, horizontal, vertical] = list(value)? else { return Err(Failure::InvalidInput); };
-    Ok(PlaneScene { elements: read_elements(elements, source)?, horizontal: read_points(horizontal)?, vertical: read_points(vertical)? })
+    let [elements, horizontal, vertical, rest @ ..] = list(value)? else { return Err(Failure::InvalidInput); };
+    let elements = read_elements(elements, source)?;
+    let horizontal = read_points(horizontal)?;
+    let vertical = read_points(vertical)?;
+    match rest {
+        [] if !elements.iter().any(|e| matches!(e, PlaneElement::Measured { .. })) =>
+            Ok(PlaneScene { elements, horizontal, vertical, measured_bounds: None }),
+        [values] => {
+            let [x0, x1, y0, y1]: [ddonirang_core::exact_unit::ExactUnitValue; 4] = read_quantities(values)?.try_into().map_err(|_| Failure::InvalidInput)?;
+            let scene = crate::scene_value::measured_plane(elements, [[x0, x1], [y0, y1]])
+                .map_err(|_| Failure::InvalidInput)?;
+            if scene.horizontal != horizontal || scene.vertical != vertical { return Err(Failure::CustodyConflict); }
+            Ok(scene)
+        }
+        _ => Err(Failure::InvalidInput),
+    }
 }
 fn save_space(scene: &SpaceScene) -> Saved {
     Saved::List(vec![save_elements(&scene.elements), save_camera(&scene.camera), span(scene.source.as_ref())])

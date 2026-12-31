@@ -467,7 +467,7 @@ impl Parser {
         if !self.in_imja_seed_body() {
             let error = CanonError::new(
                 "E_CANON_RECEIVE_OUTSIDE_IMJA",
-                "`받으면` 훅은 `임자` 본문 안에서만 사용할 수 있습니다.",
+                "`받으면`은 `임자` 본문 안에서만 사용할 수 있습니다.",
             );
             return Err(self.locate_document_repair(
                 error, DocumentParserRepair::ReceiveOutsideImja, self.pos, self.pos,
@@ -571,7 +571,7 @@ impl Parser {
         if self.chaebi_forbidden_depth > 0 {
             return Err(CanonError::new(
                 "E_CHAEBI_IN_LOOP",
-                "`채비 {}`는 루프/훅/순회 body 안에서 사용할 수 없습니다.",
+                "`채비 {}`는 되풀이하거나 정해진 때에 하는 일 안에 적을 수 없습니다. 원문의 맨 바깥에 적으세요.",
             ));
         }
         self.expect(TokenKind::LBrace)?;
@@ -946,7 +946,7 @@ impl Parser {
             "할때" if number_head => {
                 return Err(CanonError::new(
                     "E_CANON_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED",
-                    format!("(N마디) 훅 접미는 `마다`만 허용됩니다: {raw_suffix}"),
+                    format!("(N마디) 뒤에는 `마다`만 허용됩니다: {raw_suffix}"),
                 ))
             }
             "할때" => HookSuffix::Halttae,
@@ -954,13 +954,13 @@ impl Parser {
             _ if number_head => {
                 return Err(CanonError::new(
                     "E_CANON_HOOK_EVERY_N_MADI_SUFFIX_UNSUPPORTED",
-                    format!("(N마디) 훅 접미는 `마다`만 허용됩니다: {raw_suffix}"),
+                    format!("(N마디) 뒤에는 `마다`만 허용됩니다: {raw_suffix}"),
                 ))
             }
             _ => {
                 return Err(CanonError::new(
                     "E_CANON_HOOK_SUFFIX",
-                    "훅 접미는 할때/마다만 허용됩니다.",
+                    "때를 적은 말 뒤는 할때/마다만 허용됩니다.",
                 ))
             }
         };
@@ -969,7 +969,7 @@ impl Parser {
         if self.peek_is(|k| matches!(k, TokenKind::Colon)) {
             return Err(CanonError::new(
                 "E_BLOCK_HEADER_COLON_FORBIDDEN",
-                "훅 블록 헤더의 `:` 표기는 허용되지 않습니다. `(시작)할때 { ... }`처럼 사용하세요.",
+                "일을 시작할 때를 적은 줄의 `:` 표기는 허용되지 않습니다. `(시작)할때 { ... }`처럼 사용하세요.",
             ));
         }
         let body = self.parse_block_with_chaebi_restriction()?;
@@ -2341,7 +2341,7 @@ impl Parser {
             if name != "인" {
                 return Err(CanonError::new(
                     "E_WHILE_SURFACE",
-                    "일반 반복은 '{ 조건 }인 동안 { ... }.'로 작성해야 합니다.",
+                    "일반 반복은 '(조건)인 동안 { ... }.'로 작성해야 합니다.",
                 ));
             }
             return Ok(Condition {

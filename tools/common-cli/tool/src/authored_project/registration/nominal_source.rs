@@ -129,6 +129,28 @@ impl RegisteredNominalSource {
 #[cfg(test)]mod tests{
  use super::*;
  fn artifact(source:&str)->String{crate::authored_project::operate("create",&serde_json::json!({"source_profile":"v1-core-v25","module_name":"앱","source_snapshot":{"root_path":null,"entry_path":"작품.또니","files":[{"path":"작품.또니","text":source}]}}).to_string()).unwrap()}
+ #[test]
+ fn nominal_overloads_keep_their_selection_after_recorded_restore() {
+    use ddonirang_core::{Fixed64, InputSnapshot, InputSource};
+    use ddonirang_core::platform::NuriWorld;
+    let source = "물건:이름씨 := { 값:바른수. }. 과일:이름씨 := { 값:바른수. }. (ㄱ:물건) 셈:바른수:셈씨 := { 셈 <- ㄱ.값 + 10. }. (ㄱ:과일) 셈:바른수:셈씨 := { 셈 <- ㄱ.값 + 20. }. 채비 { 상자 := (값=3)인 물건. 감 := (값=3)인 과일. }. ((상자) 셈) 보여주기. ((감) 셈) 보여주기.";
+    let raw = artifact(source);
+    let original = RegisteredNominalSource::prepare(&raw, None, &mut |id| {
+        getrandom::fill(id).map_err(|_| "entropy".into())
+    }).unwrap();
+    let material = original.material().unwrap();
+    let restored = RegisteredNominalSource::restore(&raw, &material).unwrap();
+    assert_eq!(restored.material().unwrap(), material);
+    assert!(RegisteredNominalSource::restore(&artifact(&source.replace("+ 10", "+ 11")), &material).is_err());
+    let input = InputSnapshot{tick_id:0,dt:Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:vec![],net_events:vec![],frame_source:InputSource::Person,rng_seed:0};
+    for context in [original, restored] {
+        let program=crate::ddn_runtime::DdnProgram::from_nominal_source_context(Arc::new(context)).unwrap();
+        let result=crate::ddn_runtime::DdnRunner::new(program,"매마디")
+            .run_update(&NuriWorld::new(),&input,&std::collections::HashMap::new()).unwrap();
+        assert_eq!(result.display_outputs.iter().map(|r|r.text.as_str()).collect::<Vec<_>>(), vec!["13","23"]);
+    }
+ }
+
  #[test]fn nominal_rootless_actual_issuer_and_recorded_restore_keep_material(){
   for source in [include_str!("../../../tests/fixtures/명목원문_고름씨_입문17.또니"),include_str!("../../../tests/fixtures/명목원문_이름씨_입문20.또니")]{
    let raw=artifact(source);let mut issued=0;let first=RegisteredNominalSource::prepare(&raw,None,&mut |id|{issued+=1;getrandom::fill(id).map_err(|_|"entropy".into())}).unwrap();assert!(issued>0);let material=first.material().unwrap();let restored=RegisteredNominalSource::restore(&raw,&material).unwrap();assert_eq!(restored.material().unwrap(),material);assert!(restored.activation.project.source_snapshot.root_path.is_none());

@@ -614,6 +614,52 @@ fn parse_mode_from_str(mode: &str) -> Result<ParseMode, JsValue> {
     }
 }
 
+// The VM retains the original source identity. Only returned metadata is public.
+fn web_source_label(path: &str) -> Option<&str> {
+    let text = path.trim();
+    let bytes = text.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if !drive && !text.starts_with(['/', '\\']) && !text.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        return None;
+    }
+    let tail = text.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = if drive && tail == text { &tail[2..] } else { tail };
+    Some(if name.is_empty() || name == "." || name == ".." || name.contains(':') {
+        "source.ddn"
+    } else { name })
+}
+
+fn web_public_source_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if matches!(key.as_str(), "source_path" | "source_ref") {
+                    if let serde_json::Value::String(text) = child {
+                        if let Some(label) = web_source_label(text) {
+                            *text = label.to_owned();
+                        }
+                    }
+                }
+                web_public_source_fields(child);
+            }
+        }
+        serde_json::Value::Array(rows) => {
+            for row in rows { web_public_source_fields(row); }
+        }
+        _ => {}
+    }
+}
+
+fn web_public_diagnostic(mut value: serde_json::Value) -> JsValue {
+    web_public_source_fields(&mut value);
+    JsValue::from_str(&value.to_string())
+}
+
+fn web_public_run_summary(mut value: serde_json::Value) -> String {
+    web_public_source_fields(&mut value);
+    crate::unit_wire::SnapshotJsonOwner::from_value(value).compact_text()
+}
+
 fn require_wasm_source_path(source_path: &str) -> Result<&str, JsValue> {
     let trimmed = source_path.trim();
     if trimmed.is_empty() {
@@ -677,7 +723,7 @@ fn preprocess_program_source_for_wasm(source: &str) -> Result<String, JsValue> {
 fn wasm_source_resource_error(failure: crate::work_cost::WorkCostFailure, source_path: &str) -> JsValue {
     let mut diagnostic = runtime_surface::execution_error_diagnostic(failure.into(), source_path);
     diagnostic.phase = "resource_preflight";
-    JsValue::from_str(&diagnostic.to_json_value().to_string())
+    web_public_diagnostic(diagnostic.to_json_value())
 }
 
 fn check_wasm_source_size(source: &str, source_path: &str) -> Result<(), JsValue> {
@@ -867,6 +913,24 @@ pub fn wasm_run_summary_with_source_profile_and_project_entry_json(
 
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
+pub fn wasm_run_roles_with_source_profile_json(
+    source: &str, source_path: &str, requested_ticks: i32, source_profile_identity: &str,
+) -> Result<String, JsValue> {
+    let (summary, calls) = crate::ddn_runtime::role_evidence::capture(|| {
+        wasm_run_summary_with_source_profile_json(source, source_path, requested_ticks, source_profile_identity)
+    });
+    let summary: serde_json::Value = serde_json::from_str(&summary?)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    let roles = if requested_ticks == 1 && summary["ticks_run"] == 1 && summary["state_hash"].is_string() {
+        calls.map(|calls| serde_json::json!({
+            "schema":"ddn.execution_roles.candidate.v1", "state_hash":summary["state_hash"], "calls":calls
+        }))
+    } else { None };
+    Ok(serde_json::json!({"summary":summary,"roles":roles}).to_string())
+}
+
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
 pub fn wasm_run_summary_with_source_profile_json(
     source: &str,
     source_path: &str,
@@ -877,8 +941,8 @@ pub fn wasm_run_summary_with_source_profile_json(
     let source_path = require_wasm_source_path(source_path)?;
     if source_profile_identity==ddonirang_lang::ddl::J1_SOURCE_PROFILE{
         return runtime_surface::run_summary_from_supported_source_profile_diagnostic(source,source_path,requested,Some(source_profile_identity))
-            .map(|summary|crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
-            .map_err(|error|JsValue::from_str(&error.to_json_value().to_string()));
+            .map(web_public_run_summary)
+            .map_err(|error|web_public_diagnostic(error.to_json_value()));
     }
     runtime_surface::run_summary_from_supported_source_profile(
         source,
@@ -886,8 +950,11 @@ pub fn wasm_run_summary_with_source_profile_json(
         requested,
         Some(source_profile_identity),
     )
-    .map(|summary| crate::unit_wire::SnapshotJsonOwner::from_value(summary).compact_text())
-    .map_err(|err| JsValue::from_str(&err))
+    .map(web_public_run_summary)
+    .map_err(|err| match serde_json::from_str::<serde_json::Value>(&err) {
+        Ok(value) => web_public_diagnostic(value),
+        Err(_) => JsValue::from_str(&err),
+    })
 }
 
 /// Typed host-resource request entrypoint for RuntimeBridge/Workbench.
@@ -1474,6 +1541,30 @@ pub fn wasm_canon_block_editor_plan(source: &str) -> Result<String, JsValue> {
 
 type PublicObservationSurface = crate::unit_wire::runtime_checkpoint::PublicObservationSurface;
 
+fn inactive_debug_evidence(committed_madi: u64, state_hash: &str) -> JsonValue {
+    json!({
+        "schema": crate::deterministic_debug::DEBUG_EVIDENCE_SCHEMA,
+        "triggered": false,
+        "committed_madi": committed_madi,
+        "state_hash": state_hash,
+        "debug_plan_hash": "",
+        "reasons": [],
+    })
+}
+
+fn restored_inactive_debug_evidence(payload: &JsonValue, next_tick: u64, state_hash: &str) -> JsonValue {
+    // Do not restore a live plan, a breakpoint, or arbitrary saved evidence.
+    if let Some(madi) = next_tick.checked_sub(1) {
+        let expected = inactive_debug_evidence(madi, state_hash);
+        if payload.get("debug_pause") == Some(&expected)
+            && payload["state"].get("debug_pause") == Some(&expected)
+        {
+            return expected;
+        }
+    }
+    json!({"triggered": false, "reasons": []})
+}
+
 fn build_wasm_state_snapshot_v2(
     resources: JsonValue,
     param_overrides: JsonValue,
@@ -1529,6 +1620,13 @@ fn attach_wasm_observation_parts(
     ] {
         payload.value_mut()[key] = crate::unit_wire::SnapshotJsonOwner::clone_from_value(value).into_parent_value();
     }
+    attach_wasm_observation_tail(payload, trace, observations, debug_evidence);
+}
+
+fn attach_wasm_observation_tail(
+    payload: &mut crate::unit_wire::SnapshotJsonOwner,
+    trace: &JsonValue, observations: &[JsonValue], debug_evidence: &JsonValue,
+) {
     for (key, trace_key) in [("observation_columns", "columns"), ("output_rows", "samples")] {
         payload.value_mut()[key] = trace.get(trace_key)
             .map(|value| crate::unit_wire::SnapshotJsonOwner::clone_from_value(value).into_parent_value())
@@ -1666,6 +1764,71 @@ pub struct DdnWasmVm {
 }
 
 impl DdnWasmVm {
+    // Scene history holds authored placeholders, not the actual typed
+    // column selectors. Recover those from a checked, unpublished replay.
+    fn restore_ordinary_table_views(
+        &self, staged: &mut StagedWasmStateRestore,
+    ) -> Result<(Option<crate::bogae_time::TableSelectionTimeline>, Option<JsonValue>), String> {
+        let Some(projection) = staged.bogae_projection.as_ref() else { return Ok((None, None)) };
+        if !crate::runtime_surface::projection_may_need_table_history(Some(projection)) {
+            return Ok((None, None));
+        }
+        let frames = staged.public_observation_frames.as_array().expect("staged observation array");
+        let mut replay = self.runner.fresh_view_replay();
+        let mut world = DetNuri::new();
+        let mismatch = || "E_WASM_TABLE_HISTORY_MISMATCH: 저장한 입력과 세계·관찰·보기 이력이 다릅니다".to_owned();
+        for (index, frame) in frames.iter().enumerate() {
+            let tick = index as u64;
+            let raw = &frame["input_snapshot"];
+            let saved = crate::unit_wire::runtime_checkpoint::parse_input(Some(raw))?;
+            let input = InputSnapshot {
+                tick_id: tick, dt: saved.dt, keys_pressed: saved.keys_pressed,
+                last_key_name: saved.last_key_name, pointer_x_i32: saved.pointer_x_i32,
+                pointer_y_i32: saved.pointer_y_i32, frame_source: InputSource::Person,
+                rng_seed: ddonirang_core::deterministic_mix::tick_seed(saved.rng_seed, tick),
+                ai_injections: Vec::new(), net_events: Vec::new(),
+            };
+            // Reject incomplete or unsupported deliveries instead of treating
+            // missing injections or an unrecorded frame as an empty input.
+            if frame["committed_madi"].as_u64() != Some(tick)
+                || saved.rng_seed != staged.input.rng_seed
+                || serialize_input_snapshot(&input, Some(saved.rng_seed)) != *raw
+                || frame["input_snapshot_sha256"] != crate::input_receipt::snapshot_sha256(&input)
+            {
+                return Err(mismatch());
+            }
+            let result = replay.run_update_with_param_overrides(
+                world.world(), &input, &self.defaults, &staged.param_overrides,
+            )?;
+            world.apply_patch(&result.patch, tick, &mut ddonirang_core::signals::VecSignalSink::default());
+            let observations = public_observation_events_json(&result.public_observations)?;
+            if frame["state_hash"] != current_state_hash(&world, &self.view_prefixes)
+                || frame["public_observations"].as_array() != Some(&observations)
+            {
+                return Err(mismatch());
+            }
+        }
+        if staged.tick_id != frames.len() as u64
+            || world.world().state_hash() != staged.world.world().state_hash()
+            || !replay.bogae_history_for_resume().same_execution_history(&staged.scene_history)
+        {
+            return Err(mismatch());
+        }
+        let Some(history) = replay.table_selection_history_for_rollback() else {
+            // An ordinary empty plane can share the placeholder's shape.
+            return Ok((None, None));
+        };
+        let cursor = staged.tick_id.checked_sub(1).ok_or_else(mismatch)?;
+        let selected = history.resolve_committed(cursor, projection)?;
+        if selected.is_empty() { return Ok((Some(history), None)); }
+        let (resolved, links) = crate::bogae_time::resolve_typed_result_tables_with_point_links(
+            projection, frames, &format!("sha256:{}", self.source_bytes_sha256),
+            &format!("sha256:{}", self.canonical_ddn_sha256), &selected, None,
+        )?;
+        staged.bogae_projection = Some(crate::unit_wire::SnapshotJsonOwner::from_value(resolved));
+        Ok((Some(history), links))
+    }
+
     fn restore_runtime_state(&mut self, state_json: &str) -> Result<JsValue, JsValue> {
         self.require_ordinary_vm()?;
         if self.native_source_binding.is_some(){return Err(JsValue::from_str("E_NATIVE_SOURCE_RESTORE_REQUIRES_REOPEN"));}
@@ -1842,12 +2005,12 @@ fn update_wasm_logic_with_supported_source_profile(
     }
     let mut program = DdnProgram::from_supported_source_profile_diagnostic(
         source, &path, vm.lang_mode, profile, crate::ddn_runtime::default_age_target(),
-    ).map_err(|error|JsValue::from_str(&error.to_json_value().to_string()))?;
-    if let Some(mut diagnostic) = source_analysis::existing_static_rejection_diagnostic(
-        program.canonical_program(), &path, Some(source),
+    ).map_err(|error|web_public_diagnostic(error.to_json_value()))?;
+    if let Some(mut diagnostic) = source_analysis::authored_static_rejection(
+        &program, &path, source,
     ) {
         diagnostic.phase = "source_type_check";
-        return Err(JsValue::from_str(&diagnostic.to_json_value().to_string()));
+        return Err(web_public_diagnostic(diagnostic.to_json_value()));
     }
     program.prepare_temporary_source_execution().map_err(|error|JsValue::from_str(&error))?;
     let canonical_ddn = program.canonical_ddn();
@@ -3177,13 +3340,13 @@ impl DdnWasmVm {
     }
 
     pub fn step_one(&mut self) -> Result<JsValue, JsValue> {
-        self.step_one_inner(false)
+        self.step_one_inner(false, false)
     }
 
     /// Poll a single ordinary madi. A paused response keeps the committed world
     /// unchanged; a later poll supplies the same input and resumes its candidate.
     pub fn poll_step_one(&mut self) -> Result<JsValue, JsValue> {
-        self.step_one_inner(true)
+        self.step_one_inner(true, false)
     }
 
     #[cfg(not(feature = "web-course-starter"))]
@@ -3197,7 +3360,20 @@ impl DdnWasmVm {
         Ok(())
     }
 
-    fn step_one_inner(&mut self, expose_pause: bool) -> Result<JsValue, JsValue> {
+    /// Trial only. Existing clients continue using the full step response.
+    /// The complete committed state is available through get_state_json.
+    pub fn step_one_delta_candidate(&mut self) -> Result<JsValue, JsValue> {
+        #[cfg(not(feature = "web-course-starter"))]
+        if self.model_source.is_some() {
+            return Err(JsValue::from_str("E_STEP_DELTA_MODEL_UNSUPPORTED"));
+        }
+        if self.native_source_binding.is_some() || self.runner.has_temporary_registration() {
+            return Err(JsValue::from_str("E_STEP_DELTA_OWNER_UNSUPPORTED"));
+        }
+        self.step_one_inner(false, true)
+    }
+
+    fn step_one_inner(&mut self, expose_pause: bool, delta: bool) -> Result<JsValue, JsValue> {
         #[cfg(not(feature = "web-course-starter"))]
         if self.model_source.is_some() {
             self.check_model_slice_inputs()?;
@@ -3272,19 +3448,28 @@ impl DdnWasmVm {
         } else {
             self.runner.prepare_update_for_host(self.world.world(), &input, &self.defaults, &self.param_overrides)
         };
-        let mut prepared = preparation.map_err(|error| {
+        let prepared = preparation.map_err(|error| {
                 let already_mapped = error.diagnostic_authored_path().is_some();
                 let diagnostic = runtime_surface::execution_error_diagnostic(error, &self.source_path);
                 let diagnostic = match (&self.saved_project_owner, already_mapped) {
                     (Some(owner), false) => owner.sources().preparation().mapped_step_diagnostic(diagnostic),
                     _ => diagnostic,
                 };
-                JsValue::from_str(&diagnostic.to_json_value().to_string())
+                web_public_diagnostic(diagnostic.to_json_value())
             })?;
+        self.finish_ordinary_step(input, prepared, native_expected.as_deref(), delta)
+            .map(|text| JsValue::from_str(&text))
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
+    // Keep acceptance and rollback testable without constructing a JS value.
+    fn finish_ordinary_step(
+        &mut self, input: InputSnapshot, mut prepared: crate::ddn_runtime::PreparedDdnUpdate,
+        native_expected: Option<&JsonValue>, delta: bool,
+    ) -> Result<String, String> {
         let output = &mut prepared.output;
         let public_observations = crate::unit_wire::SnapshotJsonOwner::from_value(JsonValue::Array(
-            public_observation_events_json(&output.public_observations)
-                .map_err(|err| JsValue::from_str(&err))?));
+            public_observation_events_json(&output.public_observations)?));
 
         let mut sink = ddonirang_core::signals::VecSignalSink::default();
         // Observation and view resolution may fail even after evaluation succeeds.
@@ -3292,10 +3477,10 @@ impl DdnWasmVm {
         let mut candidate = DetNuri::new();
         *candidate.world_mut() = self.world.world().clone();
         candidate.apply_patch(&output.patch, input.tick_id, &mut sink);
-        if let Some(expected)=native_expected.as_ref(){
+        if let Some(expected) = native_expected {
             if expected["summary"]["state_hash"]!=current_state_hash(&candidate,&self.view_prefixes)
                 ||expected["summary"]["next_tick_id"]!=self.tick_id+1 {
-                return Err(JsValue::from_str("E_NATIVE_SOURCE_PARITY: Native·WASM 결과가 달라 게시하지 않았습니다"));
+                return Err("E_NATIVE_SOURCE_PARITY: Native·WASM 결과가 달라 게시하지 않았습니다".into());
             }
         }
 
@@ -3335,27 +3520,26 @@ impl DdnWasmVm {
             }
             Ok::<_, String>((surface, links))
         })();
-        let accepted = next_surface.and_then(|(surface, links)| {
+        // Keep the prior allocation out of the candidate on non-append
+        // paths. On the append path, a rejected candidate only truncates its
+        // own suffix. The ordinary response still includes the entire log.
+        let mut borrowed_prefix = None;
+        let mut display_outputs = Vec::new();
+        let accepted = next_surface.and_then(|(mut surface, links)| {
             let resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources(candidate.world()));
-            let mut display_outputs = self.display_outputs.clone();
+            if crate::output_display::can_append_display(
+                &self.display_outputs, &prepared.output.display_outputs, &resources,
+            ) {
+                borrowed_prefix = Some(self.display_outputs.len());
+                display_outputs = std::mem::take(&mut self.display_outputs);
+            } else {
+                display_outputs = self.display_outputs.clone();
+            }
             let mut integer_rational_outputs = self.integer_rational_outputs.clone();
             let mut human_rational_outputs = self.human_rational_outputs.clone();
             retain_wasm_display_outputs(self.j1_human_output, &mut display_outputs,
                 &mut integer_rational_outputs, &mut human_rational_outputs,
                 std::mem::take(&mut prepared.output.display_outputs), &prepared.output.rational_outputs, &resources);
-            let (columns, row) = collect_columns_and_row(candidate.world());
-            let streams = collect_streams(candidate.world());
-            let view_meta = build_view_meta(candidate.world());
-            let view_hash = hash_json_string(&view_meta);
-            let primary_view_decision = crate::primary_view::decide(
-                &view_meta, &self.source_bytes_sha256, &self.canonical_ddn_sha256, &state_hash, &view_hash,
-            );
-            let snapshot_resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources_snapshot(candidate.world()));
-            let snapshot_params = serialize_param_overrides(&self.param_overrides);
-            // The same serialized patch feeds the frame and snapshot paths.
-            let patch_json = crate::unit_wire::SnapshotJsonOwner::from_value(
-                serialize_patch(&prepared.output.patch),
-            );
             let next_tick = self.tick_id.saturating_add(1);
             let observations = public_observations.as_array().expect("observation rows");
             let mut debug_evaluator = self.debug_evaluator.clone();
@@ -3369,103 +3553,159 @@ impl DdnWasmVm {
                 frame.value_mut()["public_observations"] = public_observations.clone().into_parent_value();
                 evaluator.evaluate_frame(&frame)?
             } else {
-                json!({
-                    "schema": crate::deterministic_debug::DEBUG_EVIDENCE_SCHEMA,
-                    "triggered": false,
-                    "committed_madi": input.tick_id,
-                    "state_hash": state_hash,
-                    "debug_plan_hash": "",
-                    "reasons": [],
-                })
+                inactive_debug_evidence(input.tick_id, &state_hash)
             };
             let debug_evidence = crate::unit_wire::SnapshotJsonOwner::from_value(debug_evidence);
-            let snapshot = crate::unit_wire::SnapshotJsonOwner::from_value(build_wasm_state_snapshot_v2(
-                snapshot_resources.into_parent_value(), snapshot_params, copy_wasm_json_rows(&self.public_observation_frames),
-                next_tick, self.runner.preview_host_scene_history(&prepared)));
-            let payload = json!({
-                "schema": ENGINE_RESPONSE_SCHEMA,
-                "tick_id": input.tick_id,
-                "committed_madi": input.tick_id,
-                "input_receipt": crate::input_receipt::receipt(&input, &prepared.output.input_reads),
-                "state_hash": state_hash,
-                "input": input_json.clone(),
-                "resources": null,
-                "channels": columns.clone(),
-                "row": row.clone(),
-                "observation_columns": null,
-                "output_rows": null,
-                "public_observation_trace": null,
-                "public_observation_trace_hash": surface.trace_hash.clone(),
-                "public_observation_table_projection": null,
-                "public_observations": null,
-                "debug_pause": null,
-                "streams": streams.clone(),
-                "patch": null,
-                "state": {
-                    "tick_id": input.tick_id,
-                    "committed_madi": input.tick_id,
-                    "input": input_json,
-                    "resources": null,
-                    "channels": columns,
-                    "row": row,
-                    "public_observations": null,
-                    "debug_pause": null,
-                    "patch": null,
-                    "streams": streams,
-                    "snapshot_v2": null
-                },
-                "view_meta": view_meta,
-                "view_hash": view_hash,
-                "primary_view_decision": primary_view_decision,
-            });
-            let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(payload);
-            payload.value_mut()["resources"] = resources.clone().into_parent_value();
-            payload.value_mut()["state"]["resources"] = resources.into_parent_value();
-            payload.value_mut()["state"]["snapshot_v2"] = snapshot.into_parent_value();
-            payload.value_mut()["patch"] = patch_json.clone().into_parent_value();
-            payload.value_mut()["state"]["patch"] = patch_json.into_parent_value();
-            attach_wasm_observation_parts(&mut payload, &surface.trace, &surface.table_projection, observations, &debug_evidence);
-            crate::bogae_projection::attach(payload.value_mut(), next_projection.as_ref());
-            if let Some(links) = links.as_ref() {
-                payload.value_mut()["bogae_xy_point_links"] = crate::unit_wire::SnapshotJsonOwner::clone_from_value(links).into_parent_value();
-            }
-            attach_wasm_display_outputs(payload.value_mut(), &display_outputs, &integer_rational_outputs);
-            // Identifiers can repeat across invocations. An independent run-summary
-            // cannot certify this VM's committed world or its reference authority.
-            // Bind the actual first frame, input and work meter inside Rust; never
-            // replace its hash with a replay's hash or promote it to saved custody.
-            if self.runner.has_temporary_registration() && next_tick == 1 {
-                payload.value_mut()["temporary_committed_summary"] = json!({
-                    "schema": "ddn.ddonirang_tool.shared_run_summary.v1",
-                    "binding_scope": "temporary_same_vm_first_committed_frame",
-                    "source_profile_identity": crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
-                    "execution_envelope": {"source_bytes_sha256": self.source_bytes_sha256},
-                    "state_hash": state_hash,
-                    "input_receipts": [crate::input_receipt::receipt(&input, &prepared.output.input_reads)],
-                    "input_record_sha256": crate::input_receipt::record_sha256(std::slice::from_ref(&input)),
-                    "work_cost_receipt": null,
-                    "output_log_texts": display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),
-                });
-            }
             let mut meter = self.runner.preview_host_update_meter(&prepared)
                 .map_err(|error| runtime_surface::execution_error_diagnostic(error, &self.source_path).to_json_value().to_string())?;
-            let bytes = runtime_surface::seal_result_artifact_receipt(payload.value_mut(), &mut meter, &self.source_path)?;
-            let text = payload.compact_text();
+            let (bytes, text) = if delta {
+                let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(json!({
+                    "schema": "ddn.step-delta.candidate.v1",
+                    "tick_id": input.tick_id,
+                    "committed_madi": input.tick_id,
+                    "state_hash": state_hash,
+                    "public_observation_trace_hash": surface.trace_hash,
+                    "input_receipt": crate::input_receipt::receipt(&input, &prepared.output.input_reads),
+                    "promise_alerts": sink.diag_events.iter().filter_map(crate::output_display::promise_alert).collect::<Vec<_>>(),
+                    "public_observations": null,
+                    "debug_pause": null,
+                }));
+                payload.value_mut()["public_observations"] = public_observations.clone().into_parent_value();
+                payload.value_mut()["debug_pause"] = debug_evidence.clone().into_parent_value();
+                crate::bogae_projection::attach(payload.value_mut(), next_projection.as_ref());
+                if let Some(links) = links.as_ref() {
+                    payload.value_mut()["bogae_xy_point_links"] = crate::unit_wire::SnapshotJsonOwner::clone_from_value(links).into_parent_value();
+                }
+                let rows: Vec<_> = display_outputs.iter().filter(|row| row.madi == input.tick_id).cloned().collect();
+                attach_wasm_display_outputs(payload.value_mut(), &rows, &integer_rational_outputs);
+                if !prepared.output.cancelled_output_texts.is_empty() {
+                    payload.value_mut()["cancelled_output_texts"] = json!(&prepared.output.cancelled_output_texts);
+                }
+                let bytes = runtime_surface::seal_result_artifact_receipt(payload.value_mut(), &mut meter, &self.source_path)?;
+                (bytes, payload.compact_text())
+            } else {
+                let (columns, row) = collect_columns_and_row(candidate.world());
+                let streams = collect_streams(candidate.world());
+                let view_meta = build_view_meta(candidate.world());
+                let view_hash = hash_json_string(&view_meta);
+                let primary_view_decision = crate::primary_view::decide(
+                    &view_meta, &self.source_bytes_sha256, &self.canonical_ddn_sha256, &state_hash, &view_hash,
+                );
+                let snapshot_resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources_snapshot(candidate.world()));
+                let snapshot_params = serialize_param_overrides(&self.param_overrides);
+                // The same serialized patch feeds the frame and snapshot paths.
+                let patch_json = crate::unit_wire::SnapshotJsonOwner::from_value(
+                    serialize_patch(&prepared.output.patch),
+                );
+                let snapshot = crate::unit_wire::SnapshotJsonOwner::from_value(build_wasm_state_snapshot_v2(
+                    snapshot_resources.into_parent_value(), snapshot_params, Vec::new(),
+                    next_tick, self.runner.preview_host_scene_history(&prepared)));
+                let payload = json!({
+                    "schema": ENGINE_RESPONSE_SCHEMA,
+                    "tick_id": input.tick_id,
+                    "committed_madi": input.tick_id,
+                    "input_receipt": crate::input_receipt::receipt(&input, &prepared.output.input_reads),
+                    "state_hash": state_hash,
+                    "input": input_json.clone(),
+                    "resources": null,
+                    "channels": columns.clone(),
+                    "row": row.clone(),
+                    "observation_columns": null,
+                    "output_rows": null,
+                    "public_observation_trace": null,
+                    "public_observation_trace_hash": surface.trace_hash.clone(),
+                    "public_observation_table_projection": null,
+                    "public_observations": null,
+                    "debug_pause": null,
+                    "streams": streams.clone(),
+                    "patch": null,
+                    "state": {
+                        "tick_id": input.tick_id,
+                        "committed_madi": input.tick_id,
+                        "input": input_json,
+                        "resources": null,
+                        "channels": columns,
+                        "row": row,
+                        "public_observations": null,
+                        "debug_pause": null,
+                        "patch": null,
+                        "streams": streams,
+                        "snapshot_v2": null
+                    },
+                    "view_meta": view_meta,
+                    "view_hash": view_hash,
+                    "primary_view_decision": primary_view_decision,
+                });
+                let mut payload = crate::unit_wire::SnapshotJsonOwner::from_value(payload);
+                payload.value_mut()["resources"] = resources.clone().into_parent_value();
+                payload.value_mut()["state"]["resources"] = resources.into_parent_value();
+                payload.value_mut()["state"]["snapshot_v2"] = snapshot.into_parent_value();
+                payload.value_mut()["patch"] = patch_json.clone().into_parent_value();
+                payload.value_mut()["state"]["patch"] = patch_json.into_parent_value();
+                if crate::ddn_runtime::work_ended(candidate.world()) {
+                    payload.value_mut()["done"] = json!(true);
+                }
+                attach_wasm_observation_tail(&mut payload, &surface.trace, observations, &debug_evidence);
+                crate::bogae_projection::attach(payload.value_mut(), next_projection.as_ref());
+                if let Some(links) = links.as_ref() {
+                    payload.value_mut()["bogae_xy_point_links"] = crate::unit_wire::SnapshotJsonOwner::clone_from_value(links).into_parent_value();
+                }
+                attach_wasm_display_outputs(payload.value_mut(), &display_outputs, &integer_rational_outputs);
+                if !prepared.output.cancelled_output_texts.is_empty() {
+                    payload.value_mut()["cancelled_output_texts"] = json!(&prepared.output.cancelled_output_texts);
+                }
+                // Identifiers can repeat across invocations. An independent run-summary
+                // cannot certify this VM's committed world or its reference authority.
+                // Bind the actual first frame, input and work meter inside Rust; never
+                // replace its hash with a replay's hash or promote it to saved custody.
+                if self.runner.has_temporary_registration() && next_tick == 1 {
+                    payload.value_mut()["temporary_committed_summary"] = json!({
+                        "schema": "ddn.ddonirang_tool.shared_run_summary.v1",
+                        "binding_scope": "temporary_same_vm_first_committed_frame",
+                        "source_profile_identity": crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY,
+                        "execution_envelope": {"source_bytes_sha256": self.source_bytes_sha256},
+                        "state_hash": state_hash,
+                        "input_receipts": [crate::input_receipt::receipt(&input, &prepared.output.input_reads)],
+                        "input_record_sha256": crate::input_receipt::record_sha256(std::slice::from_ref(&input)),
+                        "work_cost_receipt": null,
+                        "output_log_texts": display_outputs.iter().map(|row|row.text.clone()).collect::<Vec<_>>(),
+                    });
+                }
+                // The response still includes the entire prefix. Lend its owned
+                // values to the serializer, then restore them before any refusal
+                // can leave the candidate or roll back the newly appended frame.
+                let exchange_history = |payload: &mut JsonValue, frames: &mut Vec<JsonValue>,
+                                        surface: &mut PublicObservationSurface| {
+                    std::mem::swap(frames, payload["state"]["snapshot_v2"]["public_observation_frames"]
+                        .as_array_mut().expect("constructed observation frame array"));
+                    std::mem::swap(surface.trace.value_mut(), &mut payload["public_observation_trace"]);
+                    std::mem::swap(surface.table_projection.value_mut(), &mut payload["public_observation_table_projection"]);
+                };
+                exchange_history(payload.value_mut(), &mut self.public_observation_frames, &mut surface);
+                let encoded = runtime_surface::seal_result_artifact_receipt(payload.value_mut(), &mut meter, &self.source_path)
+                    .map(|bytes| (bytes, payload.compact_text()));
+                exchange_history(payload.value_mut(), &mut self.public_observation_frames, &mut surface);
+                encoded?
+            };
             debug_assert_eq!(text.len(), bytes);
             let output = self.runner.commit_prepared_update_with_artifact(prepared, Some(candidate.world()), Some(bytes))
                 .map_err(|error| runtime_surface::execution_error_diagnostic(error, &self.source_path).to_json_value().to_string())?;
-            Ok((output, surface, links, display_outputs, integer_rational_outputs,
+            Ok((output, surface, links, integer_rational_outputs,
                 human_rational_outputs, debug_evaluator, debug_evidence, next_tick, text))
         });
-        let (output, surface, links, display_outputs, integer_rational_outputs,
+        let (output, surface, links, integer_rational_outputs,
             human_rational_outputs, debug_evaluator, debug_evidence, next_tick, text) = match accepted {
             Ok(accepted) => accepted,
             Err(error) => {
+                if let Some(len) = borrowed_prefix {
+                    display_outputs.truncate(len);
+                    self.display_outputs = display_outputs;
+                }
                 crate::unit_wire::clear_retained_json_option(&mut next_projection);
                 if let Some(frame) = self.public_observation_frames.pop() {
                     drop(crate::unit_wire::SnapshotJsonOwner::from_value(frame));
                 }
-                return Err(JsValue::from_str(&error));
+                return Err(error);
             }
         };
         self.world = candidate;
@@ -3484,7 +3724,7 @@ impl DdnWasmVm {
         self.last_public_observations = copy_wasm_json_rows(public_observations.as_array().expect("observation rows"));
         self.debug_evaluator = debug_evaluator;
         crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, debug_evidence.into_parent_value());
-        Ok(JsValue::from_str(&text))
+        Ok(text)
     }
 
     pub fn run_ticks(&mut self, count: u32) -> Result<JsValue, JsValue> {
@@ -3616,6 +3856,18 @@ impl DdnWasmVm {
         ).to_string()
     }
 
+    /// Presentation only: the screen reads these after a committed step.
+    /// Alerts are not ordinary output or part of the saved world.
+    pub fn get_promise_alerts_json(&self) -> String {
+        let alerts: Vec<_> = self.last_patch.iter().flat_map(|patch| patch.ops.iter())
+            .filter_map(|op| match op {
+                PatchOp::EmitSignal { signal: ddonirang_core::signals::Signal::Diag { event }, .. } =>
+                    crate::output_display::promise_alert(event),
+                _ => None,
+            }).collect();
+        json!(alerts).to_string()
+    }
+
     // Keep the ordinary response bytes testable on Native without constructing
     // a wasm-bindgen JS value. This is the same product snapshot path.
     fn current_state_json_text(&self) -> String {
@@ -3683,6 +3935,9 @@ impl DdnWasmVm {
         payload.value_mut()["resources"] = resources.clone().into_parent_value();
         payload.value_mut()["state"]["resources"] = resources.into_parent_value();
         payload.value_mut()["state"]["snapshot_v2"] = snapshot.into_parent_value();
+        if crate::ddn_runtime::work_ended(self.world.world()) {
+            payload.value_mut()["done"] = json!(true);
+        }
         attach_wasm_observation_response(&mut payload, self);
         crate::bogae_projection::attach(payload.value_mut(), self.last_bogae_projection.as_ref());
         if let Some(links) = self.last_bogae_xy_point_links.as_ref() {
@@ -3741,7 +3996,8 @@ impl DdnWasmVm {
         }
 
         let tuple_plan = self.runner.saved_tuple_restore_plan();
-        let staged = crate::unit_wire::runtime_checkpoint::stage_runtime_state_with_complete_frame(
+        let ordinary = frame.is_none() && self.saved_project_owner.is_none() && self.native_source_binding.is_none();
+        let mut staged = crate::unit_wire::runtime_checkpoint::stage_runtime_state_with_complete_frame(
             &payload,
             &self.source_path,
             &self.source_bytes_sha256,
@@ -3771,6 +4027,13 @@ impl DdnWasmVm {
             return Err(JsValue::from_str("E_OUTPUT_DISPLAY_SNAPSHOT: 표시 정보가 복원한 세계와 다릅니다."));
         }
 
+        // Native and saved projects retain their separate checked owners.
+        let (table_history, point_links) = if ordinary {
+            self.restore_ordinary_table_views(&mut staged)
+                .map_err(|error| JsValue::from_str(&error))?
+        } else {
+            (None, None)
+        };
         self.world = staged.world;
         self.param_overrides = staged.param_overrides;
         self.tick_id = staged.tick_id;
@@ -3784,13 +4047,19 @@ impl DdnWasmVm {
         self.pending_ai_injections.clear();
         self.runner.reset_transient_state();
         self.debug_evaluator = None;
-        crate::unit_wire::replace_retained_json(&mut self.last_debug_evidence, json!({"triggered": false, "reasons": []}));
+        crate::unit_wire::replace_retained_json(
+            &mut self.last_debug_evidence,
+            restored_inactive_debug_evidence(&payload, self.tick_id, &state_hash),
+        );
         self.clear_retained_observation_json();
         self.last_public_observations = match staged.last_public_observations.into_parent_value() {
             JsonValue::Array(values)=>values,_=>unreachable!("staged observations are an array"),
         };
         self.runner.restore_consumed_keys_pressed(consumed_keys);
         self.runner.restore_scene_history(staged.scene_history);
+        self.runner.restore_table_selection_history_after_rollback(table_history);
+        crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_xy_point_links);
+        self.last_bogae_xy_point_links = point_links;
         self.last_bogae_projection=staged.bogae_projection.map(crate::unit_wire::SnapshotJsonOwner::into_parent_value);
         // Restore the explicitly stored non-world projection, never guess from text.
         self.display_outputs = display_outputs;

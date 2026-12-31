@@ -377,7 +377,8 @@ impl<'a> Reader<'a> {
     }
 
     fn compact_exact(&mut self, budget: &mut ValueDecodeBudget, allow_small: bool) -> Result<ResourceValue, Failure> {
-        use ddonirang_core::platform::COMPACT_EXACT_RESOURCE_VERSION;
+        use ddonirang_core::exact_unit::ExactUnitValue;
+        use ddonirang_core::platform::{COMPACT_EXACT_RESOURCE_VERSION, COMPACT_OFFSET_TEMPERATURE_ROLE};
         use ddonirang_core::saved_rational::{NormalizedLargeIntegerV1, NormalizedRationalValueV1, compact_materialization_bytes};
         use ddonirang_numeric::exact_components::{ComponentError, ExactComponents, ExactKind};
         fn component_failure(error: ComponentError) -> Failure {
@@ -389,7 +390,7 @@ impl<'a> Reader<'a> {
         let role = self.take(1)?[0];
         let dimension = match role {
             0 | 1 => None,
-            2 => {
+            2 | COMPACT_OFFSET_TEMPERATURE_ROLE => {
                 let mut axes = [0i8; UnitDim::AXIS_COUNT];
                 for (axis, value) in axes.iter_mut().zip(self.take(UnitDim::AXIS_COUNT)?) { *axis = *value as i8; }
                 Some(UnitDim::from_exponents(axes))
@@ -413,8 +414,16 @@ impl<'a> Reader<'a> {
         let ratio = NormalizedRationalValueV1::from_compact_components(&components,
             n.checked_add(d).ok_or(Failure::LimitExceeded)? as u64).map_err(component_failure)?;
         match dimension {
-            Some(dimension) => Ok(ResourceValue::ExactUnitV1(ddonirang_core::exact_unit::ExactUnitValue::from_saved(ratio, dimension)
-                .map_err(|_| Failure::InvalidInput)?)),
+            Some(dimension) => {
+                let version = if role == COMPACT_OFFSET_TEMPERATURE_ROLE {
+                    ExactUnitValue::OFFSET_TEMPERATURE_VERSION
+                } else {
+                    ExactUnitValue::RESOURCE_VERSION
+                };
+                let unit = ExactUnitValue::from_saved_version(ratio, dimension, version)
+                    .ok_or(Failure::InvalidInput)?;
+                Ok(ResourceValue::ExactUnitV1(unit))
+            }
             None if role == 0 => {
                 use num_traits::ToPrimitive;
                 if allow_small && ratio.ratio().is_integer() {
@@ -512,16 +521,17 @@ impl<'a> Reader<'a> {
             }
             ddonirang_core::exact_unit::ExactUnitValue::RESOURCE_TAG => {
                 use ddonirang_core::exact_unit::ExactUnitValue;
-                if self.take(2)? != ExactUnitValue::RESOURCE_VERSION.to_le_bytes() {
-                    return Err(Failure::InvalidInput);
-                }
+                let version = u16::from_le_bytes(
+                    self.take(2)?.try_into().map_err(|_| Failure::InvalidInput)?,
+                );
                 let mut axes = [0i8; UnitDim::AXIS_COUNT];
                 for (axis, byte) in axes.iter_mut().zip(self.take(UnitDim::AXIS_COUNT)?) {
                     *axis = *byte as i8;
                 }
                 let magnitude = self.rational(budget)?;
-                let value = ExactUnitValue::from_saved(magnitude, UnitDim::from_exponents(axes))
-                    .map_err(|_| Failure::LimitExceeded)?;
+                let value = ExactUnitValue::from_saved_version(
+                    magnitude, UnitDim::from_exponents(axes), version,
+                ).ok_or(Failure::InvalidInput)?;
                 ResourceValue::ExactUnitV1(value)
             }
             ddonirang_core::saved_rational::NormalizedLargeIntegerV1::RESOURCE_TAG => {
@@ -1105,6 +1115,52 @@ pub(crate) fn check_actual_r5_nominal_catalog_vectors(catalog:&crate::authored_p
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offset_temperature_keeps_arithmetic_provenance_in_both_saved_encodings() {
+        use ddonirang_core::{exact_unit::ExactUnitValue, units::Unit};
+        use num_rational::BigRational;
+
+        let unit = |n: i32, spec: Unit| {
+            ExactUnitValue::from_unit(&BigRational::from_integer(n.into()), spec.spec()).unwrap()
+        };
+        let celsius = unit(20, Unit::Celsius);
+        let kelvin = ExactUnitValue::from_canonical(celsius.magnitude().clone(), UnitDim::TEMPERATURE).unwrap();
+        assert_eq!(celsius, kelvin);
+        let saved = ResourceValue::ExactUnitV1(celsius.clone());
+        assert_ne!(saved, ResourceValue::ExactUnitV1(kelvin.clone()));
+
+        for (value, version, role) in [
+            (celsius, 2u8, 3u8),
+            (unit(68, Unit::Fahrenheit), 2, 3),
+            (kelvin, 1, 2),
+            (unit(1, Unit::Meter), 1, 2),
+        ] {
+            let expected = ResourceValue::ExactUnitV1(value);
+            let mut plain = Vec::new();
+            expected.encode_canon(&mut plain);
+            assert_eq!(&plain[..3], &[0x14, version, 0]);
+            let restored = decode_saved_resource_value(&plain).unwrap();
+            assert_eq!(restored, expected);
+            let mut bytes = Vec::new();
+            restored.encode_canon(&mut bytes);
+            assert_eq!(bytes, plain);
+
+            let compact = expected.encode_saved_components(4096, 64, 4096).unwrap();
+            assert_eq!(&compact[..4], &[0x18, 1, 0, role]);
+            let restored = decode_compact_live_resource_value(&compact, &mut ValueDecodeBudget::new()).unwrap();
+            assert_eq!(restored, expected);
+            assert_eq!(restored.encode_saved_components(4096, 64, 4096).unwrap(), compact);
+
+            if version == 2 {
+                plain[3..3 + UnitDim::AXIS_COUNT].fill(0);
+                assert!(decode_saved_resource_value(&plain).is_err());
+                let mut invalid = compact;
+                invalid[4..4 + UnitDim::AXIS_COUNT].fill(0);
+                assert!(decode_compact_live_resource_value(&invalid, &mut ValueDecodeBudget::new()).is_err());
+            }
+        }
+    }
+
     #[test]
     fn exact_quantity_v2_preserves_dimension_and_rejects_dimensionless_alias() {
         use ddonirang_core::exact_number::ExactNumberValueV1;

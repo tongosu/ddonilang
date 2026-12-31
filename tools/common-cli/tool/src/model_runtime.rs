@@ -2245,7 +2245,7 @@ fn unit_scale_inner<E>(unit:Option<&str>,mut charge:impl FnMut(&[&BigRational],&
         return Ok(factor);
     }
     let chars = surface.chars().collect::<Vec<_>>();
-    let mut index = 0usize;
+    let mut index = usize::from(surface.starts_with("1/"));
     let mut divide = false;
     let mut scale = BigRational::one();
     // F5-GA[model-unit-char-indices]: 바깥/안쪽 while의 index<len 단락 검사 뒤에만 chars[index]를 읽고, 두 slice는 0<=start<=index<=len이다.
@@ -2724,6 +2724,17 @@ mod tests {
 실행결과 := (대상=계산, 들임=(입력: 2@m), 푸는법=정밀한방법, 내줌=(결과, 입력, 중간)) 풀기.
 (계산값: 실행결과.결과, 입력값: 실행결과.입력) 내보임.
 "#;
+
+    #[test]
+    fn grouped_model_denominator_reaches_exact_execution() {
+        let source = SUCCESS.replace("입력 + 1@m =:= 중간.",
+            "입력 + (8@(kg*m^2/(s^2*K*mol)) / 2@(kg*m/(s^2*K*mol))) =:= 중간.");
+        let report = execute_source(&source).expect("grouped model units");
+        assert_eq!(report["status"], "completed");
+        assert_eq!(report["result_pack"]["ordered_fields"][0]["value_canon"], "12@m");
+        assert_eq!(unit_scale(Some("kg*cm^2/s^2/K/mol")).unwrap(),
+                   BigRational::new(1.into(), 10000.into()));
+    }
 
     fn explicit_standard_contract(source: &str) -> String {
         source.replace(

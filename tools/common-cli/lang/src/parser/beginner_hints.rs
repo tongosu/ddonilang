@@ -200,6 +200,9 @@ impl Parser {
 
     /// `보여주기 값.`, with `index` on the token after `보여주기`.
     fn show_last_hint(&self, index: usize) -> String {
+        if self.tokens.get(index).is_some_and(|token| matches!(token.kind, TokenKind::Define)) {
+            return "`보여주기`는 값을 보이는 말입니다. 다른 이름을 쓰세요. 예: `값 := 1. 값 보여주기.`".to_string();
+        }
         let mut end = index;
         while let Some(token) = self.tokens.get(end) {
             let field = self.tokens.get(end + 1).is_some_and(|next|

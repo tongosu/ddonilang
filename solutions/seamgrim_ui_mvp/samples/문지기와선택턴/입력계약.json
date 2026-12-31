@@ -1,0 +1,24 @@
+{
+  "source_profile": "v1-core-v25-logical-alpha2",
+  "input_schema": "course.turn.controls@1",
+  "channel_registry": "course.turn.channels@1",
+  "source_revision": "sha256:83c423a7a582b988468a0a6bfcd089155e608620c85e37005d80ac9c562e2582",
+  "initial_world": "blake3:352bd266dae53c6e6a29244011cfa029813d0ab8434b2a2b830a487d882832ba",
+  "initial_rng": 7,
+  "recording_policy": "course.turn.recording@1",
+  "integrity_policy": "ddn.logical_input_tape.v1",
+  "madi_hz": 60,
+  "dt_raw": 4294967296,
+  "channels": {
+    "강타": "Control",
+    "공격": "Control",
+    "방어": "Control",
+    "쉬기": "Control"
+  },
+  "initial_held": {
+    "강타": false,
+    "공격": false,
+    "방어": false,
+    "쉬기": false
+  }
+}

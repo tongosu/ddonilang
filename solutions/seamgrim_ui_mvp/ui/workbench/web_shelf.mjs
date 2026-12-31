@@ -1,4 +1,4 @@
-import {books, importBook, manageBook, readBook, bookMode} from './book_store.mjs';
+import {courseId,japaneseCourses,books, importBook, manageBook, readBook, bookMode} from './book_store.mjs';
 import {bookLocale,bookWords} from './book_words.mjs';
 import { DISPLAY_STORAGE_KEY, uiMessage } from './display_locale.js';
 import { deleteShelfWork, importShelfFile, listShelf, renameShelfWork, shelfFile, shelfPreview } from './web_shelf_store.mjs';
@@ -159,13 +159,8 @@ const bookWord=bookWords(locale);
 back.removeAttribute('data-display-key');
 back.textContent=({ko:'옛 수업',en:'Earlier lessons',ja:'以前の授業'})[locale]??'Earlier lessons';
 document.querySelector('h1').textContent=bookWord.shelfTitle;
-const titles={"중급1부_01장": ["중급 1부 1장 · 공이 그리는 포물선", 10], "중급1부_02장": ["중급 1부 2장 · 가격과 이익", 8], "중급1부_03장": ["중급 1부 3장 · 저금과 이자", 8], "중급1부_04장": ["중급 1부 4장 · 벽에 닿았나?", 12], "중급1부_05장": ["중급 1부 5장 · 한 학생의 장부", 8], "중급1부_06장": ["중급 1부 6장 · 우리 반 장부", 9], "중급1부_07장": ["중급 1부 7장 · 주사위 백 번", 8], "중급1부_08장": ["중급 1부 8장 · 종과 불빛", 11], "중급1부_09장": ["중급 1부 9장 · 점수 카드를 골라요", 9], "중급1부_10장": ["중급 1부 10장 · 세금과 자판기", 12], "중급1부_11장": ["중급 1부 11장 · 용돈 통장", 11], "중급1부_12장": ["중급 1부 12장 · 촘촘히 보기", 8], "중급1부_13장": ["중급 1부 13장 · 지난자리와 이동", 10], "중급1부_14장": ["중급 1부 14장 · 내 미로", 11], "중급2부_01장": ["중급 2부 1장 · 계단 수 세기", 10], "중급2부_02장": ["중급 2부 2장 · 문을 여는 종", 8], "중급2부_03장": ["중급 2부 3장 · 이틀의 기온표", 8], "중급2부_04장": ["중급 2부 4장 · 영수증에서 번호 찾기", 8], "중급2부_05장": ["중급 2부 5장 · 수식으로 만드는 점수판", 9], "중급2부_06장": ["중급 2부 6장 · 둘로 나눈 장부", 8], "중급2부_07장": ["중급 2부 7장 · 두 말로 읽는 첫 계산", 10], "중급2부_08장": ["중급 2부 8장 · 다음 날 다시 여는 점수판", 10], "초급01장": ["초급 1장 · 공은 모두 몇 칸을 굴렀을까?", 9], "초급02장": ["초급 2장 · 센서가 읽은 값과 적은 값은 같을까?", 9], "초급03장": ["초급 3장 · 공은 얼마나 낮아질까?", 15], "초급04장": ["초급 4장 · 몇 개를 주문하면 배송비가 없어질까?", 9], "초급05장": ["초급 5장 · 물건 세 개의 값을 한꺼번에 더할까?", 10], "초급06장": ["초급 6장 · 용돈으로 모두 살 수 있을까?", 9], "초급07장": ["초급 7장 · 별을 네 개 잡으면 몇 점일까?", 9], "초급08장": ["초급 8장 · 몇 점부터 보너스를 받을까?", 9], "초급09장": ["초급 9장 · 세 판의 점수를 이어서 모을까?", 10], "초급10장": ["초급 10장 · 둘째 판에는 몇 점을 얻었을까?", 9], "초급11장": ["초급 11장 · 목표까지 몇 점이 남았을까?", 9], "초급12장": ["초급 12장 · 내 점수판 만들기", 9]};
-const subjects=[
- ['elementary','science','faster',12],
- ['middleSchool','math','constantSpeed',12],
- ['highSchool','physics','acceleratingBall',11],
- ['university','physics','airResistance',14]
-];
+const titles={"중급1부_01장": ["중급 1부 1장 · 공이 그리는 포물선", 14], "중급1부_02장": ["중급 1부 2장 · 가격과 이익", 14], "중급1부_03장": ["중급 1부 3장 · 저금과 이자", 14], "중급1부_04장": ["중급 1부 4장 · 벽에 닿았나?", 16], "중급1부_05장": ["중급 1부 5장 · 속력과 넓이", 16], "중급1부_06장": ["중급 1부 6장 · 집과 울타리 그리기", 15], "중급1부_07장": ["중급 1부 7장 · 한 학생의 장부", 16], "중급1부_08장": ["중급 1부 8장 · 우리 반 장부", 16], "중급1부_09장": ["중급 1부 9장 · 주사위 백 번", 8], "중급1부_10장": ["중급 1부 10장 · 종과 불빛", 16], "중급1부_11장": ["중급 1부 11장 · 점수 카드를 골라요", 12], "중급1부_12장": ["중급 1부 12장 · 세금과 자판기", 16], "중급1부_13장": ["중급 1부 13장 · 용돈 통장", 16], "중급1부_14장": ["중급 1부 14장 · 촘촘히 보기", 11], "중급1부_15장": ["중급 1부 15장 · 지난자리와 이동", 16], "중급1부_16장": ["중급 1부 16장 · 내 미로", 11], "중급2부_01장": ["중급 2부 1장 · 계단 수 세기", 10], "중급2부_02장": ["중급 2부 2장 · 문을 여는 종", 16], "중급2부_03장": ["중급 2부 3장 · 이틀의 기온표", 14], "중급2부_04장": ["중급 2부 4장 · 영수증에서 번호 찾기", 16], "중급2부_05장": ["중급 2부 5장 · 수식으로 만드는 점수판", 9], "중급2부_06장": ["중급 2부 6장 · 둘로 나눈 장부", 14], "중급2부_07장": ["중급 2부 7장 · 두 말로 읽는 점수판", 16], "중급2부_08장": ["중급 2부 8장 · 다음 날 다시 여는 점수판", 16], "중급2부_09장": ["중급 2부 9장 · 물건과 과일", 15], "초급01장": ["초급 1장 · 공은 모두 몇 칸을 굴렀을까?", 9], "초급02장": ["초급 2장 · 센서가 읽은 값과 적은 값은 같을까?", 9], "초급03장": ["초급 3장 · 공은 얼마나 낮아질까?", 16], "초급04장": ["초급 4장 · 몇 개를 주문하면 배송비가 없어질까?", 9], "초급05장": ["초급 5장 · 물건 세 개의 값을 한꺼번에 더할까?", 10], "초급06장": ["초급 6장 · 용돈으로 모두 살 수 있을까?", 16], "초급07장": ["초급 7장 · 별을 네 개 잡으면 몇 점일까?", 12], "초급08장": ["초급 8장 · 몇 점부터 보너스를 받을까?", 9], "초급09장": ["초급 9장 · 똑같이 나누고 몇 개 남을까?", 16], "초급10장": ["초급 10장 · 세 판의 점수를 이어서 모을까?", 16], "초급11장": ["초급 11장 · 둘째 판에는 몇 점을 얻었을까?", 15], "초급12장": ["초급 12장 · 1부터 100까지 더하면 얼마일까?", 16], "초급13장": ["초급 13장 · 목표까지 몇 점이 남았을까?", 15], "초급14장": ["초급 14장 · 내 점수판 만들기", 12]};
+const subjects=await fetch('./subject_books.json').then(r=>r.json());
 const main=document.querySelector('main');
 const header=document.createElement('header'),heading=document.querySelector('h1');
 heading.removeAttribute('data-display-key');heading.textContent='셈그림';
@@ -225,7 +220,13 @@ const card=(title,count,color,params)=>{
  return link;
 };
 const japanese='跳ねるボール';
-const japaneseCard=()=>card(japanese,21,1,{course:japanese});
+const japaneseBooks=[
+ ["跳ねるボール","跳ねるボール",21],
+ ["ボールを描こう","ボールを描こう",7],
+ ["迷路_押した順番","迷路 · 押した順番",6],
+];
+const japaneseCard=([name,title,count]=japaneseBooks[0])=>card(title,count,1,{course:name});
+const isJapanese=id=>japaneseCourses.some(name=>id==='course:'+name);
 const koreanTitle=title=>locale==='ja'?title+'（韓国語）':title;
 const courseCard=(name,color)=>card(koreanTitle(titles[name][0]),titles[name][1],color,{course:name});
 const subtitle=text=>{const h=document.createElement('h2');h.textContent=text;return h};
@@ -246,7 +247,7 @@ tools.append(list);mine.append(tools);
 refresh().then(() => { tools.open = rows.length > 0; })
   .catch(error => { status.textContent = error.message; });
 if(locale==='ja'){
- const group=shelf();group.append(japaneseCard());
+ const group=shelf();group.append(...japaneseBooks.map(book=>japaneseCard(book)));
  learn.append(subtitle('日本語'),group);
 }
 const levels=[bookWord.beginner,bookWord.intermediate1,bookWord.intermediate2];
@@ -260,21 +261,23 @@ for(const [index,prefix] of ['초급','중급1부_','중급2부_'].entries()){
 }
 const levelSelect=document.createElement('select');
 levelSelect.setAttribute('aria-label',bookWord.school);
-for(const level of new Set(subjects.map(x=>x[0])))levelSelect.add(new Option(bookWord[level],level));
+for(const level of new Set(subjects.map(x=>x.level)))levelSelect.add(new Option(level,level));
 subject.append(levelSelect);
 const topics=document.createElement('div');subject.append(topics);
 const renderSubjects=()=>{
  topics.replaceChildren();
- const colors={math:1,physics:2,science:3};
- subjects.forEach(([level,name,title,count],index)=>{
+ const rows=new Map();
+ subjects.forEach(({level,subject:name,book},index)=>{
    if(level!==levelSelect.value)return;
-   const row=shelf();row.append(card(koreanTitle(bookWord[title]),count,colors[name],{subject:index}));
-   topics.append(subtitle(bookWord[name]),row);
+   if(!rows.has(name)){
+     const row=shelf();rows.set(name,row);topics.append(subtitle(name),row);
+   }
+   rows.get(name).append(card(koreanTitle(book.이름),book.쪽들.length,1+rows.size%3,{subject:subjects[index].key}));
  });
 };
 levelSelect.onchange=renderSubjects;renderSubjects();
 const recommended=shelf();
-for(const [name,color] of [['초급03장',1],['중급1부_14장',2],['중급2부_07장',3]])recommended.append(courseCard(name,color));
+for(const [name,color] of [['초급03장',1],['중급1부_16장',2],['중급2부_07장',3]])recommended.append(courseCard(name,color));
 explore.append(recommended,back);
 select(sections.includes(active)?active:'mine');
 const filterBooks=()=>{
@@ -324,7 +327,7 @@ const refreshBooks=async()=>{
  const token=++refreshing,items=await books();
  if(token!==refreshing)return;
  bookList.replaceChildren();
- const first=locale==='ja'?'course:'+japanese:'course-first-book-v1';
+ const first=courseId(locale==='ja'?japanese:'초급01장');
  if(!items.some(item=>item.id===first))bookList.append(locale==='ja'?japaneseCard():courseCard('초급01장',1));
  const removed=document.createElement('details'),summary=document.createElement('summary');
  summary.textContent=bookWord.removed;
@@ -340,11 +343,13 @@ const refreshBooks=async()=>{
   }
   const link=document.createElement('a');
   link.className='bk';
-  if(item.id===first||item.id==='course-first-book-v1'||item.id.startsWith('course:초급')||item.id==='course:'+japanese)link.dataset.c='1';
-  else if(item.id.startsWith('course:중급1부_'))link.dataset.c='2';
-  else if(item.id.startsWith('course:중급2부_'))link.dataset.c='3';
+  if(item.id===first||item.id==='course-first-book-v1'||item.id.startsWith('course:v18:초급')||isJapanese(item.id))link.dataset.c='1';
+  else if(item.id.startsWith('course:v18:중급1부_'))link.dataset.c='2';
+  else if(item.id.startsWith('course:v18:중급2부_'))link.dataset.c='3';
   const title=document.createElement('b'),count=document.createElement('small');
-  title.textContent=item.id==='course-first-book-v1'||item.id.startsWith('course:')&&item.id!=='course:'+japanese?koreanTitle(item.book.이름):item.book.이름;count.textContent=item.book.쪽들.length+bookWord.pages;
+  const previous=item.id==='course-first-book-v1'||/^course:(?:초급|중급)/u.test(item.id);
+  title.textContent=item.id==='course-first-book-v1'||item.id.startsWith('course:')&&!isJapanese(item.id)?koreanTitle(item.book.이름):item.book.이름;if(previous)title.textContent=bookWord.previousBook+' · '+title.textContent;
+  count.textContent=item.book.쪽들.length+bookWord.pages;
   link.append(title,count);
   link.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:locale});
   if(mode){

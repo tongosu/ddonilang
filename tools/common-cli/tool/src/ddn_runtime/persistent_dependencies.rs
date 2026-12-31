@@ -226,11 +226,7 @@ impl<'a> EvalContext<'a> {
         let result=(|| {
             for binding in &plan.bindings {
                 for name in &binding.dependencies {
-                    let staged=self.patch_ops.iter().any(|op|match op {
-                        PatchOp::SetResourceFixed64{tag,..}|PatchOp::SetResourceHandle{tag,..}
-                            |PatchOp::SetResourceValue{tag,..}=>tag==name,
-                        _=>false,
-                    });
+                    let staged=self.patch_ops.stored(name);
                     if staged {
                         if !self.resources.contains_key(name){return Err(failure("E_DERIVED_DEPENDENCY_REQUIRED","현재 마디의 파생 입력 값이 없습니다").into());}
                     }else{

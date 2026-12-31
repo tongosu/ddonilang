@@ -39,7 +39,9 @@ function valuesOf(record) {
   const rows = [];
   let length = 0;
   for (const frame of record.frames) {
-    for (const row of committedObservationRows({ wasm_state: frame, state_hash: frame.state_hash, madi: frame.tick_id })) {
+    // 모형은 한 번에 끝난다. 엔진은 끝난 뒤의 번호를 주고, 표의 줄에는 그 실행의 마디를 적는다.
+    const madi = frame.model_execution ? frame.public_observation_table_projection?.tables?.[0]?.rows?.[0]?.committed_madi : frame.tick_id;
+    for (const row of committedObservationRows({ wasm_state: frame, state_hash: frame.state_hash, madi })) {
       const cells = row.cells.map((cell, index) => {
         const column = row.columns[index], shown = observationCellDisplay(cell, column);
         return { name: String(column.label ?? column.identity?.name ?? ''),

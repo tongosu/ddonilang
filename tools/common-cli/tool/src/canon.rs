@@ -448,7 +448,7 @@ pub fn canonicalize(input: &str, bridge: bool) -> Result<CanonOutput, CanonError
     }) {
         return Err(CanonError::new(
             "E_WHILE_SURFACE",
-            "일반 반복은 '{ 조건 }인 동안 { ... }.'로 작성해야 합니다.",
+            "일반 반복은 '(조건)인 동안 { ... }.'로 작성해야 합니다.",
         ));
     }
     if tokens

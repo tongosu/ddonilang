@@ -19,7 +19,7 @@ trait CanonOutput {
     fn bytes_value(&mut self, value:&crate::bytes::ByteSequence);
     fn rational_value(&mut self,value:&crate::saved_rational::NormalizedRationalValueV1);
     fn compact_exact_value(&mut self, _value: &crate::saved_rational::NormalizedRationalValueV1,
-        _kind: ddonirang_numeric::exact_components::ExactKind, _dimension: Option<crate::units::UnitDim>) -> bool { false }
+        _kind: ddonirang_numeric::exact_components::ExactKind, _dimension: Option<crate::units::UnitDim>, _offset_temperature: bool) -> bool { false }
     fn compact_fixed_integer(&mut self, _value: Fixed64) -> bool { false }
     fn compact_nominal(&mut self, _value: &crate::nominal::NominalSlotTableV1) -> bool { false }
     fn available(&self)->bool {true}
@@ -62,6 +62,7 @@ impl CanonOutput for CanonByteCount {
 /// exact component wire, separately from the old rational and integer tags.
 pub const COMPACT_EXACT_RESOURCE_TAG: u8 = 0x18;
 pub const COMPACT_EXACT_RESOURCE_VERSION: u16 = 1;
+pub const COMPACT_OFFSET_TEMPERATURE_ROLE: u8 = 3;
 
 struct CompactSavedOutput<'a> {
     bytes: Vec<u8>,
@@ -102,7 +103,7 @@ impl CanonOutput for CompactSavedOutput<'_> {
         value.write_canonical_projection(|part| self.append(part));
     }
     fn compact_exact_value(&mut self, value: &crate::saved_rational::NormalizedRationalValueV1,
-        kind: ddonirang_numeric::exact_components::ExactKind, dimension: Option<crate::units::UnitDim>) -> bool {
+        kind: ddonirang_numeric::exact_components::ExactKind, dimension: Option<crate::units::UnitDim>, offset_temperature: bool) -> bool {
         use ddonirang_numeric::exact_components::{ComponentError, ExactComponents, ExactKind};
         let encode = || {
             let framing = 1 + 2 + 1 + 8 + dimension.map_or(0, |_| crate::units::UnitDim::AXIS_COUNT);
@@ -115,7 +116,16 @@ impl CanonOutput for CompactSavedOutput<'_> {
             Ok(payload) => {
                 self.push(COMPACT_EXACT_RESOURCE_TAG);
                 self.append(&COMPACT_EXACT_RESOURCE_VERSION.to_le_bytes());
-                self.push(if dimension.is_some() { 2 } else if kind == ExactKind::Integer { 0 } else { 1 });
+                let role = if offset_temperature {
+                    COMPACT_OFFSET_TEMPERATURE_ROLE
+                } else if dimension.is_some() {
+                    2
+                } else if kind == ExactKind::Integer {
+                    0
+                } else {
+                    1
+                };
+                self.push(role);
                 if let Some(dimension) = dimension { self.append(&dimension.exponents().map(|axis| axis as u8)); }
                 push_bytes(self, &payload);
             }
@@ -131,7 +141,7 @@ impl CanonOutput for CompactSavedOutput<'_> {
         self.matched_small += 1;
         if value.frac_part() != 0 { self.error = Some(ComponentError::NonCanonical); return true; }
         match crate::saved_rational::NormalizedRationalValueV1::from_parts(value.int_part().into(), 1.into()) {
-            Ok(ratio) => self.compact_exact_value(&ratio, ExactKind::Integer, None),
+            Ok(ratio) => self.compact_exact_value(&ratio, ExactKind::Integer, None, false),
             Err(_) => { self.error = Some(ComponentError::NonCanonical); true }
         }
     }
@@ -710,7 +720,8 @@ impl PartialEq for ResourceValue {
                 (Self::RationalV1(a),Self::RationalV1(b)) if a==b => {}
                 (Self::IntegerV1(a),Self::IntegerV1(b)) if a==b => {}
                 (Self::ExactNumberV1(a),Self::ExactNumberV1(b)) if a==b => {}
-                (Self::ExactUnitV1(a), Self::ExactUnitV1(b)) if a == b => {}
+                (Self::ExactUnitV1(a), Self::ExactUnitV1(b))
+                    if a == b && a.resource_version() == b.resource_version() => {}
                 (Self::Binary64V1(a), Self::Binary64V1(b)) if a == b => {}
                 (Self::RegisteredAtom(a), Self::RegisteredAtom(b)) if a == b => {}
                 (Self::IdentityReference(a), Self::IdentityReference(b)) if a == b => {}
@@ -1229,12 +1240,12 @@ impl ResourceValue {
             ResourceValue::BasicTensorV1(carrier) => { out.push(0x0e); out.extend_from_slice(carrier); }
             ResourceValue::RationalV1(value) => {
                 use ddonirang_numeric::exact_components::ExactKind;
-                if !out.compact_exact_value(value, ExactKind::Rational, None) { out.rational_value(value); }
+                if !out.compact_exact_value(value, ExactKind::Rational, None, false) { out.rational_value(value); }
             },
             ResourceValue::IntegerV1(value) => {
                 use crate::saved_rational::NormalizedLargeIntegerV1 as Integer;
                 use ddonirang_numeric::exact_components::ExactKind;
-                if !out.compact_exact_value(value.saved_value(), ExactKind::Integer, None) {
+                if !out.compact_exact_value(value.saved_value(), ExactKind::Integer, None, false) {
                     out.push(Integer::RESOURCE_TAG);
                     out.extend_from_slice(&Integer::RESOURCE_VERSION.to_le_bytes());
                     out.rational_value(value.saved_value());
@@ -1257,9 +1268,12 @@ impl ResourceValue {
             ResourceValue::ExactUnitV1(value) => {
                 use crate::exact_unit::ExactUnitValue;
                 use ddonirang_numeric::exact_components::ExactKind;
-                if !out.compact_exact_value(value.saved_magnitude(), ExactKind::Rational, Some(value.dim())) {
+                if !out.compact_exact_value(
+                    value.saved_magnitude(), ExactKind::Rational, Some(value.dim()),
+                    value.is_offset_temperature(),
+                ) {
                     out.push(ExactUnitValue::RESOURCE_TAG);
-                    out.extend_from_slice(&ExactUnitValue::RESOURCE_VERSION.to_le_bytes());
+                    out.extend_from_slice(&value.resource_version().to_le_bytes());
                     out.extend_from_slice(&value.dim().exponents().map(|axis| axis as u8));
                     out.rational_value(value.saved_magnitude());
                 }
@@ -1548,8 +1562,13 @@ impl NuriWorld {
         self.resources_value.insert(tag, value);
     }
 
+    /// Inspect an admitted resource without copying its saved tree.
+    pub fn resource_value_ref(&self, tag: &str) -> Option<&ResourceValue> {
+        self.resources_value.get(tag)
+    }
+
     pub fn get_resource_value(&self, tag: &str) -> Option<ResourceValue> {
-        self.resources_value.get(tag).cloned()
+        self.resource_value_ref(tag).cloned()
     }
 
     pub fn resource_json_entries(&self) -> Vec<(String, String)> {

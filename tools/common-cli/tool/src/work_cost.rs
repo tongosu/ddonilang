@@ -248,6 +248,83 @@ impl Default for WorkCostMeter {
     }
 }
 
+// Only the standalone Windows CLI installs this handler. The control thread
+// must not allocate, print, or touch the evaluator's staged world.
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod cli_interrupt {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    thread_local! {
+        static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+    }
+
+    extern "system" fn on_control(event: u32) -> i32 {
+        if event != 0 { return 0; } // CTRL_C_EVENT only
+        REQUESTED.store(true, Ordering::Release);
+        1
+    }
+
+    pub struct Guard(std::marker::PhantomData<std::rc::Rc<()>>);
+
+    impl Guard {
+        pub fn install() -> std::io::Result<Self> {
+            REQUESTED.store(false, Ordering::Release);
+            // The callback is static and uses only an atomic flag.
+            if unsafe { SetConsoleCtrlHandler(on_control, 1) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            ACTIVE.with(|active| active.set(true));
+            Ok(Self(std::marker::PhantomData))
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE.with(|active| active.set(false));
+            // Remove only our own handler, leaving the previous chain intact.
+            unsafe { SetConsoleCtrlHandler(on_control, 0); }
+        }
+    }
+
+    pub(super) fn requested() -> bool {
+        REQUESTED.load(Ordering::Acquire) && ACTIVE.with(|active| active.get())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_requested_interrupt<T>(run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE.with(|active| active.set(false));
+                REQUESTED.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset;
+        ACTIVE.with(|active| active.set(true));
+        assert_eq!(on_control(0), 1);
+        run()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn ctrl_c_stops_work_without_changing_the_receipt() {
+        let mut meter = super::WorkCostMeter::default();
+        let before = meter.receipt().counters.bigint_rational_signed_magnitude_byte_visits;
+        assert_eq!(on_control(1), 0);
+        let failure = with_requested_interrupt(|| meter.charge_exact_magnitude_visits(1).unwrap_err());
+        assert_eq!(failure.code, "E_EXECUTION_CANCELLED");
+        assert_eq!(meter.receipt().counters.bigint_rational_signed_magnitude_byte_visits, before);
+        assert!(meter.charge_exact_magnitude_visits(1).is_ok());
+    }
+}
+
 impl WorkCostMeter {
     pub fn new(limits: StandardResourceLimitsV1) -> Self {
         Self {
@@ -334,6 +411,10 @@ impl WorkCostMeter {
     }
 
     pub fn charge_dispatch(&mut self) -> Result<(), WorkCostFailure> {
+        #[cfg(windows)]
+        if cli_interrupt::requested() {
+            return Err(self.failure("E_EXECUTION_CANCELLED", "Ctrl+C", 0, None));
+        }
         let next_dispatches = self
             .counters
             .base_dispatches
@@ -478,6 +559,10 @@ impl WorkCostMeter {
     }
 
     pub(crate) fn charge_exact_magnitude_visits(&mut self, amount: u64) -> Result<(), WorkCostFailure> {
+        #[cfg(windows)]
+        if cli_interrupt::requested() {
+            return Err(self.failure("E_EXECUTION_CANCELLED", "Ctrl+C", 0, None));
+        }
         self.preflight_exact_primitive_work(amount)?;
         let next_visits = self
             .counters
@@ -922,6 +1007,9 @@ pub const LOGICAL_INPUT_SIGNATURE_LEDGER_SHA256_ALPHA3: &str =
 // Approved B1 phase query; historical Alpha2/Alpha3 seals stay unchanged.
 pub const LOGICAL_INPUT_SIGNATURE_LEDGER_SHA256_BETA1: &str =
     "da88bfbd4ee9c29ed425e4e4d124fa66640e9f9fdfe39da4b885de9af17e3a5a";
+// v1.8 trial: preserve all previous logical input seals.
+const LOGICAL_INPUT_SIGNATURE_LEDGER_SHA256_PRESSED_KEYS: &str =
+    "c5e614817d346e0ac39b554ff905b99954cc6fa2ed34c166871a8d8d3a2d560c";
 // 기존 V1 봉인을 유지한 채 RD-123/RD-520 생성자를 별도로 봉인한다.
 pub const VIEW_SIGNATURE_LEDGER_SHA256_ALPHA2: &str =
     "3b59752370ca506e9517deacb8fa106c057f639d2cde1af675df40de5f2b25e3";
@@ -1006,6 +1094,7 @@ fn stdlib_signature_rows() -> Vec<(&'static str, ddonirang_lang::stdlib::Functio
     );
     extend_group!("scalar_math_function_sigs", ddonirang_lang::stdlib::scalar_math_function_sigs);
     extend_group!("t24_statistics_function_sigs", ddonirang_lang::stdlib::t24_statistics_function_sigs);
+    extend_group!("list_extrema_function_sigs", ddonirang_lang::stdlib::list_extrema_function_sigs);
     extend_group!(
         "pack_function_sigs",
         ddonirang_lang::stdlib::pack_function_sigs
@@ -1104,12 +1193,14 @@ const SOURCE_SNAPSHOT_SIGNATURE_HASH: &str = "c7bc7f73c2cb7d0368ed26f218ae1be656
 const DATA_TEXT_SIGNATURE_COUNT: usize = 4;
 const TEXT_BOUNDARY_SIGNATURE_COUNT: usize = 3;
 const TEXT_BOUNDARY_SIGNATURE_HASH: &str = "26c982486fa7eef5dadc0c4fbe4b7c57d6dcb1b7a0e20bb400cdf393001edf81";
+const LIST_EXTREMA_COUNT: usize = 2;
+const LIST_EXTREMA_HASH: &str = "4763157486dea7071afe15b1f8fddc8cd715ec7bfaafdab3db6921003e005242";
 const T24_SIGNATURE_COUNT: usize = 7;
 const T24_SIGNATURE_HASH: &str = "96b4bb7b0a4eb5bedb5e2206ce191f99b0afd4bd37828f48d500fedebe1367a2";
 const STDLIB_BASE_ROW_COUNT_INTEGER_MIGRATION: usize = STDLIB_BASE_ROW_COUNT_MAP_LOOKUP_R1 - 1;
 const STDLIB_BASE_LEDGER_SHA256_ROUNDING_R1: &str = "04ca5ebca75d9cd436421b21b0a6ec2e5e900e25546af22c1d40300ea61a6ed3";
 const STDLIB_SIGNATURE_ROW_COUNT_CURRENT: usize =
-    STDLIB_SIGNATURE_ROW_COUNT_BAR_R1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT + 3 - 1;
+    STDLIB_SIGNATURE_ROW_COUNT_BAR_R1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT + LIST_EXTREMA_COUNT + 4 - 1;
 const DATA_TEXT_SIGNATURE_HASH: &str = "c9859e7ea904f6ebf5f9669e10224db1a3f0cffcb177bf02542ca997822b70e9";
 const DETERMINISTIC_RANDOM_SIGNATURE_COUNT: usize = 6;
 const DETERMINISTIC_RANDOM_SIGNATURE_HASH: &str = "03f15244166262d3ff946f250ea8005a2408686155bcd390a4401fdd34d8e0c9";
@@ -1136,6 +1227,10 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
         .into_iter().partition(|(group, _)| *group == "source_snapshot_function_sigs");
     let source_snapshot_count = source_snapshot_rows.len();
     let source_snapshot_hash = hex::encode(Sha256::digest(signature_ledger_rows(source_snapshot_rows).as_bytes()));
+    let (extrema_rows, other_rows): (Vec<_>, Vec<_>) = other_rows
+        .into_iter().partition(|(group, _)| *group == "list_extrema_function_sigs");
+    let extrema_count = extrema_rows.len();
+    let extrema_hash = hex::encode(Sha256::digest(signature_ledger_rows(extrema_rows).as_bytes()));
     let (t24_rows, other_rows): (Vec<_>, Vec<_>) = other_rows
         .into_iter().partition(|(group, _)| *group == "t24_statistics_function_sigs");
     let t24_count = t24_rows.len();
@@ -1178,6 +1273,7 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
     let actual_hash = hex::encode(Sha256::digest(signature_ledger_rows(base_rows).as_bytes()));
     let view_hash = hex::encode(Sha256::digest(signature_ledger_rows(view_rows).as_bytes()));
     if signatures.len() != STDLIB_SIGNATURE_ROW_COUNT_CURRENT
+        || extrema_count != LIST_EXTREMA_COUNT || extrema_hash != LIST_EXTREMA_HASH
         || t24_count != T24_SIGNATURE_COUNT || t24_hash != T24_SIGNATURE_HASH
         || text_boundary_count != TEXT_BOUNDARY_SIGNATURE_COUNT || text_boundary_hash != TEXT_BOUNDARY_SIGNATURE_HASH
         || data_text_count != DATA_TEXT_SIGNATURE_COUNT || data_text_hash != DATA_TEXT_SIGNATURE_HASH
@@ -1200,8 +1296,8 @@ fn verify_stdlib_registry_totality_uncached() -> Result<(), WorkCostFailure> {
         || old_view_hash != VIEW_SIGNATURE_LEDGER_SHA256_ALPHA3
         || actual_hash != STDLIB_BASE_LEDGER_SHA256_ROUNDING_R1
         || view_hash != VIEW_SIGNATURE_LEDGER_SHA256_STATIC_PNG_R1
-        || logical_count != 3
-        || logical_hash != LOGICAL_INPUT_SIGNATURE_LEDGER_SHA256_BETA1
+        || logical_count != 4
+        || logical_hash != LOGICAL_INPUT_SIGNATURE_LEDGER_SHA256_PRESSED_KEYS
     {
         return Err(WorkCostMeter::default().failure(
             E_WORK_COST_REGISTRY_MISSING_CANDIDATE,
@@ -1308,6 +1404,8 @@ const MANUAL_COLLECTION_VISIT_BUILTINS: &[&str] = &[
     builtin::붙이기,
     builtin::합계,
     builtin::평균,
+    builtin::MIN,
+    builtin::MAX,
     builtin::표본분산,
     builtin::표준편차,
     builtin::상관계수,
@@ -1689,7 +1787,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(Sha256::digest(signature_ledger_rows(stdlib_signature_rows()
-                .into_iter().filter(|(group, _)| !matches!(*group, "view_function_sigs" | "logical_input_function_sigs" | "scalar_math_function_sigs" | "data_text_function_sigs" | "deterministic_random_function_sigs" | "source_snapshot_function_sigs" | "text_boundary_function_sigs" | "t24_statistics_function_sigs")).collect()).as_bytes())),
+                .into_iter().filter(|(group, _)| !matches!(*group, "view_function_sigs" | "logical_input_function_sigs" | "scalar_math_function_sigs" | "data_text_function_sigs" | "deterministic_random_function_sigs" | "source_snapshot_function_sigs" | "text_boundary_function_sigs" | "t24_statistics_function_sigs" | "list_extrema_function_sigs")).collect()).as_bytes())),
             STDLIB_BASE_LEDGER_SHA256_ROUNDING_R1
         );
         // RD-520 composition and Owner-approved Alpha2 event query; V1 unchanged.
@@ -1697,7 +1795,13 @@ mod tests {
         // Approved B1 조작단계 adds one distinct callable; base/Alpha seals stay fixed.
         let names = registered_stdlib_names().unwrap();
         let before_f17_and_bar = names.iter().filter(|name| !matches!(**name, builtin::표준보기_막대 | builtin::표준장면_선분 | builtin::표준보기_시간선)).count();
-        assert_eq!(before_f17_and_bar, 290 - STDLIB_RETIRED_RESET_SIGNATURES - 1 + DATA_TEXT_SIGNATURE_COUNT + SOURCE_SNAPSHOT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT - 1);
+        // The two list overloads reuse the numeric MIN and MAX names.
+        // Count the distinct registered names, independently of signature rows.
+        assert_eq!(before_f17_and_bar, 309);
+        for sig in ddonirang_lang::stdlib::list_extrema_function_sigs() {
+            assert!(ddonirang_lang::stdlib::scalar_math_function_sigs()
+                .iter().any(|scalar| scalar.name == sig.name));
+        }
         assert!(names.contains(builtin::표준보기_막대));
         for sig in ddonirang_lang::stdlib::scalar_math_function_sigs() {
             assert!(names.contains(sig.name));
@@ -1752,15 +1856,17 @@ mod tests {
             .map(|sig| sig.name).collect::<BTreeSet<_>>();
         assert_eq!(t24_names.len(), T24_SIGNATURE_COUNT);
         for name in &t24_names { assert!(dispatch_names.contains(*name)); }
+        assert!(dispatch_names.contains(builtin::누른키들));
         let base_count = dispatch_names.iter().filter(|name| {
             name.as_str() != f17_segment && name.as_str() != required_value
+                && name.as_str() != builtin::누른키들
                 && !t24_names.contains(name.as_str())
                 && !alpha2_names.contains(&name.as_str())
                 && !alpha3_names.contains(&name.as_str())
                 && !text_boundary_names.contains(&name.as_str())
         }).count();
         assert_eq!(base_count, 236 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT, "current eval_call base dispatch ledger drift");
-        assert_eq!(dispatch_names.len(), 251 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT + 2, "current eval_call dispatch ledger drift");
+        assert_eq!(dispatch_names.len(), 252 + DATA_TEXT_SIGNATURE_COUNT + DETERMINISTIC_RANDOM_SIGNATURE_COUNT + TEXT_BOUNDARY_SIGNATURE_COUNT + T24_SIGNATURE_COUNT + 2, "current eval_call dispatch ledger drift");
         let missing = dispatch_names
             .into_iter()
             .filter_map(|name| {

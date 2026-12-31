@@ -272,7 +272,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String, style: ProjectionSt
                 out.push_str(&format!("{}{} 동안 {{\n", pad, format_condition(condition)));
             } else {
                 out.push_str(&format!(
-                    "{}{{ {} }}인 동안 {{\n",
+                    "{}({})인 동안 {{\n",
                     pad,
                     format_expr(&condition.expr)
                 ));

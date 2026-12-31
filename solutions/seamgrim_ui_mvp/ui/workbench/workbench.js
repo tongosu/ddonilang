@@ -1,4 +1,6 @@
 import { onRuntimePrefetchProgress, readRuntimePrefetchProgress } from './runtime_prefetch.mjs';
+import { bookWords } from './book_words.mjs';
+import { inspectWorldNames, showWorldNames } from './world_names.mjs';
 import { nextScreenWorkName, screenFileName } from './screen_r1_words.mjs';
 import { courseProjectName } from './screen_r1_course_names.mjs';
 import {createCurrentModelComparison} from './co_creation/current_model_comparison.mjs';
@@ -29,6 +31,7 @@ import { mountCoCreationPanel } from './co_creation/panel.mjs';
 import { createEditorCoCreationAdapter, fixedSpeedSuggestion, sourceFromTextarea } from './co_creation/adapter.mjs';
 let coCreationFlow = null, coCreationEditEpoch = 0, coCreationApplying = false;
 let coCreationExactEdit = null;
+let runNotices = {items:[]}, worldNamesRow;
 import {textareaSelectionForUtf8Span} from './multilang/source_selection.js';
 const coCreationDisplayText = source => source.replace(/\r\n?/g, "\n");
 function invalidateCoCreation(reason='edit'){
@@ -39,6 +42,8 @@ function invalidateCoCreation(reason='edit'){
   invalidateSelectedTableHost(reason);
   if(coCreationApplying)return;
   coCreationEditEpoch++;coCreationFlow?.invalidate(reason);
+  runNotices = {items:[]};
+  if(worldNamesRow)showWorldNames(worldNamesRow,'');
 }
 import { displayMessage,uiMessage } from './display_locale.js';
 import { installMultilangHost } from './multilang/host.js';
@@ -1027,6 +1032,19 @@ const EXECUTION_CONTROL_BINDINGS = Object.freeze([
   ["history-branch", "canBranch", "현재 마디에서 갈라 이어가기", "갈라 이어갈 기록 마디가 없습니다.", "branch", "branchUnavailable"],
 ]);
 
+function observationStatus(value, locale, previous) {
+  if (!value) return previous;
+  const selected = value.bogae_projection?.candidates?.[0]?.artifact?.view;
+  const supply = selected?.kind === 'result_table' ? selected.table_projection : value.public_observation_table_projection;
+  const items = [value, value.output_display, supply, ...(Array.isArray(supply?.tables) ? supply.tables : [])];
+  const partial = items.some(item => item?.partial === true || item?.cut === true || item?.truncated === true);
+  const {workEnded, partialData} = bookWords(locale);
+  const base = previous.endsWith(' ' + partialData) ? previous.slice(0, -partialData.length - 1)
+    : previous === partialData ? '' : previous;
+  const current = value.done === true ? workEnded : base === workEnded ? '' : base;
+  return [current, partial ? partialData : ''].filter(Boolean).join(' ');
+}
+
 function renderExecutionControls() {
   workbenchLogicalPresentationState.logicalPanel?.logicalExecution.refreshCoursePlay();
   const policy = executionControlPolicy(state.executionLifecycle, executionLifecycleContext());
@@ -1118,6 +1136,16 @@ function renderExecutionControls() {
   }
   if (primary.textContent !== renderedRunLabel) primary.textContent = renderedRunLabel;
   if (setupMovedSinceRun()) els.runStatus.textContent = displayMessage('runDirty', locale).text;
+  const frame = activeFrame();
+  if (els.root.dataset.executionOwner === 'ordinary' && !changed && !temporaryEditorRunning &&
+      !state.runtimeBusy && !state.sourceReadinessRunBlocked && !state.projectExecution?.failure &&
+      !state.projectExecution?.importedRecord && !workbenchHostExecutionState.hostStopNotice &&
+      !workbenchHostExecutionState.pendingBogaeDisplay && !workbenchHostExecutionState.rejectedBogaeDisplay &&
+      !state.projectLoadError && !state.sourceAnalysisInFlight && frame &&
+      activeRun()?.project_id === state.projectId && ['done','paused'].includes(policy.status)) {
+    const message = observationStatus(frame.wasm_state, locale, els.runStatus.textContent);
+    if (message !== els.runStatus.textContent) els.runStatus.textContent = message;
+  }
   waterLedger?.paintRunStatus();
 }
 
@@ -1982,6 +2010,7 @@ function renderAll() {
   // Publish the current editor source before any observer reads strict context.
   const project = currentProject();
   renderSource(project);
+  if(worldNamesRow)showWorldNames(worldNamesRow, currentRunNoticeMatches() ? runNotices.line??'' : '');
   refreshGuideLine();
   if (plainTextNotice && (plainTextNotice.project !== project.id || plainTextNotice.source !== els.sourceEditor.value)) clearPlainTextNotice();
   syncLivePastResult();
@@ -2497,6 +2526,37 @@ document.querySelector("[data-testid='project-edit-apply']")?.addEventListener("
   applyPendingProjectEdit().catch(reportProjectEditError);
 });
 
+// 글판을 알 수 없는 글을 글자 모양으로 판별하지 않는다.
+function pastedSourceProfile(text) {
+  const header = /^#!([^\r\n]+)(?:\r?\n|$)/u.exec(text)?.[1];
+  if (header === '日本語') return japaneseFileProfile;
+  if (header === '한국어') return SOURCE_ANALYSIS_PROFILE_IDENTITY;
+  return header ? 'unsupported' : null;
+}
+
+function handleSourcePaste(event) {
+  if (event.defaultPrevented || els.sourceEditor.readOnly) return;
+  const source = event.clipboardData?.getData('text/plain') ?? '';
+  const profile = pastedSourceProfile(source);
+  if (!profile || profile === workbenchSourceProfile(currentProject())) return;
+  event.preventDefault();
+  if (profile === 'unsupported') {
+    tellNotOpened('지원하는 글판의 머리말이 아닙니다. 지금 원문은 바꾸지 않았습니다.');
+    return;
+  }
+  if (!openStandaloneSource || state.runtimeBusy || temporaryEditorRunning || state.livePump?.in_flight || state.runtimeStatus === 'running') {
+    tellNotOpened('지금은 다른 글판의 사본을 열 수 없습니다. 실행이 끝난 뒤 다시 붙여 넣으세요.');
+    return;
+  }
+  const language = profile === japaneseFileProfile ? '일본어' : '한국어';
+  if (!window.confirm(language + ' 글입니다. 지금 원문은 그대로 두고 새 작품으로 열까요?')) return;
+  const path = '붙여넣은글.또니';
+  openStandaloneSource(language + ' 글 사본', {
+    profile, root: '', entry: path, files: [{ path, role: 'main', source }],
+  }).catch(error => tellNotOpened(String(error?.message ?? error)));
+}
+els.sourceEditor.addEventListener('paste', handleSourcePaste);
+
 els.sourceEditor.addEventListener("input", (event) => {
   const editedPath = activeFile().path;
   const exactEdit = coCreationApplying ? coCreationExactEdit : null;
@@ -2559,6 +2619,12 @@ els.sourceEditor.addEventListener("input", (event) => {
   if(!currentProject().waterLedger) refreshSourceReadiness(currentProject());
   renderProjectMeta(currentProject());
   renderDiagnostics();
+  for (const text of activeFrame()?.wasm_state?.promise_alerts ?? []) {
+    const line = document.createElement('li');
+    line.dataset.severity = 'warning';
+    line.textContent = text;
+    els.diagnostics.append(line);
+  }
   renderSemanticObservations(currentProject());
   renderRunMetadata(currentProject());
   renderExecutionControls();
@@ -3770,7 +3836,7 @@ sourceFileInput?.addEventListener('change',async()=>{
     const project={...buildOneFileProject(opened.source),id,title:opened.name,
       kind:(profile===japaneseFileProfile?'일본어 J1':'한국어 v25')+' 한 파일',
       nativeStandaloneSource:true,nativeSaveOnFirstUse:true,directDdnWork:true,sourceOnlyFreshExecution:true,
-      summary:'선택한 글판으로 연 원문입니다. 열기만으로 실행하거나 영구 정체를 만들지 않습니다.',
+      standaloneFileNotice:true,summary:'선택한 글판으로 연 원문입니다. 열기만으로 실행하거나 영구 정체를 만들지 않습니다.',
       sourceProfileIdentity:profile,
       files:[{path:opened.name,role:'main',fallback:opened.source}]};
     workbenchProjectRegistryState.receivedPortableProjects=[project,...workbenchProjectRegistryState.receivedPortableProjects.filter(row=>row.id!==id)];
@@ -3807,31 +3873,129 @@ async function readSavedRuntimeSources(text, openAuthored) {
     if (hex !== expected) throw invalid();
     return bytes.length;
   };
-  if (saved.schema !== 'seamgrim.project_snapshot_artifact.v2' ||
+  const compact = saved.schema === 'seamgrim.project_snapshot_artifact.v3';
+  const keys = ['schema', 'project_snapshot', 'runtime_attachment', ...(compact ? [] : ['canonical_json']),
+    'content_sha256', 'canonical_byte_length', 'reproduction_manifest_json_utf8', 'reproduction_manifest_sha256'];
+  const canonical = JSON.stringify({project_snapshot: saved.project_snapshot, runtime_attachment: saved.runtime_attachment});
+  if ((!compact && saved.schema !== 'seamgrim.project_snapshot_artifact.v2') ||
       saved.project_snapshot?.schema !== 'ddn.saved_runtime_project.v1' ||
       saved.runtime_attachment?.schema !== 'ddn.workbench.project_runtime_attachment.v1' ||
-      Object.keys(saved).length !== 8 || JSON.stringify(saved) !== text ||
-      JSON.stringify({project_snapshot: saved.project_snapshot, runtime_attachment: saved.runtime_attachment}) !== saved.canonical_json ||
-      await match(saved.canonical_json, saved.content_sha256) !== saved.canonical_byte_length) throw invalid();
+      Object.keys(saved).join(',') !== keys.join(',') || JSON.stringify(saved) !== text ||
+      (!compact && canonical !== saved.canonical_json) ||
+      await match(canonical, saved.content_sha256) !== saved.canonical_byte_length) throw invalid();
   await match(saved.reproduction_manifest_json_utf8, saved.reproduction_manifest_sha256);
+  if (JSON.parse(saved.reproduction_manifest_json_utf8).checkpoint_payload_sha256 !== saved.content_sha256) throw invalid();
   const raw = saved.project_snapshot.authored_project_json_utf8;
   const verified = await openAuthored(raw);
   if (verified !== raw) throw invalid();
   const {files, entry_path} = JSON.parse(verified).source_snapshot;
   if (!Array.isArray(files) || !files.some(file => file.path === entry_path)) throw invalid();
-  return {files, entry_path};
+  return {files, entry_path, raw, saved, match};
 }
 
-function showSavedRuntimeSources({files, entry_path}) {
+// Replay in a separate VM. Never import the old world or overwrite its file.
+async function replaySavedRuntime({raw, saved, match}, bridge, active, onDifference = () => {}) {
+  const attachment = saved.runtime_attachment;
+  const length = await match(attachment.runtime_state_json_utf8, attachment.runtime_state_sha256);
+  const manifest = JSON.parse(saved.reproduction_manifest_json_utf8);
+  if (length !== attachment.runtime_state_byte_length || manifest.checkpoint_payload_sha256 !== saved.content_sha256)
+    throw new Error('저장된 실행 기록이 원문과 맞지 않습니다.');
+  const old = JSON.parse(attachment.runtime_state_json_utf8);
+  const snapshot = old.state?.snapshot_v2;
+  const frames = snapshot?.public_observation_frames;
+  const last = old.committed_madi;
+  const rows = old.saved_output_presentation?.rows?.map(row => row.structured);
+  if (!Number.isSafeInteger(last) || last < 0 || !Array.isArray(frames) || frames.length !== last + 1 ||
+      snapshot.next_tick_id !== frames.length || old.state.committed_madi !== last || !Array.isArray(rows) ||
+      Object.keys(snapshot.param_overrides ?? {}).length ||
+      rows.some(row => !Number.isInteger(row?.madi) || row.madi < 0 || row.madi > last || typeof row.text !== 'string'))
+    throw new Error('저장한 마디와 기록을 확인할 수 없습니다. 원문은 그대로 열려 있습니다.');
+  const inputs = frames.map((frame, index) => {
+    const input = frame.input_snapshot;
+    if (frame.committed_madi !== index || !Array.isArray(frame.public_observations) || !input ||
+        input.input_encoding !== 'ddn.input_snapshot.exact_u64_text.v2' || input.frame_source_code !== 0 ||
+        input.ai_injections?.length !== 0 || input.net_events?.length !== 0 ||
+        !Number.isInteger(input.keys_pressed) || input.keys_pressed < 0 || input.keys_pressed > 0xffffffff ||
+        typeof input.last_key_name !== 'string' ||
+        ![input.pointer_x_i32, input.pointer_y_i32].every(v => Number.isInteger(v) && v === (v | 0)) ||
+        !/^[0-9]+$/.test(input.rng_base_seed) || input.rng_base_seed !== frames[0].input_snapshot.rng_base_seed ||
+        !/^[0-9]+(?:[.][0-9]+)?$/.test(input.dt))
+      throw new Error((index + 1) + '번째 마디의 입력을 그대로 다시 넣을 수 없습니다.');
+    const [whole, fraction = ''] = input.dt.split('.');
+    const scale = 10n ** BigInt(fraction.length);
+    const scaled = BigInt(whole + fraction) << 32n;
+    const dt = scaled / scale;
+    if (scaled % scale || dt <= 0n || dt > 0x7fffffffffffffffn || BigInt(input.rng_base_seed) > 0xffffffffffffffffn)
+      throw new Error((index + 1) + '번째 마디의 입력 범위를 확인하세요.');
+    return {keys: input.keys_pressed, lastKey: input.last_key_name,
+      px: input.pointer_x_i32, py: input.pointer_y_i32, dtText: input.dt};
+  });
+  if (!active()) return null;
+  const seed = frames[0].input_snapshot.rng_base_seed;
+  const session = await bridge.createSession({projectRuntimeArtifactText: raw,
+    ...(seed === '0' ? {} : {seedU64: seed})});
+  try {
+    let firstDifference = null, cursor = 0, previousLength = 0;
+    for (let index = 0; index < frames.length; index++) {
+      if (!active()) return null;
+      await session.step({n: 1, input: inputs[index]});
+      if (!active()) return null;
+      const {frame, texts: current} = await session.getStateJson({replayFrame: index});
+      if (!active()) return null;
+      if (frame?.committed_madi !== index || !Array.isArray(current) ||
+          frame.input_snapshot_sha256 !== frames[index].input_snapshot_sha256)
+        throw new Error((index + 1) + '번째 마디의 입력과 실행 결과를 확인할 수 없습니다.');
+      const expected = [];
+      while (cursor < rows.length && rows[cursor].madi === index) expected.push(rows[cursor++].text);
+      const actual = current.slice(index === 0 ? 0 : previousLength);
+      previousLength = current.length;
+      if (firstDifference === null && (JSON.stringify(expected) !== JSON.stringify(actual) ||
+          JSON.stringify(frame.public_observations) !== JSON.stringify(frames[index].public_observations)))
+        { firstDifference = index; onDifference(index); }
+      if (index % 16 === 15) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    if (cursor !== rows.length) throw new Error('저장한 출력 순서를 확인하세요.');
+    return {firstDifference, count: frames.length};
+  } finally { await session.close(); }
+}
+
+function showSavedRuntimeSources(sources) {
+  const {files, entry_path} = sources;
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-label', '저장 실행 파일 원문');
+  Object.assign(dialog.style, {maxWidth:'calc(100% - 2rem)', maxHeight:'85dvh',
+    overflow:'auto', overflowWrap:'anywhere', boxSizing:'border-box'});
   const notice = document.createElement('p');
   notice.textContent = '저장된 원문만 보여 드립니다. 실행 상태는 복원하지 않았습니다. 시작 파일은 ' + entry_path + '입니다.';
   const close = document.createElement('button');
   close.type = 'button';
   close.textContent = '닫기';
+  close.autofocus = true;
   close.addEventListener('click', () => dialog.close());
-  dialog.append(notice, close);
+  const result = document.createElement('p');
+  result.setAttribute('role', 'status');
+  const replay = document.createElement('button');
+  replay.type = 'button';
+  replay.textContent = '새 판에서 처음부터 다시 돌리기';
+  replay.addEventListener('click', async () => {
+    if (!dialog.open || replay.disabled) return;
+    close.focus({preventScroll:true});
+    replay.disabled = true;
+    result.textContent = '저장한 마디까지 다시 돌리고 있습니다.';
+    let notice = '';
+    try {
+      const report = await replaySavedRuntime(sources, runtimeBridge, () => dialog.open, index => {
+        notice = (index + 1) + '번째 마디에서 처음 달라졌습니다. ';
+        result.textContent = notice + '다시 돌리고 있습니다.';
+      });
+      if (report && dialog.open) result.textContent = report.firstDifference === null
+        ? report.count + '마디의 출력과 관찰이 같습니다.'
+        : (report.firstDifference + 1) + '번째 마디에서 처음 달라졌습니다. 원본은 그대로입니다.';
+    } catch (error) {
+      if (dialog.open) result.textContent = notice + '다시 돌리기를 멈췄습니다. ' + String(error?.message ?? error);
+    } finally { replay.disabled = false; }
+  });
+  dialog.append(notice, replay, result, close);
   for (const file of files) {
     const label = document.createElement('label');
     label.textContent = file.path;
@@ -3839,6 +4003,7 @@ function showSavedRuntimeSources({files, entry_path}) {
     source.readOnly = true;
     source.rows = 6;
     source.cols = 48;
+    Object.assign(source.style, {display:'block', width:'100%', boxSizing:'border-box'});
     source.value = file.text;
     label.append(source);
     dialog.append(label);
@@ -3855,7 +4020,7 @@ els.portableImportInput?.addEventListener("change", async () => {
     if(file.size>64*1024*1024)throw new Error('저장 자료가 64MiB를 넘습니다.');
     const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
     const schema=JSON.parse(text)?.schema;
-    if (schema === 'seamgrim.project_snapshot_artifact.v2') {
+    if (schema === 'seamgrim.project_snapshot_artifact.v2' || schema === 'seamgrim.project_snapshot_artifact.v3') {
       const sources = await readSavedRuntimeSources(text, raw =>
         runtimeBridge.authoredProjectOperation({operation: 'open', text: raw}));
       if (els.portableImportInput.files?.[0] !== file) return;
@@ -4349,6 +4514,7 @@ selectedTableRoot.append(selectedTableSummary, selectedTableBody);
 document.querySelector('[data-testid="math-notebook-dialog"]').append(selectedTableRoot);
 const selectedTableInspector = mountSelectedTableView(selectedTableBody, {
   readState: readSelectedTableState,
+  onMark: () => drawPreview(),
   onReveal: () => {
     const dialog = document.querySelector('[data-testid="math-notebook-dialog"]');
     if (!dialog.open) document.querySelector('[data-testid="math-notebook-open"]').click();
@@ -4597,7 +4763,10 @@ els.sourceEditor.closest('section')?.append(coCreationRoot);
 // Independent ordinary Worker: no Native locator, source-save, or world grant.
 const temporaryRunRoot=document.createElement('details');
 temporaryRunRoot.style.cssText='margin:12px 0;padding:12px;border:1px solid var(--line,#ccc);max-width:100%;overflow-wrap:anywhere';
-document.querySelector('[data-testid="workbench-layout"]').after(temporaryRunRoot);
+worldNamesRow=document.createElement('p');
+worldNamesRow.hidden=true;
+worldNamesRow.style.overflowWrap='anywhere';
+document.querySelector('[data-testid="workbench-layout"]').after(worldNamesRow,temporaryRunRoot);
 // "편집판만 임시 실행"과 설정값 실행은 실행 단추를 거치지 않으므로 여기서 먼저 남긴다.
 let copiedForClick = null;
 document.addEventListener('click', async event => {
@@ -4688,18 +4857,30 @@ let showTestimony = () => {};
 const sourceNotices = async (source, path, profile) => (await runtimeBridge.sourceAnalysis({
   source_text: source, path, analysis_generation: 0, source_profile_identity: profile,
 })).diagnostics.filter(item => item.severity === 'warning' && item.code.startsWith('W_'));
-let runNotices = { items: [] };
+function currentRunNoticeMatches() {
+  const project=currentProject();
+  return runNotices.project===project.id && runNotices.path===activeFile().path
+    && runNotices.profile===workbenchSourceProfile(project)
+    && state.fileTexts.get(runNotices.path)===runNotices.source
+    && els.sourceEditor.value===coCreationDisplayText(runNotices.source);
+}
 const noticeRun = context => {
-  if (context.projectSource || runNotices.source === context.source && runNotices.project === context.projectId && runNotices.path === context.documentId) return;
-  const mine = runNotices = { project: context.projectId, path: context.documentId, source: context.source, items: [] };
-  sourceNotices(context.source, context.documentId, context.profile).then(items => {
-    if (mine !== runNotices || !items.length) return;
-    mine.items = items;
+  if (context.projectSource || context.registeredSourceArtifactText || context.nominalSourceArtifactText) {
+    runNotices={items:[]};showWorldNames(worldNamesRow,'');return;
+  }
+  if (runNotices.revision===context.revision && runNotices.profile===context.profile) return;
+  const mine = runNotices = { project:context.projectId, path:context.documentId, source:context.source,
+    revision:context.revision, profile:context.profile, items:[] };
+  showWorldNames(worldNamesRow,'');
+  return inspectWorldNames(runtimeBridge,context.source,context.documentId,context.profile,
+    document.documentElement.dataset.displayLocale).then(({items,line}) => {
+    if (mine !== runNotices || !currentRunNoticeMatches()) return;
+    mine.items=items;mine.line=line;
+    showWorldNames(worldNamesRow,line);
     cleanupShell?.refresh();
   }, () => {}); // 살피지 못하면 알리지 않을 뿐, 실행은 그대로 한다
 };
-const currentRunNotices = () => runNotices.project === currentProject().id && runNotices.path === activeFile().path
-  && els.sourceEditor.value === runNotices.source ? runNotices.items : [];
+const currentRunNotices = () => currentRunNoticeMatches() ? runNotices.items : [];
 temporaryEditorRun=mountTemporaryEditorRun(temporaryRunRoot,{readCourseLimit:currentLessonMadiLimit,onChanged:record=>{
   if (record?.status === 'running') noticeRun(record.context);
   if (record && pastResultIsLive) placePastResult(false);
@@ -4957,7 +5138,7 @@ const requestedLesson = new URLSearchParams(location.search).get("lesson");
 cleanupShell=installWorkbenchCleanup({
  openLessonOnStartup: customLearningStart || requestedLesson === state.projectId
    && FIRST_STEPS_PROJECTS.some(lesson => lesson.id === requestedLesson && !lesson.documentOnly),
- read:()=>({project:state.projectId,editGeneration:state.projectEditGeneration,sourceRevision:state.completionDocumentVersion,courseLimit:currentLessonMadiLimit(),lessonEdited:!sourceMatchesOpenedProject(),lessonGoal:FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)&&!lessonSourceReplaced()?currentProject().summary:'',sourceDescription:(!FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)||currentPortableMetadata().summary!==currentProject().summary)?currentPortableMetadata().summary:'',shelf:currentShelfState(),title:currentWorkTitle(),fileName:sourceDownloadName(activeFile().path),path:activeFile().path,mode:state.mode,diagnostics:[...((state.projectLoadError||activeRun()&&!activeRunSourceChanged())?state.diagnostics:
+ read:()=>({project:state.projectId,editGeneration:state.projectEditGeneration,sourceRevision:state.completionDocumentVersion,courseLimit:currentLessonMadiLimit(),lessonEdited:!sourceMatchesOpenedProject(),lessonGoal:FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)&&!lessonSourceReplaced()?currentProject().summary:'',sourceDescription:currentProject().standaloneFileNotice && currentPortableMetadata().summary===currentProject().summary?uiMessage('work.openedFile'):(!FIRST_STEPS_PROJECTS.some(lesson=>lesson.id===state.projectId&&!lesson.documentOnly)||currentPortableMetadata().summary!==currentProject().summary)?currentPortableMetadata().summary:'',shelf:currentShelfState(),title:currentWorkTitle(),fileName:sourceDownloadName(activeFile().path),path:activeFile().path,mode:state.mode,diagnostics:[...((state.projectLoadError||activeRun()&&!activeRunSourceChanged())?state.diagnostics:
    currentFailedRunDiagnostics().length ? currentFailedRunDiagnostics() :
    space3RunNotice?.projectId===state.projectId&&space3RunNotice.sourceHash
      &&space3RunNotice.sourceHash===currentVirtualProjectSourceHash()&&state.diagnostics.includes(space3RunNotice.diagnostic)

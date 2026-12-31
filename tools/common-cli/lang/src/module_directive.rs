@@ -1,3 +1,4 @@
+use crate::lexer::lesson_words::{JA, KO};
 use std::collections::BTreeSet;
 
 use crate::{Lexer, ParseError, ParseMode, Span, Token, TokenKind};
@@ -146,8 +147,8 @@ pub(crate) fn first_callable_module_tokens(
     let registry=crate::ddl::FIRST_CALLABLE_JA_REGISTRATION;
     let binding=crate::ddl::bind_first_callable_ja_declaration(first.original_public(),registry.language_profile_identity,registry.registration_revision)
         .map_err(|e|ParseError{span:e.span,message:e.to_string()})?;
-    let japanese_header=source.lines().next()==Some("#!日本語");
-    let source_header=japanese_header.then(||"#!日本語".to_string());
+    let japanese_header=source.lines().next()==Some(JA.header);
+    let source_header=japanese_header.then(||JA.header.to_string());
     let mut lexer=if japanese_header {
         Lexer::with_first_callable_registration(source,&binding)
     }else if let Some(profile)=first.activation.as_ref().map(|a|&a.profile).or(first.prefix_profile.as_ref()) {
@@ -682,14 +683,12 @@ impl<'a> DirectiveCursor<'a> {
             // RD-473: 들인 이름은 `별칭.이름`으로 다시 드러낸다. 별칭은 머리를 다 읽은 뒤에 본다.
             if *qualified && kind == ModuleDirectiveKind::Export { continue; }
             if !registry.contains(&entry.target) {
-                let code = match kind {
-                    ModuleDirectiveKind::Import => "E_RD457_IMPORT_TARGET_UNKNOWN",
-                    ModuleDirectiveKind::Export => "E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN",
+                let target = &entry.target;
+                let message = match kind {
+                    ModuleDirectiveKind::Import => format!("E_RD457_IMPORT_TARGET_UNKNOWN: `쓰임`에 적은 모듬 `{target}`을(를) 찾지 못했습니다. 작품머리의 `모듬`에 그 모듬이 있는지, 이름이 같은지 확인하세요"),
+                    ModuleDirectiveKind::Export => format!("E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN: `드러냄`에 적은 `{target}`을(를) 이 모듬에서 찾지 못했습니다. 이름이 맞는지, 이 모듬의 파일에 그 이름을 만들었는지 확인하세요"),
                 };
-                return Err(ParseError {
-                    span: Span::new(start, end),
-                    message: format!("{code}: existing product registry에 없는 target입니다"),
-                });
+                return Err(ParseError { span: Span::new(start, end), message });
             }
         }
         Ok(ModuleDirective {
@@ -769,9 +768,9 @@ pub(crate) fn j1_module_tokens(source:&str,_path:&str,context:&ModuleDirectiveCo
             match token.kind{TokenKind::LParen=>depth+=1,TokenKind::RParen=>{depth-=1;if depth==0{end=Some(index);break;}},_=>{}}
         }
         let Some(close)=end else{break};
-        let alias=match tokens.get(close+1).map(|t|&t.kind){Some(TokenKind::Ident(word)) if word=="使用"=>"쓰임",Some(TokenKind::Ident(word)) if word=="公開"=>"드러냄",_=>break};
+        let alias=match tokens.get(close+1).map(|t|&t.kind){Some(TokenKind::Ident(word)) if word==JA.import=>KO.import,Some(TokenKind::Ident(word)) if word==JA.export=>KO.export,_=>break};
         tokens[close+1].kind=TokenKind::Ident(alias.into());
-        if alias=="쓰임"{
+        if alias==KO.import{
             // Only the translation record owns its field roles. A module alias
             // with the same spelling remains an ordinary local binding.
             let mut depth=1usize;let mut translation_depth=None;
@@ -798,8 +797,8 @@ pub(crate) fn j1_module_tokens(source:&str,_path:&str,context:&ModuleDirectiveCo
     }
     let document=if at==0 && !matches!(tokens.first().map(|token|&token.kind),Some(TokenKind::LParen)){
         let start=tokens.first().map_or(source.len(),|token|token.span.start);
-        ModuleDirectiveDocument{source_header:Some("#!日本語".into()),imports:None,exports:None,declaration_source:source[start..].into()}
-    }else{parse_directive_tokens(source,&tokens,context,Some("#!日本語".into()))?};Ok((document,tokens))
+        ModuleDirectiveDocument{source_header:Some(JA.header.into()),imports:None,exports:None,declaration_source:source[start..].into()}
+    }else{parse_directive_tokens(source,&tokens,context,Some(JA.header.into()))?};Ok((document,tokens))
 }
 
 #[cfg(test)]

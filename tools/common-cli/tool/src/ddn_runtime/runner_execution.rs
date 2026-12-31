@@ -83,6 +83,8 @@ impl DdnRunner {
                 &self.program.program, Some(&self.update_name), false, &self.program.top_level_decl_names, &self.program.record_schemas,
                 self.program.numeric_constraint_plan.as_deref(), &nominals),
             source_records,
+            allows_work_end: self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                && self.program.program.origin.has_work_end_request,
         })
     }
 
@@ -122,8 +124,16 @@ impl DdnRunner {
         let update_stmts = self.program.functions.get(&self.update_name)
             .and_then(|seed| seed.body.as_ref())
             .map(|body| body.stmts.as_slice()).unwrap_or(&[]);
-        for (name, value) in world.resource_value_entries() {
-            if crate::unit_wire::saved_resource_contains_tuple(&value) {
+        for (name, value) in world.resource_value_iter() {
+            // Rows written by `보여주기` hold only whole numbers and texts, which
+            // every check below accepts. Rebuilding all of them each madi made
+            // a long run cost the square of its lines.
+            if name == "output_log" && !self.program.top_level_decl_names.contains(name)
+                && matches!(value, ddonirang_core::platform::ResourceValue::List(rows)
+                    if rows.iter().all(|row| crate::output_display::plain_log_row(row).is_some())) {
+                continue;
+            }
+            if crate::unit_wire::saved_resource_contains_tuple(value) {
                 // Live madis use the current compiler-owned program. The
                 // separate restore boundary requires SavedTupleRestorePlan.
                 if self.tuple_type_plan.equation_result(&name) {
@@ -235,7 +245,7 @@ impl DdnRunner {
         }
         if !self.program.root_stmts.iter().any(|stmt| matches!(stmt,
             Stmt::Definition {name:defined,..} if defined == name)) {
-            return Err("E_BOGAE_ENTRY_UNRESOLVED: 명시 보개 시작 정의가 없습니다".into());
+            return Err("E_BOGAE_ENTRY_UNRESOLVED: 보개 시작에 적은 이름을 찾지 못했습니다. 처음에 보여 줄 보기나 보개짜임의 이름을 확인하세요".into());
         }
         self.bogae_entry = Some(name.to_owned());
         Ok(())
@@ -1029,6 +1039,11 @@ impl DdnRunner {
         if self.lifecycle_pending.is_some() {
             return Err(EvalError::Lifecycle{code:"E_RUNTIME_LIFECYCLE_COMMIT_REQUIRED",message:"이전 전환 후보를 확정하거나 폐기한 뒤 실행하세요".into()});
         }
+        if work_ended(world) {
+            return Err(EvalError::Lifecycle {
+                code: "E_WORK_ALREADY_ENDED", message: "작품이 끝났습니다. 처음부터 새로 실행하세요".into(),
+            });
+        }
         verify_stdlib_registry_totality()?;
         self.check_hook_places()?;
         let resume = handoff.resume();
@@ -1144,7 +1159,11 @@ impl DdnRunner {
                 }
             }
         }
+        // Every statement that stores a value keeps a copy of this table to roll
+        // back to. The names of all keys need not be in each copy.
+        ctx.resources.share_current();
         let mut root_bogae_projection = None;
+        let mut executed_entry = None;
         let mut legacy_condition_edges = self.legacy_condition_edges.clone();
         if resume.is_none() && self.named_entry_after_definitions && seed_name == self.update_name {
             // The parser places authored top-level setup in the tick seed.
@@ -1206,7 +1225,9 @@ impl DdnRunner {
             // initial state as the author's source promised.
             if resume.is_none() {
                 if let Some(setup) = ctx.program.functions.get(seed_name).filter(|_| !self.named_entry_after_definitions) {
-                    if let Err(error) = ctx.eval_seed(setup, Vec::new()) {
+                    if let Err(error) = ctx.eval_seed(setup, Vec::new())
+                        .and_then(|_| ctx.drain_async_queue(&mut locals))
+                    {
                         self.prev_keys_pressed = prev_keys_pressed;
                         return Err(error);
                     }
@@ -1264,7 +1285,12 @@ impl DdnRunner {
                     if ctx.aborted {
                         ctx.restore_frame_snapshot_preserving_abort_contract_diag(&mut locals, &snapshot);
                         self.prev_keys_pressed = prev_keys_pressed;
-                        return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+                        return Err(ctx.root_abort_error());
+                    }
+                    if let Err(error) = ctx.finish_root_turn(&mut locals, stmt) {
+                        ctx.restore_frame_snapshot(&mut locals, &snapshot);
+                        self.prev_keys_pressed = prev_keys_pressed;
+                        return Err(error);
                     }
                 }
             }
@@ -1280,6 +1306,7 @@ impl DdnRunner {
                 let entry = ctx.program.functions.get(seed_name).ok_or_else(|| {
                     EvalError::Message(format!("시작 정의를 찾을 수 없습니다: {seed_name}"))
                 })?;
+                executed_entry = Some(entry);
                 let result = if project_entry {
                     ctx.eval_project_entry(entry)
                 } else {
@@ -1291,7 +1318,7 @@ impl DdnRunner {
                 }
                 if project_entry && ctx.aborted {
                     self.prev_keys_pressed = prev_keys_pressed;
-                    return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+                    return Err(ctx.root_abort_error());
                 }
                 for stmt in ctx.program.root_stmts.iter().filter(|stmt| crate::condition_hooks::ends_madi(stmt)) {
                     if let Err(error) = ctx.eval_root_stmt(&mut locals, stmt) {
@@ -1299,6 +1326,11 @@ impl DdnRunner {
                         return Err(error);
                     }
                 }
+            }
+            // An explicit start may have sent after its last hook.
+            if let Err(error) = ctx.drain_async_queue(&mut locals) {
+                self.prev_keys_pressed = prev_keys_pressed;
+                return Err(error);
             }
             if let Err(error)=ctx.settle_derived(&mut locals){self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
             if self.named_entry_after_definitions || !ctx.program.derived_plan.bindings.is_empty() {
@@ -1312,6 +1344,7 @@ impl DdnRunner {
                     }
                 }
             }
+            ctx.finish_requested_work(&mut locals, executed_entry)?;
             root_bogae_projection = match crate::bogae_projection::resolve_selected_with_tables(
                 &ctx.program.program, &ctx.program.source_identity, &locals.into_owned(), self.bogae_entry.as_deref()) {
                 Ok(packet) if packet.has_projection()=>Some(packet),
@@ -1327,6 +1360,7 @@ impl DdnRunner {
                 contract_condition_spans: Vec::new(),
                 result_emissions: Default::default(),
                 display_outputs: Vec::new(),
+                cancelled_output_texts: Vec::new(),
                 rational_outputs: Vec::new(),
                 bogae_projection: None,
                 table_selections: Default::default(),
@@ -1355,6 +1389,7 @@ impl DdnRunner {
             && seed_name == self.update_name
             && input.tick_id != 0;
         if !replay_root_already_initialized {
+            executed_entry = Some(update);
             let result = if host_step {
                 match ctx.poll_seed_madi(update, project_entry, live_slice.expect("admitted work budget"), resume) {
                     Ok(SeedSliceOutcome::Paused(pause)) => return Ok(PreparedMadiProgress::Paused(pause)),
@@ -1372,12 +1407,20 @@ impl DdnRunner {
             }
             if project_entry && ctx.aborted {
                 self.prev_keys_pressed = prev_keys_pressed;
-                return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+                return Err(ctx.root_abort_error());
             }
         }
         }
         if !ctx.root_program_active {
-            if let Err(error)=ctx.settle_derived(&mut ValueBindings::default()){self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
+            let mut locals = ValueBindings::default();
+            if let Err(error) = ctx.drain_async_queue(&mut locals) {
+                self.prev_keys_pressed = prev_keys_pressed;
+                return Err(error);
+            }
+            if let Err(error)=ctx.settle_derived(&mut locals){self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
+        }
+        if !ctx.root_program_active {
+            ctx.finish_requested_work(&mut ValueBindings::default(), executed_entry)?;
         }
         if logical_input.is_some() && ctx.input_reads.borrow().contains("logical.forbidden_physical") {
             self.prev_keys_pressed = prev_keys_pressed;
@@ -1463,6 +1506,10 @@ impl DdnRunner {
             contract_condition_spans: ctx.contract_condition_spans.as_ref()
                 .map(|spans| spans.take()).unwrap_or_default(),
             result_emissions: ctx.result_emissions,
+            cancelled_output_texts: ctx.cancelled_outputs.into_iter()
+                .filter(|group| !group.is_empty())
+                .map(|group| group.into_iter().map(|row| row.structured.text).collect())
+                .collect(),
             display_outputs,
             rational_outputs,
             bogae_projection,
@@ -1607,6 +1654,21 @@ impl DdnRunner {
 
     // A3-P11: consumed input history is distinct from a newer host snapshot.
     pub(crate) fn consumed_keys_pressed(&self) -> u64 { self.prev_keys_pressed }
+    // A private presentation replay starts from the installed program and
+    // its activation, never from the live meter, world or pending work.
+    pub(crate) fn fresh_view_replay(&self) -> Self {
+        let mut runner = Self::new(self.program.clone(), &self.update_name);
+        runner.named_entry_after_definitions = self.named_entry_after_definitions;
+        runner.tuple_type_plan = self.tuple_type_plan.clone();
+        runner.bogae_activation_requested = self.bogae_activation_requested;
+        runner.bogae_entry = self.bogae_entry.clone();
+        runner.authored_bogae = self.authored_bogae.clone();
+        runner.authored_bogae_archive_digest = self.authored_bogae_archive_digest;
+        runner.project_asset_registry = self.project_asset_registry.clone();
+        runner.source_bound_binary_assets = self.source_bound_binary_assets.clone();
+        runner
+    }
+
     pub(crate) fn table_selection_history_for_rollback(&self)->Option<crate::bogae_time::TableSelectionTimeline> {
         self.table_selection_history.clone()
     }
@@ -1625,6 +1687,24 @@ impl DdnRunner {
 }
 
 impl EvalContext<'_> {
+    fn finish_requested_work(
+        &mut self, locals: &mut ValueBindings, entry: Option<&SeedDef>,
+    ) -> Result<(), EvalError> {
+        if !self.work_end_requested { return Ok(()); }
+        let program = self.program;
+        // Only the entry run in this frame can own a closing hook.
+        let entry_stmts = entry.and_then(|seed| seed.body.as_ref())
+            .into_iter().flat_map(|body| body.stmts.iter());
+        for stmt in program.root_stmts.iter().chain(entry_stmts) {
+            let Stmt::Hook { kind: ddonirang_lang::HookKind::End, body, .. } = stmt else { continue; };
+            self.charge_statement_dispatch(stmt)?;
+            if !matches!(self.eval_body(locals, body)?, FlowControl::Continue) || self.aborted {
+                return Err("E_WORK_END_CLEANUP: 마무리를 끝내지 못했습니다".to_string().into());
+            }
+        }
+        self.set_resource(WORK_ENDED, Value::Bool(true))
+    }
+
     fn eval_legacy_condition_hooks(
         &mut self,
         locals: &mut ValueBindings,
@@ -2214,6 +2294,100 @@ mod temporary_runner_tests {
         assert_eq!(output.display_outputs, baseline.display_outputs);
         assert_eq!(format!("{:?}", output.patch.ops), format!("{:?}", baseline.patch.ops));
         assert_eq!(output.work_cost, baseline.work_cost);
+    }
+
+    #[test]
+    fn second_madi_archive_keeps_the_previous_line_and_replays_the_suffix_once() {
+        let text = r#"설정 { 마디수: 2. }.
+            채비 { 글월:글 := "가". 헛:바른수 := 0. 합:바른수 := 0. 차례:바른수 := 0. }.
+            (매마디)마다 {
+                (차례 == 0)이면 { 100 보여주기. } 아니면 {
+                    (두) 1..=16에 대해 { 글월 <- 글월 + 글월. }.
+                    (번) 1..=12에 대해 {
+                        합 <- 합 + 1. 합 보여주기.
+                        (ㅁ) 1..=150에 대해 { (글월 == "나")이면 { 헛 <- 헛 + 1. }. }.
+                    }.
+                }.
+                차례 <- 차례 + 1.
+            }."#;
+        let program = DdnProgram::from_v25_source(text, "two-madi-output.ddn").unwrap();
+        let defaults = HashMap::new();
+        let params = BTreeMap::new();
+        let mut input = InputSnapshot {
+            tick_id: 0, dt: crate::input_receipt::alpha_host_dt(), rng_seed: 0, keys_pressed: 0,
+            last_key_name: String::new(), pointer_x_i32: 0, pointer_y_i32: 0,
+            ai_injections: vec![], net_events: vec![], frame_source: ddonirang_core::InputSource::Person,
+        };
+        let fresh = || DdnRunner::new(program.clone(), "매마디");
+        let mut world = ddonirang_core::DetNuri::new();
+        let mut continuous = fresh();
+        let first = continuous.run_update(world.world(), &input, &defaults).unwrap();
+        assert_eq!(first.display_outputs.len(), 1);
+        assert_eq!(first.display_outputs[0].text, "100");
+        world.apply_patch(&first.patch, 0, &mut ddonirang_core::signals::VecSignalSink::default());
+        let before = world.world().state_hash();
+        input.tick_id = 1;
+        let baseline = continuous.run_update(world.world(), &input, &defaults).unwrap();
+
+        // Repeat the same handoff from the same parent. Compare the unwrapped
+        // packet, not account-specific protection bytes.
+        let replay = || {
+            let mut runner = fresh();
+            let mut packets = Vec::new();
+            let parent = [8; 32];
+            let instance = b"two-madi-output";
+            for _ in 0..64 {
+                let progress = runner.poll_ordinary_update_for_host(
+                    world.world(), &input, &defaults, &params,
+                ).unwrap();
+                assert_eq!(world.world().state_hash(), before);
+                if let Some(candidate) = progress {
+                    let output = runner.commit_prepared_update(candidate, None).unwrap();
+                    return (packets, output);
+                }
+                let binding = runner.ordinary_archive_binding(world.world(), &input, &defaults, &params).unwrap();
+                runner.bind_ordinary_pause_parent(parent).unwrap();
+                let (packet, seal) = runner.hand_off_ordinary_madi(parent, binding, instance.to_vec()).unwrap();
+                let mut reopened = fresh();
+                assert_eq!(reopened.ordinary_archive_binding(world.world(), &input, &defaults, &params).unwrap(), binding);
+                reopened.accept_ordinary_madi(&packet, &seal, parent, binding, instance).unwrap();
+                packets.push(packet);
+                runner = reopened;
+            }
+            panic!("second madi did not finish");
+        };
+        let (packets, resumed) = replay();
+        assert!(!packets.is_empty(), "second madi must actually pause");
+        assert_eq!(packets, replay().0);
+        let check = |output: &DdnRunOutput| {
+            let writes = output.patch.ops.iter().filter_map(|op| match op {
+                PatchOp::SetResourceValue { tag, value: ResourceValue::List(rows) } if tag == "output_log" => Some(rows.len()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(writes.len(), 12);
+            assert_eq!((writes[0], writes[11]), (2, 13));
+            assert_eq!(output.display_outputs.len(), 12);
+            for (i, row) in output.display_outputs.iter().enumerate() {
+                assert_eq!(row.madi, 1);
+                assert_eq!(row.line_no, i as i64 + 2);
+                assert_eq!(row.text, (i + 1).to_string());
+            }
+            let mut result = ddonirang_core::DetNuri::new();
+            *result.world_mut() = world.world().clone();
+            result.apply_patch(&output.patch, 1, &mut ddonirang_core::signals::VecSignalSink::default());
+            let resources = crate::runtime_surface::serialize_world_resources(result.world());
+            let log = resources["value_json"]["output_log"].as_array().unwrap();
+            assert_eq!(log.len(), 13);
+            for (i, row) in log.iter().enumerate() {
+                // The JSON view projects Fixed64 fields as floating-point numbers.
+                assert_eq!(row["tick"].as_f64(), Some(if i == 0 { 0.0 } else { 1.0 }));
+                assert_eq!(row["line_no"].as_f64(), Some((i + 1) as f64));
+                assert_eq!(row["text"], if i == 0 { "100".to_string() } else { i.to_string() });
+            }
+            result.world().state_hash()
+        };
+        assert_eq!(check(&resumed), check(&baseline));
+        assert_eq!(resumed.display_outputs, baseline.display_outputs);
     }
 
     #[test]

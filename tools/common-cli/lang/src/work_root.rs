@@ -1,4 +1,5 @@
 //! RD-457/523/524 static work-root bootstrap. No I/O or runtime parsing.
+use crate::lexer::lesson_words::{JA, KO};
 use crate::{Lexer, ParseError, Span, Token, TokenKind};
 use std::collections::BTreeSet;
 
@@ -77,7 +78,7 @@ pub struct StartReference {
 }
 
 impl RootDirective {
-    fn list_role(&self)->&'static str {if self.j1_profile.is_some(){"列"}else{"차림"}}
+    fn list_role(&self)->&'static str {if self.j1_profile.is_some(){JA.list}else{KO.list}}
     pub fn field(&self, field: RootField) -> Option<&FieldValue> {
         self.pins
             .iter()

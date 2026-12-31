@@ -90,7 +90,9 @@ impl DisplayIntentRecord {
         let mut staged = roots.clone();
         let mut entries: BTreeMap<_, _> = self.entries.iter().map(|entry| (&entry.location, entry)).collect();
         for (root, value) in &mut staged {
-            let mut leaves = collect_exact_display_leaves(value);
+            let mut leaves = ddonirang_core::nominal::collect_display_leaves(value, |path| {
+                entries.contains_key(&Location { root: root.clone(), path: path.to_vec() })
+            });
             for leaf in &mut leaves {
                 let entry = entries.remove(&Location { root: root.clone(), path: leaf.path.clone() })
                     .ok_or_else(|| invalid("필수 표시 위치가 빠졌습니다. 기존 판이면 명시적 이관이 필요합니다"))?;
@@ -474,6 +476,49 @@ mod tests {
         assert_eq!(subject_record_from_projection(&projection).unwrap(),Some(record));
         projection["schema"]=super::super::RESOURCE_SNAPSHOT_SCHEMA_V2.into();
         assert!(subject_record_from_projection(&projection).is_err());
+    }
+
+    #[test]
+    fn promoted_decimal_is_bound_to_its_occurrence_not_its_rational_value() {
+        use ddonirang_core::exact_number::ExactNumberValueV1;
+        use ddonirang_core::exact_statistics::ExactNumber;
+        use std::sync::Arc;
+
+        let plain = ExactNumberValueV1::from_number(
+            ExactNumber::from_rational(BigRational::new(1.into(), 2.into())), 4096,
+        ).unwrap();
+        let mut decimal = ExactNumberValueV1::decode(plain.payload(), 4096).unwrap();
+        decimal.mark_decimal_display();
+        assert_eq!(decimal.payload(), plain.payload());
+        let promoted = ResourceValue::ExactNumberV1(Arc::new(decimal));
+        let fraction = ResourceValue::ExactNumberV1(Arc::new(plain));
+        let roots = |first| BTreeMap::from([
+            ("값".to_owned(), ResourceValue::List(vec![first, fraction.clone()])),
+        ]);
+        let original = roots(promoted.clone());
+        let mut restored = roots(fraction.clone());
+        assert_eq!(hashes(&original), hashes(&restored));
+        assert!(!contains_new_intent(&restored));
+        let record = DisplayIntentRecord::capture("checkpoint", &original).unwrap();
+        assert_eq!(record.entries.len(), 1);
+        assert_eq!(record.entries[0].location.path, vec![Segment::List(0)]);
+        assert_eq!(record.entries[0].intent, 1);
+        record.restore("checkpoint", &mut restored).unwrap();
+        assert_eq!(hashes(&original), hashes(&restored));
+        assert_eq!(collect_exact_display_leaves(&original["값"]), collect_exact_display_leaves(&restored["값"]));
+        let mut invalid = record.clone();
+        invalid.entries[0].intent = 2;
+        invalid.sha256 = invalid.calculate_hash().unwrap();
+        let mut unmarked = roots(fraction.clone());
+        assert!(invalid.restore("checkpoint", &mut unmarked).is_err());
+        assert!(!contains_new_intent(&unmarked));
+
+        let bytes = seal_paused_registered_value(&promoted, vec![1, 2, 3]).unwrap();
+        let reopened = reopen_paused_registered_value(&bytes, |raw| {
+            assert_eq!(raw, &[1, 2, 3]);
+            Ok(fraction.clone())
+        }).unwrap();
+        assert_eq!(collect_exact_display_leaves(&reopened), collect_exact_display_leaves(&promoted));
     }
 
     #[test]

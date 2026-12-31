@@ -397,13 +397,13 @@ impl PartialEq for FrozenSubjectViewV1 {
 /// A finite half-open progression in the admitted v25 바른수 domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProgressionRange {
-    start: i32,
-    end_exclusive: i32,
-    step: i32,
+    start: i64,
+    end_exclusive: i64,
+    step: i64,
 }
 
 impl ProgressionRange {
-    pub fn barunsu(start: i32, end_exclusive: i32, step: i32) -> Result<Self, &'static str> {
+    pub fn barunsu(start: i64, end_exclusive: i64, step: i64) -> Result<Self, &'static str> {
         if step == 0 {
             return Err("E_PROGRESSION_RANGE_STEP: 범위 간격은 0일 수 없습니다");
         }
@@ -417,15 +417,23 @@ impl ProgressionRange {
         format!("(시작={}, 끝앞={}, 간격={}) 범위짓기", self.start, self.end_exclusive, self.step)
     }
 
-    pub fn bounds(self) -> (i32, i32, i32) {
+    pub fn bounds(self) -> (i64, i64, i64) {
         (self.start, self.end_exclusive, self.step)
     }
 
     fn identity_key(self) -> String {
         let mut hash = blake3::Hasher::new_derive_key("ddonirang.progression-range.v1");
         hash.update(b"v1-core-v25\0barunsu\0");
-        for value in [self.start, self.end_exclusive, self.step] {
-            hash.update(&value.to_le_bytes());
+        // Preserve the original three 32-bit fields for existing range keys.
+        let fields = [self.start, self.end_exclusive, self.step];
+        if fields.iter().all(|&value| i32::try_from(value).is_ok()) {
+            for value in fields {
+                hash.update(&(value as i32).to_le_bytes());
+            }
+        } else {
+            for value in fields {
+                hash.update(&value.to_le_bytes());
+            }
         }
         format!("<progression-range-v1:blake3:{}>", hash.finalize().to_hex())
     }
@@ -1067,6 +1075,8 @@ impl StaticPngSelection {
 /// RD-538 closed scene roles. Exact Fixed64 geometry is authored, not fitted by UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaneElement {
+    /// Canonical, unrounded source quantities, followed by their display geometry.
+    Measured { coordinates: Vec<ddonirang_core::exact_unit::ExactUnitValue>, geometry: Box<PlaneElement> },
     Face3 { vertices: Vec<[Fixed64;3]>, source: Option<ddonirang_core::SourceSpan> },
     Camera3(SpaceCamera),
     Circle { center: [Fixed64; 2], radius: Fixed64 },
@@ -1078,6 +1088,7 @@ pub enum PlaneElement {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaneScene {
+    pub measured_bounds: Option<[[ddonirang_core::exact_unit::ExactUnitValue; 2]; 2]>,
     pub elements: Vec<PlaneElement>,
     pub horizontal: [Fixed64; 2],
     pub vertical: [Fixed64; 2],
@@ -2071,6 +2082,17 @@ pub fn check_value_type_with_records(
     type_ref: &TypeRef,
     records: &RecordSchemas,
 ) -> Result<(), TypeMismatchDetail> {
+    check_value_type_with_owner(value, type_ref, records, &|_, _| None)
+}
+
+/// `owner` answers for the kinds whose declarations only the program holds, at every depth: an element of a
+/// collection and a field of a 묶음씨 are asked just like the outermost value. `None` leaves it to this checker.
+pub fn check_value_type_with_owner(
+    value: &Value,
+    type_ref: &TypeRef,
+    records: &RecordSchemas,
+    owner: &dyn Fn(&Value, &TypeRef) -> Option<Result<(), TypeMismatchDetail>>,
+) -> Result<(), TypeMismatchDetail> {
     enum Context<'a> { Field(&'a str, &'a str), Element(&'a TypeRef, &'static str) }
     enum Job<'a> { Check(&'a Value, &'a TypeRef), Enter(Context<'a>), Exit }
     let mut pending = vec![Job::Check(value, type_ref)];
@@ -2081,7 +2103,7 @@ pub fn check_value_type_with_records(
             Job::Exit => { contexts.pop(); continue; }
             Job::Check(value, kind) => (value, kind),
         };
-        let result = (|| { match type_ref {
+        let result = owner(value, type_ref).unwrap_or_else(|| { match type_ref {
         TypeRef::Tuple(kinds) => {
             let Value::Tuple(items) = value else {
                 return Err(type_mismatch_detail(&format_type_ref(type_ref), value));
@@ -2188,7 +2210,7 @@ pub fn check_value_type_with_records(
             _=>Err(type_mismatch_detail(&format_type_ref(type_ref),value)),
         },
         TypeRef::PropositionConjunction(_) | TypeRef::StructureLaw { .. } | TypeRef::AlgebraEquality { .. } | TypeRef::CardCallEquality { .. } | TypeRef::AlgebraNonzero { .. } => Err(type_mismatch_detail(&format_type_ref(type_ref), value)),
-        } })();
+        } });
         if let Err(mut detail) = result {
             // The outermost container overwrites inner expected types, whereas
             // all container labels wrap actual. Render each output once.
@@ -2307,6 +2329,10 @@ fn check_named_type(value: &Value, name: &str) -> Result<(), TypeMismatchDetail>
             Value::ResourceHandle(_) => Ok(()),
             _ => Err(type_mismatch_detail(&canonical, value)),
         },
+        "도" => match value {
+            Value::Formula(formula) if formula.is_degree() => Ok(()),
+            _ => Err(type_mismatch_detail(&canonical, value)),
+        },
         "수식값" => match value {
             Value::Formula(_) => Ok(()),
             _ => Err(type_mismatch_detail(&canonical, value)),
@@ -2324,6 +2350,7 @@ fn check_named_type(value: &Value, name: &str) -> Result<(), TypeMismatchDetail>
             _ => Err(type_mismatch_detail(&canonical, value)),
         },
         "보개시간값" => match value { Value::TimePolicy(_) => Ok(()), _ => Err(type_mismatch_detail(&canonical,value)) },
+        "범위값" => match value { Value::ProgressionRange(_) => Ok(()), _ => Err(type_mismatch_detail(&canonical,value)) },
         "장면요소값" => match value { Value::SceneElement(_) => Ok(()), _ => Err(type_mismatch_detail(&canonical, value)) },
         "장면값" => match value { Value::Scene(_) | Value::SpaceScene(_) => Ok(()), _ => Err(type_mismatch_detail(&canonical, value)) },
         "으뜸보개관계값" | "겹보개관계값" | "곁보개관계값" | "돋보개관계값" | "보개관계값" => match value {
@@ -2573,7 +2600,10 @@ pub fn format_type_ref(type_ref: &TypeRef) -> String {
 fn type_mismatch_detail(expected: &str, actual: &Value) -> TypeMismatchDetail {
     TypeMismatchDetail {
         expected: expected.to_string(),
-        actual: value_type_name(actual),
+        actual: match actual {
+            Value::Formula(formula) => formula.degree_trig_advice().unwrap_or_else(|| value_type_name(actual)),
+            _ => value_type_name(actual),
+        },
     }
 }
 
@@ -2642,6 +2672,7 @@ pub fn value_type_name(value: &Value) -> String {
             .unwrap_or_else(|| "묶음".to_string()),
         Value::Assertion(_) => "세움값".to_string(),
         Value::StateMachine(_) => "상태머신값".to_string(),
+        Value::Formula(formula) if formula.is_degree() => "도".to_string(),
         Value::Formula(_) => "수식값".to_string(),
         Value::Template(_) => "글무늬값".to_string(),
         Value::Regex(_) => "정규식".to_string(),

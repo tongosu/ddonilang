@@ -29,6 +29,11 @@ try{
    const item=await readBook(params.get('notebook'));
    if(!item)throw Error('missing');
    heading.textContent=item.book.이름;
+   if(item.id==='course:v18:초급01장' && lang!=='ko'){
+     const note=document.createElement('p');
+     note.textContent=word.firstBookLanguage;
+     heading.after(note);
+   }
    if(params.has('page')){
      const index=Number(params.get('page')),page=item.book.쪽들[index];
      if(!Number.isInteger(index)||!page||Object.hasOwn(page,'구분'))throw Error('page');
@@ -122,34 +127,74 @@ try{
        output.replaceChildren();
        run.disabled=false;
      };
+     let editText;
      if(page.글쪽){
        editor.style.fieldSizing='content';
        editor.style.minHeight='8lh';
        fields.append(editor);
+       if(page.글.trim()){
+         const reading=document.createElement('article');
+         reading.append(bookText(page.글,page.이름));
+         editor.hidden=true;
+         fields.append(reading);
+         const edit=document.createElement('button');
+         edit.type='button';
+         edit.textContent=({ko:'글 고치기',en:'Edit text',ja:'文章を編集'})[lang];
+         edit.onclick=()=>{
+           menu.open=false;
+           edit.hidden=true;
+           reading.hidden=true;
+           editor.hidden=false;
+           editor.focus();
+         };
+         editText=edit;
+         edit.style.minHeight='44px';
+         edit.style.marginTop='44px';
+         edit.style.whiteSpace='nowrap';
+         edit.style.cursor='pointer';
+       }
      }
      else{
        const outer=document.createElement('div'),inner=document.createElement('div');
        const numbers=document.createElement('pre'),paint=document.createElement('pre');
        outer.id='f';inner.id='in';numbers.className='lines';paint.id='o';
        numbers.setAttribute('aria-hidden','true');paint.setAttribute('aria-hidden','true');
-       editor.wrap='off';editor.spellcheck=false;
+       const narrow=matchMedia('(max-width:600px)');
+       editor.spellcheck=false;
+       const alignNumbers=()=>{
+         if(!narrow.matches)return;
+         const heights=Array.from(paint.children,line=>line.getBoundingClientRect().height);
+         heights.forEach((height,i)=>{numbers.children[i].style.height=height+'px'});
+       };
        const color=()=>{
          const lines=editor.value.split('\n');
-         numbers.textContent=lines.map((_,i)=>i+1).join('\n');
-         inner.style.setProperty('--gutter',numbers.offsetWidth+'px');
+         editor.wrap=narrow.matches?'soft':'off';
+         numbers.replaceChildren();
          paint.replaceChildren();
-         const tokens=editor.value.matchAll(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|[\p{L}_][\p{L}\p{N}_]*|\d+(?:\.\d+)?/gu);
-         let at=0;
-         for(const m of tokens){
-           paint.append(editor.value.slice(at,m.index));
-           const span=document.createElement('span');
-           span.className=m[0].startsWith('//')?'c':m[0].startsWith('"')?'quote':/^\d/.test(m[0])?'num':'word';
-           span.textContent=m[0];paint.append(span);at=m.index+m[0].length;
-         }
-         paint.append(editor.value.slice(at)+'\n');
+         lines.forEach((line,i)=>{
+           const number=document.createElement('span');
+           number.textContent=String(i+1);
+           numbers.append(number);
+           const row=document.createElement('span');
+           const tokens=line.matchAll(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|[\p{L}_][\p{L}\p{N}_]*|\d+(?:\.\d+)?/gu);
+           let at=0;
+           for(const m of tokens){
+             row.append(line.slice(at,m.index));
+             const span=document.createElement('span');
+             span.className=m[0].startsWith('//')?'c':m[0].startsWith('"')?'quote':/^\d/.test(m[0])?'num':'word';
+             span.textContent=m[0];row.append(span);at=m.index+m[0].length;
+           }
+           row.append(line.slice(at));
+           paint.append(row);
+         });
+         inner.style.setProperty('--gutter',numbers.offsetWidth+'px');
+         alignNumbers();
        };
        inner.append(numbers,paint,editor);outer.append(inner);fields.append(outer);
        editor.addEventListener('input',color);color();
+
+       narrow.addEventListener('change',color);
+       new ResizeObserver(alignNumbers).observe(paint);
        requestAnimationFrame(color);
      }
      list.append(fields);
@@ -159,6 +204,7 @@ try{
      const toRead=document.createElement('a');
      toRead.href='./book.html?'+new URLSearchParams({notebook:item.id,read:'1',ui:lang});
      toRead.textContent=word.read;
+     if(editText)menu.append(editText);
      menu.append(toRead);
      document.querySelector('header').append(menu);
      if(!page.글쪽){

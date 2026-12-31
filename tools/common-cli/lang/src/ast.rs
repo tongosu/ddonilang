@@ -133,6 +133,7 @@ pub enum ShortPromise {
 
 #[derive(Debug, Clone)]
 pub struct OriginMap {
+    pub has_work_end_request: bool,
     pub(crate) registered_public_sites: Vec<RegisteredPublicCallSite>,
     pub(crate) authored_call_name_spans: HashMap<NodeId,Span>,
     /// Original definition-name token locations, used only for diagnostics.
@@ -144,6 +145,7 @@ pub struct OriginMap {
     pub(crate) authored_pin_label_spans: HashMap<NodeId,Span>,
     pub(crate) authored_particle_spans: HashMap<NodeId,Span>,
     pub(crate) shadowed_recovery_causes: Vec<Span>,
+    pub(crate) authored_advice: Vec<(Span, &'static str, String)>,
     pub(crate) short_promises: std::collections::HashMap<NodeId, ShortPromise>,
     pub(crate) lexical_names: Option<crate::name_resolution::NameResolutionFacts>,
     /// 원문에 처음 나오는 없는 씨 이름과 안내. 실행 준비가 거부한다.
@@ -175,6 +177,9 @@ pub struct OriginMap {
     /// only locate declarations in this AST; they are not semantic identities
     /// or a successful type/overload judgment. Builtins have no entry.
     pub authored_call_candidates: HashMap<NodeId, Vec<NodeId>>,
+    /// Registered J1 alternative for a surface also declared by this source.
+    /// This is a candidate, not a decision to bypass authored pins.
+    pub j1_basic_overload_targets: HashMap<NodeId, &'static str>,
     pub(crate) static_structure_calls: HashMap<NodeId, StaticStructureBinding>,
     pub(crate) static_algebra_calls: HashMap<NodeId, StaticAlgebraBinding>,
     /// Private compilation provenance rebuilt from the explicit builtin DDL
@@ -554,6 +559,8 @@ pub struct SumPayloadArgument {
 
 #[derive(Debug, Clone)]
 pub struct SumMatchArm {
+    /// Set only by the parser when it recognizes the local recovery schema.
+    pub(crate) recovery_pattern: bool,
     pub id: NodeId,
     pub span: Span,
     pub owner: String,
@@ -561,6 +568,10 @@ pub struct SumMatchArm {
     pub branch: String,
     pub binder: Vec<SumPatternBinder>,
     pub body: Body,
+}
+
+impl SumMatchArm {
+    pub fn is_recovery_pattern(&self) -> bool { self.recovery_pattern }
 }
 
 /// `(<이름>: <식>, ...) 보임.`이 선언한 공개 관찰 필드.
@@ -1243,6 +1254,20 @@ pub struct Formula {
     pub explicit_tag: bool,
 }
 
+impl Formula {
+    pub fn is_degree(&self) -> bool {
+        !self.explicit_tag && matches!(&self.dialect, FormulaDialect::Other(tag) if tag == "ddn-degree-v1")
+    }
+
+    pub fn degree_trig_advice(&self) -> Option<String> {
+        if self.explicit_tag || self.dialect != FormulaDialect::Ascii { return None; }
+        let (name, tail) = self.raw.split_once("((")?;
+        let angle = tail.strip_suffix(") * pi / 180)")?;
+        let word = match name { "sin" => "사인", "cos" => "코사인", "tan" => "탄젠트", _ => return None };
+        Some(format!("식으로 남은 값입니다. 어림값이 필요하면 `((({angle}) * 3.141592653589793 / 180) 셈수로) {word}`처럼 적으세요"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateMachine {
     pub states: Vec<String>,
@@ -1293,6 +1318,10 @@ pub struct Modifier {
 }
 
 impl Expr {
+    /// Only the ungrouped standalone command is routed here by statement owners.
+    pub fn is_work_end_request(&self) -> bool {
+        self.source_group_span.is_none() && matches!(&self.kind, ExprKind::Var(name) if name == "작품끝내기")
+    }
     pub fn new(id: NodeId, span: Span, kind: ExprKind) -> Self {
         Self { id, span, kind, numeric_literal_source: None, source_unary_minus: false, source_group_span: None, required_call: false }
     }
@@ -1345,6 +1374,53 @@ impl RegisteredPublicCallSite {
 }
 
 impl OriginMap {
+    /// Follow only sources reaching this result, including local copies and
+    /// conditional branches. Merely using a promised call is not forwarding.
+    pub fn returns_promised_cause<'a>(&self, seed: &'a SeedDef,
+        lookup: impl Fn(&str) -> Option<&'a SeedDef>) -> bool {
+        use std::collections::{HashMap, HashSet};
+        let mut pending = vec![seed];
+        let mut visited = HashSet::new();
+        while let Some(current) = pending.pop() {
+            if !visited.insert(current.id) { continue; }
+            let Some(body) = &current.body else { continue; };
+            let mut blocks = vec![(body, HashMap::<&str, &str>::new())];
+            while let Some((block, mut locals)) = blocks.pop() {
+                for stmt in &block.stmts {
+                    if matches!(stmt, Stmt::Contract { id, .. } if self.short_promise(*id).is_some()) {
+                        return true;
+                    }
+                    if let Stmt::If { then_body, else_body, .. } = stmt {
+                        blocks.push((then_body, locals.clone()));
+                        if let Some(other) = else_body { blocks.push((other, locals.clone())); }
+                        continue;
+                    }
+                    let (name, value) = match stmt {
+                        Stmt::Definition { name, value, .. } => (name.as_str(), value),
+                        Stmt::Mutate { target, value, .. } | Stmt::ResultFlow { destination: target, producer: value, .. } => {
+                            let ExprKind::Var(name) = &target.kind else { continue; };
+                            (name.as_str(), value)
+                        }
+                        _ => continue,
+                    };
+                    let source = match &value.kind {
+                        ExprKind::Call { func, .. } => Some(func.as_str()),
+                        ExprKind::Var(name) => locals.get(name.as_str()).copied(),
+                        _ => None,
+                    };
+                    if name == current.canonical_name {
+                        if let Some(callee) = source.and_then(&lookup) { pending.push(callee); }
+                    } else if let Some(source) = source {
+                        locals.insert(name, source);
+                    } else {
+                        locals.remove(name);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn short_promise(&self, id: NodeId) -> Option<ShortPromise> {
         self.short_promises.get(&id).copied()
     }

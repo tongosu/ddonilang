@@ -2366,7 +2366,30 @@ pub(crate) fn module_link_facts(program:&CanonProgram,source:&str,path:&str,form
     for o in occurrences {
         // A local parameter/binder/definition wins before module globals.
         let(found,resolution)=resolve_simple_reference(&o,&o.name,&scopes,&definitions);
-        if resolution=="ambiguous"{unsupported=true;continue;}
+        if resolution == "ambiguous" {
+            // Disjoint overloads share an executable spelling, not a result place.
+            // Only the exact direct write in its owning seed may use that spelling.
+            let own_result = o.write && program.items.iter().filter(|item| {
+                let TopLevelItem::SeedDef(seed) = item;
+                seed.canonical_name == o.name && seed.result_type.is_some()
+                    && ddonirang_lang::is_v1_ordinary_callable(seed)
+                    && seed.body.as_ref().is_some_and(|body| body.stmts.iter().any(|stmt| {
+                        matches!(stmt, Stmt::Mutate { target, .. }
+                            if target.span.start == o.start && target.span.end == o.end
+                                && matches!(&target.kind, ExprKind::Var(name) if name == &o.name))
+                    }))
+            }).count() == 1;
+            let admitted = own_result && ddonirang_lang::validate_ordinary_callable_admission(program)
+                .is_ok_and(|rows| {
+                    let mut family = rows.iter().filter(|row| row.effective_set == o.name).peekable();
+                    family.peek().is_some()
+                        && family.all(|row| row.reason == "DISJOINT_NOMINAL_PARAMETER")
+                });
+            if !admitted {
+                unsupported = true;
+                continue;
+            }
+        }
         if let Some(ref found)=found {if definitions.iter().any(|d|d.id==*found&&Some(d.scope_id.as_str())!=file_scope){continue;}}
         if found.is_none() && call_names.contains(&(o.start, o.end)) {
             let locally_bound_qualifier = o.name.split_once('.').is_some_and(|(qualifier, _)|

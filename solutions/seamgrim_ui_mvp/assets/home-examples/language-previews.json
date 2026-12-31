@@ -1,0 +1,286 @@
+{
+  "mn": {
+    "status": "감사 작성안 · 제품 실행 미확인(NOT_RUN) · 원어민 검토 필요",
+    "language": "Монгол",
+    "notice": "Хөгжүүлж байна · Аудитын жишээ. Бүтээгдэхүүнд ажиллах эсэхийг шалгаагүй.",
+    "resultLabel": "Аудитад хүлээсэн үр дүн",
+    "codes": {
+      "arithmetic": "#!Монгол\n(((12 / 3) + (2 * 4)) - 1) харуул.\n",
+      "grade": "#!Монгол\n85 -> оноо.\n{ оноо >= 90 }бол { \"A\" харуул. }\nүгүй_бол { оноо >= 80 }бол { \"B\" харуул. }\nүгүй_бол { \"C\" харуул. }.\n",
+      "length": "#!Монгол\n((\"👍🏽가\") уртыг тодорхойл) харуул.\n"
+    },
+    "source": {
+      "document": "20261212_Astra_종합감사R1/H_네말씨_작성대조.md",
+      "sha256": "9c56e41235cdb652520851e5faeac38e1176d13bd5f59b837f55d26b00f043aa",
+      "cases": {
+        "arithmetic": {
+          "auditCase": "01",
+          "observation": "11 (12/3+2×4−1). 0 나눗셈이면 값 게시 금지",
+          "shownExpected": "11",
+          "sha256": "3e8e24617cc4788c148636d30e1020ddfbecf39c1f8cb77815eddaa00e7596a6"
+        },
+        "grade": {
+          "auditCase": "02",
+          "observation": "85 → B. 90 → A, 79 → C. 뒤 조건 중복 평가 금지",
+          "shownExpected": "B",
+          "sha256": "b6f5842401c0e5c1a310443500aedce6c3601c1352c3fcc6c5dfe4b99911b700"
+        },
+        "length": {
+          "auditCase": "05",
+          "observation": "👍🏽가 → EGC 2. 값 자체를 정규화하지 않음",
+          "shownExpected": "2",
+          "sha256": "0036f19429d52f8e9d7a904759bf2a4cea70989ee722c7c223803abf7c1ccb7a"
+        }
+      }
+    }
+  },
+  "tr": {
+    "status": "감사 작성안 · 제품 실행 미확인(NOT_RUN) · 원어민 검토 필요",
+    "language": "Türkçe",
+    "notice": "Geliştirme aşamasında · Denetim örneği. Üründe çalıştığı doğrulanmadı.",
+    "resultLabel": "Denetimde beklenen sonuç",
+    "codes": {
+      "arithmetic": "#!Türkçe\n(((12 / 3) + (2 * 4)) - 1) göster.\n",
+      "grade": "#!Türkçe\n85 -> puan.\n{ puan >= 90 }ise { \"A\" göster. }\ndeğilse { puan >= 80 }ise { \"B\" göster. }\ndeğilse { \"C\" göster. }.\n",
+      "length": "#!Türkçe\n((\"👍🏽가\") uzunluğu bul) göster.\n"
+    },
+    "source": {
+      "document": "20261212_Astra_종합감사R1/H_네말씨_작성대조.md",
+      "sha256": "9c56e41235cdb652520851e5faeac38e1176d13bd5f59b837f55d26b00f043aa",
+      "cases": {
+        "arithmetic": {
+          "auditCase": "01",
+          "observation": "11 (12/3+2×4−1). 0 나눗셈이면 값 게시 금지",
+          "shownExpected": "11",
+          "sha256": "1429af9d701a34ab1afe64643b5f04227149e65227cbc113a0d934f6d9e5c973"
+        },
+        "grade": {
+          "auditCase": "02",
+          "observation": "85 → B. 90 → A, 79 → C. 뒤 조건 중복 평가 금지",
+          "shownExpected": "B",
+          "sha256": "7ef937e73d39538d1b9cf5da0d41b2458d6f8bb811af1de75eb6b1e26010223e"
+        },
+        "length": {
+          "auditCase": "05",
+          "observation": "👍🏽가 → EGC 2. 값 자체를 정규화하지 않음",
+          "shownExpected": "2",
+          "sha256": "689bf9a5918598085a56884836c9780617441e4392031ad4b205937d26cce289"
+        }
+      }
+    }
+  },
+  "qu": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Runasimi",
+    "notice": "Ruwachkan · Ñawpaq qhawarina. Kikin simikuna tikrakunmanmi.",
+    "resultLabel": "Koreano simipi purichisqa lluqsiynin",
+    "codes": {
+      "units": "(2@m + 150@cm) rikuchiy.\n",
+      "exact": "(1 / 3 + 1 / 6) rikuchiy.\n",
+      "double": "(chanin: yupay) iskaychay: yupay: ruway := {\n    iskaychay <- chanin * 2.\n}.\niskaychay(6) rikuchiy.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "ta": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "தமிழ்",
+    "notice": "உருவாக்கத்தில் உள்ளது · மாதிரி வடிவம். பயன்படுத்தப்படும் சொற்கள் மாறலாம்.",
+    "resultLabel": "கொரியப் பதிப்பை இயக்கிய முடிவு",
+    "codes": {
+      "units": "(2@m + 150@cm) காட்டு.\n",
+      "exact": "(1 / 3 + 1 / 6) காட்டு.\n",
+      "double": "(மதிப்பு: எண்) இரட்டிப்பு: எண்: சார்பு := {\n    இரட்டிப்பு <- மதிப்பு * 2.\n}.\nஇரட்டிப்பு(6) காட்டு.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "te": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "తెలుగు",
+    "notice": "అభివృద్ధిలో ఉంది · నమూనా రూపం. అసలు కీలక పదాలు మారవచ్చు.",
+    "resultLabel": "కొరియన్ రూపాన్ని నడిపిన ఫలితం",
+    "codes": {
+      "units": "(2@m + 150@cm) చూపు.\n",
+      "exact": "(1 / 3 + 1 / 6) చూపు.\n",
+      "double": "(విలువ: సంఖ్య) రెట్టింపు: సంఖ్య: ప్రమేయం := {\n    రెట్టింపు <- విలువ * 2.\n}.\nరెట్టింపు(6) చూపు.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "kn": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "ಕನ್ನಡ",
+    "notice": "ಅಭಿವೃದ್ಧಿಯಲ್ಲಿದೆ · ಮಾದರಿ ರೂಪ. ನಿಜವಾದ ಕೀಲಿಪದಗಳು ಬದಲಾಗಬಹುದು.",
+    "resultLabel": "ಕೊರಿಯನ್ ರೂಪವನ್ನು ಚಲಾಯಿಸಿದ ಫಲಿತಾಂಶ",
+    "codes": {
+      "units": "(2@m + 150@cm) ತೋರಿಸು.\n",
+      "exact": "(1 / 3 + 1 / 6) ತೋರಿಸು.\n",
+      "double": "(ಮೌಲ್ಯ: ಸಂಖ್ಯೆ) ದುಪ್ಪಟ್ಟು: ಸಂಖ್ಯೆ: ಕಾರ್ಯ := {\n    ದುಪ್ಪಟ್ಟು <- ಮೌಲ್ಯ * 2.\n}.\nದುಪ್ಪಟ್ಟು(6) ತೋರಿಸು.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "eu": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Euskara",
+    "notice": "Garatzen ari da · Aurreikusitako adibidea. Gako-hitzak alda daitezke.",
+    "resultLabel": "Koreerazko bertsioa exekutatzean lortutako emaitza",
+    "codes": {
+      "units": "(2@m + 150@cm) erakutsi.\n",
+      "exact": "(1 / 3 + 1 / 6) erakutsi.\n",
+      "double": "(balio: zenbaki) bikoiztu: zenbaki: funtzio := {\n    bikoiztu <- balio * 2.\n}.\nbikoiztu(6) erakutsi.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "en": {
+    "status": "감사 작성안 · 제품 실행 미확인(NOT_RUN) · 원어민 검토 필요",
+    "language": "English",
+    "notice": "In development · Audit preview. Product execution has not been verified.",
+    "resultLabel": "Expected result in the audit",
+    "codes": {
+      "arithmetic": "#!English\n(((12 / 3) + (2 * 4)) - 1) show.\n",
+      "grade": "#!English\n85 -> score.\n{ score >= 90 }if { \"A\" show. }\nelse { score >= 80 }if { \"B\" show. }\nelse { \"C\" show. }.\n",
+      "length": "#!English\n((\"👍🏽가\") get length) show.\n"
+    },
+    "source": {
+      "document": "20261212_Astra_종합감사R1/H_네말씨_작성대조.md",
+      "sha256": "9c56e41235cdb652520851e5faeac38e1176d13bd5f59b837f55d26b00f043aa",
+      "cases": {
+        "arithmetic": {
+          "auditCase": "01",
+          "observation": "11 (12/3+2×4−1). 0 나눗셈이면 값 게시 금지",
+          "shownExpected": "11",
+          "sha256": "467fdb1b189cc3a270b5082d816b62750cf155e75a871d6b350473aa7a9634d7"
+        },
+        "grade": {
+          "auditCase": "02",
+          "observation": "85 → B. 90 → A, 79 → C. 뒤 조건 중복 평가 금지",
+          "shownExpected": "B",
+          "sha256": "35266939c6ad79a626c416e57bdca686f1740e4db9fac91a0e851fdefa79ebfd"
+        },
+        "length": {
+          "auditCase": "05",
+          "observation": "👍🏽가 → EGC 2. 값 자체를 정규화하지 않음",
+          "shownExpected": "2",
+          "sha256": "36224d67b2fe23410a2cc0b695ed73c4263a1d15878385c4e68f7fc184742c9f"
+        }
+      }
+    }
+  },
+  "qu-collao": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Runasimi (Collao)",
+    "notice": "Ruwachkan · Ñawpaq qhawarina. Simiqa tikrakunmanmi.",
+    "resultLabel": "Koreano simipi purichisqa lluqsiynin",
+    "codes": {
+      "units": "(2@m + 150@cm) rikuchiy.\n",
+      "exact": "(1 / 3 + 1 / 6) rikuchiy.\n",
+      "double": "(chanin: yupay) iskaychay: yupay: ruway := {\n    iskaychay <- chanin * 2.\n}.\niskaychay(6) rikuchiy.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "qu-ancash": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Runasimi (Áncash)",
+    "notice": "Ruraykan · Ñawpa qawana. Shimikuna tikrakunmanmi.",
+    "resultLabel": "Koreano shimichaw purichishqa yarquynin",
+    "codes": {
+      "units": "(2@m + 150@cm) rikatsiy.\n",
+      "exact": "(1 / 3 + 1 / 6) rikatsiy.\n",
+      "double": "(chanin: yupay) ishkaychay: yupay: ruray := {\n    ishkaychay <- chanin * 2.\n}.\nishkaychay(6) rikatsiy.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "kk": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Қазақша",
+    "notice": "Әзірленуде · Үлгі нұсқа. Түйінді сөздер өзгеруі мүмкін.",
+    "resultLabel": "Корей нұсқасын іске қосу нәтижесі",
+    "codes": {
+      "units": "(2@m + 150@cm) көрсет.\n",
+      "exact": "(1 / 3 + 1 / 6) көрсет.\n",
+      "double": "(мән: сан) екіеселеу: сан: функция := {\n    екіеселеу <- мән * 2.\n}.\nекіеселеу(6) көрсет.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "ky": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Кыргызча",
+    "notice": "Иштелүүдө · Алдын ала мисал. Ачкыч сөздөр өзгөрүшү мүмкүн.",
+    "resultLabel": "Корейче нусканы иштетүүнүн натыйжасы",
+    "codes": {
+      "units": "(2@m + 150@cm) көрсөт.\n",
+      "exact": "(1 / 3 + 1 / 6) көрсөт.\n",
+      "double": "(маани: сан) экиэселе: сан: функция := {\n    экиэселе <- маани * 2.\n}.\nэкиэселе(6) көрсөт.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "uz": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Oʻzbekcha",
+    "notice": "Ishlanmoqda · Taxminiy namuna. Kalit soʻzlar oʻzgarishi mumkin.",
+    "resultLabel": "Koreyscha kodni ishlatish natijasi",
+    "codes": {
+      "units": "(2@m + 150@cm) koʻrsat.\n",
+      "exact": "(1 / 3 + 1 / 6) koʻrsat.\n",
+      "double": "(qiymat: son) ikkilash: son: funksiya := {\n    ikkilash <- qiymat * 2.\n}.\nikkilash(6) koʻrsat.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "hu": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Magyar",
+    "notice": "Fejlesztés alatt · Előzetes példa. A kulcsszavak változhatnak.",
+    "resultLabel": "A koreai változat futtatási eredménye",
+    "codes": {
+      "units": "(2@m + 150@cm) mutasd.\n",
+      "exact": "(1 / 3 + 1 / 6) mutasd.\n",
+      "double": "(érték: szám) dupláz: szám: függvény := {\n    dupláz <- érték * 2.\n}.\ndupláz(6) mutasd.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "fi": {
+    "status": "비규범 예시 — SSOT 아님",
+    "language": "Suomi",
+    "notice": "Kehitteillä · Luonnosesimerkki. Avainsanat voivat muuttua.",
+    "resultLabel": "Koreankielisen version suoritustulos",
+    "codes": {
+      "units": "(2@m + 150@cm) näytä.\n",
+      "exact": "(1 / 3 + 1 / 6) näytä.\n",
+      "double": "(arvo: luku) tuplaa: luku: funktio := {\n    tuplaa <- arvo * 2.\n}.\ntuplaa(6) näytä.\n"
+    },
+    "identifierScopeNote": "이름 글자 범위는 SSOT 개정 후보"
+  },
+  "ja": {
+    "status": "감사 작성안 · 제품 실행 미확인(NOT_RUN) · 원어민 검토 필요",
+    "language": "日本語",
+    "notice": "開発中 · 監査用の試案です。製品での実行は未確認です。",
+    "resultLabel": "監査での想定結果",
+    "codes": {
+      "arithmetic": "#!日本語\n(((12 / 3) + (2 * 4)) - 1) 表示.\n",
+      "grade": "#!日本語\n85 -> 点数.\n(点数 >= 90)なら { \"A\" 表示. }\nそうでなければ (点数 >= 80)なら { \"B\" 表示. }\nそうでなければ { \"C\" 表示. }.\n",
+      "length": "#!日本語\n((\"👍🏽가\") 長さを求める) 表示.\n"
+    },
+    "source": {
+      "document": "20261212_Astra_종합감사R1/H_네말씨_작성대조.md",
+      "sha256": "9c56e41235cdb652520851e5faeac38e1176d13bd5f59b837f55d26b00f043aa",
+      "cases": {
+        "arithmetic": {
+          "auditCase": "01",
+          "observation": "11 (12/3+2×4−1). 0 나눗셈이면 값 게시 금지",
+          "shownExpected": "11",
+          "sha256": "7a24b45a8dcccb4124dfa3f74d2b761bbe721ea508bc13f1d670501f6b291913"
+        },
+        "grade": {
+          "auditCase": "02",
+          "observation": "85 → B. 90 → A, 79 → C. 뒤 조건 중복 평가 금지",
+          "shownExpected": "B",
+          "sha256": "401181a375c7178c2e29f234f51069b6993e757221014f70d69776552f2cfe7e"
+        },
+        "length": {
+          "auditCase": "05",
+          "observation": "👍🏽가 → EGC 2. 값 자체를 정규화하지 않음",
+          "shownExpected": "2",
+          "sha256": "6f9c58e806c9d50c230f579f916e040e35afd8de8a35b9f822d75f0b08e9ed8c"
+        }
+      }
+    }
+  }
+}

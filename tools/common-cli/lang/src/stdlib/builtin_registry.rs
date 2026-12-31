@@ -26,6 +26,7 @@ register_builtins! {
     ALIAS_COS = "cos" => COS;
     ALIAS_MAX = "max" => MAX;
     ALIAS_MIN = "min" => MIN;
+    ALIAS_POW = "pow" => POWI;
     ALIAS_POWI = "powi" => POWI;
     ALIAS_SIN = "sin" => SIN;
     ALIAS_SQRT = "sqrt" => SQRT;
@@ -278,6 +279,7 @@ register_builtins! {
     입력사상_동작 = "입력사상.동작";
     입력사상_만들기 = "입력사상.만들기";
     입력사상_방향 = "입력사상.방향";
+    누른키들 = "누른키들";
     입력사상_사건들 = "입력사상.사건들";
     입력사상_알림결속 = "입력사상.알림결속";
     입력키 = "입력키";

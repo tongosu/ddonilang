@@ -4,6 +4,7 @@
 //! projection.  It is intentionally not a second general DDN parser and it
 //! never creates an executable body.
 
+use crate::lexer::lesson_words::{JA, KO};
 use crate::ast::{
     DdlDocument, DdlExtension, ImmutablePublicValueProjection, LanguageSection, OmittedPayload,
     Span,
@@ -11,7 +12,7 @@ use crate::ast::{
 use crate::lexer::{Lexer, TokenKind};
 
 const KOREAN: DdlRegistryEntry = DdlRegistryEntry {
-    header: "#!한국어",
+    header: KO.header,
     profile_identity: "language-profile:ko",
     localized_name: "원주율",
     localized_type: "셈수",
@@ -20,7 +21,7 @@ const KOREAN: DdlRegistryEntry = DdlRegistryEntry {
 };
 
 const JAPANESE: DdlRegistryEntry = DdlRegistryEntry {
-    header: "#!日本語",
+    header: JA.header,
     profile_identity: "language-profile:ja",
     localized_name: "円周率",
     localized_type: "数値",
@@ -592,7 +593,7 @@ fn checked_successor_content(mut surfaces:Vec<SuccessorCallableSurface>,revision
             let mut pins=BTreeSet::new();
             for pin in &row.pins {
                 if !successor_id(&pin.identity)||!ids.insert(pin.identity.clone())||!successor_surface(&pin.surface)
-                    ||!pins.insert(pin.surface.clone())||!matches!(pin.particle.as_str(),"に"|"を") {
+                    ||!pins.insert(pin.surface.clone())||!matches!(pin.particle.as_str(),"に"|"を"|"から"|"まで") {
                     return Err(successor_error("정의 소유 핀의 정체·표면·조사가 잘못됐습니다"));
                 }
             }
@@ -990,7 +991,7 @@ mod first_callable_registration_tests {
 
 
 /// Explicit source syntax selection, distinct from callable DDL activation.
-pub const J1_SOURCE_PROFILE: &str = "v1-core-v25-ja-base-r1";
+pub const J1_SOURCE_PROFILE: &str = JA.source_profile;
 #[derive(Debug,Clone,Copy)]
 pub struct CheckedJ1Profile { sealed: () }
 impl CheckedJ1Profile {

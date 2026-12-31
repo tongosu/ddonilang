@@ -3,7 +3,7 @@ use super::*;
 
 /// A hook has no word for leaving it early, so every refusal inside one says
 /// the same two ways to skip the rest of its statements.
-pub(super) const HOOK_EXIT_ADVICE: &str = "훅은 중간에 끝내지 않습니다. 뒤의 문장을 하지 않으려면 그 문장을 `(조건)이면 { … }.`로 감싸거나, 할 일을 움직씨로 빼고 그 안에서 `마침.`을 쓰세요";
+pub(super) const HOOK_EXIT_ADVICE: &str = "정해진 때에 하는 일은 중간에 끝내지 않습니다. 뒤의 문장을 하지 않으려면 그 문장을 `(조건)이면 { … }.`로 감싸거나, 할 일을 움직씨로 빼고 그 안에서 `마침.`을 쓰세요";
 
 impl Parser {
     fn retired_form(&self, start: usize, end: usize, message: &str) -> ParseError {
@@ -46,7 +46,7 @@ impl Parser {
     pub(super) fn retired_condition_hook(&self, start: Span) -> Option<ParseError> {
         (self.source_epoch == SourceEpoch::V25).then(|| ParseError {
             span: start.merge(&self.current_span()),
-            message: "E_V25_HOOK_WHILE_REMOVED: `(조건)인 동안`은 이제 마디마다 살피는 데 쓰지 않습니다. 마디마다 살피려면 값을 바꾸는 묶음보다 뒤에 `(매마디)마다 { (조건)이면 { … }. }.`를 두고, 그 자리에서 되풀이하려면 `{ 조건 }인 동안 { … }.`로 적으세요".to_string(),
+            message: "E_V25_HOOK_WHILE_REMOVED: `(조건)인 동안`은 이제 마디마다 살피는 데 쓰지 않습니다. 마디마다 살피려면 값을 바꾸는 묶음보다 뒤에 `(매마디)마다 { (조건)이면 { … }. }.`를 두고, 그 자리에서 되풀이하려면 `(조건)인 동안 { … }.`로 적으세요".to_string(),
         })
     }
 
@@ -61,7 +61,7 @@ impl Parser {
         // The lexer hands over `반환` spelled `되돌림`.
         let words = if self.current().raw == "돌려줘" { "`값 돌려줘.`은" } else { "`값 되돌림.`과 `값 반환.`은" };
         let advice = if self.hook_depth > 0 {
-            format!("훅은 답을 내지 않습니다. {HOOK_EXIT_ADVICE}")
+            format!("정해진 때에 하는 일은 답을 내지 않습니다. {HOOK_EXIT_ADVICE}")
         } else if !self.named_terminal_allowed || self.value_block_depth > 0 {
             "여기에는 답을 담을 자리가 없습니다. 이 일을 셈씨로 빼고 그 안에서 답을 담으세요. 예: `(ㄱ:바른수) 늘린값:바른수:셈씨 := { 늘린값 <- ㄱ + 1. }.`".to_string()
         } else if let Some(owner) = &self.result_place_owner {
@@ -77,15 +77,18 @@ impl Parser {
         })
     }
 
-    /// `(끝)할때` or `(마무리)할때`, with the parser on `할때`. The second is the
-    /// chosen form for the end of a work, but no v25 engine runs either yet.
-    pub(super) fn unready_end_hook(&self, start: Span) -> Option<ParseError> {
+    /// Keep the migration diagnostic for a retired end hook.
+    pub(super) fn unready_end_hook(&self, start: Span, cleanup: bool) -> Option<ParseError> {
         if self.source_epoch != SourceEpoch::V25 {
             return None;
         }
         Some(ParseError {
             span: start.merge(&self.current_span()),
-            message: "E_V25_END_HOOK_NOT_READY: 작품이 끝날 때 할 일은 `(마무리)할때`로 적습니다. 아직 만들고 있어 이 판에서는 쓸 수 없습니다".into(),
+            message: if cleanup {
+                "E_V25_END_HOOK_NOT_READY: `(마무리)할때`를 조건이나 다른 묶음 밖으로 옮기세요. 작품의 시작 움직씨 바로 안이나 원문의 맨 바깥에 적습니다."
+            } else {
+                "E_V25_END_HOOK_NOT_READY: 작품이 끝날 때 할 일은 `(마무리)할때`로 적습니다."
+            }.into(),
         })
     }
 
@@ -149,9 +152,10 @@ mod tests {
             let program = parse_v25(source, "loop.ddn").unwrap_or_else(|error| panic!("{source}\n{}", error.message));
             crate::normalize(&program, crate::NormalizationLevel::N1)
         };
-        // Both spellings make one loop, and it is written back in parentheses.
+        // Only the parenthesized condition is available in v25.
         let loop_text = written("값 <- 1. (값 < 3)인 동안 { 값 <- 값 + 1. }.");
-        assert_eq!(loop_text, written("값 <- 1. { 값 < 3 }인 동안 { 값 <- 값 + 1. }."));
+        let old = rejection("값 <- 1. { 값 < 3 }인 동안 { 값 <- 값 + 1. }.");
+        assert!(old.message.contains("E_WHILE_SURFACE") && old.message.contains("소괄호"));
         assert!(loop_text.contains("(값 < 3)인 동안 {"), "{loop_text}");
         assert_eq!(written(&loop_text), loop_text);
         for source in [
@@ -222,17 +226,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "정하지 않음: 시험판에서 마무리의 재요청은 거부"]
+    fn observed_work_end_repeated_request() {
+        let source = "(마무리)할때 { 작품끝내기. }.";
+        assert!(rejection(source).message.contains("E_WORK_END_CLEANUP_ONLY"));
+    }
+
+    #[test]
     fn the_end_hook_is_refused_before_anything_runs() {
         for source in [
-            "1 보여주기. (끝)할때 { 2 보여주기. }.",
             "1 보여주기. (마무리)할때 { 2 보여주기. }.",
             "(마무리) 할때 { 2 보여주기. }.",
             "() 일:움직씨 := { (마무리)할때 { 2 보여주기. }. }.",
+        ] {
+            parse_v25(source, "end.ddn").unwrap();
+        }
+        for source in [
+            "(마무리)할때 { () 보내기. }.",
+            "실행:움직씨 := { (마무리)할때 { 작품끝내기. }. }.",
+        ] {
+            assert!(rejection(source).message.contains("E_WORK_END_CLEANUP_ONLY"));
+        }
+        for source in [
+            "1 보여주기. (끝)할때 { 2 보여주기. }.",
+            "() 일:움직씨 := { (1 == 1)이면 { (마무리)할때 { 2 보여주기. }. }. }.",
             // Inside a condition the advice to move the hook out would lead back here.
             "(1 == 1)이면 { (끝)할때 { 2 보여주기. }. }.",
         ] {
             let error = rejection(source);
-            assert!(error.message.contains("E_V25_END_HOOK_NOT_READY") && error.message.contains("`(마무리)할때`로 적습니다"), "{source}\n{}", error.message);
+            assert!(error.message.contains("E_V25_END_HOOK_NOT_READY"), "{source}\n{}", error.message);
+            if source.contains("(마무리)") {
+                assert!(error.message.contains("시작 움직씨 바로 안") && error.message.contains("맨 바깥"));
+            } else {
+                assert!(error.message.contains("`(마무리)할때`로 적습니다"));
+            }
             assert!(source[error.span.start..error.span.end].ends_with("할때"), "{source}");
         }
         for source in ["(시작)할때 { 1 보여주기. }.", "끝 := 3. (끝) 보여주기.", "마무리 := 3. (마무리) 보여주기.", "끝 := 3. (끝 > 2)이 될때 { 1 보여주기. }."] {
@@ -437,7 +464,6 @@ mod tests {
     fn forms_that_only_look_retired_still_parse() {
         for source in [
             "(ㄱ:바른수) 평균고르기:바른수:셈씨 := { 평균고르기 <- ㄱ. }. ((3) 평균고르기) 보여주기.",
-            "값 <- 1. { 값 < 3 }인 동안 { 값 <- 값 + 1. }.",
             "값 <- 1. (값 < 3)인 동안 { 값 <- 값 + 1. }.",
             "값 <- 1. (매마디)마다 { (값 > 0)이면 { 값 보여주기. }. }.",
             "\"{ 1 }하고\" 보여주기.",

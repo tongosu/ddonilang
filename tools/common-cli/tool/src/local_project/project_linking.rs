@@ -5,11 +5,14 @@
 // 시작 모듈은 checked get으로 확인하며 matches[0]은 len()!=1 단락 평가 뒤에만 읽는다.
 // 원래 raw source.files에서 머리를 찾는 별도 조회는 이 map 근거로 보장되지 않는다.
 // 보존한 legacy linker는 현재 호출이 없는 후보이며 새 기능/입구로 수용하지 않는다.
+use ddonirang_lang::lexer::lesson_words::JA;
 use super::*;
 use crate::ddn_runtime::first_lifecycle_hook;
 
 #[path = "embedded_gaji.rs"]
 mod embedded_gaji;
+#[path = "gaji_action.rs"]
+mod gaji_action;
 
 pub(super) fn prepare_logic_callable_authored_execution(source:VirtualProjectSource,syntax:ddonirang_lang::ddl::CheckedJ1Profile,
     context:Arc<ddonirang_lang::parser::RegisteredLogicCallableContext>,
@@ -442,14 +445,27 @@ fn connect_modules(
                         failure
                     })?,
             };
+            // Only siblings in this source may share a callable name here.
+            // A previous file, a schema or an unproven family still conflicts.
+            let mut local_callables = BTreeSet::new();
+            let mut admitted = None;
             for item in &program.items {
                 let TopLevelItem::SeedDef(seed) = item;
                 let setup=seed.body.as_ref().is_some_and(|body|seed.span==body.span&&body.stmts.iter().all(|s|matches!(s,Stmt::DeclBlock{..})));
                 if setup {continue;}
+                let ordinary = ddonirang_lang::is_v1_ordinary_callable(seed);
                 if !names.insert(seed.canonical_name.clone()) {
+                    if ordinary && local_callables.contains(&seed.canonical_name) {
+                        let pairs = admitted.get_or_insert_with(|| ddonirang_lang::validate_ordinary_callable_admission(&program));
+                        if pairs.as_ref().is_ok_and(|rows| {
+                            let mut family = rows.iter().filter(|row| row.effective_set == seed.canonical_name).peekable();
+                            family.peek().is_some() && family.all(|row| row.reason == "DISJOINT_NOMINAL_PARAMETER")
+                        }) { continue; }
+                    }
                     return Err(LocalProjectError::with_path("E_PROJECT_DEFINITION_DUPLICATE", path,
                         format!("모듈 {module}의 정의가 중복됩니다: {}", seed.canonical_name)));
                 }
+                if ordinary { local_callables.insert(seed.canonical_name.clone()); }
             }
             for statement in &program.root_stmts {
                 // RD-346~349: a sum schema is a Definition, not an executable
@@ -601,7 +617,7 @@ fn connect_modules(
         active: &mut BTreeSet<String>, done: &mut BTreeSet<String>, order: &mut Vec<String>) -> Result<(), LocalProjectError> {
         if done.contains(name) { return Ok(()); }
         if !active.insert(name.to_string()) {
-            return Err(LocalProjectError::new("E_IMPORT_CYCLE", format!("모듈 순환입니다: {name}")));
+            return Err(LocalProjectError::new("E_IMPORT_CYCLE", format!("모듬을 이어 불러오다가 다시 같은 모듬을 만났습니다. 쓰임을 확인하세요: {name}")));
         }
         let module = directives.get(name).ok_or_else(|| LocalProjectError::new("E_MODULE_MISSING", name))?;
         for import in &module.imports { visit_module(&import.source, directives, active, done, order)?; }
@@ -650,6 +666,7 @@ fn connect_modules(
             }
         }
     }
+    let connected = gaji_action::Connected::from_graph(&graph, &directives);
     let mut qualified_uses = BTreeMap::new();
     let mut protected_exports = BTreeMap::<String, BTreeSet<String>>::new();
     for module in &module_order {
@@ -669,41 +686,47 @@ fn connect_modules(
             for request in collect_alias_symbol_requests_selected(&texts[path], j1)? {
                 let Some(import) = imports.iter().find(|row| row.alias == request.alias) else { continue };
                 let exports = &directives[&import.source].exports;
-                let known = exports.iter().map(|row| row.external_name.clone()).collect::<HashSet<_>>();
-                let (start, end) = request.source_span.unwrap_or((0, request.symbol.len()));
-                // 부르는 꼴은 드러낸 이름에서 만들고, 처음 만든 정의의 제 꼴로 잇는다.
-                // 정의가 스스로 적은 줄기의 꼴은 이름을 바꾸지 않고 드러냈을 때만 보인다.
-                let form = |name: &str| ddonirang_lang::SeedDef::rd714_generated_forms(name).remove(0);
-                let called = (!known.contains(&request.symbol)).then(|| exports.iter().find(|row| {
-                    let (origin, internal) = export_origin(&import.source, &row.external_name);
-                    let forms = &forms_by_module[origin];
-                    forms.get(&form(internal)) == Some(internal) && (form(&row.external_name) == request.symbol
-                        || &row.external_name == internal && forms.get(&request.symbol) == Some(internal))
-                })).flatten();
-                let (stem, suffix) = if let Some(row) = called {
-                    (row.external_name.clone(), String::new())
-                } else {
-                    let (stem, call) = resolve_known_call_target(&request.symbol, &known, Span::new(start, end))
-                        .unwrap_or_else(|_| (request.symbol.clone(), request.symbol.clone()));
-                    let suffix = request.symbol.strip_prefix(&stem)
-                        .or_else(|| call.strip_prefix(&stem)).unwrap_or_default().to_string();
-                    (stem, suffix)
-                };
-                let export = exports.iter().find(|row| row.external_name == stem)
-                    .ok_or_else(|| LocalProjectError::with_path_span(
-                        "E_SYMBOL_NOT_EXPORTED", path, format!("공개하지 않은 이름입니다: {}.{}", request.alias, request.symbol),
-                        request.source_span.unwrap_or((0, 0)),
-                    ))?;
+                // A generated call form is useful for a hint, never for granting access.
+                let export = exports.iter().find(|row| row.external_name == request.symbol)
+                    .ok_or_else(|| {
+                        let hint = exports.iter().find(|row| {
+                            let (origin, internal) = export_origin(&import.source, &row.external_name);
+                            forms_by_module[origin].get(&request.symbol) == Some(internal)
+                                || ddonirang_lang::SeedDef::rd714_generated_forms(&row.external_name)
+                                    .contains(&request.symbol)
+                        }).map(|row| format!(" 이 이름으로 부르려면 드러냄에 `{}={}`를 적으세요.",
+                            request.symbol, row.internal_name)).unwrap_or_default();
+                        LocalProjectError::with_path_span(
+                            "E_SYMBOL_NOT_EXPORTED", path,
+                            format!("공개하지 않은 이름입니다: {}.{}.{}", request.alias, request.symbol, hint),
+                            request.source_span.unwrap_or((0, 0)),
+                        )
+                    })?;
                 let (origin, internal_name) = export_origin(&import.source, &export.external_name);
-                let surface = if called.is_some() { form(internal_name) } else { format!("{internal_name}{suffix}") };
-                if !suffix.is_empty() && forms_by_module[origin].get(&surface) != Some(internal_name)
-                    && forms_by_module[origin].get(&form(internal_name)) == Some(internal_name) {
+                if let Some(span) = request.write_span.filter(|_| origin != module) {
                     return Err(LocalProjectError::with_path_span(
-                        "E_REGISTERED_FORM_REQUIRED", path,
-                        format!("{}.{} 대신 {}.{}를 쓰세요", request.alias, request.symbol, request.alias, form(&stem)),
-                        (start, end),
+                        "E_PROJECT_FOREIGN_WORLD_WRITE", path,
+                        format!("다른 모듬의 `{}.{}` 값은 여기서 바꿀 수 없습니다. 값을 만든 모듬의 움직씨에서 바꾸세요.",
+                            request.alias, request.symbol),
+                        span,
                     ));
                 }
+                // Check the original owner before flattening or evaluating symbol values.
+                // A re-export cannot confer the intermediary's identity on the callable.
+                if connected.multiple() && graph.gaji_aliases.contains_key(origin)
+                    && graph.module_sources[origin].iter().filter_map(|path| programs.get(path))
+                        .flat_map(|program| program.items.iter()).any(|item| {
+                            let TopLevelItem::SeedDef(seed) = item;
+                            seed.canonical_name == *internal_name
+                                && seed.seed_kind == ddonirang_lang::SeedKind::Umjikssi
+                        })
+                {
+                    connected.check_call(module, origin, internal_name).map_err(|error| {
+                        LocalProjectError::with_path_span(error.code, path, error.message,
+                            request.source_span.unwrap_or((0, 0)))
+                    })?;
+                }
+                let surface = internal_name.clone();
                 // The qualified use already selected an exported definition.
                 // Keep the authored local name; only the provider's executable
                 // address needs protection from capture in the flat program.
@@ -841,7 +864,7 @@ fn connect_modules(
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut resolved_symbols = Vec::new();
-    let mut source_text = if j1.is_some(){"#!日本語\n".to_string()}else{String::new()};
+    let mut source_text = if j1.is_some(){format!("{}\n", JA.header)}else{String::new()};
     let mut source_map = Vec::new();
     for module in &module_order {
         let paths = &graph.module_sources[module];
@@ -1108,6 +1131,7 @@ pub(super) fn build_legacy_linked_project_with_options(
                 .iter_mut()
                 .find(|item| item.alias == request.alias && item.symbol == request.symbol)
             {
+                existing.write_span = existing.write_span.or(request.write_span);
                 if existing.source_span.is_none() {
                     existing.source_span = request.source_span;
                 }
@@ -1130,6 +1154,14 @@ pub(super) fn build_legacy_linked_project_with_options(
                     format!("알 수 없는 쓰임 alias입니다: {}", request.alias),
                 )
             })?;
+        if let Some(span) = request.write_span {
+            return Err(LocalProjectError::with_path_span(
+                "E_PROJECT_FOREIGN_WORLD_WRITE", &entry_path,
+                format!("다른 모듬의 `{}.{}` 값은 여기서 바꿀 수 없습니다. 값을 만든 모듬의 움직씨에서 바꾸세요.",
+                    request.alias, request.symbol),
+                span,
+            ));
+        }
         let (resolved, rewritten_symbol) = resolve_imported_symbol_surface(
             &modules,
             &import.resolved_path,

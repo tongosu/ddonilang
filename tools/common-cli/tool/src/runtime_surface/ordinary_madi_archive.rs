@@ -146,7 +146,7 @@ pub fn run_ordinary_native_archive(
     let request = hash.finalize().into();
     let reopened = reopen.map(|archive| {
         let mut plain = crate::snapshot_v2_durable_transaction::native::transform_ordinary_madi_archive(archive, false, &request)
-            .map_err(|cause| format!("E_WORK_SLICE_ARCHIVE_PACKET: 보호한 실행조각을 열 수 없습니다 ({cause:?})"))?;
+            .map_err(|cause| format!("E_WORK_SLICE_ARCHIVE_PACKET: 보호한 실행조각을 열 수 없습니다 ({cause})"))?;
         let parsed = (|| {
             let (index, body) = plain.split_first_chunk::<8>().ok_or("E_WORK_SLICE_ARCHIVE_PACKET: 마디 번호가 없습니다")?;
             let (tag, packet) = body.split_first().ok_or("E_WORK_SLICE_ARCHIVE_PACKET: 실행조각 종류가 없습니다")?;
@@ -167,7 +167,7 @@ pub fn run_ordinary_native_archive(
         plain.push(if paused.kind == MadiPacketKind::OrdinaryBoundary { 1 } else { 0 });
         plain.extend_from_slice(&paused.packet);
         let archive = crate::snapshot_v2_durable_transaction::native::transform_ordinary_madi_archive(&plain, true, &request)
-            .map_err(|cause| format!("E_WORK_SLICE_ARCHIVE_PACKET: 실행조각을 보호할 수 없습니다 ({cause:?})"));
+            .map_err(|cause| format!("E_WORK_SLICE_ARCHIVE_PACKET: 실행조각을 보호할 수 없습니다 ({cause})"));
         plain.fill(0);
         return Ok(NativeOrdinaryArchiveProgress::Paused { report: paused.report, archive: archive? });
     }

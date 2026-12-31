@@ -3162,11 +3162,19 @@ fn collect_expr_references(node: &ModelExprNode, references: &mut Vec<String>) {
     }
 }
 
+fn model_source_unit(unit: &str) -> String {
+    let spelling = match unit.split_once('/') {
+        Some((top, bottom)) if bottom.contains('/') => format!("{top}/({})", bottom.replace('/', "*")),
+        _ => unit.to_owned(),
+    };
+    ddonirang_core::units::unit_for_display(&spelling)
+}
+
 fn canonical_expr_node(node: &ModelExprNode) -> String {
     match node {
         ModelExprNode::Number { surface, unit, .. } => unit
             .as_ref()
-            .map(|unit| format!("{surface}@{unit}"))
+            .map(|unit| format!("{surface}@{}", model_source_unit(unit)))
             .unwrap_or_else(|| surface.clone()),
         ModelExprNode::String(value) => format!("\"{value}\""),
         ModelExprNode::Atom(value) => format!("#{value}"),
@@ -3354,45 +3362,114 @@ impl<'a> ModelExprNodeParser<'a> {
         let at = self.pos;
         self.pos += 1;
         let unit_start = self.pos;
-        if !self.consume_unit_factor() {
-            let span = self.tokens[at].span;
-            return Err(error(
-                "E_MODEL_UNIT_INVALID_CANDIDATE",
-                "'@' 뒤에 단위가 필요합니다",
-                span.start,
-                span.end,
-            ));
-        }
-        loop {
-            let Some(Token {
-                kind: TokenKind::Operator(operator),
-                ..
-            }) = self.tokens.get(self.pos)
-            else {
-                break;
-            };
-            // `6@m / s` divides by the value `s`; only `6@m/s` is one unit.
-            if (operator != "*" && operator != "/") || !self.operator_is_attached() {
-                break;
+        let grouped = self.consume_unit_group();
+        if !grouped {
+            let reciprocal = matches!(self.tokens.get(self.pos).map(|t| &t.kind),
+                Some(TokenKind::Number(n)) if n == "1");
+            if reciprocal {
+                self.pos += 1;
+            } else if !self.consume_unit_factor() {
+                return Err(self.unit_error(at, "'@' 뒤에 단위가 필요합니다"));
             }
-            let operator_pos = self.pos;
-            self.pos += 1;
-            if !self.consume_unit_factor() {
-                self.pos = operator_pos;
-                break;
+            let slash = self.pos;
+            if self.attached_slash() {
+                self.pos += 1;
+                if !self.consume_unit_factor() && !self.consume_unit_group() {
+                    self.pos = slash;
+                }
+            }
+            if reciprocal && self.pos == slash {
+                return Err(self.unit_error(at, "역수 단위는 1/s처럼 적으세요"));
             }
         }
-        let unit = compact_tokens(&self.tokens[unit_start..self.pos]);
-        let dimension = parse_unit_dimension(&unit).map_err(|message| {
-            let span = span_of(&self.tokens[at..self.pos]);
-            error(
-                "E_MODEL_UNIT_INVALID_CANDIDATE",
-                message,
-                span.start,
-                span.end,
-            )
-        })?;
+        let written = compact_tokens(&self.tokens[unit_start..self.pos]);
+        let surface = if grouped { &written[1..written.len()-1] } else { &written };
+        if let Some(message) = self.unit_operator_hint(at, surface) {
+            return Err(self.unit_error(at, message));
+        }
+        // Validate the written denominator before translating to the model's
+        // left-to-right division chain. Storage spelling is not source syntax.
+        let expected = ddonirang_core::units::unit_literal_dim(surface)
+            .ok_or_else(|| self.unit_error(at, "단위 곱은 @(kg*m/s^2), 여러 분모는 @m^3/(kg*s^2)처럼 적으세요"))?;
+        let unit = match surface.split_once("/(") {
+            Some((top, bottom)) => {
+                let factors = bottom.strip_suffix(')').filter(|s| !s.contains('/'))
+                    .ok_or_else(|| self.unit_error(at, "분모의 단위는 (s*s)처럼 묶으세요"))?;
+                format!("{top}/{}", factors.replace('*', "/"))
+            }
+            None => surface.to_owned(),
+        };
+        let dimension = parse_unit_dimension(&unit).map_err(|m| self.unit_error(at, m))?;
+        if dimension != expected {
+            return Err(self.unit_error(at, "모형 단위의 차원이 원문과 다릅니다"));
+        }
         Ok((Some(unit), dimension))
+    }
+
+    fn unit_error(&self, at: usize, message: impl Into<String>) -> ModelParseError {
+        let span = span_of(&self.tokens[at..self.pos]);
+        error("E_MODEL_UNIT_INVALID_CANDIDATE", message, span.start, span.end)
+    }
+
+    fn attached_slash(&self) -> bool {
+        matches!(self.tokens.get(self.pos).map(|t| &t.kind),
+            Some(TokenKind::Operator(op)) if op == "/") && self.operator_is_attached()
+    }
+
+    fn consume_unit_group(&mut self) -> bool {
+        if !matches!(self.tokens.get(self.pos).map(|t| &t.kind), Some(TokenKind::LParen)) {
+            return false;
+        }
+        let Some(close) = matching_close(self.tokens, self.pos, TokenKind::LParen, TokenKind::RParen) else {
+            return false;
+        };
+        let group = &self.tokens[self.pos..=close];
+        if group.windows(2).any(|w| w[0].span.end != w[1].span.start)
+            || !matches!(group.get(1).map(|t| &t.kind), Some(TokenKind::Ident(_) | TokenKind::Number(_))) {
+            return false;
+        }
+        self.pos = close + 1;
+        true
+    }
+
+    fn unit_operator_hint(&self, at: usize, unit: &str) -> Option<String> {
+        let op = self.tokens.get(self.pos)?;
+        let TokenKind::Operator(symbol) = &op.kind else { return None };
+        if !matches!(symbol.as_str(), "*" | "/") {
+            return None;
+        }
+        let start = self.pos + 1;
+        let next = self.tokens.get(start)?;
+        if self.tokens[self.pos - 1].span.end != op.span.start && op.span.end != next.span.start {
+            return None;
+        }
+        let mut end = start + 1;
+        if next.kind == TokenKind::LParen {
+            if let Some(close) = matching_close(self.tokens, start, TokenKind::LParen, TokenKind::RParen) {
+                end = close + 1;
+            }
+        } else {
+            while let Some(token) = self.tokens.get(end) {
+                if token.span.start != self.tokens[end - 1].span.end ||
+                    !matches!(&token.kind, TokenKind::Operator(s) if matches!(s.as_str(), "^" | "/" | "*")) {
+                    break;
+                }
+                let Some(factor) = self.tokens.get(end + 1) else { break };
+                if token.span.end != factor.span.start ||
+                    !matches!(factor.kind, TokenKind::Number(_) | TokenKind::Ident(_)) {
+                    break;
+                }
+                end += 2;
+            }
+        }
+        let lhs = compact_tokens(&self.tokens[at - 1..self.pos]);
+        let rhs = compact_tokens(&self.tokens[start..end]);
+        let mut hint = format!("단위 뒤 연산자는 양쪽을 띄우세요. 계산은 {lhs} {symbol} {rhs}");
+        let combined = format!("{unit}{symbol}{rhs}");
+        if ddonirang_core::units::unit_literal_dim(&combined).is_some() {
+            hint.push_str(&format!(", 단위는 {}@({combined})", self.tokens[at - 1].raw));
+        }
+        Some(hint)
     }
 
     fn consume_unit_factor(&mut self) -> bool {
@@ -4279,7 +4356,7 @@ fn parse_unit_dimension(surface: &str) -> Result<UnitDim, String> {
         return Ok(UnitDim::NONE);
     }
     let chars: Vec<char> = surface.chars().collect();
-    let mut index = 0usize;
+    let mut index = usize::from(surface.starts_with("1/"));
     let mut result = UnitDim::NONE;
     let mut divide = false;
     while index < chars.len() {
@@ -5410,6 +5487,31 @@ mod tests {
             assert_eq!(rejected.candidate_code, "E_MODEL_UNIT_INVALID_CANDIDATE");
             assert_eq!(rejected.message, "단위 지수 범위를 벗어났습니다");
             assert!(rejected.span.start < rejected.span.end);
+        }
+    }
+
+    #[test]
+    fn model_units_round_trip_and_distinguish_arithmetic() {
+        fn parse(text: &str) -> Result<Option<ModelExprNode>, ModelParseError> {
+            let tokens = Lexer::new(text).tokenize()?;
+            ModelExprNodeParser::new(&tokens[..tokens.len()-1], None).parse()
+        }
+        for text in ["6@(kg*m/s^2)", "8@(kg*m^2/(s^2*K*mol))", "6@m^3/(kg*s^2)", "1@cm/(s*s)", "1@1/s"] {
+            let node = parse(text).unwrap().unwrap();
+            let printed = canonical_expr_node(&node);
+            assert_eq!(printed, text);
+            assert_eq!(canonical_expr_node(&parse(&printed).unwrap().unwrap()), text);
+        }
+        for text in ["6@m / s", "(6@m/s)*3", "6@m+1@m"] {
+            assert!(parse(text).unwrap().is_some(), "{text}");
+        }
+        for text in ["6@(m^3/kg*s^2)", "2@kg*g", "2@m*3", "10@m /s", "10@m/ s",
+                     "10@m/(2@s)", "6@(m*s)*3", "10@m/시간", "10@m/2"] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+        for (text, suggestion) in [("2@kg*g", "2@(kg*g)"), ("5@kg*m/s^2", "5@(kg*m/s^2)"),
+                                   ("6@(kg*m)/s^2", "6@(kg*m/s^2)"), ("2@m*(1 + 2)", "2@m * (1+2)")] {
+            assert!(parse(text).err().unwrap().message.contains(suggestion), "{text}");
         }
     }
 

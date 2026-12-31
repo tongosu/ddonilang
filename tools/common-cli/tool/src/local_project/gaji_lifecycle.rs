@@ -477,7 +477,7 @@ pub(super) fn v25_installed_gaji_aliases(
         let prefix = format!("vendor/{id}");
         let metadata = format!("{prefix}/artifact.detjson");
         let raw = texts.get(&metadata).ok_or_else(|| LocalProjectError::with_path(
-            "E_GAJI_ARTIFACT_SOURCE_MISSING", &metadata, "설치한 가지의 고정 artifact 자료가 없습니다"))?;
+            "E_GAJI_ARTIFACT_SOURCE_MISSING", &metadata, "설치한 가지의 자료표 artifact.detjson이 없습니다. 잠근 판의 가지 폴더를 복원해 주세요."))?;
         let artifact: LocalGajiArtifact = serde_json::from_str(raw).map_err(|error|
             LocalProjectError::with_path("E_GAJI_ARTIFACT_JSON", &metadata, error.to_string()))?;
         if artifact.gaji_id != id || v25_single_gaji_head(&prefix, &artifact)? != *head
@@ -489,13 +489,13 @@ pub(super) fn v25_installed_gaji_aliases(
             let path = format!("{prefix}/{}", file.path);
             if texts.get(&path) != Some(&file.utf8_text) {
                 return Err(LocalProjectError::with_path("E_GAJI_ARTIFACT_FILE_HASH", &path,
-                    "설치 원문이 고정 artifact와 다릅니다. 명시 갱신 또는 원본 복원이 필요합니다"));
+                    "가지 파일이 설치할 때의 자료표와 다릅니다. 잠근 판의 가지 폴더를 복원하거나 새 판을 직접 선택해 주세요."));
             }
         }
         let manifest = load_gaji_manifest_for_path(&prefix, texts)?;
         if manifest.id != artifact.gaji_id || manifest.version != artifact.version {
             return Err(LocalProjectError::with_path("E_GAJI_VERSION_INVALID", &metadata,
-                "가지 manifest와 고정 artifact의 정체·판본이 다릅니다"));
+                "gaji.toml과 artifact.detjson에 적힌 가지 이름이나 판본이 다릅니다. 같은 판의 파일을 함께 복원해 주세요."));
         }
         aliases.insert(alias.clone(), prefix);
     }
@@ -929,7 +929,7 @@ pub fn verify_local_gaji_artifact(artifact: &LocalGajiArtifact) -> Result<(), Lo
         return Err(LocalProjectError::with_path(
             "E_GAJI_VERSION_INVALID",
             &manifest.path,
-            "가지 manifest와 고정 artifact의 정체·판본이 다릅니다",
+            "gaji.toml과 artifact.detjson에 적힌 가지 이름이나 판본이 다릅니다. 같은 판의 파일을 함께 복원해 주세요.",
         ));
     }
     if artifact.provenance.extraction_modules.is_empty() {

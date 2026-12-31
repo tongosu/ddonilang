@@ -260,6 +260,15 @@ export class DdnWasmVmClient {
     return this.vm.get_state_hash();
   }
 
+  // The regular screen projection deliberately omits the full history.
+  getReplayFrame(index) {
+    const state = JSON.parse(this.vm.get_state_json());
+    const frame = state.state?.snapshot_v2?.public_observation_frames?.[index];
+    if (!Number.isSafeInteger(index) || index < 0 || frame?.committed_madi !== index
+        || !Array.isArray(frame.public_observations)) throw new Error("E_REPLAY_FRAME_UNAVAILABLE");
+    return {frame, texts: state.output_display?.texts ?? state.output_log_texts};
+  }
+
   getStateParsed() {
     const state = parseStateJson(this.vm.get_state_json());
     return this.attachDerived(state, false);
@@ -285,7 +294,13 @@ export class DdnWasmVmClient {
       typeof this.vm.get_human_output_display_json === "function"
         ? JSON.parse(this.vm.get_human_output_display_json()) : null
     );
-    const framedState = presentation ? { ...state, human_output_display: presentation } : state;
+    let framedState = presentation ? { ...state, human_output_display: presentation } : state;
+    if (advance && typeof this.vm.get_promise_alerts_json === "function") {
+      const alerts = JSON.parse(this.vm.get_promise_alerts_json());
+      if (Array.isArray(alerts) && alerts.length) {
+        framedState = { ...framedState, promise_alerts: alerts.filter(text => typeof text === "string" && text.trim()) };
+      }
+    }
     const now = nowMs();
     const tickTime = this.lastStepMs === null ? 0 : Math.max(0, now - this.lastStepMs);
     if (advance) {

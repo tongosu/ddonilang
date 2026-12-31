@@ -1,3 +1,4 @@
+import {roleResult} from "./role_evidence.mjs";
 import {STARTER_PATH,STARTER_TAG,canUseCourseEngine, canUseCourseSession} from "./course_engine_profile.mjs";
 import { createNativeExecutionBranch } from "./native_execution_branch.js";
 import {createWasmLoader} from '../wasm_runtime_loader.js';
@@ -75,8 +76,8 @@ class RuntimeSessionV1 {
     return this.#adapterSession.reset(options);
   }
 
-  getStateJson() {
-    return this.#adapterSession.getStateJson();
+  getStateJson(options) {
+    return this.#adapterSession.getStateJson(options);
   }
 
   exportSavedProjectArtifact(parentHex, revisionHex) {
@@ -132,7 +133,7 @@ export class WasmRuntimeAdapter {
 
   createNativeBranchSession(options) { return createNativeExecutionBranch(options); }
 
-  async createLogicalSession({ sourceText, bindingJson, authoredProjectJson = null, savedCheckpoint = null }) {
+  async createLogicalSession({ sourceText, bindingJson, authoredProjectJson = null, savedCheckpoint = null, sourceProfileIdentity }) {
     if (typeof bindingJson !== "string" ||
         (authoredProjectJson === null ? typeof sourceText !== "string" : typeof authoredProjectJson !== "string")) {
       throw new Error("E_LOGICAL_INPUT_BINDING: 원문과 명시 입력 결속이 필요합니다.");
@@ -144,7 +145,7 @@ export class WasmRuntimeAdapter {
       "E_PROJECT_RUNTIME_LOGICAL: 논리 입력 저장 복원 실행기가 필요합니다.")(
         savedCheckpoint.artifact_text, new Uint8Array(savedCheckpoint.checkpoint_bytes),
         new Uint8Array(savedCheckpoint.parent_bytes), new Uint8Array(savedCheckpoint.revision_bytes), bindingJson) :
-      authoredProjectJson === null ? new Constructor(sourceText, bindingJson) :
+      authoredProjectJson === null ? new Constructor(sourceText, bindingJson, sourceProfileIdentity) :
       requireExport(Constructor, "from_authored_project", "E_PROJECT_RUNTIME_LOGICAL: 프로젝트 논리 실행기가 필요합니다.")(authoredProjectJson, bindingJson);
     if (typeof vm.view_json !== 'function') {
       vm.free();
@@ -177,11 +178,11 @@ export class WasmRuntimeAdapter {
     };
   }
 
-  async bindLogicalSource({ sourceText, bindingJson, authoredProjectJson = null }) {
+  async bindLogicalSource({ sourceText, bindingJson, authoredProjectJson = null, sourceProfileIdentity }) {
     const module = await this.ensureProjectModule();
     const Constructor = module.DdnLogicalInputVm;
     const bind = requireExport(Constructor, authoredProjectJson === null ? "bind_source_json" : "bind_authored_project_json", "E_LOGICAL_INPUT_BIND_SOURCE_UNSUPPORTED: 새 원문 결속 기능이 필요합니다.");
-    return bind(authoredProjectJson === null ? sourceText : authoredProjectJson, bindingJson);
+    return authoredProjectJson === null ? bind(sourceText, bindingJson, sourceProfileIdentity) : bind(authoredProjectJson, bindingJson);
   }
 
   async createManipulationSession({sourceText,bindingJson}) {
@@ -358,12 +359,20 @@ export class WasmRuntimeAdapter {
     paramOverrides = null,
     bogaeEntryName = "",
     authoredArtifactText = "",
+    includeExecutionRoles = false,
   }) {
     const ticks = Number(requestedTicks ?? 1);
     if (ticks === 0) {
       throw new Error("E_CLI_OPTION_VALUE_INVALID --마디수(--madi)=0: 양의 정수를 지정하세요");
     }
     const wasmModule = await this.ensureProjectModule();
+    if (includeExecutionRoles && requestedTicks === 1 && !authoredArtifactText &&
+        !bogaeEntryName && inputReceipts === null && paramOverrides === null &&
+        typeof wasmModule.wasm_run_roles_with_source_profile_json === "function") {
+      return roleResult(JSON.parse(String(wasmModule.wasm_run_roles_with_source_profile_json(
+        sourceText, String(sourcePath ?? "lesson.ddn"), 1, String(sourceProfileIdentity ?? "")
+      ))));
+    }
     if (authoredArtifactText) {
       const operation = requireExport(wasmModule, "wasm_run_summary_with_authored_bogae_json",
         "E_WASM_AUTHORED_BOGAE_API_MISSING: 저장된 보개 정체 해소 기능이 없습니다.");

@@ -124,6 +124,18 @@ export function normalizeWasmStatePayload(payload) {
   const viewHashRaw = obj.view_hash ?? nestedState.view_hash;
   const viewHash = viewHashRaw === null || viewHashRaw === undefined ? null : readString(viewHashRaw, "");
   const currentlineContext = obj.currentline_context ?? nestedState.currentline_context ?? null;
+  // Carry only presentation data. Never put the observation history into
+  // the normalized world or infer an initial seed from a later frame.
+  const first = snapshot.public_observation_frames?.[0];
+  const seed = first === undefined ? obj.first_rng_base_seed
+    : first?.committed_madi === 0 ? first.input_snapshot?.rng_base_seed : null;
+  const firstSeed = typeof seed === "string" && /^(0|[1-9]\d{0,19})$/u.test(seed)
+    && BigInt(seed) <= 0xffffffffffffffffn ? seed : null;
+  const cancelled = obj.cancelled_output_texts;
+  const cancelledTexts = Array.isArray(cancelled) && cancelled.length
+    && cancelled.every(group => Array.isArray(group) && group.length
+      && group.every(text => typeof text === "string"))
+    ? cancelled.map(group => [...group]) : null;
 
   return {
     // Keep wrapper/output contract stable for existing wasm packs.
@@ -131,8 +143,11 @@ export function normalizeWasmStatePayload(payload) {
     engine_schema: engineSchema,
     tick_id: tickId,
     state_hash: stateHash,
+    ...(obj.done === true ? { done: true } : {}),
     input,
     input_receipt: obj.input_receipt ?? nestedState.input_receipt ?? null,
+    ...(firstSeed !== null ? { first_rng_base_seed: firstSeed } : {}),
+    ...(cancelledTexts ? { cancelled_output_texts: cancelledTexts } : {}),
     // Pass through the actual Rust first-frame binding. Do not reconstruct it
     // from display data or substitute an independent invocation's state hash.
     ...(obj.temporary_committed_summary ? {

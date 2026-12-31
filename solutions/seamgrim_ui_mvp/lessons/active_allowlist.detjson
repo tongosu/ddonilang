@@ -1,0 +1,30 @@
+{
+  "schema": "seamgrim.active_lessons.allowlist.v1",
+  "mode": "reps_only",
+  "lesson_ids": [
+    "rep_econ_supply_demand_tax_v1",
+    "rep_math_function_line_v1",
+    "rep_phys_pendulum_wave1_v1",
+    "rep_phys_damped_oscillation_v1",
+    "rep_phys_projectile_xy_v1",
+    "rep_physics_velocity_history_v1",
+    "rep_cs_linear_search_timeline_v1",
+    "rep_science_phase_change_timeline_v1",
+    "rep_grid_game_state_drop_v1",
+    "rep_econ_growth_compound_v1",
+    "rep_ddonirang_vol2_filter_v1",
+    "rep_ddonirang_vol2_map_v1",
+    "rep_ddonirang_vol2_pipeline_v1",
+    "rep_ddonirang_vol4_event_dispatch_v1",
+    "rep_ddonirang_vol4_state_transition_v1",
+    "rep_ddonirang_vol4_resume_isolation_v1",
+    "rep_ddonirang_vol4_multi_signal_priority_v1",
+    "elem_math_number_line",
+    "elem_math_fraction_line",
+    "elem_math_rectangle_area",
+    "elem_science_daily_temperature",
+    "elem_econ_allowance_budget",
+    "elem_econ_store_stock",
+    "high_math_derivative"
+  ]
+}

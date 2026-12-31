@@ -48,6 +48,12 @@ article input{max-width:100%;width:100%}
 .book-single .verify input{width:140px}
 table{border-collapse:collapse;white-space:nowrap}th,td{padding:4px 10px;border-bottom:1px solid #d5d8d0}
 textarea{font:inherit;max-width:100%;width:100%}
+#in #o>span,#in .lines>span{display:block;min-height:30px}
+@media(max-width:600px){
+ #in{width:100%;min-width:0}
+ #in textarea,#in #o,article pre.book-source{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal}
+ #in #o{min-width:0}
+}
 @media(max-width:600px){header{gap:4px 8px}header h1{flex-basis:50%}header nav{width:auto}}
 @media(prefers-color-scheme:dark){
  body,body.책이다,body.책이다 #hd,body.책이다 #nb{background:Canvas;color:CanvasText;color-scheme:dark}

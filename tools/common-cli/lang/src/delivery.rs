@@ -923,6 +923,22 @@ impl<E> LogicalAsyncQueue<E> {
         self.draining = false;
     }
 
+    /// The place after the newest admitted envelope.
+    pub fn tail(&self) -> u64 {
+        self.next_logical_admission_ordinal
+    }
+
+    /// Takes back what was admitted after `tail`, for work that did not happen.
+    /// Envelopes already handed out stay handed out. A tail from before a drain
+    /// or a reopened pause can ask for more than is still here.
+    pub fn withdraw_after(&mut self, tail: u64) {
+        while self.next_logical_admission_ordinal > tail
+            && (self.waiting.pop_back().is_some() || self.pending.pop_back().is_some())
+        {
+            self.next_logical_admission_ordinal -= 1;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.pending.clear();
         self.waiting.clear();
@@ -1030,6 +1046,20 @@ impl<E> StagedDeliveryOutbox<E> {
 
     pub fn depth(&self) -> usize {
         self.frames.len()
+    }
+
+    /// The open frame and how much it holds.
+    pub fn mark(&self) -> (usize, usize) {
+        (self.frames.len(), self.frames.last().map_or(0, Vec::len))
+    }
+
+    /// Takes back what the marked frame got after the mark.
+    pub fn withdraw_after(&mut self, (depth, staged): (usize, usize)) {
+        if self.frames.len() == depth {
+            if let Some(frame) = self.frames.last_mut() {
+                frame.truncate(staged);
+            }
+        }
     }
 }
 
@@ -1392,6 +1422,44 @@ mod tests {
         outbox.abort_frame();
         outbox.stage(3);
         assert_eq!(outbox.commit_frame(), vec![1, 2, 3]);
+        assert_eq!(outbox.depth(), 0);
+    }
+
+    #[test]
+    fn withdrawn_messages_leave_only_what_came_before() {
+        let mut queue = LogicalAsyncQueue::with_capacity(2);
+        let send = |queue: &mut LogicalAsyncQueue<i32>, value| {
+            queue.enqueue_or_wait("async", "op", value);
+        };
+        send(&mut queue, 1);
+        let kept = queue.tail();
+        for _ in 0..2 {
+            // The second round proves that an older tail can be used again.
+            for value in [2, 3, 4] { send(&mut queue, value); }
+            assert_eq!((queue.len(), queue.waiting_len()), (2, 2));
+            queue.withdraw_after(kept);
+            assert_eq!((queue.len(), queue.waiting_len()), (1, 0));
+        }
+        assert_eq!(queue.pop_front(), Some(1));
+        // What was handed out cannot be taken back, and later sends still can.
+        queue.withdraw_after(0);
+        send(&mut queue, 5);
+        queue.withdraw_after(kept);
+        assert!(queue.is_empty());
+        // A place saved by another run may lie ahead of this queue.
+        queue.withdraw_after(u64::MAX);
+        assert!(queue.is_empty());
+
+        let mut outbox = StagedDeliveryOutbox::default();
+        let outside = outbox.mark();
+        outbox.begin_frame();
+        outbox.stage(1);
+        let inside = outbox.mark();
+        outbox.stage(2);
+        outbox.withdraw_after(inside);
+        outbox.withdraw_after(outside);
+        assert_eq!(outbox.commit_frame(), vec![1]);
+        outbox.withdraw_after(outside);
         assert_eq!(outbox.depth(), 0);
     }
 }

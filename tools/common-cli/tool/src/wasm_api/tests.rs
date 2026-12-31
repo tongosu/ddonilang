@@ -165,6 +165,89 @@
     }
 
     #[test]
+    fn rejected_second_web_artifact_restores_the_first_display_and_allows_retry() {
+        use crate::work_cost::StandardResourceLimitsV1;
+        let source = r#"채비 { 차례:바른수 := 0. }.
+            (매마디)마다 {
+                차례 <- 차례 + 1.
+                (차례: 차례) 내보임.
+                1 보여주기. 10 보여주기.
+            }."#;
+        let fresh = || {
+            let mut vm = DdnWasmVm::new("1 보여주기.").unwrap();
+            vm.update_logic_with_source_profile(source, "v1-core-v25", None).unwrap();
+            vm
+        };
+        let step = |vm: &mut DdnWasmVm| {
+            let input = vm.ordinary_input_snapshot();
+            let prepared = vm.runner.prepare_update_for_host(
+                vm.world.world(), &input, &vm.defaults, &vm.param_overrides,
+            ).unwrap();
+            vm.finish_ordinary_step(input, prepared, None, false)
+        };
+        let mut reference = fresh();
+        step(&mut reference).unwrap();
+        let second = step(&mut reference).unwrap();
+        let mut vm = fresh();
+        step(&mut vm).unwrap();
+        let before = vm.display_outputs.clone();
+        assert_eq!(before.len(), 2);
+        let hash = vm.world.world().state_hash();
+        let frames = vm.public_observation_frames.clone();
+        let trace = vm.public_observation_trace.clone();
+        let trace_hash = vm.public_observation_trace_hash.clone();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["committed_madi"], 0);
+        assert_eq!(frames[0]["public_observations"].as_array().unwrap().len(), 1);
+        assert_eq!(trace["samples"][0]["cells"][0]["value_text"], "1");
+        assert_eq!(trace_hash, crate::deterministic_debug::public_observation_trace_hash(&trace));
+        assert_eq!(frames, [reference.public_observation_frames[0].clone()]);
+        let tick = vm.tick_id;
+        // Apply the real response-byte limit only to the rejected candidate.
+        let limits = StandardResourceLimitsV1 { result_artifact_bytes: 1, ..StandardResourceLimitsV1::CANDIDATE };
+        let program = DdnProgram::from_v25_source(source, &vm.source_path).unwrap();
+        let limited = DdnRunner::new(program, "매마디").with_bogae_activation().with_standard_resource_limits(limits);
+        let committed = std::mem::replace(&mut vm.runner, limited);
+        let error = step(&mut vm).unwrap_err();
+        assert!(error.contains("result_artifact_bytes"), "{error}");
+        assert_eq!(vm.display_outputs, before);
+        assert_eq!(vm.world.world().state_hash(), hash);
+        assert_eq!(vm.public_observation_frames, frames);
+        assert_eq!(vm.public_observation_trace, trace);
+        assert_eq!(vm.public_observation_trace_hash, trace_hash);
+        assert_eq!(vm.tick_id, tick);
+        vm.runner = committed;
+        let retry = step(&mut vm).unwrap();
+        assert_eq!(vm.display_outputs, reference.display_outputs);
+        assert_eq!(vm.display_outputs.len(), 4);
+        assert_eq!(vm.world.world().state_hash(), reference.world.world().state_hash());
+        assert_eq!(vm.public_observation_frames, reference.public_observation_frames);
+        assert_eq!(vm.public_observation_frames.len(), 2);
+        assert_eq!(vm.public_observation_frames[0], frames[0]);
+        assert_eq!(vm.public_observation_frames[1]["committed_madi"], 1);
+        assert_eq!(vm.public_observation_frames[1]["public_observations"].as_array().unwrap().len(), 1);
+        assert_eq!(vm.public_observation_trace, reference.public_observation_trace);
+        let samples = vm.public_observation_trace["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0]["cells"][0]["value_text"], "1");
+        assert_eq!(samples[1]["cells"][0]["value_text"], "2");
+        assert_eq!(vm.public_observation_trace_hash, reference.public_observation_trace_hash);
+        assert_eq!(vm.public_observation_trace_hash,
+            crate::deterministic_debug::public_observation_trace_hash(&vm.public_observation_trace));
+        assert_ne!(vm.public_observation_trace_hash, trace_hash);
+        let expected: serde_json::Value = serde_json::from_str(&second).unwrap();
+        let actual: serde_json::Value = serde_json::from_str(&retry).unwrap();
+        let history = &actual["state"]["snapshot_v2"]["public_observation_frames"];
+        assert_eq!(history.as_array().unwrap(), &vm.public_observation_frames);
+        assert_eq!(history, &expected["state"]["snapshot_v2"]["public_observation_frames"]);
+        assert_eq!(actual["public_observation_trace"], vm.public_observation_trace);
+        assert_eq!(actual["public_observation_trace_hash"], vm.public_observation_trace_hash);
+        assert_eq!(actual["public_observation_trace_hash"], expected["public_observation_trace_hash"]);
+        assert_eq!(actual["output_display"], expected["output_display"]);
+        assert_eq!(actual["patch"], expected["patch"]);
+    }
+
+    #[test]
     fn wasm_vm_profile_update_replaces_inert_bootstrap_with_v25_source() {
         let source = "매마디:움직씨 := {\n    값:수 := 1.\n    값 <- 2.\n    값 보여주기.\n}\n";
         let mut vm = DdnWasmVm::new("1 보여주기.").expect("inert bootstrap VM");
@@ -1343,6 +1426,21 @@ a.기준점 <- b.꼭짓점.
     }
 
     #[test]
+    fn inactive_debug_record_round_trips_only_for_the_committed_state() {
+        let expected = super::inactive_debug_evidence(0, "world");
+        let mut payload = json!({"debug_pause":expected, "state":{"debug_pause":expected}});
+        let restore = |data: &JsonValue, tick, hash| super::restored_inactive_debug_evidence(data, tick, hash);
+        assert_eq!(restore(&payload, 1, "world"), expected);
+        let empty = json!({"triggered": false, "reasons": []});
+        assert_eq!(restore(&payload, 0, "world"), empty);
+        assert_eq!(restore(&payload, 1, "other"), empty);
+        payload["state"]["debug_pause"]["triggered"] = json!(true);
+        assert_eq!(restore(&payload, 1, "world"), empty);
+        payload["debug_pause"]["triggered"] = json!(true);
+        assert_eq!(restore(&payload, 1, "world"), empty);
+    }
+
+    #[test]
     fn restore_hash_diags_detect_mismatch_codes() {
         let payload = json!({
             "state_hash": "blake3:expected-state",
@@ -1598,6 +1696,69 @@ a.기준점 <- b.꼭짓점.
                 ),
             },
         })
+    }
+
+    #[test]
+    fn ordinary_restore_rebuilds_points_before_any_new_madi() {
+        let text = r#"채비 { 날 := 0. 물 := 5. }.
+            (매마디)마다 {
+                날 <- 날 + 1. 물 <- 5.
+                (순번:날, 세로값:물) 내보임.
+                물 <- 3. 물 보여주기.
+            }.
+            그림 := (가로=관찰.순번, 세로=관찰.세로값) 표준보기.흩어진점."#;
+        let fresh = || {
+            let mut vm = DdnWasmVm::new("1 보여주기.").unwrap();
+            vm.update_logic_with_source_profile(text, "v1-core-v25", None).unwrap();
+            vm
+        };
+        let mut original = fresh();
+        let mut expected = None;
+        let mut expected_links = None;
+        for tick in 0..2 {
+            let input = original.ordinary_input_snapshot();
+            let output = original.runner.run_update_with_param_overrides(
+                original.world.world(), &input, &original.defaults, &original.param_overrides,
+            ).unwrap();
+            original.world.apply_patch(&output.patch, tick, &mut ddonirang_core::signals::VecSignalSink::default());
+            original.public_observation_frames.push(json!({
+                "committed_madi": tick,
+                "state_hash": current_state_hash(&original.world, &original.view_prefixes),
+                "input_snapshot": serialize_input_snapshot(&input, Some(original.rng_seed)),
+                "input_snapshot_sha256": crate::input_receipt::snapshot_sha256(&input),
+                "public_observations": public_observation_events_json(&output.public_observations).unwrap(),
+            }));
+            original.tick_id += 1;
+            let (projection, links) = crate::bogae_time::resolve_typed_result_tables_with_point_links(
+                output.bogae_projection.as_ref().unwrap(), &original.public_observation_frames,
+                &format!("sha256:{}", original.source_bytes_sha256),
+                &format!("sha256:{}", original.canonical_ddn_sha256), &output.table_selections, None,
+            ).unwrap();
+            expected = Some(projection);
+            expected_links = links;
+        }
+        let expected = expected.unwrap();
+        let artifact = &expected["candidates"][0]["artifact"];
+        assert_eq!(artifact["resolved_madi"], 1);
+        let elements = artifact["view"]["elements"].as_array().unwrap();
+        assert_eq!(elements.iter().filter(|row| row["kind"] == "circle").count(), 2);
+        assert!(elements.iter().any(|row| row["kind"] == "text"));
+        let payload = original.current_state_json_owner();
+        let reopened = fresh();
+        let stage = || stage_wasm_state_restore(&payload, &reopened.source_path,
+            &reopened.source_bytes_sha256, &reopened.canonical_ddn_sha256).unwrap();
+        let mut staged = stage();
+        let (timeline, links) = reopened.restore_ordinary_table_views(&mut staged).unwrap();
+        assert!(timeline.is_some());
+        assert_eq!(staged.tick_id, 2);
+        assert_eq!(staged.world.world().state_hash(), original.world.world().state_hash());
+        assert_eq!(&**staged.bogae_projection.as_ref().unwrap(), &expected);
+        assert_eq!(links, expected_links);
+        assert_eq!(reopened.tick_id, 0);
+        let mut bad = stage();
+        bad.public_observation_frames.value_mut()[0]["input_snapshot_sha256"] = json!("wrong");
+        assert!(reopened.restore_ordinary_table_views(&mut bad).is_err());
+        assert_eq!(reopened.tick_id, 0);
     }
 
     #[test]

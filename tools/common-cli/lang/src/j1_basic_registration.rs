@@ -1,4 +1,5 @@
 //! Collision-checked J1 basic callable surfaces for the selected trial profile.
+use crate::lexer::lesson_words::{JA, KO};
 use crate::stdlib::{bh_trial_registration, canonicalize_stdlib_alias, minimal_stdlib_sigs, vc17};
 
 /// Trial J1 basic-module registration. Each row retains the original builtin
@@ -11,6 +12,7 @@ pub(crate) struct J1BasicCallable {
 }
 
 const J1_BASIC_CALLABLES: &[J1BasicCallable] = &[
+    J1BasicCallable { surface: JA.key_held, original: KO.key_held, pins: &[("キー", "키")], result: "참거짓" },
     // Astra R2 B4–B6, B21–B23: first non-overlapping text stage.
     J1BasicCallable { surface: "大文字にする", original: "대문자로바꾸기", pins: &[("文字列", "글")], result: "글" },
     J1BasicCallable { surface: "小文字にする", original: "소문자로바꾸기", pins: &[("文字列", "글")], result: "글" },
@@ -61,6 +63,14 @@ const J1_BASIC_CALLABLES: &[J1BasicCallable] = &[
     J1BasicCallable { surface: "標準.範囲", original: "표준.범위", pins: &[("開始", "시작"), ("終了", "끝"), ("終端を含む", "끝포함")], result: "(수)차림" },
     J1BasicCallable { surface: "マップ.値", original: "짝맞춤.값", pins: &[("マップ", "짝맞춤"), ("キー", "열쇠")], result: "값?" },
     J1BasicCallable { surface: "マップ.値を替えたマップ", original: "짝맞춤.바꾼값", pins: &[("マップ", "짝맞춤"), ("キー", "열쇠"), ("値", "값")], result: "(K, V)짝맞춤" },
+    // Scene stage: existing typed scene constructors only. Optional trailing
+    // time pins are admitted by `j1_basic_has_optional_tail`.
+    J1BasicCallable { surface: "押したキー", original: "누른키들", pins: &[], result: "(글)차림" },
+    J1BasicCallable { surface: "標準場面.円", original: "표준장면.원", pins: &[("中心", "중심"), ("半径", "반지름")], result: "장면요소값" },
+    J1BasicCallable { surface: "標準場面.平面", original: "표준장면.평면", pins: &[("要素", "요소들"), ("横範囲", "가로범위"), ("縦範囲", "세로범위")], result: "장면값" },
+    J1BasicCallable { surface: "標準ビュー.場面", original: "표준보기.장면", pins: &[("場面", "장면"), ("時間", "시간")], result: "보기값" },
+    J1BasicCallable { surface: "標準画面.メイン", original: "표준보개.으뜸", pins: &[("ビュー", "보기"), ("時間", "시간")], result: "으뜸보개관계값" },
+    J1BasicCallable { surface: "標準画面.構成", original: "표준보개.짜임", pins: &[("関係", "관계들")], result: "보개짜임값" },
     // Stage five: a shared spelling is admitted only through an exact,
     // complete and disjoint named-pin set.
     J1BasicCallable { surface: "連結する", original: "합치기", pins: &[("前", "앞"), ("後", "뒤")], result: "글" },
@@ -114,6 +124,11 @@ fn j1_basic_callables() -> impl Iterator<Item = &'static J1BasicCallable> {
 
 pub(crate) fn j1_basic_positional_only(row: &J1BasicCallable) -> bool {
     J1_POSITIONAL_TRIAL_CALLABLES.iter().any(|candidate| std::ptr::eq(candidate, row))
+}
+
+/// Only the first pin is required; the remaining pins may be omitted.
+pub(crate) fn j1_basic_has_optional_tail(row: &J1BasicCallable) -> bool {
+    matches!(row.original, "반올림" | "표준보기.장면" | "표준보개.으뜸")
 }
 
 pub(crate) fn has_j1_basic_callable(surface: &str) -> bool {

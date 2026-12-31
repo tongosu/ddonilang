@@ -76,6 +76,18 @@ impl Normalizer {
 
     /// Render source for reparsing without changing execution canonical text.
     pub fn normalize_reparseable_source(program: &CanonProgram, level: NormalizationLevel) -> String {
+        // A nominal declaration is tied to its authored source, including its
+        // byte positions. Reformatting it would change the carrier identity.
+        if program.source_epoch == SourceEpoch::V25
+            && !program.origin.source.is_empty()
+            && program.origin.registered_public_sites.is_empty()
+            && program.items.iter().any(|item| {
+                let TopLevelItem::SeedDef(seed) = item;
+                matches!(seed.seed_kind, SeedKind::Schema(SchemaCategory::NominalValue))
+            })
+        {
+            return program.origin.source.clone();
+        }
         let mut normalizer = Self::new(level);
         normalizer.render_authored_type_names = true;
         normalizer.normalize_program(program)
@@ -544,7 +556,9 @@ impl Normalizer {
                         // Fixed owner+branch pin identity is independent of
                         // schema/source ordinals and of local binder NodeId.
                         let mut binders:Vec<_>=arm.binder.iter().collect();
-                        if let Some(order)=&self.registered_sum_pins {
+                        if arm.is_recovery_pattern() {
+                            // The single recovery pin already has its local order.
+                        } else if let Some(order)=&self.registered_sum_pins {
                             let mut selected=BTreeSet::new();
                             for binder in &binders {
                                 let Some(raw)=order.get(&binder.id) else {
@@ -806,11 +820,15 @@ impl Normalizer {
                 receiver,
                 ..
             } => {
+                let grouped = self.render_authored_type_names && self.source_epoch == SourceEpoch::V25;
                 if let Some(sender) = sender {
+                    if grouped { self.write("("); }
                     self.normalize_expr(sender);
-                    self.write("의 ");
+                    self.write(if grouped { ")의 " } else { "의 " });
                 }
+                if grouped { self.write("("); }
                 self.normalize_expr(payload);
+                if grouped { self.write(")"); }
                 self.write(match transfer {
                     crate::delivery::MessageTransfer::Async(_) => " ~> ",
                     crate::delivery::MessageTransfer::Rendezvous(_) => " ~~> ",
@@ -910,6 +928,7 @@ impl Normalizer {
             Stmt::Hook { kind, body, .. } => {
                 match kind {
                     HookKind::Start => self.write("(시작)할때 "),
+                    HookKind::End if self.source_epoch == SourceEpoch::V25 => self.write("(마무리)할때 "),
                     HookKind::End => self.write("(끝)할때 "),
                     HookKind::EveryMadi => self.write("(매마디)마다 "),
                     HookKind::EveryNMadi(interval) => {
@@ -968,6 +987,24 @@ impl Normalizer {
                 body,
                 ..
             } => {
+                // The counter is private. Recover only the exact generated 0..<count loop.
+                if item.starts_with("횟수#") && item_type.is_none() {
+                    if let ExprKind::Call { func, args } = &iterable.kind {
+                        if let [start, count] = args.as_slice() {
+                            if func == PROGRESSION_RANGE_FORM
+                                && start.resolved_pin.as_deref() == Some("시작")
+                                && count.resolved_pin.as_deref() == Some("끝앞")
+                                && matches!(&start.expr.kind, ExprKind::Literal(Literal::Fixed64(zero)) if *zero == Fixed64::ZERO)
+                            {
+                                self.normalize_expr(&count.expr);
+                                self.write("번 되풀이 ");
+                                self.normalize_body(body);
+                                self.write(".");
+                                return;
+                            }
+                        }
+                    }
+                }
                 self.write("(");
                 self.write(item);
                 if let Some(type_ref) = item_type.as_ref() {
@@ -1367,6 +1404,19 @@ impl Normalizer {
                     }
                     self.write(") ");self.write(func);return;
                 }
+                // A positional call to a user definition may share its name
+                // with a builtin. A generated pin label can select another owner.
+                if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                    && args.len() == 1 && self.call_signatures.contains_key(func)
+                    && matches!(args[0].binding_reason, BindingReason::Positional)
+                    && args[0].josa.is_none()
+                {
+                    self.write("(");
+                    self.normalize_expr(&args[0].expr);
+                    self.write(") ");
+                    self.write(func);
+                    return;
+                }
                 if self.normalize_bound_call(args, func) {
                     return;
                 }
@@ -1423,11 +1473,15 @@ impl Normalizer {
                 if parenthesize_right { self.write(")"); }
             }
             ExprKind::Suffix { value, at } => {
+                // A unit binds before infix operators. Keep the entire operand together.
+                let grouped = matches!(at, AtSuffix::Unit(_)) && matches!(value.kind, ExprKind::Infix { .. });
+                if grouped { self.write("("); }
                 self.normalize_expr(value);
+                if grouped { self.write(")"); }
                 match at {
                     AtSuffix::Unit(unit) => {
                         self.write("@");
-                        self.write(unit);
+                        self.write(&ddonirang_core::units::unit_for_display(unit));
                     }
                     AtSuffix::Asset(path) => {
                         self.write("@\"");
@@ -1435,6 +1489,17 @@ impl Normalizer {
                         self.write("\"");
                     }
                 }
+            }
+            ExprKind::FunctionBlock { statements, result }
+                if matches!(statements.stmts.as_slice(), [Stmt::Definition { name, .. }] if name.starts_with("없으면#")) =>
+            {
+                let [Stmt::Definition { value, .. }] = statements.stmts.as_slice() else { unreachable!() };
+                let ExprKind::Choice { then_value, .. } = &result.kind else { unreachable!("generated default") };
+                self.write("((");
+                self.normalize_expr(value);
+                self.write(") 없으면 (");
+                self.normalize_expr(then_value);
+                self.write("))");
             }
             ExprKind::FunctionBlock{statements,result}=>{
                 self.write("{\n");self.indent+=1;
@@ -2150,6 +2215,38 @@ mod tests {
     use super::*;
     use crate::lexer::Lexer;
     use crate::parser::Parser;
+
+    #[test]
+    fn reparse_keeps_message_boundaries_and_user_call_owners() {
+        let parse = |source: &str| crate::parse_v25(source, "roundtrip.ddn").unwrap();
+        let render = |program: &CanonProgram| {
+            Normalizer::normalize_reparseable_source(program, NormalizationLevel::N1)
+        };
+        for (source, expected) in [
+            ("문열림:알림씨 := { 없음. }. 종:임자 := { (받은:문열림) 울리기:움직씨 {문열림을 받으면} := { 1 보여주기. }. }. (매마디)마다 { (문)의 (() 문열림) ~> 종. }.",
+             "(문)의 (() 문열림) ~> 종."),
+            ("(수:바른수) 길이:바른수:셈씨 := { 길이 <- ((수) 글로) 길이. }. ((1200) 길이) 보여주기.",
+             "(1200) 길이 보여주기."),
+            ("(ㄱ:바른수) 절댓값:바른수:셈씨 := { 절댓값 <- 100. }. ((-7.5) 절댓값) 보여주기.",
+             "(-7.5) 절댓값 보여주기."),
+            ("몫 := 0.5 셈수로. 자리 := (0.1 셈수로) * ((몫) 코사인). 자리 보여주기.",
+             "0.1 셈수로 * (몫) 코사인"),
+        ] {
+            let before = parse(source);
+            let text = render(&before);
+            assert!(text.contains(expected), "{text}");
+            let after = parse(&text);
+            assert_eq!(render(&after), text);
+            assert_eq!(normalize(&before, NormalizationLevel::N1), normalize(&after, NormalizationLevel::N1));
+        }
+    }
+
+    #[test]
+    fn reparse_retains_nominal_source_bytes() {
+        let source = "물건:이름씨 := { 이름:글. 값:바른수. }.\n빵 := (이름=\"빵\", 값=1200)인 물건.\n빵.값 보여주기.\n빵 보여주기.\n";
+        let program = crate::parse_v25(source, "nominal.ddn").unwrap();
+        assert_eq!(Normalizer::normalize_reparseable_source(&program, NormalizationLevel::N1), source);
+    }
 
     #[test]
     fn vc04_tuple_type_preserves_function_parameter_arity() {

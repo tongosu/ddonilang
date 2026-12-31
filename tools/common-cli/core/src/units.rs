@@ -253,6 +253,16 @@ impl UnitDim {
         Some(Self::from_exponents(axes))
     }
 
+    /// Scale every axis before allocating a numeric result. Never narrow by wrapping.
+    pub fn checked_whole_power(self, exponent: i64) -> Option<Self> {
+        if exponent < 0 { return None; }
+        let mut axes = self.exponents();
+        for axis in &mut axes {
+            *axis = i8::try_from(i64::from(*axis).checked_mul(exponent)?).ok()?;
+        }
+        Some(Self::from_exponents(axes))
+    }
+
     pub fn parse_canonical(text: &str) -> Option<UnitDim> {
         let mut exponents = [0i8; Self::AXIS_COUNT];
         let mut halves = text.split('/');
@@ -443,47 +453,103 @@ pub fn set_unit_registry_symbols(symbols: HashSet<String>) -> Result<(), String>
         .map_err(|_| "단위 곳간은 한 번만 초기화할 수 있습니다".to_string())
 }
 
+/// A source / display spelling. Stored dimensions keep UnitDim::format.
+pub fn unit_for_display(unit: &str) -> String {
+    let (numerator, denominator) = unit.split_once('/')
+        .map_or((unit, None), |(above, below)| (above, Some(below)));
+    let mut text = numerator.to_owned();
+    if let Some(below) = denominator {
+        text.push('/');
+        if below.contains('*') && !below.starts_with('(') {
+            text.push('(');
+            text.push_str(below);
+            text.push(')');
+        } else {
+            text.push_str(below);
+        }
+    }
+    if numerator.contains('*') { format!("({text})") } else { text }
+}
+
 /// The dimension of a unit written in a type: a registered symbol, the
 /// canonical text of a dimension, or an expression such as `kg*m/s^2`.
 /// A denominator of several factors needs parentheses, as in `m^3/(kg*s^2)`.
 pub fn unit_expression_dim(text: &str) -> Option<UnitDim> {
-    fn factor(rest: &mut &str, nested: bool) -> Option<UnitDim> {
+    if let Some(spec) = unit_spec_from_symbol(text) { return Some(spec.dim); }
+    if let Some(dim) = UnitDim::parse_canonical(text) { return Some(dim); }
+    parse_unit_expression(text).map(|(dim, _)| dim)
+}
+
+/// Registered symbols keep their own conversion rules. A compound literal
+/// has an exact scale only when every factor is linear and nonmonetary.
+pub fn linear_unit_expression(text: &str) -> Option<(UnitDim, num_rational::BigRational)> {
+    if !text.contains(['*', '/', '^']) { return None; }
+    // The signed minimum axis is representable only in a denominator.
+    // Do not first construct a positive 128th power in an i8 axis.
+    if let Some(symbol) = text.strip_prefix("1/").and_then(|tail| tail.strip_suffix("^128")) {
+        let dim = UnitDim::parse_canonical(text)?;
+        let spec = unit_spec_from_symbol(symbol)?;
+        if matches!(spec.dim, UnitDim::KRW | UnitDim::USD) { return None; }
+        let (n, d) = spec.linear_scale_ratio()?;
+        if n == 0 { return None; }
+        let inverse = num_rational::BigRational::new(d.into(), n.into());
+        return Some((dim, inverse.pow(128)));
+    }
+    let (dim, scale) = parse_unit_expression(text)?;
+    Some((dim, scale?))
+}
+
+pub fn unit_literal_dim(text: &str) -> Option<UnitDim> {
+    unit_spec_from_symbol(text).map(|spec| spec.dim)
+        .or_else(|| linear_unit_expression(text).map(|(dim, _)| dim))
+}
+
+fn parse_unit_expression(text: &str) -> Option<(UnitDim, Option<num_rational::BigRational>)> {
+    use num_rational::BigRational;
+    type Part = (UnitDim, Option<BigRational>);
+    fn factor(rest: &mut &str, nested: bool) -> Option<Part> {
         if let Some(inner) = rest.strip_prefix('(') {
             if nested { return None; }
             *rest = inner;
-            let dim = product(rest, true)?;
+            let part = product(rest, true)?;
             *rest = rest.strip_prefix(')')?;
-            return Some(dim);
+            return Some(part);
         }
         let end = rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len());
         let spec = unit_spec_from_symbol(&rest[..end])?;
         *rest = &rest[end..];
-        let Some(power) = rest.strip_prefix('^') else { return Some(spec.dim); };
+        let scale = spec.linear_scale_ratio()
+            .filter(|_| !matches!(spec.dim, UnitDim::KRW | UnitDim::USD))
+            .map(|(n, d)| BigRational::new(n.into(), d.into()));
+        let Some(power) = rest.strip_prefix('^') else { return Some((spec.dim, scale)); };
         let end = power.find(|c: char| !c.is_ascii_digit()).unwrap_or(power.len());
         let count = power[..end].parse::<u8>().ok().filter(|count| (1..=127).contains(count))?;
         *rest = &power[end..];
-        (1..count).try_fold(spec.dim, |dim, _| dim.checked_combine(spec.dim, false))
+        let dim = (1..count).try_fold(spec.dim, |dim, _| dim.checked_combine(spec.dim, false))?;
+        Some((dim, scale.map(|value| value.pow(i32::from(count)))))
     }
-    fn product(rest: &mut &str, nested: bool) -> Option<UnitDim> {
-        let mut dim = match rest.strip_prefix("1/") {
-            Some(_) => { *rest = &rest[1..]; UnitDim::NONE }
+    fn product(rest: &mut &str, nested: bool) -> Option<Part> {
+        let (mut dim, mut scale) = match rest.strip_prefix("1/") {
+            Some(_) => { *rest = &rest[1..]; (UnitDim::NONE, Some(BigRational::from_integer(1.into()))) }
             None => factor(rest, nested)?,
         };
         let mut divided = false;
         loop {
-            let divide = match rest.chars().next() { Some('*') => false, Some('/') => true, _ => return Some(dim) };
-            // `a/b*c` and `a/b/c` do not say where the denominator ends.
+            let divide = match rest.chars().next() {
+                Some('*') => false, Some('/') => true, _ => return Some((dim, scale)),
+            };
+            // A multi-factor denominator must be grouped explicitly.
             if divided { return None; }
             divided = divide;
             *rest = &rest[1..];
-            dim = dim.checked_combine(factor(rest, nested)?, divide)?;
+            let (next, multiplier) = factor(rest, nested)?;
+            dim = dim.checked_combine(next, divide)?;
+            scale = scale.zip(multiplier).map(|(a, b)| if divide { a / b } else { a * b });
         }
     }
-    if let Some(spec) = unit_spec_from_symbol(text) { return Some(spec.dim); }
-    if let Some(dim) = UnitDim::parse_canonical(text) { return Some(dim); }
     let mut rest = text;
-    let dim = product(&mut rest, false)?;
-    rest.is_empty().then_some(dim)
+    let result = product(&mut rest, false)?;
+    rest.is_empty().then_some(result)
 }
 
 /// Whether a whole number of this unit can be told from the canonical
@@ -861,6 +927,17 @@ mod tests {
     }
 
     #[test]
+    fn reciprocal_128_is_readable_without_a_positive_128th_power() {
+        let dim = UnitDim::parse_canonical("1/m^128").unwrap();
+        assert_eq!(dim.exponents()[0], i8::MIN);
+        assert_eq!(linear_unit_expression(&dim.format()),
+            Some((dim, num_rational::BigRational::from_integer(1.into()))));
+        assert_eq!(unit_literal_dim("1/m^129"), None);
+        assert_eq!(unit_literal_dim("m^128"), None);
+        assert_eq!(unit_literal_dim("1/KRW^128"), None);
+    }
+
+    #[test]
     fn unit_add_cm_and_m_is_ok() {
         let a = UnitValue::new(Fixed64::from_i64(100), Unit::Centimeter);
         let b = UnitValue::new(Fixed64::from_i64(1), Unit::Meter);
@@ -982,6 +1059,22 @@ mod tests {
             max.div_scalar(Fixed64::from_raw_i64(1)),
             Err(UnitError::Overflow)
         );
+    }
+
+    #[test]
+    fn compound_literal_scales_are_exact_and_exclude_offsets_and_money() {
+        use num_rational::BigRational;
+        for (text, n, d) in [
+            ("cm/s", 1, 100), ("km/h", 5, 18), ("g/cm^3", 1000, 1),
+            ("cm*cm", 1, 10000), ("cm/(s*s)", 1, 100),
+        ] {
+            let (dim, scale) = linear_unit_expression(text).unwrap();
+            assert_eq!(Some(dim), unit_expression_dim(text));
+            assert_eq!(scale, BigRational::new(n.into(), d.into()));
+        }
+        for text in ["C/s", "F*m", "KRW/s", "USD*kg", "xyz/s", "m/s/s", "m/s*kg", "cm^128"] {
+            assert!(linear_unit_expression(text).is_none(), "{text}");
+        }
     }
 
     #[test]

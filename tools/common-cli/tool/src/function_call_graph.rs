@@ -68,7 +68,7 @@ const EFFECT_BUILTINS:&[(&str,&[&str])]=&[
     ("뽑을 때마다 답이 달라집니다. 먼저 뽑아 차림에 담고 그 차림을 넘기거나, 되풀이로 푸세요",
         &["무작위","무작위정수","무작위선택","주사위씨.만들기","주사위씨.뽑기","주사위씨.골라뽑기","주사위씨.실수뽑기"]),
     ("누르는 키와 입력을 읽습니다. 입력을 먼저 이름에 담아 쓰세요",
-        &["입력키","입력키?","입력키!","눌렸나","막눌렸나","입력사상.만들기","입력사상.방향","입력사상.동작","입력사상.알림결속","입력사상.사건들","격자게임.입력적용","격자게임.한틱"]),
+        &["입력키","입력키?","입력키!","눌렸나","막눌렸나","입력사상.만들기","입력사상.방향","입력사상.동작","입력사상.알림결속","입력사상.사건들","누른키들","격자게임.입력적용","격자게임.한틱"]),
     ("작품의 자료를 엽니다. 자료를 먼저 이름에 담아 쓰세요",
         &["자원","자료.열기","표준장면.그림","원문고정본.현재","원문고정본.바이트들","원문고정본.바이트길이","원문고정본.바이트","원문고정본.바이트범위"]),
     ("보여 준 기록을 읽습니다. 셈씨 밖에서 만드세요",
@@ -143,7 +143,10 @@ pub(crate) fn named_builtin_function(program:&CanonProgram,expr:&Expr,shadowed:i
         ||[&program.origin.authored_call_candidates,&program.origin.registered_call_candidates].iter()
             .any(|calls|calls.get(&expr.id).is_some_and(|candidates|!candidates.is_empty()))
         ||program.items.iter().any(|TopLevelItem::SeedDef(seed)|seed.canonical_name==*func||seed.canonical_name==canonical){return Ok(None);}
-    let named=args.iter().position(|arg|matches!(arg.resolved_pin.as_deref(),Some("함수"|"기준")));
+    let transform = program.origin.vc17_named_calls.get(&expr.id)
+        == Some(&ddonirang_lang::stdlib::vc17::Definition::CollectionTransform);
+    let named = args.iter().position(|arg| matches!(arg.resolved_pin.as_deref(), Some("함수" | "기준"))
+        || (transform && arg.resolved_pin.as_deref() == Some("바꿀셈씨")));
     let slot=match named{
         Some(slot)=>slot,
         None if args.iter().all(|arg|arg.resolved_pin.is_none())=>count-1,
@@ -218,7 +221,7 @@ impl SourceCall {
     pub(crate) fn resolve_typed_overload(
         program: &CanonProgram, expr: &Expr, actuals: &[Option<TypeRef>], shadowed: bool,
     ) -> Option<Self> {
-        use ddonirang_lang::ordinary_callable::{is_v1_ordinary_callable, proven_disjoint_input_domain, proven_same_input_domain};
+        use ddonirang_lang::ordinary_callable::{is_v1_ordinary_callable, OrdinaryInputDomains};
         if shadowed || program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return None; }
         let ExprKind::Call { func, args } = &expr.kind else { return None; };
         if args.len() != actuals.len() { return None; }
@@ -228,13 +231,14 @@ impl SourceCall {
             .collect::<Vec<_>>();
         if family.len() < 2 { return None; }
         let mut selected = None;
+        let domains = OrdinaryInputDomains::new(program);
         for seed in family.into_iter().filter(|seed| source_owners.contains(&seed.id)) {
             let Ok(binding) = Self::bind(program, expr, seed.id) else { continue; };
             let Ok(expected) = binding.authored_types() else { return None; };
             if expected.iter().zip(actuals).any(|(pin, actual)| actual.as_ref()
-                .is_some_and(|actual| proven_disjoint_input_domain(pin, actual))) { continue; }
+                .is_some_and(|actual| domains.disjoint(pin, actual))) { continue; }
             if selected.is_some() || !expected.iter().zip(actuals).all(|(pin, actual)| actual.as_ref()
-                .is_some_and(|actual| proven_same_input_domain(pin, actual))) { return None; }
+                .is_some_and(|actual| domains.same(pin, actual))) { return None; }
             selected = Some(binding);
         }
         selected
@@ -316,9 +320,9 @@ impl FunctionGraphs {
         for (site,name) in free{
             if plan.sort_order_names.contains(&site){continue;}
             let (scope,declaration)=plan.source_capture_reads.get(&site).copied().flatten()
-                .ok_or("E_FUNCTION_CALLEE_CAPTURE_SOURCE_REQUIRED: 자유변수 읽기의 실제 선언 소유가 없거나 문맥마다 다릅니다")?;
+                .ok_or("E_FUNCTION_CALLEE_CAPTURE_SOURCE_REQUIRED: 넘긴 셈씨가 바깥에서 어느 이름을 읽어야 할지 정할 수 없습니다. 필요한 값을 셈씨 안에서 정해 주세요.")?;
             let binding=plan.source_capture_bindings.get(&declaration).filter(|binding|binding.scope==scope&&binding.name==name)
-                .ok_or("E_FUNCTION_CALLEE_CAPTURE_SOURCE_REQUIRED: 실제 해소된 바깥 선언·씨가 없거나 세계 값입니다")?;
+                .ok_or("E_FUNCTION_CALLEE_CAPTURE_SOURCE_REQUIRED: 넘긴 셈씨가 바깥에서 읽을 값을 정할 수 없습니다. 셈씨 안에서 값을 정하거나 필요한 값을 받는 자리에 넣어 주세요.")?;
             captures.insert(declaration,binding.clone());
         }
         Ok((edges,captures.into_values().collect()))

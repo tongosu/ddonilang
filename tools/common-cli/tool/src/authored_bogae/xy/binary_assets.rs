@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(projected["asset"]["byte_sha256"],hex::encode(material.byte_sha256()));assert_eq!(projected["asset"]["resource_handle"],handle.to_hex());
         assert_eq!(projected["source_content_sha256"],hex::encode(capture.content_digest()));
         let f=ddonirang_core::Fixed64::from_i64;
-        let view=ViewValue::Scene(PlaneScene {elements:vec![(*element).clone()],horizontal:[f(-2),f(2)],vertical:[f(0),f(1)]});
+        let view=ViewValue::Scene(PlaneScene {measured_bounds:None,elements:vec![(*element).clone()],horizontal:[f(-2),f(2)],vertical:[f(0),f(1)]});
         let output=crate::scene_value::project_view(&view);assert_eq!(output["elements"][0],projected);
         assert_eq!(bound.bytes(),files["images/pixel.png"]);
     }

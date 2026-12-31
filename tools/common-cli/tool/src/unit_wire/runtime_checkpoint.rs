@@ -82,7 +82,7 @@ pub(super) fn validate_committed_madi_cursor(frames:&[JsonValue],next_tick:u64)-
     if next_tick!=expected{return Err(invalid());}
     Ok(())
 }
-fn parse_input(payload:Option<&JsonValue>)->Result<RestoredInputState,String>{
+pub(crate) fn parse_input(payload:Option<&JsonValue>)->Result<RestoredInputState,String>{
     let payload=payload.ok_or("E_INPUT_RECORD_LEGACY_UNSUPPORTED: 입력 기록이 없어 정확한 dt를 확인할 수 없습니다")?;
     let object=payload.as_object().ok_or("E_WASM_STATE_INPUT_INVALID: state.input은 object여야 합니다")?;
     let u=|key:&str|object.get(key).map(|v|uint(v).ok_or_else(||format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}"))).transpose();

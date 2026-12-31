@@ -507,6 +507,7 @@ impl Resolver<'_> {
                 self.place(destination);
                 self.record_named_callable_local_write(destination);
             }
+            Stmt::Expr { expr, .. } if expr.is_work_end_request() => {}
             Stmt::Expr { expr, .. }
             | Stmt::Show { expr, .. }
             | Stmt::Inspect { expr, .. }

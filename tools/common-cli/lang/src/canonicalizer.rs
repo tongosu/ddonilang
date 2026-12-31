@@ -321,9 +321,21 @@ pub(crate) fn project_j1_basic_call(
         return Ok(());
     }
     let named = args.iter().any(|argument| argument.resolved_pin.is_some());
+    // The list overload is positional. The two-number contract still owns
+    // the named pins, and the numeric checker validates the list itself.
+    if !named && args.len() == 1 && args[0].josa.is_none()
+        && matches!(row.original, "최솟값" | "최댓값")
+        && crate::stdlib::list_extrema_function_sigs().iter()
+            .any(|sig| sig.name == row.original && sig.params == ["차림"])
+    {
+        *func = row.original.into();
+        return Ok(());
+    }
     let rounding = row.original == "반올림";
-    if (!rounding && args.len() != row.pins.len())
-        || (rounding && (args.is_empty() || args.len() > row.pins.len() || (!named && args.len() != 1))) {
+    let optional_tail = crate::j1_basic_registration::j1_basic_has_optional_tail(row);
+    if (!optional_tail && args.len() != row.pins.len())
+        || (optional_tail && (args.is_empty() || args.len() > row.pins.len()))
+        || (rounding && !named && args.len() != 1) {
         return Err(ParseError { span, message: format!("E_MULTILANG_PIN_UNREGISTERED: 引数を{}個指定してください", row.pins.len()) });
     }
     let mut seen = HashSet::new();
@@ -339,8 +351,8 @@ pub(crate) fn project_j1_basic_call(
         };
         argument.resolved_pin = Some(original.into());
     }
-    if named && rounding && !seen.contains("수") {
-        return Err(ParseError { span, message: "E_CALL_REQUIRED_PIN_MISSING: 数の引数が必要です".into() });
+    if named && optional_tail && !seen.contains(row.pins[0].1) {
+        return Err(ParseError { span, message: format!("E_CALL_REQUIRED_PIN_MISSING: {}の引数が必要です", row.pins[0].0) });
     }
     if named {
         // Parser::parsed_source_call already recorded the argument node IDs
@@ -484,7 +496,12 @@ fn public_callable_caller_expressions(
                                 let span = *locations.particles.get(&arg.id)?;
                                 (locations.source.get(span.start..span.end) == Some(particle.as_str())).then_some(span)
                             }).unwrap_or(arg.span);
-                            return Err(fail(span, "E_MULTILANG_PARTICLE_AMBIGUOUS"));
+                            let code = if candidates.is_empty() && !reverse {
+                                "E_MULTILANG_PARTICLE_UNREGISTERED"
+                            } else {
+                                "E_MULTILANG_PARTICLE_AMBIGUOUS"
+                            };
+                            return Err(fail(span, code));
                         }
                         let (index, pin) = candidates[0];
                         let original = &binding.original.params[index];
@@ -679,6 +696,9 @@ pub fn canonicalize_ddl_wave1(document: &DdlDocument) -> String {
 
 pub fn canonicalize(program: &mut CanonProgram) -> Result<CanonicalizeReport, ParseError> {
     let mut warnings = Vec::new();
+    for (span, code, message) in &program.origin.authored_advice {
+        warnings.push(LintWarning { span: *span, code: *code, message: message.clone() });
+    }
     for &span in &program.origin.shadowed_recovery_causes {
         warnings.push(LintWarning {
             code: "W_RECOVERY_CAUSE_SHADOW",
@@ -915,6 +935,7 @@ fn canonicalize_stmt(
                 canonicalize_ident(&mut arm.branch, arm.span, warnings)?;
                 for binder in &mut arm.binder {
                     canonicalize_ident(&mut binder.pin, binder.span, warnings)?;
+                    if arm.recovery_pattern { continue; }
                     if let Some(order)=&signatures.registered_sum_pins {
                         let raw=order.get(&binder.id).filter(|raw|**raw!=[0;32]).ok_or_else(||ParseError{
                             span:binder.span,message:"E_SUM_PIN_IDENTITY_REQUIRED: 원문 받는자리의 검증된 등록 정체가 없습니다".into()})?;

@@ -26,6 +26,13 @@ const ENCODED_ENVELOPE_MAX: usize = 1_333_334;
 const TOP: [&str; 6] = ["schema", "project_snapshot", "runtime_attachment", "canonical_json", "content_sha256", "canonical_byte_length"];
 const CHECKPOINT_V1: &str = "seamgrim.project_snapshot_artifact.v1";
 const CHECKPOINT_V2: &str = "seamgrim.project_snapshot_artifact.v2";
+const CHECKPOINT_V3: &str = "seamgrim.project_snapshot_artifact.v3";
+// The payload is already present as the ordered pair of project and attachment.
+// V3 retains the commitment to its exact bytes but does not store a second copy.
+const TOP_V3: [&str; 7] = [
+    TOP[0], TOP[1], TOP[2], TOP[4], TOP[5],
+    "reproduction_manifest_json_utf8", "reproduction_manifest_sha256",
+];
 const TOP_V2: [&str; 8] = [
     TOP[0], TOP[1], TOP[2], TOP[3], TOP[4], TOP[5],
     "reproduction_manifest_json_utf8", "reproduction_manifest_sha256",
@@ -399,6 +406,35 @@ fn issue_saved_source_envelope(
     Ok((issued,revision_bytes))
 }
 
+// Older readers can inspect v2 without decoding a new presentation leaf.
+// Match the digest of a marked exact-number carrier, not a decimal's text
+// or the presence of unrelated rational presentation records.
+fn needs_decimal_archive(resources: &str) -> Result<bool, String> {
+    if !resources.contains("\"display_intents\"") || !resources.contains("\"exact_number_v1\"") {
+        return Ok(false);
+    }
+    let snapshot: serde_json::Value = serde_json::from_str(resources).map_err(|e| e.to_string())?;
+    let Some(entries) = snapshot["display_intents"]["entries"].as_array() else { return Ok(false); };
+    let marked: std::collections::HashSet<_> = entries.iter()
+        .filter(|entry| entry["intent"].as_u64() == Some(1))
+        .filter_map(|entry| entry["value_sha256"].as_str())
+        .collect();
+    let mut pending = vec![&snapshot["value_det"]];
+    while let Some(value) = pending.pop() {
+        if value["type"] == "exact_number_v1"
+            && value["canonical_sha256"].as_str().is_some_and(|hash| marked.contains(hash))
+        {
+            return Ok(true);
+        }
+        match value {
+            serde_json::Value::Array(items) => pending.extend(items),
+            serde_json::Value::Object(fields) => pending.extend(fields.values()),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn encode_saved_runtime_artifact(
     owned: &crate::project_revision_envelope_supply::VerifiedSavedAuthoredProjectV1,
     runtime: &str, resources: &str, parent: &[u8], revision: &[u8],
@@ -432,18 +468,28 @@ pub(crate) fn encode_saved_runtime_artifact_with_frame(owned:&crate::project_rev
     let reproduction = crate::reproduction_identity::saved_conditions(owned, &revision_bytes, &payload_hash)?;
     let reproduction = serde_json::to_string(&reproduction).map_err(|_| "E_REPRODUCTION_MANIFEST_ENCODING")?;
     let reproduction_hash = digest(reproduction.as_bytes());
-    let result=bytes(&Node::Object(TOP_V2.iter().zip([
-        Node::Text(CHECKPOINT_V2.into()),project,attachment,
-        Node::Text(String::from_utf8(canonical.clone()).map_err(|_|"E_PROJECT_RUNTIME_ARTIFACT_UTF8")?),
+    let read_compatible = needs_decimal_archive(resources)?;
+    let mut envelope: Vec<_> = TOP_V3.iter().zip([
+        Node::Text(CHECKPOINT_V3.into()),project,attachment,
         Node::Text(payload_hash),Node::UInt(canonical.len() as u64),
         Node::Text(reproduction),Node::Text(reproduction_hash),
-    ]).map(|(key,value)|((*key).into(),value)).collect()))?;
+    ]).map(|(key,value)|((*key).into(),value)).collect();
+    if read_compatible {
+        // The v2 envelope carries the same source, runtime and reproduction
+        // manifest, with the checked canonical copy required by old readers.
+        envelope[0].1 = Node::Text(CHECKPOINT_V2.into());
+        envelope.insert(3, (TOP_V2[3].into(), Node::Text(
+            String::from_utf8(canonical.clone()).map_err(|_| "E_PROJECT_RUNTIME_ARTIFACT_UTF8")?,
+        )));
+    }
+    let result = bytes(&Node::Object(envelope))?;
     // Reject oversize output before the canonical readback and admission checks.
     if result.len()>RUNTIME_ARTIFACT_MAX {
         return Err(format!("E_PROJECT_RUNTIME_ARTIFACT_TOO_LARGE: bytes={} limit={} runtime_bytes={} resource_bytes={} revision_bytes={} canonical_bytes={}",
             result.len(),RUNTIME_ARTIFACT_MAX,runtime.len(),resources.len(),revision_bytes.len(),canonical.len()));
     }
     let checked=check_bytes(&result)?;
+    if read_compatible { inspect_archive(&result)?; }
     if let Some(frame)=world_frame{check_saved_revision_context_with_frame(&checked,owned,parent,revision,frame)?;}
     else{check_saved_revision_context(&checked,owned,parent,revision)?;}
     String::from_utf8(result).map_err(|_|"E_PROJECT_RUNTIME_ARTIFACT_UTF8".into())
@@ -709,14 +755,20 @@ fn check_bytes_inner(raw: &[u8], require_current_engine: bool) -> Result<ByteChe
     let Node::Object(values) = &node else { return Err("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA".into()); };
     let schema = values.first().filter(|(key, _)| key == "schema")
         .ok_or("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA")?;
-    let (top, reproduction) = match text(&schema.1)? {
-        CHECKPOINT_V1 => (fields(&node, &TOP)?, None),
-        CHECKPOINT_V2 => {
-            let top = fields(&node, &TOP_V2).map_err(|_| {
+    let version = text(&schema.1)?;
+    let (top, reproduction, hash_at) = match version {
+        CHECKPOINT_V1 => (fields(&node, &TOP)?, None, 4),
+        CHECKPOINT_V2 | CHECKPOINT_V3 => {
+            let (keys, hash_at): (&[&str], usize) = if version == CHECKPOINT_V3 {
+                (&TOP_V3, 3)
+            } else {
+                (&TOP_V2, 4)
+            };
+            let top = fields(&node, keys).map_err(|_| {
                 "E_REPRODUCTION_MANIFEST_REQUIRED: 이 저장판에 재현 명세가 필요합니다"
             })?;
-            let raw = text(&top[6].1)?;
-            if raw.len() > 16_384 || digest(raw.as_bytes()) != text(&top[7].1)? {
+            let raw = text(&top[hash_at + 2].1)?;
+            if raw.len() > 16_384 || digest(raw.as_bytes()) != text(&top[hash_at + 3].1)? {
                 return Err("E_REPRODUCTION_MANIFEST_INTEGRITY: 재현 명세의 해시가 다릅니다".into());
             }
             let manifest: serde_json::Value = serde_json::from_str(raw)
@@ -724,11 +776,11 @@ fn check_bytes_inner(raw: &[u8], require_current_engine: bool) -> Result<ByteChe
             if serde_json::to_string(&manifest).map_err(|_| "E_REPRODUCTION_MANIFEST_ENCODING")? != raw {
                 return Err("E_REPRODUCTION_MANIFEST_ENCODING".into());
             }
-            if manifest["checkpoint_payload_sha256"].as_str() != Some(text(&top[4].1)?) {
+            if manifest["checkpoint_payload_sha256"].as_str() != Some(text(&top[hash_at].1)?) {
                 return Err("E_REPRODUCTION_PAYLOAD: 재현 명세가 이 저장 상태의 것이 아닙니다".into());
             }
             if require_current_engine { crate::reproduction_identity::verify_checkpoint_engine(&manifest)?; }
-            (top, Some(manifest))
+            (top, Some(manifest), hash_at)
         }
         _ => return Err("E_PROJECT_RUNTIME_ARTIFACT_SCHEMA".into()),
     };
@@ -746,8 +798,10 @@ fn check_bytes_inner(raw: &[u8], require_current_engine: bool) -> Result<ByteChe
     check_digest(resources.as_bytes(),&attachment[10].1,&attachment[11].1)?;
     let payload = Node::Object(vec![top[1].clone(),top[2].clone()]);
     let canonical = bytes(&payload)?;
-    if text(&top[3].1)?.as_bytes() != canonical { return Err("E_PROJECT_RUNTIME_ARTIFACT_CANONICAL".into()); }
-    check_digest(&canonical,&top[5].1,&top[4].1)?;
+    if version != CHECKPOINT_V3 && text(&top[3].1)?.as_bytes() != canonical {
+        return Err("E_PROJECT_RUNTIME_ARTIFACT_CANONICAL".into());
+    }
+    check_digest(&canonical, &top[hash_at + 1].1, &top[hash_at].1)?;
     Ok(ByteCheckedAttachment { source_profile: text(&attachment[1].1)?.into(), pesi_hex: pesi.into(), revision_envelope: revision, runtime_state: runtime.into(), resource_snapshot: resources.into(), project_snapshot_json: String::from_utf8(bytes(&top[1].1)?).map_err(|e| e.to_string())?, reproduction })
 }
 
@@ -1051,6 +1105,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn archive_compatibility_is_specific_to_a_marked_exact_number() {
+        let mut resources = serde_json::json!({
+            "display_intents":{"entries":[{"intent":1,"value_sha256":"marked"}]},
+            "value_det":{"값":{"items":[
+                {"type":"exact_number_v1","canonical_sha256":"plain"},
+                {"type":"rational_v1","canonical_sha256":"marked"}
+            ]}}
+        });
+        let needs = |v: &serde_json::Value| needs_decimal_archive(&v.to_string()).unwrap();
+        assert!(!needs(&resources));
+        resources["value_det"]["값"]["items"][0]["canonical_sha256"] = "marked".into();
+        assert!(needs(&resources));
+        resources["display_intents"]["entries"][0]["intent"] = 2.into();
+        assert!(!needs(&resources));
+        resources["display_intents"]["entries"] = serde_json::json!([]);
+        assert!(!needs(&resources));
+    }
+
+    #[test]
     fn rd686_saved_revision_uses_real_source_definition_configuration_owners() {
         // A3-P8/P9: real admitted owners, not expected bytes copied from input.
         use crate::project_revision_envelope_supply::{collect_saved_source_supply,seal_saved_v25_sources,
@@ -1093,6 +1166,32 @@ pub(crate) mod tests {
         let payload=saved_runtime_project_payload_json(&owned).unwrap();
         let saved_bytes=encode_saved_runtime_artifact(&owned,&runtime,resources,&[],&[2]).unwrap();
         let written=check_bytes(saved_bytes.as_bytes()).unwrap();
+        let mut node: Node = serde_json::from_str(&saved_bytes).unwrap();
+        let Node::Object(ref mut rows) = node else { panic!("saved object") };
+        assert_eq!(text(&rows[0].1).unwrap(), CHECKPOINT_V3);
+        assert_eq!(rows.len(), TOP_V3.len());
+        let payload_bytes = bytes(&Node::Object(vec![rows[1].clone(), rows[2].clone()])).unwrap();
+        assert_eq!(digest(&payload_bytes), text(&rows[3].1).unwrap());
+        assert_eq!(payload_bytes.len() as u64, uint(&rows[4].1).unwrap());
+        let mut legacy = rows.clone();
+        legacy[0].1 = Node::Text(CHECKPOINT_V2.into());
+        legacy.insert(3, (TOP[3].into(), Node::Text(String::from_utf8(payload_bytes).unwrap())));
+        let v2 = bytes(&Node::Object(legacy.clone())).unwrap();
+        let earlier = check_bytes(&v2).unwrap();
+        assert_eq!(earlier.runtime_state, written.runtime_state);
+        assert_eq!(earlier.resource_snapshot, written.resource_snapshot);
+        assert_eq!(earlier.project_snapshot_json, written.project_snapshot_json);
+        assert_eq!(earlier.reproduction, written.reproduction);
+        assert!(v2.len() > saved_bytes.len());
+        legacy[0].1 = Node::Text(CHECKPOINT_V3.into());
+        assert!(check_bytes(&bytes(&Node::Object(legacy)).unwrap()).is_err());
+        for (index, bad) in [(3, Node::Text("0".repeat(64))), (4, Node::UInt(0))] {
+            let mut corrupt = rows.clone();
+            corrupt[index].1 = bad;
+            assert!(check_bytes(&bytes(&Node::Object(corrupt)).unwrap()).is_err());
+        }
+        rows[0].1 = Node::Text(CHECKPOINT_V2.into());
+        assert!(check_bytes(&bytes(&node).unwrap()).is_err());
         let written_owner=restore_saved_runtime_payload(&written).unwrap();
         assert_eq!(check_saved_revision_context(&written,&written_owner,&[],&[2]).unwrap().pesi(),issued.pesi());
         let attachment=|node:&mut serde_json::Value| {
@@ -1426,10 +1525,19 @@ pub(crate) mod tests {
             std::fs::write(root.join("initial-input.json"),serde_json::to_vec(&initial_request).unwrap()).unwrap();
             let native=crate::runtime_surface::record_authored_logical_project_native(
                 &owned.project().save().unwrap(),&initial_request,&[],&[2],&fresh_root,true,None).unwrap();
-            assert_eq!(native.summary,serde_json::from_str::<serde_json::Value>(&live_artifact).unwrap()
-                ["runtime_attachment"]["runtime_state_json_utf8"].as_str()
-                .map(|text|serde_json::from_str::<serde_json::Value>(text).unwrap())
-                .map(|mut value|{value.as_object_mut().unwrap().remove("schema");value.as_object_mut().unwrap().remove("state");value}).unwrap());
+            let live: serde_json::Value = serde_json::from_str(&live_artifact).unwrap();
+            let mut saved: serde_json::Value = serde_json::from_str(
+                live["runtime_attachment"]["runtime_state_json_utf8"].as_str().unwrap()).unwrap();
+            let structured = crate::output_display::restore(&saved).unwrap();
+            let human = crate::output_display::restore_saved_history(&saved, &structured).unwrap();
+            assert!(human.is_empty());
+            assert_eq!(structured.len(), 1);
+            assert_eq!(structured[0].text, "1");
+            let fields = saved.as_object_mut().unwrap();
+            for key in ["schema", "state", "saved_output_presentation", "saved_output_presentation_schema"] {
+                assert!(fields.remove(key).is_some(), "{key}");
+            }
+            assert_eq!(native.summary, saved);
             let cold=crate::runtime_surface::resume_saved_project_artifact_native(
                 &native.saved_artifact,&[],&[2],&fresh_root,&native.transaction_digest,&suffix).unwrap();
             assert_eq!(cold,frontdoor);

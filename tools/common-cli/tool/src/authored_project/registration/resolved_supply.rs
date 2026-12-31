@@ -256,7 +256,11 @@ fn scan_sum_syntax_with_visit<'a>(mut jobs:Vec<SyntaxJob<'a>>,mut visit:impl FnM
         Job::Stmt(stmt,scope)=>match stmt {
             Stmt::SumDefinition{..}=>found.push((stmt,scope)),
             Stmt::SumMatch{subject,arms,default_body,..}=>{
-                matches.push(stmt);
+                // A recovery arm has a fixed local payload and is not a registered
+                // user pattern. Its body is still visited for nested declarations.
+                if !arms.iter().all(|arm| arm.is_recovery_pattern()) {
+                    matches.push(stmt);
+                }
                 jobs.push(Job::Expr(subject,scope));
                 for arm in arms {jobs.push(Job::Body(&arm.body.stmts,arm.body.span));}
                 if let Some(body)=default_body {jobs.push(Job::Body(&body.stmts,body.span));}

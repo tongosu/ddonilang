@@ -97,8 +97,10 @@ export async function addBook(input){
  await operation('readwrite',store=>store.add(item));
  return item;
 }
+export const japaneseCourses=['跳ねるボール','ボールを描こう','迷路_押した順番'];
+export const courseId=name=>japaneseCourses.includes(name)?'course:'+name:'course:v18:'+name;
 export async function openFirstBook(){
- const id='course-first-book-v1';
+ const id=courseId('초급01장');
  const existing=await readBook(id);
  if(existing)return existing;
  const response=await fetch('../../공책/초급01장.공책');
@@ -117,21 +119,24 @@ async function storeCourse(id,book){
    return saved;
  }
 }
-export async function openSubject(index){
- if(!/^[0-3]$/u.test(index))throw Error('subject');
- const id='subject:'+index;
+export async function openSubject(key){
+ const legacy=/^[0-3]$/u.test(key);
+ if(!legacy&&!/^[0-9]{3}$/u.test(key))throw Error('subject');
+ const id=legacy?'subject:'+key:'subject:school:'+key;
  const stored=await readBook(id);
  if(stored)return stored;
  const response=await fetch('./subject_books.json');
  if(!response.ok)throw Error('subject');
- const entry=(await response.json())[Number(index)];
- if(!entry)throw Error('subject');
- return storeCourse(id,validate(entry.book));
+ const entries=await response.json();
+ if(!Array.isArray(entries))throw Error('subject');
+ const matches=entries.filter(entry=>entry.key===key);
+ if(matches.length!==1)throw Error('subject');
+ return storeCourse(id,validate(matches[0].book));
 }
 export async function openCourse(name){
- if(name!=='跳ねるボール'&&!/^(?:초급(?:0[1-9]|1[0-2])|중급1부_(?:0[1-9]|1[0-4])|중급2부_0[1-8])장$/u.test(name))throw Error('course');
+ if(!japaneseCourses.includes(name)&&!/^(?:초급(?:0[1-9]|1[0-4])|중급1부_(?:0[1-9]|1[0-6])|중급2부_0[1-9])장$/u.test(name))throw Error('course');
  if(name==='초급01장')return openFirstBook();
- const id='course:'+name;
+ const id=courseId(name);
  const stored=await readBook(id);
  if(stored)return stored;
  const response=await fetch('../../공책/'+encodeURIComponent(name)+'.공책');

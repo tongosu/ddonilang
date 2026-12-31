@@ -378,7 +378,7 @@ fn resolve_selected_raw(
         candidates.retain(|candidate| candidate["label"].as_str() == Some(entry));
         if candidates.is_empty() {
             return Some(json!({"schema":"ddn.bogae_projection.v1","status":"rejected",
-                "diagnostic":{"code":"E_BOGAE_ENTRY_UNRESOLVED","message":"명시 보개 시작이 보기값이나 보개짜임값으로 해소되지 않습니다"}}));
+                "diagnostic":{"code":"E_BOGAE_ENTRY_UNRESOLVED","message":"보개 시작에 적은 이름이 보기나 보개짜임을 가리키는지 확인하세요"}}));
         }
     }
     if candidates.is_empty() {
@@ -388,7 +388,7 @@ fn resolve_selected_raw(
     Some(
         json!({"schema":"ddn.bogae_projection.v1", "status":if selected {"ready"} else {"selection_required"},
         "candidates":candidates, "diagnostic":if selected {Json::Null} else {
-            json!({"code":"E_BOGAE_SELECTION_REQUIRED","message":"보기나 보개짜임이 여러 개입니다. 명시 보개 시작을 지정하세요"})},
+            json!({"code":"E_BOGAE_SELECTION_REQUIRED","message":"보기나 보개짜임이 여러 개입니다. 처음에 보여 줄 하나를 보개 시작에 적으세요"})},
         "persistent_identity":false,"state_hash_participates":false}),
     )
 }
@@ -403,6 +403,20 @@ mod tests {
         for name in ["표준보기.사용자계산", "표준보개.짜임계산", "사용자.장면", "표준장면.원"] {
             assert!(!super::is_observation_constructor(name));
         }
+    }
+    #[test]
+    fn japanese_scene_names_supply_the_same_typed_view() {
+        let run = |source: &str, profile: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "scene.ddn", Some(1), Some(profile)).unwrap();
+        let ko = run("점 := (중심=차림[2, 3], 반지름=0.2) 표준장면.원.\n그림 := (요소들=차림[점], 가로범위=차림[0, 10], 세로범위=차림[0, 6]) 표준장면.평면.\n중심보기 := (보기=((장면=그림) 표준보기.장면)) 표준보개.으뜸.\n짜임 := (관계들=차림[중심보기]) 표준보개.짜임.\n7 보여주기.\n", "v1-core-v25");
+        let ja = run("#!日本語\n点 := (中心=列[2, 3], 半径=0.2) 標準場面.円.\n絵 := (要素=列[点], 横範囲=列[0, 10], 縦範囲=列[0, 6]) 標準場面.平面.\n主な絵 := (ビュー=((場面=絵) 標準ビュー.場面)) 標準画面.メイン.\n全体 := (関係=列[主な絵]) 標準画面.構成.\n7 表示.\n", "v1-core-v25-ja-base-r1");
+        for output in [&ko, &ja] {
+            assert_eq!(output["output_log_texts"], serde_json::json!(["7"]));
+            assert_eq!(output["bogae_projection"]["status"], "ready");
+        }
+        let view = |output: &Json| output["bogae_projection"]["candidates"][0]["artifact"]["view"].clone();
+        assert_eq!(view(&ko)["elements"].as_array().unwrap().len(), 1);
+        assert_eq!(view(&ja), view(&ko));
     }
     #[test]
     fn named_entry_hook_views_observe_this_madi_without_world_writes() {

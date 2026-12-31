@@ -1,15 +1,53 @@
-# RC1 최소 공개 구성의 라이선스 범위
+# 또니랑 v1.11.0 이용 범위
 
-프로젝트 작성 compiler/runtime/standard-library/tooling 및 UI 코드에는 기존 Apache-2.0을 적용합니다. lang도 v1.5부터 Apache-2.0 하나로 냅니다. v1.4.0까지 MIT OR Apache-2.0으로 낸 lang은 그 판에 한해 두 허락이 그대로 남습니다. 개별 파일의 제삼자 선언이 있으면 그 선언을 유지합니다.
+tongosu / 또니랑 프로젝트 · [원문과 수정 내역](https://github.com/tongosu/ddonilang/tree/v1.11.0)
 
-프로젝트가 작성한 일반 공개 안내와 Language SPEC은 CC BY 4.0입니다. 표시 이름은 tongosu / 또니랑 프로젝트이고, 원문 위치와 수정 사실을 함께 표시합니다. 본문은 LICENSES에 있습니다.
+소스, Windows, 웹, 미리보기에는 공책 66권과 설명서, 예제, 화면 자료가 들어 있습니다. 이번 판에서 수업 글과 실행 예제, 화면 안내 및 번역을 고쳤습니다. 공책은 소스의 solutions/seamgrim_ui_mvp/공책/, Windows의 workbench/공책/, 웹과 미리보기의 공책/에 있습니다.
 
-이번 최소판의 두 DDN 예제는 이 공개 구성 작업에서 새로 작성한 프로젝트 코드로 Apache-2.0입니다. START_HERE/README 등 새 안내는 CC BY 4.0입니다. 이전 교재·PDF·로고·그림·선택 예제·fixture는 포함하지 않고 EXCLUDED_MATERIALS.json에 경로·해시·이유를 기록했습니다. 제외가 그 자료의 권리 상태를 확정하거나 원본을 삭제하는 뜻은 아닙니다.
+| 프로젝트 작성분 | 적용 조건 |
+|---|---|
+| 교재 설명, 일반 안내, 공개 언어 설명 | CC BY 4.0. 표시 이름과 원문 위치, 수정 여부를 함께 적습니다. |
+| 공책의 실행 원문, 또니랑 예제, 컴파일러·실행기·표준 공급·도구·화면 코드 | Apache-2.0 |
+| 공책 한 권의 설명과 실행 쪽 | 설명과 원문에 각각 위 조건을 적용합니다. |
 
-제삼자 의존성과 고지 원문은 원래 조건과 저작자 표시를 유지합니다. Rust 고지126개를 보존하며 VS Code 확장/Node 패키지는 이 최소 ZIP에 동봉하지 않습니다. 새로운 일괄 재라이선스·과거 DCO 서명·외부 권리 추정은 하지 않습니다. 장래 기여 절차는 CONTRIBUTING.md를 따릅니다.
+개별 자료의 저작자 표시와 제삼자 이용 조건을 유지합니다. 교과 자료·그림·시험 자료는 각 자료에 붙은 출처와 고지를 따릅니다. 원래 MIT 고지가 있는 바깥 꾸러미는 해당 고지를 유지합니다. lang은 v1.5부터 Apache-2.0이며 v1.4.0까지의 MIT OR Apache-2.0 선택은 해당 판에 남습니다.
 
-이 목록과 기존 프로젝트 라이선스 선언을 변경분 독립검토에 공급합니다. 작성자의 검사를 독립 PASS·P5/P6·Human·정식 V1 완료로 취급하지 않습니다. 이미 게시된 RC1과 Git 조상 이력은 그대로이며 이번 제외는 새 사본의 현재 트리/ZIP 범위입니다.
+허락 전문은 LICENSES/에 있습니다. 소스와 Windows의 제삼자 허락 원문은 최상위 publish/releases/rc1/THIRD_PARTY_LICENSES/에 있습니다. 소스의 경로 목록은 LICENSE_PATH_INVENTORY.json입니다. 실제 수록 범위는 각 묶음의 파일 목록을 따릅니다.
 
-## 후속 개발 소스의 추가 범위
+## 이전 판의 출처 기록
 
-개발용 compiler/runtime/stdlib/tooling/UI 코드의 Apache-2.0과 파일별 제삼자 조건을 유지합니다. lang도 v1.5부터 Apache-2.0입니다. 바깥 꾸러미의 MIT 고지는 바꾸지 않고 지금 자리에 그대로 둡니다. 새 직접 작성 개발 안내는 기존 일반 문서의 CC BY 4.0 범위를 따릅니다. 선택 코드/예제와 새 프로젝트 작성 학습 자료의 개별 출처는 publish/development/FILE_INVENTORY.json을 따릅니다. 기존 권리 보류 자료·외부 그림/PDF·개인 데이터는 새 허가로 간주하지 않고 제외합니다. 기존 공개 로고의 바이트/표시는 바꾸지 않습니다. 예전 DCO 서명이나 제삼자 권리를 새로 만들어내지 않습니다.
+누리집의 영어·일본어 안내는 solutions/seamgrim_ui_mvp/ 아래 같은 이름의 한국어 안내를 옮기고 다듬었습니다. en/와 ja/의 sources/ 원문은 한국어 원문 그대로입니다. 작은 상징 그림은 publish/assets/ddonirang_wordmark.png의 투명 여백을 줄이고 51×64로 축소한 그림으로, 기존 공개 로고의 표시를 따릅니다.
+교과 연결표는 외부 기준 13곳을 링크하고 각 기준과 수업의 관계를 설명합니다. 기준 원문은 각 링크에서 확인할 수 있습니다.
+과학 탐구 세 항목은 [미국 차세대 과학 기준의 과학·공학 실천 항목](https://www.nextgenscience.org/sites/default/files/MS%20Practices%20Combined.pdf#page=1)을 참고해 수업 활동으로 풀어 썼습니다.
+
+### 교재 실행 원문
+
+또니랑 프로젝트의 반복합계·포물선 관찰·미로 검수 예제입니다. v1.7 웹의 글에서 되풀이 조건의 괄호를 고쳤습니다. 기존 교재에 붙은 개별 조건과 제삼자 고지는 해당 원문과 함께 유지합니다.
+
+- post-v1/intermediate/중급03/반복합계_기초04/반복합계.또니 → solutions/seamgrim_ui_mvp/first_steps_rc1/반복합계_기초04/반복합계.또니
+- post-v1/intermediate/중급09/물리_포물선건너읽기.또니 → solutions/seamgrim_ui_mvp/learn/sources/중급09/관찰간격/물리_포물선건너읽기.또니
+- post-v1/intermediate/중급12/게임_벽옮기고검수.또니 → solutions/seamgrim_ui_mvp/learn/sources/중급12/미로검수/게임_벽옮기고검수.또니
+
+### 셈그림 예제
+
+또니랑 프로젝트의 셈그림 예제입니다. v1.7 웹에서 쓰던 예제를 바탕으로 되풀이 조건과 비교식의 괄호를 고쳤습니다. 예제마다 확인된 작성자와 출처, 이용 조건은 해당 예제의 고지에 따릅니다.
+
+- samples/alpha2_linear_composition.ddn
+- samples/alpha2_logical_tetris.ddn
+- samples/alpha2_parabola_composition.ddn
+- samples/alpha2_pendulum_composition.ddn
+- samples/alpha3_double_pendulum_lab.ddn
+- samples/alpha3_function_lab.ddn
+- samples/alpha3_market_lab.ddn
+- samples/alpha4_drawing_common.ddn
+- samples/alpha4_lrl_lab.ddn
+- samples/beta1_logical_tetris/main.ddn
+
+### 이전 주소의 파일
+
+이전 화면이 쓰던 주소를 유지하기 위해 v1.7 웹 파일을 원래 내용 그대로 보관합니다. 압축본은 그때의 화면 파일에 대응합니다. 요청장부와 자료요약의 이전 판은 각 가지의 NOTICE.txt와 LICENSE.txt를 따릅니다.
+
+
+## 허락 원문
+
+[제삼자 허락 전문](https://github.com/tongosu/ddonilang/tree/v1.11.0/publish/releases/rc1/THIRD_PARTY_LICENSES) · [프로젝트 허락 전문](https://github.com/tongosu/ddonilang/tree/v1.11.0/LICENSES) · [Rust 표준 라이브러리 고지](https://github.com/tongosu/ddonilang/blob/v1.11.0/LICENSES/Rust/COPYRIGHT-library.html)

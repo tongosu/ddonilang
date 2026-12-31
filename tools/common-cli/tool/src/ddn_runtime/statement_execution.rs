@@ -167,11 +167,40 @@ impl BodyForEach<'_> {
     }
 }
 
+// Only a range consumed directly by a loop uses a compact cursor. Named
+// lists, sets, maps and expression results retain their ordinary values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DirectRange {
+    first: i64,
+    last: i64,
+    step: i64,
+    include_end: bool,
+}
+
+impl DirectRange {
+    fn count(self) -> Option<u64> {
+        if self.step == 0 { return None; }
+        let distance = (i128::from(self.last) - i128::from(self.first)) * i128::from(self.step.signum());
+        if distance < 0 { return None; }
+        let stride = i128::from(self.step).abs();
+        let count = if self.include_end { distance / stride + 1 }
+            else { (distance + stride - 1) / stride };
+        u64::try_from(count).ok()
+    }
+
+    fn value(self, index: u64) -> Value {
+        let value = i128::from(self.first) + i128::from(self.step) * i128::from(index);
+        make_integer_value(&BigInt::from(value))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ForEachPosition {
     statement: NodeId,
     item_count: u64,
     next_item: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<DirectRange>,
 }
 
 impl ForEachPosition {
@@ -191,29 +220,48 @@ impl ForEachItems {
             statement: statement.id(),
             item_count: items.len() as u64,
             next_item: 0,
+            range: None,
         };
-        Self::bind(statement, position, items.into())
+        Self::bind(statement, position, items.into(), false)
             .expect("a new iteration starts with all its admitted items")
     }
 
-    fn bind(statement: &Stmt, position: ForEachPosition, remaining: VecDeque<Value>) -> Option<Self> {
-        let Stmt::ForEach { id, .. } = statement else { return None; };
-        if *id != position.statement
-            || position.item_count.checked_sub(position.next_item) != Some(remaining.len() as u64)
-        {
+    fn bind(
+        statement: &Stmt, position: ForEachPosition, remaining: VecDeque<Value>,
+        declared_progression: bool,
+    ) -> Option<Self> {
+        let Stmt::ForEach { id, iterable, .. } = statement else { return None; };
+        if *id != position.statement || position.next_item > position.item_count { return None; }
+        if let Some(range) = position.range {
+            let direct = matches!(&iterable.kind, ExprKind::Call { func, .. } if func == "표준.범위");
+            // A progression is always exclusive. A name or another expression
+            // must have been checked as a range by the source program.
+            let progression = !range.include_end && (declared_progression
+                || matches!(&iterable.kind, ExprKind::Call { func, .. }
+                    if func == ddonirang_lang::ast::PROGRESSION_RANGE_FORM));
+            if !remaining.is_empty() || range.count() != Some(position.item_count)
+                || !(direct || progression)
+            {
+                return None;
+            }
+        } else if position.item_count - position.next_item != remaining.len() as u64 {
             return None;
         }
         Some(Self { remaining, position })
     }
 
     fn next(&mut self) -> Option<Value> {
-        let value = self.remaining.pop_front()?;
+        if self.is_empty() { return None; }
+        let value = match self.position.range {
+            Some(range) => range.value(self.position.next_item),
+            None => self.remaining.pop_front()?,
+        };
         self.position.next_item += 1;
         Some(value)
     }
 
     fn is_empty(&self) -> bool {
-        self.remaining.is_empty()
+        self.position.next_item == self.position.item_count
     }
 }
 
@@ -369,6 +417,12 @@ pub(super) struct PreparedAssignment<'stmt> {
     snapshot: Box<EvalFrameSnapshot>,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static LOCAL_APPEND_COMMITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
+    pub(super) static LOCAL_CELL_COMMITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
+}
+
 enum IndexedWritePhase<'stmt> {
     ReadRoot,
     Selector(SelectionEvaluation<'stmt>),
@@ -382,6 +436,7 @@ pub(super) struct IndexedWrite<'stmt> {
     phase: Option<IndexedWritePhase<'stmt>>,
     next_index: usize,
     collection: Value,
+    shared_local: Option<Arc<Value>>,
     collection_producer: Option<StorageProducer>,
     parents: Vec<(Value, EvaluatedIndexedSelection, Option<StorageProducer>)>,
 }
@@ -392,7 +447,7 @@ impl<'stmt> IndexedWrite<'stmt> {
     ) -> Box<Self> {
         Box::new(Self {
             statement, assignment, outer_snapshot, phase: Some(IndexedWritePhase::ReadRoot),
-            next_index: 0, collection: Value::None, collection_producer: None, parents: Vec::new(),
+            next_index: 0, collection: Value::None, shared_local: None, collection_producer: None, parents: Vec::new(),
         })
     }
 }
@@ -413,12 +468,14 @@ pub(super) struct IndexedResultFlow<'stmt> {
 enum IndexedWriteStep<'stmt> {
     Evaluate(&'stmt Expr, Option<TypeRef>),
     Complete(Value),
+    LocalCell { position: usize, replacement: Value },
 }
 
 fn indexed_write_result(step: Result<IndexedWriteStep<'_>, EvalError>) -> Result<Value, EvalError> {
     step.map(|step| match step {
         IndexedWriteStep::Complete(value) => value,
-        IndexedWriteStep::Evaluate(..) => unreachable!("a write is published after all operands are evaluated"),
+        IndexedWriteStep::Evaluate(..) | IndexedWriteStep::LocalCell { .. } =>
+            unreachable!("only an ordinary value can be published here"),
     })
 }
 
@@ -606,6 +663,9 @@ impl<'body> ReboundForEach<'body> {
         }
         // Visit only the supplied queue keys before validating the whole queue.
         let item_prefix = format!("{prefix}/item/");
+        if self.cursor.range.is_some() && frame.keys().any(|key| key.starts_with(&item_prefix)) {
+            return Err(SliceFailure::CustodyConflict);
+        }
         for key in frame.keys().filter(|key| key.starts_with(&item_prefix)) {
             let index = key[item_prefix.len()..].parse::<u64>().map_err(|_| SliceFailure::CustodyConflict)?;
             if !(self.cursor.next_item..self.cursor.item_count).contains(&index) || key != &format!("{item_prefix}{index}") {
@@ -622,7 +682,8 @@ impl<'body> ReboundForEach<'body> {
         let Stmt::ForEach { item, iterable, body, .. } = self.statement else { return Err(SliceFailure::InvalidInput); };
         let prefix = self.cursor.operand_prefix(owner);
         let count = self.cursor.item_count.checked_sub(self.cursor.next_item).ok_or(SliceFailure::InvalidInput)?;
-        if count.checked_add(u64::from(self.previous)).is_none_or(|needed| needed > frame.len() as u64) {
+        let slots = if self.cursor.range.is_some() { 0 } else { count };
+        if slots.checked_add(u64::from(self.previous)).is_none_or(|needed| needed > frame.len() as u64) {
             return Err(SliceFailure::CustodyConflict);
         }
         let mut take = |suffix: &str| {
@@ -631,10 +692,17 @@ impl<'body> ReboundForEach<'body> {
         };
         let previous = self.previous.then(|| take("previous")).transpose()?;
         let mut remaining = VecDeque::new();
-        for index in self.cursor.next_item..self.cursor.item_count {
-            remaining.push_back(take(&format!("item/{index}"))?);
+        if self.cursor.range.is_none() {
+            for index in self.cursor.next_item..self.cursor.item_count {
+                remaining.push_back(take(&format!("item/{index}"))?);
+            }
         }
-        let items = ForEachItems::bind(self.statement, self.cursor, remaining).ok_or(SliceFailure::CustodyConflict)?;
+        let declared_progression = value_source.program
+            .and_then(|program| program.numeric_constraint_plan.as_ref())
+            .and_then(|plan| plan.expressions.get(&iterable.id))
+            .is_some_and(|kind| matches!(kind, TypeRef::Named(name) if name == "범위값"));
+        let items = ForEachItems::bind(self.statement, self.cursor, remaining, declared_progression)
+            .ok_or(SliceFailure::CustodyConflict)?;
         Ok(Box::new(BodyForEach {
             item, iterable, body, items, previous,
             previous_types: self.scope.previous_types,
@@ -1186,7 +1254,7 @@ impl<'body> BodyJobs<'body> {
     pub(super) fn scheduled_foreach_position(&self) -> Option<(NodeId, u64, usize)> {
         match &self.next_iteration {
             Some(PendingIteration::ForEach { state, .. }) => Some((
-                state.items.position.statement, state.items.position.next_item, state.items.remaining.len(),
+                state.items.position.statement, state.items.position.next_item, (state.items.position.item_count - state.items.position.next_item) as usize,
             )),
             _ => None,
         }
@@ -2026,6 +2094,7 @@ impl<'a> EvalContext<'a> {
             }
             locals.insert(param.pin_name.clone(), arg);
         }
+        super::role_evidence::bound(seed, &locals);
         Ok(locals)
     }
 
@@ -2232,13 +2301,7 @@ impl<'a> EvalContext<'a> {
                     .to_string()
                     .into(),
             ),
-            ddonirang_lang::HookKind::End if self.program.program.source_epoch
-                == ddonirang_lang::SourceEpoch::PreV25 => Ok(false),
-            ddonirang_lang::HookKind::End => Err(
-                "E_RUNTIME_UNSUPPORTED_STMT: 현재 ddonirang-tool 실행기에서는 끝 훅을 지원하지 않습니다"
-                    .to_string()
-                    .into(),
-            ),
+            ddonirang_lang::HookKind::End => Ok(false),
         }
     }
 
@@ -2251,7 +2314,10 @@ impl<'a> EvalContext<'a> {
             return Err("E_RUNTIME_UNSUPPORTED_STMT: `(조건)이 될때`는 원문의 맨 바깥이나 작품의 시작 움직씨 바로 안에만 쓸 수 있습니다"
                 .to_string().into());
         }
-        if crate::condition_hooks::settles_first(id) { self.settle_derived(locals) } else { Ok(()) }
+        if !crate::condition_hooks::settles_first(id) { return Ok(()); }
+        // The sample and the last look see what the receivers did.
+        self.drain_async_queue(locals)?;
+        self.settle_derived(locals)
     }
 
     fn count_selected_start_hook(&mut self, kind: ddonirang_lang::HookKind, due: bool) {
@@ -2361,7 +2427,17 @@ impl<'a> EvalContext<'a> {
             scope.insert(name.clone(), kind);
             scope.set_producer(&name, producer);
         }
-        let has_scope = self.enter_local_body_scope(caller, true);
+        // The parser lowers an absence default to one private definition and
+        // a choice. Its caller's bindings are borrowed, not callable parameters
+        // to remove on exit. Only the private definition belongs to this scope.
+        let absence_default = matches!(body.stmts.as_slice(),
+            [Stmt::Definition { name, .. }] if name.starts_with("없으면#"))
+            && matches!(&result.kind, ExprKind::Choice { .. });
+        let has_scope = if absence_default {
+            self.enter_local_body_scope(&ValueBindings::default(), true)
+        } else {
+            self.enter_local_body_scope(caller, true)
+        };
         OpenAnonymousBody {
             locals: std::mem::take(caller), jobs: BodyJobs::new(body), tail: Some(result),
             has_scope, previous_seed, previous_callable, previous_owner, result_places, patterns,
@@ -2446,7 +2522,19 @@ impl<'a> EvalContext<'a> {
                     }
                     Some(value)
                 } else { None };
-                self.emit_contract_violation(kind.clone(), *mode, condition, message.to_owned());
+                let message = if matches!(mode, ddonirang_lang::ContractMode::Alert) {
+                    let owner = self.current_seed_name.as_deref();
+                    let line = self.source_span_from_span(span).map(|source| source.start_line);
+                    match (owner, line) {
+                        (Some(name), Some(line)) => format!("{name} {line}줄: {message}"),
+                        (Some(name), None) => format!("{name}: {message}"),
+                        (None, Some(line)) => format!("{line}줄: {message}"),
+                        (None, None) => message.to_owned(),
+                    }
+                } else {
+                    message.to_owned()
+                };
+                self.emit_contract_violation(kind.clone(), *mode, condition, message);
                 if self.aborted {
                     self.short_promise_abort = Some(match reason {
                         Some(value) => value,
@@ -2631,7 +2719,7 @@ impl<'a> EvalContext<'a> {
                 self.restore_aborted_statement(locals, snapshot)?;
             }
             (Some(PendingBodyWork::Discard { snapshot }), BodyInput::Expression(result)) => {
-                result?;
+                self.notice_discarded_result(&result?);
                 self.restore_aborted_statement(locals, snapshot)?;
             }
             (Some(PendingBodyWork::ForEachIterable { statement, snapshot }),
@@ -2746,6 +2834,12 @@ impl<'a> EvalContext<'a> {
                     self.charge_statement_dispatch(stmt)?;
                     // A contract owns its rollback. The enclosing statement
                     // still owns its separate snapshot.
+                    // Only an ordinary slice may finish an eligible append in one step.
+                    if (budget.is_none() || self.live_slice.is_some_and(|slice| slice.ordinary))
+                        && self.try_local_append(locals, stmt)?
+                    {
+                        continue;
+                    }
                     let owns_abort_frame = matches!(stmt, Stmt::Contract { .. });
                     let snapshot = (!owns_abort_frame && !statement_cannot_abort(stmt))
                         .then(|| Box::new(self.capture_frame_snapshot(locals)));
@@ -2790,6 +2884,7 @@ impl<'a> EvalContext<'a> {
                             continue;
                         }
                         Stmt::Hook { id, kind, body, .. } if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 => {
+                            self.finish_entry_hook_turn(locals, *id)?;
                             self.prepare_rewritten_hook(*id, locals)?;
                             let due = self.periodic_hook_is_due(*kind)?;
                             self.count_selected_start_hook(*kind, due);
@@ -2827,7 +2922,8 @@ impl<'a> EvalContext<'a> {
                                 BodyStep::Expression(expr, None),
                             )
                         }
-                        Stmt::Expr { expr, .. } if !self.program.program.origin.retirement_commands.contains_key(&expr.id) => (
+                        Stmt::Expr { expr, .. } if !expr.is_work_end_request()
+                            && !self.program.program.origin.retirement_commands.contains_key(&expr.id) => (
                             PendingBodyWork::Discard { snapshot },
                             BodyStep::Expression(expr, None),
                         ),
@@ -2849,10 +2945,17 @@ impl<'a> EvalContext<'a> {
                             PendingBodyWork::TryAction { statement: stmt, snapshot },
                             BodyStep::Expression(action, None),
                         ),
-                        Stmt::ForEach { iterable, .. } => (
-                            PendingBodyWork::ForEachIterable { statement: stmt, snapshot },
-                            BodyStep::Expression(iterable, None),
-                        ),
+                        Stmt::ForEach { iterable, .. } => {
+                            if let Some(items) = self.direct_range_items(locals, stmt, iterable)? {
+                                let state = self.bind_foreach(locals, stmt, items);
+                                self.schedule_body_foreach(locals, jobs, state, snapshot)?;
+                                continue;
+                            }
+                            (
+                                PendingBodyWork::ForEachIterable { statement: stmt, snapshot },
+                                BodyStep::Expression(iterable, None),
+                            )
+                        },
                         Stmt::Return { value, .. } => (
                             PendingBodyWork::Return(value),
                             BodyStep::Expression(value, Some(self.expected_return_type())),
@@ -2919,6 +3022,9 @@ impl<'a> EvalContext<'a> {
                         }
                     }
                     None => self.restore_aborted_statement(locals, branch.snapshot)?,
+                }
+                if let Some(Stmt::Hook { id, .. }) = jobs.remaining.previous() {
+                    self.finish_entry_hook_turn(locals, *id)?;
                 }
             }
         }
@@ -3075,12 +3181,21 @@ impl<'a> EvalContext<'a> {
     fn begin_foreach<'body>(
         &mut self, locals: &ValueBindings, statement: &'body Stmt, iterable_value: Value,
     ) -> Result<Box<BodyForEach<'body>>, EvalError> {
+        let Stmt::ForEach { iterable, .. } = statement else {
+            unreachable!("only a collection iteration requests its iterable")
+        };
+        let items = self.iterable_items(statement, iterable, iterable_value)?;
+        Ok(self.bind_foreach(locals, statement, items))
+    }
+
+    fn bind_foreach<'body>(
+        &self, locals: &ValueBindings, statement: &'body Stmt, items: ForEachItems,
+    ) -> Box<BodyForEach<'body>> {
         let Stmt::ForEach { item, iterable, body, .. } = statement else {
             unreachable!("only a collection iteration requests its iterable")
         };
-        let items = self.foreach_items_from_value(iterable, iterable_value)?;
         let state = Box::new(BodyForEach {
-            item, iterable, body, items: ForEachItems::start(statement, items), previous: locals.get(item).cloned(),
+            item, iterable, body, items, previous: locals.get(item).cloned(),
             previous_types: self.binding_type_scopes.last().unwrap().clone(),
             previous_root_type: self.root_binding_types.get(item).cloned(),
             iteration_locals: HashSet::new(),
@@ -3088,7 +3203,7 @@ impl<'a> EvalContext<'a> {
         // Scheduling the queue does not replace the local yet. A pause before
         // the first item must keep the previous binding's actual type and
         // producer until bind_foreach_item installs the next value.
-        Ok(state)
+        state
     }
 
     fn route_deferred_contract<'body>(
@@ -3161,13 +3276,69 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    fn direct_range_items(
+        &mut self, locals: &mut ValueBindings, statement: &Stmt, iterable: &Expr,
+    ) -> Result<Option<ForEachItems>, EvalError> {
+        let ExprKind::Call { func, args } = &iterable.kind else { return Ok(None); };
+        if func != "표준.범위" || !matches!(args.len(), 3..=5) { return Ok(None); }
+
+        // Read each bound once, in source order. Never re-evaluate it on resume.
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args { values.push(self.eval_expr(locals, &arg.expr)?); }
+        let whole = |index: usize| super::numeric_values::whole_range_bound(&values[index])
+            .and_then(|n| n.to_i64());
+        let (end, step, flag) = match args.len() {
+            3 => (1, Some(1), 2),
+            4 => (2, whole(1), 3),
+            5 => (1, whole(3), 2),
+            _ => unreachable!(),
+        };
+        let range = match (whole(0), whole(end), step, &values[flag]) {
+            (Some(first), Some(last), Some(step), Value::Fixed64(flag))
+                if flag.frac_part() == 0 && matches!(flag.int_part(), 0 | 1) =>
+                Some(DirectRange { first, last, step, include_end: flag.int_part() == 1 }),
+            _ => None,
+        };
+        if let Some((range, count)) = range.and_then(|r| r.count().map(|n| (r, n))) {
+            let mut meter = self.work_cost.borrow_mut();
+            meter.charge_dispatch()?;
+            if args.len() != 3 || values[..2].iter().any(|v| !matches!(v, Value::Fixed64(_))) {
+                meter.charge_element_visits(usize::try_from(count).unwrap_or(usize::MAX))?;
+            }
+            return Ok(Some(ForEachItems {
+                remaining: VecDeque::new(),
+                position: ForEachPosition { statement: statement.id(), item_count: count, next_item: 0, range: Some(range) },
+            }));
+        }
+        // Invalid bounds, dimensioned values and integers outside the cursor
+        // carrier keep the original builtin's diagnostics and value semantics.
+        let result = self.eval_call(locals, func, values, self.source_span_for_expr(iterable));
+        let value = self.finish_expression_evaluation(iterable, result)?;
+        Ok(Some(ForEachItems::start(statement, self.foreach_items_from_value(iterable, value)?)))
+    }
+
     fn snapshot_foreach_items(
-        &mut self,
-        locals: &mut ValueBindings,
-        iterable: &Expr,
-    ) -> Result<Vec<Value>, EvalError> {
+        &mut self, locals: &mut ValueBindings, statement: &Stmt, iterable: &Expr,
+    ) -> Result<ForEachItems, EvalError> {
+        if let Some(items) = self.direct_range_items(locals, statement, iterable)? { return Ok(items); }
         let value = self.eval_expr(locals, iterable)?;
-        self.foreach_items_from_value(iterable, value)
+        self.iterable_items(statement, iterable, value)
+    }
+
+    fn iterable_items(&self, statement: &Stmt, iterable: &Expr, value: Value) -> Result<ForEachItems, EvalError> {
+        let Value::ProgressionRange(bounds) = value else {
+            return Ok(ForEachItems::start(statement, self.foreach_items_from_value(iterable, value)?));
+        };
+        let (first, last, step) = bounds.bounds();
+        let range = DirectRange {
+            first: first.into(), last: last.into(), step: step.into(), include_end: false,
+        };
+        let count = range.count().ok_or_else(|| EvalError::from("E_PROGRESSION_RANGE_STEP: 범위의 간격을 확인하세요".to_owned()))?;
+        self.work_cost.borrow_mut().charge_element_visits(usize::try_from(count).unwrap_or(usize::MAX))?;
+        Ok(ForEachItems {
+            remaining: VecDeque::new(),
+            position: ForEachPosition { statement: statement.id(), item_count: count, next_item: 0, range: Some(range) },
+        })
     }
 
     fn foreach_items_from_value(&self, iterable: &Expr, mut value: Value) -> Result<Vec<Value>, EvalError> {
@@ -3441,6 +3612,12 @@ impl<'a> EvalContext<'a> {
                     jobs.last = Value::None;
                     jobs.last_source = None;
                     self.charge_statement_dispatch(stmt)?;
+                    // Only an ordinary slice may finish an eligible append in one step.
+                    if (budget.is_none() || self.live_slice.is_some_and(|slice| slice.ordinary))
+                        && self.try_local_append(locals, stmt)?
+                    {
+                        continue;
+                    }
                     let owns_abort_frame = matches!(stmt, Stmt::Contract { .. });
                     let snapshot = (!owns_abort_frame && !statement_cannot_abort(stmt))
                         .then(|| Box::new(self.capture_frame_snapshot(locals)));
@@ -3500,6 +3677,11 @@ impl<'a> EvalContext<'a> {
                             })));
                         }
                         Stmt::ForEach { iterable, .. } => {
+                            if let Some(items) = self.direct_range_items(locals, stmt, iterable)? {
+                                let state = self.bind_foreach(locals, stmt, items);
+                                self.schedule_value_foreach(locals, jobs, state, snapshot)?;
+                                continue;
+                            }
                             return Ok(ValueBodyStep::Evaluate(iterable, None, Box::new(Pending::ForEach {
                                 statement: stmt, snapshot,
                             })));
@@ -3941,14 +4123,14 @@ impl<'a> EvalContext<'a> {
                 body,
                 ..
             } => {
-                let items = self.snapshot_foreach_items(locals, iterable)?;
+                let mut items = self.snapshot_foreach_items(locals, stmt, iterable)?;
                 let previous = locals.get(item).cloned();
                 let previous_types = self.binding_type_scopes.last().unwrap().clone();
                 let previous_root_type = self.root_binding_types.remove(item);
                 self.declare_binding_type(item, &TypeRef::Infer);
                 self.enter_loop_name(item);
                 let outcome = (|| -> Result<ThunkResult, EvalError> {
-                    for value in items {
+                    while let Some(value) = items.next() {
                         if self.aborted {
                             break;
                         }
@@ -4183,6 +4365,21 @@ impl<'a> EvalContext<'a> {
         Ok(None)
     }
 
+    // Only called after normal local and world lookup failed. A declared
+    // empty slot is not a missing name or an explicitly stored 없음.
+    pub(super) fn declared_without_initial_value(&self, name: &str) -> bool {
+        if !self.program.top_level_decl_names.contains(name) { return false; }
+        let empty = |stmt: &Stmt| matches!(stmt, Stmt::DeclBlock { items, .. }
+            if items.iter().any(|item| item.name == name && item.value.is_none()));
+        let program = &self.program.program;
+        program.root_stmts.iter().any(empty) || program.items.iter().any(|item| {
+            let ddonirang_lang::TopLevelItem::SeedDef(seed) = item;
+            seed.body.as_ref().is_some_and(|body| body.stmts.iter().any(|stmt| {
+                seed.is_relocated_top_level_setup(stmt) && empty(stmt)
+            }))
+        })
+    }
+
     fn prepare_decl_item<'stmt>(
         &mut self, item: &'stmt ddonirang_lang::ast::DeclItem,
     ) -> Result<Option<(DeclItemPlan<'stmt>, Option<Value>)>, EvalError> {
@@ -4273,8 +4470,13 @@ impl<'a> EvalContext<'a> {
             value
         };
         let binding_type = if matches!(item.type_ref, TypeRef::Infer) {
-            item.value.as_ref().map(|expr| self.inferred_expression_binding_type(locals, expr, &value))
-                .unwrap_or_else(|| inferred_binding_type(&value))
+            if self.program.numeric_constraint_plan.as_ref()
+                .is_some_and(|plan| plan.inferred_exact_storage.contains(&item.id)) {
+                TypeRef::Named("정확수".into())
+            } else {
+                item.value.as_ref().map(|expr| self.inferred_expression_binding_type(locals, expr, &value))
+                    .unwrap_or_else(|| inferred_binding_type(&value))
+            }
         } else { item.type_ref.clone() };
         let producer = if body_local && !resource_exists && super::evaluation_context::broad_storage_binding(self.program, &binding_type) {
             item.value.as_ref().and_then(|expr| self.evaluated_storage_producer(locals, expr))
@@ -4306,6 +4508,104 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    // Only the direct local update can borrow the old list. No read,
+    // suspension or fallible check may follow publishing the new tail.
+    fn try_local_append(
+        &mut self, locals: &mut ValueBindings, stmt: &Stmt,
+    ) -> Result<bool, EvalError> {
+        use ddonirang_lang::stdlib::builtin_registry as builtin;
+        #[cfg(test)]
+        if LOCAL_APPEND_COMMITS.with(|counter| counter.get().is_none()) {
+            return Ok(false);
+        }
+        let Stmt::Mutate { id, target, value, deferred: false, keep_on_failure: None, .. } = stmt else {
+            return Ok(false);
+        };
+        let ExprKind::Var(name) = &target.kind else { return Ok(false) };
+        let ExprKind::Call { func, args } = &value.kind else { return Ok(false) };
+        let [first, second] = args.as_slice() else { return Ok(false) };
+        let origin = &self.program.program.origin;
+        if func != builtin::추가 || self.is_const(name)
+            || !matches!(&first.expr.kind, ExprKind::Var(read) if read == name)
+            || !matches!(&second.expr.kind, ExprKind::Literal(Literal::Int(_) | Literal::ExactInteger { .. } | Literal::Fixed64(_)))
+            || value.required_call || first.expr.required_call || second.expr.required_call
+            || args.iter().any(|arg| arg.josa.is_some() || origin.authored_pin_label_span(arg.id).is_some())
+            || self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25
+            || self.aborted || self.guard_rejected || self.current_seed_name.is_none()
+            || self.current_seed_name.as_deref() == Some(name.as_str()) || !self.current_call_binds(name)
+            || self.resource_exists(name) || self.resource_exists(func) || locals.contains_key(func)
+            || !locals.1.is_empty() || self.active_function_graph.is_some()
+            || !self.result_place_frames.is_empty() || self.program.functions.contains_key(func)
+            || self.program.ordinary_overloads.contains_key(func)
+            || !origin.registered_call_candidates.is_empty()
+            || origin.authored_call_candidates.contains_key(&value.id)
+            || origin.vc17_named_calls.contains_key(&value.id)
+            || !matches!(self.visible_binding_type(name), Some((TypeRef::Named(kind), _)) if kind == "차림")
+        {
+            return Ok(false);
+        }
+        let Some(slot) = locals.0.get_mut(name) else { return Ok(false) };
+        let Some(Value::List(items)) = Arc::get_mut(slot) else { return Ok(false) };
+        if items.is_empty() { return Ok(false); }
+        if let Some(slice) = self.live_slice {
+            // No nested walks, conversions or unbounded text charges in a slice.
+            // Count call, name, literal and builtin dispatch, token bytes, and
+            // reserve a visit for each of the relation, copy and argument walks.
+            let Some(token) = second.expr.numeric_literal_source.as_ref() else { return Ok(false) };
+            if !slice.ordinary || !items.iter().all(|item| matches!(item, Value::Fixed64(_)))
+                || !token.raw().bytes().all(|byte| byte.is_ascii_digit())
+                || token.raw().parse::<i32>().is_err()
+            {
+                return Ok(false);
+            }
+            let work = (items.len() as u64).saturating_mul(3)
+                .saturating_add(token.raw().len() as u64)
+                .saturating_add(4 * crate::work_cost::WORK_COST_BASE_DISPATCH);
+            if slice.budget.remaining_work(&self.work_cost.borrow()) < work {
+                return Ok(false);
+            }
+        }
+        if slot.contains_source_read_ref() { return Ok(false); }
+        if self.program.numeric_constraint_plan.as_ref().is_some_and(|plan| {
+            plan.root_capture_writes.contains_key(id) || plan.source_calls.contains_key(&value.id) || plan.source_call_rejections.contains_key(&value.id)
+                || plan.generic_calls.contains_key(&value.id) || plan.disjoint_builtin_calls.contains(&value.id)
+                || plan.use_conversions.contains_key(&value.id)
+                || args.iter().any(|arg| plan.use_conversions.contains_key(&arg.expr.id)
+                    || plan.named_function_arguments.contains_key(&arg.expr.id))
+        }) || !crate::work_cost::builtin_work_cost_rule(func).is_ok_and(|rule| {
+            rule.is_some_and(|rule| !rule.bigint_rational_operand_and_result_bytes)
+        }) {
+            return Ok(false);
+        }
+        let Ok(order) = origin.argument_evaluation_order(value.id, args) else { return Ok(false) };
+        if order != [0, 1] {
+            return Ok(false);
+        }
+        let Ok(roles) = crate::numeric_constraint_plan::resolve_source_builtin_roles(
+            &self.program.program, value.id, func, args, false,
+        ) else { return Ok(false) };
+        if roles.is_some_and(|owner| owner.canonical_order != [0, 1]) {
+            return Ok(false);
+        }
+        // Charge the call and the name read in source order. The second
+        // operand is a numeric literal, so it cannot observe or change the list.
+        self.work_cost.borrow_mut().charge_dispatch()?;
+        self.work_cost.borrow_mut().charge_dispatch()?;
+        let added = self.eval_expr(locals, &second.expr)?;
+        let list = locals.get(name).expect("checked local binding");
+        self.check_local_append(list, &added)?;
+        self.check_binding_type(name, list)?;
+        let producer = self.evaluated_storage_producer(locals, value);
+        let Some(Value::List(items)) = locals.0.get_mut(name).and_then(Arc::get_mut) else {
+            return Err("E_LOCAL_APPEND_OWNERSHIP: 지역 차림 소유가 바뀌었습니다".to_owned().into());
+        };
+        items.push(added);
+        self.set_local_storage_producer(name, producer);
+        #[cfg(test)]
+        LOCAL_APPEND_COMMITS.with(|counter| counter.set(counter.get().map(|n| n + 1)));
+        Ok(true)
+    }
+
     fn prepare_assignment<'stmt>(
         &mut self, locals: &ValueBindings, stmt: &'stmt Stmt, id: NodeId,
         target: &'stmt Expr, value: &'stmt Expr,
@@ -4326,11 +4626,19 @@ impl<'a> EvalContext<'a> {
                     selection_indices.push(IndexedSelectionExpr::Single(&args[1].expr));
                     root = &args[0].expr;
                 }
+                ExprKind::FieldAccess { target: base, .. }
+                    if root.id == target.id && matches!(&base.kind, ExprKind::Var(_)) =>
+                {
+                    root = base;
+                }
+                ExprKind::FieldAccess { .. } => return Err(
+                    "묶음이나 이름씨로 만든 값은 칸 하나만 바꿀 수 없습니다. 모든 칸을 적어 새 값을 만든 뒤 이름에 다시 담으세요.".to_string().into()
+                ),
                 ExprKind::MultiAxisSelection(selection) => {
                     selection_indices.push(IndexedSelectionExpr::Axes(&selection.selectors));
                     root = &selection.target;
                 }
-                _ => return Err("대입 대상은 이름에서 시작하는 선택 위치여야 합니다".to_string().into()),
+                _ => return Err("값을 담을 이름을 먼저 적으세요. 차림의 한 칸을 바꾸려면 이름 뒤에 칸 번호를 적으세요".to_string().into()),
             }
         };
         selection_indices.reverse();
@@ -4354,15 +4662,21 @@ impl<'a> EvalContext<'a> {
         // write locals, so rollback needs metadata but no local copy.
         let local_only_destination = self.owns_pure_local_bindings()
             || self.current_call_binds(target_name);
-        let keep_locals = !(local_only_destination && selection_indices.is_empty()
+        let field_write = matches!(&target.kind, ExprKind::FieldAccess { .. });
+        let keep_locals = !(!field_write && local_only_destination && selection_indices.is_empty()
             && expression_preserves_local_bindings(value));
         // An active synchronous promise boundary already records the first write.
         // Only the single-name, call-free statement may omit both name tables.
-        let one_name = (!self.resources.1.is_empty() && !locals.1.is_empty()
+        let one_name = (!field_write && !self.resources.1.is_empty() && !locals.1.is_empty()
             && !keep_on_failure && selection_indices.is_empty() && statement_cannot_abort(stmt))
             .then_some(target_name.as_str());
         let snapshot = Box::new(self.capture_frame_for_name(locals, keep_locals, one_name));
         let expected = (!keep_on_failure && selection_indices.is_empty()).then(|| {
+            if field_write {
+                return self.program.numeric_constraint_plan.as_ref()
+                    .and_then(|plan| plan.expressions.get(&target.id))
+                    .cloned().unwrap_or(TypeRef::Infer);
+            }
             self.result_place_frames.last()
                 .filter(|frame| frame.canonical_name == *target_name)
                 .and_then(|frame| frame.result_type.clone())
@@ -4467,7 +4781,7 @@ impl<'a> EvalContext<'a> {
         if self.root_program_active && self.current_seed_name.is_none() && !pure_local {
             let actual = root_binding_type_key(&replacement);
             if let Some(expected) = self.root_binding_types.get(root_name).cloned() {
-                if expected != actual {
+                if expected != actual && !self.exact_answer_may_alternate(&expected, &replacement) {
                     self.restore_frame_snapshot(locals, assignment_snapshot);
                     return Err(format!(
                         "E_ROOT_BINDING_TYPE_MISMATCH: '{}'의 결과흐름 값 형식이 다릅니다 (기대: {}, 실제: {})",
@@ -4541,9 +4855,53 @@ impl<'a> EvalContext<'a> {
         &mut self, locals: &mut ValueBindings, write: IndexedWrite<'_>,
         outcome: Result<IndexedWriteStep<'_>, EvalError>,
     ) -> Result<(), EvalError> {
+        if let Ok(IndexedWriteStep::LocalCell { position, replacement }) = outcome {
+            // All fallible work is finished. Release only this statement's
+            // snapshots. A surrounding rollback or a saved alias still owns
+            // its previous value and forces detachment on the first edit.
+            let name = write.assignment.target_name;
+            let statement = write.statement;
+            let proof = write.assignment.selection_producer;
+            drop(write.assignment.snapshot);
+            drop(write.outer_snapshot);
+            drop(write.shared_local);
+            self.set_local_storage_producer(name, proof);
+            locals.record_change(name);
+            let slot = locals.0.get_mut(name).expect("checked local slot");
+            let Value::List(items) = Arc::make_mut(slot) else { unreachable!("checked local list") };
+            items[position] = replacement;
+            #[cfg(test)]
+            LOCAL_CELL_COMMITS.with(|counter| counter.set(counter.get().map(|count| count + 1)));
+            self.capture_written_root_value(locals, statement);
+            return Ok(());
+        }
         self.finish_assignment(locals, write.assignment, indexed_write_result(outcome))?;
         self.capture_written_root_value(locals, write.statement);
         self.restore_aborted_statement(locals, write.outer_snapshot)
+    }
+
+    // Only an ordinary local binding can publish a cell without building a
+    // new root. World writes must still publish their own immutable patch.
+    fn shared_local_list(&self, locals: &ValueBindings, write: &IndexedWrite<'_>) -> Option<Arc<Value>> {
+        #[cfg(test)]
+        if LOCAL_CELL_COMMITS.with(|counter| counter.get().is_none()) { return None; }
+        let assignment = &write.assignment;
+        let name = assignment.target_name;
+        if self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25
+            || !matches!(write.statement, Stmt::Mutate { deferred: false, .. })
+            || assignment.keep_on_failure || assignment.selection_indices.len() != 1
+            || self.aborted || self.guard_rejected || self.resource_exists(name)
+            || self.current_seed_name.as_deref() == Some(name.as_str())
+            || self.root_program_active && self.current_seed_name.is_none()
+            || !self.program.program.origin.registered_call_candidates.is_empty()
+            || self.program.numeric_constraint_plan.as_ref().is_some_and(|plan|
+                plan.use_conversions.contains_key(&assignment.target.id))
+            || !matches!(self.visible_binding_type(name), Some((TypeRef::Named(kind), _)) if kind == "차림")
+        {
+            return None;
+        }
+        let value = locals.0.get(name)?;
+        matches!(value.as_ref(), Value::List(_)).then(|| Arc::clone(value))
     }
 
     fn advance_indexed_write<'stmt>(
@@ -4555,7 +4913,14 @@ impl<'a> EvalContext<'a> {
             match write.phase.take().expect("an indexed write is resumed only while pending") {
                 IndexedWritePhase::ReadRoot => {
                     let root = Expr::new(target.id, target.span, ExprKind::Var(write.assignment.target_name.clone()));
-                    write.collection = self.eval_expr(locals, &root)?;
+                    if let Some(shared) = self.shared_local_list(locals, write) {
+                        // The ordinary variable read has one dispatch and no conversion.
+                        self.work_cost.borrow_mut().charge_dispatch()?;
+                        self.completed_storage_producer = None;
+                        write.shared_local = Some(shared);
+                    } else {
+                        write.collection = self.eval_expr(locals, &root)?;
+                    }
                     write.collection_producer = locals.contains_key(write.assignment.target_name)
                         .then(|| self.local_storage_producer(write.assignment.target_name).cloned()).flatten();
                     write.phase = Some(IndexedWritePhase::Selector(SelectionEvaluation::new(
@@ -4574,7 +4939,7 @@ impl<'a> EvalContext<'a> {
                     write.next_index += 1;
                     if let Some(next) = write.assignment.selection_indices.get(write.next_index) {
                         let child_producer = self.selected_write_producer(write.assignment.id, write.next_index - 1, &write.collection, &index, write.collection_producer.as_ref());
-                        let child = self.read_indexed_selection(locals, write.collection.clone(), &index, target)?;
+                        let child = self.read_indexed_selection(locals, &write.collection, &index, target)?;
                         write.parents.push((std::mem::replace(&mut write.collection, child), index, write.collection_producer.take()));
                         write.collection_producer = child_producer;
                         write.phase = Some(IndexedWritePhase::Selector(SelectionEvaluation::new(next, self.program.program.source_epoch)));
@@ -4587,6 +4952,29 @@ impl<'a> EvalContext<'a> {
                 IndexedWritePhase::Replacement(index) => {
                     let replacement = input.take().expect("a replacement expression was requested")?;
                     let rhs = self.evaluated_storage_producer(locals, write.assignment.value);
+                    if let Some(shared) = write.shared_local.take() {
+                        let name = write.assignment.target_name;
+                        let unchanged = locals.0.get(name).is_some_and(|current| Arc::ptr_eq(current, &shared));
+                        if let EvaluatedIndexedSelection::Single { value: position, .. } = &index {
+                            if unchanged && !self.aborted && !self.guard_rejected && !self.resource_exists(name)
+                                && matches!(self.visible_binding_type(name), Some((TypeRef::Named(kind), _)) if kind == "차림")
+                                && matches!(&replacement, Value::Fixed64(_) | Value::Integer(_))
+                                && matches!(shared.as_ref(), Value::List(items) if items.iter().all(|item|
+                                    matches!(item, Value::Fixed64(_) | Value::Integer(_))))
+                            {
+                                let proof = self.rebuilt_sequence_producer(write.assignment.id, 0,
+                                    &shared, &index, write.collection_producer.take(), rhs);
+                                let position = self.checked_local_list_write(&shared, position, &replacement)
+                                    .map_err(|error| self.locate_charim_index(error, target, true))?;
+                                self.check_binding_type(name, &shared)?;
+                                write.assignment.selection_producer = proof;
+                                return Ok(IndexedWriteStep::LocalCell { position, replacement });
+                            }
+                        }
+                        // A selector or RHS may have written the name. Use the
+                        // value observed before either operand, as before.
+                        write.collection = Arc::unwrap_or_clone(shared);
+                    }
                     let mut proof = self.rebuilt_sequence_producer(write.assignment.id, write.next_index - 1, &write.collection, &index, write.collection_producer.take(), rhs);
                     let mut updated = self.replace_indexed_selection(
                         locals, std::mem::replace(&mut write.collection, Value::None), &index, replacement, target,
@@ -4621,7 +5009,7 @@ impl<'a> EvalContext<'a> {
                 for (depth, index_expr) in selection_indices[..last].iter().enumerate() {
                     let index = self.eval_indexed_selection(locals, index_expr)?;
                     let child_proof = self.selected_write_producer(*id, depth, &collection, &index, collection_proof.as_ref());
-                    let child = self.read_indexed_selection(locals, collection.clone(), &index, target)?;
+                    let child = self.read_indexed_selection(locals, &collection, &index, target)?;
                     parents.push((collection, index, collection_proof));
                     collection = child;
                     collection_proof = child_proof;
@@ -4646,12 +5034,56 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    fn replace_record_field(
+        &mut self, locals: &ValueBindings, target: &Expr, name: &str, value: Value,
+    ) -> Result<Value, EvalError> {
+        let ExprKind::FieldAccess { field, field_span, .. } = &target.kind else {
+            unreachable!()
+        };
+        let mut record = if self.current_seed_name.as_deref() == Some(name) {
+            self.result_place_frames.last().filter(|frame| frame.canonical_name == name)
+                .and_then(|frame| frame.place.value()).cloned()
+                .ok_or_else(|| EvalError::from(
+                    "E_RESULTPLACE_UNASSIGNED: 답 자리에 묶음 전체를 먼저 담으세요".to_string()
+                ))?
+        } else {
+            locals.get(name).cloned().or_else(|| self.get_resource(name))
+                .ok_or_else(|| EvalError::from(format!("E_CHECK_UNKNOWN_NAME: {name}")))?
+        };
+        let span = (field_span.start, field_span.end);
+        let numeric = super::numeric_values::numeric_pack_kind(&record).is_some();
+        let (fields, schema) = match &mut record {
+            Value::Record { fields, field_types } => (fields, field_types.get(field)),
+            Value::Pack(fields) if !numeric => (fields, None),
+            _ => return Err(EvalError::FieldAccess {
+                code: "E_FIELD_TARGET_TYPE", span,
+                message: "묶음의 칸만 바꿀 수 있습니다".into(),
+            }),
+        };
+        let old = fields.get_mut(field).ok_or_else(|| EvalError::FieldAccess {
+            code: "E_FIELD_MISSING", span,
+            message: format!("묶음에 `{field}` 칸이 없습니다"),
+        })?;
+        let kind = self.inferred_expression_binding_type(locals, target, old);
+        let value = super::numeric_values::bind_declared_exact_number(value, &kind)?;
+        if !matches!(kind, TypeRef::Infer) {
+            self.check_value_type(&value, &kind).map_err(|detail| type_mismatch_error(field, &detail.expected, &detail.actual))?;
+        }
+        if let Some(schema) = schema {
+            super::value_bridge::resource_value_from_typed_value(&value, schema)?;
+        } else if root_binding_type_key(old) != root_binding_type_key(&value) {
+            return Err(format!("E_TYPE_MISMATCH: {field} 칸의 씨가 다릅니다").into());
+        }
+        *old = value;
+        Ok(record)
+    }
+
     fn finish_assignment(
         &mut self, locals: &mut ValueBindings, assignment: PreparedAssignment<'_>,
         evaluated_value: Result<Value, EvalError>,
     ) -> Result<FlowControl, EvalError> {
         let PreparedAssignment {
-            id, value, target_name, selection_indices, selection_producer, keep_on_failure, snapshot: assignment_snapshot, ..
+            id, target, value, target_name, selection_indices, selection_producer, keep_on_failure, snapshot: assignment_snapshot, ..
         } = assignment;
         let has_selection = !selection_indices.is_empty();
         if self.aborted {
@@ -4687,6 +5119,13 @@ impl<'a> EvalContext<'a> {
                 EvalError::from("E_CONDITIONAL_REBINDING_RESULT: 해보고에는 같은 맺음 소유자의 값이 필요합니다".to_string())
             })?;
         }
+        let field_write = matches!(&target.kind, ExprKind::FieldAccess { .. });
+        if field_write {
+            val = self.replace_record_field(locals, target, target_name, val).map_err(|error| {
+                self.restore_frame_snapshot(locals, &assignment_snapshot);
+                error.with_type_span(self.original_expression_span(value.span))
+            })?;
+        }
         let own_binding = self.current_seed_name.as_deref() != Some(target_name.as_str())
             && locals.contains_key(target_name);
         if !has_selection && !own_binding
@@ -4703,7 +5142,12 @@ impl<'a> EvalContext<'a> {
                         .into(),
                 );
             }
-            let producer = self.result_storage_producer(locals, id, value, keep_on_failure);
+            let producer = if field_write {
+                // The old proof and the scalar RHS are neither a proof of the new record.
+                None
+            } else {
+                self.result_storage_producer(locals, id, value, keep_on_failure)
+            };
             if let Err(error) = self.assign_current_result_place(val, producer) {
                 self.restore_frame_snapshot(locals, &assignment_snapshot);
                 return Err(error.with_type_span(self.original_expression_span(value.span)));
@@ -4715,7 +5159,7 @@ impl<'a> EvalContext<'a> {
         {
             self.restore_frame_snapshot(locals, &assignment_snapshot);
             return Err(
-                "E_RESULTPLACE_ABSENT: 결과씨 없는 호출에는 결과 자리가 없습니다"
+                "E_RESULTPLACE_ABSENT: 결과씨 없는 호출에는 결과 자리가 없습니다. 답을 돌려주는 셈씨라면 이름 뒤에 답의 씨를 적으세요. 예: `(ㄱ:바른수) 둘배:바른수:셈씨`"
                     .to_string()
                     .into(),
             );
@@ -4746,7 +5190,7 @@ impl<'a> EvalContext<'a> {
         }
         // A whole write in a pure callable begins its own binding. The type of
         // an outer name with the same spelling does not constrain it.
-        let begins_own = !has_selection && self.owns_pure_local_bindings()
+        let begins_own = !field_write && !has_selection && self.owns_pure_local_bindings()
             && self.current_seed_name.as_deref() != Some(target_name.as_str())
             && !self.current_call_types(target_name);
         if pure_local && (begins_own || self.visible_binding_type(target_name).is_none()) {
@@ -4781,7 +5225,7 @@ impl<'a> EvalContext<'a> {
         if self.root_program_active && self.current_seed_name.is_none() && !pure_local {
             let actual = root_binding_type_key(&val);
             if let Some(expected) = self.root_binding_types.get(target_name).cloned() {
-                if expected != actual {
+                if expected != actual && !self.exact_answer_may_alternate(&expected, &val) {
                     self.restore_frame_snapshot(locals, &assignment_snapshot);
                     return Err(format!(
                         "E_ROOT_BINDING_TYPE_MISMATCH: '{}'의 재결속 값 형식이 다릅니다 (기대: {}, 실제: {})",
@@ -4802,7 +5246,7 @@ impl<'a> EvalContext<'a> {
         }
         if (pure_local || (locals.contains_key(target_name) && !self.resource_exists(target_name)))
             && self.visible_binding_type(target_name).is_some_and(|(kind, _)| super::evaluation_context::broad_storage_binding(self.program, kind)) {
-            let producer = if has_selection { selection_producer } else if keep_on_failure {
+            let producer = if field_write { None } else if has_selection { selection_producer } else if keep_on_failure {
                 self.success_storage_producer(locals, value)
             } else {
                 self.evaluated_storage_producer(locals, value)
@@ -4812,8 +5256,20 @@ impl<'a> EvalContext<'a> {
         if pure_local {
             locals.insert(target_name.clone(), val);
         } else if locals.contains_key(target_name) {
-            locals.insert(target_name.clone(), val.clone());
-            if self.resource_exists(target_name) {
+            if !self.resource_exists(target_name) {
+                locals.insert(target_name.clone(), val);
+            } else if has_selection && matches!(&val, Value::List(_)) {
+                // A list is stored unchanged. The world patch keeps its own
+                // recorded value; the two live tables can share one root.
+                if let Err(err) = self.set_source_resource(target_name, val, id) {
+                    self.restore_frame_snapshot(locals, &assignment_snapshot);
+                    return Err(err);
+                }
+                let stored = self.resources.lookup(target_name).expect("stored list");
+                locals.record_change(target_name);
+                locals.0.insert(target_name.clone(), Arc::clone(stored));
+            } else {
+                locals.insert(target_name.clone(), val.clone());
                 if let Err(err) = self.set_source_resource(target_name, val, id) {
                     self.restore_frame_snapshot(locals, &assignment_snapshot);
                     return Err(err);
@@ -4946,7 +5402,12 @@ impl<'a> EvalContext<'a> {
             return Err(type_mismatch_error(name, &detail.expected, &detail.actual));
         }
         let binding_type = if matches!(type_ref, TypeRef::Infer) {
-            self.inferred_expression_binding_type(locals, value, &evaluated)
+            if self.program.numeric_constraint_plan.as_ref()
+                .is_some_and(|plan| plan.inferred_exact_storage.contains(&id)) {
+                TypeRef::Named("정확수".into())
+            } else {
+                self.inferred_expression_binding_type(locals, value, &evaluated)
+            }
         } else { type_ref.clone() };
         let producer = (!is_top_level_decl && super::evaluation_context::broad_storage_binding(self.program, &binding_type))
             .then(|| self.evaluated_storage_producer(locals, value)).flatten();
@@ -5010,9 +5471,8 @@ impl<'a> EvalContext<'a> {
                 let cause_type = cause_type.cloned().unwrap_or_else(|| TypeRef::Named("글".into()));
                 let cause = Arc::make_mut(payload).remove(RESULT_FAILURE_PIN).ok_or_else(invalid)?;
                 let promised = matches!(&action.kind, ExprKind::Call { func, .. }
-                    if self.program.functions.get(func).and_then(|seed| seed.body.as_ref()).is_some_and(|body|
-                        body.stmts.iter().any(|stmt| matches!(stmt, Stmt::Contract { id, .. }
-                            if self.program.program.origin.short_promise(*id).is_some()))));
+                    if self.program.functions.get(func).is_some_and(|seed|
+                        self.program.program.origin.returns_promised_cause(seed, |name| self.program.functions.get(name))));
                 let (cause, cause_type) = if promised {
                     (Self::trial_cause("안됨", cause), TypeRef::Infer)
                 } else {
@@ -5061,12 +5521,24 @@ impl<'a> EvalContext<'a> {
             let mut bindings=Vec::new();
             for binder in &arm.binder {
                 let name=&binder.pin;
-                let value=Arc::make_mut(payload).remove(name).ok_or_else(||EvalError::from(
+                let recovery = arm.owner == "까닭" && !self.sum_definitions.contains_key(&arm.owner);
+                // The existing cause payload is stored under 까닭. Only the
+                // recovery pattern exposes it to the arm as 이유.
+                let schema_pin = if recovery && arm.is_recovery_pattern()
+                    && self.program.source_j1_profile.is_some() && name == "理由" {
+                    "이유"
+                } else { name.as_str() };
+                let key = if recovery && schema_pin == "이유" { "까닭" } else { schema_pin };
+                let value=Arc::make_mut(payload).remove(key).ok_or_else(||EvalError::from(
                     "E_SUM_MATCH_PAYLOAD_MISSING: 값 갈래 payload가 없습니다".to_string()))?;
                 let schema=if let Some(kind)=&arm.applied_owner {
                     ddonirang_lang::sum_owner::resolve_applied_sum_owner(kind,arm.span)
                         .map_err(EvalError::from)?.branches.into_iter().find(|declaration|declaration.name==arm.branch)
                         .map(|declaration|declaration.payload)
+                } else if recovery {
+                    ddonirang_lang::sum_owner::recovery_cause_branches().into_iter()
+                        .find(|declaration| declaration.name == arm.branch)
+                        .map(|declaration| declaration.payload)
                 } else {
                     self.sum_definitions.get(&arm.owner)
                         .and_then(|branches|branches.iter().find(|declaration|declaration.name==arm.branch))
@@ -5076,7 +5548,7 @@ impl<'a> EvalContext<'a> {
                                 .find(|declaration| declaration.name == arm.branch))
                             .map(|declaration| declaration.payload))
                 };
-                let binder_type=schema.as_ref().and_then(|payload|payload.iter().find(|schema|schema.binder==*name))
+                let binder_type=schema.as_ref().and_then(|payload|payload.iter().find(|schema|schema.binder==schema_pin))
                     .map(|schema|schema.type_ref.clone())
                     .ok_or_else(||EvalError::from("E_SUM_MATCH_BINDER_UNKNOWN: 받는 이름을 해소할 수 없습니다".to_string()))?;
                 bindings.push((name.clone(),value,binder_type,locals.get(name).cloned()));
@@ -5131,6 +5603,7 @@ impl<'a> EvalContext<'a> {
             self.program.result_output_type_plan.as_deref().map(|plan| plan.source()),
             &self.program.registered_atom_contracts,
         );
+        super::role_evidence::shown(expression, &value);
         self.append_output_log(value)?;
         Ok(())
     }
@@ -5180,6 +5653,9 @@ impl<'a> EvalContext<'a> {
             | Stmt::ResultFlow {
                 id, destination: target @ Expr { kind: ExprKind::Var(_), .. }, producer: value, ..
             } => in_statement_frame(|| {
+                if self.try_local_append(locals, stmt)? {
+                    return Ok(FlowControl::Continue);
+                }
                 let Some(mut prepared) = self.prepare_assignment(locals, stmt, *id, target, value)? else {
                     return Ok(FlowControl::Continue);
                 };
@@ -5216,12 +5692,19 @@ impl<'a> EvalContext<'a> {
                         )?;
                     }
                     MessageTransfer::Rendezvous(_) => {
-                        return Err("E_RENDEZVOUS_PRODUCT_OPEN: synchronized hand-off runtime is not implemented".to_string().into());
+                        return Err("E_RENDEZVOUS_PRODUCT_OPEN: 이 시험판에서는 동기 알림(<~~, ~~>)을 실행할 수 없습니다.".to_string().into());
                     }
                 }
                 Ok(FlowControl::Continue)
             }),
             Stmt::Expr { expr, .. } => in_statement_frame(|| {
+                if expr.is_work_end_request() && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                    if self.owns_pure_local_bindings() {
+                        return Err("E_WORK_END_PURE: 셈씨에서는 작품을 끝낼 수 없습니다".to_string().into());
+                    }
+                    self.work_end_requested = true;
+                    return Ok(FlowControl::Continue);
+                }
                 if self.program.program.origin.retirement_commands.contains_key(&expr.id) {
                     let stage=self.subject_stage.as_ref().map(Rc::clone).ok_or_else(||EvalError::from(
                         "E_VC04_RETIRE_CONTEXT_REQUIRED: 봉인된 대상·가리킴과 폐기 권한의 실행 공급이 필요합니다".to_string()))?;
@@ -5234,10 +5717,8 @@ impl<'a> EvalContext<'a> {
                     stage.borrow_mut().retire(&reference).map_err(EvalError::from)?;
                     return Ok(FlowControl::Continue);
                 }
-                match self.eval_expr(locals, expr) {
-                    Ok(_) => {}
-                    Err(err) => return Err(err),
-                };
+                let result = self.eval_expr(locals, expr)?;
+                self.notice_discarded_result(&result);
                 Ok(FlowControl::Continue)
             }),
             Stmt::Show { expr, span, .. } | Stmt::Inspect { expr, span, .. } => in_statement_frame(|| {
@@ -5360,14 +5841,14 @@ impl<'a> EvalContext<'a> {
                 body,
                 ..
             } => in_statement_frame(|| {
-                let items = self.snapshot_foreach_items(locals, iterable)?;
+                let mut items = self.snapshot_foreach_items(locals, stmt, iterable)?;
                 let previous = locals.get(item).cloned();
                 let previous_types = self.binding_type_scopes.last().unwrap().clone();
                 let previous_root_type = self.root_binding_types.remove(item);
                 self.declare_binding_type(item, &TypeRef::Infer);
                 self.enter_loop_name(item);
                 let outcome = (|| -> Result<FlowControl, EvalError> {
-                    for value in items {
+                    while let Some(value) = items.next() {
                         if self.aborted {
                             break;
                         }
@@ -5573,7 +6054,15 @@ impl<'a> EvalContext<'a> {
         };
         match kind {
             K::Approximate => Ok(literal_to_value(literal)),
-            K::Binary64 => Err("E_TYPE_MISMATCH: 셈수 리터럴에는 명시 셈수로가 필요합니다".to_owned().into()),
+            K::Binary64 => {
+                let first = self.program.numeric_constraint_plan.as_ref()
+                    .and_then(|plan| plan.literal_initializers.get(&expr.id));
+                let advice = match first {
+                    Some(name) => format!("E_TYPE_MISMATCH: 셈수를 담으려면 이름의 처음 값부터 셈수로 바꾸세요. '{name}'에 처음 담는 값이나 계산식 전체에 셈수로를 붙이세요. 예: {name} := (3) 셈수로."),
+                    None => "E_TYPE_MISMATCH: 셈수로 계산할 때는 함께 쓰는 수도 셈수로 바꾸세요. 예: ((5/3) 셈수로).".to_owned(),
+                };
+                Err(advice.into())
+            }
             K::Rational => Ok(super::numeric_values::make_rational_with_intent(
                 &self.source_literal_exact(expr)?, super::numeric_values::literal_display_intent(expr))),
             K::BigInteger => {
@@ -5685,17 +6174,17 @@ mod lexical_body_scope_tests {
         let mut items = ForEachItems::start(owner, original.clone());
         assert_eq!(items.next(), Some(Value::String("첫".into())));
         let position = items.position;
-        assert_eq!(position, ForEachPosition { statement: owner.id(), item_count: 3, next_item: 1 });
+        assert_eq!(position, ForEachPosition { statement: owner.id(), item_count: 3, next_item: 1, range: None });
         let owner = owner.clone();
-        assert!(ForEachItems::bind(&owner, position, original.into()).is_none());
+        assert!(ForEachItems::bind(&owner, position, original.into(), false).is_none());
         for wrong in [
             ForEachPosition { statement: owner.id().wrapping_add(1), ..position },
             ForEachPosition { next_item: 4, ..position },
             ForEachPosition { item_count: 2, ..position },
         ] {
-            assert!(ForEachItems::bind(&owner, wrong, items.remaining.clone()).is_none());
+            assert!(ForEachItems::bind(&owner, wrong, items.remaining.clone(), false).is_none());
         }
-        let mut rebuilt = ForEachItems::bind(&owner, position, items.remaining).unwrap();
+        let mut rebuilt = ForEachItems::bind(&owner, position, items.remaining, false).unwrap();
         assert_eq!(rebuilt.next(), Some(Value::String("둘".into())));
         assert_eq!(rebuilt.next(), Some(Value::String("셋".into())));
         assert!(rebuilt.next().is_none());

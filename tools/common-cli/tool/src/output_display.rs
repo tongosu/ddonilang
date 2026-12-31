@@ -41,6 +41,23 @@ impl CapturedOutput {
     }
 }
 
+pub(crate) fn promise_alert(event: &ddonirang_core::signals::DiagEvent) -> Option<&str> {
+    if matches!(event.rule_id.as_str(), "L0-CONTRACT-01" | "W_DISCARDED_FAILURE")
+        && event.mode.as_deref() == Some("알림")
+    {
+        event.message.as_deref()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn human_quantity(value: &ddonirang_core::exact_unit::ExactUnitValue) -> String {
+    let number = ddonirang_numeric::rational_display::human_text_with_intent(
+        value.magnitude(), value.saved_magnitude().display_intent());
+    let unit = value.human_unit();
+    if number.contains('/') { format!("({number})@{unit}") } else { format!("{number}@{unit}") }
+}
+
 pub(crate) fn record_rational_overrides(
     rows: &mut BTreeMap<(u64, i64), String>,
     display_outputs: &[OutputDisplay],
@@ -54,17 +71,15 @@ pub(crate) fn record_rational_overrides(
             Some(CapturedExactNumber::Scalar(value)) if include_approximate => Some(
                 ddonirang_numeric::rational_display::human_text_with_intent(value.ratio(), value.display_intent())),
             Some(CapturedExactNumber::Scalar(value)) => present(value.ratio()),
-            Some(CapturedExactNumber::Quantity(value)) if include_approximate => Some(format!("{}@{}",
-                ddonirang_numeric::rational_display::human_text_with_intent(value.magnitude(), value.saved_magnitude().display_intent()),
-                value.human_unit())),
+            Some(CapturedExactNumber::Quantity(value)) if include_approximate => Some(human_quantity(value)),
             Some(CapturedExactNumber::Quantity(value)) => present(value.magnitude())
-                .map(|number| format!("{number}@{}", value.human_unit())),
+                .map(|number| format!("{number}@{}", value.canonical_unit())),
             Some(CapturedExactNumber::Approximate(value)) if include_approximate =>
                 Some({
                     let number = value.number_text();
                     let human = number.strip_suffix(".0").unwrap_or(&number);
                     match value.canonical_unit() {
-                        Some(unit) => format!("≈{human}@{unit}"),
+                        Some(unit) => format!("≈{human}@{}", ddonirang_core::units::unit_for_display(&unit)),
                         None => format!("≈{human}"),
                     }
                 }),
@@ -125,9 +140,73 @@ fn positions(resources: &serde_json::Value) -> BTreeSet<(u64, i64)> {
         }).collect()
 }
 
+/// Place of one row exactly as `보여주기` stores it: an ordinary madi and line,
+/// a kind and a text. Anything else is `None` and takes the general reader.
+pub(crate) fn plain_log_row(row: &ddonirang_core::platform::ResourceValue) -> Option<(u64, i64)> {
+    use ddonirang_core::platform::ResourceValue;
+    let ResourceValue::Map(fields) = row else { return None; };
+    let (mut madi, mut line, mut texts) = (None, None, 0);
+    for field in fields.values() {
+        let ResourceValue::String(name) = &field.key else { return None; };
+        match (name.as_str(), &field.value) {
+            ("tick" | "line_no", ResourceValue::Fixed64(number)) => {
+                let raw = number.raw_i64();
+                if raw < 0 || raw % ddonirang_core::Fixed64::ONE_RAW != 0 { return None; }
+                let place = raw / ddonirang_core::Fixed64::ONE_RAW;
+                if name == "tick" { madi = u64::try_from(place).ok(); } else { line = Some(place); }
+            }
+            ("kind" | "text", ResourceValue::String(_)) => texts += 1,
+            _ => return None,
+        }
+    }
+    if fields.len() != 4 || texts != 2 { return None; }
+    madi.zip(line)
+}
+
+fn plain_log_places(world: &ddonirang_core::platform::NuriWorld) -> Option<Vec<(u64, i64)>> {
+    use ddonirang_core::platform::ResourceValue;
+    let (_, ResourceValue::List(rows)) = world.resource_value_iter().find(|(name, _)| *name == "output_log")?
+        else { return None; };
+    rows.iter().map(plain_log_row).collect()
+}
+
+/// `retain_current` for a live world. Only the log decides what stays, so the
+/// other resources, and the text of each row, are not written out as JSON.
+pub(crate) fn retain_current_in_world(
+    outputs: &mut Vec<OutputDisplay>, world: &ddonirang_core::platform::NuriWorld,
+) {
+    let Some(places) = plain_log_places(world) else {
+        return retain_current(outputs, &crate::runtime_surface::serialize_world_resources(world));
+    };
+    // The usual madi only adds lines: every row stays, already in order.
+    if places.windows(2).all(|pair| pair[0] < pair[1])
+        && outputs.iter().map(|row| (row.madi, row.line_no)).eq(places.iter().copied()) {
+        return;
+    }
+    retain_places(outputs, &places.into_iter().collect());
+}
+
 // A3-P1: metadata follows retained world rows, including explicit log clearing.
-pub fn retain_current(outputs: &mut Vec<OutputDisplay>, resources: &serde_json::Value) {
+// A candidate can borrow the previous display allocation only when
+// retaining the world log would leave the old rows in exactly this order.
+pub(crate) fn can_append_display(
+    previous: &[OutputDisplay], added: &[OutputDisplay], resources: &serde_json::Value,
+) -> bool {
     let current = positions(resources);
+    !previous.is_empty() && previous.iter().chain(added)
+        .map(|row| (row.madi, row.line_no)).eq(current.iter().copied())
+}
+
+pub fn retain_current(outputs: &mut Vec<OutputDisplay>, resources: &serde_json::Value) {
+    retain_places(outputs, &positions(resources));
+}
+
+fn retain_places(outputs: &mut Vec<OutputDisplay>, current: &BTreeSet<(u64, i64)>) {
+    // The order and multiplicity must already match the canonical set.
+    // A duplicate, a deleted row or a reorder still needs the old last-wins path.
+    if outputs.iter().map(|row| (row.madi, row.line_no)).eq(current.iter().copied()) {
+        return;
+    }
     let retained: BTreeMap<_, _> = std::mem::take(outputs).into_iter()
         .filter(|row| current.contains(&(row.madi, row.line_no)))
         .map(|row| ((row.madi, row.line_no), row)).collect();
@@ -349,6 +428,29 @@ mod tests {
     }
 
     #[test]
+    fn append_display_keeps_the_committed_prefix_and_rejects_reordered_rows() {
+        let old = OutputDisplay { madi: 0, line_no: 1, text: "앞".into() };
+        let new = OutputDisplay { madi: 1, line_no: 2, text: "뒤".into() };
+        let resources = serde_json::json!({"value_json":{"output_log":[
+            {"tick":0,"line_no":1},{"tick":1,"line_no":2}
+        ]}});
+        assert!(can_append_display(std::slice::from_ref(&old), std::slice::from_ref(&new), &resources));
+        assert!(!can_append_display(std::slice::from_ref(&new), std::slice::from_ref(&old), &resources));
+        assert!(!can_append_display(std::slice::from_ref(&old), &[], &resources));
+        let mut rows = Vec::with_capacity(8);
+        rows.extend([old.clone(), new.clone()]);
+        let ptr = rows.as_ptr();
+        retain_current(&mut rows, &resources);
+        assert_eq!(rows.as_ptr(), ptr);
+        assert_eq!(rows.capacity(), 8);
+        let mut replacement = old;
+        replacement.text = "새 앞".into();
+        rows.push(replacement.clone());
+        retain_current(&mut rows, &resources);
+        assert_eq!(rows, [replacement, new]);
+    }
+
+    #[test]
     fn saved_output_history_binds_every_retained_row_and_rejects_damage() {
         let mut payload = serde_json::json!({"state_hash":"world", "resources":{"value_json":{"output_log":[
             {"tick":0.0,"line_no":1.0,"text":"차림[1/2, 1/2]"},
@@ -397,6 +499,42 @@ mod tests {
     }
 
     #[test]
+    fn a_live_world_keeps_the_same_rows_as_its_json() {
+        use ddonirang_core::platform::{NuriWorld, ResourceMapEntry, ResourceValue};
+        let text = |value: &str| ResourceValue::String(value.into());
+        let row = |tick: Fixed64, line: i64, extra: bool| {
+            let mut fields = vec![("tick", ResourceValue::Fixed64(tick)),
+                ("line_no", ResourceValue::Fixed64(Fixed64::from_i64(line))), ("kind", text("output")), ("text", text("값"))];
+            if extra { fields.push(("more", text("x"))); }
+            ResourceValue::Map(fields.into_iter()
+                .map(|(key, value)| (key.to_string(), ResourceMapEntry { key: text(key), value })).collect())
+        };
+        let at = Fixed64::from_i64;
+        let half = Fixed64::from_raw_i64(Fixed64::ONE_RAW + Fixed64::ONE_RAW / 2);
+        let shown = |madi, line_no| OutputDisplay { madi, line_no, text: format!("{madi}:{line_no}") };
+        let logs = [
+            Some(vec![]), None,
+            Some(vec![row(at(0), 1, false), row(at(1), 2, false), row(at(2), 3, false)]),
+            Some(vec![row(at(0), 1, false), row(at(2), 3, false)]),
+            Some(vec![row(at(2), 3, false), row(at(0), 1, false), row(at(0), 1, false)]),
+            Some(vec![row(at(0), 1, true), row(at(1), 2, false)]),
+            Some(vec![row(half, 1, false), row(at(1), 2, false), row(at(-1), 3, false)]),
+            Some(vec![text("not a row"), row(at(1), 2, false)]),
+        ];
+        for log in logs {
+            let mut world = NuriWorld::new();
+            world.set_resource_value("다른 값".into(), text("기록이 아니다"));
+            if let Some(rows) = log.clone() { world.set_resource_value("output_log".into(), ResourceValue::List(rows)); }
+            for start in [vec![shown(0, 1), shown(1, 2), shown(2, 3)], vec![shown(1, 2), shown(0, 1), shown(1, 2)], vec![]] {
+                let (mut live, mut json) = (start.clone(), start);
+                retain_current_in_world(&mut live, &world);
+                retain_current(&mut json, &crate::runtime_surface::serialize_world_resources(&world));
+                assert_eq!(live, json, "{log:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a3_p1_integral_world_log_indices_and_sparse_lines() {
         let mut payload = serde_json::json!({"resources":{"value_json":{"output_log":[
             {"tick":2.0,"line_no":8.0,"text":"raw"},
@@ -405,6 +543,44 @@ mod tests {
         attach(&mut payload, &[OutputDisplay {madi:2,line_no:8,text:"19.02".into()}]);
         assert_eq!(payload["output_display"]["texts"],serde_json::json!(["19.02","do not guess"]));
         assert_eq!(payload["resources"]["value_json"]["output_log"][0]["text"],"raw");
+    }
+
+    #[test]
+    fn shared_human_numbers_keep_intent_and_structured_units_stay_canonical() {
+        use ddonirang_core::{binary64::Binary64Value, exact_unit::ExactUnitValue,
+            saved_rational::ExactDisplayIntent, units::{Unit, UnitDim}};
+        let half = BigRational::new(1.into(), 2.into());
+        let decimal = NormalizedRationalValueV1::from_ratio_with_intent(
+            half.clone(), ExactDisplayIntent::Decimal);
+        let fraction = ExactUnitValue::from_unit_with_intent(
+            &half, Unit::Meter.spec(), ExactDisplayIntent::Fraction).unwrap();
+        let quantity = |n: i32, unit: Unit| ExactUnitValue::from_unit(
+            &BigRational::from_integer(n.into()), unit.spec()).unwrap();
+        let product = quantity(3, Unit::Meter).mul(&quantity(2, Unit::Second)).unwrap();
+        let approximate = Binary64Value::from_exact(&half, UnitDim::NONE).unwrap();
+        let values = [
+            Some(CapturedExactNumber::Scalar(decimal)),
+            Some(CapturedExactNumber::Quantity(fraction)),
+            Some(CapturedExactNumber::Quantity(product)),
+            Some(CapturedExactNumber::Approximate(approximate)),
+            None,
+        ];
+        let rows: Vec<_> = ["1/2", "1/2@m", "6@m*s", "0.5", "1/2"].iter().enumerate()
+            .map(|(i, text)| OutputDisplay { madi: 2, line_no: i as i64 + 1, text: (*text).into() })
+            .collect();
+        let mut human = BTreeMap::new();
+        record_rational_overrides(&mut human, &rows, &values, true, |_| None);
+        assert_eq!(human[&(2, 1)], "0.5");
+        assert_eq!(human[&(2, 2)], "(1/2)@m");
+        assert_eq!(human[&(2, 3)], "6@(m*s)");
+        assert_eq!(human[&(2, 4)], "≈0.5");
+        assert!(!human.contains_key(&(2, 5)));
+        let mut structured = BTreeMap::new();
+        record_rational_overrides(&mut structured, &rows, &values, false,
+            |ratio| ratio.is_integer().then(|| ratio.numer().to_string()));
+        assert_eq!(structured[&(2, 3)], "6@m*s");
+        assert_eq!(rows[0].text, "1/2");
+        assert_eq!(human_history_json("state", &rows, &human)["state_hash"], "state");
     }
 
     #[test]

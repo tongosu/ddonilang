@@ -1,5 +1,6 @@
 //! Private A.5 aggregation. Inputs come only from the restored project owner
 //! and its complete sealed root/DDN capture list, never from a selected tab.
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use std::collections::BTreeSet;
 
 pub(super) struct OwnedFile<'a> {
@@ -31,11 +32,11 @@ pub(super) fn inspect<'a>(files: &[OwnedFile<'a>], capture_paths: &[&str])
         // Existing exact byte-zero language selection: no mark means Korean.
         // A Japanese mark also needs the actual checked per-source context.
         let canonical_name = match file.text.lines().next().unwrap_or("") {
-            "#!한국어" => "한국어",
-            "#!日本語" if file.japanese_selected => "日本語",
+            first if first == KO.header => KO.canonical_name,
+            first if first == JA.header && file.japanese_selected => JA.canonical_name,
             first if first.starts_with("#!") => return Err("E_OWNED_SOURCE_LANGUAGE_SELECTION"),
             _ if file.text.starts_with('\u{feff}') => return Err("E_OWNED_SOURCE_LANGUAGE_SELECTION"),
-            _ => "한국어",
+            _ => KO.canonical_name,
         };
         selected.push(SelectedFile {path: file.path, owner_kind: file.owner_kind,
             owner_id: file.owner_id, canonical_name});

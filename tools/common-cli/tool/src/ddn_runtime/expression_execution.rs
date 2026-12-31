@@ -148,7 +148,7 @@ enum PendingExpression<'expr> {
         refresh: Option<(Vec<String>, Option<SourceSpan>)>,
     },
     SelectionTarget { expression: &'expr Expr, selectors: &'expr [TensorAxisSelector] },
-    SelectionIndex { expression: &'expr Expr, target: Box<Value>, evaluation: Box<SelectionEvaluation<'expr>>, producer: Option<StorageProducer> },
+    SelectionIndex { expression: &'expr Expr, target: Arc<Value>, evaluation: Box<SelectionEvaluation<'expr>>, producer: Option<StorageProducer> },
     ProductField { product: Box<ProductArguments<'expr>>, slot: usize },
     PipeStage {
         expression: &'expr Expr,
@@ -212,9 +212,35 @@ impl IntegerProduct {
     }
 }
 
+// A power uses the same resumable product cursor for each multiplication.
+// The saved factor is canonical signed numerator and positive denominator.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitPower {
+    numerator: Vec<u8>,
+    denominator: Vec<u8>,
+    dimension: [i8; ddonirang_core::UnitDim::AXIS_COUNT],
+    remaining: u8,
+    completed_work: u64,
+}
+
+impl UnitPower {
+    fn factor(&self) -> Option<BigRational> {
+        let numerator = BigInt::from_signed_bytes_le(&self.numerator);
+        let denominator = BigInt::from_signed_bytes_le(&self.denominator);
+        if denominator <= BigInt::from(0) || self.remaining == 0 || self.remaining > 127
+            || self.completed_work > crate::work_cost::StandardResourceLimitsV1::CANDIDATE.slice_work_cost
+        {
+            return None;
+        }
+        Some(BigRational::new_raw(numerator, denominator))
+    }
+}
+
 pub(super) struct ExactRationalProduct {
     intent: ExactDisplayIntent,
     cursor: RationalProduct,
+    power: Option<UnitPower>,
 }
 
 impl ExactRationalProduct {
@@ -227,11 +253,24 @@ impl ExactRationalProduct {
         format!("{:x}",digest.finalize())
     }
     fn checkpoint(&self, expression: NodeId) -> Option<RationalProductCheckpoint> {
-        self.cursor.checkpoint(&Self::binding(expression,self.intent),crate::work_cost::WORK_COST_TABLE.content_sha256).ok()
+        self.cursor.checkpoint(&Self::bound_product(expression, self.intent, &self.power)?,
+            crate::work_cost::WORK_COST_TABLE.content_sha256).ok()
     }
-    fn resume(expression: NodeId, intent: ExactDisplayIntent, checkpoint: &RationalProductCheckpoint) -> Option<Self> {
-        let cursor=RationalProduct::resume(checkpoint,&Self::binding(expression,intent),crate::work_cost::WORK_COST_TABLE.content_sha256).ok()?;
-        Some(Self{intent,cursor})
+    fn bound_product(expression: NodeId, intent: ExactDisplayIntent, power: &Option<UnitPower>) -> Option<String> {
+        let binding = Self::binding(expression, intent);
+        let Some(power) = power else { return Some(binding); };
+        let mut digest = Sha256::new();
+        digest.update(b"ddn.unit_power.expression.v1");
+        digest.update(binding.as_bytes());
+        digest.update(serde_json::to_vec(power).ok()?);
+        Some(format!("{:x}", digest.finalize()))
+    }
+    fn resume(expression: NodeId, intent: ExactDisplayIntent, checkpoint: &RationalProductCheckpoint,
+        power: &Option<UnitPower>) -> Option<Self> {
+        if let Some(power) = power { power.factor()?; }
+        let cursor = RationalProduct::resume(checkpoint, &Self::bound_product(expression, intent, power)?,
+            crate::work_cost::WORK_COST_TABLE.content_sha256).ok()?;
+        Some(Self { intent, cursor, power: power.clone() })
     }
 }
 
@@ -293,7 +332,8 @@ enum NextEvaluation {
     ValueBody { expression: u64, body: BodyControlPosition, statement: Option<BodyControlPosition>,
         #[serde(default)] has_scope: bool },
     IntegerProduct { expression: u64, negative: bool, checkpoint: Box<MagnitudeProductCheckpoint> },
-    RationalProduct { expression: u64, intent: ExactDisplayIntent, checkpoint: Box<RationalProductCheckpoint> },
+    RationalProduct { expression: u64, intent: ExactDisplayIntent, checkpoint: Box<RationalProductCheckpoint>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] power: Option<UnitPower> },
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -491,7 +531,7 @@ enum OperandPositionKind {
     Aggregate { remaining: usize, key: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         producers: Vec<(usize, StorageProducer)> },
-    Progression { remaining: usize, values: Vec<(Option<String>, i32)> },
+    Progression { remaining: usize, values: Vec<(Option<String>, i64)> },
     Sum { slot: usize, remaining: usize,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         producers: Vec<(usize, StorageProducer)> },
@@ -516,7 +556,7 @@ enum ReboundOperandKind {
     Call { slot: usize, remaining: Vec<usize>, expected: Vec<TypeRef>, pinned: Option<NodeId>, generic: Option<NodeId>, producers: Vec<(usize, StorageProducer)> },
     Builtin { slot: usize, remaining: Vec<usize>, source_reference: Option<super::source_snapshot_calls::PendingSnapshotReference> },
     Aggregate { remaining: usize, key: Option<String>, producers: Vec<(usize, StorageProducer)> },
-    Progression { remaining: usize, values: Vec<(Option<String>, i32)> },
+    Progression { remaining: usize, values: Vec<(Option<String>, i64)> },
     Sum { slot: usize, remaining: usize,
         producers: Vec<(usize, StorageProducer)> },
     Product { slot: usize, remaining: usize,
@@ -1783,7 +1823,7 @@ impl<'expr> ReboundEvaluationCursors<'expr> {
         for selection in self.selections {
             push(selection.frame, selection.job, PendingExpression::SelectionIndex {
                 expression: selection.expression,
-                target: Box::new(selection.target.ok_or(SnapshotFailure::CustodyConflict)?),
+                target: Arc::new(selection.target.ok_or(SnapshotFailure::CustodyConflict)?),
                 evaluation: Box::new(selection.evaluation), producer: selection.producer,
             })?;
         }
@@ -1885,7 +1925,7 @@ impl<'expr> ReboundEvaluationCursors<'expr> {
             debug_assert!(matches!(slot, PendingExpression::SelectionIndex { .. }));
             *slot = PendingExpression::SelectionIndex {
                 expression: selection.expression,
-                target: Box::new(selection.target.expect("admitted selection target")),
+                target: Arc::new(selection.target.expect("admitted selection target")),
                 evaluation: Box::new(selection.evaluation), producer: selection.producer,
             };
         }
@@ -1936,8 +1976,9 @@ impl EvaluationPosition {
             NextEvaluation::Expression { expression: id, expected } => expression(*id) && expected.resolve().is_some(),
             NextEvaluation::IntegerProduct { expression: id, .. } =>
                 matches!(source.expression(*id).map(|expr| &expr.kind), Some(ExprKind::Infix { op, .. }) if op == "*"),
-            NextEvaluation::RationalProduct { expression: id, .. } =>
-                matches!(source.expression(*id).map(|expr| &expr.kind), Some(ExprKind::Infix { op, .. }) if matches!(op.as_str(), "*" | "/")),
+            NextEvaluation::RationalProduct { expression: id, power, .. } =>
+                matches!(source.expression(*id).map(|expr| &expr.kind), Some(ExprKind::Infix { op, .. })
+                    if (power.is_some() && op == "^") || (power.is_none() && matches!(op.as_str(), "*" | "/"))),
             NextEvaluation::Statement => self.root.is_some() || !self.activations.is_empty(),
             NextEvaluation::ValueBody { expression: id, body: value_body, statement, .. } =>
                 matches!(source.expression(*id).map(|expr| &expr.kind), Some(ExprKind::Eval { .. }))
@@ -1982,8 +2023,9 @@ impl EvaluationPosition {
                 ReboundNext::Expression(source.expression(*expression)?, expected.resolve()?),
             NextEvaluation::IntegerProduct { expression, negative, checkpoint } =>
                 ReboundNext::IntegerProduct(source.expression(*expression)?, Box::new(IntegerProduct::resume(*expression, *negative, checkpoint)?)),
-            NextEvaluation::RationalProduct { expression, intent, checkpoint } =>
-                ReboundNext::RationalProduct(source.expression(*expression)?, Box::new(ExactRationalProduct::resume(*expression, *intent, checkpoint)?)),
+            NextEvaluation::RationalProduct { expression, intent, checkpoint, power } =>
+                ReboundNext::RationalProduct(source.expression(*expression)?,
+                    Box::new(ExactRationalProduct::resume(*expression, *intent, checkpoint, power)?)),
             NextEvaluation::Statement => ReboundNext::Statement,
             NextEvaluation::ValueBody { expression, body, statement, has_scope } =>
                 ReboundNext::ValueBody {
@@ -2059,10 +2101,18 @@ impl EvalContext<'_> {
     fn encode_staged_resources(&self) -> Result<Vec<u8>, SnapshotFailure> {
         use ddonirang_core::platform::ResourceValue as Saved;
 
+        let full = self.output_log_for_export();
+        if self.patch_ops.output_start.is_some() && full.is_none() {
+            return Err(SnapshotFailure::InvalidInput);
+        }
         let bindings = self.resources.iter().map(|(name, value)| {
+            let value = if name == "output_log" {
+                full.as_ref().map_or(value, |(log, _)| log)
+            } else { value };
             Ok((name.clone(), save_paused_runtime_value(value)?))
         }).collect::<Result<FrameLocalValues, SnapshotFailure>>()?;
-        let operations = self.patch_ops.iter().map(|op| {
+        let patch = full.as_ref().map_or(&self.patch_ops, |(_, patch)| patch);
+        let operations = patch.iter().map(|op| {
             let (kind, tag, value) = match op {
                 PatchOp::RemoveResource { tag } => ("remove", tag, Saved::None),
                 PatchOp::SetResourceFixed64 { tag, value } => ("fixed64", tag, Saved::Fixed64(*value)),
@@ -2178,7 +2228,12 @@ impl EvalContext<'_> {
                 Saved::List(entries),
             ]));
         }
-        if let Some(log @ Value::List(_)) = self.resources.get("output_log") {
+        let full = self.output_log_for_export();
+        if self.patch_ops.output_start.is_some() && full.is_none() {
+            return Err(SnapshotFailure::InvalidInput);
+        }
+        let log = full.as_ref().map(|(log, _)| log).or_else(|| self.resources.get("output_log"));
+        if let Some(log @ Value::List(_)) = log {
             let log = resource_value_from_frame_value(log).map_err(|_| SnapshotFailure::InvalidInput)?;
             output.insert("output_log".into(), log);
         } else if self.resources.contains_key("output_log") {
@@ -2272,6 +2327,7 @@ impl<'expr> ExpressionRun<'expr> {
             },
             ExpressionWork::Expression(ExpressionInput::RationalProduct { expression, product }) => NextEvaluation::RationalProduct {
                 expression: expression.id, intent: product.intent, checkpoint: Box::new(product.checkpoint(expression.id)?),
+                power: product.power.clone(),
             },
             ExpressionWork::Body(BodyInput::Start) => NextEvaluation::Statement,
             ExpressionWork::Expression(ExpressionInput::ValueBody { expression, jobs, input: None, .. }) => {
@@ -2415,7 +2471,8 @@ impl<'expr> ExpressionRun<'expr> {
                     PendingExpression::SelectionIndex { expression, target, evaluation, .. }
                         if include_foreach || include_local_try => {
                         let owner = format!("{index}/selection/{}", expression.id);
-                        slots.push((format!("{owner}/target"), target.as_mut()));
+                        // A saved run edits its own copy, never the value the name still holds.
+                        slots.push((format!("{owner}/target"), Arc::make_mut(target)));
                         match evaluation.as_mut() {
                             SelectionEvaluation::Single { value: Some(value), .. } => {
                                 slots.push((format!("{owner}/index"), value));
@@ -3135,17 +3192,16 @@ impl<'expr> ProductArguments<'expr> {
 
 struct ProgressionArguments<'expr> {
     remaining: std::slice::Iter<'expr, ddonirang_lang::ast::ArgBinding>,
-    values: BTreeMap<Option<&'expr str>, i32>,
+    values: BTreeMap<Option<&'expr str>, i64>,
 }
 
 impl<'expr> ProgressionArguments<'expr> {
     fn add(&mut self, pin: Option<&'expr str>, value: Value) -> Result<(), EvalError> {
         let invalid = || EvalError::from("E_PROGRESSION_RANGE_TYPE: 범위에는 바른수만 쓸 수 있습니다".to_string());
-        let Value::Fixed64(value) = value else { return Err(invalid()); };
-        let integer = i32::try_from(value.int_part())
-            .ok()
-            .filter(|_| value.frac_part() == 0)
-            .ok_or_else(invalid)?;
+        let whole = super::numeric_values::whole_range_bound(&value).ok_or_else(invalid)?;
+        let integer = num_traits::ToPrimitive::to_i64(&whole).ok_or_else(|| EvalError::from(
+            "E_PROGRESSION_RANGE_LIMIT: 범위의 시작·끝앞·간격은 64비트 정수 범위 안에서 적으세요.".to_owned()
+        ))?;
         self.values.insert(pin, integer);
         Ok(())
     }
@@ -3884,7 +3940,7 @@ impl<'a> EvalContext<'a> {
         })
     }
 
-    fn locate_charim_index(&self, error: EvalError, expression: &Expr, indexed: bool) -> EvalError {
+    pub(super) fn locate_charim_index(&self, error: EvalError, expression: &Expr, indexed: bool) -> EvalError {
         let EvalError::CharimIndexOutOfRange { original_span: None, bounds } = error else {
             return error;
         };
@@ -3926,7 +3982,30 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    pub(super) fn read_indexed_selection(&mut self, locals: &mut ValueBindings, collection: Value, selection: &EvaluatedIndexedSelection, location: &Expr) -> Result<Value, EvalError> {
+    /// The collection a name holds, shared for one selection instead of copied.
+    /// Everything `eval_other_expression` treats specially, or that finishing the
+    /// name would change, answers `None` and takes that path.
+    fn shared_selection_target(&self, locals: &ValueBindings, selection: &Expr, target: &Expr, name: &str) -> Option<Arc<Value>> {
+        let ExprKind::MultiAxisSelection(source) = &selection.kind else { return None; };
+        if self.aborted || source.target.id != target.id
+            || !matches!(source.selectors.as_slice(), [TensorAxisSelector::Index(_)])
+            || self.program.numeric_constraint_plan.as_ref().is_some_and(|plan| plan.use_conversions.contains_key(&target.id))
+        {
+            return None;
+        }
+        let own_binding = self.current_seed_name.as_deref() != Some(name) && locals.contains_key(name);
+        if !own_binding && self.result_place_frames.iter().any(|frame| frame.canonical_name == name) {
+            return None;
+        }
+        let value = match locals.lookup(name) {
+            Some(value) => value,
+            None if matches!(name, "프레임수" | "입력키" | "참" | "거짓" | "없음") || name.starts_with("샘.키보드.") => return None,
+            None => self.resources.lookup(name)?,
+        };
+        matches!(value.as_ref(), Value::List(_) | Value::Map(_) | Value::Tuple(_)).then(|| Arc::clone(value))
+    }
+
+    pub(super) fn read_indexed_selection(&mut self, locals: &mut ValueBindings, collection: &Value, selection: &EvaluatedIndexedSelection, location: &Expr) -> Result<Value, EvalError> {
         match selection {
             EvaluatedIndexedSelection::Range {start,end,dynamic} => {
                 if let Value::Tuple(items)=&collection {
@@ -3982,7 +4061,7 @@ impl<'a> EvalContext<'a> {
                     }
                     return Err("E_SELECTION_TEXT_BOUNDS: 글 위치가 글자 수 범위를 벗어났습니다".to_string().into());
                 }
-                self.eval_call(locals,"차림.값",vec![collection,index.clone()],self.source_span_for_expr(location))
+                self.read_collection_item(locals, collection, index, self.source_span_for_expr(location))
                     .map_err(|error| self.locate_charim_index(error, location, true))
             }
             EvaluatedIndexedSelection::Axes(selectors) => {
@@ -3993,10 +4072,10 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    pub(super) fn replace_indexed_selection(&mut self, locals: &mut ValueBindings, collection: Value, selection: &EvaluatedIndexedSelection, replacement: Value, location: &Expr) -> Result<Value, EvalError> {
+    pub(super) fn replace_indexed_selection(&mut self, locals: &mut ValueBindings, mut collection: Value, selection: &EvaluatedIndexedSelection, replacement: Value, location: &Expr) -> Result<Value, EvalError> {
         match selection {
             EvaluatedIndexedSelection::Range {start,end,dynamic} => {
-                if let Value::Tuple(items)=&collection {
+                if let Value::Tuple(items)=&mut collection {
                     if *dynamic {return Err("E_TUPLE_STATIC_SELECTION: 위치형 범위는 정적이어야 합니다".to_string().into());}
                     let (start,end)=checked_selection_range(*start,*end,items.len())?;
                     let Value::Tuple(values)=&replacement else {return Err("E_TUPLE_REPLACEMENT: 위치형 범위는 같은 위치씨의 위치형 값으로 교체해야 합니다".to_string().into());};
@@ -4004,17 +4083,16 @@ impl<'a> EvalContext<'a> {
                         return Err("E_TUPLE_REPLACEMENT: 위치형 범위의 길이 또는 위치씨가 다릅니다".to_string().into());
                     }
                     self.charge_value_walk(items.iter().chain(values))?;
-                    let mut updated=items.clone();updated[start..end].clone_from_slice(values);
-                    return Ok(Value::Tuple(updated));
+                    items[start..end].clone_from_slice(values);
+                    return Ok(collection);
                 }
-                if let Value::List(items)=&collection {
+                if let Value::List(items)=&mut collection {
                     let (start,end)=checked_selection_range(*start,*end,items.len())?;
                     let Value::List(values)=&replacement else {return Err("E_SELECTION_RANGE_REPLACEMENT: 차림 범위는 같은 길이의 차림으로 교체해야 합니다".to_string().into());};
                     if values.len()!=end-start {return Err("E_SELECTION_RANGE_REPLACEMENT: 범위 교체로 차림 길이를 바꿀 수 없습니다".to_string().into());}
                     self.charge_value_walk(items.iter().chain(values))?;
-                    let mut updated=items.clone();
-                    updated[start..end].clone_from_slice(values);
-                    return Ok(Value::List(updated));
+                    items[start..end].clone_from_slice(values);
+                    return Ok(collection);
                 }
                 if let Value::Tensor(tensor)=&collection {
                     if *dynamic {return Err("E_TENSOR_STATIC_RANGE: 텐서 축 범위는 정적이어야 합니다".to_string().into());}
@@ -4024,15 +4102,15 @@ impl<'a> EvalContext<'a> {
                 Err("E_SELECTION_RANGE_TARGET: 범위 교체 대상은 차림 또는 텐서여야 합니다".to_string().into())
             }
             EvaluatedIndexedSelection::Single{value:index,static_index} => {
-                if let Value::Tuple(items)=&collection {
+                if let Value::Tuple(items)=&mut collection {
                     let index=static_index.ok_or_else(||"E_TUPLE_STATIC_SELECTION: 위치형 위치는 정적이어야 합니다".to_string())?;
                     let old=items.get(index).ok_or_else(||EvalError::from("E_SELECTION_BOUNDS: 위치형 위치가 범위를 벗어났습니다".to_string()))?;
                     if !tuple_position_type_equal(old,&replacement){return Err("E_TUPLE_REPLACEMENT: 위치씨가 다릅니다".to_string().into());}
                     self.charge_value_walk(items.iter())?;
-                    let mut updated=items.clone();updated[index]=replacement;
-                    return Ok(Value::Tuple(updated));
+                    items[index]=replacement;
+                    return Ok(collection);
                 }
-                if let Value::Map(entries) = &collection {
+                if let Value::Map(entries) = &mut collection {
                     let key = self.metered_stored_key(entries, index)?;
                     if !entries.contains_key(&key) {
                         return Err(EvalError::MapSelectionKeyMissing {
@@ -4041,9 +4119,8 @@ impl<'a> EvalContext<'a> {
                     }
                     self.work_cost.borrow_mut().charge_element_visits(entries.len())?;
                     self.charge_map_entry_copies(entries)?;
-                    let mut updated = entries.clone();
-                    updated.get_mut(&key).expect("existing map entry").value = replacement;
-                    return Ok(Value::Map(updated));
+                    entries.get_mut(&key).expect("existing map entry").value = replacement;
+                    return Ok(collection);
                 }
                 if let Value::String(text)=&collection {
                     let position=value_to_tensor_index(index).map_err(|_| EvalError::from(
@@ -4166,6 +4243,21 @@ impl<'a> EvalContext<'a> {
         let ExprKind::Var(name) = &target.expr.kind else {
             return Err(reject(vc17::AdmissionError::Type));
         };
+        if self.program.functions.contains_key(name)
+            && !locals.contains_key(name) && !self.resource_exists(name)
+            && !locals.contains_key("바꾸기") && !self.resource_exists("바꾸기")
+            && !self.program.functions.contains_key("바꾸기")
+        {
+            return Err(EvalError::FieldAccess {
+                code: "E_VC17_ADMISSION",
+                message: if self.program.source_j1_profile.is_some() {
+                    format!("직접 만든 셈씨(‘{name}’)는 `変換する`에 넣으세요. 예: `(列[1, 2], {name}) 変換する`")
+                } else {
+                    format!("직접 만든 셈씨(‘{name}’)는 이름표 없이 차례로 넣으세요. 예: `(차림[1, 2], {name}) 바꾸기`")
+                },
+                span: (expr.span.start, expr.span.end),
+            });
+        }
         if [name.as_str(), "바꾸기"].into_iter().any(|name|
             locals.contains_key(name) || self.resource_exists(name) || self.program.functions.contains_key(name))
         {
@@ -4299,7 +4391,7 @@ impl<'a> EvalContext<'a> {
 
     #[inline(never)]
     fn finish_progression_range(
-        &self, expr: &Expr, mut values: BTreeMap<Option<&str>, i32>,
+        &self, expr: &Expr, mut values: BTreeMap<Option<&str>, i64>,
     ) -> Result<Value, EvalError> {
         use ddonirang_lang::runtime::ProgressionRange;
         let invalid = || EvalError::from("E_PROGRESSION_RANGE_SHAPE: 시작과 끝앞이 필요합니다".to_string());
@@ -4585,10 +4677,12 @@ impl<'a> EvalContext<'a> {
             }
         }        let generic_application = self.program.numeric_constraint_plan.as_ref()
             .and_then(|plan|plan.generic_calls.get(&expr.id)).cloned();
+        let builtin_selected=self.program.numeric_constraint_plan.as_ref()
+            .is_some_and(|plan|plan.disjoint_builtin_calls.contains(&expr.id));
         let math_is_declared=matches!(ddonirang_lang::ordinary_callable::resolve_scalar_math_callable(&self.program.program,func),
             Some(ddonirang_lang::ordinary_callable::ScalarMathCallableOwner::Declared(_)));
         let authored_owner=self.program.program.origin.authored_call_candidates.get(&expr.id).is_some_and(|candidates|!candidates.is_empty());
-        let declared_pins = if let Some(binding)=pinned_function_call.as_ref().or(typed_overload){Some(binding.definition().params.clone())}else if !locals.contains_key(func)
+        let declared_pins = if builtin_selected {None} else if let Some(binding)=pinned_function_call.as_ref().or(typed_overload){Some(binding.definition().params.clone())}else if !locals.contains_key(func)
             && (authored_owner || math_is_declared || crate::work_cost::builtin_work_cost_rule(
                 ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)).is_ok_and(|rule| rule.is_none())) {
             generic_application.as_ref().or_else(||self.program.functions.get(func)).map(|seed| seed.params.clone())
@@ -4688,6 +4782,11 @@ impl<'a> EvalContext<'a> {
             pinned_function: pinned_function_call, generic_application, ..
         } = call;
         let typed_overload_id = static_ordinary_overload_call(self.program, expr.id, func).map(|binding| binding.definition().id);
+        let func = self.program.numeric_constraint_plan.as_ref()
+            .filter(|plan| plan.disjoint_builtin_calls.contains(&expr.id))
+            .map(|_| crate::numeric_constraint_plan::builtin_candidate_name(
+                &self.program.program, expr.id, func))
+            .unwrap_or(func);
         let mut values = values.into_iter().collect::<Option<Vec<_>>>()
             .ok_or_else(|| EvalError::from("E_CALL_ARGUMENT_SOURCE: 실제 평가한 인자가 없습니다".to_string()))?;
         if self.program.numeric_constraint_plan.as_ref().is_some_and(|plan|plan.value_applications.contains_key(&expr.id)) {
@@ -4713,6 +4812,7 @@ impl<'a> EvalContext<'a> {
         // ordinary overload/type admission for the resolved source owner.
         if crate::work_cost::builtin_work_cost_rule(ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)).is_ok_and(|rule|rule.is_some())
             && pinned_function_call.is_none() && generic_application.is_none()
+            && !self.program.numeric_constraint_plan.as_ref().is_some_and(|plan|plan.disjoint_builtin_calls.contains(&expr.id))
             && !locals.contains_key(func) && !self.resource_exists(func) {
             if let Some(candidates)=self.program.program.origin.authored_call_candidates.get(&expr.id) {
                 if !candidates.is_empty() {
@@ -4818,7 +4918,7 @@ impl<'a> EvalContext<'a> {
                     | vc17::Definition::Chuga | vc17::Definition::SequenceConcat | vc17::Definition::Chajabogi);
             return self.prepare_contextual_call(
                 locals, export.surface, invocation.arguments().to_vec(), self.source_span_for_expr(expr),
-                None, None, use_definition.then_some(definition), None, None, None,
+                None, None, use_definition.then_some(definition), None, None, None, Some(expr.id),
             ).map(PreparedExpressionCall::Direct);
         }
         if let Some(binding)=pinned_function_call{
@@ -5009,6 +5109,36 @@ impl<'a> EvalContext<'a> {
             args.first().and_then(|arg| crate::numeric_constraint_plan::NumericKind::from_type(
                 self.program.numeric_constraint_plan.as_ref()?.expressions.get(&arg.expr.id)?))
         } else { collection_numeric_kind };
+        let collection_numeric_kind = if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && matches!(ddonirang_lang::stdlib::canonicalize_stdlib_alias(func),
+                ddonirang_lang::stdlib::builtin_registry::지니
+                | ddonirang_lang::stdlib::builtin_registry::지니계수
+                | ddonirang_lang::stdlib::builtin_registry::필터_이동평균
+                | ddonirang_lang::stdlib::builtin_registry::물리1D_탄성충돌1D
+                | ddonirang_lang::stdlib::builtin_registry::미분_중앙차분)
+        {
+            use crate::numeric_constraint_plan::NumericKind;
+            let integer = |value: &ddonirang_lang::Expr| {
+                match self.program.numeric_constraint_plan.as_ref().and_then(|plan| plan.expressions.get(&value.id)) {
+                    Some(ty) => NumericKind::from_type(ty) == Some(NumericKind::Integer),
+                    None => value.numeric_literal_source.as_ref().is_some_and(|source| !source.is_decimal()),
+                }
+            };
+            let scalar_args = if ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)
+                == ddonirang_lang::stdlib::builtin_registry::미분_중앙차분
+            {
+                args.get(2..).unwrap_or_default()
+            } else { args };
+            let exact = scalar_args.iter().all(|arg| match &arg.expr.kind {
+                ExprKind::CollectionConstructor { elements } => elements.iter().all(|element| integer(element)),
+                _ => match self.program.numeric_constraint_plan.as_ref().and_then(|plan| plan.expressions.get(&arg.expr.id)) {
+                    Some(TypeRef::Applied { name, args }) if name == "차림" =>
+                        matches!(args.as_slice(), [element] if NumericKind::from_type(element) == Some(NumericKind::Integer)),
+                    _ => integer(&arg.expr),
+                },
+            });
+            exact.then_some(NumericKind::Integer)
+        } else { collection_numeric_kind };
         let t24_plan = self.program.numeric_constraint_plan.as_ref().and_then(|plan| plan.t24_calls.get(&expr.id)).cloned();
         let function_map = self.program.numeric_constraint_plan.as_ref()
             .filter(|plan| plan.function_map_sources.contains_key(&expr.id))
@@ -5016,7 +5146,7 @@ impl<'a> EvalContext<'a> {
             .map(|_| FunctionMapExecution { call: expr.id, input: producers.first().cloned().flatten() });
         let call = self.prepare_contextual_call(
             locals, func, values, location.clone(), None, assertion_input_types, None,
-            collection_numeric_kind, t24_plan.as_ref(), function_map.as_ref(),
+            collection_numeric_kind, t24_plan.as_ref(), function_map.as_ref(), Some(expr.id),
         );
         let call = match call {
             Ok(call) => call,
@@ -5257,7 +5387,11 @@ impl<'a> EvalContext<'a> {
             }
             if self.aborted {
                 self.restore_frame_snapshot_preserving_abort_contract_diag(locals, &snapshot);
-                return Err("E_ROOT_PROGRAM_ABORTED: 실행이 중단되어 결과를 공개하지 않습니다".to_string().into());
+                return Err(self.root_abort_error());
+            }
+            if let Err(error) = self.finish_root_turn(locals, statement) {
+                self.restore_frame_snapshot(locals, &snapshot);
+                return Err(error);
             }
         }
         Ok(SeedSliceOutcome::Complete)
@@ -6371,6 +6505,29 @@ impl<'a> EvalContext<'a> {
                         pending.push(PendingExpression::BlockReturned { expression });
                         return ExpressionStep::AnonymousBody(statements, result);
                     }
+                    ExprKind::Var(name) => {
+                        let shared = match pending.last() {
+                            Some(PendingExpression::SelectionTarget { expression: selection, .. }) =>
+                                self.shared_selection_target(locals, selection, expression, name),
+                            _ => None,
+                        };
+                        match shared {
+                            Some(target) => {
+                                let Some(PendingExpression::SelectionTarget { expression: selection, selectors }) = pending.pop() else {
+                                    unreachable!("a shared target waits for its selection")
+                                };
+                                let producer = self.evaluated_storage_producer(locals, expression);
+                                let mut evaluation = SelectionEvaluation::new(&IndexedSelectionExpr::Axes(selectors), self.program.program.source_epoch);
+                                let index = evaluation.next().expect("one index expression");
+                                pending.push(PendingExpression::SelectionIndex {
+                                    expression: selection, target, evaluation: Box::new(evaluation), producer,
+                                });
+                                input = ExpressionInput::Evaluate(index, None);
+                                continue 'evaluate;
+                            }
+                            None => self.eval_other_expression(locals, expression),
+                        }
+                    }
                     _ => self.eval_other_expression(locals, expression),
                 };
                 self.finish_expression_evaluation(expression, answer)
@@ -6693,14 +6850,14 @@ impl<'a> EvalContext<'a> {
                                 let mut evaluation = SelectionEvaluation::new(&IndexedSelectionExpr::Axes(selectors),self.program.program.source_epoch);
                                 if let Some(index) = evaluation.next() {
                                     pending.push(PendingExpression::SelectionIndex {
-                                        expression, target: Box::new(target), evaluation: Box::new(evaluation), producer,
+                                        expression, target: Arc::new(target), evaluation: Box::new(evaluation), producer,
                                     });
                                     input = ExpressionInput::Evaluate(index, None);
                                     continue 'evaluate;
                                 }
                                 evaluation.finish().and_then(|selection| {
                                     let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
-                                    let answer = self.read_indexed_selection(locals, target, &selection, expression);
+                                    let answer = self.read_indexed_selection(locals, &target, &selection, expression);
                                     if answer.is_ok() {
                                         storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
                                     }
@@ -6723,7 +6880,7 @@ impl<'a> EvalContext<'a> {
                                 }
                                 evaluation.finish().and_then(|selection| {
                                     let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
-                                    let answer = self.read_indexed_selection(locals, *target, &selection, expression);
+                                    let answer = self.read_indexed_selection(locals, &target, &selection, expression);
                                     if answer.is_ok() {
                                         storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
                                     }
@@ -7067,6 +7224,28 @@ impl<'a> EvalContext<'a> {
     fn begin_rational_product(&self, expression: &Expr, operator: &str, left: &Value, right: &Value)
         -> Result<Option<ExactRationalProduct>, EvalError>
     {
+        if let ("^", Value::ExactUnit(unit)) = (operator, left) {
+            let exponent = super::value_to_i64_strict(right)?;
+            let dimension = unit.dim().checked_whole_power(exponent)
+                .ok_or_else(|| EvalError::from("단위 차원 지수 범위를 넘었습니다".to_owned()))?;
+            // A dimensionless base has no axis bound. Large powers use the
+            // ordinary scalar path instead of an unbounded chain of products.
+            if exponent < 2 || (dimension.is_dimensionless() && exponent > 128) { return Ok(None); }
+            let base = unit.magnitude();
+            let bits = base.numer().bits().max(base.denom().bits()).saturating_sub(1);
+            self.work_cost.borrow().preflight_exact_primitive_work(bits.saturating_mul(exponent as u64) / 8)?;
+            let cursor = self.unit_power_product(base, base)?;
+            let power = UnitPower {
+                numerator: base.numer().to_signed_bytes_le(),
+                denominator: base.denom().to_signed_bytes_le(),
+                dimension: dimension.exponents(),
+                remaining: u8::try_from(exponent - 1).map_err(|_| ddonirang_core::ArithmeticFaultKind::Overflow)?,
+                completed_work: 0,
+            };
+            let intent = unit.saved_magnitude().display_intent()
+                .combine(super::numeric_values::value_display_intent(right), false);
+            return Ok(Some(ExactRationalProduct { intent, cursor, power: Some(power) }));
+        }
         if !matches!(operator, "*" | "/") || !self.program.numeric_constraint_plan.as_ref()
             .and_then(|plan| plan.expressions.get(&expression.id))
             .is_some_and(|kind| *kind == TypeRef::Named("나눔수".into())) { return Ok(None); }
@@ -7086,19 +7265,85 @@ impl<'a> EvalContext<'a> {
         let required = RationalProduct::required_bytes(&a,&b,division).map_err(|error|self.integer_product_error(error))?;
         self.work_cost.borrow().preflight_exact_number_memory(required)?;
         let cursor = RationalProduct::new(&a,&b,division).map_err(|error|self.integer_product_error(error))?;
-        Ok(Some(ExactRationalProduct { intent, cursor }))
+        Ok(Some(ExactRationalProduct { intent, cursor, power: None }))
+    }
+
+    fn unit_power_product(&self, left: &BigRational, factor: &BigRational) -> Result<RationalProduct, EvalError> {
+        let required = RationalProduct::required_bytes(left, factor, false)
+            .map_err(|error| self.integer_product_error(error))?;
+        let retained = factor.numer().bits().saturating_add(factor.denom().bits()) / 8 + 4;
+        self.work_cost.borrow().preflight_exact_number_memory(required.saturating_add(retained))?;
+        RationalProduct::new(left, factor, false).map_err(|error| self.integer_product_error(error))
     }
 
     fn resume_rational_product(&self, product: &mut ExactRationalProduct, budget: Option<&WorkSliceBudget>) -> Result<Option<Value>, EvalError> {
         loop {
             let next = product.cursor.next_work_batch();
+            if let Some(power) = &product.power {
+                let total = power.completed_work.saturating_add(product.cursor.work()).saturating_add(next);
+                self.work_cost.borrow().preflight_exact_primitive_work(total)?;
+            }
             let Some(amount) = self.meter_exact_product_batch(next,budget)? else { return Ok(None); };
             match product.cursor.advance(amount,u64::MAX).map_err(|error|self.integer_product_error(error))? {
                 RationalProgress::Pending => continue,
-                RationalProgress::Done(ratio) => return Ok(Some(Value::Rational(
-                    ddonirang_core::saved_rational::NormalizedRationalValueV1::from_reduced_ratio(ratio,product.intent)))),
+                RationalProgress::Done(ratio) => {
+                    if let Some(power) = &mut product.power {
+                        power.remaining -= 1;
+                        if power.remaining > 0 {
+                            power.completed_work = power.completed_work.saturating_add(product.cursor.work());
+                            let factor = power.factor().ok_or_else(|| EvalError::from("단위 거듭제곱의 진행 기록 오류".to_owned()))?;
+                            product.cursor = self.unit_power_product(&ratio.into_ratio(), &factor)?;
+                            continue;
+                        }
+                        let magnitude = ddonirang_core::saved_rational::NormalizedRationalValueV1::from_reduced_ratio(
+                            ratio, product.intent,
+                        );
+                        if power.dimension.iter().all(|axis| *axis == 0) {
+                            return Ok(Some(Value::Rational(magnitude)));
+                        }
+                        let unit = ddonirang_core::exact_unit::ExactUnitValue::from_saved(
+                            magnitude, ddonirang_core::UnitDim::from_exponents(power.dimension),
+                        ).map_err(super::numeric_analysis::exact_unit_error)?;
+                        return Ok(Some(Value::ExactUnit(unit)));
+                    }
+                    return Ok(Some(Value::Rational(
+                        ddonirang_core::saved_rational::NormalizedRationalValueV1::from_reduced_ratio(ratio,product.intent))));
+                }
             }
         }
+    }
+
+    fn scale_tuple(&self, expr: &Expr, left: &Expr, right: &Expr, l: Value, r: Value) -> Result<Value, EvalError> {
+        use crate::numeric_constraint_plan::NumericKind;
+        let (items, scalar, vector_first) = match (&l, &r) {
+            (Value::Tuple(_), Value::Tuple(_)) =>
+                return Err("벡터끼리는 *로 곱할 수 없습니다. 내적은 이름으로 부르세요".to_string().into()),
+            (Value::Tuple(items), scalar) => (items, scalar, true),
+            (scalar, Value::Tuple(items)) => (items, scalar, false),
+            _ => unreachable!("tuple operand"),
+        };
+        let Some(TypeRef::Tuple(kinds)) = self.program.numeric_constraint_plan.as_ref()
+            .and_then(|plan| plan.expressions.get(&expr.id)) else {
+            return Err("벡터의 각 칸과 배율에 단위 없는 수의 씨가 필요합니다".to_string().into());
+        };
+        if !matches!(items.len(), 2 | 3) || items.len() != kinds.len()
+            || kinds.iter().any(|kind| kind != &kinds[0]) {
+            return Err("벡터는 같은 씨의 수 두 개 또는 세 개로 적으세요".to_string().into());
+        }
+        let kind = NumericKind::from_type(&kinds[0]).ok_or_else(|| EvalError::from("벡터의 씨를 알 수 없습니다".to_string()))?;
+        self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            let (a, b) = if vector_first { (item, scalar) } else { (scalar, item) };
+            let result = match kind {
+                NumericKind::Integer => self.eval_barunsu_infix("*", a, b)?,
+                NumericKind::Exact => self.eval_exact_numeric_infix("*", a, b)?,
+                NumericKind::Binary64 => self.eval_binary64_infix(expr, left, a, "*", right, b)?,
+                _ => self.eval_infix("*", a.clone(), b.clone())?,
+            };
+            values.push(result);
+        }
+        Ok(Value::Tuple(values))
     }
 
     pub(super) fn finish_infix_evaluation(
@@ -7111,12 +7356,48 @@ impl<'a> EvalContext<'a> {
         mut l: Value,
         mut r: Value,
     ) -> Result<Value, EvalError> {
+        if let Some(value) = super::numeric_analysis::degree_infix(
+            &l, &r, op, expr.source_negated_operand().is_some(),
+        )? { return Ok(value); }
+        if op == "*" && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && (matches!(l, Value::Tuple(_)) || matches!(r, Value::Tuple(_)))
+        {
+            return self.scale_tuple(expr, left, right, l, r);
+        }
+        if op == "^" && matches!(&l, Value::Unit(_))
+            && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+            return Err(crate::numeric_constraint_plan::unit_power_advice(
+                &self.program.program.origin.source, left, right).into());
+        }
         let comparison = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
         if comparison && [&l,&r].iter().any(|value|matches!(value,Value::Lambda(lambda) if self.program.program.source_epoch==ddonirang_lang::SourceEpoch::V25 || lambda.named_target.is_some())) {
             return Err("봉인된 함수값은 일반 비교·정렬 대상이 아닙니다".to_string().into());
         }
         if l.contains_source_read_ref() || r.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
         if l.contains_transient_subject_view()||r.contains_transient_subject_view(){return Err("E_VC04_READ_SNAPSHOT_OPERATION_UNSUPPORTED: 읽기값 자체의 연산 대신 붙이를 조회하세요".to_string().into());}
+        if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && op == "+"
+            && super::numeric_analysis::is_offset_temperature(&l)
+            && super::numeric_analysis::is_offset_temperature(&r)
+        {
+            return Err(super::numeric_analysis::offset_temperature_addition_error());
+        }
+        if op == "^" {
+            if let Value::ExactNumber(number) = &l {
+                if !number.dim().is_dimensionless() {
+                    let exponent = super::value_to_i64_strict(&r)?;
+                    number.dim().checked_whole_power(exponent)
+                        .ok_or_else(|| EvalError::from("단위 차원 지수 범위를 넘었습니다".to_owned()))?;
+                    if exponent == 0 {
+                        if number.number().to_rational().is_ok_and(|ratio| ratio.numer().bits() == 0) {
+                            return Err("0의 0제곱은 정의되지 않습니다".to_owned().into());
+                        }
+                        return self.eval_exact_numeric_infix("/", &l, &l);
+                    }
+                    return self.eval_exact_number_power(&l, exponent);
+                }
+            }
+        }
         if matches!(&l, Value::ExactNumber(_)) || matches!(&r, Value::ExactNumber(_)) {
             return self.eval_exact_numeric_infix(op, &l, &r);
         }
@@ -7229,6 +7510,17 @@ impl<'a> EvalContext<'a> {
             });
         }
         if op == "^" {
+            if let Value::ExactUnit(unit) = &l {
+                let exponent = super::value_to_i64_strict(&r)?;
+                if exponent == 1 && !unit.dim().is_dimensionless() { return Ok(l); }
+                if exponent == 0 || unit.dim().is_dimensionless() {
+                    let power = self.eval_exact_rational_power(unit.magnitude().clone(), exponent)?;
+                    let intent = unit.saved_magnitude().display_intent()
+                        .combine(super::numeric_values::value_display_intent(&r), false);
+                    return Ok(super::numeric_values::make_rational_with_intent(&power, intent));
+                }
+                return Err("단위량 거듭제곱의 진행 기록이 없습니다".to_owned().into());
+            }
             let base = exact_numeric_from_value(&l)?.ok_or_else(||
                 EvalError::from("거듭제곱은 단위 없는 정확한 수가 필요합니다".to_string()))?;
             let Value::Fixed64(_) = r else {
@@ -7481,6 +7773,9 @@ impl<'a> EvalContext<'a> {
                         "건너뜀" => " (되풀이의 이번 차례를 넘기는 말 `건너뜀`은 `건너뛰기`로 바뀌었습니다)",
                         _ => "",
                     };
+                    if self.declared_without_initial_value(name) {
+                        return Err(format!("`{name}`에 아직 값을 담지 않았습니다. 먼저 값을 담으세요.").into());
+                    }
                     Err(format!("정의되지 않은 변수: {name}{renamed}").into())
                 }
             }),
@@ -7612,8 +7907,18 @@ impl<'a> EvalContext<'a> {
                         let handle = self.resolve_asset_handle(path)?;
                         Ok(Value::ResourceHandle(handle))
                     }
+                    AtSuffix::Unit(symbol) if symbol == "도" => super::numeric_analysis::degree_value(&base),
                     AtSuffix::Unit(symbol) => match base {
+                        Value::ExactUnit(_) | Value::Unit(_) if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 =>
+                            Err(EvalError::from("E_UNIT_ALREADY_ATTACHED: 이미 단위가 있는 값에는 단위를 다시 붙일 수 없습니다".to_owned())),
+                        Value::ExactNumber(ref number) if !number.dim().is_dimensionless()
+                            && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 =>
+                            Err(EvalError::from("E_UNIT_ALREADY_ATTACHED: 이미 단위가 있는 값에는 단위를 다시 붙일 수 없습니다".to_owned())),
                         Value::ExactNumber(ref number) => self.apply_exact_number_suffix(number, symbol),
+                        Value::Fixed64(number) if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                            && self.program.numeric_constraint_plan.as_ref()
+                                .is_some_and(|plan| plan.integer_unit_operand(value.id)) =>
+                            super::numeric_analysis::apply_integer_unit_suffix(number, symbol),
                         _ => apply_suffix_value(base, at),
                     },
                 }
@@ -9736,7 +10041,17 @@ mod expression_run_tests {
 
     #[test]
     fn sealed_integer_product_resumes_after_the_evaluator_is_dropped() {
-        let text = "실행:움직씨 := { (2147483648 * 2147483648) 보여주기. }.";
+        check_sealed_product("실행:움직씨 := { (2147483648 * 2147483648) 보여주기. }.", false);
+    }
+
+    #[test]
+    fn sealed_unit_power_resumes_after_the_evaluator_is_dropped() {
+        check_sealed_product("실행:움직씨 := { (2@m ^ 5) 보여주기. }.", true);
+        check_sealed_product("실행:움직씨 := { (2@m/m ^ 2) 보여주기. }.", true);
+        check_sealed_product("실행:움직씨 := { (2@m/m ^ 3) 보여주기. }.", true);
+    }
+
+    fn check_sealed_product(text: &str, unit_power: bool) {
         let make_program = || DdnProgram::from_v25_source(text, "exact-product-resume.ddn").unwrap();
         let world = NuriWorld::default();
         let defaults = HashMap::new();
@@ -9758,7 +10073,14 @@ mod expression_run_tests {
             for _ in 0..32 {
                 match context.advance_expression_run(&mut locals, &mut run, Some(&budget)) {
                     ExpressionRunProgress::Paused => {
-                        if matches!(&run.work, Some(ExpressionWork::Expression(ExpressionInput::IntegerProduct { product, .. })) if product.cursor.work() > 0) {
+                        let in_product = match &run.work {
+                            Some(ExpressionWork::Expression(ExpressionInput::IntegerProduct { product, .. })) =>
+                                !unit_power && product.cursor.work() > 0,
+                            Some(ExpressionWork::Expression(ExpressionInput::RationalProduct { product, .. })) =>
+                                unit_power && product.power.is_some() && product.cursor.work() > 0,
+                            _ => false,
+                        };
+                        if in_product {
                             let identity = context.live_evaluator_identity(&execution);
                             let receipt = context.work_cost.borrow().receipt();
                             let admission = LiveSliceAdmission { execution: &identity, parent: &parent, limits, depth: 0,
@@ -9775,7 +10097,7 @@ mod expression_run_tests {
                     _ => panic!("expected a paused exact product"),
                 }
             }
-            captured.expect("integer product continuation")
+            captured.expect("product continuation")
         };
         let program = make_program();
         let source = super::super::slice_source::SliceSource::new(&program.program);
@@ -9788,7 +10110,21 @@ mod expression_run_tests {
         let (parts, digests, meter, _) = check_live_slice_payload(&bytes, &seal, admission).unwrap();
         let (position, complete_operands, flow_depth, rollback, _, _, _): PausedEvaluationPosition = serde_json::from_slice(parts.position).unwrap();
         assert!(complete_operands);
-        assert!(matches!(&position.next, NextEvaluation::IntegerProduct { .. }));
+        if unit_power {
+            let NextEvaluation::RationalProduct { expression, intent, checkpoint, power: Some(power) } = &position.next
+                else { panic!("expected unit power continuation"); };
+            let mut changed = power.clone();
+            changed.remaining += 1;
+            assert!(ExactRationalProduct::resume(*expression, *intent, checkpoint, &Some(changed)).is_none());
+            let mut limited = ExactRationalProduct::resume(*expression, *intent, checkpoint, &Some(power.clone())).unwrap();
+            limited.power.as_mut().unwrap().completed_work =
+                crate::work_cost::StandardResourceLimitsV1::CANDIDATE.slice_work_cost;
+            let before = fresh.work_cost.borrow().receipt().counters;
+            assert!(fresh.resume_rational_product(&mut limited, None).is_err());
+            assert_eq!(fresh.work_cost.borrow().receipt().counters, before);
+        } else {
+            assert!(matches!(&position.next, NextEvaluation::IntegerProduct { .. }));
+        }
         let rollback = rollback.map(|frames| frames.try_map(|frame| fresh.decode_rollback_frame(frame, position.root_binding_floor))).transpose().unwrap();
         let (mut run, flow) = position.resolve_cursors(&source).unwrap().rebuild_run(position.current_jobs, flow_depth,
             parts.operands, &digests.operands, rollback, None, None, Vec::new(), &program, PausedViewSource::default()).unwrap();
@@ -9802,7 +10138,18 @@ mod expression_run_tests {
         let mut reference = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
         *reference.work_cost.borrow_mut() = WorkCostMeter::new(limits);
         let direct = reference.eval_expression_jobs(&mut ValueBindings::default(), expr).unwrap();
-        assert_eq!(super::super::numeric_values::bigint_from_value(&resumed).unwrap(), BigInt::from(4611686018427387904i64));
+        if unit_power {
+            if text.contains("m/m") {
+                let Value::Rational(value) = &resumed else { panic!("expected dimensionless rational"); };
+                let expected = if text.contains("^ 2") { 4 } else { 8 };
+                assert_eq!(value.ratio(), &BigRational::from_integer(BigInt::from(expected)));
+            } else {
+                let Value::ExactUnit(value) = &resumed else { panic!("expected quantity"); };
+                assert_eq!(value.canonical_text(), "32@m^5");
+            }
+        } else {
+            assert_eq!(super::super::numeric_values::bigint_from_value(&resumed).unwrap(), BigInt::from(4611686018427387904i64));
+        }
         assert_eq!(resumed, direct);
         assert_eq!(fresh.work_cost.borrow().receipt().counters, reference.work_cost.borrow().receipt().counters);
     }

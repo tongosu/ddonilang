@@ -1,4 +1,21 @@
     #[test]
+    fn recovery_shadow_notice_uses_only_the_existing_warning() {
+        use super::*;
+        let summary = ddonirang_tool::serde_json::json!({
+            "output_log_texts": ["끝"],
+            "parse_warnings": [
+                {"code":"W_OTHER","message":"다른 안내"},
+                {"code":"W_RECOVERY_CAUSE_SHADOW","message":"바깥의 같은 이름은 블록을 벗어나면 다시 읽을 수 있습니다"}
+            ]
+        });
+        let before = summary.clone();
+        assert_eq!(recovery_shadow_notices(&summary).collect::<Vec<_>>(),
+            ["바깥의 같은 이름은 블록을 벗어나면 다시 읽을 수 있습니다"]);
+        assert_eq!(summary, before);
+        assert_eq!(recovery_shadow_notices(&ddonirang_tool::serde_json::json!({})).count(), 0);
+    }
+
+    #[test]
     fn source_first_cli_uses_existing_native_owners_and_strict_arguments(){
         use super::*;
         let parse=|args:Vec<&str>|parse_args(args.into_iter().map(str::to_owned).collect());
@@ -482,8 +499,8 @@
     }
 
     #[test]
-    fn source_profile_is_explicit_and_unknown_options_fail_closed() {
-        let missing = parse_args(vec!["run".into(), "input.ddn".into()])
+    fn unknown_extension_requires_profile_and_unknown_options_fail_closed() {
+        let missing = parse_args(vec!["run".into(), "input.txt".into()])
             .expect_err("profile must be explicit");
         assert!(missing.starts_with("E_SOURCE_PROFILE_REQUIRED"));
 
@@ -647,7 +664,7 @@
         let missing_profile = parse_args(vec![
             "currentline-run".into(),
             "--cell".into(),
-            "cell.ddn".into(),
+            "cell.txt".into(),
         ])
         .expect_err("profile must be explicit");
         assert!(missing_profile.starts_with("E_SOURCE_PROFILE_REQUIRED"));
@@ -790,8 +807,8 @@
     }
 
     #[test]
-    fn lint_requires_profile_and_rejects_output_without_patch_mode() {
-        let missing = parse_args(vec!["lint".into(), "lesson.ddn".into()])
+    fn lint_unknown_extension_requires_profile_and_rejects_output_without_patch_mode() {
+        let missing = parse_args(vec!["lint".into(), "lesson.txt".into()])
             .expect_err("lint profile must be explicit");
         assert!(missing.starts_with("E_SOURCE_PROFILE_REQUIRED"));
         let conflict = parse_args(vec![

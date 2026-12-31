@@ -7,6 +7,7 @@
 // 차림과 HostResourceTranscript/Receipt다. 전이 필드는 derive Serialize된 문자열·u64·
 // Option·Vec·고정 enum/record로 닫혀 있으며 임의 Serialize나 외부 I/O writer가 없다.
 // 일반 T:Serialize와 JSON 생성 매크로·할당/재귀의 자원 실패는 이 분류에서 제외한다.
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use super::*;
 
 pub(super) fn wrap_linked_execution_source_for_supported_project_run(linked: &mut LinkedProject) {
@@ -153,7 +154,7 @@ pub(super) fn strip_module_metadata_blocks_mapped(text: &str) -> Result<MappedSo
     };
     // Metadata masking has already validated the file's byte-zero header.
     // A linked program parses several file bodies as one source.
-    if let Some(header) = text.lines().next().filter(|line| *line == "#!한국어") {
+    if let Some(header) = text.lines().next().filter(|line| *line == KO.header) {
         mapped.text.replace_range(..header.len(), &" ".repeat(header.len()));
     }
     for name in ["쓰임", "드러냄", "공개"] {
@@ -494,10 +495,10 @@ pub(super) fn first_module_directive(
                 if depth != 0 || !matches!(token.kind, TokenKind::RParen) { continue; }
                 let Some([word, dot]) = tokens.get(index + 1..index + 3) else { continue };
                 let name = match token_name(word) {
-                    Some("쓰임") => "쓰임",
-                    Some("드러냄") => "드러냄",
-                    Some("使用") if j1.is_some() => "使用",
-                    Some("公開") if j1.is_some() => "公開",
+                    Some(value) if value == KO.import => KO.import,
+                    Some(value) if value == KO.export => KO.export,
+                    Some(value) if value == JA.import && j1.is_some() => JA.import,
+                    Some(value) if value == JA.export && j1.is_some() => JA.export,
                     _ => continue,
                 };
                 if let (Some(start), TokenKind::Dot) = (open, &dot.kind) {
@@ -737,7 +738,7 @@ fn resolve_project_gaji_lock(
                 return Err(LocalProjectError::with_path(
                     "E_LOCK_HASH_MISMATCH",
                     "ddn.lock",
-                    "ddn.lock 내용이 현재 vendored 가지 해소 결과와 다릅니다",
+                    "ddn.lock에 적힌 내용과 지금 작품의 가지 또는 원문이 다릅니다. 함께 저장한 파일과 잠금표를 같은 판으로 맞춰 주세요.",
                 ));
             }
         }
@@ -745,7 +746,7 @@ fn resolve_project_gaji_lock(
             return Err(LocalProjectError::with_path(
                 "E_LOCK_MISSING",
                 "ddn.lock",
-                "frozen 검증에는 ddn.lock이 필요합니다",
+                "잠금표 ddn.lock이 없습니다. 작품을 저장할 때 함께 둔 ddn.lock을 작품머리와 같은 폴더에 넣어 주세요.",
             ));
         }
         None => {}
@@ -806,7 +807,7 @@ fn admit_project_text_assets(
         return Err(error("E_PROJECT_TEXT_FILE_ROLE", "작품 글 자료 봉인의 역할이 다릅니다".into()));
     }
     if source.files.len() > MAX_PROJECT_FILES {
-        return Err(error("E_PROJECT_FILE_COUNT_LIMIT", "작품 파일 수 제한을 넘었습니다".into()));
+        return Err(error("E_PROJECT_FILE_COUNT_LIMIT", project_file_count_message(source.files.len())));
     }
     let mut paths = BTreeSet::new();
     let mut total = 0usize;
@@ -1140,7 +1141,17 @@ pub(super) fn build_project_run_summary_internal(
         .and_then(JsonValue::as_array)
         .cloned()
         .unwrap_or_default();
-    let runtime_output_log_texts = json_string_array(runtime.get("output_log_texts"));
+    let promise_alerts = json_string_array(runtime.get("promise_alerts"));
+    let mut runtime_output_log_texts = json_string_array(runtime.get("output_log_texts"));
+    if let Some(rows) = runtime.pointer("/human_output_display/rows").and_then(JsonValue::as_array) {
+        for row in rows {
+            let Some(index) = row["line_no"].as_u64().and_then(|line| line.checked_sub(1))
+                .and_then(|index| usize::try_from(index).ok()) else { continue };
+            if let (Some(slot), Some(text)) = (runtime_output_log_texts.get_mut(index), row["text"].as_str()) {
+                *slot = text.to_owned();
+            }
+        }
+    }
     let runtime_final_row = runtime
         .get("final_row")
         .cloned()
@@ -1332,6 +1343,7 @@ pub(super) fn build_project_run_summary_internal(
         symbol_boundary_sha256: symbols.symbol_boundary_sha256,
         output_rows,
         runtime_output_log_texts,
+        promise_alerts,
         start_occurrences: runtime.get("start_occurrences").and_then(JsonValue::as_u64),
         runtime_final_row,
         runtime_state_hash,
@@ -1434,7 +1446,7 @@ pub fn discover_disk_project_root(
 ) -> Result<ProjectRootDiscoveryResult, LocalProjectError> {
     let path = explicit_project.unwrap_or(start);
     if !path.is_file() {
-        return Err(LocalProjectError::new("E_PROJECT_ROOT_EXPLICIT_REQUIRED", "얽음 원문 파일을 명시해 주세요. 상위 폴더에서 찾지 않습니다"));
+        return Err(work_root_file_failure(path));
     }
     let text = fs::read_to_string(path).map_err(|error| LocalProjectError::new("E_PROJECT_FILE_READ", error.to_string()))?;
     reject_source_bom(&text, path.to_str())?;
@@ -1451,7 +1463,7 @@ pub fn build_virtual_project_source_from_disk(
 ) -> Result<VirtualProjectSource, LocalProjectError> {
     let root_file = explicit_project.unwrap_or(start);
     if !root_file.is_file() {
-        return Err(LocalProjectError::new("E_PROJECT_ROOT_EXPLICIT_REQUIRED", "--project는 폴더가 아닌 얽음 원문 파일이어야 합니다"));
+        return Err(work_root_file_failure(root_file));
     }
     let root_dir = root_file.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1487,6 +1499,7 @@ pub fn build_virtual_project_source_from_disk(
     let mut files = vec![VirtualProjectFileSource { path: root_path.clone(), role: "root".into(), utf8_text: root_text }];
     for path in paths {
         let disk_path = root_dir.join(&path);
+        ensure_project_file_present(&disk_path, root_dir)?;
         ensure_no_symlink_escape(&disk_path, root_dir)?;
         let text = fs::read_to_string(&disk_path).map_err(|error|
             LocalProjectError::with_path("E_PROJECT_FILE_READ", &path, error.to_string()))?;
@@ -1529,8 +1542,12 @@ fn collect_installed_gaji_ddl_files(
             }
         }
     }
-    if files.len().saturating_add(staged.len()) > MAX_PROJECT_FILES {
-        return Err(LocalProjectError::new("E_PROJECT_FILE_COUNT_LIMIT", "설치한 DDL 자료를 포함한 파일 수 제한을 넘었습니다"));
+    let required = files.len().saturating_add(staged.len());
+    if required > MAX_PROJECT_FILES {
+        return Err(LocalProjectError::new(
+            "E_PROJECT_FILE_COUNT_LIMIT",
+            format!("설치한 DDL 자료 포함. {}", project_file_count_message(required)),
+        ));
     }
     let existing = files.iter().map(|file| file.path.clone()).collect::<BTreeSet<_>>();
     let mut remaining = MAX_PROJECT_TOTAL_UTF8_BYTES.saturating_sub(files.iter().map(|file| file.utf8_text.len()).sum());
@@ -1572,9 +1589,10 @@ fn collect_disk_project_text_assets(
     else {
         return Ok(());
     };
-    if files.len().saturating_add(declared.len()).saturating_add(1) > MAX_PROJECT_FILES {
+    let required = files.len().saturating_add(declared.len()).saturating_add(1);
+    if required > MAX_PROJECT_FILES {
         return Err(LocalProjectError::with_path(
-            "E_PROJECT_FILE_COUNT_LIMIT", MANIFEST, "작품 파일 수 제한을 넘었습니다",
+            "E_PROJECT_FILE_COUNT_LIMIT", MANIFEST, project_file_count_message(required),
         ));
     }
     let mut used: BTreeSet<String> =
@@ -1652,6 +1670,7 @@ pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mu
     if *visited > 4096 || paths.len() >= MAX_PROJECT_FILES {
         return Err(LocalProjectError::new("E_PROJECT_FILE_COUNT_LIMIT", "선언 원문 집합의 탐색 한도를 넘었습니다"));
     }
+    ensure_project_file_present(path, root)?;
     ensure_no_symlink_escape(path, root)?;
     let metadata = fs::symlink_metadata(path).map_err(|error|
         LocalProjectError::new("E_PROJECT_FILE_READ", error.to_string()))?;
@@ -1679,6 +1698,10 @@ pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mu
 fn requires_beta_asset_role(role: &str) -> bool {
     matches!(normalize_role(role).as_str(),
         "sealed_dataset_envelope" | "dataset_payload" | "transform_recipe" | "domain_evidence_manifest")
+}
+
+fn project_file_count_message(required: usize) -> String {
+    format!("작품 파일 수 제한을 넘었습니다. 필요 {required}개, 허용 {MAX_PROJECT_FILES}개.")
 }
 
 pub fn normalize_virtual_project_source(
@@ -1712,7 +1735,7 @@ pub fn normalize_virtual_project_source(
     if source.files.len() > MAX_PROJECT_FILES {
         return Err(LocalProjectError::new(
             "E_PROJECT_FILE_COUNT_LIMIT",
-            format!("파일 수가 {MAX_PROJECT_FILES}개를 넘었습니다"),
+            project_file_count_message(source.files.len()),
         ));
     }
     validate_domain_evidence_manifest_files(&source)?;
@@ -2299,6 +2322,36 @@ pub(super) fn explicit_root_dir(project: &Path) -> Result<PathBuf, LocalProjectE
         project
     };
     Ok(dir.to_path_buf())
+}
+
+/// 적은 작품머리가 파일이 아닐 때: 없는 이름과 폴더를 나누어 말한다.
+fn work_root_file_failure(path: &Path) -> LocalProjectError {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(".");
+    let message = if path.is_dir() {
+        format!("`{name}`: 폴더입니다. 폴더 안의 작품머리 파일까지 적어 주세요. 예: `{name}/작품머리.ddn`")
+    } else {
+        format!("작품머리 파일을 찾지 못했습니다: `{name}`. 파일 이름과 지금 있는 폴더를 확인해 주세요")
+    };
+    LocalProjectError::new("E_PROJECT_ROOT_EXPLICIT_REQUIRED", message)
+}
+
+/// 없는 파일은 밖으로 나가는 고리가 아니다. 이름이 틀렸다고 먼저 말한다.
+/// 끊긴 고리는 `symlink_metadata`가 찾으므로 여기서 지나가고 다음 검사가 막는다.
+fn ensure_project_file_present(path: &Path, root_dir: &Path) -> Result<(), LocalProjectError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Ok(()),
+    }
+    // 가운데 폴더가 밖으로 나가는 고리이면 그 까닭이 먼저다.
+    if let Some(existing) = path.ancestors().skip(1).find(|parent| parent.exists()) {
+        ensure_no_symlink_escape(existing, root_dir)?;
+    }
+    let shown = path.strip_prefix(root_dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    let message = format!("파일을 찾지 못했습니다: `{shown}`. 작품머리에 적은 이름과 폴더 안의 파일 이름이 같은지 확인해 주세요");
+    let message = if shown.starts_with("vendor/") {
+        format!("가지 파일을 찾지 못했습니다: {shown}. ddn.lock에 맞는 판의 가지 폴더를 통째로 복원해 주세요.")
+    } else { message };
+    Err(LocalProjectError::with_path("E_PROJECT_FILE_READ", shown, message))
 }
 
 pub(super) fn ensure_no_symlink_escape(start: &Path, root_dir: &Path) -> Result<(), LocalProjectError> {

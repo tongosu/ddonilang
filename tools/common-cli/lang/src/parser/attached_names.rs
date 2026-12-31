@@ -11,9 +11,9 @@ const STANDARD_SUFFIXES: &[&str] = &[
 fn attached_type_ref(kind: &TypeRef) -> StaticType {
     if let TypeRef::Named(name) = kind {
         let canonical = match crate::stdlib::canonicalize_type_alias(name) {
-            "有理数" | "곱수" => "수",
-            "真偽" => "참거짓",
-            "整数" => "바른수",
+            word if word == JA.rational || word == "곱수" => "수",
+            word if word == JA.boolean => KO.boolean,
+            word if word == JA.integer => KO.integer,
             other => other,
         };
         if name != canonical {

@@ -409,6 +409,7 @@ fn render_rows(rows: &[BarRow], unit: &str, title: &str) -> PlaneScene {
         ));
     }
     PlaneScene {
+        measured_bounds: None,
         elements,
         horizontal: [Fixed64::from_ratio(-1, 10), Fixed64::from_ratio(11, 10)],
         vertical: [Fixed64::from_ratio(-1, 5), Fixed64::from_ratio(6, 5)],

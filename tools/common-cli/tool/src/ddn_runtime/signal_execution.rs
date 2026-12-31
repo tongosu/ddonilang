@@ -35,6 +35,31 @@ use super::{
     value_canon,
 };
 
+/// A message can come through this many reactions in one madi.
+const REACTION_DEPTH_LIMIT: u32 = 1_000;
+
+/// This many messages can be sent by reactions between two hooks. The ones a
+/// hook sends are not counted: its own work has already ended.
+const REACTION_REPLY_LIMIT: usize = 10_000;
+
+fn reaction_limit_error(signal: &PendingAsyncSignal, too_deep: bool) -> EvalError {
+    let shown = crate::condition_hooks::without_addresses;
+    let reached = if too_deep {
+        format!("알림이 {REACTION_DEPTH_LIMIT}번 넘게 이어졌습니다")
+    } else {
+        format!("다시 보낸 알림이 {REACTION_REPLY_LIMIT}개를 넘었습니다")
+    };
+    EvalError::async_candidate(
+        "E_REACTION_LIMIT",
+        "async_route",
+        format!(
+            "알림을 받고 다시 보내는 일이 너무 많아 멈췄습니다. 한 마디에 {reached}. 마지막은 `{}`에게 보낸 `{}`입니다. 이 마디에 한 일은 모두 없던 것이 됩니다. 끝없이 주고받는 글이면 언제까지 보낼지 `(조건)이면`으로 정하고, 끝이 있는 글이면 여러 마디에 나눠 보내세요",
+            shown(&signal.receiver_name), shown(&signal.event_kind),
+        ),
+        signal.source_span,
+    )
+}
+
 impl<'a> EvalContext<'a> {
     pub(super) fn dispatch_signal_send(
         &mut self,
@@ -87,13 +112,54 @@ impl<'a> EvalContext<'a> {
             sender_name,
             event_payload,
             source_span: send_span,
+            reaction: 1,
         };
         if self.async_outbox.is_staging() {
             self.async_outbox.stage(envelope);
             return Ok(());
         }
         self.admit_async_envelopes(vec![envelope]);
+        if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::PreV25 {
+            return self.drain_async_queue(locals);
+        }
+        // Sending only puts the message in line. It is received when the hook
+        // that sent it has ended (RD-285).
+        Ok(())
+    }
+
+    /// Ends one statement of the root, which is a reaction turn of its own.
+    pub(super) fn finish_root_turn(&mut self, locals: &mut ValueBindings, statement: &Stmt) -> Result<(), EvalError> {
+        if matches!(statement, Stmt::Hook { id, .. } if crate::condition_hooks::shares_sample(*id)) {
+            return Ok(());
+        }
         self.drain_async_queue(locals)
+    }
+
+    /// The hooks of an explicit start are turns too. In any other 움직씨 the
+    /// caller is still at work, so its messages keep waiting.
+    pub(super) fn finish_entry_hook_turn(&mut self, locals: &mut ValueBindings, hook: ddonirang_lang::ast::NodeId) -> Result<(), EvalError> {
+        if self.aborted || crate::condition_hooks::shares_sample(hook)
+            || !self.project_entry_seed.is_some_and(|entry|
+                self.active_callable_name.as_deref() == Some(entry.canonical_name.as_str()))
+        {
+            return Ok(());
+        }
+        let received = self.drain_async_queue(locals);
+        if received.is_err() {
+            // The error already says who failed at what. A flag left up would
+            // make the start look like it had given up by itself.
+            self.aborted = false;
+            self.short_promise_abort = None;
+        }
+        received
+    }
+
+    /// Messages sent while `reaction` was received belong to the next one.
+    fn admit_replies(&mut self, mut envelopes: Vec<PendingAsyncSignal>, reaction: u32) {
+        for envelope in &mut envelopes {
+            envelope.reaction = reaction.saturating_add(1);
+        }
+        self.admit_async_envelopes(envelopes);
     }
 
     pub(super) fn admit_async_envelopes(&mut self, envelopes: Vec<PendingAsyncSignal>) {
@@ -117,10 +183,17 @@ impl<'a> EvalContext<'a> {
             return Ok(());
         }
         let mut result = Ok(());
+        let mut replies = 0usize;
         while let Some(signal) = self.pending_async_signals.pop_front() {
-            let delivered = self.with_receiver_frame(locals, |context, receiver| {
-                context.dispatch_async_to_endpoint(receiver, signal)
-            });
+            replies += usize::from(signal.reaction > 1);
+            let too_deep = signal.reaction > REACTION_DEPTH_LIMIT;
+            let delivered = if too_deep || replies > REACTION_REPLY_LIMIT {
+                Err(reaction_limit_error(&signal, too_deep))
+            } else {
+                self.with_receiver_frame(locals, |context, receiver| {
+                    context.dispatch_async_to_endpoint(receiver, signal)
+                })
+            };
             if let Err(err) = delivered {
                 self.pending_async_signals.clear();
                 result = Err(err);
@@ -368,7 +441,7 @@ impl<'a> EvalContext<'a> {
         self.current_seed_name = previous_seed;
         self.current_owner_identity = previous_owner;
         if result.is_ok() {
-            self.admit_async_envelopes(published);
+            self.admit_replies(published, signal.reaction);
         }
         result
     }
@@ -447,7 +520,7 @@ impl<'a> EvalContext<'a> {
                 super::make_integer_value(&num_bigint::BigInt::from(value))
             } else {Value::Fixed64(Fixed64::from_i64(value))};
             self.dispatch_async_to_endpoint(&mut locals,PendingAsyncSignal {
-                receiver_name:receiver.clone(),event_kind:alert.clone(),sender_name:"입력사상".into(),source_span:*span,
+                receiver_name:receiver.clone(),event_kind:alert.clone(),sender_name:"입력사상".into(),source_span:*span,reaction:1,
                 event_payload:Value::Pack(BTreeMap::from([
                     (pins[0].0.clone(),Value::String(event.channel.clone())),(pins[1].0.clone(),Value::String(kind.into())),
                     (pins[2].0.clone(),counter(ordinal,pins[2].1)),
@@ -510,6 +583,7 @@ impl<'a> EvalContext<'a> {
         }
         if providers.is_empty() {return Err("E_REACTION_UNHANDLED: 이 알림씨에 반응하는 정의가 없습니다".to_string().into());}
         // 앞 마디의 보임 기록은 처음 쓸 때 세계에서 온다. 먼저 불러야 반응이 새로 늘린 줄만 센다.
+        self.expand_output_log()?;
         if !self.resources.contains_key("output_log") {let _=self.get_resource("output_log");}
         let base=self.capture_frame_snapshot(locals);
         let previous_owner=self.current_owner_identity.clone();
@@ -523,7 +597,7 @@ impl<'a> EvalContext<'a> {
         let mut final_rng=None;
         // 보여준 줄은 반응들이 다투는 값이 아니다. 저마다 늘린 줄을 반응의 차례대로 잇는다.
         fn shown(resources:&ValueBindings)->&[Value] {
-            match resources.0.get("output_log").map(|value|value.as_ref()) {
+            match resources.lookup("output_log").map(|value|value.as_ref()) {
                 Some(Value::List(rows))=>rows,_=>&[],
             }
         }
@@ -548,7 +622,13 @@ impl<'a> EvalContext<'a> {
                 self.exit_const_scope();
                 if let Err(error)=evaluated {self.async_outbox.abort_frame();return Err(error);}
                 if self.aborted || self.guard_rejected {
-                    self.async_outbox.abort_frame();return Err("E_REACTION_ABORTED: 반응 실패로 마디를 게시하지 않습니다".to_string().into());
+                    self.async_outbox.abort_frame();
+                    let receiver=crate::condition_hooks::without_addresses(&signal.receiver_name);
+                    let reason=self.short_promise_reason().map_or_else(String::new,|text|format!(" 물린 까닭: {}.",text.trim_end_matches('.')));
+                    return Err(format!(
+                        "E_REACTION_ABORTED: `{receiver}`이(가) `{}`을(를) 받다가 물려서 이 마디에 한 일이 모두 없던 것이 됩니다.{reason} 알림을 보낸 쪽의 `안되면`으로는 받을 수 없습니다. `{receiver}`의 받는 움직씨 안에서, 물릴 수 있는 일 뒤에 `안되면 {{ … }}`을 적으세요",
+                        crate::condition_hooks::without_addresses(&signal.event_kind),
+                    ).into());
                 }
                 envelopes.extend(self.async_outbox.commit_frame());
                 let written_tags:HashSet<&str>=self.patch_ops.iter().skip(base.patch_ops.len()).filter_map(|op|match op {
@@ -556,7 +636,7 @@ impl<'a> EvalContext<'a> {
                     |PatchOp::SetResourceHandle{tag,..}|PatchOp::SetResourceValue{tag,..}=>Some(tag.as_str()),
                     _=>None,
                 }).collect();
-                for (key,shared) in self.resources.0.iter() {
+                for (key,shared) in self.resources.entries() {
                     // Lazy reads may cache defaults in resources; only an
                     // emitted write is a candidate, not a newly cached read.
                     if key=="output_log" || !written_tags.contains(key.as_str()) {continue;}
@@ -564,7 +644,7 @@ impl<'a> EvalContext<'a> {
                     // RD-058/RD-077: equal values from two providers are still two writes.
                     // The draw list is written by the engine, not the author; it keeps the older rule. Shown lines are joined below.
                     if resource_writes.get(key).is_some_and(|old|key!="보개_그림판_목록"||old!=value) {
-                        return Err(format!("E_REACTION_PATCH_CONFLICT: 반응 둘이 같은 자원에 값을 썼습니다: {key}. 한 반응에서만 쓰세요").into());
+                        return Err(format!("E_REACTION_PATCH_CONFLICT: 신호를 받아 하는 두 일이 같은 이름의 값을 바꾸려고 했습니다: {key}. 한 일에서만 바꾸세요").into());
                     }
                     resource_writes.insert(key.clone(),value.clone());
                 }
@@ -587,7 +667,7 @@ impl<'a> EvalContext<'a> {
                 }
                 for (key,op) in provider_ops {
                     if merged.get(&key).is_some_and(|old|key!="resource:보개_그림판_목록"||old!=&op) {
-                        return Err(format!("E_REACTION_PATCH_CONFLICT: 반응 결과가 충돌합니다: {key}").into());
+                        return Err(format!("E_REACTION_PATCH_CONFLICT: 신호를 받아 하는 두 일이 같은 곳을 서로 다르게 바꾸려고 했습니다: {key}. 한 일에서만 바꾸세요").into());
                     }
                     merged.insert(key,op);
                 }
@@ -630,7 +710,7 @@ impl<'a> EvalContext<'a> {
         self.public_observations.extend(observations);self.display_outputs.extend(displays);
         self.result_emissions.extend_since(&result_emissions,0);
         self.rng_state=final_rng.unwrap_or(initial_rng);
-        self.admit_async_envelopes(envelopes);
+        self.admit_replies(envelopes, signal.reaction);
         Ok(())
     }
 

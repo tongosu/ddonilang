@@ -119,7 +119,7 @@ pub(crate) fn produce_joint_candidate(axes:&ResolvedXyAxes, trace:&Value,
         let indices=[columns.iter().position(|c|matches(c,&axes.axes[0])),
             columns.iter().position(|c|matches(c,&axes.axes[1]))];
         if indices==[None,None] {continue;}
-        let [Some(x),Some(y)]=indices else {return Err(fail("관측 emission에 두 축이 함께 공급되지 않았습니다"));};
+        let [Some(x),Some(y)]=indices else {return Err(fail("가로와 세로에 쓸 두 칸을 같은 `내보임`에 적으세요"));};
         for row in table["rows"].as_array().ok_or_else(||fail("공동 표본 행이 없습니다"))? {
             let cells=row["cells"].as_array().ok_or_else(||fail("공동 표본 값이 없습니다"))?;
             let sample=JointSample{
@@ -501,7 +501,7 @@ pub(crate) fn project_joint(selection:&ddonirang_lang::runtime::XySelection,trac
     elements.push(PlaneElement::Text{position:[raw(0.02),raw(1.04)],content:label(1)});
     elements.push(PlaneElement::Text{position:[raw(0.02),raw(1.17)],content:range(1)});
     elements.push(PlaneElement::Text{position:[raw(0.02),raw(1.31)],content:"화면 근사 / 정확값은 표".into()});
-    Ok((PlaneScene{elements,horizontal:[raw(-0.2),raw(1.2)],vertical:[raw(-0.36),raw(1.47)]},candidate))
+    Ok((PlaneScene{measured_bounds:None,elements,horizontal:[raw(-0.2),raw(1.2)],vertical:[raw(-0.36),raw(1.47)]},candidate))
 }
 
 #[cfg(test)]
@@ -597,6 +597,33 @@ mod tests {
         }
         // A root declaration keeps its name when a hook reuses it.
         assert_eq!(points(&format!("{head}(앞:수, 뒤:수) 내보임.\n(매마디)마다 {{ 수 <- 수 + 1. (앞:수) 내보임. }}.\n{view}")), 3);
+    }
+    #[test]
+    fn a_linked_gaji_leaves_selected_columns_with_the_written_source() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "xy-gaji.ddn", Some(1), Some("v1-core-v25"));
+        let emitted = "(번호) 1..=3에 대해 { (때:번호 * 1@s, 자리:번호 * 2@m, 갈래:차림[\"가\", \"나\", \"다\"][번호 - 1]) 내보임. }.\n";
+        for view in [
+            "보기 := (가로=관찰.때, 세로=관찰.자리) 표준보기.좌표선.",
+            "보기 := (가로=관찰.때, 세로=관찰.자리) 표준보기.흩어진점.",
+            "보기 := (열들=차림[관찰.때, 관찰.자리], 단위=차림[\"s\", \"m\"]) 표준보기.시간선.",
+            "보기 := (열들=차림[관찰.갈래, 관찰.자리], 단위=\"m\", 이름=\"자리\") 표준보기.막대.",
+            "보기 := (열들=차림[관찰.자리]) 표준보기.결과표.",
+        ] {
+            let alone = run(&format!("중력 := 9.8@m/s^2.\n{emitted}{view}")).unwrap();
+            let linked = run(&format!("중력 := () 상수.표준중력.\n{emitted}{view}"));
+            assert!(linked.is_ok(), "{view}: {:?}", linked.err());
+            // Only the source name and its places differ. What is shown is the same.
+            let shown = |result: &serde_json::Value| {
+                let view = &result["bogae_projection"]["candidates"][0]["artifact"]["view"];
+                let cells = view["table_projection"]["tables"][0]["rows"].as_array().into_iter().flatten()
+                    .map(|row| row["cells"].clone()).collect::<Vec<_>>();
+                (view["elements"].as_array().cloned().unwrap_or_default(), cells)
+            };
+            let expected = shown(&alone);
+            assert!(!expected.0.is_empty() || !expected.1.is_empty(), "{view}: nothing was shown");
+            assert_eq!(expected, shown(&linked.unwrap()), "{view}");
+        }
     }
     #[test]
     fn refuse_non_numeric_other_emissions_and_unresolved_axes() {

@@ -40,6 +40,30 @@ pub(crate) struct TupleSavedTypePlan {
     root_writes: BTreeSet<String>,
 }
 
+// An inferred exact slot owns the stored copy. Its initializer and each
+// whole-value producer keep their own checked numeric types.
+fn exact_slot_write(
+    plan: Option<&crate::numeric_constraint_plan::NumericConstraintPlan>,
+    binding: &Binding, target: &Expr, value: &Expr,
+) -> bool {
+    let Some(plan) = plan else { return false; };
+    if !plan.inferred_exact_storage.contains(&binding.root)
+        || !matches!(&binding.kind, Some(RecordFieldType::Named { name }) if name == "정확수")
+        || !matches!(&target.kind, ExprKind::Var(_))
+        || plan.local_write_targets.contains(&target.id)
+        || plan.equation_results.contains(&value.id)
+    {
+        return false;
+    }
+    let scalar = |site: NodeId| match plan.stored_type(&site) {
+        Some(RecordFieldType::Named { name }) => matches!(name.as_str(), "바른수" | "나눔수" | "정확수"),
+        Some(_) => false,
+        None => matches!(plan.expressions.get(&site),
+            Some(TypeRef::Named(name)) if matches!(name.as_str(), "바른수" | "나눔수" | "정확수")),
+    };
+    scalar(target.id) && scalar(value.id)
+}
+
 impl TupleSavedTypePlan {
     pub(crate) fn compile(program: &CanonProgram, entry: Option<&str>, entry_first: bool, world_decls: &HashSet<String>, records: &RecordSchemas,
         numeric: Option<&crate::numeric_constraint_plan::NumericConstraintPlan>,nominals:&BTreeMap<String,(u8,[u8;32])>) -> Self {
@@ -111,7 +135,11 @@ impl TupleSavedTypePlan {
             match stmt {
                 Stmt::DeclBlock { items, .. } => for item in items {
                     let kind = if matches!(item.type_ref, TypeRef::Infer) {
-                        item.value.as_ref().and_then(|expr| expression_type(expr, &bindings, &call_results))
+                        if numeric.is_some_and(|plan| plan.inferred_exact_storage.contains(&item.id)) {
+                            Some(RecordFieldType::Named { name: "정확수".into() })
+                        } else {
+                            item.value.as_ref().and_then(|expr| expression_type(expr, &bindings, &call_results))
+                        }
                     } else { record_type_identity(&item.type_ref, records).ok().map(|kind|resolve_nominal_type(&kind,nominals)) };
                     if bindings.contains_key(&item.name) { result.rejected.insert(item.name.clone()); }
                     let binding = Binding { root: item.id, kind, equation:item.value.as_ref().is_some_and(|expr|equation_type(expr,&bindings)) };
@@ -163,8 +191,9 @@ impl TupleSavedTypePlan {
                     let expected = expression_type(target, &bindings, &call_results);
                     let whole_value = matches!(target.kind, ExprKind::Var(_)) && !*deferred && keep_on_failure.is_none();
                     let same_broad_producer = whole_value && result.matches_integer_producer(name, binding, value, numeric);
+                    let exact_copy = whole_value && exact_slot_write(numeric, binding, target, value);
                     if binding.equation!=equation || (equation && !matches!(target.kind,ExprKind::Var(_)))
-                        || (!equation && (expression.is_none() || expected!=expression)) {
+                        || (!equation && !exact_copy && (expression.is_none() || expected!=expression)) {
                         if same_broad_producer {
                             result.runtime_rejected.insert(name.to_owned());
                         } else {
@@ -417,10 +446,13 @@ impl TupleSavedTypePlan {
                 Stmt::Mutate { id, target, value, deferred: false, keep_on_failure: None, .. }
                     if !supplied.contains(&target.id)
                         && root_name(target).is_some_and(|name| match rows.get(name) {
+                            Some(row) if exact_slot_write(Some(numeric), row, target, value) => true,
                             Some(row) => row.kind.as_ref().is_some_and(|kind| {
                                 // A world integer can cross from Fixed64 to IntegerV1.
                                 // Keep the same source proof required for fraction writes.
-                                holds_fraction(kind) || matches!(kind, RecordFieldType::Named { name }
+                                (matches!(&target.kind, ExprKind::FieldAccess { .. })
+                                    && matches!(kind, RecordFieldType::Record { .. }))
+                                    || holds_fraction(kind) || matches!(kind, RecordFieldType::Named { name }
                                     if name == "바른수")
                             }),
                             None => numeric.formula_bindings.contains(id),
@@ -460,10 +492,15 @@ impl TupleSavedTypePlan {
                 return true;
             }
             let admitted = if whole { binding.kind.as_ref().is_some_and(block_value_kind) }
-                else { binding.kind.as_ref().is_some_and(|kind| matches!(kind, RecordFieldType::Tuple { .. }) || block_value_kind(kind)) };
-            if !admitted || !same_kind || binding.equation
+                else { binding.kind.as_ref().is_some_and(|kind| matches!(kind, RecordFieldType::Tuple { .. })
+                    || (matches!(&target.kind, ExprKind::FieldAccess { .. }) && matches!(kind, RecordFieldType::Record { .. }))
+                    || block_value_kind(kind)) };
+            let exact_copy = whole && exact_slot_write(Some(numeric), &binding, target, value);
+            if !admitted || binding.equation
                 || !self.rows.get(name).is_some_and(|row| row.root == binding.root)
-                || numeric.stored_type(&root.id) != binding.kind.as_ref() { return false; }
+                || (!exact_copy && (!same_kind || numeric.stored_type(&root.id) != binding.kind.as_ref())) {
+                return false;
+            }
             self.write(id, name, &binding);
             return true;
         }
@@ -592,6 +629,7 @@ fn entries_without_kind(mut kind: &RecordFieldType) -> bool {
 fn selection_root(mut expr: &Expr) -> Option<&Expr> {
     loop { match &expr.kind {
         ExprKind::Var(_) => return Some(expr),
+        ExprKind::FieldAccess { target, .. } if matches!(&target.kind, ExprKind::Var(_)) => return Some(target),
         ExprKind::SelectionPlace { target, .. } => expr = target,
         ExprKind::MultiAxisSelection(selection) => expr = &selection.target,
         _ => return None,
@@ -637,6 +675,11 @@ fn expression_type_inner(expr: &Expr, bindings: &BTreeMap<String, Binding>, call
                 ExprKind::Var(name) if matches!(name.as_str(), "참" | "거짓") && !bindings.contains_key(name) =>
                     built.push(RecordFieldType::Named { name: "참거짓".into() }),
                 ExprKind::Var(name) => built.push(bindings.get(name)?.kind.clone()?),
+                ExprKind::FieldAccess { target, field, .. } => {
+                    let ExprKind::Var(name) = &target.kind else { return None; };
+                    let RecordFieldType::Record { fields } = bindings.get(name)?.kind.as_ref()? else { return None; };
+                    built.push(fields.get(field)?.clone());
+                }
                 ExprKind::Infix { left, op, right } if matches!(op.as_str(), "+" | "-" | "*" | "/") => {
                     pending.push(Job::Infix(op));
                     pending.push(Job::Expr(right)); pending.push(Job::Expr(left));

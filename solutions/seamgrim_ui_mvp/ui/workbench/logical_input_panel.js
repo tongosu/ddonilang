@@ -1,39 +1,854 @@
-var $t=Object.defineProperty;var o=(it,h)=>$t(it,"name",{value:h,configurable:!0});import{mountCoursePlay as Ft}from"./course_play_panel.mjs";import{createRuntimeBridgeV1 as Yt}from"../runtime/runtime_bridge.js";import{LogicalActionInput as Mt}from"../runtime/logical_action_input.js";import{checkSpace3WorldSave as Wt,hasReadOnlySpace3Projection as zt}from"../runtime/wasm_vm_runtime.js";import{createNativeLogicalFinishBarrier as jt,recoverNativeLogicalFinish as Qt}from"../runtime/native_recording_finish.js";import{nativeSourceAvailable as Xt,nativeSourceRequest as Kt,sourceStorageErrorMessage as Zt}from"../runtime/native_source_transport.js";import{renderSpace2dCanvas2d as te}from"../wasm_page_common.js";const canvasText=(ko,en,ja)=>{const l=globalThis.document?.documentElement?.dataset?.displayLocale;return l==="en"?en:l==="ja"?ja:ko};import{createAuthoredCompositionHost as ee,renderAuthoredBogae as ne}from"./authored_bogae_renderer.js";function Ht(it){const h=it?.view_meta;if(!Array.isArray(h?.draw_list)||!h.draw_list.length)return null;const C=Number(h.canvas_width),et=Number(h.canvas_height);return!Number.isFinite(C)||!Number.isFinite(et)||C<=0||et<=0?null:{drawlist:h.draw_list,camera:{x_min:0,x_max:C,y_min:0,y_max:et}}}o(Ht,"committedLogicalSpace2d");function pe({parent:it,readSource:h,readAuthoredProject:C=o(()=>null,"readAuthoredProject"),prepareEditorSource:et=null,readEditorSourceKey:z=null,prepareNativeNewRun:Vt=o(async()=>null,"prepareNativeNewRun"),prepareNativeNewRecord:gt=null,onNativeCheckpoint:At=o(()=>{},"onNativeCheckpoint"),openExample:Nt,onStateChange:q=o(()=>{},"onStateChange"),playbackControls:ft=[],inputRegion:G=null,viewControls:pt=[],onPresentation:F=null,valueControlsParent:Tt=null,coursePlay:Y=null}){const f=document.createElement("details");f.id="logical-input-panel",f.style.cssText="margin:12px;padding:12px;border:1px solid #888;border-radius:8px",f.innerHTML=`<summary>\uC785\uB825 \uAE30\uB85D</summary>
-    <div data-field="region" tabindex="0" aria-label="\uB17C\uB9AC \uD589\uB3D9 \uC785\uB825 \uC601\uC5ED">
-      <button data-action="start">\uD604\uC7AC \uC6D0\uBB38\uC73C\uB85C \uC0C8\uB85C \uC2DC\uC791</button>
-      <button data-action="step">\uD55C \uB9C8\uB514</button>
-      <button data-action="play">60\uB9C8\uB514/\uCD08 \uC7AC\uC0DD</button>
-      <button data-action="pause">\uC77C\uC2DC\uC815\uC9C0</button>
-      <button data-action="seal">\uAE30\uB85D \uB9C8\uCE58\uAE30\xB7\uC800\uC7A5</button>
-      <button data-action="stop">\uC2E4\uD589 \uB2EB\uAE30</button>
-      <p>\uC774 \uC601\uC5ED \uC548\uC5D0\uC11C \uC9C0\uC815\uD55C \uD0A4\uB97C \uB204\uB974\uC138\uC694. \uC601\uC5ED \uBC16\uC73C\uB85C \uCD08\uC810\uC744 \uC62E\uAE30\uBA74 \uC785\uB825 \uC190\uC2E4\uB85C \uC911\uB2E8\uB429\uB2C8\uB2E4.</p>
+import { mountCoursePlay } from './course_play_panel.mjs';
+import { createRuntimeBridgeV1 } from '../runtime/runtime_bridge.js';
+import { LogicalActionInput } from '../runtime/logical_action_input.js';
+import { checkSpace3WorldSave, hasReadOnlySpace3Projection } from '../runtime/wasm_vm_runtime.js';
+import { createNativeLogicalFinishBarrier,recoverNativeLogicalFinish } from '../runtime/native_recording_finish.js';
+import { nativeSourceAvailable,nativeSourceRequest,sourceStorageErrorMessage } from '../runtime/native_source_transport.js';
+import { renderSpace2dCanvas2d } from '../wasm_page_common.js';
+import { createAuthoredCompositionHost, renderAuthoredBogae } from './authored_bogae_renderer.js';
+
+// The committed logical response can carry an explicit draw list without a
+// Bogae composition. Never reconstruct shapes from world resources.
+export function committedLogicalSpace2d(value) {
+  const meta=value?.view_meta;
+  if (!Array.isArray(meta?.draw_list) || !meta.draw_list.length) return null;
+  const width=Number(meta.canvas_width),height=Number(meta.canvas_height);
+  if (!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0) return null;
+  return {drawlist:meta.draw_list,camera:{x_min:0,x_max:width,y_min:0,y_max:height}};
+}
+
+// Explicit, run-local Alpha2 contract intake. No source sniffing, project
+// metadata defaults, new persisted schema, or Alpha1 execution replacement.
+export function installLogicalInputPanel({ parent, readSource, readAuthoredProject = () => null, prepareEditorSource = null, readEditorSourceKey = null, prepareNativeNewRun = async () => null, prepareNativeNewRecord = null, onNativeCheckpoint = () => {}, openExample, onStateChange = () => {}, playbackControls = [], inputRegion = null, viewControls = [], onPresentation = null, valueControlsParent = null, coursePlay = null }) {
+  const panel = document.createElement('details');
+  panel.id = 'logical-input-panel';
+  panel.style.cssText = 'margin:12px;padding:12px;border:1px solid #888;border-radius:8px';
+  panel.innerHTML = `<summary>입력 기록</summary>
+    <div data-field="region" tabindex="0" aria-label="논리 행동 입력 영역">
+      <button data-action="start">현재 원문으로 새로 시작</button>
+      <button data-action="step">한 마디</button>
+      <button data-action="play">60마디/초 재생</button>
+      <button data-action="pause">일시정지</button>
+      <button data-action="seal">기록 마치기·저장</button>
+      <button data-action="stop">실행 닫기</button>
+      <p>이 영역 안에서 지정한 키를 누르세요. 영역 밖으로 초점을 옮기면 입력 손실로 중단됩니다.</p>
       <div class="authored-view-toolbar" data-field="view-toolbar"></div>
       <div class="bogae-stage" data-field="view-stage">
-        <div class="canvas-wrap"><canvas data-field="canvas" width="240" height="480" tabindex="0" hidden aria-label="\uC6D0\uBB38\uC774 \uB9CC\uB4E0 \uADF8\uB9BC\uACFC \uB17C\uB9AC \uC785\uB825 \uC601\uC5ED"></canvas></div>
+        <div class="canvas-wrap"><canvas data-field="canvas" width="240" height="480" tabindex="0" hidden aria-label="원문이 만든 그림과 논리 입력 영역"></canvas></div>
       </div>
       <div data-field="view-list" hidden></div>
     </div>
-    <label>\uAE30\uB85D \uBD88\uB7EC\uC624\uAE30 <input data-field="replay" type="file"></label>
-    <label><input data-field="partial-replay" type="checkbox"> \uC911\uB2E8\uB41C \uAE30\uB85D \uB05D\uAE4C\uC9C0\uB9CC \uC7AC\uC0DD</label>
+    <label>기록 불러오기 <input data-field="replay" type="file"></label>
+    <label><input data-field="partial-replay" type="checkbox"> 중단된 기록 끝까지만 재생</label>
     <p data-field="feedback" role="status"></p>
     <div data-field="value-controls" hidden></div>
-    <details data-field="advanced"><summary>\uACE0\uAE09 \uC124\uC815</summary>
-      <p>\uC785\uB825 \uACC4\uC57D\xB7\uD0A4 \uBC30\uCE58\xB7\uC2E4\uD589 \uC99D\uAC70\uB97C \uD655\uC778\uD558\uAC70\uB098 \uBC14\uAFC9\uB2C8\uB2E4. \uBCC0\uACBD\uD558\uBA74 \uD604\uC7AC \uC2E4\uD589\uC744 \uB2EB\uC2B5\uB2C8\uB2E4.
-      \uD1B5\uD569 V3 \uD6C4\uBCF4\uB85C \uC800\uC7A5\uD569\uB2C8\uB2E4. \uAE30\uB85D \uB9C8\uCE58\uAE30\uB294 \uC131\uACF5\uD55C \uB9C8\uB514\uAE4C\uC9C0\uB9CC \uC815\uC0C1 \uAE30\uB85D\uC73C\uB85C \uB0A8\uAE41\uB2C8\uB2E4. \uBCC4\uB3C4 \uC911\uB2E8\uC740 \uBBF8\uC644 \uAE30\uB85D\uC774\uBA70 \uC815\uC0C1 \uC7AC\uC0DD\uC740 \uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uC61B \uD615\uC2DD\uC758 \uC790\uB3D9 \uBCC0\uD658\uACFC \uAE00\uC790 \uC785\uB825\uC740 \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>
-      <button data-action="stop-recording">\uBBF8\uC644 \uAE30\uB85D\uC73C\uB85C \uC911\uB2E8\xB7\uC800\uC7A5</button>
-      <button data-action="verify-receipt" hidden>\uC800\uC7A5\uD55C \uC644\uB8CC \uAE30\uB85D \uC7AC\uD604 \uD655\uC778</button>
-      <button data-action="recover-finish" hidden>\uB9C8\uCE58\uAE30 \uC911\uB2E8 \uD655\uC778\xB7\uBCF5\uAD6C</button>
-      <button data-action="new-record" hidden>\uC800\uC7A5\uD55C \uC2DC\uC810\uC5D0\uC11C \uC0C8 \uAE30\uB85D</button>
-      <label>\uBBF8\uB9AC \uC815\uD55C \uC785\uB825 \uC694\uCCAD\uC73C\uB85C \uAE30\uB85D <input data-field="finite-request" type="file" accept=".json,application/json"></label>
-      <p>\uD604\uC7AC \uC6D0\uBB38\xB7\uC785\uB825 \uACC4\uC57D\uC5D0 \uB9DE\uB294 \uC694\uCCAD JSON\uC758 \uBAA8\uB4E0 \uB9C8\uB514\uB97C \uC2E4\uD589\uD574 \uC815\uC0C1 V3 \uAE30\uB85D\uC744 \uC800\uC7A5\uD569\uB2C8\uB2E4. \uC2E4\uC2DC\uAC04 \uC911\uB2E8 \uAE30\uB85D\uC744 \uC644\uB8CC\uB85C \uBC14\uAFB8\uB294 \uAE30\uB2A5\uC740 \uC544\uB2D9\uB2C8\uB2E4.</p>
-      <button data-action="open-tetris" ${typeof Nt=="function"?"":"hidden"}>\uC0C8 \uD14C\uD2B8\uB9AC\uC2A4 \uC791\uC5C5</button>
-      <button data-action="tetris-contract">\uD14C\uD2B8\uB9AC\uC2A4 \uC785\uB825 \uACC4\uC57D</button>
-      <button data-action="bind-source">\uD604\uC7AC \uC6D0\uBB38\uC5D0 \uB2E4\uC2DC \uACB0\uC18D</button>
-      <p data-field="contract-summary" style="overflow-wrap:anywhere">\uC785\uB825 \uACC4\uC57D\uC744 \uC120\uD0DD\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.</p>
-      <details data-field="contract-editor"><summary>\uC785\uB825 \uACC4\uC57D \uD3B8\uC9D1</summary>
-        <label>\uC785\uB825 \uACC4\uC57D(JSON) <textarea data-field="binding" rows="4"></textarea></label>
-        <label>\uD0A4 \uBC30\uCE58(action_map.v1) <textarea data-field="actions" rows="4"></textarea></label>
-        <label>\uD55C \uB9C8\uB514 \uC0AC\uAC74 \uC6A9\uB7C9 <input data-field="capacity" type="number" min="1" step="1"></label>
+    <details data-field="advanced"><summary>고급 설정</summary>
+      <p>입력 계약·키 배치·실행 증거를 확인하거나 바꿉니다. 변경하면 현재 실행을 닫습니다.
+      통합 V3 후보로 저장합니다. 기록 마치기는 성공한 마디까지만 정상 기록으로 남깁니다. 별도 중단은 미완 기록이며 정상 재생은 할 수 없습니다. 옛 형식의 자동 변환과 글자 입력은 지원하지 않습니다.</p>
+      <button data-action="stop-recording">미완 기록으로 중단·저장</button>
+      <button data-action="verify-receipt" hidden>저장한 완료 기록 재현 확인</button>
+      <button data-action="recover-finish" hidden>마치기 중단 확인·복구</button>
+      <button data-action="new-record" hidden>저장한 시점에서 새 기록</button>
+      <label>미리 정한 입력 요청으로 기록 <input data-field="finite-request" type="file" accept=".json,application/json"></label>
+      <p>현재 원문·입력 계약에 맞는 요청 JSON의 모든 마디를 실행해 정상 V3 기록을 저장합니다. 실시간 중단 기록을 완료로 바꾸는 기능은 아닙니다.</p>
+      <button data-action="open-tetris" ${typeof openExample==='function'?'':'hidden'}>새 테트리스 작업</button>
+      <button data-action="tetris-contract">테트리스 입력 계약</button>
+      <button data-action="bind-source">현재 원문에 다시 결속</button>
+      <p data-field="contract-summary" style="overflow-wrap:anywhere">입력 계약을 선택하지 않았습니다.</p>
+      <details data-field="contract-editor"><summary>입력 계약 편집</summary>
+        <label>입력 계약(JSON) <textarea data-field="binding" rows="4"></textarea></label>
+        <label>키 배치(action_map.v1) <textarea data-field="actions" rows="4"></textarea></label>
+        <label>한 마디 사건 용량 <input data-field="capacity" type="number" min="1" step="1"></label>
       </details>
-      <details><summary>\uC2E4\uD589 \uACB0\uACFC\xB7\uC601\uC218\uC99D</summary><pre data-field="result"></pre></details>
-    </details>`,f.querySelectorAll("textarea").forEach(t=>{t.style.cssText="display:block;width:100%;box-sizing:border-box"}),it.append(f);const _t=f.querySelector('[data-field="value-controls"]');Tt&&Tt.append(_t);const e=o(t=>t==="value-controls"?_t:f.querySelector(`[data-field="${t}"]`),"field");if(F){for(const t of["open-tetris","tetris-contract"])f.querySelector(`[data-action="${t}"]`).remove();for(const t of["view-stage","view-list","view-toolbar"])e(t).style.display="none";e("region").querySelector("p").hidden=!0}const Q=Yt();let r=null,b=null,nt="",D="",ot="",st="",It=null,x=!1,P=!1,Et=!1,l=0,ct=null,R=null,St="",X=null,T=null,L=null,y=null,M=null;function J(){if(!y)return C()||null;if(z?.()!==y.contextKey)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uD3B8\uC9D1 \uC6D0\uBB38\xB7\uC758\uC874 \uD30C\uC77C\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C \uC2E4\uD589\uD558\uC138\uC694.");return y.authoredProjectJson}o(J,"readExecutionArtifact");let rt=null;const wt=o(t=>JSON.stringify(t,(n,a)=>a&&typeof a=="object"&&!Array.isArray(a)?Object.fromEntries(Object.entries(a).sort(([s],[i])=>s<i?-1:s>i?1:0)):a),"stableCheckpoint"),xt=o(t=>rt!==null&&rt===wt(t),"checkpointMatches"),v=o(t=>JSON.parse(t).source_profile==="v1-core-v25-manipulation-alpha4-provisional","typedBinding");let j=Promise.resolve();function vt(t){f.querySelector('[data-action="verify-receipt"]').hidden=!!y||!L||v(JSON.stringify(t)),f.querySelector('[data-action="recover-finish"]').hidden=!!y||!L||v(JSON.stringify(t)),f.querySelector('[data-action="new-record"]').hidden=!!y||!L||v(JSON.stringify(t))||typeof gt!="function";const n=e("value-controls");n.replaceChildren();const a=Object.entries(t.channels).filter(([,u])=>u==="Control"||u.kind==="Control").map(([u])=>u);if(n.hidden=!a.length&&t.source_profile!=="v1-core-v25-manipulation-alpha4-provisional",n.hidden)return;const s=l,i=r;for(const u of a){const p=document.createElement("button");p.type="button",p.textContent=u,p.dataset.controlChannel=u,p.addEventListener("click",()=>{try{if(l!==s||r!==i||!r)throw new Error("E_LOGICAL_INPUT_SESSION: \uD604\uC7AC \uC2E4\uD589\uC758 \uC870\uC791\uC744 \uC0AC\uC6A9\uD558\uC138\uC694.");N(),r.activateControl(u),e("feedback").textContent=`${u}: \uB2E4\uC74C \uB9C8\uB514\uC5D0 \uC801\uC6A9\uD569\uB2C8\uB2E4.`}catch(d){if(l!==s||r!==i)return;H(),e("feedback").textContent=String(d)}}),n.append(p)}const c=o(u=>Number(BigInt(u))/4294967296,"decimal"),w=o((u,p,d)=>{const _=l;j=j.then(async()=>{if(_!==l||!r)throw new Error("E_MANIPULATION_SESSION: \u25B6\uB85C \uBA3C\uC800 \uC2E4\uD589\uD558\uC138\uC694.");const E=await Promise.all(d.map(S=>Q.manipulationValueRaw(S)));if(_!==l)throw new Error("E_MANIPULATION_SESSION: \uC2E4\uD589\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");r.receiveValue(u,{phase:p,raw:E.length===1?E[0]:E})}).catch(E=>{_===l&&(r?.loseInput(String(E)),e("feedback").textContent=String(E))})},"admit");for(const[u,p]of Object.entries(t.channels))if(p.kind==="Number"){const d=document.createElement("label");d.textContent=u;const _=document.createElement("input");_.type="range",_.dataset.manipulationChannel=u,_.min=String(c(p.domain.min_raw)),_.max=String(c(p.domain.max_raw)),_.step="any",_.value=_.min,_.addEventListener("input",()=>w(u,"Set",[_.value])),d.append(_),n.append(d)}else if(p.kind==="Coordinate"){const d=document.createElement("canvas");d.width=240,d.height=140,d.tabIndex=0,d.dataset.manipulationChannel=u,d.style.cssText="display:block;max-width:100%;border:1px solid #738577;touch-action:none",d.setAttribute("aria-label",`${u} ${canvasText("\uC88C\uD45C \uC870\uC791","position control","\u5EA7\u6A19\u306E\u64CD\u4F5C")}`);const _=d.getContext("2d");_.fillStyle="#215b8b",_.fillText(`${u} \xB7 ${canvasText("\uB204\uB974\uACE0 \uB04C\uAE30","press and drag","\u62BC\u3057\u3066\u30C9\u30E9\u30C3\u30B0")}`,10,20);let E=null;const S=o((m,A)=>{const g=d.getBoundingClientRect(),I=[Math.max(0,Math.min(1,(m.clientX-g.left)/g.width)),Math.max(0,Math.min(1,1-(m.clientY-g.top)/g.height))],k=p.axes.map((tt,ut)=>(c(tt.min_raw)+(c(tt.max_raw)-c(tt.min_raw))*I[ut]).toFixed(6));w(u,A,k),_.clearRect(0,0,d.width,d.height),_.fillText(`${u} (${k.join(", ")})`,10,20),_.beginPath(),_.arc(I[0]*d.width,(1-I[1])*d.height,5,0,Math.PI*2),_.fill()},"send");d.addEventListener("pointerdown",m=>{E===null&&(E=m.pointerId,d.setPointerCapture(E),S(m,"Begin"))}),d.addEventListener("pointermove",m=>{E===m.pointerId&&S(m,"Move")}),d.addEventListener("pointerup",m=>{E===m.pointerId&&(S(m,"End"),E=null)}),d.addEventListener("pointercancel",()=>{E=null,r?.loseInput("\uB04C\uAE30 \uC785\uB825\uC774 \uCDE8\uC18C\uB410\uC2B5\uB2C8\uB2E4.")}),n.append(d)}}o(vt,"renderValueControls");let U=null,lt=!1;const ht=o(t=>zt(t?.bogae_projection,{includeAuthored:!0}),"hasObservedSpace3"),mt=ee(()=>Ot(U));function Ot(t){if(F){F(t,l);return}const n=e("canvas");if(t?.bogae_projection){n.hidden=!1,mt.render({projectId:"logical-input-session",wasmState:t,list:e("view-list"),stage:e("view-stage"),toolbar:e("view-toolbar"),canvas:n});const s=n.getContext("2d");s.clearRect(0,0,n.width,n.height);const i=ne(s,n.width,n.height,t,mt);n.dataset.renderSource=i?.data_source??"",n.dataset.committedStateHash=t.state_hash??t.frame?.state_hash??"";return}const a=Ht(t);n.hidden=!a,n.dataset.renderSource=a?"rust_legacy_drawlist":"",a&&te({canvas:n,space2d:a,yAxisDown:!0,pad:0,showViewMetrics:!1})}o(Ot,"renderView");const O=o(t=>{y&&t?.frame&&M&&(M.lastCommitted=structuredClone(t)),e("result").textContent=typeof t=="string"?t:JSON.stringify(t,null,2),e("feedback").textContent=(y?"\uD3B8\uC9D1\uD310 \uC784\uC2DC \uC785\uB825 \uC2E4\uD589 \xB7 \uC800\uC7A5\uBCF8\xB7\uC9C4\uD589\xB7Native \uC601\uC218\uC99D\uC740 \uBC14\uAFB8\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. ":"")+(typeof t=="string"?Zt(t):t?.replay_notice?t.replay_notice:t?.frame?`\uB9C8\uB514 ${t.frame.input.madi} \uACC4\uC0B0\uC744 \uB9C8\uCCE4\uC2B5\uB2C8\uB2E4.`:`\uC2E4\uD589 \uC0C1\uD0DC: ${t?.outcome??"\uC900\uBE44"} \xB7 \uACC4\uC0B0\uD55C \uB9C8\uB514 ${t?.madi_count??0}`);const n=t?.madi_count>0&&t?.outcome!=="ABORTED"&&(t?.bogae_projection||Ht(t));t?.frame||n?(U=t,Ot(t)):U&&Number.isSafeInteger(t?.madi_count)&&t.madi_count>0&&Number.isSafeInteger(U.frame?.input?.madi)&&t.madi_count===U.frame.input.madi+1&&typeof t.state_hash=="string"&&t.state_hash===(U.state_hash??U.frame?.state_hash)?Ot(U):U&&(typeof t=="string"||t?.outcome==="ABORTED")||(mt.reset(),U=null,F?.(null,l),e("canvas").hidden=!0,e("canvas").dataset.renderSource="")},"show");function H(){x=!1,clearTimeout(It),It=null,q()}o(H,"pause");async function V(){Et=!0;try{H(),ct&&await ct}finally{Et=!1,q()}}o(V,"pauseAndSettle");function Rt(){return X===null||z?.()===X}o(Rt,"standaloneContextCurrent");function K(){return R!==null&&h()===R&&Rt()&&(!y||z?.()===y.contextKey)}o(K,"ownsCurrentSource");function N(){if(!Rt()||h()!==nt||J()!==T||e("binding").value!==D||e("actions").value!==ot||e("capacity").value!==st)throw r?.loseInput("\uC6D0\uBB38\xB7\uC785\uB825 \uACC4\uC57D\xB7\uD0A4 \uC0AC\uC0C1 \uB610\uB294 \uC0AC\uAC74 \uC6A9\uB7C9\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C \uC2DC\uC791\uD558\uC138\uC694."),new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uC6D0\uBB38\xB7\uC785\uB825 \uACC4\uC57D\xB7\uD0A4 \uC0AC\uC0C1 \uB610\uB294 \uC0AC\uAC74 \uC6A9\uB7C9\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")}o(N,"unchanged");async function $(){H(),l++,lt=!1,rt=null,_t.replaceChildren(),_t.hidden=!0,mt.reset(),U=null,F?.(null,l);const t=r,n=b;r=null,b=null,t?.detach?.();try{await t?.finishBarrier?.close?.()}finally{n&&await n.close()}}o($,"close");async function Ut(){if(!r)throw new Error("E_LOGICAL_INPUT_SESSION: \uBA3C\uC800 \uC0C8\uB85C \uC2DC\uC791\uD558\uC138\uC694.");N();const t=l,n=await r.step();return t!==l?null:(N(),lt||=ht(n),O(n),n)}o(Ut,"step");async function Pt(t){if(!x||t!==l)return;const n=performance.now(),a=Ut();ct=a;try{await a}catch(s){H(),O(String(s));return}finally{ct===a&&(ct=null)}x&&t===l&&(It=setTimeout(()=>Pt(t),Math.max(0,1e3/60-(performance.now()-n))))}o(Pt,"pump");async function B(t){if(t==="pause"){await V();return}if(P)throw new Error("E_LOGICAL_INPUT_STEP_BUSY: \uC55E \uC791\uC5C5\uC774 \uB05D\uB09C \uB4A4 \uB2E4\uC2DC \uB204\uB974\uC138\uC694.");P=!0,q();try{if(t==="tetris-contract"||t==="bind-source"||t==="open-tetris"){const n=o(async I=>{const k=await fetch(new URL(`../../samples/${I}`,import.meta.url));if(!k.ok)throw new Error(`E_LOGICAL_INPUT_CONTRACT_LOAD: \uC785\uB825 \uACC4\uC57D \uD30C\uC77C\uC744 \uC77D\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (${k.status}).`);return k.text()},"readAsset"),a=t==="open-tetris"?await n("alpha2_logical_tetris.ddn"):null;if(await $(),a!==null){if(typeof Nt!="function")throw new Error("E_LOGICAL_INPUT_EXAMPLE: \uC0C8 \uC791\uC5C5\uC744 \uC5EC\uB294 \uC785\uAD6C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.");await Nt(a)}const s=h(),i=z?.()??null,c=l;R=null,L=null,X=null;const w=et?await et():null;if(c!==l||h()!==s||(z?.()??null)!==i)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uC900\uBE44 \uC911 \uC6D0\uBB38\xB7\uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2E4\uD589\uD558\uC138\uC694.");if(w&&(typeof w.authoredProjectJson!="string"||!w.authoredProjectJson||w.contextKey!==i))throw new Error("E_LOGICAL_INPUT_EDITOR_CAPTURE: \uACE0\uC815 \uD3B8\uC9D1\uD310\uC744 \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");y=w,f.dataset.executionKind=y?"temporary_editor":"admitted";const u=J(),p=t==="bind-source"&&!w&&!u&&i?.startsWith("direct-ddn:")?i:null,d=e("binding").value,_=e("actions").value,E=e("capacity").value;let S=d,m=null;if((t==="tetris-contract"||t==="open-tetris")&&([S,m]=await Promise.all([n("alpha2_logical_tetris.binding.json"),n("alpha2_logical_tetris.action_map.json")]),JSON.parse(m)),u&&v(S))throw new Error("E_MANIPULATION_PROJECT_UNSUPPORTED: \uC5EC\uB7EC \uD30C\uC77C \uC870\uC791 \uC785\uB825\uC740 \uC544\uC9C1 \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");const A=await Q[v(S)?"bindManipulationSource":"bindLogicalSource"]({sourceText:s,bindingJson:S,authoredProjectJson:u});if(p!==null&&(c!==l||z?.()!==p)||h()!==s||J()!==u||e("binding").value!==d||e("actions").value!==_||e("capacity").value!==E)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uACB0\uC18D \uB3C4\uC911 \uC6D0\uBB38 \uB610\uB294 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC120\uD0DD\uD558\uC138\uC694.");const g=JSON.parse(A);e("binding").value=JSON.stringify(g,null,2),R=s,L=u,X=p,m!==null&&(e("actions").value=m,e("capacity").value="128"),e("contract-summary").textContent=`${y?"\uD3B8\uC9D1\uD310 \uC784\uC2DC \uC785\uB825 \xB7 ":""}${g.source_profile} \xB7 \uD654\uBA74 ${g.madi_hz}\uB9C8\uB514/\uCD08 \xB7 \uC138\uACC4 dt=1 \xB7 \uC6D0\uBB38 ${g.source_revision}`,e("result").textContent="\uD604\uC7AC \uC6D0\uBB38\uC5D0 \uACB0\uC18D\uD588\uC2B5\uB2C8\uB2E4. \uC0C1\uB2E8 \u25B6\uB85C \uC2E4\uD589\uD558\uC138\uC694. \uC544\uC9C1 \uC138\uACC4 \uB9C8\uB514\uB294 \uC2E4\uD589\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.",e("feedback").textContent="",vt(g)}else if(t==="start"){await $(),nt=h(),D=e("binding").value,y&&(M={kind:"temporary_editor_evidence",sourceText:nt,authoredProjectJson:y.authoredProjectJson,bindingJson:D,currentEditorDifferent:!1,lastCommitted:null}),T=J(),ot=e("actions").value,st=e("capacity").value;const n=JSON.parse(D),a=JSON.parse(ot),s=Number(st),i=v(D);if(T!==L)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uC791\uD488 \uC6D0\uBB38\uC744 \uB2E4\uC2DC \uACB0\uC18D\uD558\uC138\uC694.");if(i&&T)throw new Error("E_MANIPULATION_PROJECT_UNSUPPORTED: \uC5EC\uB7EC \uD30C\uC77C \uC870\uC791 \uC785\uB825\uC740 \uC544\uC9C1 \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");const c=!y&&!i&&T?await Vt(T,n):null;N(),b=await Q[i?"createManipulationSession":"createLogicalSession"]({sourceText:nt,bindingJson:D,authoredProjectJson:T});try{if(N(),c){if(c.outcome==="ABORTED"||c.madi_count!==1||c.frames?.length!==1)throw new Error("E_NATIVE_SOURCE_NEW_LOGICAL_INPUTS");const E=await b.step(c.frames[0].input);N(),lt||=ht(E);const S=o(m=>JSON.stringify(m,(A,g)=>g&&typeof g=="object"&&!Array.isArray(g)?Object.fromEntries(Object.entries(g).sort(([I],[k])=>I<k?-1:I>k?1:0)):g),"stable");if(S(await b.summary())!==S(c))throw new Error("E_NATIVE_SOURCE_LOGICAL_REPLAY_MISMATCH");rt=wt(c)}const u=i?Object.fromEntries(Object.entries(n.channels).filter(([,E])=>E.kind==="Control").map(([E])=>[E,"Control"])):n.channels,p=l,d=b,_=o(()=>{if(N(),l!==p||b!==d)throw new Error("E_NATIVE_FINISH_SESSION_CHANGED: \uAE30\uB85D \uC0DD\uC0B0\uC790\uAC00 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"finishUnchanged");r=new Mt({session:b,channels:u,initialHeld:n.initial_held,actionMap:a,maxEvents:s,valueChannels:i?n.channels:null,nextMadi:c?1:0,finishBarrier:!y&&!i&&T?jt({authored:T,binding:n,unchanged:_,onCheckpoint:At,checkpointMatches:xt,onProgress:o(E=>{_(),e("feedback").textContent=E},"onProgress")}):null}),vt(n),r.attach(G??e("region"),{controls:[...ft,...pt,f.querySelector("summary"),e("advanced").querySelector(":scope > summary"),f.querySelector('[data-action="seal"]'),f.querySelector('[data-action="verify-receipt"]'),f.querySelector('[data-action="recover-finish"]'),f.querySelector('[data-action="new-record"]'),f.querySelector('[data-action="stop-recording"]'),e("value-controls"),...G?[e("region")]:[],Jt?.region]})}catch(u){throw await $(),u}const w=await b.summary();return N(),O(w),w.madi_count}else{if(t==="step")return await V(),await Ut();if(t==="play"){if(!r)throw new Error("E_LOGICAL_INPUT_SESSION: \uBA3C\uC800 \uC0C8\uB85C \uC2DC\uC791\uD558\uC138\uC694.");N(),H(),x=!0,Pt(l)}else if(t==="seal"){if(await V(),await j,N(),!r)throw new Error("E_LOGICAL_INPUT_SESSION: \uBA3C\uC800 \uC0C8\uB85C \uC2DC\uC791\uD558\uC138\uC694.");const n=l,a=await r.seal();if(n!==l)return;N();const s=URL.createObjectURL(new Blob([Uint8Array.from(a.tape_bytes)],{type:"application/octet-stream"})),i=document.createElement("a");i.href=s,i.download="input-v3-complete.bin",i.click(),setTimeout(()=>URL.revokeObjectURL(s),1e3),O(a.summary);const c=r.finishNotice?.excluded_input_count;e("feedback").textContent=c&&c!=="0"?`\uAE30\uB85D\uC744 \uB9C8\uCCE4\uC2B5\uB2C8\uB2E4. \uCC98\uB9AC\uB418\uC9C0 \uC54A\uC740 \uC785\uB825 ${c}\uAC1C\uB294 \uAE30\uB85D\uC5D0 \uB123\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.`:"\uC131\uACF5\uD55C \uB9C8\uB514\uAE4C\uC9C0 \uAE30\uB85D\uC744 \uB9C8\uCCE4\uC2B5\uB2C8\uB2E4. \uC791\uD488 \uC800\uC7A5\uC740 \uBCC4\uB3C4\uC785\uB2C8\uB2E4."}else if(t==="new-record"){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC740 Native \uC138\uACC4\xB7\uC644\uB8CC \uAE30\uB85D\uC774 \uC544\uB2D9\uB2C8\uB2E4.");if(await V(),await j,(r||b)&&N(),r&&!r.stopped)throw new Error("E_NEW_RECORD_CLOSE_REQUIRED: \uBA3C\uC800 \uAE30\uB85D\uC744 \uB9C8\uCE58\uAC70\uB098 \uC2E4\uD589\uC744 \uB2EB\uC740 \uB4A4 \uC120\uD0DD\uD558\uC138\uC694.");if(typeof gt!="function")throw new Error("E_NEW_RECORD_UNSUPPORTED");const n=C(),a=h(),s=e("binding").value,i=e("actions").value,c=e("capacity").value,w=JSON.parse(s);if(!n||v(s))throw new Error("E_NEW_RECORD_UNSUPPORTED");const u=o(()=>{if(h()!==a||C()!==n||R!==a||L!==n||e("binding").value!==s||e("actions").value!==i||e("capacity").value!==c)throw new Error("E_NEW_RECORD_SOURCE_CHANGED: \uC120\uD0DD\uD55C \uC6D0\uBB38\uC774\uB098 \uC785\uB825 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"requireSelection");u(),await $();const p=l,d=await gt(n,w);if(u(),l!==p)throw new Error("E_NEW_RECORD_SOURCE_CHANGED");const _=await f.logicalExecution.prepareStoredCheckpoint(d);try{await _.publish()}catch(E){throw await _.close(),E}e("feedback").textContent="\uB05D\uB09C \uAE30\uB85D\uC744 \uBCF4\uC874\uD558\uACE0 \uC2E4\uC81C \uC800\uC7A5 \uC2DC\uC810\uC5D0\uC11C \uC0C8 \uAE30\uB85D\uC744 \uC2DC\uC791\uD588\uC2B5\uB2C8\uB2E4. \u25B6\uB85C \uACC4\uC18D\uD558\uC138\uC694."}else if(t==="recover-finish"){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC740 Native \uC138\uACC4\xB7\uC644\uB8CC \uAE30\uB85D\uC774 \uC544\uB2D9\uB2C8\uB2E4.");if(await V(),await j,r||b)throw new Error(`E_NATIVE_FINISH_RECOVERY_CLOSE_REQUIRED: \uD604\uC7AC \uC2E4\uD589\uC740 \uBCF4\uC874\uD588\uC2B5\uB2C8\uB2E4. \uBA3C\uC800 ${F?"\uC785\uB825 \uCC3D\uC744 \uB2EB\uACE0 \uC0C1\uB2E8 \u25A0 \uC911\uC9C0":"\u2018\uC2E4\uD589 \uB2EB\uAE30\u2019"}\uB97C \uB204\uB978 \uB4A4 \uD655\uC778\xB7\uBCF5\uAD6C\uD558\uC138\uC694.`);const n=C(),a=h(),s=l,i=e("binding").value,c=e("actions").value,w=e("capacity").value,u=o(()=>{if(r||b||s!==l||C()!==n||h()!==a||L!==n||R!==a||e("binding").value!==i||e("actions").value!==c||e("capacity").value!==w)throw new Error("E_NATIVE_FINISH_RECOVERY_SOURCE_CHANGED: \uC120\uD0DD\uD55C \uC791\uD488\uC774\uB098 \uC785\uB825 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uBCF5\uAD6C \uACB0\uACFC\uB97C \uD604\uC7AC \uD654\uBA74\uC5D0 \uAC8C\uC2DC\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.")},"requireSelection");if(u(),!n||v(i))throw new Error("E_NATIVE_FINISH_RECOVERY_UNSUPPORTED: \uC800\uC7A5\uD55C \uB17C\uB9AC \uC785\uB825 \uC791\uD488\uACFC \uACC4\uC57D\uC744 \uBA3C\uC800 \uC120\uD0DD\uD558\uC138\uC694.");const p=await Qt({authored:n,binding:JSON.parse(i),unchanged:u});u(),e("result").textContent=p.original_output_json_utf8;const d=p.notice.excluded_input_count;e("feedback").textContent=`\uC800\uC7A5\uD55C \uC6D0\uB798 \uC644\uB8CC \uC751\uB2F5\uC744 \uD655\uC778\uD588\uC2B5\uB2C8\uB2E4. \uC0C8 \uC2E4\uD589\uC774\uB098 \uC785\uB825 \uC7AC\uCC98\uB9AC\uB294 \uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uC81C\uC678 \uC785\uB825 ${d}\uAC1C.`+(p.original_failure===null?"":` \uC6D0\uB798 \uC2E4\uD328: ${p.original_failure}`)}else if(t==="verify-receipt"){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC740 Native \uC138\uACC4\xB7\uC644\uB8CC \uAE30\uB85D\uC774 \uC544\uB2D9\uB2C8\uB2E4.");await V(),await j;const n=C(),a=h(),s=l,i=r,c=e("binding").value,w=e("actions").value,u=e("capacity").value,p=o(()=>{if(i&&N(),s!==l||r!==i||C()!==n||h()!==a||L!==n||R!==a||e("binding").value!==c||e("actions").value!==w||e("capacity").value!==u)throw new Error("E_NATIVE_RECEIPT_SOURCE_CHANGED: \uC120\uD0DD\uD55C \uC6D0\uBB38\uC774\uB098 \uC785\uB825 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"requireSelection");if(p(),!n||v(c)||!await Xt())throw new Error("E_NATIVE_RECEIPT_UNSUPPORTED: Native\uC5D0 \uC800\uC7A5\uD55C \uB17C\uB9AC \uC785\uB825 \uC644\uB8CC \uAE30\uB85D\uB9CC \uD655\uC778\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");p();const d=i?.finishBarrier?.verifyReceipt?await i.finishBarrier.verifyReceipt():await Kt("logical_verify_receipt",n,{input_request:{binding:JSON.parse(c),snapshots:[]}});if(p(),d.status!=="REPLAY_VERIFIED"||typeof d.result_identity!="string"||!/^sha256:[0-9a-f]{64}$/u.test(d.result_identity))throw new Error("E_NATIVE_RECEIPT_REJECTED: \uC644\uB8CC \uAE30\uB85D\uC758 \uC7AC\uD604\uC744 \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");e("feedback").textContent="\uC7AC\uD604 \uD655\uC778: \uC800\uC7A5\uD55C \uC644\uB8CC \uAE30\uB85D\uACFC \uC6D0\uB798 \uACB0\uACFC\uAC00 \uAC19\uC2B5\uB2C8\uB2E4. \uD604\uC7AC \uC2E4\uD589\xB7\uC138\uACC4\xB7\uC785\uB825\uC740 \uBC14\uAFB8\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.",e("result").textContent=JSON.stringify({status:d.status,result_identity:d.result_identity},null,2)}else if(t==="stop-recording"){if(await V(),await j,N(),!r)throw new Error("E_LOGICAL_INPUT_SESSION: \uBA3C\uC800 \uC0C8\uB85C \uC2DC\uC791\uD558\uC138\uC694.");const n=l,a=await r.stopRecording();if(n!==l)return;N();const s=URL.createObjectURL(new Blob([Uint8Array.from(a.tape_bytes)],{type:"application/octet-stream"})),i=document.createElement("a");i.href=s,i.download=`input-v3-${a.outcome.toLowerCase()}.bin`,i.click(),setTimeout(()=>URL.revokeObjectURL(s),1e3),O(a.summary),e("feedback").textContent=a.outcome==="ABORTED"?r.nativeStopStored?"\uC2E4\uD328 \uC804 \uC785\uB825\uACFC Native\uC758 \uC2E4\uC81C \uC2E4\uD328 \uAE30\uB85D\uC744 \uBCF4\uC874\uD588\uC2B5\uB2C8\uB2E4. \uC131\uACF5 \uAE30\uB85D\uC774 \uC544\uB2C8\uBA70 \uC815\uC0C1 \uC7AC\uC0DD\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.":"\uC2E4\uD328 \uC804\uAE4C\uC9C0 \uD655\uC815\uB41C \uC785\uB825\uC744 \uD30C\uC77C\uC5D0 \uBCF4\uC874\uD588\uC2B5\uB2C8\uB2E4. \uC131\uACF5 \uAE30\uB85D\uC774 \uC544\uB2C8\uBA70 \uC815\uC0C1 \uC7AC\uC0DD\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. Native \uC2E4\uD328 \uAE30\uB85D\uC740 \uD655\uC778\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4."+(r.nativeStopFailure?" "+r.nativeStopFailure:""):r.nativeStopStored?"\uBBF8\uC644 \uAE30\uB85D\uACFC Native \uC800\uC7A5 \uACBD\uACC4\uB97C \uBCF4\uC874\uD588\uC2B5\uB2C8\uB2E4. \uC815\uC0C1 \uC644\uB8CC\uB098 \uC815\uC0C1 \uC7AC\uC0DD \uC131\uACF5\uC740 \uC544\uB2D9\uB2C8\uB2E4.":"\uAE30\uB85D\uC744 \uBA85\uC2DC\uC801\uC73C\uB85C \uC911\uB2E8\uD574 \uBBF8\uC644 \uAE30\uB85D \uD30C\uC77C\uB85C \uC800\uC7A5\uD588\uC2B5\uB2C8\uB2E4. \uC815\uC0C1 \uC7AC\uC0DD\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uC791\uD488 \uC800\uC7A5\uC740 \uBCC4\uB3C4\uC785\uB2C8\uB2E4."}else t==="stop"&&(await $(),O("\uC2E4\uD589\uC744 \uB2EB\uC558\uC2B5\uB2C8\uB2E4."))}}finally{P=!1,q()}}o(B,"execute"),f.querySelectorAll("[data-action]").forEach(t=>t.addEventListener("click",()=>{B(t.dataset.action).catch(n=>{H(),O(String(n))})})),e("replay").addEventListener("change",async()=>{if(P||x){e("replay").value="",O("E_LOGICAL_INPUT_STEP_BUSY: \uC2E4\uD589\uC744 \uB2EB\uACE0 \uD30C\uC77C\uC744 \uC5EC\uC138\uC694.");return}P=!0;const t=e("partial-replay").checked;e("partial-replay").disabled=!0;try{const n=e("replay").files[0];if(!n)return;if(n.size>67108864)throw new Error("E_LOGICAL_INPUT_SIZE: \uC785\uB825 \uAE30\uB85D\uC758 \uD06C\uAE30 \uD55C\uB3C4\uB97C \uB118\uC5C8\uC2B5\uB2C8\uB2E4.");const a=h(),s=e("binding").value,i=l,c=J(),w=o(()=>{if(l!==i||h()!==a||e("binding").value!==s||J()!==c||e("partial-replay").checked!==t)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uC7AC\uC0DD \uB3C4\uC911 \uC6D0\uBB38 \uB610\uB294 \uC785\uB825 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uD30C\uC77C\uC744 \uC5EC\uC138\uC694.")},"requireCurrent"),u=Array.from(new Uint8Array(await n.arrayBuffer()));if(w(),v(s)&&c)throw new Error("E_MANIPULATION_PROJECT_UNSUPPORTED: \uC5EC\uB7EC \uD30C\uC77C \uC870\uC791 \uC785\uB825\uC740 \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");const p=await Q[v(s)?"replayManipulationInput":"replayLogicalInput"]({sourceText:a,bindingJson:s,tapeBytes:u,authoredProjectJson:c,allowPartial:t});w();const d=l+1;if(await $(),l!==d||h()!==a||e("binding").value!==s||J()!==c||e("partial-replay").checked!==t)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uC7AC\uC0DD \uAC8C\uC2DC \uC804\uC5D0 \uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");O(p)}catch(n){O(String(n))}finally{e("replay").value="",e("partial-replay").disabled=!1,P=!1,q()}}),e("finite-request").addEventListener("change",async()=>{if(P||x){e("finite-request").value="",O("E_LOGICAL_INPUT_STEP_BUSY: \uC77C\uC2DC\uC815\uC9C0\uD55C \uB4A4 \uC785\uB825 \uC694\uCCAD\uC744 \uC5EC\uC138\uC694.");return}P=!0;try{const t=e("finite-request").files[0];if(!t)return;if(t.size>67108864)throw new Error("E_INPUT_TAPE_V3: \uC785\uB825 \uC694\uCCAD \uD06C\uAE30 \uD55C\uB3C4\uB97C \uB118\uC5C8\uC2B5\uB2C8\uB2E4.");const n=h(),a=e("binding").value,s=J(),i=l,c=o(()=>{if(l!==i||h()!==n||e("binding").value!==a||J()!==s)throw new Error("E_LOGICAL_INPUT_BINDING_CHANGED: \uAE30\uB85D \uB3C4\uC911 \uC6D0\uBB38 \uB610\uB294 \uC785\uB825 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"current"),w=await t.text();c();const u=await Q.recordFiniteInput({sourceText:n,requestJson:w,bindingJson:a,authoredProjectJson:s,manipulation:v(a)});c();const p=URL.createObjectURL(new Blob([Uint8Array.from(u.tape_bytes)],{type:"application/octet-stream"})),d=document.createElement("a");d.href=p,d.download="input-v3-complete.bin",d.click(),setTimeout(()=>URL.revokeObjectURL(p),1e3),e("feedback").textContent="\uBBF8\uB9AC \uC815\uD55C \uC785\uB825 \uC694\uCCAD\uC758 \uBAA8\uB4E0 \uB9C8\uB514\uB97C \uAE30\uB85D\uD588\uC2B5\uB2C8\uB2E4. \uD604\uC7AC \uC138\uACC4\uC5D0\uB294 \uBC18\uC601\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4."}catch(t){e("feedback").textContent=String(t)}finally{e("finite-request").value="",P=!1,q()}}),f.addEventListener("toggle",()=>{!F&&!f.open&&r&&(H(),r.loseInput("\uC785\uB825 \uC601\uC5ED\uC744 \uC811\uC5C8\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C \uC2DC\uC791\uD558\uC138\uC694."),O("\uC785\uB825 \uC601\uC5ED\uC744 \uC811\uC5B4 \uC2E4\uD589\uC774 \uC911\uB2E8\uB410\uC2B5\uB2C8\uB2E4."))});function yt(){const t=G??e("region");t.focus(),t.ownerDocument.activeElement!==t&&pt.find(n=>n?.matches("button:not(:disabled)")&&n.getClientRects().length)?.focus()}o(yt,"focusPlaybackInput");let at=null;const kt=o(()=>({sourceText:h(),bindingJson:e("binding").value,authoredProjectJson:J(),sourceKey:z?.()}),"courseContext"),Z=o(t=>Y.active()&&K()&&JSON.stringify(t)===JSON.stringify(kt()),"sameCourse");async function Ct(){if(!Y.active()||P||x||Et)throw new Error("\uBA3C\uC800 \uD604\uC7AC \uC2E4\uD589\uC744 \uC77C\uC2DC\uC815\uC9C0\uD574 \uC8FC\uC138\uC694.");K()||await Y.prepare();const t=kt();if(!Z(t))throw new Error("\uD604\uC7AC \uC791\uD488\uC758 \uC785\uB825\uC744 \uC900\uBE44\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");return t}o(Ct,"ensureCourse");async function Gt(){const t=await Ct();if((!r||r.stopped)&&at&&Z(at.context))return at;if(!r||!U?.frame)throw new Error("\uD589\uB3D9\uC744 \uD55C \uB9C8\uB514 \uC774\uC0C1 \uC2E4\uD589\uD574 \uC8FC\uC138\uC694.");N();const n=l,a=await r.seal();if(n!==l||!Z(t))throw new Error("\uAE30\uB85D\uD558\uB294 \uB3D9\uC548 \uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");if(r.finishNotice?.excluded_input_count!=="0")throw new Error("\uC544\uC9C1 \uACC4\uC0B0\uD558\uC9C0 \uC54A\uC740 \uC785\uB825\uC774 \uC788\uC5B4 \uB2E4\uC2DC \uD2C0 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.");return at={context:t,bytes:Uint8Array.from(a.tape_bytes),summary:a.summary},at}o(Gt,"finishedCourse");async function Dt(t,n,a){const s=l,i=await Q.replayLogicalInput({...t,tapeBytes:n,allowPartial:!1});if(s!==l||!Z(t))throw new Error("\uC7AC\uC0DD\uD558\uB294 \uB3D9\uC548 \uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");if(!Number.isSafeInteger(i.madi_count)||i.madi_count<1||!/^blake3:[0-9a-f]{64}$/.test(i.state_hash??"")||a&&(i.state_hash!==a.state_hash||i.madi_count!==a.madi_count))throw new Error("\uAE30\uB85D\uACFC \uAC19\uC740 \uB9C8\uC9C0\uB9C9 \uC0C1\uD0DC\uB97C \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");const c="\uAC19\uC740 \uACB0\uACFC \xB7 "+i.madi_count+"\uB9C8\uB514";return O({...i,replay_notice:c}),{message:c,result:i}}o(Dt,"playCourseRecording");const Jt=Y&&Ft({anchor:Y.anchor,canvas:G,active:Y.active,reveal:Y.reveal,actionLabel:Y.actionLabel,step:o(async t=>{const n=await Ct();if((!r||r.stopped||r.failure)&&await B("start"),!Z(n))throw new Error("\uC2E4\uD589\uC744 \uC900\uBE44\uD558\uB294 \uB3D9\uC548 \uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");const a=r.keyToChannel.get(t);if(a)r.activateControl(a);else if(!["Enter"," "].includes(t))throw new Error("\uC774 \uC791\uD488\uC740 \uD574\uB2F9 \uBC29\uD5A5\uC744 \uBC1B\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");const s=await B("step");if(!Z(n))throw new Error("\uACC4\uC0B0\uD558\uB294 \uB3D9\uC548 \uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");return"\uB9C8\uB514 "+s.frame.input.madi+" \uACC4\uC0B0\uC744 \uB9C8\uCCE4\uC5B4\uC694."},"step"),replay:o(async()=>{const t=await Gt();return(await Dt(t.context,t.bytes,t.summary)).message},"replay"),save:o(async()=>{const t=await Gt(),n=URL.createObjectURL(new Blob([t.bytes],{type:"application/octet-stream"})),a=document.createElement("a");return a.href=n,a.download="input-v3-complete.bin",a.click(),setTimeout(()=>URL.revokeObjectURL(n),1e3),"\uC785\uB825 \uAE30\uB85D\uC744 \uB0B4\uB824\uBC1B\uC558\uC5B4\uC694."},"save"),open:o(async t=>{if(t.size>67108864)throw new Error("\uC785\uB825 \uAE30\uB85D\uC758 \uD06C\uAE30 \uD55C\uB3C4\uB97C \uB118\uC5C8\uC2B5\uB2C8\uB2E4.");if(r&&!r.stopped)throw new Error("\uD604\uC7AC \uD310\uC744 \uB9C8\uCE58\uAC70\uB098 \uB2EB\uC740 \uB4A4 \uAE30\uB85D\uC744 \uC5F4\uC5B4 \uC8FC\uC138\uC694.");const n=await Ct(),a=l,s=new Uint8Array(await t.arrayBuffer());if(a!==l||!Z(n))throw new Error("\uAE30\uB85D\uC744 \uC77D\uB294 \uB3D9\uC548 \uC791\uD488\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");const{message:i,result:c}=await Dt(n,s,null);return at={context:n,bytes:s,summary:c},i},"open")});if(f.logicalExecution={refreshCoursePlay:o(()=>Jt?.refresh(),"refreshCoursePlay"),closeViewDialog(t){const n=r,a=G??e("region");if(!n){t.close();return}n.detach?.();try{t.close(),yt()}finally{n.attach(a,{controls:[...ft,...pt,f.querySelector("summary"),f.querySelector('[data-action="seal"]'),e("value-controls"),e("advanced").querySelector(":scope > summary"),f.querySelector('[data-action="recover-finish"]'),...G?[e("region")]:[]]})}},async captureStorageContext(){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC758 \uC785\uB825 \uC2E4\uD589\uC740 Native \uC138\uACC4 \uC800\uC7A5\uC774 \uC544\uB2D9\uB2C8\uB2E4. \uC6D0\uBB38 \uC800\uC7A5\uC744 \uC0AC\uC6A9\uD558\uC138\uC694.");if(await V(),await j,!b||!T||!r||r.failure||v(D))throw new Error("E_PROJECT_RUNTIME_LOGICAL: \uC815\uC0C1 \uB17C\uB9AC \uC785\uB825 \uD504\uB85C\uC81D\uD2B8 \uC2E4\uD589\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");if(N(),r.events.length||r.inFlight)throw new Error("E_LOGICAL_INPUT_PENDING: \uC804\uB2EC\uD558\uC9C0 \uC54A\uC740 \uC785\uB825\uC744 \uBA3C\uC800 \uD55C \uB9C8\uB514 \uCC98\uB9AC\uD558\uC138\uC694.");const t=b,n=l,a=r.madi,s=JSON.stringify(r.held),i=o(()=>{if(N(),n!==l||b!==t||x||r?.failure||r?.madi!==a||r?.events.length||r?.inFlight||JSON.stringify(r?.held)!==s)throw new Error("E_PROJECT_RUNTIME_CHANGED: \uC800\uC7A5 \uC911 \uC785\uB825\uC774\uB098 \uC2E4\uD589\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"requireCurrent");return{unchanged:i,rememberNativeCheckpoint(c){if(i(),c?.kind!=="native_logical_world"||!c.summary)throw new Error("E_NATIVE_SOURCE_LOGICAL_SAVE_MISMATCH");rt=wt(c.summary)},async export(c,w){i();const u=await t.exportSavedProjectArtifact(c,w);i();const p=await t.exportProjectCheckpoint(c,w);return i(),{artifact:u,checkpoint:p}},summary:o(()=>t.summary(),"summary"),async inputRequest(){i();const c=await t.summary();if(i(),Wt(c,{observedHistory:lt}),!Array.isArray(c.frames)||c.outcome==="ABORTED"||c.madi_count!==c.frames.length)throw new Error("E_NATIVE_SOURCE_LOGICAL_INPUTS: \uC815\uC0C1 \uCC98\uB9AC\uD55C \uB17C\uB9AC \uC785\uB825\uB9CC \uC800\uC7A5\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");return{binding:JSON.parse(D),snapshots:structuredClone(c.frames.map(w=>w.input))}}}},storageInputBinding(){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC758 \uC785\uB825 \uC2E4\uD589\uC740 Native \uC138\uACC4 \uC800\uC7A5\uC774 \uC544\uB2D9\uB2C8\uB2E4. \uC6D0\uBB38 \uC800\uC7A5\uC744 \uC0AC\uC6A9\uD558\uC138\uC694.");if(!L||C()!==L||h()!==R||v(e("binding").value))throw new Error("E_PROJECT_RUNTIME_LOGICAL: \uD604\uC7AC \uC791\uD488\uC758 \uB17C\uB9AC \uC785\uB825 \uACC4\uC57D\uC744 \uBA3C\uC800 \uC120\uD0DD\uD558\uC138\uC694.");return JSON.parse(e("binding").value)},async prepareStoredCheckpoint(t){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC5D0 \uC800\uC7A5 \uC138\uACC4\uB97C \uC790\uB3D9 \uBCF5\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");const n=h(),a=C()||null,s=e("binding").value,i=e("actions").value,c=e("capacity").value,w=l,u=b,p=r,d=r?.madi,_=JSON.stringify(r?.held);if(!a||!s||v(s)||n!==R||a!==L)throw new Error("E_PROJECT_RUNTIME_LOGICAL: \uD604\uC7AC \uC791\uD488\uC758 \uB17C\uB9AC \uC785\uB825 \uACC4\uC57D\uC744 \uBA3C\uC800 \uC120\uD0DD\uD558\uC138\uC694.");const E=o(()=>{if(w!==l||b!==u||r!==p||r?.madi!==d||x||r?.inFlight||r?.events.length||r?.failure||JSON.stringify(r?.held)!==_||h()!==n||(C()||null)!==a||e("binding").value!==s||e("actions").value!==i||e("capacity").value!==c)throw new Error("E_PROJECT_RUNTIME_CHANGED: \uBCF5\uC6D0 \uC911 \uC791\uD488\uC774\uB098 \uC785\uB825 \uACC4\uC57D\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"requireCurrent"),S=o(g=>Uint8Array.from(g.match(/../g)??[],I=>parseInt(I,16)),"bytes"),m=t.native_logical_summary,A=await Q.createLogicalSession({sourceText:n,bindingJson:s,authoredProjectJson:a,...m?{}:{savedCheckpoint:{artifact_text:t.artifact_text,checkpoint_bytes:t.checkpoint_bytes,parent_bytes:S(t.parent_hex),revision_bytes:S(t.revision_hex)}}});try{let g=!1;if(m){if(!Array.isArray(m.frames)||m.outcome==="ABORTED"||m.frames.length!==m.madi_count)throw new Error("E_NATIVE_SOURCE_LOGICAL_INPUTS: \uAC80\uC99D\uB41C Native \uC785\uB825 \uC774\uB825\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");for(const W of m.frames){E();const Lt=await A.step(W.input);g||=ht(Lt)}}E();const I=await A.summary();if(E(),m){const W=o(Lt=>JSON.stringify(Lt,(re,dt)=>dt&&typeof dt=="object"&&!Array.isArray(dt)?Object.fromEntries(Object.entries(dt).sort(([Bt],[qt])=>Bt<qt?-1:Bt>qt?1:0)):dt),"stable");if(W(I)!==W(m))throw new Error("E_NATIVE_SOURCE_LOGICAL_REPLAY_MISMATCH: Native\uC640 \uD654\uBA74\uC758 \uC785\uB825\xB7\uC138\uACC4\xB7\uCD9C\uB825\uC774 \uB2E4\uB985\uB2C8\uB2E4. \uAE30\uC874 \uD654\uBA74\uC744 \uBCF4\uC874\uD588\uC2B5\uB2C8\uB2E4.")}const k=await A.summary({includeView:!0});E();const tt=JSON.parse(s),ut=I.frames?.at(-1)?.input;if(!ut||I.outcome==="ABORTED"||ut.madi+1!==I.madi_count)throw new Error("E_PROJECT_RUNTIME_LOGICAL: \uC644\uB8CC\uB41C \uB9C8\uB514\uC640 \uC2E4\uC81C \uC785\uB825\uC774 \uD544\uC694\uD569\uB2C8\uB2E4.");const bt=new Mt({session:A,channels:tt.channels,initialHeld:ut.held,actionMap:JSON.parse(i),maxEvents:Number(c),nextMadi:I.madi_count,finishBarrier:jt({authored:a,binding:tt,onCheckpoint:At,checkpointMatches:xt,onProgress:o(W=>{b===A&&r===bt&&(e("feedback").textContent=W)},"onProgress"),unchanged:o(()=>{if(N(),b!==A||r!==bt)throw new Error("E_NATIVE_FINISH_SESSION_CHANGED: \uB2E4\uC2DC \uC5F0 \uAE30\uB85D \uC0DD\uC0B0\uC790\uAC00 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.")},"unchanged")})});return{summary:I,close:o(()=>A.close(),"close"),publish:o(()=>{if(E(),x||r?.inFlight||r?.events.length)throw new Error("E_LOGICAL_INPUT_PENDING: \uD604\uC7AC \uC2E4\uD589\uC744 \uC77C\uC2DC\uC815\uC9C0\uD558\uACE0 \uC785\uB825 \uCC98\uB9AC\uB97C \uB9C8\uCE58\uC138\uC694.");bt.attach(G??e("region"),{controls:[...ft,...pt,f.querySelector("summary"),e("advanced").querySelector(":scope > summary"),f.querySelector('[data-action="seal"]'),e("value-controls"),f.querySelector('[data-action="verify-receipt"]'),f.querySelector('[data-action="recover-finish"]'),f.querySelector('[data-action="new-record"]'),...G?[e("region")]:[]]});const W=b;return r?.detach?.(),H(),l++,nt=n,T=a,D=s,ot=i,st=c,b=A,r=bt,lt=g||ht(I),rt=m?wt(I):null,vt(tt),O(k),q(),W?.close()},"publish")}}catch(g){throw await A.close(),g}},async exportSavedProjectArtifact(t,n){if(y)throw new Error("E_LOGICAL_EDITOR_SOURCE_ONLY: \uD3B8\uC9D1\uD310\uC758 \uC785\uB825 \uC2E4\uD589\uC740 Native \uC138\uACC4 \uC800\uC7A5\uC774 \uC544\uB2D9\uB2C8\uB2E4. \uC6D0\uBB38 \uC800\uC7A5\uC744 \uC0AC\uC6A9\uD558\uC138\uC694.");if(await V(),await j,!b||!T||r?.failure)throw new Error("E_PROJECT_RUNTIME_LOGICAL: \uC815\uC0C1 \uD504\uB85C\uC81D\uD2B8 \uC2E4\uD589\uC744 \uBA3C\uC800 \uC2DC\uC791\uD558\uC138\uC694.");N();const a=l,s=await b.exportSavedProjectArtifact(t,n);if(N(),a!==l)throw new Error("E_PROJECT_RUNTIME_CHANGED: \uC800\uC7A5 \uC911 \uC2E4\uD589\uC774 \uBC14\uB00C\uC5C8\uC2B5\uB2C8\uB2E4.");return s},editorSnapshot:o(()=>M?structuredClone(M):null,"editorSnapshot"),async resetForProject(){await $(),R=null,X=null,nt="",D="",ot="",st="",T=null,L=null,y=null,f.dataset.executionKind="not_selected",M=null,f.querySelector('[data-action="verify-receipt"]').hidden=!0,f.querySelector('[data-action="recover-finish"]').hidden=!0,f.querySelector('[data-action="new-record"]').hidden=!0;for(const t of["binding","actions","capacity","replay","finite-request"])e(t).value="";e("partial-replay").checked=!1,e("partial-replay").disabled=!1,e("contract-summary").textContent="\uC785\uB825 \uACC4\uC57D\uC744 \uC120\uD0DD\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.",e("result").textContent="",e("feedback").textContent="",f.open=!1,f.closest("dialog")?.close(),q()},receiveValue(t,n){if(!r)throw new Error("E_MANIPULATION_SESSION: \u25B6\uB85C \uC870\uC791 \uC2E4\uD589\uC744 \uBA3C\uC800 \uC2DC\uC791\uD558\uC138\uC694.");r.receiveValue(t,n)},async selectContract({bindingJson:t,actionsJson:n,capacity:a,reveal:s=!0}){await $(),e("binding").value=t,e("actions").value=n,e("capacity").value=String(a),f.open=s,await B("bind-source")},ownsCurrentSource:K,ownsBoundStandaloneSource:o(()=>X!==null&&K(),"ownsBoundStandaloneSource"),contextChanged(){if(R===null||K())return Promise.resolve();const t=$(),n=l;return R=null,X=null,L=null,y=null,e("feedback").textContent="\uC6D0\uBB38\xB7\uC758\uC874 \uD30C\uC77C\uC774 \uBC14\uB00C\uC5B4 \uC774\uC804 \uC785\uB825 \uC2E4\uD589\uACFC \uD45C\uC2DC\uB97C \uD3D0\uAE30\uD588\uC2B5\uB2C8\uB2E4. \uBA85\uC2DC \uC2E4\uD589\uD558\uC138\uC694.",M&&(M.currentEditorDifferent=!0,e("result").textContent=JSON.stringify(M,null,2)),t.catch(a=>{if(l===n)throw a})},failureMessage:o(()=>K()?St:"","failureMessage"),status:o(()=>({running:x,temporary:!!y,busy:P||Et,started:!!r,failed:!!r?.failure}),"status"),async command(t){St="",F||(f.open=!0);try{if(r&&yt(),t==="primary"){if(r?.stopped)throw new Error("E_INPUT_RECORDING_STOPPED: \uAE30\uB85D\uC744 \uC911\uB2E8\uD588\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C \uC2DC\uC791\uD558\uAC70\uB098 \uC800\uC7A5\uB41C \uC791\uD488\uC744 \uB2E4\uC2DC \uC5EC\uC138\uC694.");if(x)return await B("pause");(!r||r.failure)&&await B("start"),G?yt():e("canvas").hidden?e("region").focus():e("canvas").focus(),await B("play")}else if(t==="step"&&!r&&K()){const n=await B("start");G&&yt(),n===0&&await B("step")}else await B(t)}catch(n){H(),St=String(n?.message??n),O(String(n))}finally{q()}}},ft.length)for(const t of["start","play","pause","step","stop"])f.querySelector(`[data-action="${t}"]`).hidden=!0;return f}o(pe,"installLogicalInputPanel");export{Ht as committedLogicalSpace2d,pe as installLogicalInputPanel};
+      <details><summary>실행 결과·영수증</summary><pre data-field="result"></pre></details>
+    </details>`;
+  panel.querySelectorAll('textarea').forEach(node => { node.style.cssText = 'display:block;width:100%;box-sizing:border-box'; });
+  parent.append(panel);
+  // Live controls belong next to the scene, not inside the record/settings drawer.
+  const valueControls = panel.querySelector('[data-field="value-controls"]');
+  if (valueControlsParent) valueControlsParent.append(valueControls);
+  const field = name => name === 'value-controls' ? valueControls : panel.querySelector(`[data-field="${name}"]`);
+  if (onPresentation) {
+    for (const action of ['open-tetris','tetris-contract']) panel.querySelector(`[data-action="${action}"]`).remove();
+    for (const name of ['view-stage','view-list','view-toolbar']) field(name).style.display='none';
+    field('region').querySelector('p').hidden=true; // The official project presents its own key guide.
+  }
+  const bridge = createRuntimeBridgeV1();
+  let host = null, session = null, source = '', bindingJson = '', actionsJson = '', capacityText = '';
+  let timer = null, running = false, busy = false, settling = false, generation = 0, inFlightPump = null;
+  let boundSource = null;
+  let boundStandaloneContext = null;
+  let authoredSource = null, boundAuthoredSource = null;
+  // Editor-local source material is admitted by the existing Rust producer.
+  // It never grants a Native world, once-permit or recording receipt.
+  let editorSource = null, editorEvidence = null;
+  function readExecutionArtifact() {
+    if (!editorSource) return readAuthoredProject() || null;
+    if (readEditorSourceKey?.() !== editorSource.contextKey)
+      throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 편집 원문·의존 파일이 바뀌었습니다. 새로 실행하세요.');
+    return editorSource.authoredProjectJson;
+  }
+
+  // Performance hint only. Native still admits its current owner and checks
+  // the original result and complete finish candidate before publication.
+  let nativeCheckpointSummary = null;
+  const stableCheckpoint = value => JSON.stringify(value,(_key,part)=>part&&typeof part==='object'&&!Array.isArray(part)
+    ?Object.fromEntries(Object.entries(part).sort(([a],[b])=>a<b?-1:a>b?1:0)):part);
+  const checkpointMatches = summary => nativeCheckpointSummary!==null&&nativeCheckpointSummary===stableCheckpoint(summary);
+  const typedBinding = json => JSON.parse(json).source_profile==='v1-core-v25-manipulation-alpha4-provisional';
+  let valueIntake = Promise.resolve();
+  function renderValueControls(binding) {
+    panel.querySelector('[data-action="verify-receipt"]').hidden=Boolean(editorSource)||!boundAuthoredSource||typedBinding(JSON.stringify(binding));
+    panel.querySelector('[data-action="recover-finish"]').hidden=Boolean(editorSource)||!boundAuthoredSource||typedBinding(JSON.stringify(binding));
+    panel.querySelector('[data-action="new-record"]').hidden=Boolean(editorSource)||!boundAuthoredSource||typedBinding(JSON.stringify(binding))||typeof prepareNativeNewRecord!=='function';
+    const controls=field('value-controls');controls.replaceChildren();
+    const controlNames=Object.entries(binding.channels).filter(([,contract])=>contract==='Control'||contract.kind==='Control').map(([name])=>name);
+    controls.hidden=!controlNames.length&&binding.source_profile!=='v1-core-v25-manipulation-alpha4-provisional';
+    if(controls.hidden)return;
+    const controlGeneration=generation,controlHost=host;
+    for(const channel of controlNames) {
+      const button=document.createElement('button');button.type='button';
+      button.textContent=channel;button.dataset.controlChannel=channel;
+      button.addEventListener('click',()=>{
+        try {
+          if(generation!==controlGeneration||host!==controlHost||!host)throw new Error('E_LOGICAL_INPUT_SESSION: 현재 실행의 조작을 사용하세요.');
+          unchanged();host.activateControl(channel);
+          field('feedback').textContent=`${channel}: 다음 마디에 적용합니다.`;
+        } catch(error) {
+          if(generation!==controlGeneration||host!==controlHost)return;
+          pause();field('feedback').textContent=String(error);
+        }
+      });
+      controls.append(button);
+    }
+    const decimal=raw=>Number(BigInt(raw))/4294967296;
+    const admit=(channel,phase,texts)=>{
+      const token=generation;
+      valueIntake=valueIntake.then(async()=>{
+        if(token!==generation || !host)throw new Error('E_MANIPULATION_SESSION: ▶로 먼저 실행하세요.');
+        const raw=await Promise.all(texts.map(text=>bridge.manipulationValueRaw(text)));
+        if(token!==generation)throw new Error('E_MANIPULATION_SESSION: 실행이 바뀌었습니다.');
+        host.receiveValue(channel,{phase,raw:raw.length===1?raw[0]:raw});
+      }).catch(error=>{
+        // An old conversion completing after explicit close belongs to the old
+        // run; it must never abort or enqueue into its successor.
+        if(token!==generation)return;
+        host?.loseInput(String(error));field('feedback').textContent=String(error);
+      });
+    };
+    for(const [channel,contract] of Object.entries(binding.channels)) {
+      if(contract.kind==='Number') {
+        const label=document.createElement('label');label.textContent=channel;
+        const slider=document.createElement('input');slider.type='range';slider.dataset.manipulationChannel=channel;
+        slider.min=String(decimal(contract.domain.min_raw));slider.max=String(decimal(contract.domain.max_raw));
+        slider.step='any';slider.value=slider.min;
+        slider.addEventListener('input',()=>admit(channel,'Set',[slider.value]));label.append(slider);controls.append(label);
+      } else if(contract.kind==='Coordinate') {
+        const pad=document.createElement('canvas');pad.width=240;pad.height=140;pad.tabIndex=0;pad.dataset.manipulationChannel=channel;
+        pad.style.cssText='display:block;max-width:100%;border:1px solid #738577;touch-action:none';
+        pad.setAttribute('aria-label',`${channel} 좌표 조작`);
+        const context=pad.getContext('2d');context.fillStyle='#215b8b';context.fillText(`${channel} · 누르고 끌기`,10,20);
+        let pointer=null;
+        const send=(event,phase)=>{
+          const rect=pad.getBoundingClientRect();
+          const ratios=[Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),Math.max(0,Math.min(1,1-(event.clientY-rect.top)/rect.height))];
+          const texts=contract.axes.map((axis,index)=>(decimal(axis.min_raw)+(decimal(axis.max_raw)-decimal(axis.min_raw))*ratios[index]).toFixed(6));
+          admit(channel,phase,texts);
+          context.clearRect(0,0,pad.width,pad.height);context.fillText(`${channel} (${texts.join(', ')})`,10,20);
+          context.beginPath();context.arc(ratios[0]*pad.width,(1-ratios[1])*pad.height,5,0,Math.PI*2);context.fill();
+        };
+        pad.addEventListener('pointerdown',event=>{if(pointer!==null)return;pointer=event.pointerId;pad.setPointerCapture(pointer);send(event,'Begin');});
+        pad.addEventListener('pointermove',event=>{if(pointer===event.pointerId)send(event,'Move');});
+        pad.addEventListener('pointerup',event=>{if(pointer!==event.pointerId)return;send(event,'End');pointer=null;});
+        pad.addEventListener('pointercancel',()=>{pointer=null;host?.loseInput('끌기 입력이 취소됐습니다.');});
+        controls.append(pad);
+      }
+    }
+  }
+  let committedView = null;
+  let observedSpace3 = false;
+  const hasObservedSpace3 = value => hasReadOnlySpace3Projection(value?.bogae_projection, {includeAuthored:true});
+  const compositionHost = createAuthoredCompositionHost(() => renderView(committedView));
+  function renderView(value) {
+    if (onPresentation) { onPresentation(value, generation); return; }
+    const canvas = field('canvas');
+    if (value?.bogae_projection) {
+      canvas.hidden = false;
+      compositionHost.render({projectId:'logical-input-session',wasmState:value,
+        list:field('view-list'),stage:field('view-stage'),toolbar:field('view-toolbar'),canvas});
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      const model = renderAuthoredBogae(ctx,canvas.width,canvas.height,value,compositionHost);
+      canvas.dataset.renderSource = model?.data_source ?? '';
+      canvas.dataset.committedStateHash = value.state_hash ?? value.frame?.state_hash ?? '';
+      return;
+    }
+    const space2d = committedLogicalSpace2d(value);
+    canvas.hidden = !space2d;
+    canvas.dataset.renderSource = space2d ? 'rust_legacy_drawlist' : '';
+    if (space2d) renderSpace2dCanvas2d({canvas,space2d,yAxisDown:true,pad:0,showViewMetrics:false});
+  }
+  const show = value => {
+    if(editorSource && value?.frame && editorEvidence)editorEvidence.lastCommitted=structuredClone(value);
+    field('result').textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    field('feedback').textContent = (editorSource?'편집판 임시 입력 실행 · 저장본·진행·Native 영수증은 바꾸지 않습니다. ':'') + (typeof value === 'string' ? sourceStorageErrorMessage(value)
+      : value?.replay_notice ? value.replay_notice
+      : value?.frame ? `마디 ${value.frame.input.madi} 계산을 마쳤습니다.`
+      : `실행 상태: ${value?.outcome ?? '준비'} · 계산한 마디 ${value?.madi_count ?? 0}`);
+    const acceptedSummary = value?.madi_count > 0 && value?.outcome !== 'ABORTED'
+      && (value?.bogae_projection || committedLogicalSpace2d(value));
+    if (value?.frame || acceptedSummary) { committedView = value; renderView(value); }
+    else if(committedView&&Number.isSafeInteger(value?.madi_count)&&value.madi_count>0
+      &&Number.isSafeInteger(committedView.frame?.input?.madi)&&value.madi_count===committedView.frame.input.madi+1
+      &&typeof value.state_hash==='string'&&value.state_hash===(committedView.state_hash??committedView.frame?.state_hash)) {
+      // A finish summary has no drawing projection. Its matching accepted
+      // count/hash confirms the already displayed frame; do not erase it or
+      // invent a replacement world just to show the recording receipt.
+      renderView(committedView);
+    }
+    else if (committedView && (typeof value === 'string' || value?.outcome === 'ABORTED')) {
+      // A diagnostic is not a replacement committed frame. Keep the last
+      // successful world projection while reporting the abort above. Explicit
+      // close/start/project changes reset committedView in close(), so this
+      // never carries another execution's picture into its successor.
+    }
+    else {
+      compositionHost.reset(); committedView = null;
+      onPresentation?.(null, generation);
+      field('canvas').hidden = true;
+      field('canvas').dataset.renderSource = '';
+    }
+  };
+  function pause() { running = false; clearTimeout(timer); timer = null; onStateChange(); }
+  async function pauseAndSettle() {
+    settling = true;
+    try { pause(); if(inFlightPump) await inFlightPump; }
+    finally { settling = false; onStateChange(); }
+  }
+  function standaloneContextCurrent() {
+    return boundStandaloneContext===null || readEditorSourceKey?.()===boundStandaloneContext;
+  }
+  function ownsCurrentSource() {
+    return boundSource!==null && readSource()===boundSource && standaloneContextCurrent()
+      && (!editorSource || readEditorSourceKey?.()===editorSource.contextKey);
+  }
+  function unchanged() {
+    if (!standaloneContextCurrent() || readSource() !== source || readExecutionArtifact() !== authoredSource || field('binding').value !== bindingJson
+      || field('actions').value !== actionsJson || field('capacity').value !== capacityText) {
+      host?.loseInput('원문·입력 계약·키 사상 또는 사건 용량이 바뀌었습니다. 새로 시작하세요.');
+      throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 원문·입력 계약·키 사상 또는 사건 용량이 바뀌었습니다.');
+    }
+  }
+  async function close() {
+    pause(); generation++;
+    observedSpace3 = false;
+    nativeCheckpointSummary=null;
+    valueControls.replaceChildren(); valueControls.hidden = true;
+    compositionHost.reset(); committedView = null;
+    onPresentation?.(null, generation);
+    const retained=host, old=session;host=null;session=null;
+    retained?.detach?.();
+    try { await retained?.finishBarrier?.close?.(); }
+    finally { if(old)await old.close(); }
+  }
+  async function step() {
+    if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
+    unchanged();
+    const token = generation;
+    const result = await host.step();
+    if (token !== generation) return null;
+    unchanged();
+    observedSpace3 ||= hasObservedSpace3(result);
+    show(result); // Rust result/receipt only; never fabricate a world in JS.
+    return result;
+  }
+  async function pump(token) {
+    if (!running || token !== generation) return;
+    const started = performance.now(); // Host scheduling only, never snapshot dt.
+    const pending = step();
+    inFlightPump = pending;
+    try { await pending; }
+    catch (error) { pause(); show(String(error)); return; }
+    finally { if(inFlightPump===pending) inFlightPump=null; }
+    if (running && token === generation) timer = setTimeout(() => pump(token), Math.max(0, 1000 / 60 - (performance.now() - started)));
+  }
+  async function execute(action) {
+    if (action === 'pause') { await pauseAndSettle(); return; }
+    if (busy) throw new Error('E_LOGICAL_INPUT_STEP_BUSY: 앞 작업이 끝난 뒤 다시 누르세요.');
+    busy = true;
+    onStateChange(); // Disable execution before the asynchronous contract bind.
+    try {
+      if (action === 'tetris-contract' || action === 'bind-source' || action === 'open-tetris') {
+        const readAsset = async name => {
+          const response = await fetch(new URL(`../../samples/${name}`, import.meta.url));
+          if (!response.ok) throw new Error(`E_LOGICAL_INPUT_CONTRACT_LOAD: 입력 계약 파일을 읽지 못했습니다 (${response.status}).`);
+          return response.text();
+        };
+        const exampleSource = action==='open-tetris' ? await readAsset('alpha2_logical_tetris.ddn') : null;
+        await close();
+        if(exampleSource!==null) {
+          if(typeof openExample!=='function') throw new Error('E_LOGICAL_INPUT_EXAMPLE: 새 작업을 여는 입구가 없습니다.');
+          await openExample(exampleSource);
+        }
+        const chosenSource = readSource(), captureKey=readEditorSourceKey?.() ?? null, captureGeneration=generation;
+        boundSource=null;boundAuthoredSource=null;boundStandaloneContext=null;
+        const preparedEditor=prepareEditorSource ? await prepareEditorSource() : null;
+        if (captureGeneration!==generation || readSource()!==chosenSource || (readEditorSourceKey?.() ?? null)!==captureKey)
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 준비 중 원문·작품이 바뀌었습니다. 다시 실행하세요.');
+        if(preparedEditor && (typeof preparedEditor.authoredProjectJson!=='string' || !preparedEditor.authoredProjectJson
+            ||preparedEditor.contextKey!==captureKey))throw new Error('E_LOGICAL_INPUT_EDITOR_CAPTURE: 고정 편집판을 확인하지 못했습니다.');
+        editorSource=preparedEditor;
+        panel.dataset.executionKind=editorSource?'temporary_editor':'admitted';
+        const chosenAuthoredSource = readExecutionArtifact();
+        const standaloneContext=action==='bind-source'&&!preparedEditor&&!chosenAuthoredSource
+          &&captureKey?.startsWith('direct-ddn:')?captureKey:null;
+        const originalBinding = field('binding').value;
+        const originalActions = field('actions').value, originalCapacity = field('capacity').value;
+        let chosenBinding = originalBinding, chosenActions = null;
+        if (action === 'tetris-contract' || action === 'open-tetris') {
+          [chosenBinding, chosenActions] = await Promise.all([
+            readAsset('alpha2_logical_tetris.binding.json'), readAsset('alpha2_logical_tetris.action_map.json'),
+          ]);
+          JSON.parse(chosenActions);
+        }
+        if(chosenAuthoredSource && typedBinding(chosenBinding))throw new Error('E_MANIPULATION_PROJECT_UNSUPPORTED: 여러 파일 조작 입력은 아직 지원하지 않습니다.');
+        const prepared = await bridge[typedBinding(chosenBinding)?'bindManipulationSource':'bindLogicalSource']({sourceText:chosenSource,bindingJson:chosenBinding,authoredProjectJson:chosenAuthoredSource});
+        if ((standaloneContext!==null&&(captureGeneration!==generation||readEditorSourceKey?.()!==standaloneContext))
+          || readSource() !== chosenSource || readExecutionArtifact() !== chosenAuthoredSource || field('binding').value !== originalBinding
+          || field('actions').value !== originalActions || field('capacity').value !== originalCapacity) {
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 결속 도중 원문 또는 계약이 바뀌었습니다. 다시 선택하세요.');
+        }
+        const bound = JSON.parse(prepared);
+        field('binding').value = JSON.stringify(bound, null, 2);
+        boundSource = chosenSource;
+        boundAuthoredSource = chosenAuthoredSource;
+        boundStandaloneContext = standaloneContext;
+        if (chosenActions !== null) {field('actions').value=chosenActions;field('capacity').value='128';}
+        field('contract-summary').textContent = `${editorSource?'편집판 임시 입력 · ':''}${bound.source_profile} · 화면 ${bound.madi_hz}마디/초 · 세계 dt=1 · 원문 ${bound.source_revision}`;
+        field('result').textContent='현재 원문에 결속했습니다. 상단 ▶로 실행하세요. 아직 세계 마디는 실행하지 않았습니다.';
+        field('feedback').textContent='';
+        renderValueControls(bound);
+      } else if (action === 'start') {
+        await close();
+        source = readSource(); bindingJson = field('binding').value;
+        if(editorSource)editorEvidence={kind:'temporary_editor_evidence',sourceText:source,authoredProjectJson:editorSource.authoredProjectJson,bindingJson,currentEditorDifferent:false,lastCommitted:null};
+        authoredSource = readExecutionArtifact();
+        actionsJson = field('actions').value; capacityText = field('capacity').value;
+        const binding = JSON.parse(bindingJson);
+        const actionMap = JSON.parse(actionsJson);
+        const maxEvents = Number(capacityText);
+        const typed=typedBinding(bindingJson);
+        if(authoredSource!==boundAuthoredSource)throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 작품 원문을 다시 결속하세요.');
+        if(typed && authoredSource)throw new Error('E_MANIPULATION_PROJECT_UNSUPPORTED: 여러 파일 조작 입력은 아직 지원하지 않습니다.');
+        // Native consumes the protected once-permit before a fresh WASM VM.
+        // It records the explicit initial empty-input tick, not an old run.
+        const nativeSummary=!editorSource&&!typed&&authoredSource ? await prepareNativeNewRun(authoredSource,binding) : null;
+        unchanged();
+        session = await bridge[typed?'createManipulationSession':'createLogicalSession']({ sourceText:source, bindingJson, authoredProjectJson:authoredSource });
+        try {
+          unchanged();
+          if(nativeSummary){
+            if(nativeSummary.outcome==='ABORTED'||nativeSummary.madi_count!==1||nativeSummary.frames?.length!==1)
+              throw new Error('E_NATIVE_SOURCE_NEW_LOGICAL_INPUTS');
+            const first = await session.step(nativeSummary.frames[0].input);unchanged();
+            observedSpace3 ||= hasObservedSpace3(first);
+            const stable=value=>JSON.stringify(value,(_key,part)=>part&&typeof part==='object'&&!Array.isArray(part)
+              ?Object.fromEntries(Object.entries(part).sort(([a],[b])=>a<b?-1:a>b?1:0)):part);
+            if(stable(await session.summary())!==stable(nativeSummary))throw new Error('E_NATIVE_SOURCE_LOGICAL_REPLAY_MISMATCH');
+            nativeCheckpointSummary=stableCheckpoint(nativeSummary);
+          }
+          const channels=typed?Object.fromEntries(Object.entries(binding.channels).filter(([,value])=>value.kind==='Control').map(([name])=>[name,'Control'])):binding.channels;
+          const finishGeneration=generation,finishSession=session;
+          const finishUnchanged=()=>{unchanged();if(generation!==finishGeneration||session!==finishSession)
+            throw new Error('E_NATIVE_FINISH_SESSION_CHANGED: 기록 생산자가 바뀌었습니다.');};
+          host = new LogicalActionInput({ session, channels, initialHeld:binding.initial_held, actionMap, maxEvents, valueChannels:typed?binding.channels:null,nextMadi:nativeSummary?1:0,
+            finishBarrier:!editorSource&&!typed&&authoredSource?createNativeLogicalFinishBarrier({authored:authoredSource,binding,unchanged:finishUnchanged,onCheckpoint:onNativeCheckpoint,checkpointMatches,
+              onProgress:message=>{finishUnchanged();field('feedback').textContent=message;}}):null });
+          renderValueControls(binding);
+          host.attach(inputRegion ?? field('region'), { controls: [...playbackControls,...viewControls,
+            panel.querySelector('summary'), field('advanced').querySelector(':scope > summary'), panel.querySelector('[data-action="seal"]'),
+            panel.querySelector('[data-action="verify-receipt"]'),
+            panel.querySelector('[data-action="recover-finish"]'),
+            panel.querySelector('[data-action="new-record"]'),
+            panel.querySelector('[data-action="stop-recording"]'),
+            field('value-controls'),
+            ...(inputRegion ? [field('region')] : []), coursePad?.region] });
+        } catch (error) { await close(); throw error; }
+        const summary = await session.summary();
+        unchanged();
+        show(summary);
+        return summary.madi_count;
+      } else if (action === 'step') { await pauseAndSettle(); return await step(); }
+      else if (action === 'play') {
+        if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
+        unchanged(); pause(); running = true; void pump(generation);
+      } else if (action === 'seal') {
+        await pauseAndSettle(); await valueIntake; unchanged();
+        if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
+        const token = generation;
+        const record = await host.seal();
+        if (token !== generation) return;
+        unchanged();
+        const url = URL.createObjectURL(new Blob([Uint8Array.from(record.tape_bytes)], {type:'application/octet-stream'}));
+        const link = document.createElement('a'); link.href = url; link.download = 'input-v3-complete.bin'; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000); show(record.summary);
+        const count=host.finishNotice?.excluded_input_count;
+        field('feedback').textContent=count && count!=='0'
+          ?`기록을 마쳤습니다. 처리되지 않은 입력 ${count}개는 기록에 넣지 않았습니다.`
+          :'성공한 마디까지 기록을 마쳤습니다. 작품 저장은 별도입니다.';
+      } else if (action === 'new-record') {
+        if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판은 Native 세계·완료 기록이 아닙니다.');
+        await pauseAndSettle();await valueIntake;
+        // A cold source/contract selection has no live producer yet. Validate
+        // that selection, not the empty prior run's binding. An existing run
+        // still has to pass its own unchanged check before it can be closed.
+        if(host||session)unchanged();
+        if(host&&!host.stopped)throw new Error('E_NEW_RECORD_CLOSE_REQUIRED: 먼저 기록을 마치거나 실행을 닫은 뒤 선택하세요.');
+        if(typeof prepareNativeNewRecord!=='function')throw new Error('E_NEW_RECORD_UNSUPPORTED');
+        const selected=readAuthoredProject(),selectedSource=readSource();
+        const selectedBinding=field('binding').value,selectedActions=field('actions').value,selectedCapacity=field('capacity').value;
+        const binding=JSON.parse(selectedBinding);
+        if(!selected||typedBinding(selectedBinding))throw new Error('E_NEW_RECORD_UNSUPPORTED');
+        const requireSelection=()=>{
+          if(readSource()!==selectedSource||readAuthoredProject()!==selected
+            ||boundSource!==selectedSource||boundAuthoredSource!==selected
+            ||field('binding').value!==selectedBinding||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
+            throw new Error('E_NEW_RECORD_SOURCE_CHANGED: 선택한 원문이나 입력 계약이 바뀌었습니다.');
+        };
+        requireSelection();
+        await close();const token=generation;
+        const record=await prepareNativeNewRecord(selected,binding);
+        requireSelection();if(generation!==token)throw new Error('E_NEW_RECORD_SOURCE_CHANGED');
+        const prepared=await panel.logicalExecution.prepareStoredCheckpoint(record);
+        try{await prepared.publish();}catch(error){await prepared.close();throw error;}
+        field('feedback').textContent='끝난 기록을 보존하고 실제 저장 시점에서 새 기록을 시작했습니다. ▶로 계속하세요.';
+      } else if (action === 'recover-finish') {
+        if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판은 Native 세계·완료 기록이 아닙니다.');
+        await pauseAndSettle();await valueIntake;
+        // Preserve live/unsaved execution. Only the user can explicitly close it.
+        if(host||session)throw new Error(`E_NATIVE_FINISH_RECOVERY_CLOSE_REQUIRED: 현재 실행은 보존했습니다. 먼저 ${onPresentation?'입력 창을 닫고 상단 ■ 중지':'‘실행 닫기’'}를 누른 뒤 확인·복구하세요.`);
+        const selected=readAuthoredProject(),selectedSource=readSource(),token=generation;
+        const selectedBinding=field('binding').value,selectedActions=field('actions').value,selectedCapacity=field('capacity').value;
+        const requireSelection=()=>{
+          if(host||session||token!==generation||readAuthoredProject()!==selected||readSource()!==selectedSource
+              ||boundAuthoredSource!==selected||boundSource!==selectedSource||field('binding').value!==selectedBinding
+              ||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
+            throw new Error('E_NATIVE_FINISH_RECOVERY_SOURCE_CHANGED: 선택한 작품이나 입력 계약이 바뀌었습니다. 복구 결과를 현재 화면에 게시하지 않았습니다.');
+        };
+        requireSelection();
+        if(!selected||typedBinding(selectedBinding))throw new Error('E_NATIVE_FINISH_RECOVERY_UNSUPPORTED: 저장한 논리 입력 작품과 계약을 먼저 선택하세요.');
+        const recovered=await recoverNativeLogicalFinish({authored:selected,binding:JSON.parse(selectedBinding),unchanged:requireSelection});
+        requireSelection();
+        // Display exact original bytes as text, not a resumed world/VM or HTML.
+        field('result').textContent=recovered.original_output_json_utf8;
+        const excluded=recovered.notice.excluded_input_count;
+        field('feedback').textContent=`저장한 원래 완료 응답을 확인했습니다. 새 실행이나 입력 재처리는 하지 않았습니다. 제외 입력 ${excluded}개.`
+          +(recovered.original_failure===null?'':` 원래 실패: ${recovered.original_failure}`);
+      } else if (action === 'verify-receipt') {
+        if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판은 Native 세계·완료 기록이 아닙니다.');
+        await pauseAndSettle();await valueIntake;
+        const selected=readAuthoredProject(),selectedSource=readSource(),token=generation,originalHost=host;
+        const selectedBinding=field('binding').value,selectedActions=field('actions').value,selectedCapacity=field('capacity').value;
+        const requireSelection=()=>{
+          // A cold reader has no live session's source/action snapshots yet.
+          // Use its explicit current binding, never synthesize a started VM.
+          if(originalHost)unchanged();
+          if(token!==generation||host!==originalHost||readAuthoredProject()!==selected||readSource()!==selectedSource
+              ||boundAuthoredSource!==selected||boundSource!==selectedSource||field('binding').value!==selectedBinding
+              ||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
+            throw new Error('E_NATIVE_RECEIPT_SOURCE_CHANGED: 선택한 원문이나 입력 계약이 바뀌었습니다.');
+        };
+        requireSelection();
+        if(!selected||typedBinding(selectedBinding)||!await nativeSourceAvailable())
+          throw new Error('E_NATIVE_RECEIPT_UNSUPPORTED: Native에 저장한 논리 입력 완료 기록만 확인할 수 있습니다.');
+        requireSelection();
+        const verified=originalHost?.finishBarrier?.verifyReceipt
+          ?await originalHost.finishBarrier.verifyReceipt()
+          :await nativeSourceRequest('logical_verify_receipt',selected,
+            {input_request:{binding:JSON.parse(selectedBinding),snapshots:[]}});
+        requireSelection();
+        if(verified.status!=='REPLAY_VERIFIED'||typeof verified.result_identity!=='string'||!/^sha256:[0-9a-f]{64}$/u.test(verified.result_identity))
+          throw new Error('E_NATIVE_RECEIPT_REJECTED: 완료 기록의 재현을 확인하지 못했습니다.');
+        field('feedback').textContent='재현 확인: 저장한 완료 기록과 원래 결과가 같습니다. 현재 실행·세계·입력은 바꾸지 않았습니다.';
+        field('result').textContent=JSON.stringify({status:verified.status,result_identity:verified.result_identity},null,2);
+      } else if (action === 'stop-recording') {
+        await pauseAndSettle(); await valueIntake; unchanged();
+        if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
+        const token = generation;
+        const record = await host.stopRecording();
+        if (token !== generation) return;
+        unchanged();
+        const url = URL.createObjectURL(new Blob([Uint8Array.from(record.tape_bytes)], {type:'application/octet-stream'}));
+        const link = document.createElement('a'); link.href = url; link.download = `input-v3-${record.outcome.toLowerCase()}.bin`; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000); show(record.summary);
+        field('feedback').textContent=record.outcome==='ABORTED'
+          ?host.nativeStopStored
+            ?'실패 전 입력과 Native의 실제 실패 기록을 보존했습니다. 성공 기록이 아니며 정상 재생할 수 없습니다.'
+            :'실패 전까지 확정된 입력을 파일에 보존했습니다. 성공 기록이 아니며 정상 재생할 수 없습니다. Native 실패 기록은 확인되지 않았습니다.'+(host.nativeStopFailure?' '+host.nativeStopFailure:'')
+          :host.nativeStopStored
+            ?'미완 기록과 Native 저장 경계를 보존했습니다. 정상 완료나 정상 재생 성공은 아닙니다.'
+            :'기록을 명시적으로 중단해 미완 기록 파일로 저장했습니다. 정상 재생할 수 없습니다. 작품 저장은 별도입니다.';
+      } else if (action === 'stop') { await close(); show('실행을 닫았습니다.'); }
+    } finally { busy = false; onStateChange(); }
+  }
+  panel.querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', () => {
+    execute(button.dataset.action).catch(error => { pause(); show(String(error)); });
+  }));
+  field('replay').addEventListener('change', async () => {
+    if (busy || running) { field('replay').value = ''; show('E_LOGICAL_INPUT_STEP_BUSY: 실행을 닫고 파일을 여세요.'); return; }
+    busy = true;
+    const allowPartial=field('partial-replay').checked;
+    field('partial-replay').disabled=true;
+    try {
+      const file = field('replay').files[0]; if (!file) return;
+      if (file.size > 67108864) throw new Error('E_LOGICAL_INPUT_SIZE: 입력 기록의 크기 한도를 넘었습니다.');
+      const replaySource = readSource(), replayBinding = field('binding').value, token = generation;
+      const replayAuthored=readExecutionArtifact();
+      const requireCurrent = () => {
+        if (generation !== token || readSource() !== replaySource || field('binding').value !== replayBinding || readExecutionArtifact()!==replayAuthored || field('partial-replay').checked!==allowPartial) {
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 재생 도중 원문 또는 입력 계약이 바뀌었습니다. 다시 파일을 여세요.');
+        }
+      };
+      const tapeBytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      requireCurrent();
+      if (new TextDecoder().decode(Uint8Array.from(tapeBytes.slice(0, 18))) === "DDN_INPUT_TAPE_V2\n") {
+        throw new Error("이 웹 화면은 V2 입력 기록을 재생할 수 없습니다. 기록을 만든 프로그램에서 열어 주세요.");
+      }
+      if(typedBinding(replayBinding)&&replayAuthored)throw new Error('E_MANIPULATION_PROJECT_UNSUPPORTED: 여러 파일 조작 입력은 지원하지 않습니다.');
+      const summary = await bridge[typedBinding(replayBinding)?'replayManipulationInput':'replayLogicalInput']({sourceText:replaySource, bindingJson:replayBinding, tapeBytes,authoredProjectJson:replayAuthored,allowPartial});
+      requireCurrent();
+      // Admit in a private Rust candidate first. Invalid/unchecked Incomplete/Aborted
+      // files must not close the user's current VM or clear its scene.
+      const committedGeneration=generation+1;
+      await close();
+      if(generation!==committedGeneration || readSource()!==replaySource || field('binding').value!==replayBinding || readExecutionArtifact()!==replayAuthored || field('partial-replay').checked!==allowPartial) {
+        throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 재생 게시 전에 작품이 바뀌었습니다.');
+      }
+      show(summary);
+    } catch (error) { show(String(error)); }
+    finally { field('replay').value = ''; field('partial-replay').disabled=false; busy = false; onStateChange(); }
+  });
+  field('finite-request').addEventListener('change',async()=>{
+    if(busy||running){field('finite-request').value='';show('E_LOGICAL_INPUT_STEP_BUSY: 일시정지한 뒤 입력 요청을 여세요.');return;}
+    busy=true;
+    try{
+      const file=field('finite-request').files[0];if(!file)return;
+      if(file.size>67108864)throw new Error('E_INPUT_TAPE_V3: 입력 요청 크기 한도를 넘었습니다.');
+      const originalSource=readSource(),expectedBinding=field('binding').value,originalProject=readExecutionArtifact(),token=generation;
+      const current=()=>{
+        if(generation!==token||readSource()!==originalSource||field('binding').value!==expectedBinding||readExecutionArtifact()!==originalProject)
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 기록 도중 원문 또는 입력 계약이 바뀌었습니다.');
+      };
+      const requestJson=await file.text();current();
+      const record=await bridge.recordFiniteInput({sourceText:originalSource,requestJson,bindingJson:expectedBinding,
+        authoredProjectJson:originalProject,manipulation:typedBinding(expectedBinding)});
+      current();
+      // No candidate, download or VM replacement escapes an admission error.
+      const url=URL.createObjectURL(new Blob([Uint8Array.from(record.tape_bytes)],{type:'application/octet-stream'}));
+      const link=document.createElement('a');link.href=url;link.download='input-v3-complete.bin';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      field('feedback').textContent='미리 정한 입력 요청의 모든 마디를 기록했습니다. 현재 세계에는 반영하지 않았습니다.';
+    }catch(error){field('feedback').textContent=String(error);}
+    finally{field('finite-request').value='';busy=false;onStateChange();}
+  });
+  panel.addEventListener('toggle', () => {
+    if (!onPresentation && !panel.open && host) { pause(); host.loseInput('입력 영역을 접었습니다. 새로 시작하세요.'); show('입력 영역을 접어 실행이 중단됐습니다.'); }
+  });
+  function focusPlaybackInput() {
+    const region = inputRegion ?? field('region');
+    region.focus();
+    if (region.ownerDocument.activeElement === region) return;
+    // If the preview cannot take focus, stay in an existing admitted control.
+    viewControls.find(control => control?.matches('button:not(:disabled)')
+      && control.getClientRects().length)?.focus();
+  }
+  let courseRecord = null;
+  const courseContext = () => ({
+    sourceText: readSource(), bindingJson: field('binding').value,
+    authoredProjectJson: readExecutionArtifact(), sourceKey: readEditorSourceKey?.(),
+  });
+  const sameCourse = (context) => coursePlay.active() && ownsCurrentSource()
+    && JSON.stringify(context) === JSON.stringify(courseContext());
+  async function ensureCourse() {
+    if (!coursePlay.active() || busy || running || settling) {
+      throw new Error('먼저 현재 실행을 일시정지해 주세요.');
+    }
+    if (!ownsCurrentSource()) await coursePlay.prepare();
+    const context = courseContext();
+    if (!sameCourse(context)) throw new Error('현재 작품의 입력을 준비하지 못했습니다.');
+    return context;
+  }
+  async function finishedCourse() {
+    const context = await ensureCourse();
+    if ((!host || host.stopped) && courseRecord && sameCourse(courseRecord.context)) return courseRecord;
+    if (!host || !committedView?.frame) throw new Error('행동을 한 마디 이상 실행해 주세요.');
+    unchanged();
+    const token = generation;
+    const record = await host.seal();
+    if (token !== generation || !sameCourse(context)) throw new Error('기록하는 동안 작품이 바뀌었습니다.');
+    if (host.finishNotice?.excluded_input_count !== '0') {
+      throw new Error('아직 계산하지 않은 입력이 있어 다시 틀 수 없습니다.');
+    }
+    courseRecord = {context, bytes: Uint8Array.from(record.tape_bytes), summary: record.summary};
+    return courseRecord;
+  }
+  async function playCourseRecording(context, bytes, recorded) {
+    const token = generation;
+    const result = await bridge.replayLogicalInput({...context, tapeBytes: bytes, allowPartial:false});
+    if (token !== generation || !sameCourse(context)) throw new Error('재생하는 동안 작품이 바뀌었습니다.');
+    if (!Number.isSafeInteger(result.madi_count) || result.madi_count < 1
+        || !/^blake3:[0-9a-f]{64}$/.test(result.state_hash ?? '')
+        || (recorded && (result.state_hash !== recorded.state_hash || result.madi_count !== recorded.madi_count))) {
+      throw new Error('기록과 같은 마지막 상태를 확인하지 못했습니다.');
+    }
+    // Complete-only replay has already checked every original input and accepted
+    // world digest in Rust, including a file opened in a fresh browser.
+    const message = '같은 결과 · ' + result.madi_count + '마디';
+    show({...result,replay_notice:message});
+    return {message, result};
+  }
+  const coursePad = coursePlay && mountCoursePlay({
+    anchor: coursePlay.anchor, canvas: inputRegion, active: coursePlay.active, reveal: coursePlay.reveal,
+    actionLabel: coursePlay.actionLabel,
+    step: async key => {
+      const context = await ensureCourse();
+      if (!host || host.stopped || host.failure) await execute('start');
+      if (!sameCourse(context)) throw new Error('실행을 준비하는 동안 작품이 바뀌었습니다.');
+      const channel = host.keyToChannel.get(key);
+      if (channel) host.activateControl(channel);
+      else if (!['Enter', ' '].includes(key)) throw new Error('이 작품은 해당 방향을 받지 않습니다.');
+      const result = await execute('step');
+      if (!sameCourse(context)) throw new Error('계산하는 동안 작품이 바뀌었습니다.');
+      return '마디 ' + result.frame.input.madi + ' 계산을 마쳤어요.';
+    },
+    replay: async () => {
+      const record = await finishedCourse();
+      return (await playCourseRecording(record.context, record.bytes, record.summary)).message;
+    },
+    save: async () => {
+      const record = await finishedCourse();
+      const url = URL.createObjectURL(new Blob([record.bytes], {type:'application/octet-stream'}));
+      const link = document.createElement('a');
+      link.href = url; link.download = 'input-v3-complete.bin'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return '입력 기록을 내려받았어요.';
+    },
+    open: async file => {
+      if (file.size > 67108864) throw new Error('입력 기록의 크기 한도를 넘었습니다.');
+      if (host && !host.stopped) throw new Error('현재 판을 마치거나 닫은 뒤 기록을 열어 주세요.');
+      const context = await ensureCourse();
+      const token = generation;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (token !== generation || !sameCourse(context)) throw new Error('기록을 읽는 동안 작품이 바뀌었습니다.');
+      if (new TextDecoder().decode(bytes.slice(0, 18)) === "DDN_INPUT_TAPE_V2\n") {
+        throw new Error("이 웹 화면은 V2 입력 기록을 재생할 수 없습니다. 기록을 만든 프로그램에서 열어 주세요.");
+      }
+      const {message, result} = await playCourseRecording(context, bytes, null);
+      courseRecord = {context, bytes, summary:result};
+      return message;
+    },
+  });
+  panel.logicalExecution = {
+    refreshCoursePlay: () => coursePad?.refresh(),
+    closeViewDialog(dialog) {
+      // Closing an admitted view drawer is a deliberate local focus transfer,
+      // not loss of world input. Detach only across this synchronous UI move;
+      // real blur/pagehide/visibility loss still aborts the logical run.
+      const retained=host,target=inputRegion??field('region');
+      if(!retained){dialog.close();return;}
+      retained.detach?.();
+      try{dialog.close();focusPlaybackInput();}
+      finally{retained.attach(target,{controls:[...playbackControls,...viewControls,
+        panel.querySelector('summary'),panel.querySelector('[data-action="seal"]'),field('value-controls'),
+        field('advanced').querySelector(':scope > summary'),panel.querySelector('[data-action="recover-finish"]'),
+        ...(inputRegion?[field('region')]:[])]});}
+    },
+    async captureStorageContext() {
+      if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판의 입력 실행은 Native 세계 저장이 아닙니다. 원문 저장을 사용하세요.');
+      await pauseAndSettle();await valueIntake;
+      if(!session||!authoredSource||!host||host.failure||typedBinding(bindingJson))
+        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 정상 논리 입력 프로젝트 실행이 필요합니다.');
+      unchanged();
+      if(host.events.length||host.inFlight)throw new Error('E_LOGICAL_INPUT_PENDING: 전달하지 않은 입력을 먼저 한 마디 처리하세요.');
+      const retained=session,token=generation,position=host.madi;
+      const held=JSON.stringify(host.held);
+      const requireCurrent=()=>{
+        unchanged();
+        if(token!==generation||session!==retained||running||host?.failure||host?.madi!==position
+          ||host?.events.length||host?.inFlight||JSON.stringify(host?.held)!==held)
+          throw new Error('E_PROJECT_RUNTIME_CHANGED: 저장 중 입력이나 실행이 바뀌었습니다.');
+      };
+      return {unchanged:requireCurrent,rememberNativeCheckpoint(value){
+        requireCurrent();
+        if(value?.kind!=='native_logical_world'||!value.summary)throw new Error('E_NATIVE_SOURCE_LOGICAL_SAVE_MISMATCH');
+        nativeCheckpointSummary=stableCheckpoint(value.summary);
+      },async export(parent,revision){
+        requireCurrent();const artifact=await retained.exportSavedProjectArtifact(parent,revision);requireCurrent();
+        const checkpoint=await retained.exportProjectCheckpoint(parent,revision);requireCurrent();
+        return {artifact,checkpoint};
+      },summary:()=>retained.summary(),async inputRequest(){
+        requireCurrent();const summary=await retained.summary();requireCurrent();
+        // A later planar view does not replace earlier committed scene history.
+        checkSpace3WorldSave(summary, {observedHistory:observedSpace3});
+        if(!Array.isArray(summary.frames)||summary.outcome==='ABORTED'||summary.madi_count!==summary.frames.length)
+          throw new Error('E_NATIVE_SOURCE_LOGICAL_INPUTS: 정상 처리한 논리 입력만 저장할 수 있습니다.');
+        return {binding:JSON.parse(bindingJson),snapshots:structuredClone(summary.frames.map(frame=>frame.input))};
+      }};
+    },
+    storageInputBinding(){
+      if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판의 입력 실행은 Native 세계 저장이 아닙니다. 원문 저장을 사용하세요.');
+      if(!boundAuthoredSource||readAuthoredProject()!==boundAuthoredSource||readSource()!==boundSource||typedBinding(field('binding').value))
+        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 현재 작품의 논리 입력 계약을 먼저 선택하세요.');
+      return JSON.parse(field('binding').value);
+    },
+    async prepareStoredCheckpoint(record) {
+      if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판에 저장 세계를 자동 복원하지 않습니다.');
+      // Expected binding belongs to the selected project, never to the capsule.
+      const selectedSource=readSource(),selectedAuthored=readAuthoredProject()||null;
+      const selectedBinding=field('binding').value,selectedActions=field('actions').value,selectedCapacity=field('capacity').value;
+      const token=generation;
+      const previousSession=session,previousHost=host,previousMadi=host?.madi;
+      const previousHeld=JSON.stringify(host?.held);
+      if(!selectedAuthored||!selectedBinding||typedBinding(selectedBinding)
+        ||selectedSource!==boundSource||selectedAuthored!==boundAuthoredSource)
+        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 현재 작품의 논리 입력 계약을 먼저 선택하세요.');
+      const requireCurrent=()=>{
+        if(token!==generation||session!==previousSession||host!==previousHost||host?.madi!==previousMadi
+          ||running||host?.inFlight||host?.events.length||host?.failure||JSON.stringify(host?.held)!==previousHeld
+          ||readSource()!==selectedSource||(readAuthoredProject()||null)!==selectedAuthored
+          ||field('binding').value!==selectedBinding||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
+          throw new Error('E_PROJECT_RUNTIME_CHANGED: 복원 중 작품이나 입력 계약이 바뀌었습니다.');
+      };
+      const bytes=hex=>Uint8Array.from(hex.match(/../g)??[],pair=>parseInt(pair,16));
+      const nativeSummary=record.native_logical_summary;
+      const candidate=await bridge.createLogicalSession({sourceText:selectedSource,bindingJson:selectedBinding,authoredProjectJson:selectedAuthored,
+        ...(nativeSummary?{}:{savedCheckpoint:{artifact_text:record.artifact_text,checkpoint_bytes:record.checkpoint_bytes,
+          parent_bytes:bytes(record.parent_hex),revision_bytes:bytes(record.revision_hex)}})});
+      try {
+        let replayObservedSpace3 = false;
+        if(nativeSummary){
+          if(!Array.isArray(nativeSummary.frames)||nativeSummary.outcome==='ABORTED'||nativeSummary.frames.length!==nativeSummary.madi_count)
+            throw new Error('E_NATIVE_SOURCE_LOGICAL_INPUTS: 검증된 Native 입력 이력이 필요합니다.');
+          // This is a fresh WASM presentation replay, never a conversion of
+          // Native receipt history into a browser checkpoint/Native permit.
+          for(const frame of nativeSummary.frames){
+            requireCurrent();
+            const frameResult = await candidate.step(frame.input);
+            replayObservedSpace3 ||= hasObservedSpace3(frameResult);
+          }
+        }
+        requireCurrent();const summary=await candidate.summary();requireCurrent();
+        if(nativeSummary){
+          const stable=value=>JSON.stringify(value,(_key,part)=>part&&typeof part==='object'&&!Array.isArray(part)
+            ?Object.fromEntries(Object.entries(part).sort(([a],[b])=>a<b?-1:a>b?1:0)):part);
+          if(stable(summary)!==stable(nativeSummary))throw new Error('E_NATIVE_SOURCE_LOGICAL_REPLAY_MISMATCH: Native와 화면의 입력·세계·출력이 다릅니다. 기존 화면을 보존했습니다.');
+        }
+        const displaySummary=await candidate.summary({includeView:true});requireCurrent();
+        const binding=JSON.parse(selectedBinding),last=summary.frames?.at(-1)?.input;
+        if(!last||summary.outcome==='ABORTED'||last.madi+1!==summary.madi_count)
+          throw new Error('E_PROJECT_RUNTIME_LOGICAL: 완료된 마디와 실제 입력이 필요합니다.');
+        const nextHost=new LogicalActionInput({session:candidate,channels:binding.channels,initialHeld:last.held,
+          actionMap:JSON.parse(selectedActions),maxEvents:Number(selectedCapacity),nextMadi:summary.madi_count,
+          finishBarrier:createNativeLogicalFinishBarrier({authored:selectedAuthored,binding,onCheckpoint:onNativeCheckpoint,checkpointMatches,
+            onProgress:message=>{if(session===candidate&&host===nextHost)field('feedback').textContent=message;},unchanged:()=>{
+            unchanged();if(session!==candidate||host!==nextHost)
+              throw new Error('E_NATIVE_FINISH_SESSION_CHANGED: 다시 연 기록 생산자가 바뀌었습니다.');
+          }})});
+        return {summary,close:()=>candidate.close(),publish:()=>{
+          requireCurrent();
+          if(running||host?.inFlight||host?.events.length)
+            throw new Error('E_LOGICAL_INPUT_PENDING: 현재 실행을 일시정지하고 입력 처리를 마치세요.');
+          nextHost.attach(inputRegion??field('region'),{controls:[...playbackControls,...viewControls,
+            panel.querySelector('summary'),field('advanced').querySelector(':scope > summary'),panel.querySelector('[data-action="seal"]'),field('value-controls'),
+            panel.querySelector('[data-action="verify-receipt"]'),
+            panel.querySelector('[data-action="recover-finish"]'),
+            panel.querySelector('[data-action="new-record"]'),
+            ...(inputRegion?[field('region')]:[])]});
+          const old=session;host?.detach?.();pause();generation++;
+          source=selectedSource;authoredSource=selectedAuthored;bindingJson=selectedBinding;
+          actionsJson=selectedActions;capacityText=selectedCapacity;session=candidate;host=nextHost;
+          observedSpace3 = replayObservedSpace3 || hasObservedSpace3(summary);
+          nativeCheckpointSummary=nativeSummary?stableCheckpoint(summary):null;
+          renderValueControls(binding);show(displaySummary);onStateChange();
+          return old?.close();
+        }};
+      }catch(error){await candidate.close();throw error;}
+    },
+    async exportSavedProjectArtifact(parent,revision) {
+      if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판의 입력 실행은 Native 세계 저장이 아닙니다. 원문 저장을 사용하세요.');
+      await pauseAndSettle();await valueIntake;
+      if(!session || !authoredSource || host?.failure)throw new Error('E_PROJECT_RUNTIME_LOGICAL: 정상 프로젝트 실행을 먼저 시작하세요.');
+      unchanged();const token=generation;
+      const artifact=await session.exportSavedProjectArtifact(parent,revision);
+      unchanged();
+      if(token!==generation)throw new Error('E_PROJECT_RUNTIME_CHANGED: 저장 중 실행이 바뀌었습니다.');
+      return artifact;
+    },
+    editorSnapshot:()=>editorEvidence?structuredClone(editorEvidence):null,
+    async resetForProject() {
+      await close();
+      boundSource = null; boundStandaloneContext = null; source = ''; bindingJson = ''; actionsJson = ''; capacityText = '';
+      authoredSource = null; boundAuthoredSource = null; editorSource=null;panel.dataset.executionKind='not_selected';editorEvidence=null;
+      panel.querySelector('[data-action="verify-receipt"]').hidden=true;
+      panel.querySelector('[data-action="recover-finish"]').hidden=true;
+      panel.querySelector('[data-action="new-record"]').hidden=true;
+      for (const name of ['binding','actions','capacity','replay','finite-request']) field(name).value = '';
+      field('partial-replay').checked=false;
+      field('partial-replay').disabled=false;
+      field('contract-summary').textContent = '입력 계약을 선택하지 않았습니다.';
+      field('result').textContent = ''; field('feedback').textContent = '';
+      panel.open = false;
+      panel.closest('dialog')?.close();
+      onStateChange();
+    },
+    receiveValue(channel,payload) {
+      if(!host)throw new Error('E_MANIPULATION_SESSION: ▶로 조작 실행을 먼저 시작하세요.');
+      host.receiveValue(channel,payload);
+    },
+    async selectContract({bindingJson,actionsJson,capacity,reveal=true}) {
+      await close();
+      field('binding').value=bindingJson;
+      field('actions').value=actionsJson;
+      field('capacity').value=String(capacity);
+      panel.open=reveal;
+      await execute('bind-source');
+    },
+    ownsCurrentSource,
+    ownsBoundStandaloneSource: () => boundStandaloneContext!==null && ownsCurrentSource(),
+    contextChanged() {
+      if(boundSource===null || ownsCurrentSource())return Promise.resolve();
+      const pending=close(),closedGeneration=generation;
+      boundSource=null;boundStandaloneContext=null;boundAuthoredSource=null;editorSource=null;
+      field('feedback').textContent='원문·의존 파일이 바뀌어 이전 입력 실행과 표시를 폐기했습니다. 명시 실행하세요.';
+      if(editorEvidence){editorEvidence.currentEditorDifferent=true;field('result').textContent=JSON.stringify(editorEvidence,null,2);}
+      return pending.catch(error=>{if(generation===closedGeneration)throw error;});
+    },
+    status: () => ({ running, temporary:Boolean(editorSource), busy:busy || settling, started: Boolean(host), failed: Boolean(host?.failure) }),
+    async command(action) {
+      if (!onPresentation) panel.open = true;
+      try {
+        // Move focus within the admitted region before disabling a clicked
+        // playback button; disabling a focused node may emit focusout(null).
+        if (host) focusPlaybackInput();
+        if (action === 'primary') {
+          if (host?.stopped) throw new Error('E_INPUT_RECORDING_STOPPED: 기록을 중단했습니다. 새로 시작하거나 저장된 작품을 다시 여세요.');
+          if (running) return await execute('pause');
+          if (!host || host.failure) await execute('start');
+          if (inputRegion) focusPlaybackInput();
+          else field('canvas').hidden ? field('region').focus() : field('canvas').focus();
+          await execute('play');
+        } else if(action==='step' && !host && ownsCurrentSource()) {
+          const committed=await execute('start');
+          if(inputRegion)focusPlaybackInput();
+          // A protected Native new run has already committed its first empty tick.
+          if(committed===0)await execute('step');
+        } else await execute(action);
+      } catch (error) { pause(); show(String(error)); }
+      finally { onStateChange(); }
+    },
+  };
+  if (playbackControls.length) {
+    for (const action of ['start','play','pause','step','stop']) panel.querySelector(`[data-action="${action}"]`).hidden = true;
+  }
+  return panel;
+}

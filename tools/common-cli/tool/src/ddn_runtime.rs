@@ -1,3 +1,4 @@
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use ddonirang_lang::runtime::{StorageFunctionTarget, StorageMapEntry, StorageProducer, StorageRead, StorageSequenceEdit};
 use ddonirang_core::deterministic_mix::splitmix64_next;
 #[cfg(test)]
@@ -47,7 +48,7 @@ use ddonirang_core::{
     ResourceHandle, Signal, SourceSpan, UnitDim, UnitError, UnitValue,
 };
 use ddonirang_lang::runtime::{
-    check_value_type, input_just_pressed, input_pressed, list_add, list_len, list_new, list_nth,
+    check_value_type, input_just_pressed, input_pressed, list_len, list_new, list_nth,
     list_remove, map_get, map_key_canon, string_contains, string_ends, string_join,
     string_len, string_split, string_starts, string_to_number, value_type_name, InputState,
     LambdaValue, MapEntry, RuntimeError, Value,
@@ -73,7 +74,7 @@ use regex::RegexBuilder;
 static LAMBDA_SEQ: AtomicU64 = AtomicU64::new(1);
 static DEFAULT_PARSE_MODE: AtomicU64 = AtomicU64::new(1);
 static DEFAULT_AGE_TARGET: AtomicU64 = AtomicU64::new(3);
-pub const V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY: &str = "v1-core-v25";
+pub const V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY: &str = KO.source_profile;
 pub const E_SOURCE_PROFILE_REQUIRED: &str = "E_SOURCE_PROFILE_REQUIRED";
 pub const E_SOURCE_PROFILE_UNSUPPORTED: &str = "E_SOURCE_PROFILE_UNSUPPORTED";
 
@@ -94,6 +95,14 @@ pub(crate) const EXECUTION_NUMERIC_PROFILE: &str = "ddn.runtime.numeric.v1.2.lib
 pub enum SupportedSourceProfile {
     V1CoreV25,
     V1CoreV25JaBaseR1,
+}
+
+// Only the runtime test can select the trial. No public profile ID is assigned.
+#[derive(Clone, Copy)]
+enum StandaloneLesson {
+    Registered,
+    #[cfg(test)]
+    EnglishShowTrial,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +135,7 @@ pub fn resolve_supported_source_profile(
 /// A header alone supplies no callable/DDL/profile ownership. Both ordinary
 /// Native and WASM frontdoors must refuse it without the explicit producer.
 pub(crate) fn first_callable_header_requires_context(source: &str) -> bool {
-    source.split('\n').next().unwrap_or("").trim_end_matches('\r') == "#!日本語"
+    source.split('\n').next().unwrap_or("").trim_end_matches('\r') == JA.header
 }
 const STATE_MACHINE_RESOURCE_KIND: &str = "ddn.state_machine.v1";
 const ASSERTION_RESOURCE_KIND: &str = "ddn.assertion.v1";
@@ -519,6 +528,8 @@ pub struct DdnProgram {
     source_capture: Option<crate::source_snapshot_admission::SourceCapture>,
     temporary_source_profile: [&'static str; 2],
     source_j1_profile: Option<ddonirang_lang::ddl::CheckedJ1Profile>,
+    #[cfg(test)]
+    english_trial: bool,
     linked_entry_source: Option<Arc<crate::local_project::LinkedEntrySource>>,
     // Linked compiler text is used for location projection and lexical scope.
     // It carries no source admission ordinal or provider read authority.
@@ -684,6 +695,8 @@ pub struct DdnRunOutput {
     pub explicit_nfc_provenance: Vec<(NodeId, ddonirang_core::bytes::NfcDecodeProvenance)>,
     /// A3-P1: typed display sidecar; never a world resource or input authority.
     pub display_outputs: Vec<crate::output_display::OutputDisplay>,
+    /// Display only, in cancellation order. Never replay into the world or output log.
+    pub cancelled_output_texts: Vec<Vec<String>>,
     /// Indexed like display_outputs. It is for the current human presenter,
     /// never for a structured response, receipt or restored state.
     pub(crate) rational_outputs: Vec<Option<crate::output_display::CapturedExactNumber>>,
@@ -804,9 +817,17 @@ fn collect_state_transition_records(ops: &[PatchOp]) -> Vec<StateTransitionRecor
         .collect()
 }
 
+// Internal, non-identifier resource. Only a completed transaction publishes it.
+const WORK_ENDED: &str = "#ddn.work.ended.v1";
+
+pub(crate) fn work_ended(world: &NuriWorld) -> bool {
+    matches!(world.get_resource_value(WORK_ENDED), Some(ResourceValue::Bool(true)))
+}
+
 pub(crate) struct SavedTupleRestorePlan {
     plan: crate::tuple_saved_type_plan::TupleSavedTypePlan,
     source_records: Vec<ddonirang_core::platform::RecordFieldType>,
+    allows_work_end: bool,
 }
 
 impl SavedTupleRestorePlan {
@@ -834,6 +855,11 @@ impl SavedTupleRestorePlan {
         positions
     }
     pub(crate) fn admit_resource(&self, tag: &str, value: &ResourceValue) -> Result<(), String> {
+        if tag == WORK_ENDED {
+            return if self.allows_work_end && matches!(value, ResourceValue::Bool(true)) {
+                Ok(())
+            } else { Err("E_WORK_END_STATE: 작품 종료 기록이 맞지 않습니다".into()) };
+        }
         if self.plan.equation_result(tag) { return equation_saved_value::validate_saved(value); }
         if (self.plan.written_without_kind(tag) || tag == BOGAE_DRAWLIST_RESOURCE) && crate::unit_wire::saved_exact_only_in_entries(value) { return Ok(()); }
         let kind = self.plan.storage_expected(tag).ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 저장 원문의 유일한 자원 결속·위치씨를 확인할 수 없습니다")?;
@@ -846,56 +872,241 @@ mod runner_execution;
 
 // Entries are immutable once appended. Snapshots share their payloads while
 // retaining independent prefix membership and the existing rollback flow.
+// Every statement takes a snapshot, and a loop appends a change each time a
+// world name is stored. Full parts are therefore shared whole, so a snapshot
+// copies only the short last part however long the log has become.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct PatchLog(Vec<Arc<PatchOp>>);
+struct PatchLog {
+    // A plain output log can borrow the committed prefix for one madi.
+    // The first operation and prefix length travel with rollback snapshots.
+    output_start: Option<(usize, usize)>,
+    full: Arc<Vec<Arc<Vec<Arc<PatchOp>>>>>,
+    last: Vec<Arc<PatchOp>>,
+    /// How each resource name was changed, so that storing a name again does
+    /// not have to read the log from its end.
+    changed: Arc<HashMap<String, u8>>,
+}
 
 impl PatchLog {
-    fn push(&mut self, op: PatchOp) { self.0.push(Arc::new(op)); }
-    fn clear(&mut self) { self.0.clear(); }
-    fn len(&self) -> usize { self.0.len() }
-    fn is_empty(&self) -> bool { self.0.is_empty() }
-    fn iter(&self) -> impl DoubleEndedIterator<Item = &PatchOp> { self.0.iter().map(Arc::as_ref) }
-    /// The newest staged change of `name`, if it stored a value.
-    fn last_value_mut(&mut self, name: &str) -> Option<&mut Arc<PatchOp>> {
-        self.0.iter_mut().rev().find(|op| matches!(op.as_ref(),
+    const PART: usize = 64;
+    // Lanes written since the newest removal of the name.
+    const FIXED: u8 = 1;
+    const HANDLE: u8 = 2;
+    const VALUE: u8 = 4;
+    const JSON: u8 = 8;
+    // Seen anywhere in the log.
+    const REMOVED: u8 = 16;
+    const STORED: u8 = 32;
+
+    fn note(&mut self, op: &PatchOp) {
+        let (tag, lane) = match op {
+            PatchOp::SetResourceFixed64 { tag, .. } => (tag, Self::FIXED | Self::STORED),
+            PatchOp::SetResourceHandle { tag, .. } => (tag, Self::HANDLE | Self::STORED),
+            PatchOp::SetResourceValue { tag, .. } => (tag, Self::VALUE | Self::STORED),
+            PatchOp::SetResourceJson { tag, .. } => (tag, Self::JSON),
+            PatchOp::RemoveResource { tag } => (tag, Self::REMOVED),
+            _ => return,
+        };
+        let old = self.marks(tag);
+        let new = if lane == Self::REMOVED { (old & Self::STORED) | Self::REMOVED } else { old | lane };
+        // A name keeps its lane through a loop, so the shared table is rarely copied.
+        if new != old { Arc::make_mut(&mut self.changed).insert(tag.clone(), new); }
+    }
+    fn marks(&self, name: &str) -> u8 { self.changed.get(name).copied().unwrap_or(0) }
+    /// Whether `name` was stored in another lane after its newest removal.
+    /// The lanes are 0 for fixed64, 1 for a handle and 2 for a value.
+    fn stored_in_other_lane(&self, name: &str, lane: u8) -> bool {
+        self.marks(name) & (Self::FIXED | Self::HANDLE | Self::VALUE | Self::JSON) & !(1 << lane) != 0
+    }
+    fn removed(&self, name: &str) -> bool { self.marks(name) & Self::REMOVED != 0 }
+    fn stored(&self, name: &str) -> bool { self.marks(name) & Self::STORED != 0 }
+
+    fn push(&mut self, op: PatchOp) {
+        self.note(&op);
+        self.last.push(Arc::new(op));
+        if self.last.len() == Self::PART {
+            Arc::make_mut(&mut self.full).push(Arc::new(std::mem::take(&mut self.last)));
+        }
+    }
+    fn clear(&mut self) { *self = Self::default(); }
+    fn len(&self) -> usize { self.full.len() * Self::PART + self.last.len() }
+    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &PatchOp> {
+        self.full.iter().flat_map(|part| part.iter()).chain(self.last.iter()).map(Arc::as_ref)
+    }
+    /// Where the newest staged change of `name` is, if it stored a value.
+    fn last_value_at(&self, name: &str) -> Option<usize> {
+        let (back, op) = self.iter().rev().enumerate().find(|(_, op)| matches!(op,
             PatchOp::SetResourceValue { tag, .. } | PatchOp::RemoveResource { tag }
             | PatchOp::SetResourceFixed64 { tag, .. } | PatchOp::SetResourceHandle { tag, .. }
-            | PatchOp::SetResourceJson { tag, .. } if tag == name))
-            .filter(|op| matches!(op.as_ref(), PatchOp::SetResourceValue { .. }))
+            | PatchOp::SetResourceJson { tag, .. } if tag == name))?;
+        matches!(op, PatchOp::SetResourceValue { .. }).then(|| self.len() - 1 - back)
+    }
+    /// Give the newest stored value of `name` another value in the same place.
+    fn replace_last_value(&mut self, name: &str, value: ResourceValue) {
+        let Some(at) = self.last_value_at(name) else { return; };
+        self.replace_value_at(at, name, value);
+    }
+    fn replace_value_at(&mut self, at: usize, name: &str, value: ResourceValue) {
+        let op = Arc::new(PatchOp::SetResourceValue { tag: name.to_owned(), value });
+        match at.checked_sub(self.full.len() * Self::PART) {
+            Some(place) => self.last[place] = op,
+            None => {
+                let part = &mut Arc::make_mut(&mut self.full)[at / Self::PART];
+                Arc::make_mut(part)[at % Self::PART] = op;
+            }
+        }
+    }
+    fn last_value(&self, name: &str) -> Option<&ResourceValue> {
+        let at = self.last_value_at(name)?;
+        let op = match at.checked_sub(self.full.len() * Self::PART) {
+            Some(place) => &self.last[place],
+            None => &self.full[at / Self::PART][at % Self::PART],
+        };
+        match op.as_ref() { PatchOp::SetResourceValue { value, .. } => Some(value), _ => None }
     }
     fn extend(&mut self, ops: impl IntoIterator<Item = PatchOp>) {
-        self.0.extend(ops.into_iter().map(Arc::new));
+        for op in ops { self.push(op); }
     }
     fn into_owned(self) -> Vec<PatchOp> {
-        self.0.into_iter().map(|op| Arc::try_unwrap(op).unwrap_or_else(|op| (*op).clone())).collect()
+        Arc::unwrap_or_clone(self.full).into_iter().flat_map(Arc::unwrap_or_clone).chain(self.last)
+            .map(Arc::unwrap_or_clone).collect()
+    }
+}
+
+#[cfg(test)]
+mod shared_patch_log {
+    use super::*;
+
+    fn lane(op: &PatchOp, name: &str) -> Option<u8> {
+        match op {
+            PatchOp::SetResourceFixed64 { tag, .. } if tag == name => Some(0),
+            PatchOp::SetResourceValue { tag, .. } if tag == name => Some(2),
+            PatchOp::SetResourceJson { tag, .. } if tag == name => Some(9),
+            _ => None,
+        }
+    }
+    fn is_removal(op: &PatchOp, name: &str) -> bool {
+        matches!(op, PatchOp::RemoveResource { tag } if tag == name)
+    }
+
+    /// The same steps on the log and on a plain list, with snapshots taken and
+    /// put back on both sides of a full part.
+    #[test]
+    fn a_long_log_reads_and_rolls_back_like_one_list() {
+        let names = ["가", "나", "output_log"];
+        let step = |n: usize| {
+            let tag = names[n % 3].to_string();
+            match n * 7 % 11 {
+                0 => PatchOp::RemoveResource { tag },
+                1 | 2 => PatchOp::SetResourceJson { tag, json: n.to_string() },
+                3..=5 => PatchOp::SetResourceValue { tag, value: ResourceValue::String(n.to_string()) },
+                _ => PatchOp::SetResourceFixed64 { tag, value: Fixed64::from_i64(n as i64) },
+            }
+        };
+        let same = |log: &PatchLog, plain: &[PatchOp]| {
+            assert_eq!(log.len(), plain.len());
+            assert_eq!(log.is_empty(), plain.is_empty());
+            assert!(log.iter().eq(plain.iter()));
+            assert!(log.iter().rev().eq(plain.iter().rev()));
+            for name in names {
+                for mine in 0..3u8 {
+                    let other = plain.iter().rev().take_while(|op| !is_removal(op, name))
+                        .any(|op| lane(op, name).is_some_and(|lane| lane != mine));
+                    assert_eq!(log.stored_in_other_lane(name, mine), other, "{name} {mine}");
+                }
+                assert_eq!(log.removed(name), plain.iter().any(|op| is_removal(op, name)));
+                assert_eq!(log.stored(name), plain.iter().any(|op| matches!(lane(op, name), Some(0 | 2))));
+                let newest = plain.iter().rev().find(|op| is_removal(op, name) || lane(op, name).is_some());
+                let value = newest.and_then(|op| match op { PatchOp::SetResourceValue { value, .. } => Some(value), _ => None });
+                assert_eq!(log.last_value(name), value);
+            }
+        };
+        let (mut log, mut plain) = (PatchLog::default(), Vec::new());
+        let mut kept = vec![(log.clone(), plain.clone())];
+        for n in 0..5 * PatchLog::PART {
+            log.push(step(n));
+            plain.push(step(n));
+            if n % 13 == 0 {
+                let value = ResourceValue::String(format!("새 {n}"));
+                log.replace_last_value("output_log", value.clone());
+                if let Some(at) = plain.iter().rposition(|op| is_removal(op, "output_log") || lane(op, "output_log").is_some()) {
+                    if let PatchOp::SetResourceValue { value: old, .. } = &mut plain[at] { *old = value; }
+                }
+            }
+            if n % 31 == 0 { kept.push((log.clone(), plain.clone())); }
+            if n % 97 == 96 { (log, plain) = kept[kept.len() - 2].clone(); }
+            same(&log, &plain);
+        }
+        assert!(log.len() > 2 * PatchLog::PART);
+        for (log, plain) in &kept { same(log, plain); }
+        assert_eq!(log.clone().into_owned(), plain);
+        log.clear();
+        assert_eq!(log, PatchLog::default());
     }
 }
 
 // Binding payloads are immutable. Snapshots share their values while
 // replacement and removal change only the owning map.
+// The last part holds names stored before the madi's first statement, such as
+// every key's state. All snapshots share it; a newer value in the first part
+// comes before it, and a removal takes the name out of both.
 #[derive(Clone, Debug, Default)]
-struct ValueBindings(HashMap<String, Arc<Value>>, Vec<HashMap<String, Option<Arc<Value>>>>);
+struct ValueBindings(
+    HashMap<String, Arc<Value>>, Vec<HashMap<String, Option<Arc<Value>>>>, Option<Arc<HashMap<String, Arc<Value>>>>,
+);
 
 impl ValueBindings {
+    /// Everything stored so far becomes the part that snapshots share.
+    fn share_current(&mut self) {
+        // Taking the table, not draining it: a drained one keeps its room, and
+        // every copy of it would be as large as before.
+        let stored = std::mem::take(&mut self.0);
+        if !stored.is_empty() { Arc::make_mut(self.2.get_or_insert_with(Arc::default)).extend(stored); }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&Arc<Value>> {
+        self.0.get(name).or_else(|| self.2.as_ref()?.get(name))
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&String, &Arc<Value>)> {
+        self.0.iter().chain(self.2.iter().flat_map(|shared| shared.iter())
+            .filter(move |(name, _)| !self.0.contains_key(name.as_str())))
+    }
+
+    fn take(&mut self, name: &str) -> Option<Arc<Value>> {
+        let shared = self.2.as_mut().filter(|shared| shared.contains_key(name))
+            .and_then(|shared| Arc::make_mut(shared).remove(name));
+        self.0.remove(name).or(shared)
+    }
+
+    /// Put a rolled-back name exactly as it was, without recording a change.
+    fn put_back(&mut self, name: String, old: Option<Arc<Value>>) {
+        if let Some(value) = old { self.0.insert(name, value); } else { self.take(&name); }
+    }
+
+    /// One plain table again, for the rare walks that may drop any name.
+    fn flatten(&mut self) {
+        if let Some(shared) = self.2.take() {
+            for (name, value) in Arc::unwrap_or_clone(shared) { self.0.entry(name).or_insert(value); }
+        }
+    }
+
     fn begin_changes(&mut self) {
         self.1.push(HashMap::new());
     }
 
     fn record_change(&mut self, name: &str) {
-        if let Some(changes) = self.1.last_mut() {
-            if !changes.contains_key(name) {
-                changes.insert(name.to_owned(), self.0.get(name).cloned());
-            }
+        if self.1.last().is_some_and(|changes| !changes.contains_key(name)) {
+            let old = self.lookup(name).cloned();
+            self.1.last_mut().expect("a change boundary is open").insert(name.to_owned(), old);
         }
     }
 
     fn finish_changes(&mut self, undo: bool) {
         let changes = self.1.pop().expect("a change boundary must be open");
         if undo {
-            for (name, old) in changes {
-                if let Some(value) = old { self.0.insert(name, value); }
-                else { self.0.remove(&name); }
-            }
+            for (name, old) in changes { self.put_back(name, old); }
         } else if let Some(parent) = self.1.last_mut() {
             for (name, old) in changes {
                 parent.entry(name).or_insert(old);
@@ -903,29 +1114,32 @@ impl ValueBindings {
         }
     }
 
-    fn get(&self, name: &str) -> Option<&Value> { self.0.get(name).map(Arc::as_ref) }
-    fn contains_key(&self, name: &str) -> bool { self.0.contains_key(name) }
+    fn get(&self, name: &str) -> Option<&Value> { self.lookup(name).map(Arc::as_ref) }
+    fn contains_key(&self, name: &str) -> bool { self.lookup(name).is_some() }
     fn insert(&mut self, name: String, value: Value) {
         self.record_change(&name);
         self.0.insert(name, Arc::new(value));
     }
     fn replace(&mut self, name: String, value: Value) -> Option<Value> {
         self.record_change(&name);
-        self.0.insert(name, Arc::new(value)).map(Arc::unwrap_or_clone)
+        let old = self.lookup(&name).cloned();
+        self.0.insert(name, Arc::new(value));
+        old.map(Arc::unwrap_or_clone)
     }
     fn remove(&mut self, name: &str) -> Option<Value> {
         self.record_change(name);
-        self.0.remove(name).map(Arc::unwrap_or_clone)
+        self.take(name).map(Arc::unwrap_or_clone)
     }
     fn discard(&mut self, name: &str) {
         self.record_change(name);
-        self.0.remove(name);
+        self.take(name);
     }
     fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
-        self.0.iter().map(|(name, value)| (name, value.as_ref()))
+        self.entries().map(|(name, value)| (name, value.as_ref()))
     }
-    fn keys(&self) -> impl Iterator<Item = &String> { self.0.keys() }
+    fn keys(&self) -> impl Iterator<Item = &String> { self.entries().map(|(name, _)| name) }
     fn retain(&mut self, mut keep: impl FnMut(&String, &Value) -> bool) {
+        self.flatten();
         let mut changes = self.1.last_mut();
         self.0.retain(|name, value| {
             let kept = keep(name, value.as_ref());
@@ -938,8 +1152,9 @@ impl ValueBindings {
         });
     }
     #[cfg(test)]
-    fn len(&self) -> usize { self.0.len() }
-    fn into_owned(self) -> HashMap<String, Value> {
+    fn len(&self) -> usize { self.entries().count() }
+    fn into_owned(mut self) -> HashMap<String, Value> {
+        self.flatten();
         self.0.into_iter().map(|(name, value)|
             (name, Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone()))).collect()
     }
@@ -947,7 +1162,7 @@ impl ValueBindings {
 
 impl From<HashMap<String, Value>> for ValueBindings {
     fn from(values: HashMap<String, Value>) -> Self {
-        Self(values.into_iter().map(|(name, value)| (name, Arc::new(value))).collect(), Vec::new())
+        Self(values.into_iter().map(|(name, value)| (name, Arc::new(value))).collect(), Vec::new(), None)
     }
 }
 
@@ -957,7 +1172,64 @@ impl<const N: usize> From<[(String, Value); N]> for ValueBindings {
     }
 }
 
+#[cfg(test)]
+mod shared_bindings {
+    use super::*;
+
+    /// The same steps on a table with a shared part and on a plain one.
+    #[test]
+    fn a_shared_part_reads_and_rolls_back_like_one_table() {
+        let text = |value: &str| Value::String(value.into());
+        let start = || ValueBindings::from([("가".to_string(), text("1")), ("나".to_string(), text("2")), ("다".to_string(), text("3"))]);
+        let seen = |bindings: &ValueBindings| {
+            let mut rows = bindings.iter().map(|(name, value)| (name.clone(), format!("{value:?}"))).collect::<Vec<_>>();
+            rows.sort();
+            assert_eq!(rows.len(), bindings.len());
+            assert_eq!(rows.len(), bindings.keys().count());
+            for (name, value) in &rows {
+                assert!(bindings.contains_key(name));
+                assert_eq!(&format!("{:?}", bindings.get(name).unwrap()), value);
+            }
+            rows
+        };
+        let steps: [fn(&mut ValueBindings) -> Option<Value>; 8] = [
+            |all| all.remove("가"),
+            |all| all.replace("나".into(), Value::Bool(true)),
+            |all| { all.insert("라".into(), Value::Bool(false)); None },
+            |all| all.remove("나"),
+            |all| { all.discard("다"); None },
+            |all| { all.insert("가".into(), Value::Bool(true)); None },
+            |all| { all.retain(|name, _| name != "가"); None },
+            |all| all.remove("없음"),
+        ];
+        for first in 0..steps.len() {
+            for undo in [true, false] {
+                let (mut plain, mut shared) = (start(), start());
+                shared.share_current();
+                shared.insert("나".into(), Value::Bool(false));
+                plain.insert("나".into(), Value::Bool(false));
+                let (kept, before) = (shared.clone(), seen(&shared));
+                assert_eq!(before, seen(&plain));
+                plain.begin_changes();
+                shared.begin_changes();
+                for at in 0..steps.len() {
+                    let step = steps[(first + at) % steps.len()];
+                    assert_eq!(step(&mut plain), step(&mut shared), "{first} {at}");
+                    assert_eq!(seen(&plain), seen(&shared), "{first} {at}");
+                }
+                plain.finish_changes(undo);
+                shared.finish_changes(undo);
+                assert_eq!(seen(&plain), seen(&shared), "{first} {undo}");
+                if undo { assert_eq!(seen(&shared), before); }
+                assert_eq!(seen(&kept), before, "a snapshot must not move");
+                assert_eq!(plain.into_owned(), shared.into_owned());
+            }
+        }
+    }
+}
+
 struct EvalContext<'a> {
+    work_end_requested: bool,
     source_read_scope: Option<Arc<()>>,
     contract_condition_spans: Option<Rc<RefCell<ContractConditionSpans>>>,
     source_root_values:Rc<RefCell<BTreeMap<NodeId,Value>>>,
@@ -1120,6 +1392,16 @@ struct PendingAsyncSignal {
     sender_name: String,
     event_payload: Value,
     source_span: ddonirang_lang::Span,
+    /// 1 for a message from a hook, one more for each reaction it came through.
+    reaction: u32,
+}
+
+/// How far the messages reached, so that work taken back takes its own along.
+#[derive(Clone, Copy)]
+struct AsyncMarks {
+    queue_tail: u64,
+    outbox: (usize, usize),
+    wait_receipts: usize,
 }
 
 enum ThunkResult {
@@ -1146,6 +1428,7 @@ fn restore_local_binding(locals: &mut ValueBindings, name: &str, previous: Optio
 
 #[derive(Clone)]
 struct EvalFrameSnapshot {
+    work_end_requested: bool,
     changed_name: Option<(String, Option<Arc<Value>>, Option<Arc<Value>>)>,
     start_occurrences: Option<u64>,
     lifecycle_active: (Option<usize>,Option<usize>),
@@ -1170,6 +1453,7 @@ struct EvalFrameSnapshot {
     root_binding_types: HashMap<String, String>,
     sum_definitions: HashMap<String, Vec<SumBranchDecl>>,
     sum_pattern_bindings: Vec<String>,
+    async_marks: AsyncMarks,
 }
 
 // This is an implementation proof of no local writes, not a language purity
@@ -1207,6 +1491,11 @@ fn expression_preserves_local_bindings(expr: &Expr) -> bool {
 // retain their full rollback snapshot. This does not infer language purity.
 fn statement_cannot_abort(stmt: &Stmt) -> bool {
     match stmt {
+        // A bare name only reads a binding. The display path can reject the
+        // candidate, but it cannot run a contract and return an aborted value.
+        // Keeping a snapshot here would share output_log with its next append
+        // and copy all previous rows and captured outputs on every iteration.
+        Stmt::Show { expr, .. } => matches!(&expr.kind, ExprKind::Var(_)),
         Stmt::Definition {value,..} | Stmt::Expr {expr:value,..}
             | Stmt::Return {value,..} => expression_preserves_local_bindings(value),
         Stmt::Mutate {target,value,deferred:false,..} =>
@@ -1367,8 +1656,16 @@ fn tuple_position_type_equal(left:&Value,right:&Value)->bool {
 fn checked_selection_range(start:u64,end:u64,len:usize) -> Result<(usize,usize),EvalError> {
     let convert=|| {Some((usize::try_from(start).ok()?,usize::try_from(end).ok()?))};
     let Some((start,end))=convert() else {return Err("E_SELECTION_RANGE_BOUNDS: 범위가 주소 크기를 넘습니다".to_string().into());};
-    if start>end || end>len {return Err("E_SELECTION_RANGE_BOUNDS: 차림 범위는 시작 ≤ 끝 ≤ 길이여야 합니다".to_string().into());}
+    if start>end || end>len {return Err(selection_range_bounds_message(len).into());}
     Ok((start,end))
+}
+
+/// The range end is exclusive, so the length itself is the largest end.
+pub(crate) fn selection_range_bounds_message(len: usize) -> String {
+    if len == 0 {
+        return "E_SELECTION_RANGE_BOUNDS: 빈 차림이라 고를 칸이 없습니다. 값을 먼저 넣으세요".to_owned();
+    }
+    format!("E_SELECTION_RANGE_BOUNDS: 칸이 {len}개라 범위의 끝에는 {len}까지만 적을 수 있습니다. 시작은 끝보다 클 수 없습니다. 예: `[0..<{len}]`")
 }
 
 pub(crate) const RANGE_ZERO_STEP_MESSAGE: &str = "범위 간격은 0이 될 수 없습니다";
@@ -1502,7 +1799,7 @@ impl EvalError {
             EvalError::QuantileDomain { message, .. } => (*message).to_owned(),
             EvalError::NumericStepDomain { label, reason, .. } =>
                 format!("E_CALC_NUMERIC_BAD_STEP: {label} {reason}"),
-            EvalError::RequiredCallRejected { .. } => "지정한 호출이 안됨을 반환해 미공개 변경을 폐기했습니다".to_string(),
+            EvalError::RequiredCallRejected { .. } => "부른 일이 안됨을 돌려주어 아직 밖에 내보내지 않은 변경을 되돌렸습니다".to_string(),
             EvalError::Lifecycle {code,message} | EvalError::ExactNumeric {code,message} => format!("{code}: {message}"),
             EvalError::PiecewiseApplication { error } => error.message(),
             EvalError::NumericBracketDomain { .. } => crate::fixed_trapezoid::BISECTION_BRACKET_MESSAGE.to_owned(),
@@ -1527,12 +1824,16 @@ impl EvalError {
                 actual,
                 ..
             } => {
-                let mut message = format!(
-                    "[E_RUNTIME_TYPE_MISMATCH] 핀={} 기대={} 실제={}",
-                    pin, expected, actual
-                );
+                let mut message = if matches!(pin.as_str(), "더하기 왼쪽 피연산자" | "더하기 오른쪽 피연산자") {
+                    let side = if pin.contains("왼쪽") { "왼쪽" } else { "오른쪽" };
+                    let found = if actual == "없음" { "찾은 값이 없습니다".to_owned() }
+                        else { format!("들어온 값은 {actual}입니다") };
+                    format!("[E_RUNTIME_TYPE_MISMATCH] 더하기의 {side}에는 {expected} 값이 필요한데 {found}.")
+                } else {
+                    format!("[E_RUNTIME_TYPE_MISMATCH] 핀={} 기대={} 실제={}", pin, expected, actual)
+                };
                 if pin == "차림 원소" && matches!((expected.as_str(), actual.as_str()), ("바른수", "나눔수") | ("나눔수", "바른수")) {
-                    message.push_str(". 차림의 원소는 모두 같은 씨여야 합니다. 분수를 담으려면 처음부터 `값들:(나눔수)차림 := 차림[1, 2].`처럼 씨를 적으세요");
+                    message.push_str(". 차림의 원소는 모두 같은 씨여야 합니다. 분수를 담으려면 처음부터 `값들:(나눔수)차림 := 차림[(1 나눔수로), (2 나눔수로)].`처럼 씨를 적으세요");
                 }
                 if let Some((_, unit)) = expected.split_once('@') {
                     if let Some((_, found)) = actual.split_once('@') {
@@ -1540,7 +1841,8 @@ impl EvalError {
                             message.push_str(&format!(". {pin}에는 {unit} 단위가 필요합니다. 입력한 {found} 단위를 확인하세요"));
                         }
                     } else if matches!(actual.as_str(), "바른수" | "나눔수" | "수" | "셈수") {
-                        message.push_str(&format!(". {pin}의 단위가 빠졌습니다. 값 뒤에 @{unit}을 붙이세요"));
+                        let shown = ddonirang_core::units::unit_for_display(unit);
+                        message.push_str(&format!(". {pin}의 단위가 빠졌습니다. 값 뒤에 @{shown}을 붙이세요"));
                     }
                 }
                 if expected == "나눔수" && actual == "수@m^3/kg*s^2" {
@@ -2510,6 +2812,7 @@ fn value_cmp(left: &Value, right: &Value) -> std::cmp::Ordering {
 }
 
 mod numeric_analysis;
+pub(crate) use numeric_analysis::degree_trig_coefficients;
 use numeric_analysis::*;
 
 mod numeric_values;
@@ -2978,6 +3281,7 @@ mod builtin_calls;
 mod data_text;
 mod deterministic_random;
 mod expression_execution;
+pub(crate) mod role_evidence;
 mod slice_source;
 mod signal_execution;
 mod bogae_projection;

@@ -587,8 +587,8 @@ pub(super) fn run_summary_with_general_input_supplier(
             (prepared, program)
         }
     }};
-    if let Some(mut diagnostic) = crate::source_analysis::existing_static_rejection_diagnostic(
-        program.canonical_program(), file_path, Some(source),
+    if let Some(mut diagnostic) = crate::source_analysis::authored_static_rejection(
+        &program, file_path, source,
     ) {
         diagnostic.phase = "source_type_check";
         return Err(diagnostic);
@@ -891,8 +891,9 @@ pub(super) fn run_summary_with_general_input_supplier(
     let mut last_bogae_projection = None;
     let mut last_table_selections = crate::bogae_projection::BoundTableSelections::default();
     let mut display_outputs = Vec::new();
+    let mut cancelled_output_texts = Vec::new();
     let mut spoken_rationals = BTreeMap::new();
-    let keep_human_history = human_rational_overrides.is_some() || completed_execution.is_some();
+    let mut promise_alerts = Vec::new();
     let mut observation_frames = preflight_observation_frames(&runner, effective_ticks as usize)
         .map_err(|failure| {
             work_cost_failure_diagnostic(failure, file_path, "resource_preflight")
@@ -1029,21 +1030,21 @@ pub(super) fn run_summary_with_general_input_supplier(
             observe(input.tick_id, world.world()).map_err(|message| run_summary_diagnostic(
                 "E_LIVE_INPUT_OBSERVATION", message, file_path, "live_input_observation"))?;
         }
+        promise_alerts.extend(sink.diag_events.iter().filter_map(crate::output_display::promise_alert).map(str::to_owned));
         if let Some(latency) = legacy_latency.as_deref_mut() {
             latency.retain_committed_contract_evidence(sink.diag_events, &output.contract_condition_spans);
         }
         if let Some(texts) = project_display.as_mut() {
             texts.extend(output.display_outputs.iter().map(|row| row.text.clone()));
         }
-        if keep_human_history {
-            crate::output_display::record_rational_overrides(
-                &mut spoken_rationals, &output.display_outputs, &output.rational_outputs, true,
-                    |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
-            );
-        }
+        crate::output_display::record_rational_overrides(
+            &mut spoken_rationals, &output.display_outputs, &output.rational_outputs, true,
+                |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
+        );
+        cancelled_output_texts.extend(output.cancelled_output_texts);
         display_outputs.extend(output.display_outputs);
         if !display_outputs.is_empty() {
-            crate::output_display::retain_current(&mut display_outputs, &serialize_world_resources(world.world()));
+            crate::output_display::retain_current_in_world(&mut display_outputs, world.world());
         }
         if !spoken_rationals.is_empty() {
             crate::output_display::retain_rational_overrides(&mut spoken_rationals, &display_outputs);
@@ -1077,6 +1078,7 @@ pub(super) fn run_summary_with_general_input_supplier(
             collector.commit(prepared).map_err(|message|run_summary_diagnostic("E_GENERAL_RESULT_OUTPUT",message,file_path,"result_evidence"))?;
         }
         tick_id = tick_id.saturating_add(1);
+        if crate::ddn_runtime::work_ended(world.world()) { break; }
     }
 
     // A finite batch's authored End is completion, not another input/tick.
@@ -1097,17 +1099,17 @@ pub(super) fn run_summary_with_general_input_supplier(
             runner.commit_lifecycle_world(candidate.world(),input.tick_id)
                 .map_err(|message|run_summary_diagnostic("E_RUNTIME_LIFECYCLE_COMMIT_MISMATCH",message,file_path,"runtime_commit"))?;
             world=candidate;
+            promise_alerts.extend(sink.diag_events.iter().filter_map(crate::output_display::promise_alert).map(str::to_owned));
             if let Some(latency) = legacy_latency.as_deref_mut() {
                 latency.retain_committed_contract_evidence(sink.diag_events, &output.contract_condition_spans);
             }
-            if keep_human_history {
-                crate::output_display::record_rational_overrides(
-                    &mut spoken_rationals, &output.display_outputs, &output.rational_outputs, true,
-                    |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
-                );
-            }
+            crate::output_display::record_rational_overrides(
+                &mut spoken_rationals, &output.display_outputs, &output.rational_outputs, true,
+                |ratio| Some(ddonirang_numeric::rational_display::human_text(ratio)),
+            );
+            cancelled_output_texts.extend(output.cancelled_output_texts);
             display_outputs.extend(output.display_outputs);
-            crate::output_display::retain_current(&mut display_outputs,&serialize_world_resources(world.world()));
+            crate::output_display::retain_current_in_world(&mut display_outputs,world.world());
             crate::output_display::retain_rational_overrides(&mut spoken_rationals, &display_outputs);
             last_input_reads.extend(output.input_reads);
             if let Some(receipt)=input_receipts.last_mut(){*receipt=crate::input_receipt::receipt(input,&last_input_reads);}
@@ -1414,9 +1416,15 @@ pub(super) fn run_summary_with_general_input_supplier(
     if let Some(count) = start_occurrences {
         summary.value_mut()["start_occurrences"] = json!(count);
     }
+    if crate::ddn_runtime::work_ended(world.world()) {
+        summary.value_mut()["done"] = json!(true);
+    }
     summary.value_mut()["engine_state"] = state.into_parent_value();
     crate::bogae_projection::attach(summary.value_mut(), last_bogae_projection.as_ref());
     if let Some(links)=bogae_xy_point_links { summary.value_mut()["bogae_xy_point_links"]=links; }
+    if !cancelled_output_texts.is_empty() {
+        summary.value_mut()["cancelled_output_texts"] = json!(cancelled_output_texts);
+    }
     crate::output_display::attach(summary.value_mut(), &display_outputs);
     if let Some(age_target) = age_target {
         // F5-GA[GENERAL_SUMMARY] The summary root was constructed as an Object; all intermediate setters and both attach helpers only insert fields, not replace this root.
@@ -1425,7 +1433,15 @@ pub(super) fn run_summary_with_general_input_supplier(
             JsonValue::String(age_target.label().to_string()),
         );
     }
-    let summary = finalize_run_summary_result_artifact(summary, &mut runner, file_path)?;
+    let mut summary = finalize_run_summary_result_artifact(summary, &mut runner, file_path)?;
+    if !promise_alerts.is_empty() {
+        summary["promise_alerts"] = json!(promise_alerts);
+    }
+    if !spoken_rationals.is_empty() {
+        let hash = summary.get("state_hash").and_then(JsonValue::as_str).unwrap_or_default();
+        let human = crate::output_display::human_history_json(hash, &display_outputs, &spoken_rationals);
+        summary["human_output_display"] = human;
+    }
     if let Some(destination) = human_rational_overrides {
         *destination = crate::output_display::rational_overrides_by_line(&spoken_rationals, &display_outputs);
     }

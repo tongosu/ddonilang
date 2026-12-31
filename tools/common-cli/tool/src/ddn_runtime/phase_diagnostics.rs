@@ -188,6 +188,46 @@ fn outside(texts: &BTreeSet<String>) -> bool {
 pub(super) fn collect(program: &CanonProgram) -> Vec<DdnParseWarning> {
     let mut collector = Collector { program, warnings: Vec::new() };
     let mut root = Env::new();
+    // The former hook and a loop share the same spelling at the root.
+    // Do not guess the author's intent or change the loop's execution.
+    if program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+        for statement in &program.root_stmts {
+            let Stmt::While { span, body, .. } = statement else { continue };
+            let Some(head) = program.origin.source.get(span.start..body.span.start) else { continue };
+            if !head.trim_start().starts_with('(') { continue; }
+            collector.warnings.push(DdnParseWarning {
+                code: "W_V25_HOOK_WHILE_REMOVED".into(),
+                message: "이 되풀이는 한 마디 안에서 조건이 거짓이 될 때까지 돕니다. 마디마다 한 번씩 살피려면 (매마디)마다 { (조건)이면 { … }. }.으로 적으세요.".into(),
+                span_start: span.start,
+                span_end: body.span.start,
+            });
+        }
+    }
+    if program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+        use ddonirang_lang::ordinary_callable::{is_v1_ordinary_callable,proven_disjoint_input_domain,scalar_math_builtin};
+        use ddonirang_lang::ast::TypeRef;
+        let signatures=ddonirang_lang::stdlib::minimal_stdlib_sigs();
+        for TopLevelItem::SeedDef(seed) in &program.items {
+            if !is_v1_ordinary_callable(seed) || seed.canonical_name.starts_with("__ddn_mod_") {continue;}
+            let name=ddonirang_lang::stdlib::canonicalize_stdlib_alias(&seed.canonical_name);
+            let overlaps=if let Some(math)=scalar_math_builtin(name) {
+                let count=if math==ddonirang_lang::ordinary_callable::ScalarMathBuiltin::Atan2 {2}else{1};
+                seed.params.len()==count && seed.params.iter().all(|pin|
+                    !proven_disjoint_input_domain(&pin.type_ref,&TypeRef::Named("수".into())))
+            } else {
+                signatures.iter().any(|sig|sig.name==name && sig.params.len()==seed.params.len()
+                    && seed.params.iter().zip(sig.params).all(|(pin,ty)|
+                        !proven_disjoint_input_domain(&pin.type_ref,&TypeRef::Named((*ty).into()))))
+            };
+            if overlaps {
+                collector.warnings.push(DdnParseWarning {
+                    code:"W_BUILTIN_CALL_OVERLAP".into(),
+                    message:format!("기본 셈씨 `{}`와 받는 씨가 겹칩니다. 겹치는 값에는 직접 쓴 셈씨를 씁니다.",seed.canonical_name),
+                    span_start:seed.span.start,span_end:seed.span.end,
+                });
+            }
+        }
+    }
     collector.statements(&program.root_stmts, &mut root);
     for item in &program.items {
         let TopLevelItem::SeedDef(seed) = item;
@@ -208,6 +248,19 @@ mod tests {
     fn warnings(source: &str) -> Vec<DdnParseWarning> {
         let program = ddonirang_lang::parse_v25(source, "phase.ddn").unwrap();
         collect(&program)
+    }
+    #[test]
+    fn former_while_hook_spelling_warns_only_at_the_root() {
+        let source = "수 := 0. (수 < 3)인 동안 { 수 <- 수 + 1. }.";
+        let found = warnings(source);
+        let warning = found.iter().find(|w| w.code == "W_V25_HOOK_WHILE_REMOVED").unwrap();
+        assert_eq!(source[warning.span_start..warning.span_end].trim(), "(수 < 3)인 동안");
+        for source in [
+            "(매마디)마다 { (거짓)인 동안 { 7 보여주기. }. }.",
+            "(매마디)마다 { (참)이면 { 7 보여주기. }. }.",
+        ] {
+            assert!(!warnings(source).iter().any(|w| w.code == "W_V25_HOOK_WHILE_REMOVED"), "{source}");
+        }
     }
     #[test]
     fn phase_warning_tracks_binding_and_exact_opposite_span() {

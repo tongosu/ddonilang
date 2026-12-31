@@ -13,6 +13,17 @@ pub(super) fn apply_suffix_value(value: Value, suffix: &AtSuffix) -> Result<Valu
     }
 }
 
+pub(super) fn is_offset_temperature(value: &Value) -> bool {
+    matches!(value, Value::ExactUnit(unit) if unit.is_offset_temperature())
+}
+
+pub(super) fn offset_temperature_addition_error() -> EvalError {
+    EvalError::from(
+        "E_OFFSET_TEMPERATURE_ARITHMETIC: 섭씨나 화씨로 적은 온도끼리는 더할 수 없습니다. 평균을 구하려면 기온들의 평균을 쓰세요."
+            .to_owned(),
+    )
+}
+
 pub(super) fn exact_unit_error(error: ddonirang_core::exact_unit::ExactUnitError) -> EvalError {
     use ddonirang_core::exact_unit::ExactUnitError;
     match error {
@@ -22,9 +33,164 @@ pub(super) fn exact_unit_error(error: ddonirang_core::exact_unit::ExactUnitError
     }
 }
 
-pub(super) fn apply_unit_suffix(value: Value, unit: &str) -> Result<Value, EvalError> {
+/// Small integers share Fixed64 storage with approximate values. The caller
+/// must establish integer ownership before using the exact unit path.
+pub(super) fn apply_integer_unit_suffix(number: Fixed64, unit: &str) -> Result<Value, EvalError> {
+    if number.frac_part() != 0 {
+        return Err("E_TYPE_MISMATCH: 바른수 자리에는 정수가 필요합니다".to_owned().into());
+    }
     let Some(spec) = unit_spec_from_symbol(unit) else {
-        return Err(format!("단위 '{}'를 알 수 없습니다", unit).into());
+        return apply_unit_suffix(Value::Fixed64(number), unit);
+    };
+    let magnitude = BigRational::from_integer(BigInt::from(number.int_part()));
+    ddonirang_core::exact_unit::ExactUnitValue::from_unit_with_intent(
+        &magnitude, spec, ddonirang_core::saved_rational::ExactDisplayIntent::Neutral,
+    ).map(Value::ExactUnit).map_err(exact_unit_error)
+}
+
+// A degree has no rational scale to rad. Keep its rational coefficient
+// in a tagged symbolic value, outside the nine-axis unit wire.
+pub(super) fn degree_value(value: &Value) -> Result<Value, EvalError> {
+    if degree_coefficient(value)?.is_some() { return Err("E_UNIT_ALREADY_ATTACHED: 도 단위가 이미 있습니다".to_string().into()); }
+    let ratio = match value {
+        Value::ExactNumber(number) if number.dim().is_dimensionless() =>
+            number.number().to_rational().map_err(|_| EvalError::from("도에는 유리수를 넣으세요".to_string()))?,
+        _ => super::numeric_values::exact_numeric_from_value(value)?
+            .ok_or_else(|| EvalError::from("도에는 단위가 없는 유리수를 넣으세요".to_string()))?.value,
+    };
+    Ok(degree_from_ratio(ratio))
+}
+
+fn degree_from_ratio(ratio: BigRational) -> Value {
+    Value::Formula(Formula {
+        raw: format!("{ratio}@도"), dialect: FormulaDialect::Other("ddn-degree-v1".into()), explicit_tag: false,
+    })
+}
+
+fn degree_coefficient(value: &Value) -> Result<Option<BigRational>, EvalError> {
+    let Value::Formula(formula) = value else { return Ok(None); };
+    if !formula.is_degree() { return Ok(None); }
+    formula.raw.strip_suffix("@도").and_then(|raw| raw.parse::<BigRational>().ok())
+        .filter(|ratio| ratio.denom() > &BigInt::from(0))
+        .map(Some).ok_or_else(|| EvalError::from("도 단위의 값이 잘못되었습니다".to_string()))
+}
+
+pub(super) fn degree_infix(left: &Value, right: &Value, op: &str, negated: bool)
+    -> Result<Option<Value>, EvalError>
+{
+    if !matches!(left, Value::Formula(_)) && !matches!(right, Value::Formula(_)) { return Ok(None); }
+    let a = degree_coefficient(left)?;
+    let b = degree_coefficient(right)?;
+    if a.is_none() && b.is_none() { return Ok(None); }
+    let value = match (a, b, op) {
+        (None, Some(b), "-") if negated => degree_from_ratio(-b),
+        (Some(a), Some(b), "+") => degree_from_ratio(a + b),
+        (Some(a), Some(b), "-") => degree_from_ratio(a - b),
+        (Some(a), Some(b), "==") => Value::Bool(a == b),
+        (Some(a), Some(b), "!=") => Value::Bool(a != b),
+        _ => {
+            let has_radian = [left, right].iter().any(|value| match value {
+                Value::Unit(unit) => unit.dim == UnitDim::ANGLE,
+                Value::ExactUnit(unit) => unit.dim() == UnitDim::ANGLE,
+                Value::Binary64(unit) => unit.dim() == UnitDim::ANGLE,
+                _ => false,
+            });
+            return Err(crate::numeric_constraint_plan::degree_infix_advice(op, has_radian).to_string().into());
+        }
+    };
+    Ok(Some(value))
+}
+
+impl EvalContext<'_> {
+    pub(super) fn degree_trig(&self, func: &str, input: &Value) -> Result<Option<Value>, EvalError> {
+        use ddonirang_core::exact_number::RuntimeExactNumber;
+        use ddonirang_core::exact_statistics::{ExactNumber, exact_square_root, StatisticsError};
+        use ddonirang_lang::stdlib::builtin_registry as builtin;
+        let Some(angle) = degree_coefficient(input)? else { return Ok(None); };
+        self.work_cost.borrow_mut().charge_bigint_rational_primitive(
+            &[angle.numer(), angle.denom()], &[angle.numer(), angle.denom()])?;
+        let period = angle.denom() * BigInt::from(360);
+        let degrees = ((angle.numer() % &period) + &period) % &period;
+        let n = if &degrees % angle.denom() == BigInt::from(0) {
+            u16::try_from(&degrees / angle.denom()).ok()
+        } else { None };
+        let exact = degree_trig_coefficients(func, n)?;
+        let Some((sign, radicand, denominator)) = exact else {
+            let name = match func { builtin::SIN => "sin", builtin::COS => "cos", _ => "tan" };
+            return Ok(Some(Value::Formula(Formula {
+                raw: format!("{name}(({angle}) * pi / 180)"), dialect: FormulaDialect::Ascii, explicit_tag: false,
+            })));
+        };
+        let value = if radicand == 1 {
+            ExactNumber::from_rational(BigRational::new(sign.into(), denominator.into()))
+        } else {
+            let square = BigRational::new(radicand.into(), BigInt::from(denominator * denominator));
+            let root = exact_square_root(&square, |before, after|
+                self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after))
+                .map_err(|error| match error {
+                    StatisticsError::Resource(error) => EvalError::from(error),
+                    _ => EvalError::from("도 단위의 정확한 제곱근을 계산할 수 없습니다".to_string()),
+                })?;
+            if sign < 0 {
+                root.scale(&BigRational::from_integer((-1).into()), |before, after|
+                    self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after))
+                    .map_err(|error| match error {
+                        StatisticsError::Resource(error) => EvalError::from(error),
+                        _ => EvalError::from("도 단위의 부호를 바꿀 수 없습니다".to_string()),
+                    })?
+            } else { root }
+        };
+        let result = RuntimeExactNumber::from_number(value, 64 * 1024 * 1024)
+            .map_err(|_| EvalError::from("정확수의 자원 한도를 넘었습니다".to_string()))?;
+        Ok(Some(Value::ExactNumber(std::sync::Arc::new(result))))
+    }
+}
+
+pub(crate) fn degree_trig_coefficients(func: &str, n: Option<u16>) -> Result<Option<(i32, i32, i32)>, EvalError> {
+    use ddonirang_lang::stdlib::builtin_registry as builtin;
+    Ok(match (func, n) {
+            (builtin::SIN, Some(n)) => sine_degree(n),
+            (builtin::COS, Some(n)) => sine_degree((n + 90) % 360),
+            (builtin::TAN, Some(n)) => match n % 180 {
+                0 => Some((0, 1, 1)), 30 => Some((1, 3, 3)), 45 => Some((1, 1, 1)),
+                60 => Some((1, 3, 1)),
+                90 => return Err("E_TAN_UNDEFINED: 90도와 270도의 탄젠트는 정의되지 않습니다".to_string().into()),
+                120 => Some((-1, 3, 1)), 135 => Some((-1, 1, 1)), 150 => Some((-1, 3, 3)),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
+// (sign, radicand, denominator) denotes sign * sqrt(radicand) / denominator.
+fn sine_degree(n: u16) -> Option<(i32, i32, i32)> {
+    let sign = if n >= 180 { -1 } else { 1 };
+    let acute = n % 180;
+    match acute.min(180 - acute) {
+        0 => Some((0, 1, 1)), 30 => Some((sign, 1, 2)),
+        45 => Some((sign, 2, 2)), 60 => Some((sign, 3, 2)),
+        90 => Some((sign, 1, 1)), _ => None,
+    }
+}
+
+pub(super) fn apply_unit_suffix(value: Value, unit: &str) -> Result<Value, EvalError> {
+    if unit == "도" { return degree_value(&value); }
+    let Some(spec) = unit_spec_from_symbol(unit) else {
+        let (dim, scale) = ddonirang_core::units::linear_unit_expression(unit)
+            .ok_or_else(|| EvalError::from(format!("단위 '{}'를 알 수 없습니다", unit)))?;
+        use ddonirang_core::{exact_unit::ExactUnitValue, saved_rational::ExactDisplayIntent};
+        let (magnitude, intent) = match &value {
+            Value::Integer(number) => (number.ratio().clone(), ExactDisplayIntent::Neutral),
+            Value::Rational(number) => (number.ratio().clone(), number.display_intent()),
+            Value::Fixed64(number) => (BigRational::new(number.raw_i64().into(), (1_i64 << 32).into()), ExactDisplayIntent::Neutral),
+            Value::ExactUnit(number) if number.dim() == dim => return Ok(value),
+            Value::ExactUnit(number) => return Err(unit_error(UnitError::DimensionMismatch { left: number.dim(), right: dim })),
+            Value::Unit(number) if number.dim == dim => return Ok(value),
+            Value::Unit(number) => return Err(unit_error(UnitError::DimensionMismatch { left: number.dim, right: dim })),
+            _ => return Err("단위는 수치에만 붙일 수 있습니다".to_string().into()),
+        };
+        return ExactUnitValue::from_canonical_with_intent(magnitude * scale, dim, intent)
+            .map(Value::ExactUnit).map_err(exact_unit_error);
     };
     match value {
         Value::Fixed64(v) => Ok(Value::Unit(UnitValue::try_from_spec(v, spec).map_err(unit_error)?)),

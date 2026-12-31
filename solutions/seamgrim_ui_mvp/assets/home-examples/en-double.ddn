@@ -1,0 +1,4 @@
+(value:바른수~을~를) double:바른수:셈씨 := {
+    double <- value * 2.
+}.
+6을 double 보여주기.

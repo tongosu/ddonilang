@@ -72,6 +72,7 @@ tools/common-cli/lang/src/frontdoor.rs
 tools/common-cli/lang/src/help_block.rs
 tools/common-cli/lang/src/j1_basic_registration.rs
 tools/common-cli/lang/src/lexer.rs
+tools/common-cli/lang/src/lexer/lesson_words.rs
 tools/common-cli/lang/src/lib.rs
 tools/common-cli/lang/src/mathematical_set.rs
 tools/common-cli/lang/src/migration.rs

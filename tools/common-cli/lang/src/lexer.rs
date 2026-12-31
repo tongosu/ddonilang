@@ -1,4 +1,7 @@
 // lang/src/lexer.rs
+#[doc(hidden)]
+pub mod lesson_words;
+use lesson_words::{JA, KO};
 use crate::dialect::DialectConfig;
 use std::collections::HashSet;
 use std::fmt;
@@ -479,7 +482,7 @@ impl<'a> Lexer<'a> {
         let mut lexer=Self::new(source);lexer.j1_profile=Some(profile);lexer
     }
     pub fn with_j1_profile(source:&'a str,profile:crate::ddl::CheckedJ1Profile)->Result<Self,LexError>{
-        if source.lines().next()!=Some("#!日本語"){return Err(LexError::new(0,"E_J1_HEADER_PROFILE_MISMATCH: 일본어 글판 원문 첫 줄에 #!日本語를 적어 주세요"));}
+        if source.lines().next()!=Some(JA.header){return Err(LexError::new(0,"E_J1_HEADER_PROFILE_MISMATCH: 일본어 글판 원문 첫 줄에 #!日本語를 적어 주세요"));}
         let mut lexer=Self::new(source);lexer.j1_profile=Some(profile);
         lexer.pos=source.find('\n').map_or(source.len(),|at|at+1);Ok(lexer)
     }
@@ -515,10 +518,10 @@ impl<'a> Lexer<'a> {
         let mut lexer=Self::new(source);
         lexer.korean_header_aware=true;
         let first=source.lines().next().unwrap_or("");
-        if first=="#!한국어" {
+        if first==KO.header {
             let end=source.find('\n').map_or(source.len(),|end|end+1);
             while lexer.pos<end {lexer.advance();}
-            Ok((lexer,Some("#!한국어")))
+            Ok((lexer,Some(KO.header)))
         } else if source.starts_with("#!") {
             Err(LexError::new(0,"E_MULTILANG_HEADER_UNSUPPORTED: 이 공통 원문 경로는 등록된 한국어 머리표만 받습니다"))
         } else {Ok((lexer,None))}
@@ -531,7 +534,7 @@ impl<'a> Lexer<'a> {
         _original: &crate::ddl::FirstCallableJaDeclarationBinding<'_>,
     ) -> Result<Self, LexError> {
         let header = source.split('\n').next().unwrap_or("").trim_end_matches('\r');
-        if header != "#!日本語" {
+        if header != JA.header {
             return Err(LexError::new(0, "E_MULTILANG_HEADER_REQUIRED: 登録された #!日本語 が必要です"));
         }
         let mut lexer = Self::new(source);
@@ -552,7 +555,7 @@ impl<'a> Lexer<'a> {
     pub(crate) fn with_public_callable_projection(source:&'a str,profile:&crate::ddl::RegisteredSuccessorProfile,declaration:bool)->Result<Self,LexError>{
         let mut lexer=Self::new(source);
         if declaration {
-            if source.lines().next()!=Some("#!日本語"){return Err(LexError::new(0,"E_MULTILANG_HEADER_REQUIRED"));}
+            if source.lines().next()!=Some(JA.header){return Err(LexError::new(0,"E_MULTILANG_HEADER_REQUIRED"));}
             lexer.pos=source.find('\n').map_or(source.len(),|end|end+1);
         }else if source.starts_with("#!"){
             return Err(LexError::new(0,"E_MULTILANG_SUCCESSOR_HEADER_SCOPE: 실행 틀은 기존 한국어 문법과 명시 옮김을 사용하세요"));
@@ -753,12 +756,14 @@ impl<'a> Lexer<'a> {
                 let registered = profile.surfaces().iter().any(|row|
                     row.surface == name || row.pins.iter().any(|pin| pin.surface == name));
                 let kind = match (self.public_callable_declaration, name.as_str()) {
-                    (true, "関数") => TokenKind::KwSemssi,
+                    (true, word) if word == JA.function => TokenKind::KwSemssi,
                     (_, "に" | "を") => TokenKind::Josa(name),
+                    // A projected name from an older edition still wins over a particle.
+                    (_, "から" | "まで") if !registered => TokenKind::Josa(name),
                     (true, word) if crate::ddl::public_ddl_type_name(word).is_some() => {
                         TokenKind::Ident(name)
                     }
-                    (_, "有理数") => TokenKind::Ident(name),
+                    (_, word) if word == JA.rational => TokenKind::Ident(name),
                     _ if registered => TokenKind::Ident(name),
                     _ => return Err(LexError::new(start, "E_MULTILANG_UNREGISTERED_SURFACE")),
                 };
@@ -1768,7 +1773,7 @@ impl<'a> Lexer<'a> {
     /// RD-251 authoring records share the source custody of comments but
     /// retain their exact authored bytes for the reparseable formatter.
     pub(crate) fn authoring_note_spans(source: &'a str) -> Result<Vec<Span>, LexError> {
-        let mut lexer = if source.lines().next() == Some("#!日本語") {
+        let mut lexer = if source.lines().next() == Some(JA.header) {
             let profile = crate::ddl::CheckedJ1Profile::resolve(crate::ddl::J1_SOURCE_PROFILE)
                 .expect("registered J1 source profile");
             Self::with_j1_profile(source, profile)?
@@ -1779,7 +1784,7 @@ impl<'a> Lexer<'a> {
 
     /// 원문의 도움말 블록. 원문을 쪼갤 수 없으면 비어 있고, 그 까닭은 보통 길이 알린다.
     pub(crate) fn help_blocks(source: &'a str) -> Vec<crate::help_block::HelpBlock> {
-        if !source.contains("도움말") || source.lines().next() == Some("#!日本語") { return Vec::new(); }
+        if !source.contains("도움말") || source.lines().next() == Some(JA.header) { return Vec::new(); }
         let mut lexer = Self::new(source);
         match lexer.tokenize() { Ok(_) => lexer.help_blocks, Err(_) => Vec::new() }
     }
@@ -1914,9 +1919,9 @@ pub(crate) fn is_japanese_name_start(ch: char) -> bool {
 
 pub(crate) fn is_registered_j1_name(text: &str) -> bool {
     if text.len() > 128 || !unicode_normalization::is_nfc(text)
-        || matches!(text, "関数" | "に" | "を" | "から" | "表示" | "真" | "偽")
+        || matches!(text, "に" | "を" | "から") || [JA.function, JA.show, JA.yes, JA.no].contains(&text)
         // `整数`는 씨 이름이면서 이미 등록된 셈씨 이름이다.
-        || text != "整数" && crate::ddl::public_ddl_type_name(text).is_some()
+        || text != JA.integer && crate::ddl::public_ddl_type_name(text).is_some()
     {
         return false;
     }

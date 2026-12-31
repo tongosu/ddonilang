@@ -1,4 +1,5 @@
 //! Value text, canonical spelling and resource conversion; unchanged bodies.
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use super::{
     ASSERTION_RESOURCE_KIND,
     Assertion,
@@ -67,6 +68,13 @@ pub(crate) fn value_to_string(value: &Value) -> String {
     format_value_text(value, false)
 }
 
+/// A table cell keeps its canonical value and type. The human spelling
+/// follows the same exact display intent as 보여주기, including neutral
+/// unit magnitudes and whole results of division.
+pub(super) fn observation_text(value: &Value) -> String {
+    exact_leaf_intention(value).unwrap_or_else(|| value_to_string(value))
+}
+
 pub(crate) fn value_to_display_text(value: &Value) -> String {
     format_value_text(value, true)
 }
@@ -74,7 +82,7 @@ pub(crate) fn value_to_display_text(value: &Value) -> String {
 pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
     let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
         | Value::SumBranch { .. } | Value::Pack(_));
-    format_value(value, true, legacy_pack_display, false, (capture_intents && composite).then_some(&exact_leaf_intention as LeafText))
+    format_value(value, true, legacy_pack_display, false, false, (capture_intents && composite).then_some(&exact_leaf_intention as LeafText))
 }
 
 /// `보여주기`의 글. 이름씨 값의 사람 글은 실행 쪽이 아는 이름으로 `nominal`이 짓는다.
@@ -86,21 +94,25 @@ pub(super) fn format_value_display_with_nominal(
         | Value::SumBranch { .. } | Value::Pack(_));
     let leaf = |leaf: &Value| match leaf {
         Value::NominalValueV1(_) => nominal(leaf),
+        Value::ExactNumber(_) if capture_intents => exact_leaf_intention(leaf),
         _ if capture_intents && composite => exact_leaf_intention(leaf),
         _ => None,
     };
-    format_value(value, true, legacy_pack_display, japanese, Some(&leaf))
+    format_value(value, true, legacy_pack_display, japanese, false, Some(&leaf))
 }
 
 pub(super) fn format_value_text(value: &Value, display_only: bool) -> String {
-    format_value(value, display_only, false, false, None).0
+    format_value(value, display_only, false, false, false, None).0
 }
 
 /// `글로`의 글. 저장과 열쇠의 글은 `6/1`을 그대로 쓰므로 그 길과 나눈다.
 pub(super) fn value_to_readable_text(value: &Value) -> String {
-    let (structured, readable) = format_value(value, false, false, false, Some(&|leaf: &Value| match leaf {
-        Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
-        _ => None,
+    let (structured, readable) = format_value(value, false, false, false, false, Some(&|leaf: &Value| {
+        exact_leaf_intention(leaf).or_else(|| match leaf {
+            Value::ExactUnit(value) => Some(crate::output_display::human_quantity(value)),
+            Value::Rational(value) if value.ratio().is_integer() => Some(value.ratio().numer().to_string()),
+            _ => None,
+        })
     }));
     readable.unwrap_or(structured)
 }
@@ -134,7 +146,13 @@ impl ValueText {
     }
 }
 
-fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, japanese: bool, leaf_text: Option<LeafText>) -> (String, Option<String>) {
+#[cfg(test)]
+pub(super) fn english_trial_display(value: &Value) -> String {
+    let (text, human) = format_value(value, true, false, false, true, Some(&exact_leaf_intention));
+    human.unwrap_or(text)
+}
+
+fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, japanese: bool, english: bool, leaf_text: Option<LeafText>) -> (String, Option<String>) {
     // Restored saved values can be much deeper than the host call stack.
     // Preserve existing display spelling/rounding, but traverse containers
     // and the existing equation/solver carriers through heap jobs.
@@ -154,8 +172,12 @@ fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, ja
     while let Some(job) = jobs.pop() {
         match job {
             Job::Text(text) => out.push_str(&text),
+            Job::Value(Value::Bool(value), _) if english => {
+                let words = &ddonirang_lang::lexer::lesson_words::ENGLISH_SHOW_TRIAL;
+                out.push_str(if *value { words.yes } else { words.no });
+            }
             Job::Value(Value::Bool(value), _) if japanese => {
-                out.push_str(if *value { "真" } else { "偽" });
+                out.push_str(if *value { JA.yes } else { JA.no });
             }
             Job::Value(Value::SumBranch { owner, branch, .. }, _)
                 if owner == ddonirang_lang::sum_owner::RNG_STATE
@@ -171,7 +193,10 @@ fn format_value(value: &Value, display_only: bool, legacy_pack_display: bool, ja
                 }
             }
             Job::Value(Value::List(items), display) => {
-                out.push_str(if japanese { "列[" } else { "차림[" }); jobs.push(Job::Text(Cow::Borrowed("]")));
+                out.push_str(if english {
+                    ddonirang_lang::lexer::lesson_words::ENGLISH_SHOW_TRIAL.list
+                } else if japanese { JA.list } else { KO.list });
+                out.push('['); jobs.push(Job::Text(Cow::Borrowed("]")));
                 for (index, value) in items.iter().enumerate().rev() {
                     jobs.push(Job::Value(value, display));
                     if index != 0 { jobs.push(Job::Text(Cow::Borrowed(", "))); }
@@ -238,10 +263,18 @@ fn exact_leaf_intention(value: &Value) -> Option<String> {
     use ddonirang_core::saved_rational::ExactDisplayIntent;
     use ddonirang_numeric::rational_display::human_text_with_intent;
     match value {
+        Value::ExactNumber(value) if value.saved().is_some_and(|saved| saved.decimal_display()) =>
+            value.number().to_rational().ok().map(|ratio| human_text_with_intent(&ratio, ExactDisplayIntent::Decimal)),
         Value::Rational(value) if value.display_intent() != ExactDisplayIntent::Legacy =>
             Some(human_text_with_intent(value.ratio(), value.display_intent())),
         Value::ExactUnit(value) if value.saved_magnitude().display_intent() != ExactDisplayIntent::Legacy =>
-            Some(format!("{}@{}", human_text_with_intent(value.magnitude(), value.saved_magnitude().display_intent()), value.human_unit())),
+            Some(crate::output_display::human_quantity(value)),
+        Value::Binary64(value) => value.canonical_unit().filter(|unit| unit.contains('*')).map(|unit|
+            format!("{}@{}", value.number_text(), ddonirang_core::units::unit_for_display(&unit))),
+        Value::Unit(value) => {
+            let unit = value.display_symbol().map(str::to_owned).unwrap_or_else(|| value.dim.format());
+            unit.contains('*').then(|| format!("{}@{}", value.value, ddonirang_core::units::unit_for_display(&unit)))
+        }
         _ => None,
     }
 }
@@ -758,6 +791,7 @@ pub(crate) fn formula_summary_parts(formula: &Formula) -> (String, String) {
 }
 
 pub(crate) fn formula_display_string(formula: &Formula) -> String {
+    if formula.is_degree() { return formula.raw.clone(); }
     let (tag, raw) = formula_summary_parts(formula);
     if formula.explicit_tag {
         format!("({tag}) 수식{{ {raw} }}")
@@ -827,13 +861,13 @@ pub(super) fn runtime_value_contains_tuple(root: &Value) -> bool {
 
 /// Whether every exact value here can be saved without a kind from the source.
 /// Entries of one 짝맞춤 may differ in kind, so the source gives them no common
-/// kind. A 정확수 names its own kind wherever it is.
+/// kind. A 정확수 and a 나눔수 name their own kind wherever they are.
 pub(super) fn exact_only_in_entries(root: &Value) -> bool {
     let mut pending = vec![(root, false)];
     while let Some((value, entry)) = pending.pop() {
         match value {
             Value::Tuple(_) => return false,
-            Value::Rational(_) | Value::Integer(_) if !entry => return false,
+            Value::Integer(_) if !entry => return false,
             Value::List(items) => pending.extend(items.iter().map(|item| (item, entry))),
             Value::Set(fields) | Value::Record { fields, .. } => pending.extend(fields.values().map(|item| (item, entry))),
             Value::Pack(fields) => pending.extend(fields.values().map(|item| (item, true))),
@@ -1609,7 +1643,7 @@ pub(super) fn restore_paused_runtime_value_with_source(
                             return Err(ResumeFailure::InvalidInput);
                         };
                         let read = |text: &str| {
-                            let number = text.parse::<i32>().map_err(|_| ResumeFailure::InvalidInput)?;
+                            let number = text.parse::<i64>().map_err(|_| ResumeFailure::InvalidInput)?;
                             if number.to_string() != text { return Err(ResumeFailure::InvalidInput); }
                             Ok(number)
                         };
@@ -1735,7 +1769,13 @@ fn resource_value_from_value_inner(value: &Value, frame_value: bool) -> Result<R
         let value = match job {
             Job::Value(value) => value,
             Job::List(count) => {
-                let values = built.0.split_off(built.0.len() - count);
+                // A whole list already owns its finished buffer. Only a
+                // nested list with earlier siblings needs a separate tail.
+                let values = if count == built.0.len() {
+                    std::mem::take(&mut built.0)
+                } else {
+                    built.0.split_off(built.0.len() - count)
+                };
                 built.0.push(ResourceValue::List(values)); continue;
             }
             Job::Set(keys) => {
@@ -2009,7 +2049,11 @@ pub(super) fn try_value_from_resource_value(value: &ResourceValue) -> Result<Val
                 built.0.push(Value::Tuple(items)); continue;
             }
             Job::List(count) => {
-                let items = built.0.split_off(built.0.len() - count);
+                let items = if count == built.0.len() {
+                    std::mem::take(&mut built.0)
+                } else {
+                    built.0.split_off(built.0.len() - count)
+                };
                 built.0.push(Value::List(items)); continue;
             }
             Job::Set(keys) => {
@@ -2315,7 +2359,7 @@ pub(super) fn render_template(
     }
     let extra: Vec<String> = provided.difference(&required).cloned().collect();
     if !extra.is_empty() {
-        return Err(format!("채우기: 주입 키가 여분입니다: {}", extra.join(", ")).into());
+        return Err(format!("채우기: 글무늬에 없는 이름에 값을 주었습니다. 빼야 할 이름: {}", extra.join(", ")).into());
     }
     let mut out = String::new();
     for part in &template.parts {
@@ -2392,7 +2436,7 @@ fn format_template_value(
                     .display_symbol()
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| unit.dim.format());
-                (unit.value, Some(symbol))
+                (unit.value, Some(ddonirang_core::units::unit_for_display(&symbol)))
             }
         }
         Value::None => {
@@ -2505,7 +2549,8 @@ fn apply_width(value: String, width: usize, zero_pad: bool) -> String {
 
 #[cfg(test)]
 mod template_digit_tests {
-    use super::{format_fixed64_with_precision, format_ratio_with_precision};
+    use ddonirang_lang::lexer::lesson_words::{JA, KO};
+use super::{format_fixed64_with_precision, format_ratio_with_precision};
     use ddonirang_core::Fixed64;
     use num_rational::BigRational;
 

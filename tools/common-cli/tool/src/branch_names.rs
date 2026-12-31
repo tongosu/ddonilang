@@ -605,6 +605,24 @@ pub(crate) fn remember_linked_start(path: &str, source: &str, start: Option<&str
 }
 
 /// The start of the project this program was linked from, if it is one.
+/// Collect the same authored world places used by the name checks. A seed
+/// which happens to have no callers is not an implicit project start.
+pub(crate) fn new_world_names(program: &CanonProgram) -> Vec<String> {
+    let mut names = root_world_names(program);
+    names.extend(crate::ddn_runtime::authored_top_level_decl_names(program, &program.origin.source));
+    if let Some(start) = project_start(program) {
+        for ddonirang_lang::TopLevelItem::SeedDef(seed) in &program.items {
+            if seed.canonical_name != start { continue; }
+            if let Some(body) = &seed.body {
+                let params = seed.params.iter().map(|param| param.pin_name.clone()).collect();
+                crate::source_analysis::collect_world_bindings(&body.stmts, &params, &mut names);
+                arm_bindings(&body.stmts, &params, &mut names);
+            }
+        }
+    }
+    names.into_iter().filter(|name| !name.starts_with("__ddn_")).collect()
+}
+
 fn project_start(program: &CanonProgram) -> Option<String> {
     let handed = HANDED_START.with(|start| start.borrow().clone()).filter(|start| program.items.iter().any(
         |ddonirang_lang::TopLevelItem::SeedDef(seed)| seed.canonical_name == *start
@@ -723,7 +741,7 @@ fn unmade_name(
         let at = asked(&hooks, name, place);
         if !at.is_some_and(|at| unknown.contains(&at) || (hooks.read.contains(name) && !resolved.contains(&at))) { continue; }
         if first.as_ref().is_some_and(|(held, _)| held.start <= place.start) { continue; }
-        first = Some((*place, format!("E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: {}", authored(name))));
+        first = Some((*place, format!("E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: {} (먼저 이름에 값을 담거나 이름을 확인하세요.)", authored(name))));
     }
     first
 }
@@ -1018,6 +1036,7 @@ impl<'m> Mentions<'m> {
             Stmt::DerivedBinding { value, .. } | Stmt::Return { value, .. } => self.expr(value),
             Stmt::Mutate { target, value, .. } => { self.expr(target); self.expr(value); }
             Stmt::ResultFlow { producer, destination, .. } => { self.expr(producer); self.expr(destination); }
+            Stmt::Expr { expr, .. } if expr.is_work_end_request() => {}
             Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => self.expr(expr),
             Stmt::Receive { sender, binding, condition, body, .. } => {
                 if let Some(sender) = sender { self.party(sender); }

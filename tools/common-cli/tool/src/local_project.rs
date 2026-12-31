@@ -11,6 +11,7 @@
 // 모듈 추출 pending은 검증된 graph 모듈 이름에서만 늘어나고 remaining은 그 키의
 // 부분집합이다. 포함할 경로도 같은 정규 원문 map의 closure에서만 공급한다.
 // 이 경계의 산술·재귀 한도와 raw 머리 레코드 조회의 별도 오류를 혼동하지 않는다.
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -691,6 +692,8 @@ pub struct LocalProjectRunSummary {
     pub symbol_boundary_sha256: String,
     pub output_rows: Vec<JsonValue>,
     pub runtime_output_log_texts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub promise_alerts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_occurrences: Option<u64>,
     pub runtime_final_row: JsonValue,
@@ -770,6 +773,8 @@ pub(crate) struct ParsedExport {
 
 #[derive(Debug, Clone)]
 struct AliasShowRequest {
+    // Keep the original write location even when a read was seen first.
+    write_span: Option<(usize, usize)>,
     alias: String,
     symbol: String,
     source_span: Option<(usize, usize)>,
@@ -1100,6 +1105,8 @@ pub(crate) use saved_dependencies::verify_saved_dependency_supply;
 
 pub(crate) mod gaji_ddl_lock;
 mod gaji_lifecycle;
+mod gaji_comparison;
+pub use gaji_comparison::build_gaji_comparison_json;
 use gaji_lifecycle::*;
 pub(crate) use gaji_lifecycle::v25_package_metadata_roles;
 pub use gaji_lifecycle::{build_gaji_extraction_plan_json, build_local_gaji_artifact_json, verify_local_gaji_artifact_json, publish_local_gotgan_json, search_local_gotgan_json, build_gaji_lifecycle_plan_json, build_gaji_lifecycle_plan, publish_local_gotgan, search_local_gotgan, build_local_gaji_artifact, verify_local_gaji_artifact, build_gaji_extraction_plan};
@@ -1528,8 +1535,12 @@ fn build_project_graph_inner(
     for field in [ddonirang_lang::work_root::RootField::ExecutionContract,
         ddonirang_lang::work_root::RootField::View, ddonirang_lang::work_root::RootField::Exports] {
         if directive.field(field).is_some() {
-            return Err(LocalProjectError::with_path("E_PROJECT_CONFIGURATION_UNSUPPORTED", &root_path,
-                "이 알파 실행기는 명시 실행계약·보개·가지 내놓음을 아직 결속하지 못합니다. 값을 무시하고 실행하지 않습니다"));
+            let message = if matches!(field, ddonirang_lang::work_root::RootField::Exports) {
+                "이 판에서는 작품머리의 내놓음으로 가지를 만들 수 없습니다. 모듬에서 드러냄으로 공개할 이름을 정하고, 그 모듬을 따로 추출해 주세요."
+            } else {
+                "이 알파 실행기는 명시 실행계약·보개·가지 내놓음을 아직 결속하지 못합니다. 값을 무시하고 실행하지 않습니다"
+            };
+            return Err(LocalProjectError::with_path("E_PROJECT_CONFIGURATION_UNSUPPORTED", &root_path, message));
         }
     }
     let declarations = directive.typed_modules().map_err(|error| {
@@ -1755,6 +1766,11 @@ pub(crate) struct AuthoredPreparation {
 }
 
 impl AuthoredPreparation {
+    pub(crate) fn embedded_source_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.source_map.iter().filter(|segment| self.is_embedded_source(&segment.source_path))
+            .map(|segment| segment.generated_start..segment.generated_end).collect()
+    }
+
     pub(crate) fn is_embedded_source(&self, path: &str) -> bool {
         self.linked_entry_source.as_ref().is_some_and(|source| source.embedded_paths.contains(path))
     }
@@ -2331,7 +2347,7 @@ fn resolve_work_project_module_directives_in_graph(
     let mut aliases = BTreeSet::new();
     let mut segment_start = 0;
     for (index, token) in head_tokens.iter().enumerate() {
-        if matches!(&token.kind, TokenKind::Ident(name) | TokenKind::Josa(name) if name == if j1.is_some(){"使用"}else{"쓰임"}) {
+        if matches!(&token.kind, TokenKind::Ident(name) | TokenKind::Josa(name) if name == if j1.is_some(){JA.import}else{KO.import}) {
             for pair in head_tokens[segment_start..index].windows(2) {
                 if matches!(pair[1].kind, TokenKind::Equals) {
                     if let TokenKind::Ident(name) | TokenKind::Josa(name) = &pair[0].kind {
@@ -2548,7 +2564,7 @@ fn current_module_directives(
                             "E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN",
                             path,
                             format!(
-                                "{}는 이 module의 typed DefinitionIdentity가 아닙니다",
+                                "`드러냄`에 적은 `{}`을(를) 이 모듬에서 찾지 못했습니다. 이름이 맞는지, 이 모듬의 파일에 그 이름을 만들었는지 확인하세요",
                                 entry.target
                             ),
                         ));
@@ -2778,6 +2794,7 @@ fn collect_alias_show_requests_from_tokens(
             continue;
         }
         requests.push(AliasShowRequest {
+            write_span: None,
             alias: alias.to_string(),
             symbol: symbol.to_string(),
             source_span: Some((left.span.start, right.span.end)),
@@ -2900,14 +2917,21 @@ fn collect_alias_symbol_requests_selected(text:&str,j1:Option<ddonirang_lang::dd
         {
             continue;
         }
-        if !requests
-            .iter()
-            .any(|item: &AliasShowRequest| item.alias == alias && item.symbol == symbol)
+        let span = (left.span.start, right.span.end);
+        let write = tokens.get(index + 3).is_some_and(|next| matches!(next.kind,
+            TokenKind::Arrow | TokenKind::PlusArrow | TokenKind::MinusArrow))
+            || (index > 0 && matches!(tokens[index - 1].kind, TokenKind::RightArrow));
+        let write_span = write.then_some(span);
+        if let Some(item) = requests.iter_mut().find(|item: &&mut AliasShowRequest|
+            item.alias == alias && item.symbol == symbol)
         {
+            item.write_span = item.write_span.or(write_span);
+        } else {
             requests.push(AliasShowRequest {
                 alias: alias.to_string(),
                 symbol: symbol.to_string(),
-                source_span: Some((left.span.start, right.span.end)),
+                source_span: Some(span),
+                write_span,
             });
         }
     }
@@ -2922,6 +2946,7 @@ fn alias_show_request_from_expr(
     };
     match &target.kind {
         ExprKind::Var(alias) => Ok(Some(AliasShowRequest {
+            write_span: None,
             alias: alias.clone(),
             symbol: field.clone(),
             source_span: Some((expr.span.start, expr.span.end)),
@@ -3084,18 +3109,21 @@ fn resolve_imported_symbol_surface(
     let module = modules.get(module_path).ok_or_else(|| {
         LocalProjectError::with_path("E_MODULE_MISSING", module_path, "모듈을 찾지 못했습니다")
     })?;
-    let known_exports = module.exports.keys().cloned().collect::<HashSet<_>>();
-    let span = source_span
-        .map(|(start, end)| Span::new(start, end))
-        .unwrap_or_else(|| Span::new(0, authored_symbol.len()));
-    let (external_stem, canonical_call) =
-        resolve_known_call_target(authored_symbol, &known_exports, span)
-            .unwrap_or_else(|_| (authored_symbol.to_string(), authored_symbol.to_string()));
-    let resolved = resolve_exported_symbol(modules, module_path, &external_stem, &mut Vec::new())?;
-    let suffix = canonical_call
-        .strip_prefix(&external_stem)
-        .unwrap_or_default();
-    let rewritten = format!("{}{}", resolved.internal_name, suffix);
+    if !module.exports.contains_key(authored_symbol) {
+        let known = module.exports.keys().cloned().collect::<HashSet<_>>();
+        let span = source_span.map(|(a, b)| Span::new(a, b))
+            .unwrap_or_else(|| Span::new(0, authored_symbol.len()));
+        if let Ok((stem, _)) = resolve_known_call_target(authored_symbol, &known, span) {
+            if let Some(internal) = module.exports.get(&stem) {
+                return Err(LocalProjectError::with_path(
+                    "E_SYMBOL_NOT_EXPORTED", module_path,
+                    format!("드러냄에 `{authored_symbol}={internal}`를 적으세요."),
+                ));
+            }
+        }
+    }
+    let resolved = resolve_exported_symbol(modules, module_path, authored_symbol, &mut Vec::new())?;
+    let rewritten = resolved.internal_name.clone();
     Ok((resolved, rewritten))
 }
 

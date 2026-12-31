@@ -33,6 +33,17 @@ pub const DATA_TEXT_FAILURE_BRANCHES: &[&str] = &[
     "형식오류", "인용미종결", "범위초과", "지원하지않는씨",
 ];
 
+/// A recovery pattern is local to a delivered cause. It is not a public
+/// constructor or a saved nominal owner.
+pub fn recovery_cause_branches() -> Vec<ResolvedSumBranch> {
+    ["물림", "안됨"].into_iter().map(|name| ResolvedSumBranch {
+        name: name.into(),
+        payload: vec![SumBranchPayload {
+            binder: "이유".into(), binder_span: Span { start: 0, end: 0 }, type_ref: TypeRef::Infer,
+        }],
+    }).collect()
+}
+
 pub fn resolve_named_builtin_sum_owner(name:&str)->Option<ResolvedAppliedSumOwner> {
     let pin = |binder: &str, kind| SumBranchPayload {
         binder: binder.into(), binder_span: Span { start: 0, end: 0 }, type_ref: kind,

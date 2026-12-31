@@ -1,6 +1,7 @@
 // 다국어 소비자. parser/registry/type/identity/저장 wire를 정의하지 않는다.
 // runtimeBridge는 기존 RuntimeBridge 메서드를 그대로 사용한다.
 // persistence는 dev가 기존 원문 저장/열기에 결속해야 하는 소비자 콜백이다.
+import {copyRoles, commonRolesFor} from "../../runtime/role_evidence.mjs";
 const SCHEMA = 'ddn.source_analysis_snapshot.candidate.v1';
 const clone = value => structuredClone(value);
 const validDocument = doc => doc && typeof doc.sourceText === 'string'
@@ -22,6 +23,7 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
   }
   function snapshot() {
     const view = clone({locale, slots, comparison:slots.ko.document?.limitedRole ? 'limited_callable' : 'supplier_required'});
+    for (const key of Object.keys(slots)) copyRoles(slots[key].result, view.slots[key].result);
     for (const item of Object.values(view.slots)) {
       // receipt 호환 읽기는 재열기 위치만 뜻한다. 현재 원문/분석/저장 성공을 나타내지 않는다.
       item.receipt = item.savedReceipt?.receipt ?? null;
@@ -203,8 +205,10 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
         return {status:'completed',commit:target=>{target.result=result;}};
       }
       if (typeof runtimeBridge?.runSummaryWithSourceProfile !== 'function') return {status:'supply_missing'};
-      const result = clone(await runtimeBridge.runSummaryWithSourceProfile({sourceText:document.sourceText,
-        sourcePath:document.path, requestedTicks:1, sourceProfileIdentity:document.sourceProfileIdentity}));
+      const answer = await runtimeBridge.runSummaryWithSourceProfile({sourceText:document.sourceText,
+        sourcePath:document.path, requestedTicks:1, sourceProfileIdentity:document.sourceProfileIdentity,
+        includeExecutionRoles:true});
+      const result = copyRoles(answer, clone(answer));
       // completed는 응답 수신 표시다. runtime 결과나 typed 실패값을 성공으로 재분류하지 않는다.
       return {status:'completed', commit:target => { target.result = result; }};
     });
@@ -243,7 +247,7 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
     if (answer.status === 'edited' && !disposed && item.generation === openedGeneration) return analyze(language);
     return answer;
   }
-  return Object.freeze({snapshot, setDocument, clearDocument, analyze, run, save, reopen,
+  return Object.freeze({snapshot, commonRolesFor, setDocument, clearDocument, analyze, run, save, reopen,
     setLocale(value) {
       if (!['ko','ja'].includes(value)) throw new TypeError('표시 언어는 ko/ja만 지원합니다.');
       locale = value; notify();

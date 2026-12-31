@@ -57,6 +57,26 @@ use crate::work_cost::{StandardResourceLimitsV1, WorkCostFailure};
 pub(crate) fn execution_error_diagnostic(error: crate::ddn_runtime::EvalError, file_path: &str) -> ExecutionDiagnostic {
     let (code, mut message, span) = error.diagnostic_parts();
     let phase = error.diagnostic_phase();
+    let exact_limit = match &error {
+        crate::ddn_runtime::EvalError::WorkCost(failure)
+            if failure.code == crate::work_cost::E_STANDARD_RESOURCE_LIMIT_EXCEEDED_CANDIDATE =>
+        {
+            match failure.resource.as_str() {
+                "exact_rational_primitive_work" => Some("정확수 계산에 필요한 작업량"),
+                "exact_number_logical_memory_bytes" => Some("정확수를 담을 공간"),
+                _ => None,
+            }
+        }
+        crate::ddn_runtime::EvalError::ExactNumeric {
+            code: "E_EXACT_NUMBER_RESOURCE_LIMIT", ..
+        } => Some("정확수 표현에 필요한 자원"),
+        _ => None,
+    };
+    if let Some(reason) = exact_limit {
+        message = format!(
+            "{reason} 한도를 넘었습니다. 계산 크기를 줄이세요. 어림값으로도 충분할 때만 입력값에 셈수로를 명시하세요. ({message})"
+        );
+    }
     let (offending_field, expected, actual) = if let Some(bounds) = error.charim_index_bounds() {
         let guidance = match bounds.length {
             0 => "빈 차림에는 선택할 칸이 없습니다.".to_owned(),
@@ -1750,7 +1770,7 @@ fn resume_saved_project_artifact_with_general_result(
             &mut human_output_history, &output.display_outputs, &output.rational_outputs, true, |_| None,
         );
         display_outputs.extend(output.display_outputs);
-        crate::output_display::retain_current(&mut display_outputs,&serialize_world_resources(world.world()));
+        crate::output_display::retain_current_in_world(&mut display_outputs,world.world());
         crate::output_display::retain_rational_overrides(&mut human_output_history,&display_outputs);
         public_observation_frames.value_mut().as_array_mut().unwrap().push(json!({"committed_madi":next_tick,"state_hash":current_state_hash(world.world()),
             "input_snapshot":serialize_input_snapshot(&frame,Some(input.rng_seed)),"public_observations":observations,

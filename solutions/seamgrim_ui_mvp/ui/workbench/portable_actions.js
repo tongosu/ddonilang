@@ -1,1 +1,296 @@
-var ct=Object.defineProperty;var n=(g,_)=>ct(g,"name",{value:_,configurable:!0});function pt({activeRun:g,activeRuntimeSourceText:_,buildPortableProjectArtifact:R,buildPortableProjectInput:$,currentLocalProjectTreePayload:q,currentPortableMetadata:k,currentProject:d,currentVirtualProjectSource:L,els:e,gajiIdsFromLocalProjectPayload:O,hostBridge:f,localProjectEntryPath:A,localProjectTreePayloadFromSnapshot:P,normalizePortableMetadataDraft:V,normalizePortableTextArray:D,parsePortableProjectArtifactBytes:F,portableListFromText:y,portableProjectDiagnostic:h,portableProjectFromArtifact:G,pushDiagnostic:u,readPortableProjectCatalog:B,rememberMyWorkProject:W,rememberPortableProject:H,renderAll:J,runtimeBridge:j,seedImportedProjectExecutionRecord:K,selectProject:N,selectUnversionedDocumentProfile:U,SOURCE_ANALYSIS_PROFILE_IDENTITY:Y,state:r,workbenchProjectRegistryState:S,workbenchSourceProfile:w,writeWorkbenchCapabilitySession:z}){function b(){const t=r.lastPortableExport,a=String(t?.file?.content_sha256??"").slice(0,12)||"-",o=Number(t?.file?.byte_length??0);let i="";t?.diagnostic?i=t.diagnostic.message:t&&(i="\uB0B4\uBCF4\uB0C4: "+a+" \xB7 "+o+"\uBC14\uC774\uD2B8");const c=e.portableDialog?.querySelector('[data-testid="portable-project-export-confirm-status"]');e.portableExportStatus&&(e.portableExportStatus.textContent=i),c&&(c.textContent=i)}n(b,"renderPortableExportStatus");function v(){const t=e.portableImportPreview;if(!t)return;const a=r.pendingPortableImport;if(t.classList.toggle("hidden",!a),t.dataset.state=a?.error?"error":a?"ready":"",!a)return;if(a.error){e.portableImportTitle.textContent="\uAC00\uC838\uC624\uAE30 \uC2E4\uD328",e.portableImportIntegrity.textContent=`\uC9C4\uB2E8: ${a.error.code}`,e.portableImportTrust.textContent="\uD604\uC7AC \uC791\uC5C5 \uBCF4\uC874\uB428",e.portableImportDetails.textContent=a.error.message,e.portableOpen.disabled=!0;return}const o=a.artifact,i=o.project_snapshot??{},c=i.metadata??{},l=String(c.title||i.project_name||"\uBC1B\uC740 \uC148\uADF8\uB9BC \uD504\uB85C\uC81D\uD2B8"),p=D(c.tags).join(", ")||"-",x=a.validation?.field_audit?.present_current_fields??[],s=P(i);if(e.portableImportTitle.textContent=l,e.portableImportIntegrity.textContent=`\uD30C\uC77C \uBB34\uACB0\uC131 \uD655\uC778\uB428 \xB7 ${String(o.content_sha256||"").slice(0,12)}`,e.portableImportTrust.textContent="\uBC1B\uC740 \uD504\uB85C\uC81D\uD2B8 \xB7 \uACF5\uC2DD \uC5EC\uBD80 \uD655\uC778 \uC548 \uB428",s){const rt=String(s.entry_path??"-"),at=Array.isArray(s.files)?s.files.length:0,it=(s.files??[]).some(nt=>String(nt?.path??"")==="ddn.lock"),ot=O(s).length;e.portableImportDetails.textContent=`\uC124\uBA85: ${String(c.summary||"-")} \xB7 \uD0DC\uADF8: ${p} \xB7 entry ${rt} \xB7 files ${at} \xB7 lock ${it?"checked":"missing"} \xB7 \uAC00\uC9C0 ${ot} \xB7 \uBD80\uC18D \uD544\uB4DC ${x.length}\uC885`}else e.portableImportDetails.textContent=`\uC124\uBA85: ${String(c.summary||"-")} \xB7 \uD0DC\uADF8: ${p} \xB7 source ${String(i.ddn_text||"").length}\uC790 \xB7 \uBD80\uC18D \uD544\uB4DC ${x.length}\uC885`;e.portableOpen.disabled=!1}n(v,"renderPortableImportPreview");function I(){const t=k();e.portableMetaTitle&&document.activeElement!==e.portableMetaTitle&&(e.portableMetaTitle.value=t.title),e.portableMetaSummary&&document.activeElement!==e.portableMetaSummary&&(e.portableMetaSummary.value=t.summary),e.portableMetaContentKind&&(e.portableMetaContentKind.value=t.content_kinds[0]||"simulation"),e.portableMetaTags&&document.activeElement!==e.portableMetaTags&&(e.portableMetaTags.value=t.tags.join(", ")),e.portableMetaSubject&&document.activeElement!==e.portableMetaSubject&&(e.portableMetaSubject.value=t.subject),e.portableMetaLevel&&document.activeElement!==e.portableMetaLevel&&(e.portableMetaLevel.value=t.level),e.portableMetaRequiredViews&&document.activeElement!==e.portableMetaRequiredViews&&(e.portableMetaRequiredViews.value=t.required_views.join(", ")),e.portableMetaRequiredGaji&&document.activeElement!==e.portableMetaRequiredGaji&&(e.portableMetaRequiredGaji.value=t.required_gaji.join(", ")),e.portableMetadataStatus&&(e.portableMetadataStatus.textContent=`metadata: ${t.content_kinds[0]} \xB7 ${t.tags.length} tags \xB7 artifact hash \uC785\uB825`)}n(I,"renderPortableMetadataEditor");function E({jsonText:t="",filename:a="seamgrim-project.seamgrim-project.json"}={}){return f.downloadTextFile({text:t,filename:a,mimeType:"application/json;charset=utf-8"})}n(E,"triggerPortableDownload");function m(t){document.querySelector("[data-testid='input-tape-status']").textContent=t}n(m,"tapeStatus");async function C(){const t=g();if(t?.restored_without_tape_history)throw new Error("E_RESTORED_INPUT_HISTORY_UNAVAILABLE: \uBCF5\uC6D0\uD55C \uC2E4\uD589\uC5D0\uB294 \uC774\uC804 \uC785\uB825 \uAE30\uB85D \uC804\uCCB4\uAC00 \uC5C6\uC5B4 Tape V1\uB85C \uC800\uC7A5\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C \uC2DC\uC791\uD55C \uC2E4\uD589\uC744 \uAE30\uB85D\uD558\uC138\uC694.");if(!t?.frames?.length)throw new Error("\uC800\uC7A5\uD560 \uC2E4\uD589\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uBA3C\uC800 \uC2E4\uD589\uD558\uC138\uC694.");if(r.executionLifecycle.status==="running")throw new Error("\uC77C\uC2DC\uC815\uC9C0\uD558\uAC70\uB098 \uC911\uC9C0\uD55C \uB4A4 \uC800\uC7A5\uD558\uC138\uC694.");const a=t.frames.map(i=>{if(Object.keys(i.wasm_state?.param_overrides??{}).length)throw new Error("\uC870\uC808\uAC12\uC744 \uBC14\uAFBC \uC2E4\uD589\uC740 Tape V1\uB9CC\uC73C\uB85C \uC7AC\uD604\uD560 \uC218 \uC5C6\uC5B4 \uC800\uC7A5\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");if(!i.wasm_state?.input_receipt)throw new Error("\uC2E4\uC81C \uC785\uB825 \uC601\uC218\uC99D\uC774 \uC5C6\uB294 \uC2E4\uD589\uC740 \uC800\uC7A5\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");return i.wasm_state.input_receipt}),o=await j.exportInputTapeV1({inputReceipts:a,madiHz:60});f.downloadFileBytes({bytes:o,filename:"input-v1.tape"}),m(`\uC785\uB825 \uAE30\uB85D ${a.length}\uB9C8\uB514 \uC800\uC7A5`)}n(C,"exportCurrentInputTape");async function M(t){if(r.executionLifecycle.status==="running")throw new Error("\uC77C\uC2DC\uC815\uC9C0\uD558\uAC70\uB098 \uC911\uC9C0\uD55C \uB4A4 \uD655\uC778\uD558\uC138\uC694.");const a=d();if(L(a))throw new Error("\uC5EC\uB7EC \uD30C\uC77C \uC791\uD488\uC758 \uC785\uB825 \uAE30\uB85D \uD655\uC778\uC740 \uC544\uC9C1 \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.");const o=new Uint8Array(await f.readFileBytes(t)),i=await j.runSummaryWithTapeV1({sourceText:_(a),sourcePath:A(a),sourceProfileIdentity:w(a),tapeBytes:o});r.lastTapeV1Verification=i,m(`\uC785\uB825 \uAE30\uB85D \uACC4\uC0B0 \uC644\uB8CC: ${i.state_hash}`)}n(M,"checkInputTapeFile"),document.querySelector("[data-testid='input-tape-export']").addEventListener("click",()=>{C().catch(t=>m(String(t.message??t)))}),document.querySelector("[data-testid='input-tape-import']").addEventListener("click",()=>{document.querySelector("[data-testid='input-tape-file']").click()}),document.querySelector("[data-testid='input-tape-file']").addEventListener("change",t=>{const a=t.target.files?.[0];t.target.value="",a&&M(a).catch(o=>m(String(o.message??o)))});async function T(){const t=$(),a=await q();a&&(t.localPackagePayload=a);const o=await R(t);return r.lastPortableExport=o,b(),o}n(T,"buildCurrentPortableProjectArtifact");async function X({download:t=!0}={}){const a=d(),o=r.completionDocumentVersion;try{const i=await T();return t&&E({jsonText:i.file.json_text,filename:i.file.filename}),u("W_PORTABLE_PROJECT_EXPORTED",`\uD734\uB300\uD615 \uD504\uB85C\uC81D\uD2B8 ${i.file.filename} \uB0B4\uBCF4\uB0B4\uAE30 \uC900\uBE44 \uC644\uB8CC`),b(),i}catch(i){const c=h(i);throw d()===a&&r.completionDocumentVersion===o&&(r.lastPortableExport={diagnostic:c}),u(c.code,c.message,"error"),b(),i}}n(X,"exportPortableProject");async function Q(t){if(!t)return r.pendingPortableImport=null,v(),null;try{const a=await f.readFileBytes(t),o=await F(a);return r.pendingPortableImport={schema:"seamgrim.workbench.pending_portable_import.v1",file_name:String(t.name||""),artifact:o.artifact,validation:o.validation,byte_length:o.byte_length},v(),u("W_PORTABLE_PROJECT_PREVIEW_READY","\uD30C\uC77C \uBB34\uACB0\uC131\uC744 \uD655\uC778\uD588\uC2B5\uB2C8\uB2E4. \uC5F4\uAE30 \uC804\uAE4C\uC9C0 \uC2E4\uD589\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."),r.pendingPortableImport}catch(a){const o=h(a);return r.pendingPortableImport={schema:"seamgrim.workbench.pending_portable_import.v1",file_name:String(t.name||""),error:o},v(),u(o.code,o.message,"error"),null}finally{e.portableImportInput&&(e.portableImportInput.value="")}}n(Q,"previewPortableProjectFile");async function Z(){const t=r.pendingPortableImport;if(!t?.artifact||t.error)return null;const a=t.artifact,o=new Date().toISOString(),i=String(a.content_sha256||"portable").slice(0,12)||"portable",c=B().filter(p=>String(p.content_sha256||"")===String(a.content_sha256||"")).length,l=G(a,{catalogId:`portable_${i}_${String(c+1).padStart(2,"0")}`,importedAt:o});if(!P(l.portableSnapshot??{})&&!w(l)&&!l.portableSnapshot?.metadata?.source_profile_identity){if(!globalThis.confirm("\uC774 \uD30C\uC77C\uC5D0\uB294 \uAE00\uD310\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. v25 (\uC2E4\uD589 \uD504\uB85C\uD544 v1-core-v25) \uBB38\uC11C\uB85C \uC5F4\uAE4C\uC694? \uC6D0\uBCF8 \uD30C\uC77C\uC740 \uBC14\uAFB8\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."))return null;U(l,Y)}return S.receivedPortableProjects=[l,...S.receivedPortableProjects.filter(p=>p.id!==l.id)],H(l),r.pendingPortableImport=null,await N(l.id),r.persistenceStatus={schema:"seamgrim.workbench.persistence_status.v1",mode:"portable_import",server_saved:!1,local_saved:!0,user_label:`\uBC1B\uC740 \uD504\uB85C\uC81D\uD2B8 ${i}`},r.runs=[],r.activeRunId="",r.cursorIndex=-1,K(l),u("W_PORTABLE_PROJECT_IMPORTED","\uBC1B\uC740 \uD504\uB85C\uC81D\uD2B8\uB85C \uC5F4\uC5C8\uC2B5\uB2C8\uB2E4. \uC2E4\uD589\uC740 \uC0AC\uC6A9\uC790\uAC00 \uC9C1\uC811 \uC2DC\uC791\uD574\uC57C \uD569\uB2C8\uB2E4."),J(),l}n(Z,"openPendingPortableProject");function tt(){r.portableMetadataDraft=V({title:e.portableMetaTitle?.value??"",summary:e.portableMetaSummary?.value??"",content_kinds:[e.portableMetaContentKind?.value??"simulation"],tags:y(e.portableMetaTags?.value??"",8),subject:e.portableMetaSubject?.value??"",level:e.portableMetaLevel?.value??"",required_views:y(e.portableMetaRequiredViews?.value??"",8),required_gaji:y(e.portableMetaRequiredGaji?.value??"",8),determinism_grade:d().viewGrade}),r.lastPortableExport=null,b(),I()}n(tt,"updatePortableMetadataDraftFromInputs");function et(t={},a={}){r.serverProject={...r.serverProject,projectId:String(t.project_id??r.serverProject.projectId??""),headRevisionId:String(t.revision_id??t.head_revision_id??r.serverProject.headRevisionId??""),contentSha256:String(t.content_sha256??r.serverProject.contentSha256??""),packageHash:String(t.package_hash??r.serverProject.packageHash??""),editCapability:String(a.editCapability??t.edit_capability??r.serverProject.editCapability??""),viewCapability:String(a.viewCapability??t.view_capability??r.serverProject.viewCapability??""),role:String(t.capability_role??r.capabilitySession?.role??r.serverProject.role??"")},r.serverProject.projectId&&r.serverProject.editCapability&&(r.capabilitySession=z({projectId:r.serverProject.projectId,role:"edit",capability:r.serverProject.editCapability})??r.capabilitySession),r.serverProject.projectId&&(r.serverProject.editCapability||r.serverProject.viewCapability)&&W({projectId:r.serverProject.projectId,title:d().title,headRevisionId:r.serverProject.headRevisionId,editCapability:r.serverProject.editCapability,viewCapability:r.serverProject.viewCapability})}return n(et,"updateServerStateFromPayload"),{renderPortableExportStatus:b,renderPortableImportPreview:v,renderPortableMetadataEditor:I,triggerPortableDownload:E,tapeStatus:m,exportCurrentInputTape:C,checkInputTapeFile:M,buildCurrentPortableProjectArtifact:T,exportPortableProject:X,previewPortableProjectFile:Q,openPendingPortableProject:Z,updatePortableMetadataDraftFromInputs:tt,updateServerStateFromPayload:et}}n(pt,"createPortableActions");export{pt as createPortableActions};
+// Existing portable project and input-tape actions; format checks, authority and failure paths unchanged.
+export function createPortableActions({ activeRun, activeRuntimeSourceText, buildPortableProjectArtifact, buildPortableProjectInput, currentLocalProjectTreePayload, currentPortableMetadata, currentProject, currentVirtualProjectSource, els, gajiIdsFromLocalProjectPayload, hostBridge, localProjectEntryPath, localProjectTreePayloadFromSnapshot, normalizePortableMetadataDraft, normalizePortableTextArray, parsePortableProjectArtifactBytes, portableListFromText, portableProjectDiagnostic, portableProjectFromArtifact, pushDiagnostic, readPortableProjectCatalog, rememberMyWorkProject, rememberPortableProject, renderAll, runtimeBridge, seedImportedProjectExecutionRecord, selectProject, selectUnversionedDocumentProfile, SOURCE_ANALYSIS_PROFILE_IDENTITY, state, workbenchProjectRegistryState, workbenchSourceProfile, writeWorkbenchCapabilitySession }) {
+function renderPortableExportStatus() {
+  const row = state.lastPortableExport;
+  const hash = String(row?.file?.content_sha256 ?? "").slice(0, 12) || "-";
+  const bytes = Number(row?.file?.byte_length ?? 0);
+  let message = "";
+  if (row?.diagnostic) message = row.diagnostic.message;
+  else if (row) message = "내보냄: " + hash + " · " + bytes + "바이트";
+  const confirmation = els.portableDialog?.querySelector('[data-testid="portable-project-export-confirm-status"]');
+  if (els.portableExportStatus) els.portableExportStatus.textContent = message;
+  if (confirmation) confirmation.textContent = message;
+}
+
+function renderPortableImportPreview() {
+  const preview = els.portableImportPreview;
+  if (!preview) return;
+  const row = state.pendingPortableImport;
+  preview.classList.toggle("hidden", !row);
+  preview.dataset.state = row?.error ? "error" : row ? "ready" : "";
+  if (!row) return;
+  if (row.error) {
+    els.portableImportTitle.textContent = "가져오기 실패";
+    els.portableImportIntegrity.textContent = `진단: ${row.error.code}`;
+    els.portableImportTrust.textContent = "현재 작업 보존됨";
+    els.portableImportDetails.textContent = row.error.message;
+    els.portableOpen.disabled = true;
+    return;
+  }
+  const artifact = row.artifact;
+  const snapshot = artifact.project_snapshot ?? {};
+  const metadata = snapshot.metadata ?? {};
+  const title = String(metadata.title || snapshot.project_name || "받은 셈그림 프로젝트");
+  const tags = normalizePortableTextArray(metadata.tags).join(", ") || "-";
+  const fields = row.validation?.field_audit?.present_current_fields ?? [];
+  const localProjectPayload = localProjectTreePayloadFromSnapshot(snapshot);
+  els.portableImportTitle.textContent = title;
+  els.portableImportIntegrity.textContent = `파일 무결성 확인됨 · ${String(artifact.content_sha256 || "").slice(0, 12)}`;
+  els.portableImportTrust.textContent = "받은 프로젝트 · 공식 여부 확인 안 됨";
+  if (localProjectPayload) {
+    const entry = String(localProjectPayload.entry_path ?? "-");
+    const fileCount = Array.isArray(localProjectPayload.files) ? localProjectPayload.files.length : 0;
+    const hasLock = (localProjectPayload.files ?? []).some((file) => String(file?.path ?? "") === "ddn.lock");
+    const gajiCount = gajiIdsFromLocalProjectPayload(localProjectPayload).length;
+    els.portableImportDetails.textContent =
+      `설명: ${String(metadata.summary || "-")} · 태그: ${tags} · entry ${entry} · files ${fileCount} · lock ${hasLock ? "checked" : "missing"} · 가지 ${gajiCount} · 부속 필드 ${fields.length}종`;
+  } else {
+    els.portableImportDetails.textContent = `설명: ${String(metadata.summary || "-")} · 태그: ${tags} · source ${String(snapshot.ddn_text || "").length}자 · 부속 필드 ${fields.length}종`;
+  }
+  els.portableOpen.disabled = false;
+}
+
+function renderPortableMetadataEditor() {
+  const metadata = currentPortableMetadata();
+  if (els.portableMetaTitle && document.activeElement !== els.portableMetaTitle) els.portableMetaTitle.value = metadata.title;
+  if (els.portableMetaSummary && document.activeElement !== els.portableMetaSummary) els.portableMetaSummary.value = metadata.summary;
+  if (els.portableMetaContentKind) els.portableMetaContentKind.value = metadata.content_kinds[0] || "simulation";
+  if (els.portableMetaTags && document.activeElement !== els.portableMetaTags) els.portableMetaTags.value = metadata.tags.join(", ");
+  if (els.portableMetaSubject && document.activeElement !== els.portableMetaSubject) els.portableMetaSubject.value = metadata.subject;
+  if (els.portableMetaLevel && document.activeElement !== els.portableMetaLevel) els.portableMetaLevel.value = metadata.level;
+  if (els.portableMetaRequiredViews && document.activeElement !== els.portableMetaRequiredViews) els.portableMetaRequiredViews.value = metadata.required_views.join(", ");
+  if (els.portableMetaRequiredGaji && document.activeElement !== els.portableMetaRequiredGaji) els.portableMetaRequiredGaji.value = metadata.required_gaji.join(", ");
+  if (els.portableMetadataStatus) {
+    els.portableMetadataStatus.textContent = `metadata: ${metadata.content_kinds[0]} · ${metadata.tags.length} tags · artifact hash 입력`;
+  }
+}
+
+function triggerPortableDownload({ jsonText = "", filename = "seamgrim-project.seamgrim-project.json" } = {}) {
+  return hostBridge.downloadTextFile({
+    text: jsonText,
+    filename,
+    mimeType: "application/json;charset=utf-8",
+  });
+}
+
+function tapeStatus(message) {
+  document.querySelector("[data-testid='input-tape-status']").textContent = message;
+}
+
+async function exportCurrentInputTape() {
+  const run = activeRun();
+  if (run?.restored_without_tape_history) {
+    throw new Error("E_RESTORED_INPUT_HISTORY_UNAVAILABLE: 복원한 실행에는 이전 입력 기록 전체가 없어 Tape V1로 저장하지 않습니다. 새로 시작한 실행을 기록하세요.");
+  }
+  if (!run?.frames?.length) throw new Error("저장할 실행이 없습니다. 먼저 실행하세요.");
+  if (state.executionLifecycle.status === "running") throw new Error("일시정지하거나 중지한 뒤 저장하세요.");
+  const receipts = run.frames.map((frame) => {
+    if (Object.keys(frame.wasm_state?.param_overrides ?? {}).length) {
+      throw new Error("조절값을 바꾼 실행은 Tape V1만으로 재현할 수 없어 저장하지 않습니다.");
+    }
+    if (!frame.wasm_state?.input_receipt) throw new Error("실제 입력 영수증이 없는 실행은 저장하지 않습니다.");
+    return frame.wasm_state.input_receipt;
+  });
+  // Existing CLI Tape V1 header default; it does not set simulation dt or
+  // prescribe Alpha2 real-time rate. All calculation still uses Rust dt=1.
+  const bytes = await runtimeBridge.exportInputTapeV1({ inputReceipts: receipts, madiHz: 60 });
+  hostBridge.downloadFileBytes({ bytes, filename: "input-v1.tape" });
+  tapeStatus(`입력 기록 ${receipts.length}마디 저장`);
+}
+
+async function checkInputTapeFile(file) {
+  if (state.executionLifecycle.status === "running") throw new Error("일시정지하거나 중지한 뒤 확인하세요.");
+  const project = currentProject();
+  if (currentVirtualProjectSource(project)) {
+    throw new Error("여러 파일 작품의 입력 기록 확인은 아직 지원하지 않습니다.");
+  }
+  const tapeBytes = new Uint8Array(await hostBridge.readFileBytes(file));
+  if (new TextDecoder().decode(tapeBytes.slice(0, 18)) === "DDN_INPUT_TAPE_V2\n") {
+    throw new Error("이 웹 화면은 V2 입력 기록을 재생할 수 없습니다. 기록을 만든 프로그램에서 열어 주세요.");
+  }
+  const result = await runtimeBridge.runSummaryWithTapeV1({
+    sourceText: activeRuntimeSourceText(project), sourcePath: localProjectEntryPath(project),
+    sourceProfileIdentity: workbenchSourceProfile(project), tapeBytes,
+  });
+  // Host verification result, not a replacement for the installed live VM.
+  state.lastTapeV1Verification = result;
+  tapeStatus(`입력 기록 계산 완료: ${result.state_hash}`);
+}
+
+document.querySelector("[data-testid='input-tape-export']").addEventListener("click", () => {
+  exportCurrentInputTape().catch((error) => tapeStatus(String(error.message ?? error)));
+});
+document.querySelector("[data-testid='input-tape-import']").addEventListener("click", () => {
+  document.querySelector("[data-testid='input-tape-file']").click();
+});
+document.querySelector("[data-testid='input-tape-file']").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (file) checkInputTapeFile(file).catch((error) => tapeStatus(String(error.message ?? error)));
+});
+
+async function buildCurrentPortableProjectArtifact() {
+  const input = buildPortableProjectInput();
+  const localProjectTreePayload = await currentLocalProjectTreePayload();
+  if (localProjectTreePayload) {
+    input.localPackagePayload = localProjectTreePayload;
+  }
+  const result = await buildPortableProjectArtifact(input);
+  state.lastPortableExport = result;
+  renderPortableExportStatus();
+  return result;
+}
+
+async function exportPortableProject({ download = true } = {}) {
+  const project = currentProject();
+  const version = state.completionDocumentVersion;
+  try {
+    const result = await buildCurrentPortableProjectArtifact();
+    if (download) {
+      triggerPortableDownload({
+        jsonText: result.file.json_text,
+        filename: result.file.filename,
+      });
+    }
+    pushDiagnostic("W_PORTABLE_PROJECT_EXPORTED", `휴대형 프로젝트 ${result.file.filename} 내보내기 준비 완료`);
+    renderPortableExportStatus();
+    return result;
+  } catch (err) {
+    const diagnostic = portableProjectDiagnostic(err);
+    if (diagnostic.code === "E_PORTABLE_FILE_TOO_LARGE"
+        && currentProject() === project && state.completionDocumentVersion === version) {
+      state.lastPortableExport = { diagnostic };
+    }
+    pushDiagnostic(diagnostic.code, diagnostic.message, "error");
+    renderPortableExportStatus();
+    throw err;
+  }
+}
+
+async function previewPortableProjectFile(file) {
+  if (!file) {
+    state.pendingPortableImport = null;
+    renderPortableImportPreview();
+    return null;
+  }
+  try {
+    const bytes = await hostBridge.readFileBytes(file);
+    const parsed = await parsePortableProjectArtifactBytes(bytes);
+    state.pendingPortableImport = {
+      schema: "seamgrim.workbench.pending_portable_import.v1",
+      file_name: String(file.name || ""),
+      artifact: parsed.artifact,
+      validation: parsed.validation,
+      byte_length: parsed.byte_length,
+    };
+    renderPortableImportPreview();
+    pushDiagnostic("W_PORTABLE_PROJECT_PREVIEW_READY", "파일 무결성을 확인했습니다. 열기 전까지 실행하지 않습니다.");
+    return state.pendingPortableImport;
+  } catch (err) {
+    const diagnostic = portableProjectDiagnostic(err);
+    state.pendingPortableImport = {
+      schema: "seamgrim.workbench.pending_portable_import.v1",
+      file_name: String(file.name || ""),
+      error: diagnostic,
+    };
+    renderPortableImportPreview();
+    pushDiagnostic(diagnostic.code, diagnostic.message, "error");
+    return null;
+  } finally {
+    if (els.portableImportInput) {
+      els.portableImportInput.value = "";
+    }
+  }
+}
+
+async function openPendingPortableProject() {
+  const pending = state.pendingPortableImport;
+  if (!pending?.artifact || pending.error) return null;
+  const artifact = pending.artifact;
+  const importedAt = new Date().toISOString();
+  const hashPrefix = String(artifact.content_sha256 || "portable").slice(0, 12) || "portable";
+  const duplicateCount = readPortableProjectCatalog()
+    .filter((row) => String(row.content_sha256 || "") === String(artifact.content_sha256 || ""))
+    .length;
+  const project = portableProjectFromArtifact(artifact, {
+    catalogId: `portable_${hashPrefix}_${String(duplicateCount + 1).padStart(2, "0")}`,
+    importedAt,
+  });
+  if (!localProjectTreePayloadFromSnapshot(project.portableSnapshot ?? {})
+    && !workbenchSourceProfile(project)
+    && !project.portableSnapshot?.metadata?.source_profile_identity) {
+    const accepted = globalThis.confirm("이 파일에는 글판이 없습니다. v25 (실행 프로필 v1-core-v25) 문서로 열까요? 원본 파일은 바꾸지 않습니다.");
+    if (!accepted) return null;
+    selectUnversionedDocumentProfile(project, SOURCE_ANALYSIS_PROFILE_IDENTITY);
+  }
+  workbenchProjectRegistryState.receivedPortableProjects = [
+    project,
+    ...workbenchProjectRegistryState.receivedPortableProjects.filter((row) => row.id !== project.id),
+  ];
+  rememberPortableProject(project);
+  state.pendingPortableImport = null;
+  await selectProject(project.id);
+  state.persistenceStatus = {
+    schema: "seamgrim.workbench.persistence_status.v1",
+    mode: "portable_import",
+    server_saved: false,
+    local_saved: true,
+    user_label: `받은 프로젝트 ${hashPrefix}`,
+  };
+  state.runs = [];
+  state.activeRunId = "";
+  state.cursorIndex = -1;
+  seedImportedProjectExecutionRecord(project);
+  pushDiagnostic("W_PORTABLE_PROJECT_IMPORTED", "받은 프로젝트로 열었습니다. 실행은 사용자가 직접 시작해야 합니다.");
+  renderAll();
+  return project;
+}
+
+function updatePortableMetadataDraftFromInputs() {
+  state.portableMetadataDraft = normalizePortableMetadataDraft({
+    title: els.portableMetaTitle?.value ?? "",
+    summary: els.portableMetaSummary?.value ?? "",
+    content_kinds: [els.portableMetaContentKind?.value ?? "simulation"],
+    tags: portableListFromText(els.portableMetaTags?.value ?? "", 8),
+    subject: els.portableMetaSubject?.value ?? "",
+    level: els.portableMetaLevel?.value ?? "",
+    required_views: portableListFromText(els.portableMetaRequiredViews?.value ?? "", 8),
+    required_gaji: portableListFromText(els.portableMetaRequiredGaji?.value ?? "", 8),
+    determinism_grade: currentProject().viewGrade,
+  });
+  state.lastPortableExport = null;
+  renderPortableExportStatus();
+  renderPortableMetadataEditor();
+}
+
+function updateServerStateFromPayload(payload = {}, capabilities = {}) {
+  state.serverProject = {
+    ...state.serverProject,
+    projectId: String(payload.project_id ?? state.serverProject.projectId ?? ""),
+    headRevisionId: String(payload.revision_id ?? payload.head_revision_id ?? state.serverProject.headRevisionId ?? ""),
+    contentSha256: String(payload.content_sha256 ?? state.serverProject.contentSha256 ?? ""),
+    packageHash: String(payload.package_hash ?? state.serverProject.packageHash ?? ""),
+    editCapability: String(capabilities.editCapability ?? payload.edit_capability ?? state.serverProject.editCapability ?? ""),
+    viewCapability: String(capabilities.viewCapability ?? payload.view_capability ?? state.serverProject.viewCapability ?? ""),
+    role: String(payload.capability_role ?? state.capabilitySession?.role ?? state.serverProject.role ?? ""),
+  };
+  if (state.serverProject.projectId && state.serverProject.editCapability) {
+    state.capabilitySession = writeWorkbenchCapabilitySession({
+      projectId: state.serverProject.projectId,
+      role: "edit",
+      capability: state.serverProject.editCapability,
+    }) ?? state.capabilitySession;
+  }
+  if (state.serverProject.projectId && (state.serverProject.editCapability || state.serverProject.viewCapability)) {
+    rememberMyWorkProject({
+      projectId: state.serverProject.projectId,
+      title: currentProject().title,
+      headRevisionId: state.serverProject.headRevisionId,
+      editCapability: state.serverProject.editCapability,
+      viewCapability: state.serverProject.viewCapability,
+    });
+  }
+}
+
+  return { renderPortableExportStatus, renderPortableImportPreview, renderPortableMetadataEditor, triggerPortableDownload, tapeStatus, exportCurrentInputTape, checkInputTapeFile, buildCurrentPortableProjectArtifact, exportPortableProject, previewPortableProjectFile, openPendingPortableProject, updatePortableMetadataDraftFromInputs, updateServerStateFromPayload };
+}

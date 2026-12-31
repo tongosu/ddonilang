@@ -1,6 +1,7 @@
 //! Read-only language evidence from a fully restored source revision.
 //! Counts describe verified scoped evidence, never a whole-project translation promise.
 mod owned_sources;
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use super::StrictValue;
 use crate::ddn_runtime::{resolve_supported_source_profile, SupportedSourceProfile};
 use crate::unit_wire::project_runtime_attachment::source_only::PreparedSourceOnlyRevision as Source;
@@ -45,8 +46,8 @@ pub(crate) fn inspect_prepared_source(source: &Source, project_hex: &str,
     let profile = resolve_supported_source_profile(Some(&project.source_profile))
         .map_err(|error| error.message)?;
     let name = match profile {
-        SupportedSourceProfile::V1CoreV25 => "한국어",
-        SupportedSourceProfile::V1CoreV25JaBaseR1 => "日本語",
+        SupportedSourceProfile::V1CoreV25 => KO.canonical_name,
+        SupportedSourceProfile::V1CoreV25JaBaseR1 => JA.canonical_name,
     };
     let mut evidence = vec![json!({
         "canonical_name": name,
@@ -130,7 +131,7 @@ fn owned_source_languages(source: &Source, evidence: &[Value]) -> Value {
     let project = owned.project();
     let captures = owned.sources().captures();
     let root_owner = project.authored_identity.logical_dependency_id.as_str();
-    let japanese_paths = evidence.iter().filter(|row| row["canonical_name"] == "日本語"
+    let japanese_paths = evidence.iter().filter(|row| row["canonical_name"] == JA.canonical_name
         && row["scope"] == "module_public_callables")
         .filter_map(|row| row["consumer_source_path"].as_str()).collect::<BTreeSet<_>>();
     let j1 = ddonirang_lang::ddl::CheckedJ1Profile::resolve(&project.source_profile).is_ok();

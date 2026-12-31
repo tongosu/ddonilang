@@ -101,7 +101,7 @@ fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Opti
  if row.id=="05"{if let Some(v)=fragment.filter(|s|!s.contains('\n')){what=format!("또니랑에서 쓰지 않는 기호입니다: ‘{v}’.");}}
  if row.id=="14"{if let Some(v)=capture(r"resource=runtime_builtin:([^,;\s]+)",m){facts.push(("확인할 호출",v));}}
  if row.id=="19"{if let Some(v)=capture(r"선언씨 ([^,\s)]+)",m){facts.push(("확인할 씨",v));}}
- if row.id=="33"{if let Some(v)=capture(r"위치 ([^\s]+)가 범위 밖",m){what=format!("자리 번호 ‘{v}’가 차림 범위를 벗어났습니다.");}}
+ if row.id=="33"{if let Some(v)=capture(r"위치 ([^\s]+)가 범위 밖",m){what=format!("차림 범위를 벗어난 자리 번호입니다: ‘{v}’.");}}
  // The engine names the exact replacement for these; do not hide it behind the general words.
  let (mut why,mut how)=(row.why.clone(),row.how.clone());
  if let Some(hint)=capture(r"(?:알 수 없는 문자|문장 종결): (.*`[^`]+`(?:로 바꿔 주세요|를 쓰세요))",m){
@@ -120,7 +120,7 @@ pub(super) fn korean_words(code:&str,message:&str)->Option<String>{korean_words_
 fn korean_value(value:&serde_json::Value)->Option<String>{
  let code=value.get("code")?.as_str()?;let message=value.get("message")?.as_str()?;
  let words=korean_words_details(code,message,value.get("expected").and_then(|v|v.as_str()),value.get("actual").and_then(|v|v.as_str()),value.get("offending_field").and_then(|v|v.as_str()),None)?;
- let path=value.get("source_path").and_then(|v|v.as_str()).unwrap_or("출처 미공급");
+ let path=value.get("source_path").and_then(|v|v.as_str()).map(file_name).unwrap_or("출처 미공급");
  let position=match value.get("source_span").and_then(|s|Some((s.get("start")?.as_u64()?,s.get("end")?.as_u64()?))){Some((a,b))=>format!("UTF-8 바이트 {a}..{b}"),None=>"위치 정보 없음".into()};
  Some(format!("{words}\n어디 · {path} · {position}\n진단 번호 · {code}"))
 }
@@ -142,7 +142,7 @@ fn japanese_reason(code: &str, message: &str) -> Option<String> {
                 &parts[1], &parts[2], &parts[3]));
         }
     }
-    ddonirang_tool::diagnostic_display::japanese_message(code, message).map(str::to_owned)
+    ddonirang_tool::diagnostic_display::japanese_display_text(code, message)
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +153,9 @@ pub(super) enum ErrorPhase { Command, Operation, Output }
 pub(super) fn error_text(language: Language, terminal: bool, phase: ErrorPhase, original: &str) -> String {
     if !terminal { return original.into(); }
     if language == Language::Ko {
+        if let Some(words) = matches!(phase, ErrorPhase::Command).then(|| korean_command_error(original)).flatten() {
+            return words;
+        }
         return serde_json::from_str::<serde_json::Value>(original).ok().and_then(|value| {
             korean_value(&value).or_else(|| {
                 let message = value.get("message")?.as_str()?;
@@ -160,6 +163,12 @@ pub(super) fn error_text(language: Language, terminal: bool, phase: ErrorPhase, 
                 (!message.trim().is_empty()).then(|| format!("{message}\n{original}"))
             })
         }).unwrap_or_else(||original.into());
+    }
+    if let Some(words) = matches!(phase, ErrorPhase::Command).then(|| japanese_command_error(original)).flatten() {
+        return words;
+    }
+    if let Some(words) = matches!(phase, ErrorPhase::Operation).then(|| japanese_file_words(original)).flatten() {
+        return format!("{words}\n{original}");
     }
     let guidance = match phase {
         ErrorPhase::Command => "コマンドと指定したオプションを確認してください。元の診断は次のとおりです。",
@@ -169,8 +178,183 @@ pub(super) fn error_text(language: Language, terminal: bool, phase: ErrorPhase, 
     format!("{guidance}\n{original}")
 }
 
+const EXTRA: &[(&str, &str)] = &[("--마디수", "--madi"), ("--실시간-입력", "--sam-live"),
+    ("--실시간-입력-호스트", "--sam-live-host"), ("--실시간-입력-포트", "--sam-live-port"),
+    ("--초당-마디", "--madi-hz"), ("--입력-테이프", "--sam"), ("--입력-테이프-기록", "--record-sam")];
+const COMMANDS: &[(&str, &str)] = &[("실행", "run"), ("검사", "check"), ("짓기", "build")];
+
+/// 명령을 잘못 적었을 때 터미널에 보이는 말. 도움말 전체가 뒤따라 까닭이 밀려 올라가므로
+/// 도움말은 여는 법만 적는다. 파일로 받는 글은 `error_text`가 앞에서 그대로 돌려준다.
+fn korean_command_error(original: &str) -> Option<String> {
+    let head = original.strip_suffix(super::usage())?.trim_end();
+    let (code, rest) = head.split_once(' ').unwrap_or((head, ""));
+    let flag = |text: &str| {
+        let typed = text.split([' ', '=', '(', ':']).next().unwrap_or(text);
+        super::korean_surface::OPTIONS.iter().chain(EXTRA).find(|(_, english)| *english == typed)
+            .map_or(typed, |(korean, _)| *korean).to_owned()
+    };
+    let command = |text: &str| {
+        let typed = text.strip_prefix("command=").unwrap_or(text).split(' ').next().unwrap_or("");
+        super::korean_surface::COMMANDS.iter().chain(COMMANDS).find(|(_, english)| *english == typed)
+            .map_or(typed, |(korean, _)| *korean).to_owned()
+    };
+    let words = match code.trim_end_matches(':') {
+        "E_CLI_OPTION_VALUE_REQUIRED" => format!("`{}` 뒤에 적을 것이 빠졌습니다.", flag(rest)),
+        "E_CLI_OPTION_DUPLICATE" => format!("같은 선택을 두 번 적었습니다: `{}`", flag(rest)),
+        "E_CLI_OPTION_UNKNOWN" => format!("이 명령에는 없는 선택입니다: `{}`", flag(rest)),
+        "E_CLI_OPTION_VALUE_INVALID" => {
+            let (value, reason) = rest.split_once(": ").unwrap_or((rest, ""));
+            let value = value.split_once('=').map_or("", |(_, value)| value);
+            let mut line = format!("`{}` 뒤에 쓸 수 없는 값입니다: `{value}`", flag(rest));
+            if !reason.is_empty() { line.push_str(&format!("\n{reason}")); }
+            line
+        }
+        "E_CLI_SOURCE_REQUIRED" => format!("파일 이름이 빠졌습니다. 예: `ddonilang {} 글.ddn`", command(rest)),
+        "E_SOURCE_PROFILE_REQUIRED" => "파일의 글판을 고르지 못했습니다. `.ddn`이나 `.또니` 파일이 아니면 `--글판 v1-core-v25`를 적으세요.".into(),
+        "E_CLI_POSITIONAL_UNEXPECTED" => {
+            let value = rest.split_once("value=").map_or(rest, |(_, value)| value);
+            format!("이 명령에 더 적을 수 없는 말입니다: `{value}`")
+        }
+        "E_CLI_COMMAND_UNKNOWN" if rest.ends_with(".ddn") || rest.ends_with(".또니") =>
+            format!("명령이 빠졌습니다. 파일을 돌리려면 `ddonilang 실행 {rest}`처럼 적으세요."),
+        "E_CLI_COMMAND_UNKNOWN" => format!("없는 명령입니다: `{rest}`"),
+        _ => return Some(format!("{head}\n쓰는 법 · `ddonilang 도움`")),
+    };
+    Some(format!("{words}\n쓰는 법 · `ddonilang 도움`\n진단 번호 · {}", code.trim_end_matches(':')))
+}
+
+/// 일본어 화면에서 명령을 잘못 적었을 때의 말. 선택과 명령은 일본어 도움말처럼 영어 철자로 적고,
+/// 원래 진단은 도움말을 뺀 첫머리만 뒤에 붙인다.
+fn japanese_command_error(original: &str) -> Option<String> {
+    let head = original.strip_suffix(super::usage())?.trim_end();
+    let (code, rest) = head.split_once(' ').unwrap_or((head, ""));
+    let code = code.trim_end_matches(':');
+    let flag = |text: &str| {
+        let typed = text.split([' ', '=', '(', ':']).next().unwrap_or(text);
+        super::korean_surface::OPTIONS.iter().chain(EXTRA).find(|(korean, _)| *korean == typed)
+            .map_or(typed, |(_, english)| *english).to_owned()
+    };
+    let words = match code {
+        "E_CLI_OPTION_VALUE_REQUIRED" => format!("`{}` のあとに書くものが抜けています。", flag(rest)),
+        "E_CLI_OPTION_DUPLICATE" => format!("同じオプションが二度あります: `{}`", flag(rest)),
+        "E_CLI_OPTION_UNKNOWN" => format!("このコマンドにないオプションです: `{}`", flag(rest)),
+        "E_CLI_OPTION_VALUE_INVALID" => {
+            let value = rest.split_once(": ").map_or(rest, |(value, _)| value);
+            let value = value.split_once('=').map_or("", |(_, value)| value);
+            format!("`{}` には使えない値です: `{value}`", flag(rest))
+        }
+        "E_CLI_SOURCE_REQUIRED" => {
+            let typed = rest.strip_prefix("command=").unwrap_or(rest).split(' ').next().unwrap_or("");
+            let command = super::korean_surface::COMMANDS.iter().chain(COMMANDS)
+                .find(|(korean, _)| *korean == typed).map_or(typed, |(_, english)| *english);
+            format!("ファイル名が抜けています。例: `ddonilang {command} source.ddn`")
+        }
+        "E_SOURCE_PROFILE_REQUIRED" => "ファイルのプロファイルを選べませんでした。`.ddn` か `.또니` のファイルでなければ、`--source-profile v1-core-v25` を付けてください。".into(),
+        "E_CLI_POSITIONAL_UNEXPECTED" => {
+            let value = rest.split_once("value=").map_or(rest, |(_, value)| value);
+            format!("このコマンドには書けない言葉です: `{value}`")
+        }
+        "E_CLI_COMMAND_UNKNOWN" if rest.ends_with(".ddn") || rest.ends_with(".또니") =>
+            format!("コマンドが抜けています。ファイルを動かすには `ddonilang run {rest}` と書いてください。"),
+        "E_CLI_COMMAND_UNKNOWN" => format!("そのようなコマンドはありません: `{rest}`"),
+        _ => "コマンドと指定したオプションを確認してください。".into(),
+    };
+    Some(format!("{words}\n使い方 · `ddonilang help`\n元の診断 · {head}"))
+}
+
+/// 작품머리나 작품의 파일을 찾지 못했을 때 일본어 화면의 말. 모르는 말이면 없음.
+pub(super) fn japanese_file_words(message: &str) -> Option<String> {
+    let name = |pattern: &str| capture(pattern, message);
+    if let Some(name) = name(r"작품머리 파일을 찾지 못했습니다: `([^`]+)`") {
+        return Some(format!("作品の見出しのファイルが見つかりません: `{name}`。ファイル名と、今いるフォルダーを確かめてください。"));
+    }
+    if let Some(name) = name(r"파일을 찾지 못했습니다: `([^`]+)`[.] 작품머리에 적은 이름") {
+        return Some(format!("ファイルが見つかりません: `{name}`。作品の見出しに書いた名前と、フォルダーの中のファイル名が同じか確かめてください。"));
+    }
+    if let Some(name) = name(r"`드러냄`에 적은 `([^`]+)`을\(를\) 이 모듬에서 찾지") {
+        return Some(format!("`드러냄` に書いた `{name}` が、このモジュールに見つかりません。つづりと、このモジュールのファイルでその名前を作ったかを確かめてください。"));
+    }
+    if let Some(name) = name(r"`쓰임`에 적은 모듬 `([^`]+)`을\(를\) 찾지") {
+        return Some(format!("`쓰임` に書いたモジュール `{name}` が見つかりません。作品の見出しの `모듬` にあるか、名前が同じかを確かめてください。"));
+    }
+    name(r"`([^`]+)`: 폴더입니다[.] 폴더 안의 작품머리")
+        .map(|name| format!("`{name}` はフォルダーです。中にある作品の見出しのファイルまで書いてください。"))
+}
+
+/// `쓰임`이 든 글을 `실행`으로 돌렸을 때의 말. `실행`은 파일 하나만 읽는다.
+pub(super) fn import_needs_project_words(language: Language, source: &str, path: &str) -> Option<String> {
+    let mut rest = source;
+    loop {
+        rest = rest.trim_start();
+        if !(rest.starts_with("//") || rest.starts_with('#')) { break; }
+        rest = rest.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    regex::Regex::new(r"^\([^()]*\)\s*(?:쓰임|使用)\s*\.").ok()?.find(rest)?;
+    let line = source[..source.len() - rest.len()].matches('\n').count() + 1;
+    let name = file_name(path);
+    if language == Language::Ja {
+        return Some(format!("`使用`（쓰임）は作品として動かすときだけ使えます。`run` はファイルを一つだけ読むので、ほかのファイルの名前は見つかりません。\n\
+直し方 · このファイルを書いた作品の見出しを動かしてください。例: `ddonilang project-run 作品の見出し.ddn`\n\
+場所 · {name} · {line}行"));
+    }
+    Some(format!("`쓰임`은 작품으로 돌릴 때만 씁니다. `실행`은 파일 하나만 읽어서 다른 파일의 이름을 찾지 못합니다.\n\
+고침 제안 · 이 파일을 모듬에 적은 작품머리로 돌리세요. 예: `ddonilang 작품실행 작품머리.ddn`\n\
+어디 · {name} · {line}줄"))
+}
+
 /// Only structured producer fields select a resource. No parsing of the
 /// original message/JSON and no executable or saved-state authority.
+pub(super) fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Only project diagnostic locations at the output boundary. The captured
+/// source identity, lookup path and byte ranges remain available to the producer.
+pub(super) fn summary_text(text: &str) -> String {
+    fn shorten(value: &mut serde_json::Value, field: &str) -> bool {
+        let Some(path) = value.get(field).and_then(|item| item.as_str()) else { return false };
+        // Project-relative paths are identifiers. Only shorten disk locations.
+        if !Path::new(path).is_absolute() && !path.starts_with('/') && !path.starts_with('\\')
+            && !path.as_bytes().get(1).is_some_and(|byte| *byte == b':') {
+            return false;
+        }
+        let name = file_name(path);
+        if name == path { return false; }
+        let name = name.to_owned();
+        if let Some(message) = value.get("message").and_then(|item| item.as_str()) {
+            value["message"] = message.replace(path, &name).into();
+        }
+        value[field] = name.into();
+        true
+    }
+    let (prefix, body) = match text.split_once("\n{") {
+        Some((prefix, _)) if !text.trim_start().starts_with('{') => (prefix, &text[prefix.len()+1..]),
+        _ => ("", text),
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(body) else { return text.into() };
+    let mut changed = false;
+    if value.get("schema").and_then(|v| v.as_str()) == Some("ddn.source_analysis_snapshot.candidate.v1") {
+        if let Some(diagnostics) = value.get_mut("diagnostics").and_then(|v| v.as_array_mut()) {
+            for diagnostic in diagnostics {
+                changed |= shorten(diagnostic, "path");
+            }
+        }
+    } else if value.get("code").is_some() && value.get("message").is_some() {
+        let mut item = &mut value;
+        loop {
+            for field in ["source_path", "path", "source_ref"] {
+                changed |= shorten(item, field);
+            }
+            let Some(cause) = item.get_mut("cause").filter(|cause| cause.is_object()) else { break };
+            item = cause;
+        }
+    }
+    if !changed { return text.into(); }
+    let mut result = if body.trim_end().contains('\n') { serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()) } else { value.to_string() };
+    if text.ends_with('\n') { result.push('\n'); }
+    if prefix.is_empty() { result } else { format!("{prefix}\n{result}") }
+}
+
 pub(super) fn analysis_guidance(language: Language, terminal: bool,
     snapshot: &ddonirang_tool::source_analysis::SourceAnalysisSnapshot) -> Option<String> {
     if !terminal || snapshot.outcome != "REJECTED" { return None; }
@@ -190,8 +374,13 @@ pub(super) fn analysis_guidance(language: Language, terminal: bool,
                         words=words.replacen("이 자리\n",&format!("앞 원문\n{prefix}\n이 자리\n"),1);
                     }
                 }
-                let location = span.map_or_else(String::new, |span|
-                    format!("\n어디 · {} · UTF-8 바이트 {}..{}", d.path, span.start, span.end));
+                if d.message.contains("이 식에 어떤 씨의 값을 써야 하는지") && d.message.contains("미공급") {
+                    words.push_str("\n먼저 볼 곳 · 이 셈에 쓴 이름을 만든 앞의 줄입니다. 이 셈부터 아래를 빼고 돌리면 그 줄의 까닭이 나올 수 있습니다.");
+                }
+                let name = file_name(&d.path);
+                let location = span.and_then(|span| source.as_deref()?.get(..span.start))
+                    .map(|prefix| format!("\n어디 · {name} · {}줄", prefix.bytes().filter(|byte| *byte == b'\n').count() + 1))
+                    .unwrap_or_else(|| format!("\n어디 · {name}"));
                 lines.push(format!("{words}{location}\n진단 번호 · {}",d.code));
             }
         }
@@ -229,7 +418,7 @@ pub(super) fn error_text_with_diagnostic(language: Language, terminal: bool, ori
     };
     let location = match diagnostic.span {
         Some((start, end)) if !diagnostic.source_path.is_empty() =>
-            format!("（{}、開始位置 {start}、UTF-8バイト範囲 {start}..{end}）", diagnostic.source_path),
+            format!("（{}、開始位置 {start}、UTF-8バイト範囲 {start}..{end}）", file_name(&diagnostic.source_path)),
         _ => String::new(),
     };
     format!("{}: {reason}{location}\n{original}", diagnostic.code)
@@ -246,7 +435,7 @@ pub(super) fn runtime_summary_error_text_ja(original: &str) -> String {
         let location = diagnostic.get("source_span").and_then(|span| {
             let start = span.get("start")?.as_u64()?;
             let end = span.get("end")?.as_u64()?;
-            let path = diagnostic.get("source_path")?.as_str()?;
+            let path = file_name(diagnostic.get("source_path")?.as_str()?);
             (start <= end && !path.is_empty()).then(|| format!("（{path}、開始位置 {start}、UTF-8バイト範囲 {start}..{end}）"))
         }).unwrap_or_default();
         Some(format!("{code}: {reason}{location}\n{original}"))
@@ -367,6 +556,68 @@ mod tests {
         let shown = error_text(Language::Ko, true, ErrorPhase::Operation, original);
         assert!(shown.starts_with("수치가 필요합니다"));
         assert_eq!(error_text(Language::Ko, false, ErrorPhase::Operation, original), original);
+    }
+
+    #[test]
+    fn command_mistakes_are_said_in_korean_only_on_a_terminal() {
+        let usage = crate::usage();
+        for (head, first) in [
+            ("E_CLI_OPTION_VALUE_REQUIRED --summary-json", "`--요약파일` 뒤에 적을 것이 빠졌습니다."),
+            ("E_CLI_OPTION_VALUE_REQUIRED --마디수(--madi): 값이 필요합니다", "`--마디수` 뒤에 적을 것이 빠졌습니다."),
+            ("E_CLI_OPTION_UNKNOWN --없는것", "이 명령에는 없는 선택입니다: `--없는것`"),
+            ("E_CLI_OPTION_VALUE_INVALID --마디수(--madi)=0: 양의 정수를 지정하세요", "`--마디수` 뒤에 쓸 수 없는 값입니다: `0`"),
+            ("E_CLI_SOURCE_REQUIRED command=run", "파일 이름이 빠졌습니다. 예: `ddonilang 실행 글.ddn`"),
+            ("E_CLI_COMMAND_UNKNOWN 셋.ddn", "명령이 빠졌습니다. 파일을 돌리려면 `ddonilang 실행 셋.ddn`처럼 적으세요."),
+        ] {
+            let original = format!("{head}\n{usage}");
+            let shown = error_text(Language::Ko, true, ErrorPhase::Command, &original);
+            assert_eq!(shown.lines().next(), Some(first));
+            assert!(shown.contains(head.split(' ').next().unwrap()) && !shown.contains(usage));
+            assert_eq!(error_text(Language::Ko, false, ErrorPhase::Command, &original), original);
+        }
+    }
+
+    #[test]
+    fn command_mistakes_are_said_in_japanese_only_on_a_terminal() {
+        let usage = crate::usage();
+        for (head, first) in [
+            ("E_CLI_OPTION_VALUE_REQUIRED --summary-json", "`--summary-json` のあとに書くものが抜けています。"),
+            ("E_CLI_OPTION_VALUE_REQUIRED --마디수(--madi): 값이 필요합니다", "`--madi` のあとに書くものが抜けています。"),
+            ("E_CLI_OPTION_VALUE_INVALID --마디수(--madi)=0: 양의 정수를 지정하세요", "`--madi` には使えない値です: `0`"),
+            ("E_CLI_SOURCE_REQUIRED command=run", "ファイル名が抜けています。例: `ddonilang run source.ddn`"),
+            ("E_CLI_COMMAND_UNKNOWN 셋.ddn", "コマンドが抜けています。ファイルを動かすには `ddonilang run 셋.ddn` と書いてください。"),
+        ] {
+            let original = format!("{head}\n{usage}");
+            let shown = error_text(Language::Ja, true, ErrorPhase::Command, &original);
+            assert_eq!(shown.lines().next(), Some(first));
+            assert!(shown.ends_with(head) && !shown.contains(usage));
+            assert_eq!(error_text(Language::Ja, false, ErrorPhase::Command, &original), original);
+        }
+    }
+
+    #[test]
+    fn missing_project_files_are_said_in_japanese_with_the_original_kept() {
+        for (original, first) in [
+            ("파일을 찾지 못했습니다: `지값.ddn`. 작품머리에 적은 이름과 폴더 안의 파일 이름이 같은지 확인해 주세요", "ファイルが見つかりません: `지값.ddn`。"),
+            ("작품머리 파일을 찾지 못했습니다: `없는머리.ddn`. 파일 이름과 지금 있는 폴더를 확인해 주세요", "作品の見出しのファイルが見つかりません: `없는머리.ddn`。"),
+            ("`장사`: 폴더입니다. 폴더 안의 작품머리 파일까지 적어 주세요. 예: `장사/작품머리.ddn`", "`장사` はフォルダーです。"),
+        ] {
+            let shown = error_text(Language::Ja, true, ErrorPhase::Operation, original);
+            assert!(shown.starts_with(first) && shown.ends_with(original));
+        }
+        assert!(japanese_file_words("E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN: `드러냄`에 적은 `넣기`을(를) 이 모듬에서 찾지 못했습니다. 이름이").unwrap().contains("`넣기`"));
+        assert!(japanese_file_words("E_PARSE 학습.ddn:2:9").is_none());
+    }
+
+    #[test]
+    fn import_words_need_a_real_leading_import() {
+        let shown = import_needs_project_words(Language::Ko, "#이름: 앱\n// 가져옴\n(지갑=지갑) 쓰임.\n", "장사/앱.ddn").unwrap();
+        assert!(shown.contains("작품실행") && shown.ends_with("어디 · 앱.ddn · 3줄"));
+        for source in ["합 := 1.", "// (지갑=지갑) 쓰임.\n합 := 1.", "(\"쓰임.\") 보여주기."] {
+            assert!(import_needs_project_words(Language::Ko, source, "앱.ddn").is_none());
+        }
+        let shown = import_needs_project_words(Language::Ja, "(지갑=지갑) 쓰임.\n", "앱.ddn").unwrap();
+        assert!(shown.contains("project-run") && shown.ends_with("場所 · 앱.ddn · 1行"));
     }
 
     #[test]

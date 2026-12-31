@@ -60,14 +60,27 @@ pub(super) fn bind_declared_exact_number(value: Value, kind: &ddonirang_lang::Ty
     use ddonirang_core::exact_number::RuntimeExactNumber;
     use ddonirang_core::exact_statistics::ExactNumber;
     let ratio = match &value {
+        Value::Formula(formula) => return Err(EvalError::ExactNumeric {
+            code: "E_TYPE_MISMATCH", message: formula.degree_trig_advice()
+                .unwrap_or_else(|| "정확수에는 바른수, 나눔수, 정확수가 필요합니다".into()),
+        }),
         Value::ExactNumber(_) | Value::None => return Ok(value),
         Value::Integer(value) => value.ratio().clone(),
         Value::Rational(value) => value.ratio().clone(),
         Value::Fixed64(value) if value.frac_part() == 0 => BigRational::from_integer(BigInt::from(value.int_part())),
         _ => return Err(EvalError::ExactNumeric { code: "E_TYPE_MISMATCH", message: "정확수에는 바른수, 나눔수, 정확수가 필요합니다".into() }),
     };
-    let exact = RuntimeExactNumber::from_number(ExactNumber::from_rational(ratio), 64 * 1024 * 1024)
+    // A rational leaf can be widened before it reaches a resource, e.g.
+    // when a sibling in the same list is a root. Keep its own display intent.
+    let decimal = matches!(&value, Value::Rational(number)
+        if number.display_intent() == ddonirang_core::saved_rational::ExactDisplayIntent::Decimal);
+    let mut exact = RuntimeExactNumber::from_number(ExactNumber::from_rational(ratio), 64 * 1024 * 1024)
         .map_err(|_| EvalError::ExactNumeric { code: "E_EXACT_NUMBER_RESOURCE_LIMIT", message: "정확수 표현에 필요한 자원 한도를 넘었습니다".into() })?;
+    if decimal {
+        if let RuntimeExactNumber::Stored(saved) = &mut exact {
+            std::sync::Arc::make_mut(saved).mark_decimal_display();
+        }
+    }
     Ok(Value::ExactNumber(std::sync::Arc::new(exact)))
 }
 
@@ -897,6 +910,12 @@ impl ExactNumeric {
 enum ExactClass { Integer, Rational, Unit, Binary64 }
 
 impl ExactClass {
+    /// 바른수 and 나눔수 are both exact, so one may be picked beside the other.
+    fn selectable_with(self, other: Self) -> bool {
+        let fraction = |class: Self| matches!(class, Self::Integer | Self::Rational);
+        self == other || fraction(self) && fraction(other)
+    }
+
     /// The same admission as ordinary arithmetic: 셈수 joins only 셈수 and 바른수.
     fn joined(self, other: Self) -> Result<Self, EvalError> {
         use ExactClass::*;
@@ -997,18 +1016,14 @@ impl EvalContext<'_> {
             };
             return Ok(Some(args[selected].clone()));
         }
-        let has_large_integer = args.iter().any(|value| matches!(value, Value::Integer(_)));
         let has_new_carrier = args.iter().any(|value| matches!(value,
             Value::Integer(_) | Value::Rational(_) | Value::ExactUnit(_) | Value::Binary64(_)));
         if !has_new_carrier { return Ok(None); }
-        let same_family = if has_large_integer {
-            args.iter().all(|value| matches!(value, Value::Integer(_))
+        // 바른수 and 나눔수 compare exactly. The selected value keeps its own kind.
+        let same_family = args.iter().all(|value| matches!(value, Value::Integer(_) | Value::Rational(_))
                 || matches!(value, Value::Fixed64(number) if number.frac_part() == 0))
-        } else {
-            args.iter().all(|value| matches!((&args[0], value),
-                (Value::Rational(_), Value::Rational(_)) | (Value::ExactUnit(_), Value::ExactUnit(_))
-                | (Value::Binary64(_), Value::Binary64(_))))
-        };
+            || args.iter().all(|value| matches!((&args[0], value),
+                (Value::ExactUnit(_), Value::ExactUnit(_)) | (Value::Binary64(_), Value::Binary64(_))));
         if !same_family {
             return Err(EvalError::Lifecycle { code: "E_TYPE_MISMATCH",
                 message: "비교할 값은 같은 수의 씨로 맞춰 주세요. 필요한 경우 셈수로 또는 나눔수로를 명시하세요.".into() });
@@ -1209,7 +1224,7 @@ impl EvalContext<'_> {
         if !has_new_numeric_carrier(args) { return Ok(None); }
         let operands = args.iter().map(ExactOperand::read).collect::<Result<Vec<_>, _>>()?;
         let [start, end, t, threshold] = operands.as_slice() else { return Ok(None); };
-        if start.class != end.class { return Err(numeric_type_mix()); }
+        if !start.class.selectable_with(end.class) { return Err(numeric_type_mix()); }
         ExactClass::join(&operands[2..])?;
         if start.dim != end.dim {
             return Err(unit_error(UnitError::DimensionMismatch { left: start.dim, right: end.dim }));
@@ -1235,7 +1250,7 @@ impl EvalContext<'_> {
         }
         if let Some((first, _)) = values.first() {
             for (item, _) in &values[1..] {
-                if item.class != first.class { return Err(numeric_type_mix()); }
+                if !item.class.selectable_with(first.class) { return Err(numeric_type_mix()); }
                 if item.dim != first.dim {
                     return Err(unit_error(UnitError::DimensionMismatch { left: first.dim, right: item.dim }));
                 }
@@ -1251,7 +1266,8 @@ impl EvalContext<'_> {
             None => super::numeric_analysis::PercentileMode::Linear,
         };
         let Some((first, _)) = values.first() else { return Ok(Some(Value::None)); };
-        let (element_class, dim) = (first.class, first.dim);
+        let dim = first.dim;
+        let element_class = values.iter().try_fold(first.class, |class, (item, _)| class.joined(item.class))?;
         super::builtin_calls::sort_metered(&mut values, |a, b| Ok(a.0.value.cmp(&b.0.value)), |a, b| {
             let mut meter = self.work_cost.borrow_mut();
             meter.charge_element_visits(1)?;
@@ -1314,21 +1330,26 @@ impl EvalContext<'_> {
 
     pub(super) fn apply_exact_number_suffix(&self, value: &ddonirang_core::exact_number::RuntimeExactNumber, symbol: &str) -> Result<Value, EvalError> {
         use ddonirang_core::{exact_number::RuntimeExactNumber, exact_unit::ExactUnitValue};
-        let spec = ddonirang_core::units::unit_spec_from_symbol(symbol)
-            .ok_or_else(|| EvalError::from(format!("단위 '{symbol}'를 알 수 없습니다")))?;
+        let (dim, scale, offset) = if let Some(spec) = ddonirang_core::units::unit_spec_from_symbol(symbol) {
+            let offset = ExactUnitValue::canonical_magnitude(&BigRational::zero(), spec);
+            let scale = ExactUnitValue::canonical_magnitude(&BigRational::from_integer(1.into()), spec) - &offset;
+            (spec.dim, scale, offset)
+        } else {
+            let (dim, scale) = ddonirang_core::units::linear_unit_expression(symbol)
+                .ok_or_else(|| EvalError::from(format!("단위 '{symbol}'를 알 수 없습니다")))?;
+            (dim, scale, BigRational::zero())
+        };
         if !value.dim().is_dimensionless() {
-            if value.dim() != spec.dim { return Err(EvalError::UnitMismatch { left: value.dim(), right: spec.dim, legacy_span: None }); }
+            if value.dim() != dim { return Err(EvalError::UnitMismatch { left: value.dim(), right: dim, legacy_span: None }); }
             return Ok(Value::ExactNumber(std::sync::Arc::new(value.clone())));
         }
-        let offset = ExactUnitValue::canonical_magnitude(&BigRational::zero(), spec);
-        let scale = ExactUnitValue::canonical_magnitude(&BigRational::from_integer(1.into()), spec) - &offset;
         let charge = |before: &[&BigInt], after: &[&BigInt]| self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after);
         let number = value.number().scale(&scale, charge).and_then(|number| number.add_rational(&offset, charge))
             .map_err(|error| match error {
                 ddonirang_core::exact_statistics::StatisticsError::Resource(error) => EvalError::from(error),
                 _ => EvalError::ExactNumeric { code: "E_EXACT_OPERATION_UNDECIDABLE", message: "이 정확식의 단위 변환을 현재 규칙으로 결정할 수 없습니다".into() },
             })?;
-        let quantity = RuntimeExactNumber::from_quantity(number, spec.dim, 64 * 1024 * 1024)
+        let quantity = RuntimeExactNumber::from_quantity(number, dim, 64 * 1024 * 1024)
             .map_err(|_| EvalError::ExactNumeric { code: "E_EXACT_NUMBER_RESOURCE_LIMIT", message: "정확수 표현에 필요한 자원 한도를 넘었습니다".into() })?;
         Ok(Value::ExactNumber(std::sync::Arc::new(quantity)))
     }
@@ -1421,6 +1442,15 @@ impl EvalContext<'_> {
         use ddonirang_core::binary64::Binary64Value;
         use ddonirang_core::exact_unit::ExactUnitValue;
         let (ratio, dim) = match source {
+            Value::Formula(formula) if to_binary64 => {
+                if formula.is_degree() {
+                    return Err("도 단위의 값은 바로 셈수로 바꿀 수 없습니다. 각도를 라디안으로 바꾼 뒤 셈수로를 쓰세요.".to_owned().into());
+                }
+                if let Some(advice) = formula.degree_trig_advice() {
+                    return Err(advice.into());
+                }
+                return Err("변환할 수 크기 또는 수의 씨가 맞지 않습니다".to_owned().into());
+            }
             Value::ExactNumber(value) if to_binary64 => {
                 let bits = value.number().nearest_binary64_bits(|before, after|
                     self.work_cost.borrow_mut().charge_bigint_rational_primitive(before, after))
@@ -1551,6 +1581,17 @@ impl EvalContext<'_> {
     }
 }
 
+// Infix operations only read operands. Keep the existing conversion and errors
+// for legacy carriers, but borrow the canonical ratios already held by values.
+fn infix_ratio(value: &Value) -> Result<Option<std::borrow::Cow<'_, BigRational>>, EvalError> {
+    use std::borrow::Cow;
+    match value {
+        Value::Integer(number) => Ok(Some(Cow::Borrowed(number.ratio()))),
+        Value::Rational(number) => Ok(Some(Cow::Borrowed(number.ratio()))),
+        _ => Ok(exact_numeric_from_value(value)?.map(|exact| Cow::Owned(exact.value))),
+    }
+}
+
 pub(super) fn eval_exact_numeric_infix(
     op: &str,
     left: &Value,
@@ -1563,15 +1604,15 @@ pub(super) fn eval_exact_numeric_infix(
     let right_kind = numeric_pack_kind(right);
     let both_factor =
         left_kind == Some(NUMERIC_KIND_FACTOR) && right_kind == Some(NUMERIC_KIND_FACTOR);
-    let Some(left_exact) = exact_numeric_from_value(left)? else {
+    let Some(left_exact) = infix_ratio(left)? else {
         return Ok(None);
     };
-    let Some(right_exact) = exact_numeric_from_value(right)? else {
+    let Some(right_exact) = infix_ratio(right)? else {
         return Ok(None);
     };
 
     use ddonirang_numeric::{exact_binary_ratio, ExactBinaryError};
-    let Some(value) = exact_binary_ratio(op, &left_exact.value, &right_exact.value)
+    let Some(value) = exact_binary_ratio(op, left_exact.as_ref(), right_exact.as_ref())
         .map_err(|error| match error {
             ExactBinaryError::DivisionByZero => unit_error(UnitError::DivisionByZero),
             ExactBinaryError::IntegerOperandsRequired => {
@@ -1631,13 +1672,13 @@ pub(super) fn eval_exact_numeric_compare_infix(
     if !is_exact_numeric_family_value(left) && !is_exact_numeric_family_value(right) {
         return Ok(None);
     }
-    let Some(left_exact) = exact_numeric_from_value(left)? else {
+    let Some(left_exact) = infix_ratio(left)? else {
         return Ok(None);
     };
-    let Some(right_exact) = exact_numeric_from_value(right)? else {
+    let Some(right_exact) = infix_ratio(right)? else {
         return Ok(None);
     };
-    let ord = exact_cmp(&left_exact, &right_exact);
+    let ord = left_exact.as_ref().cmp(right_exact.as_ref());
     let out = match op {
         "==" => ord == std::cmp::Ordering::Equal,
         "!=" => ord != std::cmp::Ordering::Equal,

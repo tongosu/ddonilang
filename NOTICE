@@ -5,4 +5,10 @@
 프로젝트 소스·문서의 적용 범위는 LICENSE_SCOPE.md를 따릅니다.
 기존 개별 저작자·제삼자 고지·dual-license 선언은 그대로 유지합니다.
 이 문서는 교육자료·자산·fixture의 미확인 원저작자를 프로젝트 소유로 바꾸지 않습니다.
-제삼자 고지와 원문: publish/releases/rc1/THIRD_PARTY_NOTICES.md
+또니랑 v1.11.0 · https://github.com/tongosu/ddonilang/tree/v1.11.0
+
+v1.11에서는 교재와 예제, 화면 안내와 번역, 실행 도구를 갱신했습니다.
+이용 조건 전문은 LICENSES/Apache-2.0.txt와 LICENSES/CC-BY-4.0.txt에 있습니다.
+각 자료의 저작자 표시와 개별 고지를 함께 읽어 주세요.
+소스와 Windows 묶음의 제삼자 허락 원문은 묶음 최상위 publish/releases/rc1/THIRD_PARTY_LICENSES/에 있습니다.
+가지의 고지는 화면 폴더 아래 ui/workbench/gaji/NOTICE.txt에 있습니다.

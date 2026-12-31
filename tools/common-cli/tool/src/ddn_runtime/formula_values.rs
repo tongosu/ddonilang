@@ -1783,10 +1783,111 @@ pub(super) fn eval_formula_expr(
     eval_formula_expr_with_range(expr, env, false)
 }
 
+// Only bounded scalar arithmetic with a root has a proof here. Other
+// formula families retain their existing carriers and range checks.
+pub(super) fn publish_formula_root(
+    parsed: &ParsedFormula, env: &BTreeMap<String, Value>,
+) -> Result<Option<Value>, EvalError> {
+    let mut pending = vec![&parsed.expr];
+    let mut root = false;
+    let mut binary_root = true;
+    for _ in 0..64 {
+        let Some(expr) = pending.pop() else { break };
+        match expr {
+            FormulaExpr::ExactNumber { text, value, .. } if text.len() <= 32 => {
+                if !value.is_zero() && Fixed64::parse_decimal(text) == Some(Fixed64::ZERO) {
+                    return Err(EvalError::FormulaValueTooSmall);
+                }
+            }
+            FormulaExpr::Var(_) => {}
+            FormulaExpr::Unary { op: FormulaOp::Add | FormulaOp::Sub, expr } => pending.push(expr),
+            FormulaExpr::Binary { op: FormulaOp::Mod, left, right } => {
+                binary_root = false;
+                pending.extend([&**left, &**right]);
+            }
+            FormulaExpr::Binary { op: FormulaOp::Add | FormulaOp::Sub | FormulaOp::Mul | FormulaOp::Div, left, right } =>
+                pending.extend([&**left, &**right]),
+            FormulaExpr::Func { name, args } if name == "sqrt" && args.len() == 1 => {
+                root = true;
+                pending.push(&args[0]);
+            }
+            FormulaExpr::Func { name, args } if name == "mod" && args.len() == 2 => {
+                binary_root = false;
+                pending.extend(args.iter());
+            }
+            _ => { root = false; break; }
+        }
+    }
+    let eligible = root && pending.is_empty() && env.values().all(|v|
+        matches!(v, Value::Fixed64(n) if n.frac_part()==0) || matches!(v, Value::Integer(_) | Value::Rational(_)));
+    if eligible {
+        if let Some(exact) = bounded_exact_result(parsed, env, true)? {
+            if let Some(raw) = ddonirang_numeric::round_scaled_ratio_to_i64(&exact, Fixed64::ONE_RAW as u64) {
+                let fixed = Fixed64::from_raw_i64(raw);
+                if super::numeric_values::ExactNumeric::from_fixed64(fixed).value == exact {
+                    return Ok(Some(Value::Fixed64(fixed)));
+                }
+            }
+            return Ok(Some(super::make_rational_pack_from_big_rational(&exact)));
+        }
+    }
+    if eligible && binary_root {
+        let mut inputs = BTreeMap::new();
+        for (name, value) in env {
+            let exact = exact_numeric_from_value(value)?
+                .ok_or_else(|| EvalError::from("수식의 정확한 입력값이 필요합니다".to_string()))?;
+            let carrier = ddonirang_core::binary64::Binary64Value::from_exact(&exact.value, UnitDim::NONE)
+                .map_err(EvalError::Binary64Conversion)?;
+            inputs.insert(name.clone(), Value::Binary64(carrier));
+        }
+        return eval_formula_binary64(parsed, &inputs).map(Some);
+    }
+    Ok(None)
+}
+
+pub(super) fn publish_formula_result(
+    parsed: &ParsedFormula, env: &BTreeMap<String, Value>,
+) -> Result<Value, EvalError> {
+    if let Some(value) = publish_formula_root(parsed, env)? {
+        return Ok(value);
+    }
+    let result = eval_formula_fixed64_call(parsed, env)?;
+    Ok(super::numeric_analysis::unit_value_to_value(result))
+}
+
 pub(super) fn eval_formula_fixed64_call(
     parsed: &ParsedFormula,
     env: &BTreeMap<String, Value>,
 ) -> Result<UnitValue, EvalError> {
+    // Only short, unitless arithmetic with a proven rational square root.
+    let mut pending = vec![&parsed.expr];
+    let mut root = false;
+    for _ in 0..64 {
+        let Some(expr) = pending.pop() else { break };
+        match expr {
+            FormulaExpr::ExactNumber { text, .. } if text.len() <= 32 => {}
+            FormulaExpr::Var(_) => {}
+            FormulaExpr::Unary { op: FormulaOp::Add | FormulaOp::Sub, expr } => pending.push(expr),
+            FormulaExpr::Binary { op: FormulaOp::Add | FormulaOp::Sub | FormulaOp::Mul | FormulaOp::Div | FormulaOp::Mod, left, right } =>
+                pending.extend([&**left, &**right]),
+            FormulaExpr::Func { name, args } if name == "sqrt" && args.len() == 1 => {
+                root = true;
+                pending.push(&args[0]);
+            }
+            FormulaExpr::Func { name, args } if name == "mod" && args.len() == 2 =>
+                pending.extend(args.iter()),
+            _ => { root = false; break; }
+        }
+    }
+    if root && pending.is_empty() {
+        if let Some(exact) = bounded_exact_result(parsed, env, true)? {
+            if let Some(raw) = ddonirang_numeric::round_scaled_ratio_to_i64(&exact, Fixed64::ONE_RAW as u64) {
+                if raw != 0 || exact.is_zero() {
+                    return Ok(UnitValue { value: Fixed64::from_raw_i64(raw), dim: UnitDim::NONE });
+                }
+            }
+        }
+    }
     let result = match eval_formula_expr_with_range(&parsed.expr, env, true) {
         Ok(result) => result,
         Err(error) => {
@@ -1865,20 +1966,30 @@ fn bounded_formula_division_result(parsed: &ParsedFormula, env: &BTreeMap<String
         return None;
     }
 
+    bounded_exact_result(parsed, env, false).ok().flatten()
+}
+
+fn bounded_exact_result(parsed: &ParsedFormula, env: &BTreeMap<String, Value>, check_fixed_range: bool)
+    -> Result<Option<BigRational>, EvalError> {
+    use num_bigint::BigInt;
     let mut exact_env = env.clone();
     let scale = 1i64 << Fixed64::FRAC_BITS;
     for value in exact_env.values_mut() {
         if let Value::Fixed64(number) = value {
             if number.raw_i64() % scale != 0 {
-                return None;
+                return Ok(None);
             }
             let integer = BigRational::from_integer(BigInt::from(number.raw_i64() / scale));
             *value = super::make_rational_pack_from_big_rational(&integer);
         }
     }
 
-    let proof = eval_formula_exact(parsed, &exact_env).ok()?;
-    exact_numeric_from_value(&proof).ok().flatten().map(|exact| exact.value)
+    let proof = match eval_formula_exact_inner(parsed, &exact_env, check_fixed_range) {
+        Ok(value) => value,
+        Err(EvalError::FormulaValueTooSmall) => return Err(EvalError::FormulaValueTooSmall),
+        Err(_) => return Ok(None),
+    };
+    Ok(exact_numeric_from_value(&proof).ok().flatten().map(|exact| exact.value))
 }
 
 fn eval_formula_expr_with_range(
@@ -2601,10 +2712,12 @@ pub(super) fn eval_formula_settled(
     settled: &crate::numeric_constraint_plan::FormulaUse,
 ) -> Result<Value, EvalError> {
     use crate::numeric_constraint_plan::FormulaUse;
-    let approximate = |env: &BTreeMap<String, Value>| eval_formula_fixed64_call(parsed, env);
-    let published = super::numeric_analysis::unit_value_to_value;
+    let approximate = |env: &BTreeMap<String, Value>| publish_formula_result(parsed, env);
     let (integers, widened) = match settled {
         FormulaUse::Approximate { rounded } => {
+            if let Some(value) = publish_formula_root(parsed, env)? {
+                return Ok(value);
+            }
             let mut env = env.clone();
             for (name, value) in &mut env {
                 if let (true, Value::Rational(exact)) = (rounded.contains(name), &*value) {
@@ -2613,13 +2726,13 @@ pub(super) fn eval_formula_settled(
                     *value = Value::Fixed64(Fixed64::from_raw_i64(raw));
                 }
             }
-            return approximate(&env).map(published);
+            return approximate(&env);
         }
         FormulaUse::Exact { integers, widened } => (integers, *widened),
     };
     if expression_arithmetic(&parsed.expr) == FormulaArithmetic::Other
         || !function_exponents(&parsed.expr).is_some_and(|names| names.is_subset(integers)) {
-        return approximate(env).map(published);
+        return approximate(env);
     }
     let mut exact_env = env.clone();
     for (name, value) in &mut exact_env {
@@ -2666,6 +2779,12 @@ pub(super) fn eval_formula_exact(
     parsed: &ParsedFormula,
     env: &BTreeMap<String, Value>,
 ) -> Result<Value, EvalError> {
+    eval_formula_exact_inner(parsed, env, false)
+}
+
+fn eval_formula_exact_inner(
+    parsed: &ParsedFormula, env: &BTreeMap<String, Value>, check_fixed_range: bool,
+) -> Result<Value, EvalError> {
     use num_traits::Zero;
     fn binary(op:&FormulaOp,left:BigRational,right:BigRational)->Result<BigRational,EvalError> {
         match op {
@@ -2679,9 +2798,9 @@ pub(super) fn eval_formula_exact(
             FormulaOp::Mod=>{ let whole=(&left/&right).trunc(); Ok(left-right*whole) }
         }
     }
-    fn visit(expr: &FormulaExpr, env: &BTreeMap<String, Value>,
+    fn visit(expr: &FormulaExpr, env: &BTreeMap<String, Value>, check_fixed_range: bool,
         ) -> Result<BigRational, EvalError> {
-        match expr {
+        let result = match expr {
             FormulaExpr::ExactNumber { value, .. } => Ok(value.clone()),
             FormulaExpr::Number(_) => Err("정확 수식에는 정확한 원문 상수가 필요합니다".to_string().into()),
             FormulaExpr::Var(name) => {
@@ -2695,23 +2814,44 @@ pub(super) fn eval_formula_exact(
                     .ok_or_else(||EvalError::from("정확 수식에는 정확수 입력이 필요합니다".to_string()))
             }
             FormulaExpr::Unary {op,expr} => {
-                let value=visit(expr,env)?;
+                let value=visit(expr,env,check_fixed_range)?;
                 match op {FormulaOp::Sub=>Ok(-value),FormulaOp::Add=>Ok(value),
                     _=>Err("정확 수식에서 지원하지 않는 단항 연산입니다".to_string().into())}
             }
             FormulaExpr::Binary {op,left,right} => {
-                binary(op,visit(left,env)?,visit(right,env)?)
+                binary(op,visit(left,env,check_fixed_range)?,visit(right,env,check_fixed_range)?)
             }
             FormulaExpr::Func {name,args} if exact_function(name).is_some() && args.len()==2 =>
-                binary(exact_function(name).expect("checked"),visit(&args[0],env)?,visit(&args[1],env)?),
+                binary(exact_function(name).expect("checked"),visit(&args[0],env,check_fixed_range)?,visit(&args[1],env,check_fixed_range)?),
             FormulaExpr::Func {name,args} if exact_rounding(name).is_some() && args.len()==1 =>
-                Ok(exact_rounding(name).expect("checked")(&visit(&args[0],env)?)),
+                Ok(exact_rounding(name).expect("checked")(&visit(&args[0],env,check_fixed_range)?)),
             FormulaExpr::Func {name,args} if name=="abs" && args.len()==1 =>
-                Ok(num_traits::Signed::abs(&visit(&args[0],env)?)),
+                Ok(num_traits::Signed::abs(&visit(&args[0],env,check_fixed_range)?)),
+            FormulaExpr::Func {name,args} if name=="sqrt" && args.len()==1 => {
+                let check_input = check_fixed_range && !matches!(&args[0], FormulaExpr::Var(_));
+                let value = visit(&args[0],env,check_input)?;
+                if num_traits::Signed::is_negative(&value) {
+                    return Err("제곱근은 음수가 아닌 수에만 씁니다".to_string().into());
+                }
+                let n = value.numer().sqrt();
+                let d = value.denom().sqrt();
+                if &n * &n != *value.numer() || &d * &d != *value.denom() {
+                    return Err("정확한 제곱근으로 나타낼 수 없습니다".to_string().into());
+                }
+                Ok(BigRational::new(n,d))
+            }
             FormulaExpr::Func {..}=>Err("정확 수식에서 지원하지 않는 함수입니다".to_string().into()),
+        }?;
+        let exact_input_root = matches!(expr, FormulaExpr::Func { name, args }
+            if name == "sqrt" && matches!(args.as_slice(), [FormulaExpr::Var(_)]));
+        if check_fixed_range && !exact_input_root && !result.is_zero()
+            && ddonirang_numeric::round_scaled_ratio_to_i64(&result, Fixed64::ONE_RAW as u64) == Some(0)
+        {
+            return Err(EvalError::FormulaValueTooSmall);
         }
+        Ok(result)
     }
-    let value = visit(&parsed.expr, env)?;
+    let value = visit(&parsed.expr, env, check_fixed_range)?;
     Ok(super::numeric_values::make_rational_with_intent(&value, formula_display_intent(&parsed.expr, env)))
 }
 

@@ -169,8 +169,51 @@ fn recommended_labels(canonical: &str, pins: &[&'static str], given: usize) -> V
         .map(|(_, pin)| pin.trim_end_matches('?')).collect()
 }
 
-/// 받는자리가 둘 이상인 표준 셈씨를 조사로 부르면 거부한다. 표준 셈씨에는 조사가 등록되지
-/// 않아 전에는 조사를 버리고 적은 차례로 넣었다. `(10으로 2를 거듭제곱)`이 100이 되었다.
+// 받는자리 순서와 이름은 기존 표준 등록에서 읽는다. 조사만 같은 차례로 적는다.
+type ParticleSlots = &'static [&'static [&'static str]];
+const BUILTIN_PARTICLES: &[(&str, ParticleSlots)] = &[
+    (builtin::POWI, &[&["을", "를"], &["으로", "로"]]),
+];
+
+pub(crate) fn bind_builtin_particles(
+    name: &str,
+    written: &str,
+    args: &mut [crate::ast::ArgBinding],
+) -> bool {
+    let Some((_, slots)) = BUILTIN_PARTICLES.iter().find(|(key, _)| {
+        *key == written && *key == canonicalize_stdlib_alias(name)
+    }) else { return false };
+    if args.len() != slots.len() || args.iter().any(|arg| arg.resolved_pin.is_some()) {
+        return false;
+    }
+    let Some(pins) = fixed_named_builtin_pins(name, args) else { return false };
+    if pins.len() != slots.len() {
+        return false;
+    }
+
+    // 모두 맞을 때만 바꾼다. 중복·누락은 원래 조사 위치에서 진단한다.
+    let mut assigned = vec![false; slots.len()];
+    let mut bindings = Vec::with_capacity(args.len());
+    for arg in args.iter() {
+        let Some(particle) = arg.josa.as_deref() else { return false };
+        let Some(index) = slots.iter().position(|slot| slot.contains(&particle)) else {
+            return false;
+        };
+        if assigned[index] {
+            return false;
+        }
+        assigned[index] = true;
+        bindings.push(pins[index]);
+    }
+    for (arg, pin) in args.iter_mut().zip(bindings) {
+        arg.resolved_pin = Some(pin.to_owned());
+        arg.josa = None;
+        arg.binding_reason = crate::ast::BindingReason::UserFixed;
+    }
+    true
+}
+
+/// 조사가 등록되지 않은 여러 자리 표준 셈씨는 거부한다.
 /// 조사를 스스로 읽는 `제이슨.읽기`는 그대로 둔다. `범위짓기`는 파서가 따로 읽어 여기 오지 않는다.
 pub(crate) fn unregistered_particle(name: &str, written: &str, args: &[crate::ast::ArgBinding]) -> Option<(usize, String)> {
     let index = args.iter().position(|arg| arg.josa.is_some())?;
@@ -1240,6 +1283,13 @@ pub fn grid_game_playable_function_sigs() -> Vec<FunctionSig> {
     ]
 }
 
+pub fn list_extrema_function_sigs() -> Vec<FunctionSig> {
+    vec![
+        FunctionSig { name: builtin::MIN, params: &["차림"], ret: "수" },
+        FunctionSig { name: builtin::MAX, params: &["차림"], ret: "수" },
+    ]
+}
+
 pub fn scalar_math_function_sigs() -> Vec<FunctionSig> {
     vec![
         FunctionSig { name: builtin::ABS, params: &["수"], ret: "수" },
@@ -1897,7 +1947,8 @@ pub fn logical_input_function_sigs() -> Vec<FunctionSig> {
     vec![FunctionSig { name: builtin::입력사상_사건들, params: &[], ret: "(묶음)차림" },
         // A3-P4 PROVISIONAL explicit source-owned logical delivery bridge.
         FunctionSig {name:builtin::입력사상_알림결속,params:&["채널","알림씨","받는이"],ret:"없음"},
-        FunctionSig {name:builtin::조작단계,params:&["순서"],ret:"글"}]
+        FunctionSig {name:builtin::조작단계,params:&["순서"],ret:"글"},
+        FunctionSig { name: builtin::누른키들, params: &[], ret: "(글)차림" }]
 }
 
 pub fn minimal_stdlib_sigs() -> Vec<FunctionSig> {
@@ -1922,6 +1973,7 @@ pub fn minimal_stdlib_sigs() -> Vec<FunctionSig> {
     out.extend(grid_game_playable_function_sigs());
     out.extend(math_function_sigs());
     out.extend(t24_statistics_function_sigs());
+    out.extend(list_extrema_function_sigs());
     out.extend(scalar_math_function_sigs());
     out.extend(pack_function_sigs());
     out.extend(transform_function_sigs());

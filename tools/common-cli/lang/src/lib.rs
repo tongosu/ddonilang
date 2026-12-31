@@ -181,6 +181,16 @@ pub fn parse_v25(source: &str, file_path: &str) -> Result<CanonProgram, ParseErr
     parse_v25_with_mode(source, file_path, ParseMode::Strict)
 }
 
+/// For locating comparison sentences in help examples only. Execution uses strict parsing.
+pub fn parse_v25_help_example(source: &str, file_path: &str, start: usize) -> Result<CanonProgram, ParseError> {
+    let tokens = Lexer::with_korean_source_header(source)
+        .and_then(|(mut lexer, _)| lexer.tokenize())
+        .map_err(|error| lex_error_to_parse_error(source, error))?;
+    let mut parser = Parser::new_v25_with_mode(tokens, ParseMode::Strict);
+    parser.help_example_start = Some(start);
+    parser.parse_program(source.to_string(), file_path.to_string())
+}
+
 pub fn parse_v25_with_mode(
     source: &str,
     file_path: &str,
@@ -1401,13 +1411,13 @@ mod integration_tests {
     #[test]
     fn standard_calls_refuse_unregistered_particles() {
         let parse = |source: &str| crate::parse_v25_with_mode(source, "조사.ddn", crate::ParseMode::Strict);
-        for source in ["(10으로 2를 거듭제곱) 보여주기.", "(2를 10으로 거듭제곱) 보여주기.",
+        for source in ["(10으로 2로 거듭제곱) 보여주기.", "(2로 10을 거듭제곱) 보여주기.",
             "(\",\"로 \"a,b\"를 자르기) 보여주기.", "(\"장터\"를 \"여울장터\"에서 포함하나) 보여주기."] {
             let error = parse(source).unwrap_err();
             assert!(error.message.starts_with("E_CALL_PARTICLE_UNREGISTERED"), "{source}: {}", error.message);
         }
         for (source, form) in [
-            ("(10으로 2를 거듭제곱) 보여주기.", "`(밑=값, 지수=값) 거듭제곱`"),
+            ("(10으로 2로 거듭제곱) 보여주기.", "`(밑=값, 지수=값) 거듭제곱`"),
             ("(\"여울장터\"에서 \"장터\"를 포함하나) 보여주기.", "`(글=값, 조각=값) 포함하나`"),
             ("(\"가\"에 \"나\"를 합치기) 보여주기.", "`(앞=값, 뒤=값) 합치기`"),
             ("(1에서 5까지 범위) 보여주기.", "`(시작, 끝) 범위`"),
@@ -1415,6 +1425,10 @@ mod integration_tests {
         ] {
             let message = parse(source).unwrap_err().message;
             assert!(message.contains(form), "{source}: {message}");
+        }
+        for source in ["2를 10으로 거듭제곱 보여주기.", "10으로 2를 거듭제곱 보여주기.",
+            "((2@m)를 10으로 거듭제곱) 보여주기."] {
+            parse(source).unwrap_or_else(|error| panic!("{source}: {}", error.message));
         }
         for source in ["((2, 10) 거듭제곱) 보여주기.", "((지수=10, 밑=2) 거듭제곱) 보여주기.",
             "(0부터 5전까지 2씩 범위짓기) 보여주기.", "(7을 절댓값) 보여주기.",

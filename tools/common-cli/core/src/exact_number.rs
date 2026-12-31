@@ -4,12 +4,21 @@ use crate::units::UnitDim;
 use ddonirang_numeric::exact_components::ComponentError;
 use ddonirang_numeric::exact_statistics::{ExactNumber, ExactRootWireError};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ExactNumberValueV1 {
     number: ExactNumber,
     dimension: UnitDim,
     payload: Vec<u8>,
+    // Presentation of a widened initializer, separate from the canonical value.
+    decimal_display: bool,
 }
+
+impl PartialEq for ExactNumberValueV1 {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number && self.dimension == other.dimension && self.payload == other.payload
+    }
+}
+impl Eq for ExactNumberValueV1 {}
 
 impl ExactNumberValueV1 {
     pub const RESOURCE_TAG: u8 = 0x17;
@@ -28,7 +37,7 @@ impl ExactNumberValueV1 {
         if payload.len() as u64 > max_bytes {
             return Err(ComponentError::Limit.into());
         }
-        Ok(Self { number, dimension, payload })
+        Ok(Self { number, dimension, payload, decimal_display: false })
     }
 
     pub fn decode(payload: &[u8], max_bytes: u64) -> Result<Self, ExactRootWireError> {
@@ -43,11 +52,13 @@ impl ExactNumberValueV1 {
         if number.root_magnitude_bytes()? > max_bytes {
             return Err(ComponentError::Limit.into());
         }
-        Ok(Self { number, dimension, payload: payload.to_vec() })
+        Ok(Self { number, dimension, payload: payload.to_vec(), decimal_display: false })
     }
 
     pub fn number(&self) -> &ExactNumber { &self.number }
     pub fn payload(&self) -> &[u8] { &self.payload }
+    pub fn decimal_display(&self) -> bool { self.decimal_display }
+    pub fn mark_decimal_display(&mut self) { self.decimal_display = true; }
     pub fn dim(&self) -> UnitDim { self.dimension }
     pub fn resource_version(&self) -> u16 {
         if self.dimension.is_dimensionless() { Self::RESOURCE_VERSION } else { Self::QUANTITY_RESOURCE_VERSION }

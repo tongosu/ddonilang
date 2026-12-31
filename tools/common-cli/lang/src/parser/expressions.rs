@@ -195,8 +195,55 @@ impl Parser {
             }
             self.pos=checkpoint;
         }
-        self.parse_pipe()
+        let mut value = self.parse_pipe()?;
+        if !self.at_absence_default() {
+            return Ok(value);
+        }
+        // Right associative, below pipes. Do not recurse on a long chain.
+        let mut operands = Vec::new();
+        while self.at_absence_default() {
+            self.advance();
+            operands.push(value);
+            value = self.parse_pipe()?;
+        }
+        for left in operands.into_iter().rev() {
+            value = self.absence_default(left, value);
+        }
+        Ok(value)
     }
+
+    pub(super) fn at_absence_default(&self) -> bool {
+        self.source_epoch == SourceEpoch::V25 && !self.j1_executable_type_roles
+            && self.current().raw == "없으면"
+            && self.pos > 0 && matches!(self.tokens[self.pos - 1].kind, TokenKind::RParen)
+            && self.peek_starts_expr()
+            && !self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Plus | TokenKind::Minus | TokenKind::At))
+    }
+
+    // Keep the lookup in a private local. Choice evaluates just the selected
+    // branch, including when work is suspended and resumed in the evaluator.
+    fn absence_default(&mut self, left: Expr, fallback: Expr) -> Expr {
+        let span = left.source_group_span.unwrap_or(left.span).merge(&fallback.span);
+        let site = left.span;
+        let id = self.next_id();
+        let name = format!("없으면#{id}");
+        let read = Expr::new(self.next_id(), site, ExprKind::Var(name.clone()));
+        let test = Expr::new(self.next_id(), site, ExprKind::Var(name.clone()));
+        let arg = self.new_arg_binding(test);
+        let condition = Expr::new(self.next_id(), site, ExprKind::Call {
+            func: "없는가".into(), args: vec![arg],
+        });
+        let result = Expr::new(self.next_id(), span, ExprKind::Choice {
+            condition: Box::new(condition), then_value: Box::new(fallback), else_value: Box::new(read),
+        });
+        let binding = Stmt::Definition {
+            id: self.next_id(), span: site, mood: Mood::Declarative,
+            name, type_ref: TypeRef::Infer, value: left, reaction: None,
+        };
+        let statements = Body { id: self.next_id(), span: site, stmts: vec![binding] };
+        Expr::new(id, span, ExprKind::FunctionBlock { statements, result: Box::new(result) })
+    }
+
     pub(super) fn parse_pipe(&mut self) -> Result<Expr, ParseError> {
         let expr = self.parse_logical_or()?;
         if !self.check(&TokenKind::KwHaeseo) {
@@ -301,7 +348,7 @@ impl Parser {
             let same = !matches!(self.current().kind, TokenKind::RelationEq);
             // `a == b == c` would compare the truth value of `a == b` with `c`.
             if compared && same && self.source_epoch == SourceEpoch::V25 {
-                return Err(self.error("E_COMPARISON_CHAIN: 견줌은 한 번에 둘씩만 합니다. `가 == 나 그리고 나 == 다`처럼 나눠 적거나, 참거짓끼리 견주려면 괄호로 묶어 주세요"));
+                return Err(self.error("E_COMPARISON_CHAIN: 견줌은 한 번에 둘씩만 합니다. `첫 == 둘 그리고 둘 == 셋`처럼 나눠 적거나, 참거짓끼리 견주려면 괄호로 묶어 주세요"));
             }
             compared |= same;
             let op = self.advance().raw.clone();
@@ -411,6 +458,13 @@ impl Parser {
         }
         if let Some(step) = &step {
             Self::static_range_step(&left, step, &right)?;
+        }
+        if self.source_epoch == SourceEpoch::V25 && op.raw == ".." && step.is_none() {
+            self.authored_advice.push((
+                self.to_ast_span(op.span),
+                "W_RANGE_END_MARK",
+                "끝을 빼려면 `0..<3`, 끝까지 넣으려면 `0..=3`처럼 적으세요. 지금은 끝을 뺍니다.".into(),
+            ));
         }
         let op_span = flag_span;
         let span = left.span.merge(&right.span);
@@ -578,14 +632,69 @@ impl Parser {
         }
         Ok(l)
     }
+    // This is a spelling check, not a rewrite of the division tree.
+    // Keep a whole quotient (6/2) and decimal operands on the ordinary path.
+    fn attached_fraction(left: &str, right: &str) -> bool {
+        let numerator = left.strip_prefix('-').unwrap_or(left);
+        if numerator.is_empty() || right.is_empty()
+            || !numerator.bytes().all(|c| c.is_ascii_digit())
+            || !right.bytes().all(|c| c.is_ascii_digit())
+        {
+            return false;
+        }
+        if let (Ok(n), Ok(d)) = (numerator.parse::<u128>(), right.parse::<u128>()) {
+            return d != 0 && n % d != 0;
+        }
+        // Do not make the diagnosis depend on a machine integer width.
+        use ddonirang_core::exact_decimal::{parse_exact_decimal, ExactDecimalLimits};
+        let parse = |text: &str| parse_exact_decimal(text, ExactDecimalLimits::arbitrary_precision());
+        match (parse(numerator), parse(right)) {
+            (Ok(n), Ok(d)) if d.numer().bits() != 0 => (n.numer() % d.numer()).bits() != 0,
+            _ => false,
+        }
+    }
+
+    fn check_attached_fraction(&self, previous: Option<Span>, operator: Span, right: &Expr) -> Result<(), ParseError> {
+        let Some(left) = previous else { return Ok(()); };
+        let ExprKind::Suffix { value, at: AtSuffix::Unit(_) } = &right.kind else { return Ok(()); };
+        if left.end != operator.start || operator.end != right.span.start
+            || right.source_group_span.is_some() || value.source_group_span.is_some()
+            || value.span.start != right.span.start
+        {
+            return Ok(());
+        }
+        let Some(numerator) = self.source.get(left.start..left.end) else { return Ok(()); };
+        let Some(denominator) = self.source.get(value.span.start..value.span.end) else { return Ok(()); };
+        if !Self::attached_fraction(numerator, denominator) { return Ok(()); }
+        let span = left.merge(&right.span);
+        let message = match (
+            self.source.get(left.start..value.span.end),
+            self.source.get(value.span.end..right.span.end),
+            self.source.get(right.span.start..right.span.end),
+        ) {
+            (Some(fraction), Some(unit), Some(divisor)) => format!(
+                "E_UNIT_FRACTION_GROUP: 분수 전체에 단위를 붙이려면 `({fraction}){unit}`처럼 괄호로 묶으세요. 단위가 있는 수로 나누려면 `{numerator} / ({divisor})`처럼 적으세요"
+            ),
+            _ => "E_UNIT_FRACTION_GROUP: 분수 전체에 단위를 붙이려면 분수를 괄호로 묶으세요. 단위가 있는 수로 나누려면 그 수와 단위를 괄호로 묶으세요".into(),
+        };
+        Err(ParseError { span, message })
+    }
+
     pub(super) fn parse_multiplication(&mut self) -> Result<Expr, ParseError> {
         let mut l = self.parse_unary()?;
+        // In a chain, the operand just before / is not the accumulated tree.
+        let mut previous = l.source_group_span.is_none().then_some(l.span);
         while matches!(
             self.current().kind,
             TokenKind::Star | TokenKind::Slash | TokenKind::Percent
         ) {
+            let operator = self.to_ast_span(self.current().span);
             let op = self.advance().raw.clone();
             let r = self.parse_unary()?;
+            if self.source_epoch == SourceEpoch::V25 && op == "/" {
+                self.check_attached_fraction(previous, operator, &r)?;
+            }
+            previous = r.source_group_span.is_none().then_some(r.span);
             l = Expr::new(
                 self.next_id(),
                 l.span.merge(&r.span),
@@ -763,7 +872,7 @@ impl Parser {
             && self.tokens.get(following..following + 2)
                 .is_some_and(|tokens| number.span.end == tokens[0].span.start
                     && matches!(tokens[0].kind, TokenKind::At)
-                    && matches!(tokens[1].kind, TokenKind::Ident(_)))
+                    && (matches!(tokens[1].kind, TokenKind::Ident(_)) || tokens[1].raw == "도"))
     }
 
     fn at_binary64_conversion(&self) -> Option<usize> {
@@ -799,7 +908,7 @@ impl Parser {
         let checkpoint = self.pos;
         let unit = if self.check(&TokenKind::At)
             && self.current().span.start == number.span.end
-            && self.tokens.get(self.pos + 1).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_)))
+            && self.tokens.get(self.pos + 1).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_) | TokenKind::LParen))
         {
             let at = self.advance();
             let AtSuffix::Unit(unit) = self.parse_at_payload(at.span.end)? else { unreachable!("unit token") };
@@ -821,8 +930,13 @@ impl Parser {
             }.into(),
         })?;
         let (ratio, dim) = if let Some(unit) = &unit {
-            let spec = ddonirang_core::units::unit_spec_from_symbol(unit).expect("checked unit");
-            (ddonirang_core::exact_unit::ExactUnitValue::canonical_magnitude(&ratio, spec), spec.dim)
+            if let Some(spec) = ddonirang_core::units::unit_spec_from_symbol(unit) {
+                (ddonirang_core::exact_unit::ExactUnitValue::canonical_magnitude(&ratio, spec), spec.dim)
+            } else {
+                let (dim, scale) = ddonirang_core::units::linear_unit_expression(unit)
+                    .ok_or_else(|| ParseError { span, message: super::contracts_literals::unknown_unit_message(unit) })?;
+                (ratio * scale, dim)
+            }
         } else { (ratio, ddonirang_core::UnitDim::NONE) };
         let value = Binary64Value::from_exact(&ratio, dim).map_err(|error| ParseError {
             span,
@@ -936,7 +1050,7 @@ impl Parser {
                 let value = Fixed64::parse_decimal_exact(&t.raw).ok_or_else(|| {
                     let unit = self.check(&TokenKind::At) && t.span.end == self.current().span.start
                         && self.tokens.get(self.pos + 1)
-                            .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_)));
+                            .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_) | TokenKind::LParen));
                     let message = if unit {
                         ddonirang_core::units::UNIT_VALUE_TOO_LARGE
                     } else {
@@ -1352,13 +1466,33 @@ impl Parser {
                             if !saw_pack && self.check(&TokenKind::RParen) { break; }
                             continue;
                         }
+                        // A registered Japanese public call may carry several
+                        // particle-bound values without a comma. The existing
+                        // owner check still verifies each particle and pin.
+                        if self.j1_executable_type_roles && self.public_callable_context.is_some()
+                            && args.last().is_some_and(|arg| arg.josa.is_some())
+                            && self.token_starts_expr(&self.current().kind)
+                        {
+                            continue;
+                        }
                         break;
                     }
                 }
                 if matches!(self.current().kind, TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::StringLit(_)) {
                     return Err(self.error("괄호 안 값 사이에 연산자·쉼표 또는 호출 조사가 필요합니다"));
                 }
-                let close = self.expect(&TokenKind::RParen, ")")?;
+                let close = self.expect(&TokenKind::RParen, ")").map_err(|error| {
+                    if self.j1_executable_type_roles || !self.check_ident()
+                        || !self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::RParen))
+                        || args.len() != 1 || saw_pack
+                    {
+                        return error;
+                    }
+                    if self.current().raw == "제곱근" {
+                        return self.error("넘길 값을 괄호로 싸세요. 예: `((4) 제곱근)`");
+                    }
+                    error
+                })?;
                 let span = self
                     .to_ast_span(t.span)
                     .merge(&self.to_ast_span(close.span));

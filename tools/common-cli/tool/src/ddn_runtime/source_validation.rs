@@ -1,4 +1,5 @@
 //! Authored-source validation, feature gates and observation discovery; unchanged bodies.
+use ddonirang_lang::lexer::lesson_words::{JA, KO};
 use super::{
     AgeTarget,
     Assertion,
@@ -882,12 +883,18 @@ fn collect_public_observation_fields_expr<'a>(
 
 pub(super) fn collect_top_level_decl_names(source: &str) -> HashSet<String> {
     let mut names = HashSet::new();
-    for range in top_level_decl_ranges(source) { collect_decl_names_from_block(&source[range],&mut names); }
+    for range in top_level_decl_ranges(source, None) { collect_decl_names_from_block(&source[range],&mut names); }
     names
 }
 
 pub(crate) fn authored_top_level_decl_names(program:&CanonProgram,source:&str) -> HashSet<String> {
-    let ranges=top_level_decl_ranges(source);
+    authored_decl_names_with_setup(program, source, None)
+}
+
+pub(super) fn authored_decl_names_with_setup(
+    program: &CanonProgram, source: &str, trial_setup: Option<&str>,
+) -> HashSet<String> {
+    let ranges = top_level_decl_ranges(source, trial_setup);
     let mut names=HashSet::new();
     let in_range=|span:ddonirang_lang::Span| ranges.iter().any(|range|range.start<=span.start && span.end<=range.end);
     let mut statements=program.root_stmts.iter().collect::<Vec<_>>();
@@ -946,7 +953,7 @@ pub(super) fn engine_owned_write(program:&CanonProgram) -> Option<(ddonirang_lan
         .map(|(span,name)|(span,format!("E_ENGINE_NAME_WRITE: `{name}`에는 엔진이 마디마다 값을 넣습니다. 담을 이름을 다른 이름으로 바꾸세요")))
 }
 
-fn top_level_decl_ranges(source:&str) -> Vec<std::ops::Range<usize>> {
+fn top_level_decl_ranges(source: &str, trial_setup: Option<&str>) -> Vec<std::ops::Range<usize>> {
     let japanese = crate::ddn_runtime::first_callable_header_requires_context(source);
     let mut ranges=Vec::new();
     let mut depth = 0usize;
@@ -960,7 +967,13 @@ fn top_level_decl_ranges(source:&str) -> Vec<std::ops::Range<usize>> {
             i = end;
             continue;
         }
-        let declaration = if japanese && rest.starts_with("準備") { "準備" } else { "채비" };
+        let declaration = if let Some(setup) = trial_setup {
+            setup
+        } else if japanese && rest.starts_with(JA.setup) {
+            JA.setup
+        } else {
+            KO.setup
+        };
         if depth == 0 && rest.starts_with(declaration) && is_ident_boundary(source, i, declaration) {
             let mut cursor = i + declaration.len();
             cursor = skip_ws(source, cursor);
@@ -1070,6 +1083,22 @@ fn collect_decl_names_from_block(block: &str, names: &mut HashSet<String>) {
         }
     }
 }
+#[cfg(test)]
+pub(super) fn extract_english_trial_madi(source: &str) -> Result<Option<u64>, String> {
+    let words = &ddonirang_lang::lexer::lesson_words::ENGLISH_SHOW_TRIAL;
+    let clean = blank_text_and_comments(source);
+    let Some(rest) = clean.match_indices(words.setting).find_map(|(index, _)| {
+        let before = clean[..index].chars().next_back();
+        let rest = clean[index + words.setting.len()..].trim_start();
+        (before.is_none_or(|ch| ch.is_whitespace() || ch == '.') && rest.starts_with('{')).then_some(rest)
+    }) else { return Ok(None) };
+    let Some((body, _)) = extract_braced_body(rest, 0) else {
+        return Err("E_EN_TRIAL_SETTINGS: Close the settings block with }.".into());
+    };
+    parse_madi_from_setting_body(body, words.step_count)
+        .map_err(|_| "E_SETTING_MADI: Give step_count a positive whole number.".into())
+}
+
 pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
     // 글과 주석 속의 `설정`은 설정이 아니다. 자리와 줄은 그대로 두고 빈칸으로 가린다.
     let japanese = crate::ddn_runtime::first_callable_header_requires_context(source);
@@ -1087,7 +1116,7 @@ pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
         let brace_idx = after_name + leading_ws;
         if source[brace_idx..].starts_with('{') {
             if let Some((body, end_idx)) = extract_braced_body(source, brace_idx) {
-                let key = if setting == "設定" { "ステップ数" } else { "마디수" };
+                let key = if setting == JA.setting { JA.step_count } else { KO.step_count };
                 if let Some(value) = parse_madi_from_setting_body(body, key)? {
                     return Ok(Some(value));
                 }
@@ -1140,8 +1169,8 @@ fn extract_braced_body(source: &str, open_brace_idx: usize) -> Option<(&str, usi
 }
 
 fn next_setting_header(source: &str, japanese: bool) -> Option<(usize, &'static str)> {
-    let korean = source.find("설정").map(|idx| (idx, "설정"));
-    let local = japanese.then(|| source.find("設定")).flatten().map(|idx| (idx, "設定"));
+    let korean = source.find(KO.setting).map(|idx| (idx, KO.setting));
+    let local = japanese.then(|| source.find(JA.setting)).flatten().map(|idx| (idx, JA.setting));
     korean.into_iter().chain(local).min_by_key(|(idx, _)| *idx)
 }
 
@@ -1149,8 +1178,10 @@ fn parse_madi_from_setting_body(body: &str, key: &str) -> Result<Option<u64>, St
     let Some((_, after_key)) = find_setting_key(body, key) else {
         return Ok(None);
     };
-    let after_ws = after_key.trim_start();
-    let after_colon = after_ws[1..].trim_start();
+    let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
+        return Err(format!("E_SETTING_MADI_MISSING_COLON 설정에서 {key} 뒤에 쌍점(:)을 넣으세요. 예: {key}: 3."));
+    };
+    let after_colon = after_colon.trim_start();
     let raw_value = after_colon
         .split(|ch| ch == '.' || ch == '\n' || ch == '\r' || ch == '}')
         .next()
@@ -1185,7 +1216,8 @@ fn find_setting_key<'a>(body: &'a str, key: &str) -> Option<(usize, &'a str)> {
             Some(ch) => ch == '.' || ch == '{',
             None => true,
         };
-        if key_boundary && after_ws.starts_with(':') {
+        if key_boundary && (after_ws.starts_with(':')
+            || (after_key.len() != after_ws.len() && after_ws.starts_with(|ch: char| ch.is_ascii_digit()))) {
             return Some((key_idx, after_ws));
         }
         search_start = key_idx + key.len();

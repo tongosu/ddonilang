@@ -5,6 +5,37 @@ use std::sync::Arc;
 use crate::ddn_runtime::DdnProgram;
 use ddonirang_core::platform::RecordFieldType;
 use ddonirang_lang::{CanonProgram, Expr, ExprKind, Literal, NodeId, SeedDef, Stmt, TopLevelItem, TypeRef};
+
+/// The rejection is already decided. Both the constraint and execution
+/// paths name the operation without treating every non-degree value as rad.
+pub(crate) fn degree_infix_advice(op: &str, has_radian: bool) -> &'static str {
+    match op {
+        "*" => "도 단위의 값에는 아직 수를 곱할 수 없습니다. 수를 먼저 계산하고 (각@도)로 단위를 붙이세요.",
+        "/" => "도 단위가 있는 값은 아직 나눌 수 없습니다. 수를 먼저 계산하고 (각@도)로 단위를 붙이세요.",
+        "<" | "<=" | ">" | ">=" => "이 시험판에서는 도 단위가 있는 값의 크기를 견줄 수 없습니다.",
+        "+" | "-" if has_radian => "도와 라디안은 바로 더하거나 뺄 수 없습니다. 도끼리 계산하세요.",
+        "+" | "-" => "도 단위의 값은 도 단위의 값끼리만 더하거나 뺄 수 있습니다.",
+        "==" | "!=" => "도 단위의 값은 도 단위의 값끼리만 같은지 확인할 수 있습니다.",
+        _ => "이 시험판에서는 도 단위에 이 연산을 쓸 수 없습니다.",
+    }
+}
+
+/// v1.8 refuses unit powers. Explain the spelling without evaluating it.
+pub(crate) fn unit_power_advice(source: &str, left: &Expr, right: &Expr) -> String {
+    let written = |expr: &Expr| source.get(expr.span.start..expr.span.end).map(str::trim);
+    let head = "단위가 있는 값은 아직 거듭제곱할 수 없습니다.";
+    if written(right) == Some("2") {
+        if let Some(base) = written(left).filter(|s| !s.is_empty() && s.chars().count() <= 60
+            && !s.contains(['`', '\n', '\r'])) {
+            let base = if matches!(&left.kind, ExprKind::Var(_) | ExprKind::Suffix { .. }) {
+                base.to_owned()
+            } else { format!("({base})") };
+            return format!("{head} 제곱은 `{base} * {base}`처럼 곱해서 적으세요.");
+        }
+    }
+    format!("{head} 같은 값을 여러 번 곱해서 적으세요.")
+}
+
 mod generic_application;
 pub(crate) use generic_application::source_diagnostic as generic_source_diagnostic;
 
@@ -53,6 +84,18 @@ impl<'a> ObservationSource<'a> {
         }
     }
 
+    /// Runs, traces and saved views name the source by what the author wrote.
+    /// A linked gaji joins its own text to `origin.source`, so only the
+    /// compiled program can supply that name once something is linked.
+    fn identity(self) -> String {
+        match self {
+            Self::Analysis(program) => format!(
+                "sha256:{}", crate::runtime_surface::sha256_hex(program.origin.source.as_bytes())
+            ),
+            Self::Runtime(program) => program.observation_source_identity().to_owned(),
+        }
+    }
+
     fn field_ref(
         self,
         declaration: NodeId,
@@ -97,7 +140,7 @@ pub(crate) fn direct_observation_pair(
     let fields: [TableSelectionField; 2] = selection.fields.try_into()
         .map_err(|_| "E_AUTHORED_BOGAE: 두 관측 열이 필요합니다".to_string())?;
     if fields[0].observation != fields[1].observation {
-        return Err("E_AUTHORED_BOGAE: 두 축은 같은 공개 관측 emission에 속해야 합니다; 자동 결합하지 않습니다".into());
+        return Err("E_AUTHORED_BOGAE: 그래프의 가로와 세로에 쓸 값은 한 번의 내보임으로 함께 남겨야 합니다".into());
     }
     Ok((selection.source, fields))
 }
@@ -168,7 +211,7 @@ fn direct_observation_columns<'a>(
             source_ref: source.field_ref(declaration.id, declaration.name_span)? });
     }
     Ok(TableSelectionCandidate {
-        source: format!("sha256:{}", crate::runtime_surface::sha256_hex(program.origin.source.as_bytes())),
+        source: source.identity(),
         fields,
     })
 }
@@ -277,11 +320,15 @@ impl NumericKind {
     }
 
     pub(crate) fn type_ref(self) -> TypeRef {
-        TypeRef::Named(match self {
+        TypeRef::Named(self.type_name().into())
+    }
+
+    fn type_name(self) -> &'static str {
+        match self {
             Self::Integer => "바른수", Self::Approximate => "셈수", Self::Binary64 => "8셈수",
             Self::Rational => "나눔수", Self::BigInteger => "큰바른수", Self::Factor => "곱수",
             Self::Exact => "정확수",
-        }.into())
+        }
     }
 }
 
@@ -307,7 +354,7 @@ struct FormulaSource {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ScalarResultRule { Atan2, FixedAbsolute, OrderedSelection, LinearInterpolation, StepInterpolation, SquareRoot, Quantile { nearest: bool }, CollectionTotal { exact: bool }, ExactMean }
+enum ScalarResultRule { Atan2, FixedAbsolute, OrderedSelection, ListExtremum, LinearInterpolation, StepInterpolation, SquareRoot, Quantile { nearest: bool }, CollectionTotal { exact: bool }, ExactMean }
 
 /// RD-071: a list sorts by itself only when it holds numbers.
 pub(crate) const SORT_NEEDS_KEY:&str="`기준` 없는 정렬과 `작은순`·`큰순`은 수와 단위 붙은 수의 차림만 받습니다. 다른 값은 `(차림=값들, 기준=수를 내는 셈씨) 정렬`처럼 무엇으로 견줄지 `기준`에 적으세요";
@@ -403,7 +450,20 @@ impl BagConstraints {
         if self.nodes[a].rank<self.nodes[b].rank {std::mem::swap(&mut a,&mut b);}
         self.nodes[b].parent=a;
         if self.nodes[a].rank==self.nodes[b].rank {self.nodes[a].rank+=1;}
-        let seeds=std::mem::take(&mut self.nodes[b].seeds);self.nodes[a].seeds.extend(seeds);
+        // A preview copies immutable collection sources. Alternating writes
+        // can bring the same source back at a different position. Keep the
+        // first occurrence, never compare values or reorder distinct sources.
+        let seeds = std::mem::take(&mut self.nodes[b].seeds);
+        let mut seen = HashSet::new();
+        for seed in &self.nodes[a].seeds {
+            if let Shape::Collection(items) = seed {
+                seen.insert(Arc::as_ptr(items) as *const Shape);
+            }
+        }
+        self.nodes[a].seeds.extend(seeds.into_iter().filter(|seed| match seed {
+            Shape::Collection(items) => seen.insert(Arc::as_ptr(items) as *const Shape),
+            _ => true,
+        }));
         self.nodes[a].unknown|=self.nodes[b].unknown;
         self.nodes[a].collection_signature|=self.nodes[b].collection_signature;
         self.nodes[a].source_collection&=self.nodes[b].source_collection;
@@ -470,7 +530,16 @@ pub(crate) struct ResolvedSourceBuiltinRoles {
 /// This is the actual role producer, not a numeric consumer's ordinal guess.
 pub(crate) fn resolve_source_builtin_roles(program:&CanonProgram,call_node:NodeId,func:&str,args:&[ddonirang_lang::ArgBinding],shadowed:bool)->Result<Option<ResolvedSourceBuiltinRoles>,String> {
     let canonical=ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
-    if !shadowed && program.source_epoch == ddonirang_lang::SourceEpoch::V25
+    // A positional J1 overload carries a provisional pin from the authored
+    // signature, while `func` already names the selected builtin. That pin was
+    // never written, so neither the fixed-pin gate nor the slot loop may read it.
+    // An authored label or particle keeps its owner and still fails closed.
+    let positional_j1 = matches!(args, [arg]
+        if program.origin.j1_basic_overload_targets.get(&call_node) == Some(&func)
+            && arg.binding_reason == ddonirang_lang::BindingReason::Positional
+            && arg.josa.is_none()
+            && program.origin.authored_pin_label_span(arg.id).is_none());
+    if !positional_j1 && !shadowed && program.source_epoch == ddonirang_lang::SourceEpoch::V25
         && !program.items.iter().any(|TopLevelItem::SeedDef(seed)|seed.callable_surface_names().iter().any(|name|name==func || name==canonical))
     {
         if let Some(order) = ddonirang_lang::stdlib::fixed_named_builtin_order(canonical, args).map_err(|error|error.message)? {
@@ -500,7 +569,8 @@ pub(crate) fn resolve_source_builtin_roles(program:&CanonProgram,call_node:NodeI
     let appended_value_role=(canonical=="추가").then_some(if typed_owner==Some(ddonirang_lang::stdlib::vc17::Definition::Chuga){"값"}else{"요소"});
     let mut slots=vec![None;params.len()];
     for (input,arg) in args.iter().enumerate() {
-        let slot=if let Some(role)=arg.resolved_pin.as_deref() {
+        let role = if positional_j1 { None } else { arg.resolved_pin.as_deref() };
+        let slot=if let Some(role)=role {
             // Existing parser normalization emits 처음 for the accepted 시작
             // source role (also preserved by lang's fixed-pin regression).
             // This does not add a source alias or rename the VC17 START pin.
@@ -635,6 +705,18 @@ fn precollectable_initializer(root:&Expr,scope:&Scope,callables:&BTreeMap<String
         ExprKind::Suffix{value,at:ddonirang_lang::AtSuffix::Unit(_)}=>pending.push(value),
         ExprKind::SelectionPlace{target,index}=>{pending.push(target);pending.push(index);},
         ExprKind::Call{func,args} if func=="표준.범위"=>pending.extend(args.iter().map(|arg|&arg.expr)),
+        // Collect the numeric owner only. The regular expression pass still
+        // validates the argument and decides the result kind, without evaluation.
+        ExprKind::Call{func,args} if args.len()==1 && (
+            matches!(func.as_str(),ddonirang_lang::ast::INTEGER_CONVERSION_FORM
+                | ddonirang_lang::ast::BINARY64_CONVERSION_FORM
+                | ddonirang_lang::ast::RATIONAL_CONVERSION_FORM)
+            || ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)==ddonirang_lang::stdlib::builtin_registry::COS
+        ) && {
+            let canonical=ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
+            !scope.contains_key(func) && !scope.contains_key(canonical)
+                && !callables.contains_key(func) && !callables.contains_key(canonical)
+        }=>pending.push(&args[0].expr),
         ExprKind::Call{func,args} if !scope.contains_key(func)
             && crate::work_cost::builtin_work_cost_rule(ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)).is_ok_and(|rule|rule.is_none())
             && callables.get(func).is_some_and(|seeds|seeds.len()==1 && seeds[0].seed_kind==ddonirang_lang::SeedKind::Semssi)
@@ -757,6 +839,7 @@ pub(crate) struct NumericConstraintPlan {
     /// `==`·`!=`의 두 쪽이 서로 다른 이름씨로 적힌 자리(자리, 왼쪽 씨, 오른쪽 씨).
     /// 검사가 안내에만 쓴다. 실행, 출력, 상태 해시는 읽지 않는다.
     pub(crate) distinct_nominal_comparisons: Vec<(ddonirang_lang::Span, String, String)>,
+    pub(crate) inferred_exact_storage: BTreeSet<NodeId>,
     pub(crate) integer_widenings: BTreeSet<NodeId>,
     // Read-only table candidate sidecar from existing solved Unit shapes.
     // Does not create a public TypeRef or change any numeric constraints.
@@ -792,6 +875,7 @@ pub(crate) struct NumericConstraintPlan {
     pub(crate) value_applications:BTreeMap<NodeId,TypeRef>,
     /// Calls in any body which a pure builtin answers.
     pub(crate) pure_builtin_calls:BTreeSet<NodeId>,
+    pub(crate) disjoint_builtin_calls:BTreeSet<NodeId>,
     /// Calls of a builtin with an effect, with why a function value cannot make them.
     pub(crate) effect_builtin_calls:BTreeMap<NodeId,String>,
     /// Bare definition names in the function argument of a builtin.
@@ -807,6 +891,9 @@ pub(crate) struct NumericConstraintPlan {
     pub(crate) pack_field_types: BTreeMap<NodeId, BTreeMap<String, TypeRef>>,
     pub(crate) expressions: BTreeMap<NodeId, TypeRef>,
     pub(crate) literals: BTreeMap<NodeId, NumericKind>,
+    // Diagnostics only. A literal inside a first value can be several
+    // arithmetic nodes below its named initializer.
+    pub(crate) literal_initializers: BTreeMap<NodeId, String>,
     pub(crate) bindings: BTreeMap<BindingOwner, TypeRef>,
     pub(crate) foreach_item_types: BTreeMap<NodeId, TypeRef>,
     pub(crate) foreach_previous_types: BTreeMap<NodeId, TypeRef>,
@@ -985,6 +1072,8 @@ fn read_names(value: &Expr) -> Option<BTreeSet<String>> {
 struct ScalarComparison { values:[Variable;2], sites:[NodeId;2], literals:[bool;2], fractions:[bool;2], site:NodeId }
 
 struct Projection<'a> {
+    // Bound in the actual lexical scope before a value block's tail is inspected.
+    resultless_movements: BTreeSet<NodeId>,
     // (destination, value, value site): read at the use, never joined.
     scalar_uses: Vec<(Variable, Variable, NodeId)>,
     /// Arguments of sine and cosine. A fraction is never read as 셈수 there.
@@ -1002,6 +1091,7 @@ struct Projection<'a> {
     /// Items that became 셈수 only because a result computed from them did.
     followed_items: BTreeSet<usize>,
     /// Every write to a name, as it was when it was first read.
+    csv_tables: BTreeMap<BindingOwner, BTreeMap<String, TypeRef>>,
     named_writes: BTreeMap<String, BTreeMap<NodeId, NamedWrite>>,
     /// Owners whose first write is in `named_writes`.
     noted_owners: BTreeSet<BindingOwner>,
@@ -1014,6 +1104,7 @@ struct Projection<'a> {
     formula_calls: BTreeMap<NodeId, (Variable, BTreeSet<String>)>,
     /// In source order, so an inner formula precedes its use.
     formula_sources: Vec<FormulaSource>,
+    degree_formula_sites: BTreeSet<NodeId>,
     written_collections: Vec<(NodeId, Vec<NodeId>)>,
     /// The two shapes that one name is written with.
     written_twice: Vec<(Shape, Shape)>,
@@ -1028,6 +1119,7 @@ struct Projection<'a> {
     function_roots:BTreeMap<NodeId,crate::function_call_graph::FunctionRoot>,
     value_applications:BTreeMap<NodeId,TypeRef>,
     pure_builtin_calls:BTreeSet<NodeId>,
+    disjoint_builtin_calls:BTreeSet<NodeId>,
     effect_builtin_calls:BTreeMap<NodeId,String>,
     named_function_arguments:BTreeMap<NodeId,TypeRef>,
     sort_number_orders:BTreeMap<NodeId,(usize,bool)>,
@@ -1053,6 +1145,7 @@ struct Projection<'a> {
     lambda_capture_sources: BTreeMap<(NodeId, String), Vec<Option<(BindingOwner, Shape)>>>,
     callables: BTreeMap<String, Vec<&'a SeedDef>>,
     literal_trees: BTreeSet<NodeId>,
+    literal_initializers: BTreeMap<NodeId, String>,
     records: ddonirang_lang::runtime::RecordSchemas,
     payload_fields:BTreeMap<String,Option<BTreeMap<String,TypeRef>>>,
     nominal_fields:BTreeMap<String,BTreeMap<String,TypeRef>>,
@@ -1060,6 +1153,7 @@ struct Projection<'a> {
     selected_nominal_field_bindings: BTreeSet<BindingOwner>,
     sums:BTreeMap<String,Vec<ddonirang_lang::SumBranchDecl>>,
     builtin_results: BTreeMap<String, Vec<TypeRef>>,
+    builtin_pins: BTreeMap<String, Vec<&'static [&'static str]>>,
     supplies: BTreeMap<NodeId, (SupplyRole, BagVariable)>,
     callable_globals: Scope,
     block_depth: usize,
@@ -1096,6 +1190,9 @@ struct Projection<'a> {
     implicit_world_hook_bindings: BTreeSet<NodeId>,
     // First writes of root names, one per block that does not see another.
     slot_owners: Vec<(String, BindingOwner)>,
+    // Only the first, unannotated decimal of a new binding can be promoted.
+    decimal_initializers: BTreeMap<BindingOwner, NodeId>,
+    promoted_decimals: BTreeSet<BindingOwner>,
     widened_slots: &'a BTreeSet<String>,
     // Saved names whose blocks write different exact kinds. The world holds a
     // 나눔수; every block reads the kind that it wrote itself.
@@ -1236,6 +1333,16 @@ fn fraction_ready_places(program:&CanonProgram)->(BTreeSet<NodeId>,BTreeSet<Stri
 }
 
 impl NumericConstraintPlan {
+    /// Use the expression's own kind, falling back to the stored position
+    /// only where the original expression had no resolved numeric kind.
+    pub(crate) fn integer_unit_operand(&self, site: NodeId) -> bool {
+        if let Some(kind) = self.expressions.get(&site).and_then(NumericKind::from_type) {
+            return kind == NumericKind::Integer;
+        }
+        matches!(self.stored_type(&site), Some(RecordFieldType::Named { name })
+            if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "바른수")
+    }
+
     /// The kind that a saved value of this expression has.
     pub(crate) fn stored_type(&self, site: &NodeId) -> Option<&RecordFieldType> {
         self.position_types.get(site).or_else(|| self.formula_answer_types.get(site))
@@ -1316,28 +1423,33 @@ impl NumericConstraintPlan {
         function_failures:Option<&'a std::cell::RefCell<BTreeMap<String,crate::preprocess::ExecutionDiagnostic>>>,
         widened_slots:&'a BTreeSet<String>,split_slots:&'a BTreeSet<String>,fraction_literals:&BTreeSet<NodeId>)->Result<(Self,BTreeSet<String>),String>{
         let mut projection = Projection {
-            scalar_uses:Vec::new(),trigonometric_reads:BTreeMap::new(),scalar_comparisons:Vec::new(),scene_uses:Vec::new(),scene_reads:BTreeSet::new(),scene_pairs:BTreeSet::new(),distinct_nominal_comparisons:Vec::new(),stored_quotients:Vec::new(),followed_items:BTreeSet::new(),named_writes:BTreeMap::new(),noted_owners:BTreeSet::new(),every_madi:None,
+            resultless_movements: BTreeSet::new(),
+            scalar_uses:Vec::new(),trigonometric_reads:BTreeMap::new(),scalar_comparisons:Vec::new(),scene_uses:Vec::new(),scene_reads:BTreeSet::new(),scene_pairs:BTreeSet::new(),distinct_nominal_comparisons:Vec::new(),stored_quotients:Vec::new(),followed_items:BTreeSet::new(),csv_tables:BTreeMap::new(),named_writes:BTreeMap::new(),noted_owners:BTreeSet::new(),every_madi:None,
             equation_result_calls:BTreeSet::new(),
             subject_filters: BTreeMap::new(),
             state_machine_bindings: BTreeMap::new(),
-            formula_calls: BTreeMap::new(), formula_sources: Vec::new(), written_collections: Vec::new(), written_twice: Vec::new(), fraction_literals: fraction_literals.clone(), formula_flow:Vec::new(), generic_calls: BTreeMap::new(),source_calls:BTreeMap::new(),result_writes:BTreeMap::new(),root_capture_writes:BTreeMap::new(),source_capture_reads:BTreeMap::new(),source_call_rejections:BTreeMap::new(),function_roots:BTreeMap::new(),named_function_roots:BTreeMap::new(), named_function_arguments: BTreeMap::new(), sort_number_orders: BTreeMap::new(), sort_order_names: BTreeSet::new(), value_applications: BTreeMap::new(), pure_builtin_calls: BTreeSet::new(),effect_builtin_calls:BTreeMap::new(),
+            formula_calls: BTreeMap::new(), formula_sources: Vec::new(), degree_formula_sites: BTreeSet::new(), written_collections: Vec::new(), written_twice: Vec::new(), fraction_literals: fraction_literals.clone(), formula_flow:Vec::new(), generic_calls: BTreeMap::new(),source_calls:BTreeMap::new(),result_writes:BTreeMap::new(),root_capture_writes:BTreeMap::new(),source_capture_reads:BTreeMap::new(),source_call_rejections:BTreeMap::new(),function_roots:BTreeMap::new(),named_function_roots:BTreeMap::new(), named_function_arguments: BTreeMap::new(), sort_number_orders: BTreeMap::new(), sort_order_names: BTreeSet::new(), value_applications: BTreeMap::new(), pure_builtin_calls: BTreeSet::new(),disjoint_builtin_calls:BTreeSet::new(),effect_builtin_calls:BTreeMap::new(),
             program, output_atoms, function_failures, graph: NumericConstraints::default(), bags:BagConstraints::default(), shapes: BTreeMap::new(), sequence_sources: BTreeMap::new(), field_sources: BTreeMap::new(), storage_reads: BTreeMap::new(), map_sources: BTreeMap::new(), function_map_sources: BTreeMap::new(), block_result_sources: BTreeMap::new(), storage_writes: BTreeMap::new(),
             literal_sites: BTreeMap::new(), exact_integer_literals:BTreeMap::new(), bindings: BTreeMap::new(), foreach_sources: BTreeMap::new(), branch_previous_sources: BTreeMap::new(), lambda_capture_sources: BTreeMap::new(), callables: BTreeMap::new(),
+            literal_initializers: BTreeMap::new(),
             literal_trees: BTreeSet::new(), records: BTreeMap::new(), payload_fields:BTreeMap::new(),nominal_fields:BTreeMap::new(),
             selected_nominal_field_sites: BTreeSet::new(), selected_nominal_field_bindings: BTreeSet::new(),
             sums:program.root_stmts.iter().filter_map(|stmt|match stmt {
                 Stmt::SumDefinition{name,branches,..}=>Some((name.clone(),branches.clone())),_=>None,
-            }).collect(),builtin_results:BTreeMap::new(),supplies:BTreeMap::new(),
+            }).collect(),builtin_results:BTreeMap::new(),builtin_pins:BTreeMap::new(),supplies:BTreeMap::new(),
             callable_globals:Scope::new(),block_depth:0,block_locals:BTreeSet::new(),local_write_targets:BTreeSet::new(),world_write_targets:BTreeSet::new(),
             analyzed_callables:BTreeSet::new(),active_callables:BTreeSet::new(),active_result_owners:BTreeSet::new(),callable_returns:BTreeMap::new(),
             source_sites:BTreeMap::new(),
             lexical_locals:BTreeSet::new(),unresolved_names:BTreeMap::new(),unmade_calls:BTreeMap::new(),world_writes:Vec::new(),pattern_binding_types:BTreeMap::new(),inferred_absences:BTreeSet::new(),issued_numeric_variables:BTreeSet::new(),range_elements:BTreeSet::new(),range_reads:Vec::new(),integer_widenings:BTreeSet::new(),
             consumed_conditionals:Vec::new(),element_values:BTreeSet::new(),exact_unit_collection_proofs:Vec::new(),t24_calls:BTreeMap::new(),t24_proofs:Vec::new(),selection_equalities:Vec::new(),scene_proofs:Vec::new(),root_world_hook:false,implicit_world_hook_bindings:BTreeSet::new(),
             slot_owners:Vec::new(),widened_slots,split_slots,split_writes:Vec::new(),split_reads:Vec::new(),
+            decimal_initializers: BTreeMap::new(),
+            promoted_decimals: BTreeSet::new(),
             branch_names:crate::branch_names::BranchNames::of_program(program),
         };
         for signature in ddonirang_lang::stdlib::minimal_stdlib_sigs() {
             let name=ddonirang_lang::stdlib::canonicalize_stdlib_alias(signature.name);
+            projection.builtin_pins.entry(name.into()).or_default().push(signature.params);
             let result=ddonirang_lang::stdlib::canonicalize_type_alias(signature.ret);
             let numeric=NumericKind::from_type(&TypeRef::Named(result.into())).is_some();
             if numeric || matches!(result,ddonirang_lang::stdlib::source_snapshot::SNAPSHOT_TYPE|ddonirang_lang::stdlib::source_snapshot::RANGE_TYPE|"바이트열"|"글"|"참거짓"|"없음"|"보기값"|"장면값"|"장면요소값"|"보개짜임값"|"으뜸보개관계값"|"겹보개관계값"|"곁보개관계값"|"돋보개관계값"|"보개시간값") {
@@ -1608,6 +1720,15 @@ impl NumericConstraintPlan {
                 if left.is_none() || right.is_none() {return Err(projection.failure(operation.site,"가방 비교에 독립적으로 동일한 원 후보씨가 필요합니다"));}
             }
             for (site,left_shape,right_shape) in &projection.selection_equalities {
+                // Unit-bearing candidates do not have a scalar TypeRef. Compare
+                // their independently supplied dimensions before scalar fallback.
+                if projection.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                    if let Some(dim) = projection.selected_exact_unit_dimension(left_shape) {
+                        if projection.selected_exact_unit_dimension(right_shape) == Some(dim) {
+                            continue;
+                        }
+                    }
+                }
                 let left=Projection::finish_shape_in(left_shape,&independent,&projection.bags);
                 let right=Projection::finish_shape_in(right_shape,&independent,&projection.bags);
                 if left.is_none() || left!=right {
@@ -1615,7 +1736,7 @@ impl NumericConstraintPlan {
                         Some(TypeRef::Named(name))=>format!("씨 {name}"),
                         Some(TypeRef::Applied{name,args})=>format!("적용씨 {name}/{}",args.len()),
                         Some(_)=>"구조씨".into(),
-                        None=>match shape {Shape::Unknown(site)=>format!("미공급 노드 {site}"),Shape::SelectionCandidates(items)=>format!("미해소 원후보 {}개",items.len()),_=>"미해소".into()},
+                        None=>match shape {Shape::Unknown(_)=>"미공급".into(),Shape::SelectionCandidates(items)=>format!("미해소 원후보 {}개",items.len()),_=>"미해소".into()},
                     };
                     return Err(projection.located_type_failure(*site,&format!("선택 결과의 원후보 씨가 독립적으로 같아야 합니다 ({}/{}). 차림 선택을 수 값으로 간주하거나 소비자의 결과씨로 원후보를 바꾸지 않습니다",label(left_shape,&left),label(right_shape,&right))));
                 }
@@ -1630,7 +1751,7 @@ impl NumericConstraintPlan {
                     let detail=match shape {
                         Shape::BagElement(id)=>{let root=projection.bags.root(*id);let node=&projection.bags.nodes[root];format!("가방 원후보 owner={root}, 공급 {}개, 미해소={}",node.seeds.len(),node.unknown)},
                         Shape::SelectionCandidates(items)=>format!("선택 원후보 {}개",items.len()),
-                        Shape::ConditionalScalar{site,..}=>format!("조건부 수학 호출 노드 {site}"),
+                        Shape::ConditionalScalar{..}=>"조건부 수학 호출".into(),
                         _=>"파생 수 연산".into(),
                     };
                     return Err(projection.located_type_failure(*site,&format!("수 결과씨에는 독립적으로 해소된 원문 입력 owner가 필요합니다 ({detail}). 선택 후보 또는 등록 함수의 입력 씨를 확인하세요. 자동 변환은 없습니다")));
@@ -1662,6 +1783,7 @@ impl NumericConstraintPlan {
             if projection.finish_shape(shape)!=Some(projection.graph.resolved(*result).type_ref()) {return Err(projection.failure(*site,"독립 입력 owner가 결과 해소 뒤 변경됐습니다"));}
         }
         let mut result = Self::default();
+        result.literal_initializers = std::mem::take(&mut projection.literal_initializers);
         result.integer_widenings = projection.integer_widenings.clone();
         result.use_conversions = use_conversions;
         result.scene_pairs = std::mem::take(&mut projection.scene_pairs);
@@ -1687,7 +1809,7 @@ impl NumericConstraintPlan {
         result.result_writes=std::mem::take(&mut projection.result_writes);
         result.source_calls=projection.source_calls.clone();result.root_capture_writes=projection.root_capture_writes.clone();result.source_capture_reads=projection.source_capture_reads.clone();
         result.source_call_rejections=projection.source_call_rejections.clone();
-        result.function_roots=projection.function_roots.clone();result.named_function_roots=projection.named_function_roots.clone();result.named_function_arguments=projection.named_function_arguments.clone();result.sort_number_orders=projection.sort_number_orders.clone();result.sort_order_names=projection.sort_order_names.clone();result.value_applications=projection.value_applications.clone();result.pure_builtin_calls=projection.pure_builtin_calls.clone();result.effect_builtin_calls=projection.effect_builtin_calls.clone();
+        result.function_roots=projection.function_roots.clone();result.named_function_roots=projection.named_function_roots.clone();result.named_function_arguments=projection.named_function_arguments.clone();result.sort_number_orders=projection.sort_number_orders.clone();result.sort_order_names=projection.sort_order_names.clone();result.value_applications=projection.value_applications.clone();result.pure_builtin_calls=projection.pure_builtin_calls.clone();result.disjoint_builtin_calls=projection.disjoint_builtin_calls.clone();result.effect_builtin_calls=projection.effect_builtin_calls.clone();
         result.equation_results.extend(projection.equation_result_calls.iter().copied());
         for (site, shape) in &projection.shapes {
             if let Shape::Unit(dim) | Shape::ExactUnit(dim) | Shape::Binary64Unit(dim) = shape { result.table_unit_dimensions.insert(*site, *dim); }
@@ -1766,6 +1888,9 @@ impl NumericConstraintPlan {
             }
             result.literals.insert(*site,kind);
         }
+        result.inferred_exact_storage.extend(
+            projection.promoted_decimals.iter().map(|owner| owner.declaration),
+        );
         for (owner, shape) in &projection.bindings {
             if split_owners.contains(owner) { result.bindings.insert(*owner, NumericKind::Rational.type_ref()); continue; }
             if let Some(kind) = projection.finish_shape(shape) { result.bindings.insert(*owner, kind); }
@@ -1862,7 +1987,129 @@ impl NumericConstraintPlan {
     pub(crate) fn source_binding_type(&self,scope:NodeId,declaration:NodeId)->Option<&TypeRef>{self.bindings.get(&BindingOwner{scope,declaration})}
 }
 
+// A module-local declaration can be relocated to protect a free
+// builtin in a different module. Only its candidate spelling changes.
+pub(crate) fn builtin_candidate_name<'a>(program: &CanonProgram, site: NodeId, surface: &'a str) -> &'a str {
+    if let Some(&original) = program.origin.j1_basic_overload_targets.get(&site) {
+        return original;
+    }
+    if program.origin.authored_call_candidates.get(&site).is_some_and(|owners| !owners.is_empty()) {
+        if let Some((address, name)) = surface.strip_prefix("__ddn_mod_").and_then(|tail| tail.split_once('_')) {
+            if address.len() == 24 && address.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return ddonirang_lang::stdlib::canonicalize_stdlib_alias(name);
+            }
+        }
+    }
+    ddonirang_lang::stdlib::canonicalize_stdlib_alias(surface)
+}
+
 impl Projection<'_> {
+    // Use only settled argument kinds. An unbound numeric literal cannot
+    // exclude the authored owner and must not be forced by the result type.
+    // Compare the producer's own domain, before a candidate pin can
+    // constrain it. A missing proof never sends an argument to a builtin.
+    fn excludes_authored_pin(pin: &TypeRef, actual: &TypeRef) -> bool {
+        use ddonirang_lang::ordinary_callable::proven_disjoint_input_domain;
+        if let (Some(required), Some(found)) = (NumericKind::from_type(pin), NumericKind::from_type(actual)) {
+            return required != found
+                && !(required.is_approximate() && found.is_approximate())
+                && !(required == NumericKind::Rational && found == NumericKind::Integer)
+                && !(required == NumericKind::Exact && matches!(found, NumericKind::Integer | NumericKind::Rational));
+        }
+        // The ordinary family groups numbers together. Binary64 still
+        // belongs to that family for a disjointness proof against text.
+        if NumericKind::from_type(actual).is_some() {
+            return proven_disjoint_input_domain(pin, &TypeRef::Named("수".into()));
+        }
+        if let (TypeRef::Applied { name: left, args: a }, TypeRef::Applied { name: right, args: b }) = (pin, actual) {
+            if left == "차림" && right == left && a.len() == 1 && b.len() == 1 {
+                return Self::excludes_authored_pin(&a[0], &b[0]);
+            }
+        }
+        proven_disjoint_input_domain(pin, actual)
+    }
+
+    /// A 묶음씨, 이름씨 or 고름씨 that this source declares.
+    fn is_declared_value_kind(&self, kind: &TypeRef) -> bool {
+        let TypeRef::Named(name) = kind else { return false; };
+        self.records.contains_key(name) || self.sums.contains_key(name)
+            || self.nominal_value_owner(kind).is_some()
+    }
+
+    // Such a pin never takes a bare number, text or list. Only a settled
+    // actual kind can show this; an unknown one keeps the authored owner.
+    fn declared_pin_excludes(&self, pin: &TypeRef, actual: &TypeRef) -> bool {
+        if let (TypeRef::Applied { name: left, args: a }, TypeRef::Applied { name: right, args: b }) = (pin, actual) {
+            if let ([wanted], [found]) = (a.as_slice(), b.as_slice()) {
+                return left == "차림" && right == "차림" && self.declared_pin_excludes(wanted, found);
+            }
+        }
+        self.is_declared_value_kind(pin)
+            && (NumericKind::from_type(actual).is_some()
+                || matches!(actual, TypeRef::Named(name) | TypeRef::Applied { name, .. } if name == "글" || name == "차림"))
+    }
+
+    fn disjoint_builtin(&self, site: NodeId, func: &str, canonical: &str,
+        args: &[ddonirang_lang::ArgBinding], actuals: &[Shape]) -> bool {
+        use ddonirang_lang::ordinary_callable::{is_v1_ordinary_callable, proven_disjoint_input_domain, scalar_math_builtin};
+        let scalar = scalar_math_builtin(canonical);
+        if self.program.source_epoch != ddonirang_lang::SourceEpoch::V25
+            || args.len() != actuals.len() || args.is_empty() { return false; }
+        let unary = args.len() == 1;
+        // Resolved positions are not written labels. A single particle
+        // has no permutation, but an explicit pin must retain its owner.
+        if args.iter().any(|arg| {
+            self.program.origin.authored_pin_label_span(arg.id).is_some()
+                || (arg.josa.is_some() && !unary)
+                || (arg.resolved_pin.is_some() && arg.josa.is_none()
+                    && arg.binding_reason != ddonirang_lang::BindingReason::Positional)
+        }) { return false; }
+        let Some(seeds) = self.callables.get(func) else { return false; };
+        let owners = self.program.origin.authored_call_candidates.get(&site);
+        let admitted = |seed: &ddonirang_lang::SeedDef| owners.is_none_or(|ids| ids.contains(&seed.id));
+        if !seeds.iter().any(|seed| admitted(seed)) { return false; }
+        let types = actuals.iter().map(|shape| self.finish_shape(shape)).collect::<Vec<_>>();
+        let quantity = |shape: &Shape| matches!(shape, Shape::Unit(_) | Shape::ExactUnit(_) | Shape::Binary64Unit(_));
+        let number = |kind: &Option<TypeRef>| kind.as_ref().and_then(NumericKind::from_type);
+        let builtin_accepts = if unary && matches!(canonical, "절댓값" | "반올림") {
+            quantity(&actuals[0]) || number(&types[0]).is_some()
+        } else if unary && matches!(canonical, "길이" | "합계" | "평균") {
+            match types[0].as_ref() {
+                Some(TypeRef::Named(name)) => canonical == "길이" && matches!(name.as_str(), "글" | "차림"),
+                Some(TypeRef::Applied { name, args }) if name == "차림" =>
+                    canonical == "길이" || matches!(args.as_slice(), [element] if NumericKind::from_type(element).is_some()),
+                _ => false,
+            }
+        } else if let Some(math) = scalar {
+            let arity = if math == ddonirang_lang::ordinary_callable::ScalarMathBuiltin::Atan2 { 2 } else { 1 };
+            types.len() == arity && types.iter().all(|ty| number(ty).is_some())
+        } else {
+            self.builtin_pins.get(canonical).is_some_and(|signatures| signatures.iter().any(|pins| {
+                pins.len() == types.len() && pins.iter().zip(&types).all(|(pin, ty)| {
+                    ty.as_ref().is_some_and(|kind| TypeRef::Named((*pin).into()) == *kind
+                        || (*pin == "수" && NumericKind::from_type(kind).is_some()))
+                })
+            }))
+        };
+        builtin_accepts && seeds.iter().filter(|seed| admitted(seed)).all(|seed| {
+            is_v1_ordinary_callable(seed)
+                && seed.type_params.is_empty() && seed.params.iter().all(|pin| !pin.optional && pin.default_value.is_none())
+                && (seed.params.len() != actuals.len()
+                    || seed.params.iter().zip(&types).zip(actuals).any(|((pin, ty), shape)| {
+                    // A declared value kind has its own name, not a built-in tag.
+                    if ty.as_ref().is_some_and(|kind| self.declared_pin_excludes(&pin.type_ref, kind)) {
+                        return true;
+                    }
+                    if quantity(shape) {
+                        return self.is_declared_value_kind(&pin.type_ref)
+                            || NumericKind::from_type(&pin.type_ref).is_some()
+                            || proven_disjoint_input_domain(&pin.type_ref, &TypeRef::Named("수".into()));
+                    }
+                    ty.as_ref().is_some_and(|kind| Self::excludes_authored_pin(&pin.type_ref, kind))
+                }))
+        })
+    }
+
     fn subject_filter_shape(&mut self, scope_id: NodeId, expression: &Expr, args: &[ddonirang_lang::ArgBinding]) -> Result<Shape, String> {
         let [subject, predicate] = args else { return Err(self.failure(expression.id, "임자 조건제시 입력이 다릅니다")); };
         let ExprKind::Literal(Literal::String(name)) = &subject.expr.kind else {
@@ -2324,9 +2571,10 @@ impl Projection<'_> {
             || (allow_binary64 && kind == Some(NumericKind::Binary64))
     }
 
-    /// A unitless 정확수 is projected where the scene is built, like a quotient.
+    /// A plane accepts quantities; space3 keeps the original unitless contract.
     fn scene_kind(kind: &TypeRef, allow_binary64: bool) -> bool {
-        exact_type_dimension(kind).is_some_and(|dimension| dimension.is_dimensionless())
+        (allow_binary64 && declared_unit_shape(kind).is_some())
+            || exact_type_dimension(kind).is_some_and(|dimension| dimension.is_dimensionless() || allow_binary64)
             || Self::scene_numeric_kind(NumericKind::from_type(kind), allow_binary64)
     }
 
@@ -2382,6 +2630,7 @@ impl Projection<'_> {
             // The coordinate is projected where the scene is built. The value
             // that supplied it keeps its own kind.
             Shape::Numeric(variable)=>{self.scene_uses.push((*variable,site));Ok(())},
+            Shape::Unit(_) | Shape::ExactUnit(_) | Shape::Binary64Unit(_) if allow_binary64 => Ok(()),
             Shape::Declared(kind) if Self::scene_kind(kind,allow_binary64)=>Ok(()),
             Shape::Unknown(_) if matches!(self.supplied(shape),Some((SupplyRole::Element,_)))=>{
                 let value=self.supplied_operand(shape.clone());
@@ -2514,6 +2763,26 @@ impl Projection<'_> {
         })
     }
 
+    // A quantity's result type needs the exponent before execution. Only fold
+    // side-effect-free integer literals and checked arithmetic on those literals.
+    fn unit_power_exponent(expr: &Expr, depth: u8) -> Option<i64> {
+        if let Some(value) = Self::literal_selection_position(expr) {
+            let literal = expr.source_negated_operand().unwrap_or(expr);
+            if literal.numeric_literal_source.as_ref()?.raw().contains('.') { return None; }
+            return Some(value);
+        }
+        let depth = depth.checked_sub(1)?;
+        let ExprKind::Infix { left, op, right } = &expr.kind else { return None; };
+        let a = Self::unit_power_exponent(left, depth)?;
+        let b = Self::unit_power_exponent(right, depth)?;
+        match op.as_str() {
+            "+" => a.checked_add(b),
+            "-" => a.checked_sub(b),
+            "*" => a.checked_mul(b),
+            _ => None,
+        }
+    }
+
     fn literal_selection_position(index: &Expr) -> Option<i64> {
         let negated = index.source_negated_operand();
         let operand = negated.unwrap_or(index);
@@ -2544,7 +2813,7 @@ impl Projection<'_> {
                         || end.is_some_and(|end| end < 0 || end as u64 > items.len() as u64)
                         || start.zip(end).is_some_and(|(start,end)| start > end)
                     {
-                        return Err(self.charim_range_failure(site));
+                        return Err(self.charim_range_failure(site, items.len()));
                     }
                     return Ok(());
                 }
@@ -2573,9 +2842,9 @@ impl Projection<'_> {
         Ok(())
     }
 
-    fn charim_range_failure(&self, site: NodeId) -> String {
+    fn charim_range_failure(&self, site: NodeId, len: usize) -> String {
         self.located_source_failure(
-            site, "E_SELECTION_RANGE_BOUNDS", "E_SELECTION_RANGE_BOUNDS: 차림 범위는 시작 ≤ 끝 ≤ 길이여야 합니다".into(),
+            site, "E_SELECTION_RANGE_BOUNDS", crate::ddn_runtime::selection_range_bounds_message(len),
         )
     }
 
@@ -2654,6 +2923,46 @@ impl Projection<'_> {
     fn unit_result(&mut self,dim:ddonirang_core::UnitDim,site:NodeId)->Result<Shape,String> {
         if dim.is_dimensionless() {self.declared(&NumericKind::Approximate.type_ref(),site)}
         else {Ok(Shape::Unit(dim))}
+    }
+
+    // A tuple is a scale operand only after all of its position owners agree.
+    fn vector_scale(&mut self, left: &Shape, right: &Shape, site: NodeId) -> Result<Shape, String> {
+        let (items, scalar) = match (left, right) {
+            (Shape::Tuple(_), Shape::Tuple(_)) => return Err(self.failure(site,
+                "벡터끼리는 *로 곱할 수 없습니다. 내적은 선형.내적2처럼 이름으로 부르세요")),
+            (Shape::Tuple(items), scalar) | (scalar, Shape::Tuple(items)) => (items, scalar),
+            _ => unreachable!("tuple operand"),
+        };
+        if !matches!(items.len(), 2 | 3) {
+            return Err(self.failure(site, "벡터의 배율은 두 칸이나 세 칸의 위치형에만 씁니다"));
+        }
+        let number = |shape: &Shape| self.finish_shape(shape).as_ref().and_then(NumericKind::from_type);
+        let component = number(&items[0]).ok_or_else(|| self.failure(site,
+            "벡터의 각 칸은 단위 없는 수여야 합니다. 단위가 있는 값은 단위를 지키는 계산을 따로 쓰세요"))?;
+        for item in items.iter().skip(1) {
+            match number(item) {
+                Some(kind) if kind == component => {}
+                Some(_) => return Err(self.failure(site, "벡터의 각 칸은 같은 수의 씨로 맞추세요")),
+                None => return Err(self.failure(site, "벡터의 각 칸은 단위 없는 수여야 합니다")),
+            }
+        }
+        let scalar_kind = number(scalar).ok_or_else(|| self.failure(site,
+            "배율은 단위 없는 수여야 합니다. 빠르기와 시간을 곱할 때는 각 칸의 단위를 따로 계산하세요"))?;
+        if scalar_kind != component && scalar_kind != NumericKind::Integer {
+            return Err(self.failure(site, "배율은 바른수 또는 벡터의 각 칸과 같은 씨의 수로 적으세요"));
+        }
+        let result = if component == NumericKind::Exact {
+            component.type_ref()
+        } else {
+            numeric_signature_result(component, scalar_kind, "*")
+                .ok_or_else(|| self.failure(site, "이 수의 씨에는 벡터 배율을 쓸 수 없습니다"))?
+        };
+        for item in items.iter().chain(std::iter::once(scalar)) {
+            if let Shape::Numeric(variable) = item {
+                self.graph.require(*variable, self.graph.resolved(*variable), site)?;
+            }
+        }
+        self.declared(&TypeRef::Tuple(vec![result; items.len()]), site)
     }
 
     fn unit_operation(&mut self,left:&Shape,right:&Shape,op:&str,site:NodeId)->Result<Option<Shape>,String> {
@@ -2896,7 +3205,12 @@ impl Projection<'_> {
         let literals = sites.map(|site| self.literal_trees.contains(&site));
         if self.program.source_epoch != ddonirang_lang::SourceEpoch::V25 || literals == [true; 2] { return false; }
         let kinds = [*a, *b].map(|variable| self.graph.explicit_kind(variable));
-        if kinds.iter().all(Option::is_some) || kinds.iter().flatten().any(|kind| !Self::plain_kind(*kind)) { return false; }
+        // A binary64 comparison must never issue a literal or a name as binary64.
+        // Keep its operands independent until their source kinds are settled.
+        if !kinds.contains(&Some(NumericKind::Binary64))
+            && (kinds.iter().all(Option::is_some) || kinds.iter().flatten().any(|kind| !Self::plain_kind(*kind))) {
+            return false;
+        }
         self.scalar_comparisons.push(ScalarComparison { values: [*a, *b], sites, literals, fractions, site });
         true
     }
@@ -2911,7 +3225,9 @@ impl Projection<'_> {
         for row in self.scalar_comparisons.clone() {
             for index in 0..2 {
                 if row.literals[index] {
-                    let kind = settled.resolved(row.values[1 - index]).for_literal(row.fractions[index]);
+                    let other = settled.resolved(row.values[1 - index]);
+                    if other == NumericKind::Binary64 { continue; }
+                    let kind = other.for_literal(row.fractions[index]);
                     self.graph.require(row.values[index], kind, row.sites[index])?;
                 }
             }
@@ -2970,6 +3286,18 @@ impl Projection<'_> {
     /// Every way to store a value under a name passes here before the join.
     fn note_named_write(&mut self, name: &str, value: &Expr, actual: &Shape, held: Option<&(BindingOwner, Shape)>, inside: bool, at: WritePlace) {
         if self.program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return; }
+        // A mixed expression with an already approximate operand is not
+        // a literal tree. Keep the operand-specific advice for that case.
+        if !inside && held.is_none() && self.literal_trees.contains(&value.id) {
+            let mut pending = vec![value];
+            while let Some(expr) = pending.pop() {
+                if expr.numeric_literal_source.is_some() {
+                    self.literal_initializers.insert(expr.id, name.to_owned());
+                } else if let ExprKind::Infix { left, right, .. } = &expr.kind {
+                    pending.extend([left.as_ref(), right.as_ref()]);
+                }
+            }
+        }
         let known = self.named_writes.get(name).and_then(|writes| writes.get(&value.id))
             .is_some_and(|write| !write.shapes.iter().any(|shape| matches!(shape, Shape::Unknown(_))));
         if !known {
@@ -3149,6 +3477,19 @@ impl Projection<'_> {
             let explicit = row.values.map(|variable| self.graph.explicit_kind(variable).is_some());
             let (index, kind) = match kinds {
                 [a, b] if a == b => continue,
+                [a, b] if a == NumericKind::Binary64 || b == NumericKind::Binary64 => {
+                    let other = usize::from(a == NumericKind::Binary64);
+                    let kind = kinds[other];
+                    let name = match kind {
+                        I => "바른수",
+                        R => "나눔수",
+                        E => "정확수",
+                        A => "옛 셈수",
+                        _ => "다른 수",
+                    };
+                    let message = format!("E_NUMERIC_COMPARISON_TYPE_MISMATCH: 셈수와 {name}는 자동 변환 없이 바로 비교할 수 없습니다. 두 값의 씨를 맞추세요. 예: (크기 < (1 셈수로)) 보여주기.");
+                    return Err(self.located_source_failure(row.sites[other], "E_NUMERIC_COMPARISON_TYPE_MISMATCH", message));
+                }
                 // Exact kinds compare as they are.
                 [E, I | R] | [I | R, E] => continue,
                 [I, R] => (0, R), [R, I] => (1, R),
@@ -3238,6 +3579,9 @@ impl Projection<'_> {
         Ok(())
     }
     fn declaration_item(&mut self, scope_id:NodeId, scope:&mut Scope, item:&ddonirang_lang::DeclItem) -> Result<(),String> {
+        if let Some(value) = &item.value {
+            if matches!(&value.kind, ExprKind::Eval { .. } | ExprKind::Choice { .. }) { self.require_result(scope_id, scope, value)?; }
+        }
         let actual=item.value.as_ref().map(|value|self.expression(scope_id,scope,value)).transpose()?;
         let source_collection=matches!(&item.type_ref,TypeRef::Named(name) if name=="차림")
             && actual.as_ref().is_some_and(source_collection_owner);
@@ -3300,6 +3644,10 @@ impl Projection<'_> {
     // The kind of a 수식 answer is settled when it runs. Say how to give it
     // a kind where it meets a number whose kind is already written.
     fn formula_answer_hint(&self, operands: &[&Shape]) -> Option<&'static str> {
+        if operands.iter().any(|operand| matches!(operand, Shape::Unknown(node)
+            if self.degree_formula_sites.contains(node))) {
+            return Some("도 단위의 삼각함수 값은 식으로 남을 수 있습니다. 어림값이 필요하면 각도를 라디안으로 바꾼 뒤 셈수로를 붙여 계산하세요. 예: ((22.5 * 3.141592653589793 / 180) 셈수로) 사인.");
+        }
         operands.iter().any(|operand| matches!(operand, Shape::Unknown(node) if self.formula_sources.iter().any(|formula| formula.site == *node)))
             .then_some("수식의 답은 돌릴 때 씨가 정해져서, 씨가 정해진 수에 바로 담거나 함께 셈할 수 없습니다. 답에 `나눔수로`를 붙여 씨를 정하세요. 예: `답 <- ((x=번) 수식{x/3}) 나눔수로.`")
     }
@@ -3379,12 +3727,116 @@ impl Projection<'_> {
         format!("E_TYPE_MISMATCH: {name}에는 셈수가 필요합니다. 나눔수는 저절로 바꾸지 않습니다. `(({value} 셈수로) {name})`처럼 쓰고, 답을 담는 이름도 `높이 := (0) 셈수로.`처럼 셈수로 시작하세요.")
     }
 
+    fn is_resultless_movement(&self, scope: &Scope, func: &str) -> bool {
+        self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && !scope.contains_key(func)
+            && self.callables.get(func).is_some_and(|seeds| !seeds.is_empty() && seeds.iter().all(|seed|
+                seed.seed_kind == ddonirang_lang::SeedKind::Umjikssi && seed.result_type.is_none()))
+    }
+
+    // Follow only the result of an already projected value block. An earlier
+    // movement may have effects, but it cannot supply the block's last value.
+    fn resultless_block_tail(&self, value: &Expr) -> Option<(NodeId, String)> {
+        enum Tail<'a> { Value(&'a Expr), Body(&'a [Stmt]) }
+        let mut pending = vec![Tail::Value(value)];
+        while let Some(tail) = pending.pop() {
+            match tail {
+                Tail::Value(expr) => match &expr.kind {
+                    ExprKind::Eval { thunk, mode: ddonirang_lang::ast::ThunkEvalMode::Value } => {
+                        if let ExprKind::Thunk(body) = &thunk.kind {
+                            pending.push(Tail::Body(&body.stmts));
+                        }
+                    }
+                    ExprKind::Choice { then_value, else_value, .. } => {
+                        pending.push(Tail::Value(else_value));
+                        pending.push(Tail::Value(then_value));
+                    }
+                    ExprKind::Call { func, .. } if self.resultless_movements.contains(&expr.id)
+                        && !self.disjoint_builtin_calls.contains(&expr.id) => {
+                        return Some((expr.id, func.clone()));
+                    }
+                    _ => {}
+                },
+                Tail::Body(stmts) => match stmts.last() {
+                    Some(Stmt::Expr { expr, .. }) => pending.push(Tail::Value(expr)),
+                    Some(Stmt::If { then_body, else_body, .. }) => {
+                        if let Some(other) = else_body { pending.push(Tail::Body(&other.stmts)); }
+                        pending.push(Tail::Body(&then_body.stmts));
+                    }
+                    Some(Stmt::Choose { branches, else_body, .. }) => {
+                        pending.push(Tail::Body(&else_body.stmts));
+                        for branch in branches.iter().rev() { pending.push(Tail::Body(&branch.body.stmts)); }
+                    }
+                    Some(Stmt::SumMatch { arms, default_body, .. }) => {
+                        if let Some(other) = default_body { pending.push(Tail::Body(&other.stmts)); }
+                        for arm in arms.iter().rev() { pending.push(Tail::Body(&arm.body.stmts)); }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        None
+    }
+
+    /// The movement without a result that would supply `value`. Both sides of a
+    /// choice count. A built-in function of the same name is told apart by the
+    /// inputs, so the call is resolved first; anything undecided stays refused.
+    fn movement_without_result(&mut self, scope_id: NodeId, scope: &mut Scope, value: &Expr) -> Result<Option<(NodeId, String)>, String> {
+        if self.program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return Ok(None); }
+        match &value.kind {
+            ExprKind::Choice { then_value, else_value, .. } => {
+                if let Some(found) = self.movement_without_result(scope_id, scope, then_value)? { return Ok(Some(found)); }
+                self.movement_without_result(scope_id, scope, else_value)
+            }
+            ExprKind::Eval { mode: ddonirang_lang::ast::ThunkEvalMode::Value, .. } => {
+                // Resolve calls in their real block scopes, including a local
+                // function shadowing a movement and a disjoint built-in.
+                self.expression(scope_id, scope, value)?;
+                Ok(self.resultless_block_tail(value))
+            }
+            ExprKind::Call { func, .. } if self.is_resultless_movement(scope, func) => {
+                self.expression(scope_id, scope, value)?;
+                Ok((!self.disjoint_builtin_calls.contains(&value.id)).then(|| {
+                    self.source_sites.insert(value.id, value.span);
+                    (value.id, func.clone())
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn require_result(&mut self, scope_id: NodeId, scope: &mut Scope, value: &Expr) -> Result<(), String> {
+        let Some((site, func)) = self.movement_without_result(scope_id, scope, value)? else { return Ok(()); };
+        Err(self.failure(site, &format!(
+            "E_MOVEMENT_NO_RESULT: 움직씨 `{func}`: 답을 내지 않는 일이라 값이 있어야 하는 자리에 쓸 수 없습니다. 부르는 줄을 따로 적고, 바뀐 값은 다음 줄에서 그 이름으로 보세요.")))
+    }
+
+    /// Only direct children that must supply a value are named here. A body, a
+    /// pipe stage, the subject of `안되면` or a choice may still run a movement;
+    /// a choice is looked into only where its own value is needed.
+    fn require_child_results(&mut self, scope_id: NodeId, scope: &mut Scope, expression: &Expr) -> Result<(), String> {
+        match &expression.kind {
+            ExprKind::Call { args, .. } => for arg in args { self.require_result(scope_id, scope, &arg.expr)?; },
+            ExprKind::ProductConstruction { fields, .. } => for field in fields { self.require_result(scope_id, scope, &field.expr)?; },
+            ExprKind::SumBranchValue { payload, .. } => for field in payload { self.require_result(scope_id, scope, &field.value)?; },
+            ExprKind::CollectionConstructor { elements } | ExprKind::TupleConstructor { elements } =>
+                for element in elements { self.require_result(scope_id, scope, element)?; },
+            ExprKind::Pack { fields } => for (_, field) in fields { self.require_result(scope_id, scope, field)?; },
+            ExprKind::TemplateRender { inject, .. } | ExprKind::FormulaEval { inject, .. } =>
+                for (_, value) in inject { self.require_result(scope_id, scope, value)?; },
+            ExprKind::Infix { left, right, .. } => {
+                self.require_result(scope_id, scope, left)?;
+                self.require_result(scope_id, scope, right)?;
+            }
+            ExprKind::Suffix { value, .. } => self.require_result(scope_id, scope, value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn failure(&self, site: NodeId, reason: &str) -> String {
-        let span = self.source_sites.get(&site).or_else(||self.program.origin.node_spans.get(&site)).copied()
-            .or_else(||self.program.items.iter().find_map(|TopLevelItem::SeedDef(seed)|(seed.id==site).then_some(seed.span)));
-        let source=span.and_then(|span|self.program.origin.source.get(span.start..span.end)).unwrap_or("");
-        format!("E_TYPE_MISMATCH: 수 종류의 정적 공급을 확정할 수 없습니다: {reason} ({}:{:?}; 노드={site}; 원문={source:?})",
-            self.program.origin.file_path, span)
+        let message = format!("E_TYPE_MISMATCH: 이 식에 어떤 씨의 값을 써야 하는지 정할 수 없습니다: {reason}");
+        self.located_source_failure(site, "E_TYPE_MISMATCH", message)
     }
 
     fn contains_function_shape(&self, root:&Shape)->bool {
@@ -3413,12 +3865,32 @@ impl Projection<'_> {
         false
     }
 
+    fn arithmetic_type_failure(&self, site: NodeId, op: &str, left: &Shape, right: &Shape) -> Option<String> {
+        use ddonirang_lang::source_types::{infix_result, type_ref_kind, InfixTypeMismatch, StaticType};
+        let kind = |shape: &Shape| match shape {
+            Shape::Numeric(_) => StaticType::Number,
+            Shape::Declared(ty) => type_ref_kind(ty),
+            Shape::Collection(_) | Shape::CollectionSlice(_) => StaticType::Collection(Box::new(StaticType::Unknown)),
+            Shape::Tuple(_) => StaticType::Tuple(Vec::new()),
+            _ => StaticType::Unknown,
+        };
+        let (left, right) = (kind(left), kind(right));
+        if !matches!(infix_result(&left, op, &right), Err(InfixTypeMismatch::Arithmetic)) {
+            return None;
+        }
+        let message = crate::source_analysis::arithmetic_type_message(op, &left, &right);
+        Some(self.located_source_failure(site, "E_CHECK_TYPE_MISMATCH", message))
+    }
+
     fn source_shape_label(&self,shape:&Shape)->String {
         match shape {
-            Shape::Numeric(variable)=>self.graph.explicit_kind(*variable).map(|kind|format!("{:?}",kind.type_ref())).unwrap_or_else(||"미결 수 제약".into()),
+            Shape::Numeric(variable) => match self.graph.explicit_kind(*variable).map(NumericKind::type_ref) {
+                Some(TypeRef::Named(name)) => name,
+                _ => "미결 수 제약".into(),
+            },
             Shape::Declared(TypeRef::Named(name))=>format!("선언씨 {name}"),
             Shape::Declared(TypeRef::Applied{name,..})=>format!("적용씨 {name}"),
-            Shape::Unknown(site)=>format!("미공급 원문 노드 {site}"),
+            Shape::Unknown(_)=>"미공급".into(),
             Shape::Tuple(_)=>"위치형".into(),Shape::Collection(_)|Shape::CollectionSlice(_)=>"차림".into(),
             _=>"복합 원문 공급".into(),
         }
@@ -3686,8 +4158,13 @@ impl Projection<'_> {
                 self.collection_seed(source).map(|seed|(SupplyRole::Collection,vec![seed])),
             (builtin::차림_바꾼값,[source,_,value])=>self.collection_seed(source)
                 .map(|seed|(SupplyRole::Collection,vec![seed,self.element_seed(replaced.as_ref().unwrap_or(value))])),
-            (builtin::붙이기,[left,right])=>self.collection_seed(left).zip(self.collection_seed(right))
-                .map(|(left,right)|(SupplyRole::Collection,vec![left,right])),
+            (builtin::붙이기,[left,right])=>{
+                let sources = self.collection_seed(left).zip(self.collection_seed(right));
+                if let Some((first, second)) = &sources {
+                    self.check_collection_mix(self.collection_families(first), self.collection_families(second), args[1].expr.id)?;
+                }
+                sources.map(|(left,right)|(SupplyRole::Collection,vec![left,right]))
+            },
             (builtin::펼치기,[source])=>self.collection_seed(source)
                 .map(|seed|(SupplyRole::Collection,vec![Shape::DeferredSelection{target:Arc::new(seed),index:None}])),
             (builtin::변환|builtin::바꾸기,[_,_])=>named_result(self,1).map(|kind|(SupplyRole::Collection,vec![list(kind)])),
@@ -3977,6 +4454,21 @@ impl Projection<'_> {
 
     // A result consumer cannot manufacture the unit of its collection input.
     // Every known source must contain at least one item of the same exact dimension.
+    fn selected_exact_unit_dimension(&self, shape: &Shape) -> Option<ddonirang_core::UnitDim> {
+        let candidates = match shape {
+            Shape::ExactUnit(dim) => return Some(*dim),
+            Shape::SelectionCandidates(items) => items.to_vec(),
+            Shape::DeferredSelection { target, index } =>
+                self.source_selections(target, *index, &mut BTreeSet::new())?,
+            Shape::BagElement(owner) =>
+                self.source_selections(&Shape::BagPreview(*owner), None, &mut BTreeSet::new())?,
+            _ => return None,
+        };
+        let Shape::ExactUnit(dim) = candidates.first()? else { return None; };
+        candidates.iter().all(|candidate| matches!(candidate, Shape::ExactUnit(other) if other == dim))
+            .then_some(*dim)
+    }
+
     fn exact_unit_collection_dimension(&self, input: &Shape) -> Option<ddonirang_core::UnitDim> {
         if !Self::source_collection_nonempty(input, &self.bags, &mut BTreeSet::new()) {
             return None;
@@ -3987,8 +4479,85 @@ impl Projection<'_> {
             .then_some(*dimension)
     }
 
+    // Follow only known element suppliers, including immutable append previews.
+    // A nested collection is one element, not a source of sibling elements.
+    fn collection_families(&self, source: &Shape) -> (bool, bool) {
+        let mut text = false;
+        let mut number = false;
+        let mut pending = vec![source];
+        let mut seen = BTreeSet::new();
+        while let Some(seed) = pending.pop() {
+            match seed {
+                Shape::CollectionFlow(owner) | Shape::BagPreview(owner) => {
+                    let root = self.bags.root(*owner);
+                    let node = &self.bags.nodes[root];
+                    if !node.unknown && seen.insert(root) { pending.extend(node.seeds.iter()); }
+                }
+                Shape::Collection(items) | Shape::CollectionSlice(items) => {
+                    for item in items.iter() {
+                        match item {
+                            Shape::Numeric(_) => number = true,
+                            Shape::Declared(kind) => {
+                                text |= matches!(kind, TypeRef::Named(name) if name == "글");
+                                number |= NumericKind::from_type(kind).is_some();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Shape::Declared(TypeRef::Applied { name, args }) if name == "차림" && args.len() == 1 => {
+                    text |= matches!(&args[0], TypeRef::Named(name) if name == "글");
+                    number |= NumericKind::from_type(&args[0]).is_some();
+                }
+                _ => {}
+            }
+        }
+        (text, number)
+    }
+
+    fn check_collection_mix(&self, left: (bool, bool), right: (bool, bool), site: NodeId) -> Result<(), String> {
+        if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && (left.0 && right.1 || left.1 && right.0) {
+            return Err(self.located_type_failure(site, "한 차림에 글과 수를 함께 담을 수 없습니다. 글과 수를 다른 차림에 담으세요"));
+        }
+        Ok(())
+    }
+
     fn settle_appended(&mut self, collection: &Shape, value: Shape, site: NodeId) -> Result<Shape, String> {
         if self.program.source_epoch != ddonirang_lang::SourceEpoch::V25 { return Ok(value); }
+        // A declared element kind belongs to the input even when the new
+        // collection is discarded. Check it before building the preview.
+        if let Shape::Declared(TypeRef::Applied { name, args }) = collection {
+            if ddonirang_lang::stdlib::canonicalize_type_alias(name) == "차림" && args.len() == 1 {
+                let kind = &args[0];
+                self.check_declared_list_element(kind, &value, site)?;
+                let expected = self.declared(kind, site)?;
+                if matches!(&expected, Shape::Numeric(_))
+                    && matches!(&value, Shape::Declared(TypeRef::Named(name)) if name == "글")
+                {
+                    return Err(self.located_type_failure(site, &format!(
+                        "수 차림에는 글을 추가할 수 없습니다. {} 값을 넣거나 글은 따로 담으세요",
+                        self.source_shape_label(&expected))));
+                }
+                if let (Shape::Numeric(_), Shape::Numeric(variable)) = (&expected, &value) {
+                    if NumericKind::from_type(kind) == Some(NumericKind::Integer) && self.holds_fraction(*variable) {
+                        return Err(self.located_type_failure(site, "바른수 차림에 나눔수를 추가할 수 없습니다. 나눔수 차림을 쓰세요"));
+                    }
+                }
+                if let (Shape::Declared(a), Shape::Declared(b)) = (&expected, &value) {
+                    if a != b {
+                        return Err(self.located_type_failure(site, &format!("차림에 추가할 원소의 씨가 다릅니다. 기대: {}, 실제: {}",
+                            self.source_shape_label(&expected), self.source_shape_label(&value))));
+                    }
+                }
+                self.same_shape(&expected, &value, site).map_err(|_| self.located_type_failure(site,
+                    &format!("차림에 추가할 원소의 씨가 다릅니다. 기대: {}, 실제: {}",
+                        self.source_shape_label(&expected), self.source_shape_label(&value))))?;
+                return Ok(value);
+            }
+        }
+        let item = Shape::Collection(vec![value.clone()].into());
+        self.check_collection_mix(self.collection_families(collection), self.collection_families(&item), site)?;
         let Some(items) = self.source_selections(collection, None, &mut BTreeSet::new()) else { return Ok(value); };
         // Only an unissued literal item adapts; an issued item keeps its kind.
         if items.is_empty() || !items.iter().all(|item| matches!(item, Shape::Numeric(_))) { return Ok(value); }
@@ -4377,6 +4946,14 @@ impl Projection<'_> {
                     let joined = Self::interpolated_kind(&[kind.clone(), position])?;
                     Some(if *nearest { kind.clone() } else { joined.type_ref() })
                 }
+                (ScalarResultRule::ListExtremum, [input]) => {
+                    let TypeRef::Applied { name, args } = Self::finish_shape_inner(input, graph, bags, active)? else { return None; };
+                    let [kind] = args.as_slice() else { return None; };
+                    (name == "차림" && (exact_type_dimension(kind).is_some()
+                        || matches!(NumericKind::from_type(kind), Some(NumericKind::Integer | NumericKind::Rational
+                            | NumericKind::Exact | NumericKind::Approximate | NumericKind::Binary64))))
+                        .then(|| kind.clone())
+                }
                 (ScalarResultRule::OrderedSelection, [first, rest @ ..]) if !rest.is_empty() => {
                     let kind = Self::finish_shape_inner(first, graph, bags, active)?;
                     // Exact inputs beside a 정확수 are ordered as 정확수.
@@ -4597,7 +5174,17 @@ impl Projection<'_> {
         use crate::ddn_runtime::FormulaArithmetic;
         let sources = std::mem::take(&mut self.formula_sources);
         self.bags.formula_kinds_visible = true;
-        let kind = |this: &Self, input: &Shape| this.finish_shape(input).as_ref().and_then(NumericKind::from_type);
+        let kind = |this: &Self, input: &Shape| {
+            let known = this.finish_shape(input).as_ref().and_then(NumericKind::from_type);
+            if known.is_some() { return known; }
+            let Shape::SelectionCandidates(items) = input else { return None; };
+            // A mixed exact collection is still an exact formula input. Do
+            // not change the individual elements or the collection's type.
+            (!items.is_empty() && items.iter().all(|item| matches!(
+                this.finish_shape(item).as_ref().and_then(NumericKind::from_type),
+                Some(NumericKind::Integer | NumericKind::Rational)
+            ))).then_some(NumericKind::Rational)
+        };
         let known: Vec<BTreeSet<String>> = sources.iter().map(|source| source.inputs.iter()
             .filter(|(_, input)| kind(self, input).is_some()).map(|(name, _)| name.clone()).collect()).collect();
         // A name keeps one kind, so formulas that are written to the same name
@@ -4652,6 +5239,47 @@ impl Projection<'_> {
         }
     }
 
+    // Use only the actual, unmodified root declaration of the reader and
+    // its literal column schema. Never guess a field type from its spelling.
+    fn csv_columns_for(&self, scope: &Scope, source: &Expr) -> Option<BTreeMap<String, TypeRef>> {
+        let ExprKind::Var(reader) = &source.kind else { return None; };
+        let owner = scope.get(reader)?.0;
+        let root = &self.program.root_stmts;
+        let definition = |name: &str, id: NodeId| root.iter().find_map(|stmt| match stmt {
+            Stmt::Definition { id: site, name: declared, value, .. }
+                if *site == id && declared == name => Some(value),
+            _ => None,
+        });
+        let ExprKind::Call { func, args } = &definition(reader, owner.declaration)?.kind else { return None; };
+        if func != "씨에스브이.읽기" || scope.contains_key(func) || self.callables.contains_key(func) {
+            return None;
+        }
+        let columns = args.iter().find(|arg| arg.resolved_pin.as_deref() == Some("열들"))?;
+        let ExprKind::Var(name) = &columns.expr.kind else { return None; };
+        let schema = definition(name, scope.get(name)?.0.declaration)?;
+        let mut writes = BTreeSet::new();
+        for stmt in root.iter().chain(self.program.items.iter()
+            .filter_map(|TopLevelItem::SeedDef(seed)| seed.body.as_ref())
+            .flat_map(|body| body.stmts.iter())) {
+            crate::tuple_saved_type_plan::reject_statement_writes(stmt, &mut writes);
+        }
+        if writes.contains(name) || writes.contains(reader) { return None; }
+        let ExprKind::CollectionConstructor { elements } = &schema.kind else { return None; };
+        let mut types = BTreeMap::new();
+        for column in elements {
+            let ExprKind::Pack { fields } = &column.kind else { return None; };
+            let get = |key: &str| fields.iter().find(|(field, _)| field == key).map(|(_, value)| &value.kind);
+            let ExprKind::Literal(ddonirang_lang::ast::Literal::String(label)) = get("이름")? else { return None; };
+            let ExprKind::Literal(ddonirang_lang::ast::Literal::String(kind)) = get("씨이름")? else { return None; };
+            if !matches!(get("비울수있음")?, ExprKind::Literal(ddonirang_lang::ast::Literal::Bool(false)))
+                || !matches!(kind.as_str(), "바른수" | "글")
+                || types.insert(label.clone(), TypeRef::Named(kind.clone())).is_some() {
+                return None;
+            }
+        }
+        (!types.is_empty()).then_some(types)
+    }
+
     fn formula_result(&mut self,site:NodeId,inputs:&BTreeMap<String,Shape>,formula:Option<&ddonirang_lang::Formula>)->Result<Shape,String> {
         self.formula_sources.push(FormulaSource {
             site, inputs: inputs.clone(),
@@ -4685,6 +5313,12 @@ impl Projection<'_> {
         // F5-GA[EXPRESSION-SLOTS]: actuals is an unfiltered map of args; successful role resolution returns original arg indices, and local arity guards precede fixed indexing.
         self.source_sites.insert(expression.id,expression.span);
         if let Some(shape)=self.shapes.get(&expression.id) {return Ok(shape.clone());}
+        if let ExprKind::Call { func, .. } = &expression.kind {
+            if self.is_resultless_movement(scope, func) {
+                self.resultless_movements.insert(expression.id);
+            }
+        }
+        self.require_child_results(scope_id, scope, expression)?;
         match crate::function_call_graph::builtin_call(self.program,expression,|name|scope.contains_key(name)) {
             Some(Ok(())) => { self.pure_builtin_calls.insert(expression.id); }
             Some(Err(reason)) => { self.effect_builtin_calls.insert(expression.id,reason); }
@@ -4801,6 +5435,23 @@ impl Projection<'_> {
                 let child_ids = (left_expr.id, right_expr.id);
                 let left = self.expression(scope_id, scope, left_expr)?;
                 let right = self.expression(scope_id, scope, right_expr)?;
+                let degree = |shape: &Shape| matches!(shape, Shape::Declared(TypeRef::Named(name)) if name == "도");
+                if degree(&left) || degree(&right) {
+                    let shape = match op.as_str() {
+                        "-" if expression.source_negated_operand().is_some() && degree(&right) => right,
+                        "+" | "-" if degree(&left) && degree(&right) => left,
+                        "==" | "!=" if degree(&left) && degree(&right) =>
+                            self.declared(&TypeRef::Named("참거짓".into()), expression.id)?,
+                        _ => {
+                            let has_radian = [&left, &right].iter().any(|shape| matches!(shape,
+                                Shape::Unit(dim) | Shape::ExactUnit(dim) | Shape::Binary64Unit(dim)
+                                    if *dim == ddonirang_core::UnitDim::ANGLE));
+                            return Err(self.failure(expression.id, degree_infix_advice(op, has_radian)));
+                        }
+                    };
+                    self.shapes.insert(expression.id, shape.clone());
+                    return Ok(shape);
+                }
                 // An unresolved operand is refused below. Read its known
                 // element supply only where that refusal would have happened.
                 let (left,right) = {
@@ -4812,6 +5463,13 @@ impl Projection<'_> {
                     let (read_left,read_right)=(arithmetic||ordered&&numeric(&right),arithmetic||ordered&&numeric(&left));
                     (if read_left {self.supplied_operand(left)} else {left},if read_right {self.supplied_operand(right)} else {right})
                 };
+                if op == "*" && self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                    && (matches!(left, Shape::Tuple(_)) || matches!(right, Shape::Tuple(_)))
+                {
+                    let result = self.vector_scale(&left, &right, expression.id)?;
+                    self.shapes.insert(expression.id, result.clone());
+                    return Ok(result);
+                }
                 // A name declared 수 reads the 정확수 beside it as 수 at this place.
                 let (left,right) = if matches!(op.as_str(), "+" | "-" | "*" | "/" | "==" | "!=" | "<" | "<=" | ">" | ">=") {
                     let approximate=[&left,&right].map(|shape|self.shape_kind(shape)==Some(NumericKind::Approximate));
@@ -4821,7 +5479,30 @@ impl Projection<'_> {
                 // A selected 정확수 beside a direct one is decided after every source is known.
                 let deferred_exact = matches!(op.as_str(), "+" | "-" | "*" | "/" | "==" | "!=" | "<" | "<=" | ">" | ">=") && [&left, &right].iter().any(|shape|
                     matches!(shape, Shape::BagElement(_) | Shape::BagOperation(_) | Shape::DeferredSelection { .. }));
-                if !deferred_exact && (self.exact_quantity_dimension(&left).is_some() || self.exact_quantity_dimension(&right).is_some()) {
+                let unit_power = if op == "^" {
+                    match &left {
+                        Shape::ExactUnit(dim) => Some(*dim),
+                        _ => self.exact_quantity_dimension(&left).filter(|dim| !dim.is_dimensionless()),
+                    }
+                } else { None };
+                if let Some(dim) = unit_power {
+                    let right = self.consume_conditional(right, expression.id)?;
+                    let Shape::Numeric(exponent) = right else {
+                        return Err(self.failure(child_ids.1, "단위량의 지수는 단위 없는 바른수여야 합니다"));
+                    };
+                    self.graph.require(exponent, NumericKind::Integer, child_ids.1)
+                        .map_err(|error| format!("{error} {POWER_EXPONENT_IS_FRACTION}"))?;
+                    let power = Self::unit_power_exponent(right_expr, 64)
+                        .filter(|value| *value >= 0)
+                        .ok_or_else(|| self.failure(child_ids.1, "단위량의 지수는 차원을 미리 정할 수 있는 0 이상의 바른수 상수식이어야 합니다"))?;
+                    let result = dim.checked_whole_power(power)
+                        .ok_or_else(|| self.failure(expression.id, "단위 차원 지수 범위를 넘었습니다"))?;
+                    if matches!(left, Shape::ExactUnit(_)) {
+                        if result.is_dimensionless() {
+                            self.declared(&NumericKind::Rational.type_ref(), expression.id)?
+                        } else { Shape::ExactUnit(result) }
+                    } else { self.exact_result(result, expression.id)? }
+                } else if !deferred_exact && (self.exact_quantity_dimension(&left).is_some() || self.exact_quantity_dimension(&right).is_some()) {
                     let left = if self.exact_quantity_dimension(&left).is_none() { self.consume_conditional(left, expression.id)? } else { left };
                     let right = if self.exact_quantity_dimension(&right).is_none() { self.consume_conditional(right, expression.id)? } else { right };
                     let a = self.exact_operand_dimension(&left, child_ids.0)?;
@@ -4843,6 +5524,10 @@ impl Projection<'_> {
                     let left = self.consume_conditional(left, expression.id)?;
                     let right = self.consume_conditional(right, expression.id)?;
                     let (Shape::Numeric(base), Shape::Numeric(exponent)) = (&left, &right) else {
+                        if matches!(&left, Shape::Unit(_) | Shape::ExactUnit(_) | Shape::Binary64Unit(_)) {
+                            return Err(self.failure(expression.id,
+                                &unit_power_advice(&self.program.origin.source, left_expr, right_expr)));
+                        }
                         return Err(self.failure(expression.id, "거듭제곱은 단위 없는 정확한 수와 바른수 지수가 필요합니다"));
                     };
                     self.graph.restrict(*base, NumericKind::Integer.bit() | NumericKind::Rational.bit(), child_ids.0)?;
@@ -4890,6 +5575,13 @@ impl Projection<'_> {
                                 if let Some(kind) = self.graph.explicit_kind(*a).filter(|kind| *kind != NumericKind::Binary64) { self.graph.require(*b, kind.for_literal(literal_tree_is_fraction(right_expr)), child_ids.1)?; }
                             }
                             let result=self.graph.operation(*a,*b,op,expression.id);
+                            // Every arithmetic signature accepting a binary64 operand
+                            // issues binary64, even when the integer is still pending.
+                            if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                                && [*a, *b].iter().any(|side| self.graph.explicit_kind(*side) == Some(NumericKind::Binary64)) {
+                                self.graph.require(result, NumericKind::Binary64, expression.id)?;
+                                self.issued_numeric_variables.insert(result.0);
+                            }
                             if [a,b].iter().any(|side|self.element_values.contains(&side.0)) {self.element_values.insert(result.0);}
                             // Whole-number arithmetic on a range element widens as the element does.
                             if op != "/" && [a, b].iter().any(|side| self.reads_range_element(**side)) && [a, b].iter()
@@ -4908,7 +5600,29 @@ impl Projection<'_> {
                     else { return Err(self.unresolved_operand_failure(&[&left,&right]).unwrap_or_else(||
                         match self.formula_answer_hint(&[&left,&right]) {
                             Some(hint)=>self.failure(expression.id, hint),
-                            None=>self.failure(expression.id, &format!("연산의 유일한 수 서명/원소 owner가 없습니다 (왼쪽: {}, 오른쪽: {})",self.source_shape_label(&left),self.source_shape_label(&right))),
+                            None => {
+                                let optional = [(left_expr.as_ref(), &left), (right_expr.as_ref(), &right)]
+                                    .into_iter().find_map(|(operand, shape)| {
+                                        let ExprKind::Call { func, .. } = &operand.kind else { return None };
+                                        if !matches!(shape, Shape::Unknown(_) | Shape::OptionalCollectionElement(_))
+                                            || scope.contains_key(func) || self.callables.contains_key(func) {
+                                            return None;
+                                        }
+                                        let canonical = ddonirang_lang::stdlib::canonicalize_stdlib_alias(func);
+                                        if self.callables.contains_key(canonical)
+                                            || !matches!(canonical, "첫번째" | "마지막" | "묶음값" | "숫자로") {
+                                            return None;
+                                        }
+                                        Some(self.located_source_failure(expression.id, "E_TYPE_MISMATCH", format!(
+                                            "E_TYPE_MISMATCH: `{func}`의 답은 없음일 수 있습니다. 먼저 값이 있는지 확인하세요. 값이 수라면 `(값) 나눔수로`로 바꾼 뒤 함께 셈하세요."
+                                        )))
+                                    });
+                                optional.or_else(|| self.arithmetic_type_failure(expression.id, op, &left, &right))
+                                    .unwrap_or_else(|| self.failure(expression.id, &format!(
+                                        "두 값으로 어떤 셈을 할 수 있는지 정할 수 없습니다 (왼쪽: {}, 오른쪽: {})",
+                                        self.source_shape_label(&left), self.source_shape_label(&right)
+                                    )))
+                            }
                         })); }
                     }
                 } else if op == "%" {
@@ -5032,6 +5746,12 @@ impl Projection<'_> {
                 if matches!(expression.kind, ExprKind::CollectionConstructor { .. }) {
                     self.written_collections.push((expression.id, elements.iter().map(|element| element.id).collect()));
                     let sites = elements.iter().map(|expr| expr.id).collect::<Vec<_>>();
+                    let mut families = (false, false);
+                    for (item, site) in values.iter().zip(&sites) {
+                        let next = self.collection_families(&Shape::Collection(vec![item.clone()].into()));
+                        self.check_collection_mix(families, next, *site)?;
+                        families = (families.0 || next.0, families.1 || next.1);
+                    }
                     self.settle_exact_siblings(&mut values, &sites)?;
                 }
                 if matches!(expression.kind, ExprKind::TupleConstructor { .. }) { Shape::Tuple(values.into()) } else { Shape::Collection(values.into()) }
@@ -5118,7 +5838,7 @@ impl Projection<'_> {
                         (Shape::Collection(items), ddonirang_lang::TensorAxisSelector::Range { start, end }) => {
                             let slice=usize::try_from(*start).ok().zip(usize::try_from(*end).ok())
                                 .and_then(|(start,end)|items.get(start..end))
-                                .ok_or_else(||self.charim_range_failure(expression.id))?;
+                                .ok_or_else(||self.charim_range_failure(expression.id, items.len()))?;
                             Shape::Collection(Arc::from(slice))
                         }
                         (Shape::CollectionFlow(owner), ddonirang_lang::TensorAxisSelector::Range { .. }) =>
@@ -5432,7 +6152,17 @@ impl Projection<'_> {
                     self.shapes.insert(expression.id, shape.clone());
                     return Ok(std::ops::ControlFlow::Break(shape));
                 }
-                let authored_owner=self.program.origin.authored_call_candidates.get(&expression.id).is_some_and(|candidates|!candidates.is_empty());
+                let candidate = builtin_candidate_name(self.program, expression.id, func);
+                let builtin_selected = !scope.contains_key(func) && !scope.contains_key(candidate)
+                    && self.disjoint_builtin(expression.id,func,candidate,args,&actuals);
+                let canonical = if builtin_selected { candidate } else { canonical };
+                if builtin_selected {
+                    if self.source_calls.contains_key(&expression.id) {
+                        return Err(self.failure(expression.id, "E_FUNCTION_CALL_CONTEXT: 같은 부름의 정의가 문맥마다 다릅니다"));
+                    }
+                    self.disjoint_builtin_calls.insert(expression.id);
+                }
+                let authored_owner=!builtin_selected && self.program.origin.authored_call_candidates.get(&expression.id).is_some_and(|candidates|!candidates.is_empty());
                 // RD086: a function target is not data equality/order/key authority.
                 let key_indices:Vec<usize>=match canonical {
                     _ if authored_owner=>vec![],
@@ -5490,6 +6220,45 @@ impl Projection<'_> {
                         self.equation_result_calls.insert(expression.id);
                     }
                     use ddonirang_lang::stdlib::builtin_registry as builtin;
+                    if matches!(canonical, builtin::SIN | builtin::COS | builtin::TAN)
+                        && matches!(actuals.as_slice(), [Shape::Declared(TypeRef::Named(name))] if name == "도")
+                    {
+                        // A dynamic angle may still produce a formula. Only a
+                        // literal angle with a known coefficient issues 정확수.
+                        let exact = match &args[0].expr.kind {
+                            ExprKind::Suffix { value, at: ddonirang_lang::AtSuffix::Unit(symbol) }
+                                if symbol == "도" => {
+                                // Ordinary V25 integer tokens can already be ExactInteger.
+                                // Use their source spelling, as for integer indices.
+                                let angle = Self::literal_selection_position(value).or_else(|| match &value.kind {
+                                    // A number immediately followed by @도 is parsed as
+                                    // ExactDecimal even for an integer token. Its value,
+                                    // not a rounded conversion or its spelling, decides.
+                                    ExprKind::Literal(Literal::ExactDecimal { value, .. }
+                                        | Literal::ExactInteger { value, .. }) if value.ratio().is_integer() =>
+                                        i64::try_from(value.ratio().numer() % 360i32).ok(),
+                                    ExprKind::Literal(Literal::Int(number)) => Some(*number),
+                                    ExprKind::Literal(Literal::Fixed64(number)) if number.frac_part() == 0 =>
+                                        Some(number.int_part()),
+                                    _ => None,
+                                });
+                                angle.is_some_and(|number| {
+                                    crate::ddn_runtime::degree_trig_coefficients(
+                                        canonical, Some(number.rem_euclid(360) as u16),
+                                    ).is_ok_and(|coefficients| coefficients.is_some())
+                                })
+                            }
+                            _ => false,
+                        };
+                        let shape = if exact {
+                            self.declared(&NumericKind::Exact.type_ref(), expression.id)?
+                        } else {
+                            self.degree_formula_sites.insert(expression.id);
+                            Shape::Unknown(expression.id)
+                        };
+                        self.shapes.insert(expression.id, shape.clone());
+                        return Ok(std::ops::ControlFlow::Break(shape));
+                    }
                     // An element that is a square root is read here as its name is.
                     let mut actuals=actuals.clone();
                     if matches!(canonical,builtin::POWI|builtin::제곱) && self.program.source_epoch==ddonirang_lang::SourceEpoch::V25
@@ -5577,6 +6346,13 @@ impl Projection<'_> {
                         return Ok(std::ops::ControlFlow::Break(shape));
                     }
                 }
+                if canonical == "누른키들" && args.is_empty() && !scope.contains_key(func)
+                    && !self.callables.contains_key(func)
+                    && crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule| rule.is_some()) {
+                    let shape = Shape::CollectionSlice(Arc::from([Shape::Declared(TypeRef::Named("글".into()))]));
+                    self.shapes.insert(expression.id, shape.clone());
+                    return Ok(std::ops::ControlFlow::Break(shape));
+                }
                 if canonical == "입력사상.사건들" && args.is_empty() && !scope.contains_key(func)
                     && !self.callables.contains_key(func)
                     && crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule| rule.is_some()) {
@@ -5585,7 +6361,9 @@ impl Projection<'_> {
                     return Ok(std::ops::ControlFlow::Break(shape));
                 }
                 use ddonirang_lang::ordinary_callable::{resolve_scalar_math_callable,ScalarMathCallableOwner};
-                let math_owner=(!scope.contains_key(func)).then(||resolve_scalar_math_callable(self.program,func)).flatten();
+                let math_owner=if builtin_selected {
+                    ddonirang_lang::ordinary_callable::scalar_math_builtin(canonical).map(ScalarMathCallableOwner::Builtin)
+                } else { (!scope.contains_key(func)).then(||resolve_scalar_math_callable(self.program,func)).flatten() };
                 // Only a proven standard map operation supplies these storage sources.
                 if !authored_owner && !self.program.origin.registered_call_candidates.contains_key(&expression.id)
                     && !scope.contains_key(func) && !scope.contains_key(canonical)
@@ -5622,8 +6400,11 @@ impl Projection<'_> {
                 }
                 let ordinary = !scope.contains_key(func) && (authored_owner || matches!(math_owner,Some(ScalarMathCallableOwner::Declared(_)))
                     || crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule| rule.is_none()));
-                let candidates = ordinary.then(|| self.callables.get(func)).flatten();
+                let candidates = (ordinary && !builtin_selected).then(|| self.callables.get(func)).flatten();
                 if let Some(candidates) = candidates {
+                    if self.disjoint_builtin_calls.contains(&expression.id) {
+                        return Err(self.failure(expression.id, "E_FUNCTION_CALL_CONTEXT: 같은 부름의 정의가 문맥마다 다릅니다"));
+                    }
                     let overloaded = candidates.len() > 1;
                     let seed = if !overloaded {
                         candidates[0]
@@ -5648,7 +6429,7 @@ impl Projection<'_> {
                     for (ordinal, (arg, actual)) in args.iter().zip(&actuals).enumerate() {
                         let pin = if let Some(name) = &arg.resolved_pin { seed.params.iter().find(|pin| &pin.pin_name == name) }
                             else if arg.josa.is_none() { seed.params.get(ordinal) } else { None };
-                        if pin.is_none() { return Err(self.failure(arg.id, "호출 인자의 유일 받는자리 owner가 없습니다")); }
+                        if pin.is_none() { return Err(self.failure(arg.id, "이 값을 어느 받는자리에 넣을지 정할 수 없습니다. 이름과 조사를 확인하세요")); }
                         if let Some(pin) = pin {
                             let mut supplied_value = actual.clone();
                             // An admitted, unique callable cannot accept a value from a
@@ -5686,7 +6467,7 @@ impl Projection<'_> {
                                     }
                                     let span = arg.expr.span;
                                     let path = &self.program.origin.file_path;
-                                    let message = format!("{summary}; 실행 전 원문 {path}:{}..{}", span.start, span.end);
+                                    let message = summary.clone();
                                     if let Some(failures) = self.function_failures {
                                         failures.borrow_mut().insert(message.clone(), crate::preprocess::ExecutionDiagnostic {
                                             code: "E_RUNTIME_TYPE_MISMATCH",
@@ -5867,7 +6648,7 @@ impl Projection<'_> {
                     self.t24_result_shape(canonical, &actuals, expression.id)?
                 } else if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
                     && !scope.contains_key(func) && !authored_owner
-                    && !self.callables.contains_key(func) && !self.callables.contains_key(canonical)
+                    && (builtin_selected || (!self.callables.contains_key(func) && !self.callables.contains_key(canonical)))
                     && canonical == "평균"
                     && crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule|rule.is_some()) {
                     match actuals.as_slice() {
@@ -5883,7 +6664,9 @@ impl Projection<'_> {
                     && matches!(canonical, "최솟값" | "최댓값" | "범위에맞추기")
                     && crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule|rule.is_some()) {
                     let arity = if canonical == "범위에맞추기" { 3 } else { 2 };
-                    if actuals.len() == arity {
+                    if arity == 2 && actuals.len() == 1 {
+                        Shape::ConditionalScalar { site: expression.id, rule: ScalarResultRule::ListExtremum, args: actuals }
+                    } else if actuals.len() == arity {
                         let actuals=actuals.into_iter().map(|actual|self.supplied_operand(actual)).collect::<Vec<_>>();
                         match actuals.as_slice() {
                             [first @ Shape::Unit(dim), rest @ ..] if rest.iter().all(|arg| matches!(arg, Shape::Unit(other) if other == dim)) => first.clone(),
@@ -5893,7 +6676,7 @@ impl Projection<'_> {
                         }
                     } else { Shape::Unknown(expression.id) }
                 } else if !scope.contains_key(func) && !authored_owner
-                    && !self.callables.contains_key(func) && !self.callables.contains_key(canonical)
+                    && (builtin_selected || (!self.callables.contains_key(func) && !self.callables.contains_key(canonical)))
                     && matches!(canonical,"반올림"|"바닥"|"천장"|"절댓값"|"합계"|"보간.선형"|"보간.계단"|"분위수")
                     && crate::work_cost::builtin_work_cost_rule(canonical).is_ok_and(|rule|rule.is_some()) {
                     // These registered implementations have a coarse `수` result
@@ -6030,6 +6813,15 @@ impl Projection<'_> {
                     } else {None};
                     let result=self.builtin_results.get(canonical).filter(|results|results.len()==1).and_then(|results|results.first()).cloned();
                     if let Some(shape)=supplied {shape}
+                    else if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && canonical == ddonirang_lang::stdlib::builtin_registry::찾아보기
+                        && actuals.len() == 2 && !authored_owner
+                        && !scope.contains_key(canonical)
+                        && !self.callables.contains_key(func) && !self.callables.contains_key(canonical)
+                        && !self.program.origin.registered_call_candidates.contains_key(&expression.id) {
+                        // The successful search returns an integer position.
+                        self.declared(&NumericKind::Integer.type_ref(), expression.id)?
+                    }
                     else if let Some(kind)=result {self.declared(&kind,expression.id)?}else{Shape::Unknown(expression.id)}
                 } else { Shape::Unknown(expression.id) }
                     };
@@ -6151,17 +6943,34 @@ impl Projection<'_> {
                 } else { Shape::Unknown(expression.id) }
             }
             ExprKind::Suffix { value: target, at:ddonirang_lang::AtSuffix::Unit(symbol) }=>{
-                let input = self.expression(scope_id,scope,target)?;
-                let exact = matches!(input, Shape::ExactUnit(_)) || matches!(input, Shape::Numeric(variable)
-                    if self.graph.explicit_kind(variable) == Some(NumericKind::Rational));
-                match ddonirang_core::units::unit_spec_from_symbol(symbol) {
-                    Some(spec) if self.exact_quantity_dimension(&input).is_some() => {
-                        let previous = self.exact_quantity_dimension(&input).unwrap();
-                        if !previous.is_dimensionless() && previous != spec.dim { return Err(self.failure(expression.id, "정확수의 단위 차원이 다릅니다")); }
-                        self.exact_result(spec.dim, expression.id)?
+                let mut input = self.expression(scope_id,scope,target)?;
+                if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                    // A map lookup supplies its element through a passive bag.
+                    // Read that supply here, as for an ordinary arithmetic operand.
+                    if let Some(element) = self.use_supply(&input, SupplyRole::Element) {
+                        self.shapes.insert(target.id, element.clone());
+                        input = element;
                     }
-                    Some(spec) if exact => Shape::ExactUnit(spec.dim),
-                    Some(spec) => Shape::Unit(spec.dim),
+                }
+                if symbol == "도" && self.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                    let shape = Shape::Declared(TypeRef::Named("도".into()));
+                    self.shapes.insert(expression.id, shape.clone());
+                    return Ok(shape);
+                }
+                let exact = matches!(input, Shape::ExactUnit(_))
+                    || matches!(input, Shape::Numeric(variable)
+                        if self.graph.explicit_kind(variable) == Some(NumericKind::Rational))
+                    || (self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && matches!(self.finish_shape(&input).as_ref().and_then(NumericKind::from_type),
+                            Some(NumericKind::Integer | NumericKind::Rational)));
+                match ddonirang_core::units::unit_literal_dim(symbol) {
+                    Some(dim) if self.exact_quantity_dimension(&input).is_some() => {
+                        let previous = self.exact_quantity_dimension(&input).unwrap();
+                        if !previous.is_dimensionless() && previous != dim { return Err(self.failure(expression.id, "정확수의 단위 차원이 다릅니다")); }
+                        self.exact_result(dim, expression.id)?
+                    }
+                    Some(dim) if exact => Shape::ExactUnit(dim),
+                    Some(dim) => Shape::Unit(dim),
                     None => Shape::Unknown(expression.id),
                 }
             }
@@ -6270,6 +7079,9 @@ impl Projection<'_> {
     fn project_write_statement(&mut self, scope_id: NodeId, scope: &mut Scope, statement: &Stmt,
         id: &NodeId, target: &Expr, value: &Expr, callable: Option<&SeedDef>) -> Result<(), String> {
         self.source_sites.entry(*id).or_insert(value.span);
+        if matches!(&value.kind, ExprKind::Eval { .. } | ExprKind::Choice { .. }) {
+            self.require_result(scope_id, scope, value)?;
+        }
         self.record_root_capture_write(*id,target,scope,callable);
         self.record_storage_write(scope, *id, target, value);
         let expected_function=if let ExprKind::Var(name)=&target.kind{
@@ -6348,12 +7160,32 @@ impl Projection<'_> {
                     scope.insert(name.clone(),(owner,actual.clone()));
                     self.inferred_absences.remove(&owner);
                 } else {
+                let mut expected = expected;
+                if self.shape_kind(&actual) == Some(NumericKind::Exact) {
+                    if let (Some(initial), Shape::Numeric(from)) =
+                        (self.decimal_initializers.get(&owner).copied(), &expected)
+                    {
+                        // Keep the decimal literal rational. Convert only its use
+                        // at the binding, before the later exact write is checked.
+                        self.graph.require(*from, NumericKind::Rational, initial)?;
+                        let wide = self.declared(&NumericKind::Exact.type_ref(), *id)?;
+                        let Shape::Numeric(to) = &wide else { unreachable!() };
+                        self.scalar_uses.push((*to, *from, initial));
+                        self.bindings.insert(owner, wide.clone());
+                        scope.insert(name.clone(), (owner, wide.clone()));
+                        self.decimal_initializers.remove(&owner);
+                        self.promoted_decimals.insert(owner);
+                        expected = wide;
+                    }
+                } else {
+                    self.decimal_initializers.remove(&owner);
+                }
                 self.written_twice.push((expected.clone(), actual.clone()));
                 self.value_use(&expected,&actual,*id,value.id).map_err(|error| {
-                    if let Some(kind)=self.pattern_binding_types.get(&owner) {
-                        format!("E_RUNTIME_TYPE_MISMATCH: 핀={name} 기대={kind:?}; 실행 전 {}",self.failure(value.id,&error))
-                    }else{error}
-                })?;
+                        if let Some(kind)=self.pattern_binding_types.get(&owner) {
+                            format!("E_RUNTIME_TYPE_MISMATCH: 핀={name} 기대={kind:?}; 실행 전 {}",self.failure(value.id,&error))
+                        }else{error}
+                    })?;
                 }
             }
             else {
@@ -6369,6 +7201,14 @@ impl Projection<'_> {
                         actual=widened;
                     }
                     self.slot_owners.push((name.clone(),owner));
+                    if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && matches!(&actual, Shape::Numeric(_))
+                        && matches!(&value.kind, ExprKind::Literal(_))
+                        && (value.numeric_literal_source.as_ref().is_some_and(|source| source.is_decimal())
+                            || matches!(&value.kind, ExprKind::Literal(Literal::ExactDecimal { .. })))
+                    {
+                        self.decimal_initializers.insert(owner, value.id);
+                    }
                 }
                 if matches!(&actual,Shape::Declared(TypeRef::Named(name)) if name=="없음") {self.inferred_absences.insert(owner);}
                 self.noted_owners.insert(owner);
@@ -6397,7 +7237,41 @@ impl Projection<'_> {
             }
         } else {
             self.note_write_owner(scope, target, callable);
-            let expected = self.expression(scope_id, scope, target)?;
+            // A field write to this callable's own record result gets its
+            // type from the declaration. Evaluating the base would instead
+            // read a write-only result place, even if already initialized.
+            let result_field = match (statement, callable, &target.kind) {
+                (Stmt::Mutate { deferred: false, right_arrow: false, keep_on_failure: None, .. },
+                    Some(seed), ExprKind::FieldAccess { target: base, field, .. })
+                    if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && self.active_result_owners.contains(&seed.id)
+                        && matches!(&base.kind, ExprKind::Var(name) if name == &seed.canonical_name
+                            && !scope.get(name).is_some_and(|(owner, _)|
+                                self.callable_globals.get(name).is_none_or(|(global, _)| global != owner))) =>
+                {
+                    match &seed.result_type {
+                        Some(TypeRef::Named(record)) => self.records.get(record)
+                            .and_then(|fields| fields.get(field)).cloned(),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let expected = if let Some(kind) = result_field {
+                let shape = self.declared(&kind, target.id)?;
+                // The generic shape join admits unresolved non-scalar owners.
+                // Here the record declaration is already known at the write.
+                if matches!(&shape, Shape::Numeric(_))
+                    && matches!(&actual, Shape::Declared(TypeRef::Named(name)) if name == "글")
+                {
+                    return Err(self.located_type_failure(value.id,
+                        "수로 정한 결과 칸에 글을 담을 수 없습니다"));
+                }
+                self.shapes.insert(target.id, shape.clone());
+                shape
+            } else {
+                self.expression(scope_id, scope, target)?
+            };
             // A root written to one position decides the literal items beside
             // it, as an appended root does.
             let actual = match &target.kind {
@@ -6449,6 +7323,10 @@ impl Projection<'_> {
             }
             Stmt::SumDefinition{name,branches,..}=>{self.sums.insert(name.clone(),branches.clone());}
             Stmt::Definition { id, name, type_ref, value, reaction, .. } => {
+                if let Some((site, func)) = self.movement_without_result(scope_id, scope, value)? {
+                    return Err(self.failure(site, &format!(
+                        "E_MOVEMENT_NO_RESULT: 움직씨 `{func}`는 답을 돌려주지 않습니다. 이름에 담지 말고 호출만 적으세요.")));
+                }
                 if self.program.source_epoch==ddonirang_lang::SourceEpoch::V25 && matches!(type_ref,TypeRef::Infer) && matches!(value.kind,ExprKind::SeedLiteral{..}) {
                     return Err(self.failure(value.id,"E_CHECK_FUNCTION_TYPE_REQUIRED: 보관할 함수값의 함수씨를 명시하세요"));
                 }
@@ -6480,6 +7358,26 @@ impl Projection<'_> {
                 let owner = scope.get(name).filter(|(owner,_)|owner.declaration==*id).map(|(owner,_)|*owner)
                     .unwrap_or(BindingOwner { scope: scope_id, declaration: *id });
                 if matches!(type_ref,TypeRef::Infer) || source_collection {shape=self.collection_binding(owner,shape);}
+                // A := definition is visited both during root collection and
+                // in the full pass. Keep the storage owner issued in the first
+                // pass, but issue and convert each literal use independently.
+                if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                    && matches!(type_ref, TypeRef::Infer)
+                    && matches!(&shape, Shape::Numeric(_))
+                    && matches!(&value.kind, ExprKind::Literal(_))
+                    && (value.numeric_literal_source.as_ref().is_some_and(|source| source.is_decimal())
+                        || matches!(&value.kind, ExprKind::Literal(Literal::ExactDecimal { .. })))
+                {
+                    if self.promoted_decimals.contains(&owner) {
+                        let Shape::Numeric(from) = &shape else { unreachable!() };
+                        self.graph.require(*from, NumericKind::Rational, value.id)?;
+                        let wide = self.declared(&NumericKind::Exact.type_ref(), *id)?;
+                        self.value_use(&wide, &shape, *id, value.id)?;
+                        shape = wide;
+                    } else {
+                        self.decimal_initializers.insert(owner, value.id);
+                    }
+                }
                 if matches!(type_ref,TypeRef::Infer) && matches!(&shape,Shape::Declared(TypeRef::Named(name)) if name=="없음") {
                     self.inferred_absences.insert(owner);
                 }
@@ -6512,8 +7410,13 @@ impl Projection<'_> {
                     }
                 }
             },
-            Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => { self.expression(scope_id, scope, expr)?; }
+            Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
+                self.require_result(scope_id, scope, expr)?;
+                self.expression(scope_id, scope, expr)?;
+            }
+            Stmt::Expr { expr, .. } => { self.expression(scope_id, scope, expr)?; }
             Stmt::Return { value, .. } => {
+                if matches!(&value.kind, ExprKind::Eval { .. } | ExprKind::Choice { .. }) { self.require_result(scope_id, scope, value)?; }
                 let actual=self.expression(scope_id,scope,value)?;
                 if let Some(seed)=callable {
                     self.callable_return(seed,&actual,value.id,value.id)?;
@@ -6577,7 +7480,10 @@ impl Projection<'_> {
                     if ddonirang_lang::stdlib::canonicalize_type_alias(name)=="차림" && args.len()==1 {self.declared(&args[0],*id)?}
                     else {Shape::Unknown(*id)}
                 } else if let Shape::Collection(items)|Shape::CollectionSlice(items)=iterable {
-                    Shape::SelectionCandidates(items)
+                    match items.as_ref() {
+                        [row @ Shape::FormulaInjection(_)] => row.clone(),
+                        _ => Shape::SelectionCandidates(items),
+                    }
                 } else {self.select_supplied(&iterable,*id).unwrap_or(Shape::Unknown(*id))};
                 self.foreach_sources.entry(*id).or_default().push((shape.clone(), scope.get(item).cloned()));
                 let mut nested=scope.clone();
@@ -6606,9 +7512,11 @@ impl Projection<'_> {
                                 matches!(seeds.as_slice(), [seed] if seed.seed_kind == ddonirang_lang::SeedKind::Umjikssi && seed.result_type.is_none())));
                         let promised = matches!(&action.kind, ExprKind::Call { func, .. }
                             if !scope.contains_key(func) && self.callables.get(func).is_some_and(|seeds|
-                                matches!(seeds.as_slice(), [seed] if seed.body.as_ref().is_some_and(|body|
-                                    body.stmts.iter().any(|stmt| matches!(stmt, Stmt::Contract { id, .. }
-                                        if self.program.origin.short_promise(*id).is_some()))))));
+                                matches!(seeds.as_slice(), [seed] if self.program.origin.returns_promised_cause(seed, |name|
+                                    self.callables.get(name).and_then(|candidates| match candidates.as_slice() {
+                                        [only] => Some(*only),
+                                        _ => None,
+                                    })))));
                         if movement || promised {
                             if !movement && !matches!(&shape, Shape::Declared(TypeRef::Applied { name, args })
                                 if ddonirang_lang::sum_owner::resolve_result_type_arguments(name, args).is_ok())
@@ -6658,17 +7566,36 @@ impl Projection<'_> {
             Stmt::SumMatch {id,subject,arms,default_body,..} => {
                 self.pure_builtin_calls.insert(*id);
                 let subject_shape=self.expression(scope_id,scope,subject)?;
+                let csv_read = self.csv_columns_for(scope, subject);
+                let csv_table = match &subject.kind {
+                    ExprKind::Var(name) => scope.get(name).and_then(|(owner, _)| self.csv_tables.get(owner)).cloned(),
+                    _ => None,
+                };
                 for arm in arms {
                     let mut nested=scope.clone();
                     let schema=self.sum_payload(&arm.owner,&arm.applied_owner,&arm.branch,arm.span);
                     for binding in &arm.binder {
                         let kind=schema.as_ref().and_then(|pins|pins.iter().find(|pin|pin.binder==binding.pin)).map(|pin|pin.type_ref.clone());
-                        let shape=match (&subject_shape,&kind) {
+                        let mut shape=match (&subject_shape,&kind) {
                             (Shape::T24PairResult(fields),Some(TypeRef::Named(name))) if name == "묶음" && arm.branch=="잘됨" => Shape::T24PairRecord(fields.clone()),
                             (_,Some(kind))=>self.declared(kind,binding.id)?,
                             _=>Shape::Unknown(binding.id),
                         };
                         let owner=BindingOwner{scope:arm.id,declaration:binding.id};self.lexical_locals.insert(owner);
+                        if arm.branch == "잘됨" && matches!(&kind, Some(TypeRef::Named(name)) if name == "씨에스브이읽기씨") {
+                            if let Some(columns) = &csv_read {
+                                self.csv_tables.insert(owner, columns.clone());
+                            }
+                        }
+                        if arm.owner == "씨에스브이읽기씨" && arm.branch == "표" && arm.binder.len() == 1 {
+                            if let Some(columns) = &csv_table {
+                                let mut fields = BTreeMap::new();
+                                for (label, ty) in columns {
+                                    fields.insert(label.clone(), self.declared(ty, binding.id)?);
+                                }
+                                shape = Shape::Collection(vec![Shape::FormulaInjection(Arc::new(fields))].into());
+                            }
+                        }
                         if let Some(kind)=kind {self.pattern_binding_types.insert(owner,kind);}
                         self.branch_previous_sources.entry((*id, binding.pin.clone())).or_default().push(scope.get(&binding.pin).cloned());
                         nested.insert(binding.pin.clone(),(owner,shape));
@@ -6677,7 +7604,10 @@ impl Projection<'_> {
                 }
                 if let Some(body)=default_body {self.block_statements(scope_id, scope, &body.stmts,callable)?;}
             }
-            Stmt::PublicObservation { fields, .. } => for field in fields { self.expression(scope_id, scope, &field.value)?; },
+            Stmt::PublicObservation { fields, .. } => for field in fields {
+                self.require_result(scope_id, scope, &field.value)?;
+                self.expression(scope_id, scope, &field.value)?;
+            },
             Stmt::MetaBlock { .. } | Stmt::Pragma { .. } | Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } | Stmt::SumDefinition { .. } => {},
             Stmt::Mutate { .. } | Stmt::ResultFlow { .. } => unreachable!("write handled by statements"),
         }
@@ -6782,15 +7712,17 @@ impl NumericConstraints {
             | (NumericKind::Approximate | NumericKind::Binary64, NumericKind::Rational) =>
                 " 근삿값이 필요한 자리에는 (값 셈수로)를 쓰세요. 정확한 수가 필요한 자리에는 같은 수 씨를 쓰거나 (값 나눔수로)로 현재 값을 명시적으로 바꾸세요. 한 이름에 두 값을 차례로 담으려면 처음 값부터 모두 (값 셈수로)로 담거나 다른 이름을 쓰세요.",
             (NumericKind::Approximate, NumericKind::Binary64) | (NumericKind::Binary64, NumericKind::Approximate) =>
-                return format!("E_TYPE_MISMATCH: 하나의 수 결속에 서로 다른 씨가 요구됩니다: {:?} (원문 노드 {}) / {:?} (원문 노드 {}) `셈수로`의 답은 8셈수입니다. 함께 쓰는 다른 값도 (값 셈수로)로 바꾸세요. 결과를 `수`로 적은 셈씨에는 `셈수로` 없이 담으세요. {OLD_REAL_APART}",
-                    left.0.type_ref(), left.1, right.0.type_ref(), right.1),
+                return format!("E_TYPE_MISMATCH: 같은 자리에 서로 다른 수의 씨가 필요합니다: {} / {} `셈수로`의 답은 8셈수입니다. 함께 쓰는 다른 값도 (값 셈수로)로 바꾸세요. 결과를 `수`로 적은 셈씨에는 `셈수로` 없이 담으세요. {OLD_REAL_APART}",
+                    left.0.type_name(), right.0.type_name()),
+            (NumericKind::Exact, NumericKind::Binary64) | (NumericKind::Binary64, NumericKind::Exact) =>
+                " 이미 셈수로 바꾼 값은 정확수에 그대로 담을 수 없습니다. 처음부터 셈수로 담으려면 `물 := (3) 셈수로.`처럼 적으세요.",
             _ => "",
         };
         let old_real = if matches!((left.0, right.0), (NumericKind::Rational, NumericKind::Approximate) | (NumericKind::Approximate, NumericKind::Rational)) {
             format!(" {OLD_REAL_APART}")
         } else { String::new() };
-        format!("E_TYPE_MISMATCH: 하나의 수 결속에 서로 다른 씨가 요구됩니다: {:?} (원문 노드 {}) / {:?} (원문 노드 {}){conversion}{old_real}",
-            left.0.type_ref(), left.1, right.0.type_ref(), right.1)
+        format!("E_TYPE_MISMATCH: 같은 자리에 서로 다른 수의 씨가 필요합니다: {} / {}{conversion}{old_real}",
+            left.0.type_name(), right.0.type_name())
     }
 
     pub(crate) fn require(&mut self, variable: Variable, kind: NumericKind, site: NodeId) -> Result<(), String> {
@@ -6847,7 +7779,7 @@ impl NumericConstraints {
         let root = self.root(variable);
         let previous = self.components[root].allowed;
         let next = previous & allowed;
-        if next == 0 { return Err(format!("E_TYPE_MISMATCH: 원문 노드 {site}의 수 연산 제약을 만족하는 씨가 없습니다")); }
+        if next == 0 { return Err(format!("E_TYPE_MISMATCH: 이 수 연산 제약을 만족하는 씨가 없습니다")); }
         self.components[root].allowed = next;
         Ok(previous != next)
     }
@@ -6942,11 +7874,72 @@ impl NumericConstraints {
 mod tests {
     use super::*;
 
+    #[test]
+    fn conflict_shows_names_without_rust_debug() {
+        let text = NumericConstraints::conflict((NumericKind::Rational, 1), (NumericKind::Exact, 2));
+        assert!(text.contains("나눔수 / 정확수") && !text.contains("Named("));
+    }
+
     fn projection(source: &str) -> Result<(CanonProgram, NumericConstraintPlan), String> {
         let mut program = ddonirang_lang::parse_v25(source, "numeric-plan.ddn").map_err(|error| format!("{error:?}"))?;
         ddonirang_lang::canonicalize(&mut program).map_err(|error| format!("{error:?}"))?;
         let plan = NumericConstraintPlan::compile(&program,&HashSet::new())?;
         Ok((program, plan))
+    }
+
+    #[test]
+    fn a_return_consumes_the_result_of_a_choice_around_a_value_block() {
+        // V25 no longer accepts the old 돌려줘 spelling. Exercise the
+        // internal Return node without enabling a retired source form.
+        for choice in [
+            "((물 > 3)이면 ({ (2) 붓기. }한것) 아니면 7)",
+            "((물 > 3)이면 7 아니면 { (2) 붓기. }한것)",
+        ] {
+            let source = format!("채비 {{ 물:바른수 := 5. }}. (얼마:바른수) 붓기:움직씨 := {{ 물 <- 물 + 얼마. }}. {choice} 보여주기.");
+            let mut program = ddonirang_lang::parse_v25(&source, "return-choice.ddn").unwrap();
+            ddonirang_lang::canonicalize(&mut program).unwrap();
+            let statement = program.root_stmts.last_mut().unwrap();
+            let Stmt::Show { id, span, mood, expr } = statement.clone() else { panic!("expected show"); };
+            *statement = Stmt::Return { id, span, mood, value: expr };
+            let error = NumericConstraintPlan::compile(&program, &HashSet::new()).err().expect(&source);
+            assert!(error.contains("E_MOVEMENT_NO_RESULT") && error.contains("붓기"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn binary64_comparison_does_not_retype_integer_operands() {
+        for op in ["<", "<=", ">", ">=", "==", "!="] {
+            for (left, right) in [("크기", "1"), ("1", "크기"), ("크기", "다른")] {
+                let source = format!("크기 := (0.5 셈수로). 다른 := 1. ({left} {op} {right}) 보여주기.");
+                let error = projection(&source).err().expect(&source);
+                assert!(error.contains("E_NUMERIC_COMPARISON_TYPE_MISMATCH"), "{source}: {error}");
+            }
+        }
+        projection("크기 := (0.5 셈수로). (크기 < (1 셈수로)) 보여주기.").unwrap();
+    }
+
+    #[test]
+    fn mixed_arithmetic_issues_binary64_before_trigonometry() {
+        for op in ["+", "-", "*", "/"] {
+            for name in ["사인", "코사인"] {
+                let source = format!("때 := (6 셈수로) {op} 20. ((때) {name}) 보여주기.");
+                projection(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            }
+        }
+        assert!(projection("((1/2) 코사인) 보여주기.").is_err());
+    }
+
+    #[test]
+    fn append_checks_declared_elements_even_without_a_write() {
+        for source in [
+            "ㄱ들:(나눔수)차림 := 차림[0/1]. ㄱ들 <- (ㄱ들, 0) 추가.",
+            "ㄱ들:(바른수)차림 := 차림[0]. ㄱ들 <- (ㄱ들, 1/2) 추가.",
+            "ㄱ들:(나눔수)차림 := 차림[0/1]. (ㄱ들, \"글\") 추가.",
+            "ㄱ들:(나눔수)차림 := 차림[0/1]. (ㄱ들, 0) 추가.",
+        ] {
+            assert!(projection(source).is_err(), "{source}");
+        }
+        projection("ㄱ들:(나눔수)차림 := 차림[0/1]. ㄱ들 <- (ㄱ들, 0/1) 추가.").unwrap();
     }
 
     #[test]
@@ -6964,6 +7957,26 @@ mod tests {
             assert_eq!(plan.source_calls[&expr.id].definition().result_type, Some(TypeRef::Named("글".into())));
             assert_ne!(numeric.definition().id, plan.source_calls[&expr.id].definition().id);
         }
+    }
+    #[test]
+    fn projection_declared_value_pin_keeps_the_builtin_for_other_kinds() {
+        let kinds = [
+            "과일:이름씨 := { 이름:글. 값:바른수. }.\n",
+            "(이름:글, 값:바른수) 과일:묶음씨 := { }.\n",
+            "과일:고름씨 := { $감. $배. }.\n",
+        ];
+        for kind in kinds {
+            for (name, value) in [("길이", "\"하늘\""), ("길이", "차림[1, 2]"), ("합계", "차림[3, 1, 2]"), ("제곱근", "9"), ("절댓값", "-3@m")] {
+                let source = format!("{kind}(무엇:과일) {name}:바른수:셈씨 := {{ {name} <- 7. }}.\n(({value}) {name}) 보여주기.");
+                let (program, plan) = projection(&source).unwrap();
+                let Some(Stmt::Show { expr, .. }) = program.root_stmts.last() else { panic!("output") };
+                assert!(plan.disjoint_builtin_calls.contains(&expr.id), "{source}");
+            }
+        }
+        let source = format!("{}(무엇:과일) 길이:바른수:셈씨 := {{ 길이 <- 7. }}.\n감 := (이름=\"감\", 값=5)인 과일.\n((감) 길이) 보여주기.", kinds[0]);
+        let (program, plan) = projection(&source).unwrap();
+        let Some(Stmt::Show { expr, .. }) = program.root_stmts.last() else { panic!("output") };
+        assert!(!plan.disjoint_builtin_calls.contains(&expr.id));
     }
     #[test]
     fn projection_keeps_broad_overload_result_contract() {
@@ -7136,6 +8149,31 @@ mod tests {
     }
 
     #[test]
+    fn result_record_field_write_is_not_a_result_read() {
+        let source = r#"(등불:바른수, 이름:글) 인물:묶음씨 := {}.
+            (값:바른수) 새인물:인물:셈씨 := {
+                새인물 <- (등불=1, 이름="샘") 인물.
+                새인물.등불 <- 값.
+            }.
+            결과 := (3) 새인물. 결과.등불 보여주기."#;
+        let (program, plan) = projection(source).unwrap();
+        let seed = program.items.iter().map(|TopLevelItem::SeedDef(seed)| seed)
+            .find(|seed| seed.canonical_name == "새인물").unwrap();
+        let Stmt::Mutate { target, .. } = &seed.body.as_ref().unwrap().stmts[1] else {
+            panic!("field assignment");
+        };
+        assert_eq!(plan.expressions.get(&target.id), Some(&NumericKind::Integer.type_ref()));
+        // A result read must reach the owner check without an earlier output effect.
+        let read = source.replace("새인물.등불 <- 값.", "새인물.등불 <- 새인물.등불.");
+        let error = projection(&read).err().unwrap();
+        assert!(error.contains("E_RESULTPLACE_READ_FORBIDDEN"), "{error}");
+        let output = source.replace("새인물.등불 <- 값.", "새인물.등불 보여주기.");
+        let error = projection(&output).err().unwrap();
+        assert!(error.contains("E_SEMSSI_OUTPUT_EFFECT"), "{error}");
+        assert!(projection(&source.replace("새인물.등불 <- 값.", "새인물.등불 <- \"글\".")).is_err());
+    }
+
+    #[test]
     fn declared_record_field_supplies_its_own_numeric_owner() {
         let (_, plan) = projection("(가로:셈수, 세로:나눔수) 좌표:묶음씨 := {}. (점:좌표) 가로계산:셈수:셈씨 := { 가로계산 <- 점.가로 + 1. }. (점:좌표) 세로계산:나눔수:셈씨 := { 세로계산 <- 점.세로 + 1. }.").unwrap();
         // SSOT_정확수계산표시후속_v25.168.0.md 83: the 1 added to the 셈수 field stays 바른수.
@@ -7247,6 +8285,14 @@ mod tests {
     // operand of 셈수 arithmetic joins without loss). No line says whether
     // the refusal must come before the run, so the expectation is not
     // rewritten here; it is decided together with the taint root design.
+    #[test]
+    fn exact_storage_and_binary64_conflict_shows_the_first_binding() {
+        let source = "채비 { 물 := 4. }. 물 <- √(2). 물 <- (2 셈수로). 물 보여주기.";
+        let error = projection(source).err().expect("incompatible kinds");
+        assert!(error.contains("물 := (3) 셈수로."), "{error}");
+        projection("물 := (3) 셈수로. 물 보여주기.").unwrap();
+    }
+
     #[test]
     fn declared_collection_pin_supplies_raw_children_before_default() {
         let (_, plan) = projection("(값들:(셈수)차림, 번호:바른수) 계산:셈수:셈씨 := { 계산 <- 값들[번호] + 1. }. (값들=차림[1,2],번호=0) 계산 보여주기.").unwrap();

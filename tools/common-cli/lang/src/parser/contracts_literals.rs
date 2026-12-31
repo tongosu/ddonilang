@@ -760,7 +760,11 @@ impl Parser {
             return Ok(AtSuffix::Asset(path));
         }
         let unit = self.parse_unit_chain(at_end)?;
-        if !is_known_unit(&unit) {
+        if unit == "도" && self.source_epoch == SourceEpoch::V25 {
+            return Ok(AtSuffix::Unit(unit));
+        }
+        if !is_known_unit(&unit) && (self.source_epoch != SourceEpoch::V25
+            || ddonirang_core::units::linear_unit_expression(&unit).is_none()) {
             return Err(ParseError {
                 span: Span::new(at_end, self.previous_span().end),
                 message: unknown_unit_message(&unit),
@@ -770,27 +774,99 @@ impl Parser {
     }
 
     pub(super) fn parse_unit_chain(&mut self, at_end: usize) -> Result<String, ParseError> {
+        let current = self.source_epoch == SourceEpoch::V25;
+        let outer = current && self.check(&TokenKind::LParen) && self.current().span.start == at_end;
+        let mut depth = 0usize;
         let mut out = String::new();
         let mut prev_end = at_end;
         while !self.is_at_end() {
             let token = self.current().clone();
-            if token.span.start != prev_end {
-                break;
-            }
+            if token.span.start != prev_end { break; }
             match &token.kind {
+                TokenKind::Josa(name) if current && out.is_empty() && name == "도" => out.push_str(name),
                 TokenKind::Ident(name) => out.push_str(name),
                 TokenKind::Integer(n) => out.push_str(&n.to_string()),
-                TokenKind::Slash => out.push('/'),
                 TokenKind::Caret => out.push('^'),
+                TokenKind::Slash => {
+                    if current && depth == 0 && !out.is_empty() {
+                        let next = self.tokens.get(self.pos + 1);
+                        let denominator = next.is_some_and(|next| next.span.start == token.span.end
+                            && match &next.kind {
+                                TokenKind::Ident(name) => is_known_unit(name),
+                                TokenKind::LParen => self.tokens.get(self.pos + 2).is_some_and(|first|
+                                    first.span.start == next.span.end && matches!(&first.kind, TokenKind::Ident(name) if is_known_unit(name))),
+                                _ => false,
+                            });
+                        if !denominator || out.contains('/') { break; }
+                    }
+                    out.push('/');
+                }
+                TokenKind::Star if depth > 0 => out.push('*'),
+                TokenKind::LParen if current && outer && depth == 0 && out.is_empty() => depth = 1,
+                TokenKind::LParen if current && depth == usize::from(outer) && out.ends_with('/') => {
+                    depth += 1;
+                    out.push('(');
+                }
+                TokenKind::RParen if depth > 0 => {
+                    depth -= 1;
+                    if outer && depth == 0 {
+                        self.advance();
+                        break;
+                    }
+                    out.push(')');
+                }
                 _ => break,
             }
             prev_end = token.span.end;
             self.advance();
         }
-        if out.is_empty() {
-            return Err(self.error("@ 뒤 단위 또는 자원"));
+        if out.is_empty() { return Err(self.error("@ 뒤 단위 또는 자원")); }
+        if depth != 0 { return Err(self.error("단위의 괄호를 닫아 주세요")); }
+        if current && matches!(self.current().kind, TokenKind::Star | TokenKind::Slash) {
+            let op = self.current();
+            let next = self.tokens.get(self.pos + 1);
+            if self.previous_span().end == op.span.start || next.is_some_and(|next| next.span.start == op.span.end) {
+                return Err(self.attached_unit_operator(at_end, &out));
+            }
         }
         Ok(out)
+    }
+
+    fn attached_unit_operator(&self, at_end: usize, unit: &str) -> ParseError {
+        let op = self.current();
+        let number = value_before_unit(self.source.get(..at_end.saturating_sub(1)).unwrap_or(""));
+        let left = self.source.get(at_end..self.previous_span().end).unwrap_or(unit);
+        let mut end = op.span.end;
+        let mut depth = 0usize;
+        let mut start = end;
+        for (i, token) in self.tokens.iter().skip(self.pos + 1).enumerate() {
+            if i == 0 { start = token.span.start; }
+            else if depth == 0 && token.span.start != end { break; }
+            match &token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen if depth > 0 => depth -= 1,
+                TokenKind::Ident(_) | TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::At
+                | TokenKind::Slash | TokenKind::Star | TokenKind::Caret => {}
+                TokenKind::Minus if i == 0 || depth > 0 => {}
+                TokenKind::Plus if depth > 0 => {}
+                _ => break,
+            }
+            end = token.span.end;
+            if i >= 24 { break; }
+        }
+        let rhs = self.source.get(start..end).filter(|s| depth == 0 && !s.is_empty() && !s.contains(['`', '\n', '"'])).unwrap_or("2");
+        let expression = format!("{number}@{left} {} {rhs}", op.raw);
+        let product = format!("{unit}{}{rhs}", op.raw);
+        let message = if ddonirang_core::units::linear_unit_expression(&product).is_some() {
+            let word = if matches!(op.kind, TokenKind::Star) { "곱하려면" } else { "나누려면" };
+            let unit_hint = rhs.strip_prefix('(').and_then(|inner| inner.strip_suffix(')'))
+                .filter(|inner| !inner.is_empty() && inner.chars().all(char::is_alphabetic))
+                .map(|inner| format!("{unit}{}{inner}", op.raw)).unwrap_or(product);
+            format!("E_UNIT_OPERATOR_SPACING: 단위 뒤 연산자는 양쪽을 띄우세요. {word} `{expression}`, 단위면 `{number}@({unit_hint})`처럼 적으세요.")
+        } else {
+            format!("E_UNIT_OPERATOR_SPACING: 단위 뒤 연산자는 양쪽을 띄우세요. `{expression}`처럼 적으세요.")
+        };
+        ParseError { span: self.to_ast_span(op.span), message }
     }
 
     pub(super) fn infer_mood_from_suffix(&self) -> Mood {
@@ -844,6 +920,11 @@ impl Parser {
             && term_map::find_fatal_term(&self.current().raw)
                 .is_some_and(|entry| entry.code == "TERM-FATAL-001");
         let static_image_call = obsolete_asset_label && self.enclosing_call_is_static_image();
+        // `("ㄱ":1) 짝맞춤`: a colon belongs to other languages' maps.
+        let map_entry_colon = !self.check_ident()
+            && self.pos.checked_sub(1).and_then(|index| self.tokens.get(index))
+                .is_some_and(|previous| previous.kind == TokenKind::Colon)
+            && self.enclosing_call_is_map();
         self.expect_ident("핀").map_err(|mut error| {
             // A word-map replacement cannot stand in for the declaration's
             // actual pin name; name it only when the call target is visible.
@@ -851,9 +932,32 @@ impl Parser {
                 error.message = "TERM-LINT-01: 치명 금지어 '자산'(TERM-FATAL-001)은 받는자리 이름으로 사용할 수 없습니다. 표준장면.그림의 첫 받는자리는 '그림쓸감='입니다".into();
             } else if obsolete_asset_label {
                 error.message = "TERM-LINT-01: 치명 금지어 '자산'(TERM-FATAL-001)은 받는자리 이름으로 사용할 수 없습니다. 이 호출에 등록된 받는자리 이름을 확인하세요".into();
+            } else if map_entry_colon {
+                error.message = if self.j1_executable_type_roles {
+                    r#"짝맞춤은 `:` 없이 열쇠와 값을 쉼표로 번갈아 적습니다. 예: `("a", 1, "b", 2) マップ`"#
+                } else {
+                    r#"짝맞춤은 `:` 없이 열쇠와 값을 쉼표로 번갈아 적습니다. 예: `("ㄱ", 1, "ㄴ", 2) 짝맞춤`"#
+                }.into();
             }
             error
         })
+    }
+
+    /// Whether the argument list being read ends in `) 짝맞춤`.
+    fn enclosing_call_is_map(&self) -> bool {
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen if depth > 0 => depth -= 1,
+                TokenKind::RParen => {
+                    return self.tokens.get(index + 1)
+                        .is_some_and(|target| matches!(target.raw.as_str(), "짝맞춤" | "マップ"));
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether the argument list being read ends in `) 표준장면.그림`.
@@ -875,17 +979,20 @@ impl Parser {
         false
     }
 
-    /// A number already fixes the value boundary. A contiguous Japanese
+    /// A number or a closing delimiter fixes the value boundary. A contiguous Japanese
     /// name is a particle candidate in a call, without reserving that
     /// spelling globally. The owning callable must bind it.
-    fn implicit_j1_numeric_particle(&self) -> bool {
+    pub(super) fn implicit_j1_numeric_particle(&self) -> bool {
         self.j1_executable_type_roles
             && self.source_epoch == SourceEpoch::V25
             && matches!(self.current().kind, TokenKind::Ident(_))
             && self.current().raw.chars().next().is_some_and(crate::lexer::is_japanese_name_start)
             && self.pos.checked_sub(1).and_then(|index| self.tokens.get(index))
-                .is_some_and(|previous| matches!(previous.kind, TokenKind::Integer(_) | TokenKind::Float(_))
-                    && previous.span.end == self.current().span.start)
+                .is_some_and(|previous| previous.span.end == self.current().span.start
+                    && (matches!(previous.kind, TokenKind::Integer(_) | TokenKind::Float(_))
+                        || (matches!(previous.kind, TokenKind::RParen | TokenKind::RBracket | TokenKind::StringLit(_))
+                            && matches!(self.current().raw.as_str(),
+                                "を" | "に" | "から" | "まで" | "で" | "の" | "が" | "は" | "へ" | "と" | "より" | "も"))))
             && self.tokens.get(self.pos + 1).is_some_and(|next|
                 self.token_starts_expr(&next.kind) || matches!(next.kind, TokenKind::Josa(_)))
     }
@@ -1086,6 +1193,9 @@ impl Parser {
             self.expect(&TokenKind::Equals, "=")?;
             let arg_expr = self.parse_expr()?;
             let suffix = self.parse_arg_suffix()?;
+            if suffix.fixed_pin.is_some() {
+                return Err(ParseError { span: pin_span, message: "받는자리 이름은 한 번만 적으세요".into() });
+            }
             let id=self.next_id();
             self.authored_pin_label_spans.insert(id,pin_span);
             if suffix.implicit_j1_numeric {
@@ -1521,6 +1631,9 @@ impl Parser {
                         span,
                         message: "상태머신: 시작 상태 이름이 필요합니다".to_string(),
                     });
+                }
+                if initial.is_some() {
+                    return Err(ParseError { span, message: "상태머신: 시작 상태는 한 번만 적으세요".into() });
                 }
                 initial = Some(name.to_string());
                 continue;
@@ -1992,4 +2105,21 @@ pub(super) fn unknown_unit_message(unit: &str) -> String {
         format!("단위 이름을 확인하세요. 돈이나 개수처럼 단위가 없는 것이면 `@{unit}` 부분을 빼세요")
     };
     format!("E_UNIT_UNKNOWN: 단위 '{unit}'{particle} 알 수 없습니다. {guide}")
+}
+
+/// The written value that a unit is attached to: `2`, `ㄱ`, `ㄱ[0]` or `(1/3)`.
+/// Anything long or unclear is shown as `2`, so the example can be copied.
+fn value_before_unit(before: &str) -> &str {
+    let (mut depth, mut start) = (0usize, before.len());
+    for (index, letter) in before.char_indices().rev() {
+        match letter {
+            ')' | ']' => depth += 1,
+            '(' | '[' if depth > 0 => depth -= 1,
+            _ if depth > 0 || letter.is_alphanumeric() || matches!(letter, '_' | '.') => {}
+            _ => break,
+        }
+        start = index;
+    }
+    let value = &before[start..];
+    if depth > 0 || value.is_empty() || value.contains(['`', '\n', '"']) || value.chars().count() > 24 { "2" } else { value }
 }

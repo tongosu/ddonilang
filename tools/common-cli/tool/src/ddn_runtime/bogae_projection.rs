@@ -1,5 +1,9 @@
 //! Existing evaluator methods moved without changing their bodies.
 impl super::DdnProgram {
+    pub(crate) fn observation_source_identity(&self) -> &str {
+        &self.source_identity
+    }
+
     pub(crate) fn public_observation_source_ref(
         &self,
         declaration: ddonirang_lang::NodeId,
@@ -41,7 +45,7 @@ use super::{
     public_observation_type,
     strip_wrapping_quotes,
     value_canon,
-    value_to_string,
+    value_bridge::observation_text,
 };
 
 impl<'a> EvalContext<'a> {
@@ -142,7 +146,7 @@ impl<'a> EvalContext<'a> {
                         dtype.to_string(),
                         unit,
                         value_canon(&value),
-                        value_to_string(&value),
+                        observation_text(&value),
                         None,
                     )
                 };

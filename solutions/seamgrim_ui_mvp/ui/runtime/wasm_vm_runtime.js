@@ -132,7 +132,15 @@ export class WasmVmHandle {
   } = {}) {
     this.loader = loader;
     this.defaultSourceText = String(defaultSourceText ?? "");
-    this.seedU64 = Number.isFinite(Number(seedU64)) ? Number(seedU64) : null;
+    // Keep exact u64 values through the JS/WASM boundary.
+    if (seedU64 == null) this.seedU64 = null;
+    else {
+      if (!["number", "bigint", "string"].includes(typeof seedU64)
+          || !/^(0|[1-9]\d{0,19})$/u.test(String(seedU64))
+          || (typeof seedU64 === "number" && !Number.isSafeInteger(seedU64))
+          || BigInt(seedU64) > 0xffffffffffffffffn) throw new RangeError("E_SEED_U64");
+      this.seedU64 = BigInt(seedU64);
+    }
     this.sourceProfileIdentity = String(sourceProfileIdentity ?? "");
     this.sourcePath = String(sourcePath ?? "");
     this.projectEntryName = String(projectEntryName ?? "");
@@ -567,7 +575,7 @@ export class WasmVmHandle {
     }
   }
 
-  async getStateJson() {
+  async getStateJson(options) {
     const client =
       this.client ??
       (await this.ensureClientForOp(
@@ -576,6 +584,7 @@ export class WasmVmHandle {
         "getStateJson 진입을 위한 wasm client 준비에 실패했습니다.",
       ));
     try {
+      if (options?.replayFrame !== undefined) return client.getReplayFrame(options.replayFrame);
       return this.captureNativeObservationManifest(client.getStateParsed(), "get_state");
     } catch (err) {
       this.addOperationFailureDiag(

@@ -350,6 +350,8 @@ impl PublicCallablePublicDdl {
                 let code=match error.message.as_str() {
                     "E_MULTILANG_CALL_UNREGISTERED"=>Some("E_MULTILANG_CALL_UNREGISTERED"),
                     "E_MULTILANG_PIN_UNREGISTERED"=>Some("E_MULTILANG_PIN_UNREGISTERED"),
+                    "E_MULTILANG_PARTICLE_UNREGISTERED"=>Some("E_MULTILANG_PARTICLE_UNREGISTERED"),
+                    "E_MULTILANG_PARTICLE_AMBIGUOUS"=>Some("E_MULTILANG_PARTICLE_AMBIGUOUS"),
                     "E_MULTILANG_PUBLIC_CALLER_SCOPE" if linked_module=>Some("E_MULTILANG_PUBLIC_CALLER_SCOPE"),
                     _=>match error.code() {
                         code @ ("E_CALL_REQUIRED_PIN_MISSING" | "E_PARSE_CALL_PIN_DUPLICATE"

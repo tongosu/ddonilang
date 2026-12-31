@@ -39,6 +39,10 @@ pub(crate) fn is_rewritten(id: NodeId) -> bool { id > FIRST_ID }
 /// Whether derived names settle before this hook.
 pub(crate) fn settles_first(id: NodeId) -> bool { id > FIRST_ID && id < FIRST_QUIET_ID }
 
+/// Whether this hook shares its sample with the ones after it. Messages wait
+/// for the whole group, so that no work sees what a receiver changed.
+pub(crate) fn shares_sample(id: NodeId) -> bool { id > FIRST_QUIET_ID }
+
 /// The part that must follow everything else in the madi, an explicit start included.
 pub(crate) fn ends_madi(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Hook { id, kind: HookKind::EveryMadi, .. } if is_rewritten(*id))
@@ -319,7 +323,13 @@ fn bracketed(text: &str) -> String {
 
 /// What to do about two hooks that write one name. Putting the work in one
 /// hook comes first: a `매마디` would do it again in every madi.
-fn clash_advice(names: &str, first: &str, second: &str) -> String {
+fn clash_advice(source: &str, names: &str, first: &str, second: &str) -> String {
+    if crate::ddn_runtime::first_callable_header_requires_context(source) {
+        if first == second {
+            return format!("同じ条件の `{first}になったとき` を一つにまとめ、{names} を一度だけ変更してください。");
+        }
+        return format!("例: `{first}になったとき {{ {second}なら {{ … }} そうでなければ {{ … }}. }}.`");
+    }
     if first == second {
         return format!("조건이 같은 `{first}이 될때`를 두 번 적었습니다. 두 몸을 `될때` 하나에 모아 {names}을(를) 한 번만 바꾸세요");
     }
@@ -341,7 +351,7 @@ pub(crate) fn shared_write_warnings(program: &CanonProgram, source: &str, world:
                 let shared = hooks[earlier].2.intersection(&hooks[later].2).map(|name| written(name)).collect::<Vec<_>>();
                 if shared.is_empty() { continue; }
                 let names = shared.join(", ");
-                let advice = clash_advice(&names, &shown(source, hooks[earlier].1), &shown(source, hooks[later].1));
+                let advice = clash_advice(source, &names, &shown(source, hooks[earlier].1), &shown(source, hooks[later].1));
                 warnings.push(crate::ddn_runtime::DdnParseWarning {
                     code: "W_HOOK_WRITE_SHARED".to_owned(),
                     message: format!("`이 될때` 둘이 같은 이름을 바꿉니다: {names}. 한 마디에 함께 참이 되면 그 마디에서 멈춥니다. {advice}"),
@@ -443,7 +453,7 @@ fn rewrite(
             let at = hooks[later].span;
             let stop = Stmt::Pragma { id: nodes.next(), span: at, name: CLASH.to_owned(), args: {
                 let names = shared.iter().map(|name| written(name)).collect::<Vec<_>>().join(", ");
-                let advice = clash_advice(&names, &shown(source, &conditions[earlier]), &shown(source, &conditions[later]));
+                let advice = clash_advice(source, &names, &shown(source, &conditions[earlier]), &shown(source, &conditions[later]));
                 format!("{names}. {advice}")
             } };
             let inner = nodes.if_due(at, conditions[later].span, base + later, vec![stop]);
@@ -540,7 +550,7 @@ mod tests {
         // No word leaves the hook itself early.
         for early in ["() 돌려줘", "마침", "건너뛰기"] {
             let source = format!("채비 {{ 값 := 0. }}.\n(값 >= 2)이 될때 {{ \"가\" 보여주기. {early}. \"뒤\" 보여주기. }}.");
-            assert!(run(&source, 1).unwrap_err().contains("훅은 중간에 끝내지 않습니다"), "{early}");
+            assert!(run(&source, 1).unwrap_err().contains("정해진 때에 하는 일은 중간에 끝내지 않습니다"), "{early}");
         }
     }
 
@@ -678,7 +688,7 @@ mod tests {
         assert!(run(late, 1).unwrap_err().contains("E_CHECK_UNKNOWN_NAME"));
         let inner = "채비 { 값 := 0. }.\n(매마디)마다 { (값 == 1)이 될때 { 값 보여주기. }. }.";
         let nested = run(inner, 1).unwrap_err();
-        assert!(nested.contains("E_HOOK_NESTED") && nested.contains("`(매마디)마다` 안에 `(값 == 1)이 될때` 훅"), "{nested}");
+        assert!(nested.contains("E_HOOK_NESTED") && nested.contains("`(매마디)마다` 안에 `(값 == 1)이 될때`로 시작하는 일"), "{nested}");
         // A branch that never runs is refused too: the check is before the run.
         let unrun = "채비 { 값 := 0. }.\n(값 == 9)이면 { (매마디)마다 { 값 보여주기. }. }.";
         assert!(run(unrun, 1).unwrap_err().contains("E_HOOK_NESTED"));

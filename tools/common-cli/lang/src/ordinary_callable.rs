@@ -23,11 +23,15 @@ pub enum ScalarMathCallableOwner {
     Builtin(ScalarMathBuiltin),
 }
 
-pub fn resolve_scalar_math_callable(program:&CanonProgram, spelling:&str) -> Option<ScalarMathCallableOwner> {
-    let builtin=match crate::stdlib::canonicalize_stdlib_alias(spelling) {
+pub fn scalar_math_builtin(spelling:&str) -> Option<ScalarMathBuiltin> {
+    Some(match crate::stdlib::canonicalize_stdlib_alias(spelling) {
         builtin::SIN=>ScalarMathBuiltin::Sin, builtin::COS=>ScalarMathBuiltin::Cos,
         builtin::SQRT=>ScalarMathBuiltin::Sqrt, builtin::ATAN2=>ScalarMathBuiltin::Atan2, _=>return None,
-    };
+    })
+}
+
+pub fn resolve_scalar_math_callable(program:&CanonProgram, spelling:&str) -> Option<ScalarMathCallableOwner> {
+    let builtin=scalar_math_builtin(spelling)?;
     let declarations=program.items.iter().filter_map(|item| {
         let TopLevelItem::SeedDef(seed)=item;
         (is_v1_ordinary_callable(seed) && seed.callable_surface_names().iter().any(|name|name==spelling)).then_some(seed.id)
@@ -74,13 +78,13 @@ pub struct OrdinaryCallableAdmissionFailure {
 
 impl OrdinaryCallableAdmissionFailure {
     pub fn diagnostic_message(&self) -> String {
+        let reason = match self.evidence.disposition {
+            OrdinaryCallablePairDisposition::KnownOverlap => "두 정의가 같은 종류의 값을 받을 수 있습니다.",
+            _ => "두 정의가 서로 다른 종류의 값만 받는지 확인할 수 없습니다.",
+        };
         let mut message = format!(
-            "E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT: effective_set={} left={} right={} disposition={} reason={}",
+            "E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT: {} {reason} 어느 쪽을 부를지 구별할 수 없습니다. 이름을 다르게 지으세요.",
             self.evidence.effective_set,
-            self.evidence.left_signature,
-            self.evidence.right_signature,
-            self.evidence.disposition.label(),
-            self.evidence.reason,
         );
         if let Some(alias) = &self.alias_diagnostic {
             message.push(' ');
@@ -97,6 +101,52 @@ pub fn is_v1_ordinary_callable(seed: &SeedDef) -> bool {
     )
 }
 
+/// Nominal input domains are local to one resolved program. A spelling alone
+/// cannot prove a domain: only one non-generic name-type declaration may own it.
+pub struct OrdinaryInputDomains<'a> {
+    nominal: BTreeMap<&'a str, Option<crate::ast::NodeId>>,
+}
+
+impl<'a> OrdinaryInputDomains<'a> {
+    pub fn new(program: &'a CanonProgram) -> Self {
+        let mut nominal = BTreeMap::new();
+        if program.source_epoch == crate::ast::SourceEpoch::V25 {
+            for TopLevelItem::SeedDef(seed) in &program.items {
+                if !matches!(seed.seed_kind, SeedKind::Schema(_) | SeedKind::Product) {
+                    continue;
+                }
+                let name = seed.canonical_name.as_str();
+                let owner = (seed.seed_kind == SeedKind::Schema(crate::ast::SchemaCategory::NominalValue)
+                    && seed.type_params.is_empty() && canonicalize_type_alias(name) == name)
+                    .then_some(seed.id);
+                nominal.entry(name).and_modify(|entry| *entry = None).or_insert(owner);
+            }
+        }
+        Self { nominal }
+    }
+
+    fn owner(&self, kind: &TypeRef) -> Option<crate::ast::NodeId> {
+        let TypeRef::Named(name) = kind else { return None; };
+        if runtime_shape(kind).is_some() { return None; }
+        self.nominal.get(name.as_str()).copied().flatten()
+    }
+
+    fn relation(&self, left: &TypeRef, right: &TypeRef) -> Option<TypeRelation> {
+        let (left, right) = (self.owner(left)?, self.owner(right)?);
+        Some(if left == right { TypeRelation::Overlap } else { TypeRelation::Disjoint })
+    }
+
+    pub fn disjoint(&self, left: &TypeRef, right: &TypeRef) -> bool {
+        self.relation(left, right).map_or_else(
+            || proven_disjoint_input_domain(left, right), |relation| relation == TypeRelation::Disjoint)
+    }
+
+    pub fn same(&self, left: &TypeRef, right: &TypeRef) -> bool {
+        self.relation(left, right).map_or_else(
+            || proven_same_input_domain(left, right), |relation| relation == TypeRelation::Overlap)
+    }
+}
+
 pub fn validate_ordinary_callable_admission(
     program: &CanonProgram,
 ) -> Result<Vec<OrdinaryCallableAdmissionEvidence>, OrdinaryCallableAdmissionFailure> {
@@ -111,13 +161,14 @@ pub fn validate_ordinary_callable_admission(
         }
     }
 
+    let domains = OrdinaryInputDomains::new(program);
     let mut evidence = Vec::new();
     for (name, seeds) in families {
         for left_index in 0..seeds.len() {
             for right_index in left_index + 1..seeds.len() {
                 let left = seeds[left_index];
                 let right = seeds[right_index];
-                let (disposition, reason) = compare_input_signatures(left, right);
+                let (disposition, reason) = compare_input_signatures(left, right, &domains);
                 let mut left_signature = ordinary_callable_input_signature(left);
                 let mut right_signature = ordinary_callable_input_signature(right);
                 if right_signature < left_signature {
@@ -205,6 +256,7 @@ fn alias_conflict_diagnostic(
 fn compare_input_signatures(
     left: &SeedDef,
     right: &SeedDef,
+    domains: &OrdinaryInputDomains<'_>,
 ) -> (OrdinaryCallablePairDisposition, &'static str) {
     if left
         .params
@@ -231,7 +283,17 @@ fn compare_input_signatures(
         );
     }
     let mut unknown = false;
+    let concrete = left.type_params.is_empty() && right.type_params.is_empty();
     for (left, right) in left.params.iter().zip(&right.params) {
+        if concrete {
+            match domains.relation(&left.type_ref, &right.type_ref) {
+                Some(TypeRelation::Disjoint) => return (
+                    OrdinaryCallablePairDisposition::ProvenDisjoint, "DISJOINT_NOMINAL_PARAMETER",
+                ),
+                Some(TypeRelation::Overlap) => continue,
+                _ => {}
+            }
+        }
         match type_relation(&left.type_ref, &right.type_ref) {
             TypeRelation::Disjoint => {
                 return (

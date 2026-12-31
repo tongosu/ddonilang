@@ -142,7 +142,198 @@ impl PreparedRuntimeCall {
     }
 }
 
+fn exact_builtin_operand(value: &Value, kind: Option<crate::numeric_constraint_plan::NumericKind>) -> bool {
+    match value {
+        Value::Integer(_) => true,
+        // Opened by `open_exact_answers`: every number of the call is exact.
+        Value::Rational(_) => kind == Some(crate::numeric_constraint_plan::NumericKind::Integer),
+        Value::Fixed64(n) => kind == Some(crate::numeric_constraint_plan::NumericKind::Integer) && n.frac_part() == 0,
+        _ => false,
+    }
+}
+
+/// The numbers of a call: each argument, or each element of a 차림.
+fn number_leaves(args: &mut [Value]) -> impl Iterator<Item = &mut Value> {
+    args.iter_mut().flat_map(|arg| match arg {
+        Value::List(items) => items.iter_mut(),
+        other => std::slice::from_mut(other).iter_mut(),
+    })
+}
+
+/// A 바른수 or 나눔수 for a word that only computes with the small carrier.
+fn narrow_exact(value: &mut Value) -> Result<(), EvalError> {
+    let ratio = match &*value {
+        Value::Integer(number) => number.ratio(),
+        Value::Rational(number) => number.ratio(),
+        _ => return Ok(()),
+    };
+    let fixed = super::numeric_values::ratio_to_fixed64(ratio).ok_or(ArithmeticFaultKind::Overflow)?;
+    *value = Value::Fixed64(fixed);
+    Ok(())
+}
+
 impl<'a> EvalContext<'a> {
+    /// A 정확수 that is an ordinary fraction, as a 바른수 or 나눔수.
+    fn ordered_extremum(&self, name: &str, left: &Value, right: &Value) -> Result<Value, EvalError> {
+        // A pair of strings reaches the unit fallback without an error from
+        // ordered_number_selection. Give the same advice for a single list item.
+        if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
+            return Err(EvalError::Message(format!("{name}에는 글 대신 수를 넣으세요.")));
+        }
+        let selected = self.ordered_number_selection(name, &[left.clone(), right.clone()])?;
+        if let Some(value) = selected {
+            return Ok(value);
+        }
+        let left = unit_value_from_value(left)?;
+        let right = unit_value_from_value(right)?;
+        if left.dim != right.dim {
+            return Err(unit_error(UnitError::DimensionMismatch { left: left.dim, right: right.dim }));
+        }
+        let take_left = if name == builtin::MIN { left.value <= right.value } else { left.value >= right.value };
+        Ok(unit_value_to_value(if take_left { left } else { right }))
+    }
+
+    fn settle_exact(&self, value: &mut Value) -> Result<bool, EvalError> {
+        let ratio = match &*value {
+            Value::ExactNumber(number) if number.dim().is_dimensionless() => match number.number().to_rational() {
+                Ok(ratio) => ratio,
+                Err(_) => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        self.work_cost.borrow_mut().charge_bigint_rational_primitive(&[], &[ratio.numer(), ratio.denom()])?;
+        *value = if ratio.is_integer() { super::numeric_values::make_integer_value(&ratio.to_integer()) }
+            else { make_rational_pack_from_big_rational(&ratio) };
+        Ok(true)
+    }
+
+    /// `숫자로`, `지니`, `물리1d.탄성충돌1d` and others answer with an exact
+    /// number, and the answer may be written straight into the next word. Each
+    /// word here takes it. The kind tells the word which arithmetic to use.
+    fn open_exact_answers(
+        &self, func: &str, args: &mut [Value], kind: Option<crate::numeric_constraint_plan::NumericKind>,
+    ) -> Result<Option<crate::numeric_constraint_plan::NumericKind>, EvalError> {
+        use crate::numeric_constraint_plan::NumericKind;
+        let is_new = |value: &Value| matches!(value, Value::Integer(_) | Value::Rational(_) | Value::ExactNumber(_));
+        let is_exact = |value: &Value| matches!(value, Value::Integer(_) | Value::Rational(_))
+            || matches!(value, Value::Fixed64(number) if number.frac_part() == 0);
+        match func {
+            builtin::분위수 | builtin::백분위수 | builtin::보간_선형 | builtin::보간_계단
+            | builtin::수 | builtin::셈수 | builtin::바른수 => {
+                for leaf in number_leaves(args) { self.settle_exact(leaf)?; }
+                Ok(kind)
+            }
+            builtin::합계 | builtin::평균 => {
+                // A 차림 of only 정확수 keeps its own exact sum.
+                if number_leaves(args).all(|leaf| matches!(leaf, Value::ExactNumber(_))) { return Ok(kind); }
+                let mut opened = false;
+                for leaf in number_leaves(args) { opened |= self.settle_exact(leaf)?; }
+                let exact = opened && number_leaves(args).all(|leaf| is_exact(&*leaf));
+                Ok(if exact { Some(NumericKind::Rational) } else { kind })
+            }
+            builtin::지니 | builtin::지니계수 | builtin::필터_이동평균 | builtin::필터_지수평활
+            | builtin::물리1D_위치갱신 | builtin::물리1D_속도갱신 | builtin::물리1D_탄성충돌1D
+            | builtin::미분_중앙차분 | builtin::수치해_이분법 => {
+                // The formula and its variable come first.
+                let first = if matches!(func, builtin::미분_중앙차분 | builtin::수치해_이분법) { 2 } else { 0 };
+                let Some(numbers) = args.get_mut(first..) else { return Ok(kind); };
+                if !number_leaves(numbers).any(|leaf| is_new(&*leaf)) { return Ok(kind); }
+                for leaf in number_leaves(numbers) { self.settle_exact(leaf)?; }
+                // 이분법 halves an interval and never had an exact answer.
+                if func != builtin::수치해_이분법 && number_leaves(numbers).all(|leaf| is_exact(&*leaf)) {
+                    return Ok(Some(NumericKind::Integer));
+                }
+                // Beside an older approximate number the answer is approximate too.
+                for leaf in number_leaves(numbers) { narrow_exact(leaf)?; }
+                Ok(None)
+            }
+            _ => Ok(kind),
+        }
+    }
+
+    /// `처음 + 바뀜 * 동안`, without rounding.
+    fn exact_motion_step(&self, args: &[Value]) -> Result<Value, EvalError> {
+        let change = self.eval_exact_numeric_infix("*", &args[1], &args[2])?;
+        self.eval_exact_numeric_infix("+", &args[0], &change)
+    }
+
+    fn exact_central_difference(
+        &self, prepared: &super::numeric_analysis::NumericFormulaPrepared, point: &Value, step: &Value,
+    ) -> Result<Value, EvalError> {
+        let two = super::numeric_values::make_integer_value(&BigInt::from(2));
+        let three = super::numeric_values::make_integer_value(&BigInt::from(3));
+        let sample = |at: Value| {
+            let inputs = BTreeMap::from([(prepared.var_name.clone(), at)]);
+            self.eval_exact_number_formula(&prepared.parsed.expr, &inputs)
+        };
+        let slope = |width: &Value| {
+            let upper = sample(self.eval_exact_numeric_infix("+", point, width)?)?;
+            let lower = sample(self.eval_exact_numeric_infix("-", point, width)?)?;
+            let difference = self.eval_exact_numeric_infix("-", &upper, &lower)?;
+            let denominator = self.eval_exact_numeric_infix("*", width, &two)?;
+            self.eval_exact_numeric_infix("/", &difference, &denominator)
+        };
+        let fine = slope(step)?;
+        let coarse = slope(&self.eval_exact_numeric_infix("*", step, &two)?)?;
+        let delta = self.eval_exact_numeric_infix("-", &fine, &coarse)?;
+        let correction = self.eval_exact_numeric_infix("/", &delta, &three)?;
+        let refined = self.eval_exact_numeric_infix("+", &fine, &correction)?;
+        let error = self.exact_absolute(&correction)?
+            .ok_or_else(|| EvalError::from("미분.중앙차분의 오차를 계산할 수 없습니다".to_owned()))?;
+        Ok(Value::List(vec![refined, error, Value::String("중앙차분".to_owned())]))
+    }
+
+    fn exact_gini(&self, items: &[Value]) -> Result<Value, EvalError> {
+        if items.is_empty() {
+            return Ok(Value::None);
+        }
+        let zero = super::numeric_values::make_integer_value(&BigInt::from(0));
+        for item in items {
+            self.work_cost.borrow_mut().charge_element_visits(1)?;
+            if matches!(self.eval_exact_numeric_infix("<", item, &zero)?, Value::Bool(true)) {
+                return Err("지니 입력은 음수가 될 수 없습니다".to_string().into());
+            }
+        }
+        let total = self.exact_collection_sum(items)?;
+        if matches!(self.eval_exact_numeric_infix("==", &total, &zero)?, Value::Bool(true)) {
+            return Ok(zero);
+        }
+        let mut pairs = zero;
+        for (i, left) in items.iter().enumerate() {
+            for right in &items[i + 1..] {
+                self.work_cost.borrow_mut().charge_element_visits(2)?;
+                let diff = self.eval_exact_numeric_infix("-", left, right)?;
+                let magnitude = self.exact_absolute(&diff)?
+                    .ok_or_else(|| EvalError::from("지니 입력은 정확한 수여야 합니다".to_owned()))?;
+                pairs = self.eval_exact_numeric_infix("+", &pairs, &magnitude)?;
+            }
+        }
+        let count = super::numeric_values::make_integer_value(&BigInt::from(items.len()));
+        let denominator = self.eval_exact_numeric_infix("*", &count, &total)?;
+        self.eval_exact_numeric_infix("/", &pairs, &denominator)
+    }
+
+    fn exact_elastic_collision(&self, args: &[Value]) -> Result<Value, EvalError> {
+        let [m1, v1, m2, v2] = args else {
+            return Err("물리1d.탄성충돌1d는 인자 4개를 받습니다".to_owned().into());
+        };
+        let sum = self.eval_exact_numeric_infix("+", m1, m2)?;
+        let zero = super::numeric_values::make_integer_value(&BigInt::from(0));
+        if matches!(self.eval_exact_numeric_infix("==", &sum, &zero)?, Value::Bool(true)) {
+            return Err("물리1d.탄성충돌1d 질량 합은 0이 될 수 없습니다".to_owned().into());
+        }
+        let two = super::numeric_values::make_integer_value(&BigInt::from(2));
+        let velocity = |mass: &Value, speed: &Value, other_mass: &Value, other_speed: &Value| {
+            let difference = self.eval_exact_numeric_infix("-", mass, other_mass)?;
+            let first = self.eval_exact_numeric_infix("*", &difference, speed)?;
+            let twice = self.eval_exact_numeric_infix("*", &two, other_mass)?;
+            let second = self.eval_exact_numeric_infix("*", &twice, other_speed)?;
+            let numerator = self.eval_exact_numeric_infix("+", &first, &second)?;
+            self.eval_exact_numeric_infix("/", &numerator, &sum)
+        };
+        Ok(Value::List(vec![velocity(m1, v1, m2, v2)?, velocity(m2, v2, m1, v1)?]))
+    }
+
     /// The whole number at one side of an exact value.
     fn whole_part(&self, value: &ddonirang_core::exact_number::RuntimeExactNumber, side: fn(&BigRational) -> BigRational) -> Result<Value, EvalError> {
         use ddonirang_core::exact_statistics::StatisticsError;
@@ -172,7 +363,8 @@ impl<'a> EvalContext<'a> {
         };
         if dim.is_dimensionless() { return Ok(()); }
         let base = dim.format();
-        let unit = match base.as_str() { "m" => "cm", "kg" => "g", other => other };
+        let unit = ddonirang_core::units::unit_for_display(
+            match base.as_str() { "m" => "cm", "kg" => "g", other => other });
         Err(format!("E_ROUND_UNIT: 단위가 붙은 수는 어느 단위의 정수로 맞출지 알 수 없어 `{name}`을 할 수 없습니다. 맞출 단위로 나눈 뒤에 하고 다시 곱해 주세요. 예: `((값 / 1@{unit}) {name} * 1@{unit})`").into())
     }
 
@@ -188,12 +380,12 @@ impl<'a> EvalContext<'a> {
                 error => error,
             });
         }
+        if let Some(result) = super::formula_values::publish_formula_root(parsed, inputs)? {
+            return Ok(result);
+        }
         let mut inputs = inputs.clone();
         for value in inputs.values_mut() {
-            if matches!(value, Value::Rational(_)) {
-                return Err("이 수식의 함수는 나눔수를 받지 않습니다. 수식에 넣는 값을 모두 `(값 셈수로)`로 바꿔 주세요".to_string().into());
-            }
-            if !matches!(value, Value::ExactNumber(_) | Value::Integer(_)) { continue; }
+            if !matches!(value, Value::ExactNumber(_) | Value::Integer(_) | Value::Rational(_)) { continue; }
             let Value::Binary64(nearest) = self.convert_number(value, true)? else { continue; };
             let raw = ddonirang_numeric::round_scaled_ratio_to_i64(&nearest.exact_ratio(), Fixed64::ONE_RAW as u64)
                 .ok_or(ddonirang_core::ArithmeticFaultKind::Overflow)?;
@@ -201,7 +393,7 @@ impl<'a> EvalContext<'a> {
             *value = if nearest.dim().is_dimensionless() { Value::Fixed64(number) }
                 else { Value::Unit(UnitValue { value: number, dim: nearest.dim() }) };
         }
-        super::formula_values::eval_formula_fixed64_call(parsed, &inputs).map(unit_value_to_value)
+        super::formula_values::publish_formula_result(parsed, &inputs)
     }
 
     fn eval_exact_number_formula(&self, expr: &super::formula_values::FormulaExpr, inputs: &BTreeMap<String, Value>) -> Result<Value, EvalError> {
@@ -364,6 +556,91 @@ impl<'a> EvalContext<'a> {
         self.eval_call_with_context(locals, func, args, source_span, None, None, None)
     }
 
+    /// `차림.값` on a collection that stays where it is. The checks, charges and
+    /// refusals are those of the call, in its order; only the copy is gone.
+    pub(super) fn read_collection_item(
+        &mut self, locals: &ValueBindings, collection: &Value, index: &Value, source_span: Option<SourceSpan>,
+    ) -> Result<Value, EvalError> {
+        let origin = &self.program.program.origin;
+        let authored_site = source_span.as_ref().is_some_and(|site| {
+            origin.registered_call_candidates.keys().any(|id| origin.node_spans.get(id)
+                .and_then(|span| self.source_span_from_span(span)).is_some_and(|span| &span == site))
+        });
+        if authored_site {
+            return self.eval_call(locals, builtin::차림_값, vec![collection.clone(), index.clone()], source_span);
+        }
+        let args = [collection, index];
+        if args.iter().any(|value| value.contains_source_read_ref()) {
+            return Err("E_SOURCE_SNAPSHOT_ESCAPE: 원문 참조는 원문고정본 받는자리에만 쓸 수 있습니다".to_string().into());
+        }
+        self.work_cost.borrow_mut().charge_dispatch()?;
+        let rule = builtin_work_cost_rule(builtin::차림_값)?;
+        if rule.is_some() {
+            for arg in args {
+                if contains_unresolved_bogae_relation_for_builtin(arg, &mut self.work_cost.borrow_mut(), false)? {
+                    return Err("E_BOGAE_RELATION_UNRESOLVED: 보개관계 정체 해소 전에 이 내장 함수를 사용할 수 없습니다".to_string().into());
+                }
+            }
+        }
+        if rule.is_some_and(|rule| rule.bigint_rational_operand_and_result_bytes) {
+            self.charge_big_number_parts(&args)?;
+        }
+        if let Value::Tensor(tensor) = collection {
+            let index = value_to_tensor_index(index)?;
+            self.work_cost.borrow_mut().charge_element_visits(tensor.elements().len())?;
+            return crate::unit_wire::tensor_select(tensor, &[crate::unit_wire::TensorSelector::Index(index as u64)])
+                .map_err(Into::into);
+        }
+        let value = list_nth(collection, index)
+            .map_err(|error| list_position_error(error, collection, index, "차림.값"))?;
+        self.work_cost.borrow_mut().charge_element_visits(1)?;
+        if let Some(rule) = rule {
+            for arg in args { self.charge_builtin_value_visits(arg, rule)?; }
+            if rule.bigint_rational_operand_and_result_bytes { self.charge_big_number_parts(&[&value])?; }
+        }
+        Ok(value)
+    }
+
+    /// Check the same call on borrowed arguments. The caller may commit a
+    /// single cell only after all refusal paths and work charges have finished.
+    pub(super) fn checked_local_list_write(
+        &mut self, list: &Value, index: &Value, replacement: &Value,
+    ) -> Result<usize, EvalError> {
+        let args = [list, index, replacement];
+        if args.iter().any(|arg| arg.contains_source_read_ref()) {
+            return Err("E_SOURCE_SNAPSHOT_ESCAPE: 원문 참조는 원문고정본 받는자리에만 쓸 수 있습니다".to_string().into());
+        }
+        self.work_cost.borrow_mut().charge_dispatch()?;
+        let rule = builtin_work_cost_rule(builtin::차림_바꾼값)?;
+        if let Some(rule) = rule {
+            for arg in args {
+                if contains_unresolved_bogae_relation_for_builtin(arg, &mut self.work_cost.borrow_mut(), false)? {
+                    return Err("E_BOGAE_RELATION_UNRESOLVED: 보개관계 정체 해소 전에 이 내장 함수를 사용할 수 없습니다".to_string().into());
+                }
+            }
+            if rule.bigint_rational_operand_and_result_bytes { self.charge_big_number_parts(&args)?; }
+        }
+        let position = self.checked_list_position(list, index)?;
+        if let Some(rule) = rule {
+            // The ordinary call has moved both the list and the replacement
+            // out of its argument vector before it charges the result.
+            self.charge_runtime_call_result(&[Value::List(Vec::new()), index.clone(), Value::None], list, rule)?;
+        }
+        Ok(position)
+    }
+
+    fn checked_list_position(&self, list: &Value, index: &Value) -> Result<usize, EvalError> {
+        let position = value_to_index(index)?;
+        let Value::List(items) = list else {
+            return Err("차림.바꾼값은 차림 인자를 받습니다".to_string().into());
+        };
+        if position >= items.len() {
+            return Err(list_position_error(RuntimeError::IndexOutOfRange, list, index, "차림.바꾼값"));
+        }
+        self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+        Ok(position)
+    }
+
     pub(super) fn eval_call_with_context(
         &mut self, locals:&ValueBindings, func:&str, args:Vec<Value>,
         source_span:Option<SourceSpan>, exact_formula_inputs:Option<super::formula_values::FormulaCallKind>,
@@ -372,7 +649,7 @@ impl<'a> EvalContext<'a> {
     )->Result<Value,EvalError> {
         let call = self.prepare_contextual_call(
             locals, func, args, source_span, exact_formula_inputs,
-            assertion_input_types, vc17_definition, None, None, None,
+            assertion_input_types, vc17_definition, None, None, None, None,
         )?;
         self.complete_prepared_call(call)
     }
@@ -385,6 +662,7 @@ impl<'a> EvalContext<'a> {
         collection_numeric_kind: Option<crate::numeric_constraint_plan::NumericKind>,
         t24_plan: Option<&crate::numeric_constraint_plan::T24CallPlan>,
         function_map: Option<&FunctionMapExecution>,
+        source_call: Option<ddonirang_lang::NodeId>,
     ) -> Result<PreparedRuntimeCall, EvalError> {
         if args.iter().any(Value::contains_source_read_ref) {
             return Err("E_SOURCE_SNAPSHOT_ESCAPE: 원문 참조는 원문고정본 받는자리에만 쓸 수 있습니다".to_string().into());
@@ -393,8 +671,14 @@ impl<'a> EvalContext<'a> {
             return Err("정확 수식 문맥은 풀기 호출에만 사용할 수 있습니다".to_string().into());
         }
         use ddonirang_lang::ordinary_callable::{resolve_scalar_math_callable,ScalarMathCallableOwner};
-        let math_owner=resolve_scalar_math_callable(&self.program.program,func);
-        if !locals.contains_key(func) && matches!(math_owner,Some(ScalarMathCallableOwner::Declared(_))) {
+        let builtin_selected = source_call.is_some_and(|id| {
+            self.program.numeric_constraint_plan.as_ref()
+                .is_some_and(|plan| plan.disjoint_builtin_calls.contains(&id))
+        });
+        let math_owner=if builtin_selected {
+            ddonirang_lang::ordinary_callable::scalar_math_builtin(func).map(ScalarMathCallableOwner::Builtin)
+        } else { resolve_scalar_math_callable(&self.program.program,func) };
+        if !builtin_selected && !locals.contains_key(func) && matches!(math_owner,Some(ScalarMathCallableOwner::Declared(_))) {
             let (seed, owner) = self.select_ordinary_call_body(
                 func, self.resolve_ordinary_callable_overload(func, &args)?,
             ).ok_or_else(|| EvalError::from(
@@ -451,9 +735,15 @@ impl<'a> EvalContext<'a> {
             return Err("E_LOGICAL_INPUT_PHYSICAL_UNSUPPORTED: 논리 입력 원문은 물리 키를 읽지 않습니다".to_string().into());
         }
         self.work_cost.borrow_mut().charge_dispatch()?;
+        let collection_numeric_kind = if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+            && !locals.contains_key(func) && !self.program.functions.contains_key(func)
+        {
+            self.open_exact_answers(func, &mut args, collection_numeric_kind)?
+        } else { collection_numeric_kind };
         self.prepare_runtime_call(
             locals, func, args, source_span, exact_formula_inputs,
             assertion_input_types, vc17_definition, time_override, collection_numeric_kind, t24_plan, function_map,
+            builtin_selected,
         )
     }
 
@@ -523,7 +813,7 @@ impl<'a> EvalContext<'a> {
         &mut self,
         locals: &ValueBindings,
         func: &str,
-        args: Vec<Value>,
+        mut args: Vec<Value>,
         source_span: Option<SourceSpan>,
         exact_formula_inputs: Option<super::formula_values::FormulaCallKind>,
         assertion_input_types: Option<&BTreeMap<String, TypeRef>>,
@@ -532,6 +822,7 @@ impl<'a> EvalContext<'a> {
         collection_numeric_kind: Option<crate::numeric_constraint_plan::NumericKind>,
         t24_plan: Option<&crate::numeric_constraint_plan::T24CallPlan>,
         function_map: Option<&FunctionMapExecution>,
+        builtin_selected: bool,
     ) -> Result<PreparedRuntimeCall, EvalError> {
             let mut mapped_storage = None;
             let rule = builtin_work_cost_rule(func)?;
@@ -554,7 +845,7 @@ impl<'a> EvalContext<'a> {
             } else {
                 None
             };
-            if let Some(call_span) = source_span.as_ref() {
+            if let Some(call_span) = source_span.as_ref().filter(|_| !builtin_selected) {
                 let origin = &self.program.program.origin;
                 for (call_id, admitted) in &origin.registered_call_candidates {
                     let matches_call = origin
@@ -724,6 +1015,11 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("셈수는 인자 1개를 받습니다".to_string().into());
                     }
+                    if func == builtin::수 && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && matches!(&args[0], Value::Integer(_) | Value::Rational(_))
+                    {
+                        return Ok(args[0].clone());
+                    }
                     let value = match (func, &args[0]) {
                         (builtin::셈수, Value::Rational(exact)) => {
                             let ratio = exact.ratio();
@@ -808,6 +1104,14 @@ impl<'a> EvalContext<'a> {
                             if let Some(name) = self.indexed_number_key(&mut index, &entries, &chunk[0], |entry| &entry.key, map_key_canon)? { canonical = name; }
                         }
                         self.charge_value_walk(chunk)?;
+                        if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                            && entries.contains_key(&canonical) {
+                            let key = super::value_bridge::value_to_display_text(&chunk[0])
+                                .replace('\r', "\\r").replace('\n', "\\n");
+                            return Err(format!(
+                                "E_MAP_DUPLICATE_KEY: 짝맞춤에 같은 열쇠가 두 번 나왔습니다. 열쇠는 ‘{key}’입니다. 열쇠마다 값 하나만 적으세요."
+                            ).into());
+                        }
                         let entry = entries.entry(canonical).or_insert_with(|| MapEntry { key: chunk[0].clone(), value: Value::None });
                         entry.value = chunk[1].clone();
                     }
@@ -1145,6 +1449,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 3 {
                         return Err("물리1d.위치갱신은 인자 3개를 받습니다".to_string().into());
                     }
+                    if collection_numeric_kind.is_some() { return self.exact_motion_step(&args); }
                     let position = expect_unit_value(&args[0])?;
                     let velocity = expect_unit_value(&args[1])?;
                     let dt = expect_unit_value(&args[2])?;
@@ -1161,6 +1466,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 3 {
                         return Err("물리1d.속도갱신은 인자 3개를 받습니다".to_string().into());
                     }
+                    if collection_numeric_kind.is_some() { return self.exact_motion_step(&args); }
                     let velocity = expect_unit_value(&args[0])?;
                     let acceleration = expect_unit_value(&args[1])?;
                     let dt = expect_unit_value(&args[2])?;
@@ -1176,6 +1482,11 @@ impl<'a> EvalContext<'a> {
                 builtin::물리1D_탄성충돌1D => in_call_arm_frame(|| {
                     if args.len() != 4 {
                         return Err("물리1d.탄성충돌1d는 인자 4개를 받습니다".to_string().into());
+                    }
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && args.iter().all(|item| exact_builtin_operand(item, collection_numeric_kind))
+                    {
+                        return self.exact_elastic_collision(&args);
                     }
                     let m1 = expect_unit_value(&args[0])?;
                     let v1 = expect_unit_value(&args[1])?;
@@ -1256,7 +1567,7 @@ impl<'a> EvalContext<'a> {
                     let extra: Vec<String> = provided.difference(&required).cloned().collect();
                     if !extra.is_empty() {
                         return Err(
-                            format!("풀기: 주입 키가 여분입니다: {}", extra.join(", ")).into()
+                            format!("풀기: 수식에 없는 이름에 값을 주었습니다. 빼야 할 이름: {}", extra.join(", ")).into()
                         );
                     }
                     for (key, value) in pack {
@@ -1291,8 +1602,18 @@ impl<'a> EvalContext<'a> {
                         }
                         return super::formula_values::eval_formula_exact(&parsed,&exact_pack);
                     }
-                    let value = super::formula_values::eval_formula_fixed64_call(&parsed, pack)?;
-                    Ok(unit_value_to_value(value))
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && pack.values().any(|value| matches!(value, Value::Rational(_)))
+                    {
+                        // An answer such as `숫자로` has no kind in the source plan.
+                        let approximate = pack.values().any(|value| matches!(value, Value::Unit(_))
+                            || matches!(value, Value::Fixed64(number) if number.frac_part() != 0));
+                        if !approximate { return self.eval_formula_with_exact_number(&parsed, pack); }
+                        let mut inputs = pack.clone();
+                        for value in inputs.values_mut() { narrow_exact(value)?; }
+                        return super::formula_values::publish_formula_result(&parsed, &inputs);
+                    }
+                    super::formula_values::publish_formula_result(&parsed, pack)
                 }),
                 builtin::살피기 => in_call_arm_frame(|| {
                     if args.len() != 2 {
@@ -1550,18 +1871,15 @@ impl<'a> EvalContext<'a> {
                         return crate::unit_wire::tensor_replace(tensor, &[crate::unit_wire::TensorSelector::Index(index as u64)], &args[2])
                             .map(Value::Tensor).map(PreparedRuntimeCall::Ready).map_err(Into::into);
                     }
-                    let index = value_to_index(&args[1])?;
-                    let Value::List(items) = &args[0] else {
-                        return Err("차림.바꾼값은 차림 인자를 받습니다".to_string().into());
+                    let index = self.checked_list_position(&args[0], &args[1])?;
+                    // This call owns the arguments. Keep the caller's snapshot
+                    // intact and reuse only the checked, owned list.
+                    let replacement = std::mem::replace(&mut args[2], Value::None);
+                    let Value::List(items) = &mut args[0] else {
+                        unreachable!("checked list argument")
                     };
-                    if index >= items.len() {
-                        return Err(list_position_error(RuntimeError::IndexOutOfRange, &args[0], &args[1], "차림.바꾼값"));
-                    }
-                    self.work_cost
-                        .borrow_mut()
-                        .charge_element_visits(items.len())?;
-                    let mut out = items.clone();
-                    out[index] = args[2].clone();
+                    let mut out = std::mem::take(items);
+                    out[index] = replacement;
                     Ok(Value::List(out))
                 }
                 builtin::길이 => in_call_arm_frame(|| {
@@ -1871,7 +2189,7 @@ impl<'a> EvalContext<'a> {
                 }
                 builtin::있는가 | builtin::없는가 => in_call_arm_frame(|| {
                     if args.len() != 1 {
-                        return Err(format!("{func}는 인자 1개를 받습니다").into());
+                        return Err(format!("{func} 앞에는 확인할 값 하나만 쓰세요. 장부에서 찾은 값이 있는지 보려면 `((장부, \"소리\") 찾기) {func}`처럼 쓰세요.").into());
                     }
                     let absent = matches!(args[0], Value::None);
                     Ok(Value::Bool(if func == builtin::없는가 { absent } else { !absent }))
@@ -2007,19 +2325,17 @@ impl<'a> EvalContext<'a> {
                     let Value::List(items) = &args[0] else {
                         return Err("추가는 차림 인자를 받습니다".to_string().into());
                     };
-                    if vc17_definition == Some(vc17::Definition::Chuga) {
-                        validate_vc17_collection_elements(items.iter().chain(std::iter::once(&args[1])))
-                            .map_err(|error| self.program.name_nominal_mismatch(error))?;
-                    }
-                    self.work_cost
-                        .borrow_mut()
-                        .charge_element_visits(items.len())?;
-                    // 순서 있는 차림 복사는 장면의 비교/열쇠 사용이 아니다.
-                    // 실제 복제되는 불투명 장면 내부의 정점도 계량한다.
-                    for value in items.iter().chain(std::iter::once(&args[1])) {
-                        self.work_cost.borrow_mut().charge_element_visits(crate::scene_value::clone_visits(value))?;
-                    }
-                    list_add(&args[0], args[1].clone()).map_err(runtime_error)
+                    self.check_append_elements(items, &args[1], vc17_definition == Some(vc17::Definition::Chuga))?;
+                    // This call owns its arguments, and every check and charge is done.
+                    // Reuse the checked list; the caller keeps its own copy.
+                    let added = std::mem::replace(&mut args[1], Value::None);
+                    let Value::List(items) = &mut args[0] else {
+                        unreachable!("checked list argument")
+                    };
+                    let mut out = std::mem::take(items);
+                    out.reserve_exact(1);
+                    out.push(added);
+                    Ok(Value::List(out))
                 }),
                 builtin::제거 => in_call_arm_frame(|| {
                     if args.len() != 2 {
@@ -2439,7 +2755,34 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err("숫자로는 인자 1개를 받습니다".to_string().into());
                     }
-                    string_to_number(&args[0]).map_err(runtime_error)
+                    let parsed = string_to_number(&args[0]).map_err(runtime_error)?;
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                        if let (Value::String(text), Value::Fixed64(number)) = (&args[0], &parsed) {
+                            // A text written as a whole number stays a 바른수, so it
+                            // still ends a range or raises a power.
+                            if number.frac_part() == 0 && !text.contains(['.', 'e', 'E']) { return Ok(parsed.clone()); }
+                            use ddonirang_numeric::exact_decimal::{parse_exact_decimal, ExactDecimalLimits};
+                            let spelling = text.trim();
+                            let bytes = spelling.len() as u64;
+                            let mut meter = self.work_cost.borrow_mut();
+                            meter.preflight_exact_primitive_work(bytes.saturating_mul(bytes))?;
+                            meter.charge_canonical_utf8_bytes(spelling)?;
+                            let ratio = parse_exact_decimal(spelling, ExactDecimalLimits::arbitrary_precision())
+                                .map_err(|_| {
+                                    let digits = spelling.trim_start_matches(['+', '-']);
+                                    let bare_point = digits.starts_with('.') || digits.split_once('.')
+                                        .is_some_and(|(_, after)| !after.starts_with(|digit: char| digit.is_ascii_digit()));
+                                    EvalError::from(if bare_point {
+                                        "소수점 앞과 뒤에 모두 숫자가 있어야 수로 읽습니다. 예: `1.0`, `0.5`"
+                                    } else {
+                                        "숫자로의 정확한 값을 읽을 수 없습니다"
+                                    }.to_owned())
+                                })?;
+                            meter.charge_bigint_rational_primitive(&[], &[ratio.numer(), ratio.denom()])?;
+                            return Ok(make_rational_pack_from_big_rational(&ratio));
+                        }
+                    }
+                    Ok(parsed)
                 }),
                 builtin::글바꾸기 => {
                     if args.len() != 3 {
@@ -2455,6 +2798,9 @@ impl<'a> EvalContext<'a> {
                     let mut meter = self.work_cost.borrow_mut();
                     // RD-354: count the same graphemes as 길이 and 글[자리].
                     let Some((start, letter)) = base.grapheme_indices(true).nth(idx) else {
+                        if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                            return Err(format!("E_TEXT_INDEX_OUT_OF_RANGE: 글바꾸기에서 {idx}번 글자가 없습니다. 첫 글자는 0번입니다. 글의 길이보다 작은 번호를 쓰세요.").into());
+                        }
                         meter.charge_canonical_utf8_bytes(base)?;
                         meter.charge_canonical_utf8_bytes(base)?;
                         return Ok(PreparedRuntimeCall::Ready(Value::String(base.clone())));
@@ -2567,6 +2913,14 @@ impl<'a> EvalContext<'a> {
                     let Value::List(items) = &args[0] else {
                         return Err("합계는 차림 인자를 받습니다".to_string().into());
                     };
+                    // Only the authored sum is addition here. Mean and the
+                    // internal total used by Gini have their own semantics.
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && items.iter().filter(|item| super::numeric_analysis::is_offset_temperature(item))
+                            .nth(1).is_some()
+                    {
+                        return Err(super::numeric_analysis::offset_temperature_addition_error());
+                    }
                     if items.is_empty() {
                         return Ok(PreparedRuntimeCall::Ready(Value::Fixed64(Fixed64::from_i64(0))));
                     }
@@ -2606,10 +2960,17 @@ impl<'a> EvalContext<'a> {
                         }
                     }
                     self.work_cost.borrow_mut().charge_element_visits(1)?;
-                    let mut total = unit_value_from_value(&items[0])?;
+                    let sum_operand = |item: &Value| {
+                        unit_value_from_value(item).map_err(|error| match item {
+                            Value::Formula(formula) if formula.is_degree() =>
+                                EvalError::from("이 시험판에서는 도 단위가 든 차림의 합계를 구할 수 없습니다. 도끼리 더할 때는 +를 쓰세요.".to_owned()),
+                            _ => error,
+                        })
+                    };
+                    let mut total = sum_operand(&items[0])?;
                     for item in items.iter().skip(1) {
                         self.work_cost.borrow_mut().charge_element_visits(1)?;
-                        let next = unit_value_from_value(item)?;
+                        let next = sum_operand(item)?;
                         total = checked_unit_add(total, next)?;
                     }
                     Ok(unit_value_to_value(total))
@@ -2672,6 +3033,13 @@ impl<'a> EvalContext<'a> {
                     Ok(unit_value_to_value(avg))
                 }
                 builtin::지니 | builtin::지니계수 => {
+                    if let [Value::List(items)] = args.as_slice() {
+                        if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                            && items.iter().all(|item| exact_builtin_operand(item, collection_numeric_kind))
+                        {
+                            return self.exact_gini(items).map(PreparedRuntimeCall::Ready);
+                        }
+                    }
                     let values = expect_numeric_list_arg(&args, "지니", self.work_cost.as_ref())?;
                     if values.is_empty() {
                         return Ok(PreparedRuntimeCall::Ready(Value::None));
@@ -2858,6 +3226,15 @@ impl<'a> EvalContext<'a> {
                             .to_string()
                             .into());
                     };
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && window.iter().chain(std::iter::once(&args[1]))
+                        .all(|item| exact_builtin_operand(item, collection_numeric_kind))
+                    {
+                        let mut next_window = window.to_vec();
+                        next_window.push(args[1].clone());
+                        let mean = self.exact_collection_mean(&next_window)?;
+                        return Ok(Value::List(vec![Value::List(next_window), mean]));
+                    }
                     let next = unit_value_from_value(&args[1])?;
                     let mut next_window = Vec::with_capacity(window.len() + 1);
                     let mut total = next.value;
@@ -2889,6 +3266,19 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 3 {
                         return Err("필터.지수평활은 인자 3개를 받습니다".to_string().into());
                     }
+                    if collection_numeric_kind.is_some() {
+                        let [prev, next, alpha] = args.as_slice() else { unreachable!("three arguments were checked") };
+                        let zero = super::numeric_values::make_integer_value(&BigInt::from(0));
+                        let one = super::numeric_values::make_integer_value(&BigInt::from(1));
+                        if matches!(self.eval_exact_numeric_infix("<", alpha, &zero)?, Value::Bool(true))
+                            || matches!(self.eval_exact_numeric_infix("<", &one, alpha)?, Value::Bool(true))
+                        {
+                            return Err("필터.지수평활 alpha는 0..1 범위여야 합니다".to_string().into());
+                        }
+                        let difference = self.eval_exact_numeric_infix("-", next, prev)?;
+                        let change = self.eval_exact_numeric_infix("*", &difference, alpha)?;
+                        return self.eval_exact_numeric_infix("+", prev, &change);
+                    }
                     let prev = unit_value_from_value(&args[0])?;
                     let next = unit_value_from_value(&args[1])?;
                     if prev.dim != next.dim {
@@ -2916,9 +3306,23 @@ impl<'a> EvalContext<'a> {
                     }))
                 }),
                 builtin::미분_중앙차분 => in_call_arm_frame(|| {
+                    // Exact numbers are used as they are below. These are only
+                    // the checks and the approximate route.
+                    let mut fixed = std::borrow::Cow::Borrowed(args.as_slice());
+                    if args.iter().any(|value| matches!(value, Value::Integer(_) | Value::Rational(_))) {
+                        for value in fixed.to_mut() { narrow_exact(value)?; }
+                    }
                     let (formula, var_name, point, step) =
-                        expect_numeric_derivative_args(&args, "미분.중앙차분")?;
+                        expect_numeric_derivative_args(&fixed, "미분.중앙차분")?;
                     let prepared = prepare_numeric_formula(&formula, &var_name, "미분.중앙차분")?;
+                    if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && point.dim.is_dimensionless() && step.dim.is_dimensionless()
+                        && args[2..].iter().all(|item| exact_builtin_operand(item, collection_numeric_kind))
+                        && super::formula_values::expression_arithmetic(&prepared.parsed.expr)
+                            != super::formula_values::FormulaArithmetic::Other
+                    {
+                        return self.exact_central_difference(&prepared, &args[2], &args[3]);
+                    }
                     let (richardson_value, richardson_error, y_dim) =
                         crate::fixed_trapezoid::central_difference(
                             &CheckedNumericalArithmetic, point.value, step.value,
@@ -3027,45 +3431,28 @@ impl<'a> EvalContext<'a> {
                         dim: qty.dim,
                     }))
                 }),
-                builtin::MIN => in_call_arm_frame(|| {
-                    if args.len() != 2 {
-                        return Err("최솟값은 인자 2개를 받습니다".to_string().into());
+                builtin::MIN | builtin::MAX => in_call_arm_frame(|| {
+                    match args.as_slice() {
+                        [Value::List(items)] => {
+                            let Some((first, rest)) = items.split_first() else {
+                                return Err(EvalError::Lifecycle {
+                                    code: "E_EMPTY_COLLECTION",
+                                    message: format!("빈 차림에는 {func}이 없습니다. 수를 하나 이상 담아 주세요."),
+                                });
+                            };
+                            self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+                            let mut best = first.clone();
+                            if rest.is_empty() {
+                                return self.ordered_extremum(func, first, first);
+                            }
+                            for item in rest {
+                                best = self.ordered_extremum(func, &best, item)?;
+                            }
+                            Ok(best)
+                        }
+                        [left, right] => self.ordered_extremum(func, left, right),
+                        _ => Err(format!("{func}은 차림 하나 또는 수 두 개를 받습니다").into()),
                     }
-                    if let Some(value) = self.ordered_number_selection(builtin::MIN, &args)? { return Ok(value); }
-                    let left = unit_value_from_value(&args[0])?;
-                    let right = unit_value_from_value(&args[1])?;
-                    if left.dim != right.dim {
-                        return Err(unit_error(UnitError::DimensionMismatch {
-                            left: left.dim,
-                            right: right.dim,
-                        }));
-                    }
-                    let out = if left.value <= right.value {
-                        left
-                    } else {
-                        right
-                    };
-                    Ok(unit_value_to_value(out))
-                }),
-                builtin::MAX => in_call_arm_frame(|| {
-                    if args.len() != 2 {
-                        return Err("최댓값은 인자 2개를 받습니다".to_string().into());
-                    }
-                    if let Some(value) = self.ordered_number_selection(builtin::MAX, &args)? { return Ok(value); }
-                    let left = unit_value_from_value(&args[0])?;
-                    let right = unit_value_from_value(&args[1])?;
-                    if left.dim != right.dim {
-                        return Err(unit_error(UnitError::DimensionMismatch {
-                            left: left.dim,
-                            right: right.dim,
-                        }));
-                    }
-                    let out = if left.value >= right.value {
-                        left
-                    } else {
-                        right
-                    };
-                    Ok(unit_value_to_value(out))
                 }),
                 builtin::CLAMP => in_call_arm_frame(|| {
                     if args.len() != 3 {
@@ -3130,6 +3517,7 @@ impl<'a> EvalContext<'a> {
                     if args.len() != 1 {
                         return Err(format!("{}는 인자 1개를 받습니다", func).into());
                     }
+                    if let Some(value) = self.degree_trig(func, &args[0])? { return Ok(value); }
                     if let Value::Binary64(input) = args[0] {
                         let operation = match func {
                             builtin::SIN => "sin",
@@ -3465,6 +3853,20 @@ impl<'a> EvalContext<'a> {
                     if !direct {return Err("E_LOGICAL_REACTION_BINDING: 알림 결속은 최상위의 직접 선언이어야 합니다".to_string().into());}
                     Ok(Value::None)
                 }
+                builtin::누른키들 => in_call_arm_frame(|| {
+                    if !args.is_empty() {
+                        return Err("누른키들은 인자 없이 해당 마디의 새 누름만 읽습니다".to_string().into());
+                    }
+                    let input = self.logical_input.as_ref().ok_or_else(||
+                        EvalError::from("E_LOGICAL_INPUT_PROFILE_REQUIRED: 누른키들에는 논리 입력 프로필이 필요합니다".to_string()))?;
+                    self.input_reads.borrow_mut().insert("logical.events".into());
+                    self.work_cost.borrow_mut().charge_element_visits(input.events().len())?;
+                    let keys = input.events().iter()
+                        .filter(|event| matches!(event.kind, ddonirang_core::input::LogicalInputEventKind::Press))
+                        .map(|event| Value::String(event.channel.clone()))
+                        .collect();
+                    Ok(Value::List(keys))
+                }),
                 builtin::입력사상_사건들 => in_call_arm_frame(|| {
                     if !args.is_empty() {
                         return Err("입력사상.사건들은 인자 없이 해당 마디의 사건을 읽습니다".to_string().into());
@@ -4080,6 +4482,38 @@ impl<'a> EvalContext<'a> {
                 Some(producer) => PreparedRuntimeCall::ReadyStorage(value, producer),
                 None => PreparedRuntimeCall::Ready(value),
             })
+    }
+
+    // The borrowed and owned routes use the same validation and visit costs.
+    fn check_append_elements(&self, items: &[Value], added: &Value, vc17: bool) -> Result<(), EvalError> {
+        if vc17 {
+            validate_vc17_collection_elements(items.iter().chain(std::iter::once(added)))
+                .map_err(|error| self.program.name_nominal_mismatch(error))?;
+        }
+        self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+        for value in items.iter().chain(std::iter::once(added)) {
+            self.work_cost.borrow_mut().charge_element_visits(crate::scene_value::clone_visits(value))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_local_append(&mut self, list: &Value, added: &Value) -> Result<(), EvalError> {
+        let Value::List(items) = list else { unreachable!("checked local list") };
+        self.work_cost.borrow_mut().charge_dispatch()?;
+        let rule = builtin_work_cost_rule(builtin::추가)?;
+        if let Some(rule) = rule {
+            for arg in [list, added] {
+                if contains_unresolved_bogae_relation_for_builtin(arg, &mut self.work_cost.borrow_mut(), true)? {
+                    return Err("E_BOGAE_RELATION_UNRESOLVED: 보개관계 정체 해소 전에 이 내장 함수를 사용할 수 없습니다".to_string().into());
+                }
+            }
+        }
+        self.check_append_elements(items, added, false)?;
+        if let Some(rule) = rule {
+            self.charge_builtin_value_visits(list, rule)?;
+            self.charge_builtin_value_visits(added, rule)?;
+        }
+        Ok(())
     }
 
     fn charge_runtime_call_result(

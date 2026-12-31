@@ -1022,7 +1022,7 @@ impl Parser {
                 default_value = Some(self.parse_expr()?);
                 seen_default = true;
             } else if seen_default {
-                return Err(self.error("기본값 매개변수 뒤에는 필수 인자를 둘 수 없음"));
+                return Err(self.error("반드시 받을 값은 기본값이 있는 자리보다 앞에 적으세요"));
             }
             ps.push(ParamPin {
                 id: self.next_id(),
@@ -1174,6 +1174,12 @@ impl Parser {
     }
 
     pub(super) fn parse_type_operand(&mut self) -> Result<ParsedTypeOperand, ParseError> {
+        if self.source_epoch == SourceEpoch::V25 && self.current().raw == "도" {
+            return Err(ParseError {
+                span: self.current_span(),
+                message: "NAME-LINT-01: 이 시험판에서는 도를 씨 이름으로 쓸 수 없습니다. 각도 값에 30@도처럼 단위를 붙이세요.".into(),
+            });
+        }
         if self.source_epoch == SourceEpoch::V25 && self.current().raw == "8"
             && self.tokens.get(self.pos + 1).is_some_and(|next|
                 next.raw == "셈수" && self.current().span.end == next.span.start)
@@ -1313,7 +1319,7 @@ impl Parser {
         let at = self.advance().span;
         let mut unit = String::new();
         let mut previous = at.end;
-        let mut open = false;
+        let mut depth = 0usize;
         while !self.is_at_end() && self.current().span.start == previous {
             match &self.current().kind {
                 TokenKind::Ident(symbol) => unit.push_str(symbol),
@@ -1321,11 +1327,14 @@ impl Parser {
                 TokenKind::Slash => unit.push('/'),
                 TokenKind::Star => unit.push('*'),
                 TokenKind::Caret => unit.push('^'),
-                TokenKind::LParen if !open => { open = true; unit.push('('); }
-                TokenKind::RParen if open => { open = false; unit.push(')'); }
+                TokenKind::LParen if depth < 2 => { depth += 1; unit.push('('); }
+                TokenKind::RParen if depth > 0 => { depth -= 1; unit.push(')'); }
                 _ => break,
             }
             previous = self.advance().span.end;
+        }
+        if unit.starts_with('(') && unit.ends_with(')') && depth == 0 {
+            unit = unit[1..unit.len() - 1].to_owned();
         }
         let span = self.to_ast_span(crate::lexer::Span { start: at.start, end: previous });
         let refuse = |message: String| Err(ParseError { span, message });

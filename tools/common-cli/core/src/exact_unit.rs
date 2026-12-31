@@ -13,15 +13,38 @@ pub enum ExactUnitError {
 
 /// The canonical magnitude is exact and independent of the spelling or
 /// display unit. The legacy Fixed64 unit carrier remains separate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ExactUnitValue {
     magnitude: Arc<NormalizedRationalValueV1>,
     dim: UnitDim,
+    // Input provenance for expression checks, separate from canonical identity.
+    offset_temperature: bool,
 }
 
+impl PartialEq for ExactUnitValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.dim == other.dim && self.magnitude == other.magnitude
+    }
+}
+
+impl Eq for ExactUnitValue {}
+
 impl ExactUnitValue {
+    pub fn is_offset_temperature(&self) -> bool {
+        self.offset_temperature
+    }
+
     pub const RESOURCE_TAG: u8 = 0x14;
     pub const RESOURCE_VERSION: u16 = 1;
+    pub const OFFSET_TEMPERATURE_VERSION: u16 = 2;
+
+    pub fn resource_version(&self) -> u16 {
+        if self.offset_temperature {
+            Self::OFFSET_TEMPERATURE_VERSION
+        } else {
+            Self::RESOURCE_VERSION
+        }
+    }
 
     pub fn from_canonical(magnitude: BigRational, dim: UnitDim) -> Result<Self, ExactUnitError> {
         Self::from_canonical_with_intent(magnitude, dim, ExactDisplayIntent::Neutral)
@@ -29,19 +52,36 @@ impl ExactUnitValue {
 
     pub fn from_canonical_with_intent(magnitude: BigRational, dim: UnitDim, intent: ExactDisplayIntent) -> Result<Self, ExactUnitError> {
         let magnitude = NormalizedRationalValueV1::from_ratio_with_intent(magnitude, intent);
-        Ok(Self { magnitude, dim })
+        Ok(Self { magnitude, dim, offset_temperature: false })
+    }
+
+    pub fn from_saved_version(
+        magnitude: Arc<NormalizedRationalValueV1>,
+        dim: UnitDim,
+        version: u16,
+    ) -> Option<Self> {
+        let offset_temperature = match version {
+            Self::RESOURCE_VERSION => false,
+            Self::OFFSET_TEMPERATURE_VERSION if dim == UnitDim::TEMPERATURE => true,
+            _ => return None,
+        };
+        Some(Self { magnitude, dim, offset_temperature })
     }
 
     pub fn from_saved(magnitude: Arc<NormalizedRationalValueV1>, dim: UnitDim) -> Result<Self, ExactUnitError> {
-        Ok(Self { magnitude, dim })
+        Ok(Self { magnitude, dim, offset_temperature: false })
     }
 
     pub fn from_unit(magnitude: &BigRational, spec: UnitSpec) -> Result<Self, ExactUnitError> {
-        Self::from_canonical(Self::canonical_magnitude(magnitude, spec), spec.dim)
+        Self::from_unit_with_intent(magnitude, spec, ExactDisplayIntent::Neutral)
     }
 
     pub fn from_unit_with_intent(magnitude: &BigRational, spec: UnitSpec, intent: ExactDisplayIntent) -> Result<Self, ExactUnitError> {
-        Self::from_canonical_with_intent(Self::canonical_magnitude(magnitude, spec), spec.dim, intent)
+        let mut value = Self::from_canonical_with_intent(
+            Self::canonical_magnitude(magnitude, spec), spec.dim, intent,
+        )?;
+        value.offset_temperature = matches!(spec.symbol, "C" | "F");
+        Ok(value)
     }
 
     pub fn canonical_magnitude(magnitude: &BigRational, spec: UnitSpec) -> BigRational {
@@ -76,20 +116,18 @@ impl ExactUnitValue {
     }
 
     pub fn human_unit(&self) -> String {
-        let unit = self.canonical_unit();
-        match unit.split_once('/') {
-            Some((numerator, denominator)) if denominator.contains('*') => {
-                format!("{numerator}/({denominator})")
-            }
-            _ => unit,
-        }
+        crate::units::unit_for_display(&self.canonical_unit())
     }
 
     pub fn dim(&self) -> UnitDim { self.dim }
     pub fn magnitude(&self) -> &BigRational { self.magnitude.ratio() }
     pub fn saved_magnitude(&self) -> &NormalizedRationalValueV1 { &self.magnitude }
     pub fn with_display_intent(&self, intent: ExactDisplayIntent) -> Self {
-        Self { magnitude: self.magnitude.with_display_intent(intent), dim: self.dim }
+        Self {
+            magnitude: self.magnitude.with_display_intent(intent),
+            dim: self.dim,
+            offset_temperature: self.offset_temperature,
+        }
     }
 
     pub fn add(&self, other: &Self) -> Result<Self, ExactUnitError> {
@@ -182,6 +220,16 @@ mod tests {
         let celsius = ExactUnitValue::from_unit(&ratio(0, 1), Unit::Celsius.spec()).unwrap();
         let fahrenheit = ExactUnitValue::from_unit(&ratio(32, 1), Unit::Fahrenheit.spec()).unwrap();
         assert_eq!(celsius, fahrenheit);
+        assert!(celsius.is_offset_temperature());
+        assert!(fahrenheit.is_offset_temperature());
+        let kelvin = ExactUnitValue::from_unit(&ratio(27_315, 100), Unit::Kelvin.spec()).unwrap();
+        assert_eq!(celsius, kelvin);
+        assert!(!kelvin.is_offset_temperature());
+        assert!(celsius.clone().with_display_intent(ExactDisplayIntent::Neutral).is_offset_temperature());
+        assert!(!celsius.sub(&fahrenheit).unwrap().is_offset_temperature());
+        let restored = ExactUnitValue::from_saved(celsius.magnitude.clone(), celsius.dim()).unwrap();
+        assert_eq!(restored, celsius);
+        assert!(!restored.is_offset_temperature());
         assert_eq!(fahrenheit.magnitude(), &ratio(27_315, 100));
         assert_eq!(celsius.to_unit(Unit::Fahrenheit.spec()).unwrap(), ratio(32, 1));
     }

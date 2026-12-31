@@ -90,6 +90,8 @@ fn exact_leaf(value: &ResourceValue, path: Vec<ExactDisplayPath>) -> Option<Exac
         ResourceValue::RationalV1(number) => (number.display_intent(), false),
         ResourceValue::ExactUnitV1(number) => (number.saved_magnitude().display_intent(), false),
         ResourceValue::IntegerV1(_) => (ExactDisplayIntent::Neutral, true),
+        ResourceValue::ExactNumberV1(number) if number.number().to_rational().is_ok() =>
+            (ExactDisplayIntent::Decimal, false),
         _ => return None,
     };
     let mut bytes = Vec::new();
@@ -106,11 +108,24 @@ fn child_path(path: &[ExactDisplayPath], child: ExactDisplayPath) -> Vec<ExactDi
 /// Record actual exact leaves in stable logical paths. Registered nominal
 /// tables supply the metadata of their already validated, canonical slots.
 pub fn collect_exact_display_leaves(value: &ResourceValue) -> Vec<ExactDisplayLeaf> {
+    collect_display_leaves(value, |_| false)
+}
+
+/// An exact number has no display flag in its canonical bytes. A decimal
+/// entry may therefore identify a rational exact number only on reopening.
+/// Unmarked numbers keep the old record coverage, including mixed lists.
+#[doc(hidden)]
+pub fn collect_display_leaves(
+    value: &ResourceValue, marked: impl Fn(&[ExactDisplayPath]) -> bool,
+) -> Vec<ExactDisplayLeaf> {
     use ExactDisplayPath as Part;
     let mut leaves = Vec::new();
     let mut pending = vec![(Vec::new(), value)];
     while let Some((path, value)) = pending.pop() {
         match value {
+            ResourceValue::ExactNumberV1(number) if number.decimal_display() || marked(&path) => {
+                if let Some(leaf) = exact_leaf(value, path) { leaves.push(leaf); }
+            }
             ResourceValue::RationalV1(_) | ResourceValue::ExactUnitV1(_) | ResourceValue::IntegerV1(_) =>
                 leaves.push(exact_leaf(value, path).expect("exact display value")),
             ResourceValue::NominalValueV1(table) | ResourceValue::SubjectPayloadV1(table) => {
@@ -148,17 +163,25 @@ pub fn collect_exact_display_leaves(value: &ResourceValue) -> Vec<ExactDisplayLe
 /// The caller retains responsibility for the external record's seal.
 pub fn restore_exact_display_leaves(value: &mut ResourceValue, leaves: &[ExactDisplayLeaf]) -> Result<(), &'static str> {
     use ExactDisplayPath as Part;
-    let actual = collect_exact_display_leaves(value);
+    let hints: BTreeMap<_,_> = leaves.iter().map(|leaf| (leaf.path.as_slice(), leaf.intent)).collect();
+    let actual = collect_display_leaves(value, |path| hints.contains_key(path));
     if actual.len() != leaves.len() || actual.iter().zip(leaves).any(|(a,b)|
         a.path != b.path || a.value_sha256 != b.value_sha256 || a.integer != b.integer
             || (b.integer && b.intent != ExactDisplayIntent::Neutral)) {
         return Err("exact display leaf mismatch");
     }
     if leaves.is_empty() { return Ok(()); }
-    let hints: BTreeMap<_,_> = leaves.iter().map(|leaf| (leaf.path.as_slice(), leaf.intent)).collect();
     let mut pending = vec![(Vec::new(), value)];
     while let Some((path, value)) = pending.pop() {
         match value {
+            ResourceValue::ExactNumberV1(number) => {
+                if let Some(hint) = hints.get(path.as_slice()) {
+                    if *hint != ExactDisplayIntent::Decimal || number.number().to_rational().is_err() {
+                        return Err("exact number decimal intent mismatch");
+                    }
+                    if !number.decimal_display() { Arc::make_mut(number).mark_decimal_display(); }
+                }
+            }
             ResourceValue::RationalV1(number) => {
                 let hint = hints[path.as_slice()];
                 if number.display_intent() != hint { *number = number.with_display_intent(hint); }

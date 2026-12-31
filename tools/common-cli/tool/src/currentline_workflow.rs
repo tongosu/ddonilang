@@ -55,7 +55,10 @@ pub fn execute_currentline_with_supported_profile(
     let previous = currentline.previous_source.as_deref().map(run).transpose()?;
     let (mut summary, human_overrides) = crate::runtime_surface::run_summary_for_human_output(
         &currentline.project_source, source_path, None, source_profile_identity,
-    ).map_err(CurrentlineWorkflowError::runtime)?;
+    ).map_err(|error| {
+        let earlier = currentline.project_source.strip_suffix(cell_source).unwrap_or("");
+        CurrentlineWorkflowError::runtime(cell_relative_error(&error, earlier, cell_source))
+    })?;
     let previous_output = previous.as_ref().map(output_lines).unwrap_or_default();
     let new_output = output_lines(&summary).strip_prefix(previous_output).ok_or_else(|| {
         CurrentlineWorkflowError::input("E_CURRENTLINE_HISTORY_CHANGED: 이전 출력이 달라집니다. 전체 실행을 사용하세요.")
@@ -84,6 +87,49 @@ pub fn execute_currentline_with_supported_profile(
         stdout,
         human_output_display,
     })
+}
+
+/// 이어 온 글 뒤에 새 글을 붙여 돌리므로 거부의 자리는 붙인 글에서 센 값이다.
+/// 새 글 안의 자리만 새 글에서 센 값으로 옮기고, 앞 글을 가리키는 자리는 그대로 둔다.
+fn cell_relative_error(error: &str, earlier: &str, cell: &str) -> String {
+    if earlier.is_empty() {
+        return error.to_owned();
+    }
+    let Ok(mut root) = serde_json::from_str::<JsonValue>(error) else {
+        return error.to_owned();
+    };
+    let earlier_lines = earlier.matches('\n').count();
+    let mut changed = false;
+    let mut item = &mut root;
+    loop {
+        let span = item.get("source_span").and_then(|span| {
+            let start = usize::try_from(span.get("start")?.as_u64()?).ok()?;
+            let end = usize::try_from(span.get("end")?.as_u64()?).ok()?;
+            Some((start.checked_sub(earlier.len())?, end.checked_sub(earlier.len())?))
+        });
+        if let Some((start, end)) = span {
+            item["source_span"]["start"] = start.into();
+            item["source_span"]["end"] = end.into();
+            changed = true;
+            // 읽다가, 살피다가, 자리 번호를 고르다가 낸 말은 줄 번호를 스스로 적는다.
+            // 물림의 말은 사람이 쓴 글이라 건드리지 않는다.
+            let field = |name: &str| item.get(name).and_then(JsonValue::as_str).unwrap_or("");
+            let numbered = field("phase").ends_with("_parse") || field("code").starts_with("E_CHECK_")
+                || field("message").contains("(FATAL:");
+            let message = field("message").to_owned();
+            if let (true, Some(before)) = (numbered, cell.get(..start)) {
+                let line = before.matches('\n').count() + 1;
+                let whole = line + earlier_lines;
+                item["message"] = message
+                    .replace(&format!("({whole}:"), &format!("({line}:"))
+                    .replace(&format!("{whole}줄 끝"), &format!("{line}줄 끝"))
+                    .into();
+            }
+        }
+        let Some(cause) = item.get_mut("cause").filter(|cause| cause.is_object()) else { break };
+        item = cause;
+    }
+    if changed { root.to_string() } else { error.to_owned() }
 }
 
 fn output_lines(summary: &JsonValue) -> &[JsonValue] {
@@ -286,6 +332,47 @@ pub fn write_currentline_outputs_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejection_after_earlier_cells_points_into_the_new_cell() {
+        let profile = crate::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY;
+        let file = "이어서.ddn";
+        let previous = execute_currentline_with_supported_profile("점수 := 3.\n점수 보여주기.\n", file, None, profile).unwrap();
+        let reject = |cell: &str| {
+            let error = execute_currentline_with_supported_profile(cell, file, Some(&previous.context_json), profile).unwrap_err();
+            serde_json::from_str::<JsonValue>(&error.message).unwrap()
+        };
+        let cell = "몫 := 6 / (점수 - 3).\n몫 보여주기.\n";
+        let running = reject(cell);
+        let at = |field: &str| running["source_span"][field].as_u64().unwrap() as usize;
+        assert_eq!(&cell[at("start")..at("end")], "점수 - 3", "{running}");
+        let reading = reject("점수 보여주기\n다음 := .\n");
+        assert!(reading["message"].as_str().unwrap().starts_with("1줄 끝에"), "{reading}");
+        assert!(reading["message"].as_str().unwrap().contains("(1:8)"), "{reading}");
+        assert_eq!(reading["cause"]["source_span"], reading["source_span"]);
+        let checking = reject("하나 := 1.
+없는것 보여주기.
+");
+        assert!(checking["message"].as_str().unwrap().contains("(2:1)"), "{checking}");
+        let choosing = reject("하나 := 1.
+판 := 차림[1, 2].
+자리 := 5.
+판[자리] 보여주기.
+");
+        assert!(choosing["message"].as_str().unwrap().contains("(4:2)"), "{choosing}");
+    }
+
+    #[test]
+    fn earlier_spans_and_authored_words_are_not_moved() {
+        let earlier = "가 := 1.\n";
+        let whole = r#"{"code":"E","message":"(2:1) 그대로","phase":"runtime_execution","source_span":{"end":2,"start":0}}"#;
+        assert_eq!(cell_relative_error(whole, earlier, "나 := 2."), whole);
+        let later = r#"{"code":"E","message":"(2:1) 그대로","phase":"runtime_execution","source_span":{"end":14,"start":11}}"#;
+        let moved: JsonValue = serde_json::from_str(&cell_relative_error(later, earlier, "나 := 2.")).unwrap();
+        assert_eq!(moved["source_span"], serde_json::json!({"start":11 - earlier.len(), "end":14 - earlier.len()}));
+        assert_eq!(moved["message"], "(2:1) 그대로");
+        assert_eq!(cell_relative_error("E_PLAIN", earlier, ""), "E_PLAIN");
+    }
 
     #[test]
     fn numeric_presentation_uses_global_line_owner_without_changing_cell_output() {

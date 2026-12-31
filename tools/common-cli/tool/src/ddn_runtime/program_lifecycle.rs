@@ -1,4 +1,5 @@
 //! Program source admission and lifecycle; implementations moved unchanged.
+use ddonirang_lang::lexer::lesson_words::JA;
 use super::*;
 
 use crate::file_meta::captured_source_offset;
@@ -60,17 +61,6 @@ impl DdnProgram {
                     }
                     return Err(ddonirang_lang::runtime::TypeMismatchDetail{expected:expected.key,actual:ddonirang_lang::runtime::value_type_name(value)});
                 }
-                if name=="가리킴"&&args.len()==1 {
-                    let expected=match &args[0] {
-                        TypeRef::Named(owner)=>self.products.get(owner).and_then(|seed|self.nominal_constructors.get(&seed.id)).filter(|schema|schema.category==1),
-                        _=>None,
-                    };
-                    let valid=matches!((value,expected),(Value::IdentityReference(reference),Some(schema))
-                        if reference.profile_version==1&&reference.generation==0&&reference.target_type_identity.as_slice()==schema.name_type
-                        &&reference.owner_space_identity.len()==32&&reference.target_identity.len()==32);
-                    if !valid{return Err(ddonirang_lang::runtime::TypeMismatchDetail{expected:"원 임자에 결속된 가리킴".into(),actual:ddonirang_lang::runtime::value_type_name(value)});}
-                    continue;
-                }
             }
             if let TypeRef::Tuple(kinds)=type_ref {
                 let Value::Tuple(items)=value else {
@@ -82,22 +72,43 @@ impl DdnProgram {
                 pending.extend(items.iter().zip(kinds).rev());
                 continue;
             }
-            if let TypeRef::Named(name)=type_ref {
-            if let Some(schema)=self.products.get(name).and_then(|seed|self.nominal_constructors.get(&seed.id)) {
+            if let Some(result)=self.check_nominal_type(value,type_ref) {result?;continue;}
+            if self.nominal_constructors.is_empty() {
+                ddonirang_lang::runtime::check_value_type_with_records(value,type_ref,&self.record_schemas)?;
+            } else {
+                // 차림의 원소와 묶음씨의 칸에 든 이름씨도 같은 표로 살핀다.
+                ddonirang_lang::runtime::check_value_type_with_owner(value,type_ref,&self.record_schemas,&|value,type_ref|self.check_nominal_type(value,type_ref))?;
+            }
+        }
+        Ok(())
+    }
+    /// 이름씨·임자·가리킴은 선언의 표가 실행 쪽에만 있다. 그 밖의 씨면 `None`.
+    fn check_nominal_type(&self,value:&Value,type_ref:&TypeRef)->Option<Result<(),ddonirang_lang::runtime::TypeMismatchDetail>>{
+        let schema_of=|kind:&TypeRef|match kind {
+            TypeRef::Named(name)=>self.products.get(name).and_then(|seed|self.nominal_constructors.get(&seed.id)),
+            _=>None,
+        };
+        match type_ref {
+            TypeRef::Applied{name,args} if name=="가리킴"&&args.len()==1=>{
+                let expected=schema_of(&args[0]).filter(|schema|schema.category==1);
+                let valid=matches!((value,expected),(Value::IdentityReference(reference),Some(schema))
+                    if reference.profile_version==1&&reference.generation==0&&reference.target_type_identity.as_slice()==schema.name_type
+                    &&reference.owner_space_identity.len()==32&&reference.target_identity.len()==32);
+                Some(if valid{Ok(())}else{Err(ddonirang_lang::runtime::TypeMismatchDetail{expected:"원 임자에 결속된 가리킴".into(),actual:ddonirang_lang::runtime::value_type_name(value)})})
+            }
+            TypeRef::Named(name)=>{
+                let schema=schema_of(type_ref)?;
                 let matches=match value {
                     Value::NominalValueV1(value)=>schema.category==2&&value.name_type_identity()==&schema.name_type,
                     Value::SubjectHandleV1(value)=>schema.category==1&&value.name_type_identity==schema.name_type,
                     Value::FrozenSubjectViewV1(value)=>schema.category==1&&value.name_type_identity()==&schema.name_type,
                     _=>false,
                 };
-                if !matches{return Err(ddonirang_lang::runtime::TypeMismatchDetail{
-                    expected:crate::condition_hooks::without_addresses(name),actual:self.nominal_value_label(value).unwrap_or_else(||ddonirang_lang::runtime::value_type_name(value))});}
-                continue;
+                Some(if matches{Ok(())}else{Err(ddonirang_lang::runtime::TypeMismatchDetail{
+                    expected:crate::condition_hooks::without_addresses(name),actual:self.nominal_value_label(value).unwrap_or_else(||ddonirang_lang::runtime::value_type_name(value))})})
             }
-            }
-            ddonirang_lang::runtime::check_value_type_with_records(value,type_ref,&self.record_schemas)?;
+            _=>None,
         }
-        Ok(())
     }
     /// 이름씨 값의 씨 이름. 이름을 찾지 못하면 `None`.
     pub(super) fn nominal_value_label(&self,value:&Value)->Option<String>{
@@ -396,7 +407,7 @@ impl DdnProgram {
                 }
                 if profile == SupportedSourceProfile::V1CoreV25JaBaseR1
                     && linked_entry.is_none()
-                    && message.starts_with("E_TYPE_MISMATCH: 수 종류의 정적 공급을 확정할 수 없습니다:")
+                    && message.starts_with("E_TYPE_MISMATCH: 이 식에 어떤 씨의 값을 써야 하는지 정할 수 없습니다:")
                 {
                     return crate::runtime_surface::supported_source_parse_diagnostic(source, path, &message)
                         .unwrap_or_else(|| failure(message, path, "execution_parse"));
@@ -527,7 +538,7 @@ impl DdnProgram {
         let mut program=if let Some(context)=saved.logic_callable_context(){
             let profile=saved.saved().j1_profile().ok_or("E_LOGIC_SOURCE_PROFILE_REQUIRED")?;
             Self::parse_captured_source_registered_contexts(&preparation.source,&preparation.target_path,mode,true,age_target,None,
-                Some(crate::runtime_surface::bogae_host_numeric_supply()),None,None,Some(profile),Some(context.clone()),saved.linked_logic_program(),None)?
+                Some(crate::runtime_surface::bogae_host_numeric_supply()),None,None,Some(profile),Some(context.clone()),saved.linked_logic_program(),StandaloneLesson::Registered,None)?
         }else if let Some(context) = saved.public_callable_context().filter(|_| {
             saved.public_callable_artifact().is_some_and(|artifact| artifact.has_installed_gaji())
         }) {
@@ -679,8 +690,18 @@ impl DdnProgram {
         diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
     ) -> Result<Self, String> {
         Self::parse_captured_source_registered_contexts(source,file_path,mode,v25,age_target,source_capture,host_numeric_supply,
-            first_callable_context,public_callable_context,j1_profile,None,None,diagnostic_out)
+            first_callable_context,public_callable_context,j1_profile,None,None,StandaloneLesson::Registered,diagnostic_out)
     }
+    #[cfg(test)]
+    fn from_english_show_trial(source: &str, path: &str) -> Result<Self, String> {
+        let capture = crate::source_snapshot_admission::capture_declared_v25_typed(source.as_bytes())
+            .map_err(crate::source_snapshot_admission::declared_v25_admission_message)?;
+        Self::parse_captured_source_registered_contexts(
+            source, path, ParseMode::Strict, true, default_age_target(), Some(capture),
+            None, None, None, None, None, None, StandaloneLesson::EnglishShowTrial, None,
+        )
+    }
+
     fn parse_captured_source_registered_contexts(
         source:&str,file_path:&str,mode:ParseMode,v25:bool,age_target:AgeTarget,
         source_capture:Option<crate::source_snapshot_admission::SourceCapture>,host_numeric_supply:Option<crate::runtime_surface::BogaeHostNumericSupply>,
@@ -689,6 +710,7 @@ impl DdnProgram {
         j1_profile:Option<ddonirang_lang::ddl::CheckedJ1Profile>,
         logic_context:Option<Arc<ddonirang_lang::parser::RegisteredLogicCallableContext>>,
         linked_logic:Option<&CanonProgram>,
+        lesson: StandaloneLesson,
         mut diagnostic_out:Option<&mut Option<crate::preprocess::ExecutionDiagnostic>>,
     )->Result<Self,String>{
         if logic_context.is_some()&&(j1_profile.is_none()||first_callable_context.is_some()||public_callable_context.is_some()){
@@ -700,7 +722,7 @@ impl DdnProgram {
         let source = source_capture.as_ref().map_or(source, |sealed| sealed.text());
         let temporary_source_profile = [
             if j1_profile.is_some() {
-                ddonirang_lang::ddl::J1_SOURCE_PROFILE
+                JA.source_profile
             } else {
                 V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY
             },
@@ -726,7 +748,12 @@ impl DdnProgram {
         }
         let meta_parse = split_file_meta(source);
         let mut top_level_decl_names = collect_top_level_decl_names(&meta_parse.stripped);
-        let configured_madi = extract_setting_madi(&meta_parse.stripped)?;
+        let configured_madi = match lesson {
+            StandaloneLesson::Registered => extract_setting_madi(&meta_parse.stripped)?,
+            #[cfg(test)]
+            StandaloneLesson::EnglishShowTrial =>
+                source_validation::extract_english_trial_madi(&meta_parse.stripped)?,
+        };
         let cleaned = if v25 {
             meta_parse.stripped.clone()
         } else {
@@ -824,7 +851,11 @@ impl DdnProgram {
             }
             message
         };
-        let identity_prepared=if v25 && mode==ParseMode::Strict && j1_profile.is_none() && first_callable_context.is_none() && public_callable_context.is_none() {
+        // The explicit trial owns its parse. Proof preparation parses registered syntax.
+        let identity_prepared = if matches!(lesson, StandaloneLesson::Registered)
+            && v25 && mode == ParseMode::Strict && j1_profile.is_none()
+            && first_callable_context.is_none() && public_callable_context.is_none()
+        {
             Some(ddonirang_lang::proof_authoring::prepare_source(&prepared,file_path)
                 .map_err(&mut parse_failure)?)
         }else{None};
@@ -840,14 +871,26 @@ impl DdnProgram {
         }else if let Some(context)=logic_context {
             ddonirang_lang::Parser::parse_with_logic_callable_context(&prepared,file_path,j1_profile.ok_or("E_LOGIC_SOURCE_PROFILE_REQUIRED")?,context)
         }else if let Some(profile)=j1_profile {
-            ddonirang_lang::parser::Parser::parse_j1_v25_with_mode(&prepared,file_path,profile,mode)
+            if let Some((link, _, _)) = &embedded {
+                ddonirang_lang::Parser::parse_j1_with_embedded_modules(
+                    prepared, file_path, profile, mode, &link.embedded_source_ranges(),
+                )
+            } else {
+                ddonirang_lang::parser::Parser::parse_j1_v25_with_mode(prepared,file_path,profile,mode)
+            }
         }else if let Some(owner)=identity_prepared { Ok(owner.into_program()) }
         else if let Some(context) = &first_callable_context {
             ddonirang_lang::parser::Parser::parse_with_first_callable_context(&prepared, file_path, context.clone())
         } else if let Some(context)=&public_callable_context {
             ddonirang_lang::parser::Parser::parse_with_public_callable_context(&prepared,file_path,context.clone())
         } else if v25 {
-            parse_v25_with_mode(&prepared, file_path, mode)
+            match lesson {
+                StandaloneLesson::Registered => parse_v25_with_mode(&prepared, file_path, mode),
+                #[cfg(test)]
+                StandaloneLesson::EnglishShowTrial => {
+                    ddonirang_lang::Parser::parse_english_show_trial(&prepared, file_path, mode)
+                }
+            }
         } else {
             parse_with_mode(&prepared, file_path, mode)
         }
@@ -858,7 +901,15 @@ impl DdnProgram {
         super::piecewise_calculation::verify_source_partitions(&program)
             .map_err(&mut parse_failure)?;
         let report = canonicalize(&mut program).map_err(&mut parse_failure)?;
-        if v25 { top_level_decl_names = authored_top_level_decl_names(&program, &prepared); }
+        if v25 {
+            top_level_decl_names = match lesson {
+                StandaloneLesson::Registered => authored_top_level_decl_names(&program, prepared),
+                #[cfg(test)]
+                StandaloneLesson::EnglishShowTrial => source_validation::authored_decl_names_with_setup(
+                    &program, prepared, Some(ddonirang_lang::lexer::lesson_words::ENGLISH_SHOW_TRIAL.setup),
+                ),
+            };
+        }
         if v25 {
             if let Some((span, message)) = source_validation::engine_owned_write(&program) {
                 return Err(parse_failure(ddonirang_lang::ParseError { span, message }));
@@ -1074,6 +1125,8 @@ impl DdnProgram {
             source_capture,
             temporary_source_profile,
             source_j1_profile: j1_profile,
+            #[cfg(test)]
+            english_trial: matches!(lesson, StandaloneLesson::EnglishShowTrial),
             linked_entry_source: embedded.as_ref().and_then(|(link, _, _)| link.linked_entry_source.clone()),
             linked_compiler_text: embedded.as_ref().map(|(link, _, _)| Arc::from(link.source.as_str())),
             embedded_gaji_canonical_source: embedded.as_ref().map(|(_, canonical, _)| canonical.clone()),
@@ -1199,7 +1252,7 @@ impl DdnProgram {
             .or(self.linked_compiler_text.as_deref())
     }
 
-    pub(super) fn embedded_original_site(
+    pub(crate) fn embedded_original_site(
         &self, span: ddonirang_lang::Span,
     ) -> Option<(String, ddonirang_lang::Span, &str)> {
         self.embedded_gaji_canonical_source.as_ref()?;
@@ -1454,6 +1507,118 @@ mod multilang_first_runtime_tests {
 mod r31_j1_runtime_tests{
     use super::*;
     fn input()->ddonirang_core::InputSnapshot{ddonirang_core::InputSnapshot{tick_id:0,dt:ddonirang_core::Fixed64::from_i64(1),keys_pressed:0,last_key_name:String::new(),pointer_x_i32:0,pointer_y_i32:0,ai_injections:vec![],net_events:vec![],frame_source:ddonirang_core::InputSource::Person,rng_seed:0}}
+    #[test]
+    fn english_show_trial_is_explicit_and_preserves_the_registered_lessons() {
+        let run = |program, update_name: &str| {
+            let result = DdnRunner::new(program, update_name)
+                .run_update(&ddonirang_core::NuriWorld::new(), &input(), &std::collections::HashMap::new())
+                .unwrap();
+            assert_eq!(result.display_outputs.len(), 1);
+            assert_eq!(result.display_outputs[0].text, "1");
+        };
+        let registered = |source, profile| {
+            DdnProgram::from_supported_source_profile_with_mode(
+                source, "main.ddn", ParseMode::Strict, profile,
+            )
+        };
+        let ko = SupportedSourceProfile::V1CoreV25;
+        let ja = SupportedSourceProfile::V1CoreV25JaBaseR1;
+        let update = crate::runtime_surface::DEFAULT_UPDATE_NAME;
+        run(registered("1 보여주기.", ko).unwrap(), update);
+        run(registered("#!日本語\n1 表示.", ja).unwrap(), "実行");
+        run(DdnProgram::from_english_show_trial("1 show.", "main.ddn").unwrap(), update);
+        assert!(registered("1 show.", ko).is_err());
+        assert!(registered("#!日本語\n1 show.", ja).is_err());
+        for bad in ["1 show", "1 Show.", "1 showed.", "1 보여주기.", "1 表示.", "1 show. 1 show."] {
+            assert!(DdnProgram::from_english_show_trial(bad, "main.ddn").is_err());
+        }
+    }
+
+    #[test]
+    fn english_second_lesson_has_ten_explicit_executable_examples() {
+        use ddonirang_lang::runtime::Value;
+        let examples: &[(&str, u64, &[&str])] = &[
+            ("#!English\n1 show.", 1, &["1"]),
+            ("#!English\n(3 + 4) show.", 1, &["7"]),
+            ("#!English\nheight := 3.\nheight show.", 1, &["3"]),
+            ("#!English\nheight := 3.\nheight <- height - 1.\nheight show.", 1, &["2"]),
+            ("#!English\n(2.5) round show.", 1, &["3"]),
+            ("#!English\n(number=2.56, decimals=1) round show.", 1, &["2.6"]),
+            ("#!English\nlist[list[true, false], list[false, true]] show.", 1, &["list[list[true, false], list[false, true]]"]),
+            ("#!English\nsetup { h := 4. }.\n(step) every { h <- h - 1. h show. }.", 1, &["3"]),
+            ("#!English\nsettings { step_count: 3. }.\nsetup { h:integer := 4. }.\n(step) every { h <- h - 1. h show. }.", 3, &["3", "2", "1"]),
+            ("#!English\nsetup {\n    bounce:rational := 0.8.\n    height:rational := 100.\n    velocity:rational := 0.\n}.\n(step) every {\n    velocity <- velocity - 1.\n    height <- height + velocity.\n    (height < 0) then {\n        height <- 0.\n        velocity <- 0 - velocity * bounce.\n    }.\n    height show.\n    velocity show.\n}.", 14, &["99", "-1", "97", "-2", "94", "-3", "90", "-4", "85", "-5", "79", "-6", "72", "-7", "64", "-8", "55", "-9", "45", "-10", "34", "-11", "22", "-12", "9", "-13", "0", "11.2"]),
+        ];
+        for &(source, steps, expected) in examples {
+            let program = DdnProgram::from_english_show_trial(source, "lesson.ddn")
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            if source.contains("setup { h") {
+                assert!(program.top_level_decl_names.contains("h"), "{source}");
+            }
+            if source.contains("bounce:rational") {
+                for name in ["bounce", "height", "velocity"] {
+                    assert!(program.top_level_decl_names.contains(name), "{name}: {source}");
+                }
+            }
+            assert_eq!(program.program.origin.source, source);
+            if source.contains("step_count:") {
+                assert_eq!(program.configured_madi(), Some(steps));
+            }
+            let mut runner = DdnRunner::new(program, crate::runtime_surface::DEFAULT_UPDATE_NAME);
+            use ddonirang_core::Nuri;
+            let mut world = ddonirang_core::platform::DetNuri::new();
+            let mut observed = Vec::new();
+            let mut visible = Vec::new();
+            for tick in 0..steps {
+                let mut frame = input();
+                frame.tick_id = tick;
+                let result = runner.run_update(world.world(), &frame, &std::collections::HashMap::new()).unwrap();
+                observed.extend(result.display_outputs.iter().map(|row| row.text.clone()));
+                let mut overrides = BTreeMap::new();
+                crate::output_display::record_rational_overrides(
+                    &mut overrides, &result.display_outputs, &result.rational_outputs, true, |_| None,
+                );
+                visible.extend(result.display_outputs.iter().map(|row| {
+                    overrides.get(&(row.madi, row.line_no)).unwrap_or(&row.text).clone()
+                }));
+                world.apply_patch(&result.patch, tick, &mut ddonirang_core::signals::VecSignalSink::default());
+            }
+            if source.contains("list[") {
+                assert_eq!(observed, ["차림[차림[참, 거짓], 차림[거짓, 참]]"]);
+                let value = Value::List(vec![
+                    Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+                    Value::List(vec![Value::Bool(false), Value::Bool(true)]),
+                ]);
+                assert_eq!(super::super::value_bridge::english_trial_display(&value), expected[0]);
+            } else if source.contains("decimals=1") {
+                assert_eq!(observed, ["13/5"], "{source}");
+                assert_eq!(visible, expected, "{source}");
+            } else if source.contains("bounce:rational") {
+                assert_eq!(visible, expected, "{source}");
+                assert_eq!(observed.last().map(String::as_str), Some("56/5"), "{source}");
+            } else {
+                assert_eq!(observed, expected, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn english_trial_checks_header_roles_and_named_arity() {
+        let parse = |source: &str| DdnProgram::from_english_show_trial(source, "lesson.ddn");
+        for bad in [
+            "#!english\n1 show.", "#!日本語\n1 show.", "#!English\n1 보여주기.",
+            "#!English\n(2.56, 1) round show.", "#!English\n(number=2.56, 1) round show.",
+            "#!English\n(number=2.56, number=1) round show.",
+            "#!English\n(number=2.56, missing=1) round show.", "#!English\nstep show.",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert!(parse("#!English\n(decimals=1, number=2.56) round show.").is_ok());
+        let lesson = parse("#!English\nsettings { guide: \"step_count: 80.\". step_count: 3. }.\n1 show.").unwrap();
+        assert_eq!(lesson.configured_madi(), Some(3));
+        assert_eq!(super::super::value_bridge::english_trial_display(&ddonirang_lang::runtime::Value::Bool(false)), "false");
+    }
+
     #[test]fn r31_j1_actual_common_runtime_and_explicit_profile(){
         let raw="#!日本語\n(金額:有理数~に, 税額:有理数~を) 合計:有理数:関数 := { 合計 <- 金額 + 税額. }.\n実行:手続き := { ((税額=(3,1) 有理数, 金額=(12,1) 有理数) 合計) 表示. 真 表示. 偽 表示. }.";
         let profile=resolve_supported_source_profile(Some(ddonirang_lang::ddl::J1_SOURCE_PROFILE)).unwrap();

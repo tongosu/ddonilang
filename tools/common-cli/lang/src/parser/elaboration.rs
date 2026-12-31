@@ -120,11 +120,40 @@ impl Parser {
         if self.source_epoch == SourceEpoch::V25 {
             let names = crate::name_resolution::resolve(program, &self.tokens);
             for usage in names.uses() {
+                if let crate::name_resolution::BindingState::Unresolved(crate::name_resolution::Issue::UnknownName) = usage.state() {
+                    if let Some((_, reason)) = self.discarded_call_candidates.get_mut(&usage.node()) {
+                        let name = usage.spelling();
+                        // The lexical table does not own engine-supplied names
+                        // or the registered standard library.
+                        if !matches!(name, "참" | "거짓" | "없음" | "입력키" | "프레임수")
+                            && !name.contains('.')
+                            && !self.registered_forms.contains_key(name)
+                            && !minimal_stdlib_sigs().iter().any(|sig| sig.name == crate::stdlib::canonicalize_stdlib_alias(name))
+                        {
+                            *reason = DiscardedName::Unknown(name.to_owned());
+                        }
+                    }
+                    continue;
+                }
                 let crate::name_resolution::BindingState::Final(key) = usage.state() else { continue; };
                 let Some(owner) = names.definition(*key) else { continue; };
                 if owner.kind() != crate::name_resolution::DefinitionKind::Callable { continue; }
                 for item in &program.items {
                     let TopLevelItem::SeedDef(seed) = item;
+                    if seed.span == owner.syntax_span() && !seed.params.is_empty()
+                        && seed.seed_kind == SeedKind::Umjikssi
+                    {
+                        if let Some((_, hint)) = self.discarded_call_candidates.get_mut(&usage.node()) {
+                            *hint = DiscardedName::MissingArguments(seed.canonical_name.clone());
+                        }
+                    }
+                    if seed.span == owner.syntax_span() && seed.params.is_empty()
+                        && seed.seed_kind == SeedKind::Umjikssi && usage.spelling() == seed.canonical_name
+                    {
+                        if let Some((_, hint)) = self.discarded_call_candidates.get_mut(&usage.node()) {
+                            *hint = DiscardedName::BareMovement(seed.canonical_name.clone());
+                        }
+                    }
                     if seed.span == owner.syntax_span() && seed.params.is_empty()
                         && usage.spelling() != seed.canonical_name
                         && seed.rd714_first_call_forms().iter().any(|f| f == usage.spelling()) {
@@ -168,6 +197,27 @@ impl Parser {
                     let niladic = seed.params.is_empty().then(|| seed.canonical_name.clone());
                     owners.entry(form).and_modify(|owner| *owner = None).or_insert(niladic);
                 }
+            }
+            // The lexical walk can omit bare names in hooks and iteration bodies.
+            // Keep the same refusal, but explain a missing name instead of suggesting output.
+            for (span, reason) in self.discarded_call_candidates.values_mut() {
+                if self.j1_executable_type_roles || !matches!(reason, DiscardedName::Unused) { continue; }
+                let Some(name) = self.source.get(span.start..span.end) else { continue; };
+                if taken.contains(name) || owners.contains_key(name)
+                    || program.items.iter().any(|item| {
+                        let TopLevelItem::SeedDef(seed) = item;
+                        seed.callable_surface_names().iter().any(|surface| surface == name)
+                    })
+                { continue; }
+                if matches!(name, "시작하기" | "넘어가기") {
+                    *reason = DiscardedName::MissingName(name.to_owned());
+                    continue;
+                }
+                if matches!(name, "참" | "거짓" | "없음" | "입력키" | "프레임수")
+                    || name.contains('.') || self.registered_forms.contains_key(name)
+                    || minimal_stdlib_sigs().iter().any(|sig| sig.name == crate::stdlib::canonicalize_stdlib_alias(name))
+                { continue; }
+                *reason = DiscardedName::MissingName(name.to_owned());
             }
             self.owner_scope_niladic_forms = owners.into_iter()
                 .filter_map(|(form, owner)| Some((form, owner?))).filter(|(form, _)| !taken.contains(form)).collect();
@@ -214,6 +264,29 @@ impl Parser {
             }
         }
         self.apply_defaults_in_stmts(&mut program.root_stmts, &signatures, &known_seeds)?;
+        // An unbound spelling or a value shadowing a callable remains a
+        // discarded expression. Also reject candidates in any unvisited body.
+        if let Some((span, reason)) = self.discarded_call_candidates.values().min_by_key(|(span, _)| span.start) {
+            let message = match reason {
+                DiscardedName::Unused => return Err(self.unused_expression_error(*span)),
+                DiscardedName::Unknown(name) if name == "그침" =>
+                    "E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: 그침 (되풀이를 끝내는 말은 멈추기로 바뀌었습니다. 되풀이 안에서 `멈추기.`를 쓰세요.)".to_owned(),
+                DiscardedName::Unknown(name) => format!("E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: {name}"),
+                DiscardedName::MissingName(name) if matches!(name.as_str(), "시작하기" | "넘어가기") =>
+                    format!("E_UNUSED_EXPRESSION: 정의되지 않은 이름입니다: {name}. 이 글에서 쓸 수 있는 이름인지 확인하세요."),
+                DiscardedName::MissingName(name) =>
+                    format!("E_UNUSED_EXPRESSION: 정의되지 않은 이름입니다: {name}. 먼저 이름에 값을 담거나 이름을 확인하세요."),
+                DiscardedName::MissingArguments(name) if self.j1_executable_type_roles =>
+                    format!("E_UNUSED_EXPRESSION: 手続き「{name}」を呼ぶには引数を指定してください。"),
+                DiscardedName::MissingArguments(name) =>
+                    format!("E_UNUSED_EXPRESSION: 움직씨 `{name}`를 부르려면 받는자리에 값을 넣으세요. 예를 들어 `(값) {name}.`처럼 적으세요."),
+                DiscardedName::BareMovement(name) if self.j1_executable_type_roles =>
+                    format!("E_UNUSED_EXPRESSION: 手続きを呼ぶには「() {name}.」と書いてください。"),
+                DiscardedName::BareMovement(name) =>
+                    format!("E_UNUSED_EXPRESSION: 움직씨를 부르려면 `() {name}.`처럼 적으세요."),
+            };
+            return Err(ParseError { span: *span, message });
+        }
         self.bind_static_structure_calls(program)?;
         Ok(())
     }
@@ -615,15 +688,15 @@ impl Parser {
             ExprKind::Suffix { value, at } => match at {
                 AtSuffix::Unit(unit) => {
                     let base_dim = self.infer_expr_dim(value)?;
-                    let Some(spec) = unit_spec_from_symbol(unit) else {
+                    let Some(unit_dim) = ddonirang_core::units::unit_literal_dim(unit) else {
                         return Ok(DimState::Unknown);
                     };
                     if let DimState::Known(dim) = base_dim {
-                        if dim != UnitDim::NONE && dim != spec.dim {
-                            return Err(self.unit_mismatch_error(expr.span, dim, spec.dim));
+                        if dim != UnitDim::NONE && dim != unit_dim {
+                            return Err(self.unit_mismatch_error(expr.span, dim, unit_dim));
                         }
                     }
-                    Ok(DimState::Known(spec.dim))
+                    Ok(DimState::Known(unit_dim))
                 }
                 AtSuffix::Asset(_) => {
                     self.infer_expr_dim(value)?;
@@ -914,6 +987,9 @@ impl Parser {
                 }
             }
         }
+        if matches!(&expr.kind, ExprKind::Call { args, .. } if args.is_empty()) {
+            self.discarded_call_candidates.remove(&expr.id);
+        }
         match &mut expr.kind {
             ExprKind::SumBranchValue {payload,..} => {
                 for value in payload {self.apply_defaults_in_expr(&mut value.value,signatures,known_seeds)?;}
@@ -922,6 +998,13 @@ impl Parser {
                 self.authored_argument_order.entry(expr.id).or_insert_with(||args.iter().map(|arg|arg.id).collect());
                 for arg in args.iter_mut() {
                     self.apply_defaults_in_expr(&mut arg.expr, signatures, known_seeds)?;
+                }
+                if self.j1_executable_type_roles && signatures.contains_key(func.as_str()) && args.len() == 1 {
+                    if let Some(row) = crate::j1_basic_registration::j1_basic_callable(func, args) {
+                        if row.pins.len() == 1 || crate::j1_basic_registration::j1_basic_has_optional_tail(row) {
+                            self.j1_basic_overload_targets.insert(expr.id, row.original);
+                        }
+                    }
                 }
                 if self.j1_executable_type_roles && !signatures.contains_key(func.as_str())
                     && crate::j1_basic_registration::has_j1_basic_callable(func) {
@@ -943,12 +1026,12 @@ impl Parser {
                     }
                     let category=self.schema_categories.get(func).copied();
                     if category.is_some()&&!self.schema_construction_nodes.contains(&expr.id) {
-                        return Err(ParseError{span:expr.span,message:"E_SCHEMA_CONSTRUCTION_SURFACE: 명목 구성은 '(성분=값)인 이름'으로 쓰세요".into()});
+                        return Err(ParseError{span:expr.span,message:"E_SCHEMA_CONSTRUCTION_SURFACE: 이름씨의 값을 만들 때는 '(성분=값)인 이름'으로 쓰세요".into()});
                     }
                     let mut seen = HashSet::new();
                     for arg in args.iter() {
                         let pin = arg.resolved_pin.as_ref().ok_or_else(|| ParseError {
-                            span: arg.span, message: "E_PRODUCT_NAMED_FIELD_REQUIRED: 구성할 필드 이름을 명시하세요".into()
+                            span: arg.span, message: "E_PRODUCT_NAMED_FIELD_REQUIRED: 틀의 칸마다 이름과 값을 적으세요. 값을 넣을 때는 `:` 대신 `=`를 씁니다. 예: `(이름=\"하늘\", 금액=3)인 장부`".into()
                         })?;
                         if arg.josa.is_some() || !schema.iter().any(|field| field.pin_name == *pin) {
                             return Err(ParseError { span: arg.span, message:
@@ -976,8 +1059,12 @@ impl Parser {
                         }
                     }
                     if seen.len() != schema.len() {
+                        let missing = schema.iter()
+                            .filter(|field| !seen.contains(&field.pin_name))
+                            .map(|field| field.pin_name.as_str())
+                            .collect::<Vec<_>>().join(", ");
                         return Err(ParseError { span: expr.span, message:
-                            format!("E_PRODUCT_FIELD_MISSING: `{func}`의 모든 필드를 명시해야 합니다") });
+                            format!("E_PRODUCT_FIELD_MISSING: `{func}`에서 빠진 칸: {missing}. 빠진 칸에도 `이름=값`을 적으세요.") });
                     }
                     // Retain authored value evaluation order. Record identity
                     // is owned by the schema, never declaration/source order.
@@ -1430,6 +1517,12 @@ impl Parser {
                     pack_expr = Some(arg.expr);
                     continue;
                 }
+                if pack_expr.is_some() {
+                    return Err(ParseError {
+                        span,
+                        message: format!("{}: 주입은 하나만 허용됩니다", func),
+                    });
+                }
                 if seen_keys.contains(pin) {
                     return Err(ParseError {
                         span,
@@ -1599,7 +1692,7 @@ impl Parser {
                 let preferred = format!("{base}하기");
                 if self.registered_forms.get(&preferred).is_some_and(|owner| owner == base) {
                     return Err(ParseError { span, message: format!(
-                        "E_REGISTERED_FORM_REQUIRED: '{func}' 대신 '{preferred}'를 쓰세요") });
+                        "E_REGISTERED_FORM_REQUIRED: '{func}' 대신 '{preferred}'를 쓰세요. 조사가 맞지 않으면 값을 괄호로 묶어 이름 뒤에 붙이지 않고 앞에 놓으세요. 예: `(7) {preferred}`") });
                 }
             }
         }
@@ -1696,6 +1789,11 @@ impl Parser {
                         let span = self.authored_particle_spans.get(&arg.id).copied().unwrap_or(arg.span);
                         return Err(ParseError { span, message });
                     }
+                }
+                if !self.j1_executable_type_roles
+                    && crate::stdlib::bind_builtin_particles(func, written, args)
+                {
+                    return Ok(());
                 }
                 if let Some((index, message)) = crate::stdlib::unregistered_particle(func, written, args) {
                     let arg = &args[index];

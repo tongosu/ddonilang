@@ -132,12 +132,12 @@ pub(crate) fn transform_madi_archive(bytes: &[u8], protect: bool, binding: &[u8;
     dpapi_domain_transform(bytes,protect,false,&entropy,2_100_000)
 }
 
-pub(crate) fn transform_ordinary_madi_archive(bytes: &[u8], protect: bool, binding: &[u8; 32]) -> Result<Vec<u8>, Failure> {
+pub(crate) fn transform_ordinary_madi_archive(bytes: &[u8], protect: bool, binding: &[u8; 32]) -> Result<Vec<u8>, String> {
     // Preserve the existing archive entropy and protection format. The nine
     // Native transport bytes are the madi index and tag, outside the packet.
     let plain_limit = crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT + 9;
     let host_limit = crate::runtime_surface::ORDINARY_NATIVE_ARCHIVE_INPUT_LIMIT;
-    if protect && bytes.len() > plain_limit { return Err(Failure::LimitExceeded); }
+    if protect && bytes.len() > plain_limit { return Err(format!("{:?}", Failure::LimitExceeded)); }
     let mut entropy = b"DDN-NATIVE-LOGICAL-MADI-ARCHIVE-V1\0".to_vec();
     entropy.extend_from_slice(binding);
     // DPAPI's output is a DATA_BLOB with a DWORD byte count. There is no
@@ -146,18 +146,24 @@ pub(crate) fn transform_ordinary_madi_archive(bytes: &[u8], protect: bool, bindi
     // calculation, plus the caller's input and bounded Rust output copy.
     if bytes.len() > 2_100_000 {
         let required = u64::from(u32::MAX).checked_add(bytes.len() as u64)
-            .and_then(|n| n.checked_add(host_limit as u64)).ok_or(Failure::LimitExceeded)?;
+            .and_then(|n| n.checked_add(host_limit as u64)).ok_or_else(|| format!("{:?}", Failure::LimitExceeded))?;
         let mut memory = OrdinaryMemoryStatus { length: std::mem::size_of::<OrdinaryMemoryStatus>() as u32,
             load: 0, total_physical: 0, available_physical: 0, total_page_file: 0, available_page_file: 0,
             total_virtual: 0, available_virtual: 0, available_extended_virtual: 0 };
         // SAFETY: the initialized structure uses the MEMORYSTATUSEX ABI.
-        if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0
-            || memory.available_physical < required || memory.available_page_file < required || memory.available_virtual < required {
-            return Err(Failure::UnsupportedDurability);
+        if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 {
+            return Err("빈 메모리 용량을 확인할 수 없습니다 (UnsupportedDurability)".into());
+        }
+        let available = memory.available_physical.min(memory.available_page_file).min(memory.available_virtual);
+        if available < required {
+            return Err(format!(
+                "빈 메모리가 모자랍니다. 지금 {available}바이트, 필요 {required}바이트 (UnsupportedDurability)"
+            ));
         }
     }
     dpapi_domain_transform_with_copy_limit(bytes,protect,false,&entropy,host_limit,
         if protect { host_limit } else { plain_limit })
+        .map_err(|cause| format!("{cause:?}"))
 }
 
 #[repr(C)]
