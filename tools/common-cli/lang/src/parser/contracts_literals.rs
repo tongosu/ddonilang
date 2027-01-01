@@ -1362,7 +1362,7 @@ impl Parser {
             if seen.contains(&pin) {
                 return Err(ParseError {
                     span,
-                    message: format!("주입 키 '{}'가 중복되었습니다", pin),
+                    message: format!("주입 키 '{}'{particle} 중복되었습니다", pin, particle = crate::name_particle(&pin, "가")),
                 });
             }
             seen.insert(pin.clone());
@@ -2097,7 +2097,7 @@ impl Parser {
 }
 
 pub(super) fn unknown_unit_message(unit: &str) -> String {
-    let particle = if unit.chars().last().is_some_and(crate::type_names::has_final_consonant) { "을" } else { "를" };
+    let particle = crate::name_particle(&unit, "를");
     let lower = unit.to_lowercase();
     let guide = if is_known_unit(&lower) {
         format!("`@{lower}`처럼 적으세요")

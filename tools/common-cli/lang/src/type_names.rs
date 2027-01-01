@@ -67,6 +67,47 @@ pub(crate) fn has_final_consonant(last: char) -> bool {
     ('가'..='힣').contains(&last) && (last as u32 - '가' as u32) % 28 != 0
 }
 
+/// Match the Korean workbench's display rules without changing the name.
+#[doc(hidden)]
+pub fn name_particle(name: &str, original: &'static str) -> &'static str {
+    use unicode_normalization::UnicodeNormalization;
+    let Some(last) = name.nfc().last() else { return original };
+    let last = last.to_ascii_lowercase();
+    let closed = has_final_consonant(last) || matches!(last, 'ㄱ'..='ㅎ' | '0' | '1' | '3' | '6' | '7' | '8'
+        | 'f' | 'l' | 'm' | 'n' | 'r' | 's' | 'x' | 'z');
+    let liquid = matches!(last, 'ㄹ' | '1' | '7' | '8' | 'l' | 'r')
+        || (('가'..='힣').contains(&last) && (last as u32 - '가' as u32) % 28 == 8);
+    let (with, without) = match original {
+        "이" | "가" => ("이", "가"),
+        "은" | "는" => ("은", "는"),
+        "을" | "를" => ("을", "를"),
+        "과" | "와" => ("과", "와"),
+        "이라는" | "라는" => ("이라는", "라는"),
+        "이라고" | "라고" => ("이라고", "라고"),
+        "으로" | "로" => ("으로", "로"),
+        _ => return original,
+    };
+    if closed && !(with == "으로" && liquid) { with } else { without }
+}
+
+#[test]
+fn diagnostic_particles_follow_the_name() {
+    for (open, closed) in [("가", "이"), ("는", "은"), ("를", "을"), ("와", "과"), ("로", "으로")] {
+        for fallback in [open, closed] {
+            assert_eq!(name_particle("높이", fallback), open);
+            assert_eq!(name_particle("둘째거리", fallback), open);
+            assert_eq!(name_particle("점수값", fallback), closed);
+            assert_eq!(name_particle("x", fallback), closed);
+            assert_eq!(name_particle("한2", fallback), open);
+            assert_eq!(name_particle("", fallback), fallback);
+        }
+    }
+    for name in ["길", "ㄹ", "한1", "L", "길"] {
+        assert_eq!(name_particle(name, "으로"), "로");
+        assert_eq!(name_particle(name, "가"), "이");
+    }
+}
+
 /// 앞말의 받침에 맞춘 안내.
 pub(crate) fn unknown_message(name: &str, japanese: bool) -> String {
     if name == RETIRED_NUMBER {
@@ -76,9 +117,8 @@ pub(crate) fn unknown_message(name: &str, japanese: bool) -> String {
             "`수`라는 씨는 없습니다. 바른수(정수)·나눔수(분수)·정확수(정확한 수)·셈수(어림한 수) 중에서 골라 쓰세요"
         }.to_owned();
     }
-    let closed = name.chars().last().is_some_and(has_final_consonant);
     if let Some(message) = absent_number_message(name) { return message; }
-    format!("`{name}`{}라는 씨는 없습니다. 씨 이름을 확인하세요", if closed { "이" } else { "" })
+    format!("`{name}`{} 씨는 없습니다. 씨 이름을 확인하세요", name_particle(name, "라는"))
 }
 
 /// 원문 차례로 처음 나오는 없는 씨 이름. 값이나 셈씨의 이름은 씨로 보지 않는다.

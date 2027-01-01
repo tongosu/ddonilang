@@ -948,6 +948,40 @@ impl DdnProgram {
             })
             .collect();
         parse_warnings.extend(phase_diagnostics::collect(&program));
+        // Setup declarations may be inside the authored setup body. The
+        // world-write walker intentionally excludes local definitions.
+        let source_program = authored_program.as_deref().unwrap_or(&program);
+        let mut world = crate::branch_names::root_world_names(source_program);
+        world.extend(top_level_decl_names.iter().cloned());
+        for statement in &source_program.root_stmts {
+            if let ddonirang_lang::Stmt::DeclBlock { items, .. } = statement {
+                world.extend(items.iter().map(|item| item.name.clone()));
+            }
+        }
+        for ddonirang_lang::TopLevelItem::SeedDef(seed) in &source_program.items {
+            if !matches!(seed.seed_kind, ddonirang_lang::SeedKind::Semssi | ddonirang_lang::SeedKind::ValueFunc) {
+                continue;
+            }
+            let Some(body) = &seed.body else { continue; };
+            let mut local: std::collections::BTreeSet<_> = seed.params.iter().map(|pin| pin.pin_name.clone()).collect();
+            for statement in &body.stmts {
+                match statement {
+                    ddonirang_lang::Stmt::Definition { name, .. } => { local.insert(name.clone()); }
+                    ddonirang_lang::Stmt::Mutate { target, .. } => {
+                        let ddonirang_lang::ExprKind::Var(name) = &target.kind else { continue; };
+                        if world.contains(name) && local.contains(name) {
+                            parse_warnings.push(DdnParseWarning {
+                                code: "W_LOCAL_WRITE_SHADOW".into(),
+                                message: format!("셈씨 안의 `{name}`{particle} 지역값입니다. 여기서 바꿔도 바깥의 `{name}`{particle} 그대로입니다.",
+                                    particle = ddonirang_lang::name_particle(&name, "은")),
+                                span_start: target.span.start, span_end: target.span.end,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         parse_warnings.extend(hook_warnings);
         enforce_regex_age_gate(&program, age_target)?;
         enforce_assertion_age_gate(&program, age_target)?;

@@ -78,7 +78,7 @@ export function createWordCards({ say, readSource, goTo, explain }) {
       ? `${word.inputs.map(one => one.name + one.particles[0]).join(' ')} ${word.name}`
       : `(${word.inputs.map(one => `${one.name}=…`).join(', ')}) ${word.name}`;
   };
-  const names = side => !side?.known ? say('card.unknown')
+  const names = side => !side?.known ? (side?.status === '모름' || say('card.unknown') === '알 수 없음' ? '모름' : say('card.unknown'))
     : side.names.length ? side.names.map(one => one.through ? say('card.through', { name: one.name, word: one.through }) : one.name).join(', ') : say('card.none');
   const lineButton = line => {
     const node = button(say('card.line', { line }), () => { root.close(); goTo(line); });
@@ -138,8 +138,15 @@ export function createWordCards({ say, readSource, goTo, explain }) {
     const fact = (name, value) => facts.append(make('dt', name), make('dd', value));
     fact(say('card.takes'), word.inputs.map(one => `${one.name} (${one.type})`).join(', ') || say('card.none'));
     if (word.output) fact(say('card.gives'), word.output);
-    fact(say('card.reads'), names(word.reads));
-    fact(say('card.writes'), names(word.writes));
+    const access = make('div');
+    access.style.cssText = 'grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.35em .8em;overflow-wrap:anywhere';
+    for (const [key,side] of [['card.reads',word.reads],['card.writes',word.writes]]) {
+      const pair = make('div');
+      pair.style.cssText = 'display:flex;gap:.35em;min-width:0';
+      pair.append(make('dt',say(key)),make('dd',names(side)));
+      access.append(pair);
+    }
+    facts.append(access);
     card.append(make('h4', say('card.found')), facts);
   };
 

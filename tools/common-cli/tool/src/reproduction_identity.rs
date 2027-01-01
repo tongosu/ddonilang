@@ -40,7 +40,7 @@ pub(crate) fn verify_checkpoint_engine(manifest: &Value) -> Result<(), String> {
     if manifest["schema"] == CHECKPOINT_SCHEMA
         && manifest["engine"]["work_cost_table"] != expected["work_cost_table"]
     {
-        return Err("E_REPRODUCTION_WORK_COST_TABLE: 저장할 때 사용한 작업량 비용표 판 또는 내용이 다릅니다. 이전 판에서 저장한 작품입니다. 원본은 바뀌지 않았습니다. 저장할 때 쓴 판에서는 열 수 있습니다.".into());
+        return Err("E_REPRODUCTION_WORK_COST_TABLE: 저장한 판과 지금 판의 작업량 계산 기준이 달라 여기서 이어 실행할 수 없습니다. 원본은 바뀌지 않았습니다. 저장할 때 쓴 판에서는 열 수 있습니다. 지금 판에서는 원문을 따로 열어 새 작품에서 처음부터 실행하세요.".into());
     }
     if manifest["schema"] != CHECKPOINT_SCHEMA {
         return Err("E_REPRODUCTION_ENGINE: 저장할 때 사용한 실행기·Unicode·수치 판과 다릅니다".into());

@@ -152,6 +152,12 @@ export class WorkerRuntimeAdapter {
     const worker = this.workerFactory(this.generation);
     this.worker = worker;
     worker.addEventListener('message',({data})=>{
+      if(data?.kind==='engineDownload'){
+        const active=this.initializationState;
+        if(this.worker===worker&&active?.status==='loading'&&this.pending.has(active.requestId))
+          globalThis.dispatchEvent?.(new CustomEvent('seamgrim:engine-download',{detail:data}));
+        return;
+      }
       if(data?.kind!=='nativeBranchAcquisition')return;
       const cancelled=this.worker!==worker;
       if(!cancelled)this.pendingNativeAcquisitions.set(data.acquisitionKey,data);

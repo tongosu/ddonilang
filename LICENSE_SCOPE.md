@@ -1,14 +1,18 @@
-# 또니랑 v1.11.0 이용 범위
+# 또니랑 v1.12.0 이용 범위
 
-tongosu / 또니랑 프로젝트 · [원문과 수정 내역](https://github.com/tongosu/ddonilang/tree/v1.11.0)
+tongosu / 또니랑 프로젝트 · [원문과 수정 내역](https://github.com/tongosu/ddonilang/tree/v1.12.0)
 
-소스, Windows, 웹, 미리보기에는 공책 66권과 설명서, 예제, 화면 자료가 들어 있습니다. 이번 판에서 수업 글과 실행 예제, 화면 안내 및 번역을 고쳤습니다. 공책은 소스의 solutions/seamgrim_ui_mvp/공책/, Windows의 workbench/공책/, 웹과 미리보기의 공책/에 있습니다.
+공책의 설명과 실행 원문은 한 권 안에서도 적용 조건이 다릅니다. 프로젝트가 작성한 교재 설명·일반 안내·번역·공개 언어 설명은 CC BY 4.0입니다. 표시 이름과 원문 위치, 수정 여부를 함께 적습니다. 프로젝트의 실행 원문·예제·컴파일러·실행기·표준 공급·도구·화면 코드는 Apache-2.0입니다.
 
-| 프로젝트 작성분 | 적용 조건 |
-|---|---|
-| 교재 설명, 일반 안내, 공개 언어 설명 | CC BY 4.0. 표시 이름과 원문 위치, 수정 여부를 함께 적습니다. |
-| 공책의 실행 원문, 또니랑 예제, 컴파일러·실행기·표준 공급·도구·화면 코드 | Apache-2.0 |
-| 공책 한 권의 설명과 실행 쪽 | 설명과 원문에 각각 위 조건을 적용합니다. |
+교과 자료·그림·시험 자료와 외부 구성요소는 자료별 출처와 이용 조건을 따릅니다. 기존 개별 고지와 허락문은 유지합니다. 공책을 다시 실을 때에는 설명과 실행 쪽의 조건을 각각 확인하세요.
+
+v1.12.0에는 공책 76권이 있습니다. 기존 66권에 여울마을의 물길지기 10권을 더했습니다. 초급 끝에서 새 공책으로 이어지는 설명과 벽돌 깨기 실습을 고쳤습니다. 물길지기의 설명은 40쪽, 실행은 30쪽입니다.
+
+공책은 이 묶음의 공책/에 있습니다. 소스에서는 solutions/seamgrim_ui_mvp/공책/, Windows에서는 workbench/공책/입니다. 기존 개별 고지와 허락문은 유지합니다.
+
+## 작성 기록과 확인 범위
+
+또니랑은 바이브 코딩으로 만듭니다. 코드와 글은 AI가 쓰고, 또니가 방향을 정하고 살펴봅니다. 새 공책과 고친 설명에 따로 가져온 외부 자료는 확인되지 않았습니다. 외부 구성요소와 개별 고지가 붙은 자료는 각 고지를 따릅니다.
 
 개별 자료의 저작자 표시와 제삼자 이용 조건을 유지합니다. 교과 자료·그림·시험 자료는 각 자료에 붙은 출처와 고지를 따릅니다. 원래 MIT 고지가 있는 바깥 꾸러미는 해당 고지를 유지합니다. lang은 v1.5부터 Apache-2.0이며 v1.4.0까지의 MIT OR Apache-2.0 선택은 해당 판에 남습니다.
 
@@ -16,9 +20,7 @@ tongosu / 또니랑 프로젝트 · [원문과 수정 내역](https://github.com
 
 ## 이전 판의 출처 기록
 
-누리집의 영어·일본어 안내는 solutions/seamgrim_ui_mvp/ 아래 같은 이름의 한국어 안내를 옮기고 다듬었습니다. en/와 ja/의 sources/ 원문은 한국어 원문 그대로입니다. 작은 상징 그림은 publish/assets/ddonirang_wordmark.png의 투명 여백을 줄이고 51×64로 축소한 그림으로, 기존 공개 로고의 표시를 따릅니다.
-교과 연결표는 외부 기준 13곳을 링크하고 각 기준과 수업의 관계를 설명합니다. 기준 원문은 각 링크에서 확인할 수 있습니다.
-과학 탐구 세 항목은 [미국 차세대 과학 기준의 과학·공학 실천 항목](https://www.nextgenscience.org/sites/default/files/MS%20Practices%20Combined.pdf#page=1)을 참고해 수업 활동으로 풀어 썼습니다.
+누리집의 영어·일본어 안내는 solutions/seamgrim_ui_mvp/ 아래 같은 이름의 한국어 안내를 옮기고 다듬었습니다. en/와 ja/의 sources/ 원문은 한국어 원문 그대로입니다. 작은 상징 그림은 publish/assets/ddonirang_wordmark.png의 여백을 줄인 그림으로, 기존 공개 로고의 표시를 따릅니다.
 
 ### 교재 실행 원문
 
@@ -50,4 +52,4 @@ tongosu / 또니랑 프로젝트 · [원문과 수정 내역](https://github.com
 
 ## 허락 원문
 
-[제삼자 허락 전문](https://github.com/tongosu/ddonilang/tree/v1.11.0/publish/releases/rc1/THIRD_PARTY_LICENSES) · [프로젝트 허락 전문](https://github.com/tongosu/ddonilang/tree/v1.11.0/LICENSES) · [Rust 표준 라이브러리 고지](https://github.com/tongosu/ddonilang/blob/v1.11.0/LICENSES/Rust/COPYRIGHT-library.html)
+[제삼자 허락 전문](https://github.com/tongosu/ddonilang/tree/v1.12.0/publish/releases/rc1/THIRD_PARTY_LICENSES) · [프로젝트 허락 전문](https://github.com/tongosu/ddonilang/tree/v1.12.0/LICENSES) · [Rust 표준 라이브러리 고지](https://github.com/tongosu/ddonilang/blob/v1.12.0/LICENSES/Rust/COPYRIGHT-library.html)

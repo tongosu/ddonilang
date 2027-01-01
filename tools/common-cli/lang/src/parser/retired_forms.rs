@@ -233,6 +233,50 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_requires_the_unshadowed_builtin_sum() {
+        let normal = r#"채비 { 울림:바른수 := 0. }.
+문열림:알림씨 := { 없음. }.
+집:임자 := { (받은:문열림) 울리기:움직씨 {문열림을 받으면} := { 울림 <- 울림 + 1. }. }.
+() 울려:움직씨 := { (문)의 (() 문열림) ~> 집. }.
+() 두겹:움직씨 := { () 울려. }.
+(값:바른수) 합계:바른수:움직씨 := { () 울려. 합계 <- 42. }.
+((1) 합계) 보여주기."#;
+        parse_v25(normal, "shadow.ddn").unwrap();
+        let shadow = r#"채비 { 울림:바른수 := 0. }.
+문열림:알림씨 := { 없음. }.
+집:임자 := { (받은:문열림) 울리기:움직씨 {문열림을 받으면} := { 울림 <- 울림 + 1. }. }.
+() 울려:움직씨 := { (문)의 (() 문열림) ~> 집. }.
+() 두겹:움직씨 := { () 울려. }.
+(값:바른수) 합계:바른수:움직씨 := { () 울려. 합계 <- 42. }.
+(매마디)마다 { 작품끝내기. }. (마무리)할때 { ((1) 합계) 보여주기. }."#;
+        let declaration = "(값:바른수) 합계:바른수:움직씨 := { () 울려. 합계 <- 42. }.";
+        let later = format!("{}\n{declaration}", shadow.replace(declaration, ""));
+        let nested = shadow.replace("((1) 합계) 보여주기.", "(거짓)이면 { ((1) 합계) 보여주기. }.");
+        for source in [shadow, later.as_str(), nested.as_str()] {
+            let error = rejection(source);
+            assert!(error.message.contains("E_WORK_END_CLEANUP_ONLY"), "{source}");
+            assert!(source[error.span.start..error.span.end].contains("합계"), "{source}");
+        }
+        let builtin = "채비 { 줄 := 차림[1,2]. }. (매마디)마다 { 작품끝내기. }.             (마무리)할때 { ((줄) 합계) 보여주기. }.";
+        parse_v25(builtin, "sum.ddn").unwrap();
+    }
+
+    #[test]
+    fn cleanup_rejects_nested_effects_at_the_offending_statement() {
+        for (source, offending) in [
+            ("(마무리)할때 { (거짓)이면 { () 울려. }. }.", "() 울려."),
+            ("(마무리)할때 { (참)이면 { 1 보여주기. } 아니면 { 작품끝내기. }. }.", "작품끝내기."),
+            (r#"(마무리)할때 { ((점=(() 울려)) 글무늬{"{점}"}) 보여주기. }."#, "울려"),
+            ("(마무리)할때 { ((() 울려) 합계) 보여주기. }.", "울려"),
+            ("(마무리)할때 { 줄[() 울려] <- 0. }.", "울려"),
+        ] {
+            let error = rejection(source);
+            assert!(error.message.contains("E_WORK_END_CLEANUP_ONLY"), "{source}");
+            assert!(source[error.span.start..error.span.end].contains(offending), "{source}");
+        }
+    }
+
+    #[test]
     fn the_end_hook_is_refused_before_anything_runs() {
         for source in [
             "1 보여주기. (마무리)할때 { 2 보여주기. }.",

@@ -90,7 +90,8 @@ fn run_canon(
     };
     if v25_plan.is_some() && bridge.is_some() {
         let plan_name = if emit == "guseong-flat-json" { "구성 계획" } else { "매김 제어 계획" };
-        return Err(format!("E_SOURCE_PROFILE_UNSUPPORTED {plan_name}은 v1-core-v25 글판을 사용합니다"));
+        return Err(format!("E_SOURCE_PROFILE_UNSUPPORTED {plan_name}{particle} v1-core-v25 글판을 사용합니다",
+            particle = ddonirang_lang::name_particle(&plan_name, "은")));
     }
     let source = read_text_from_path_with_canon_policy(input_path, v25_plan.is_none())?;
     validate_no_legacy_header(&source)?;

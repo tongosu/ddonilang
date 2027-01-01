@@ -492,8 +492,11 @@ fn collect_named_files(root: &Path, target: &str, out: &mut BTreeSet<PathBuf>) {
 }
 
 fn repo_root_dir() -> Option<PathBuf> {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.parent().map(|path| path.to_path_buf())
+    #[cfg(debug_assertions)]
+    let anchor = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    #[cfg(not(debug_assertions))]
+    let anchor = std::env::current_exe().ok()?;
+    anchor.parent().map(Path::to_path_buf)
 }
 
 

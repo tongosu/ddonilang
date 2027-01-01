@@ -186,7 +186,8 @@ fn observe_output(out: DdnRunOutput, source: &str, path: &str, selection: Option
     let resource = |key: &str| {
         out.resources
             .get(key)
-            .ok_or_else(|| fail("E_NOTEBOOK_INPUT", &format!("필수 입력 {key}가 없습니다")))
+            .ok_or_else(|| fail("E_NOTEBOOK_INPUT", &format!("필수 입력 {key}{particle} 없습니다",
+                particle = ddonirang_lang::name_particle(&key, "가"))))
     };
     let length_scale = basis(resource(if model==Model::Water {"양기준"} else {"길이기준"})?, amount_dim)?;
     let time_scale = basis(resource("시간기준")?, UnitDim::TIME)?;

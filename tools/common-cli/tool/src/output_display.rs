@@ -51,6 +51,15 @@ pub(crate) fn promise_alert(event: &ddonirang_core::signals::DiagEvent) -> Optio
     }
 }
 
+pub(crate) fn human_approximate(value: &ddonirang_core::binary64::Binary64Value) -> String {
+    let number = value.number_text();
+    let human = number.strip_suffix(".0").unwrap_or(&number);
+    match value.canonical_unit() {
+        Some(unit) => format!("≈{human}@{}", ddonirang_core::units::unit_for_display(&unit)),
+        None => format!("≈{human}"),
+    }
+}
+
 pub(crate) fn human_quantity(value: &ddonirang_core::exact_unit::ExactUnitValue) -> String {
     let number = ddonirang_numeric::rational_display::human_text_with_intent(
         value.magnitude(), value.saved_magnitude().display_intent());
@@ -75,14 +84,7 @@ pub(crate) fn record_rational_overrides(
             Some(CapturedExactNumber::Quantity(value)) => present(value.magnitude())
                 .map(|number| format!("{number}@{}", value.canonical_unit())),
             Some(CapturedExactNumber::Approximate(value)) if include_approximate =>
-                Some({
-                    let number = value.number_text();
-                    let human = number.strip_suffix(".0").unwrap_or(&number);
-                    match value.canonical_unit() {
-                        Some(unit) => format!("≈{human}@{}", ddonirang_core::units::unit_for_display(&unit)),
-                        None => format!("≈{human}"),
-                    }
-                }),
+                Some(human_approximate(value)),
             Some(CapturedExactNumber::Composite(text)) if include_approximate => Some(text.clone()),
             Some(CapturedExactNumber::Approximate(_) | CapturedExactNumber::Composite(_)) | None => None,
         };
@@ -97,6 +99,7 @@ pub(crate) fn retain_rational_overrides(
     rows: &mut BTreeMap<(u64, i64), String>,
     retained: &[OutputDisplay],
 ) {
+    if rows.is_empty() { return; }
     let current: BTreeSet<_> = retained.iter().map(|row| (row.madi, row.line_no)).collect();
     rows.retain(|key, _| current.contains(key));
 }
@@ -163,27 +166,33 @@ pub(crate) fn plain_log_row(row: &ddonirang_core::platform::ResourceValue) -> Op
     madi.zip(line)
 }
 
-fn plain_log_places(world: &ddonirang_core::platform::NuriWorld) -> Option<Vec<(u64, i64)>> {
-    use ddonirang_core::platform::ResourceValue;
-    let (_, ResourceValue::List(rows)) = world.resource_value_iter().find(|(name, _)| *name == "output_log")?
-        else { return None; };
-    rows.iter().map(plain_log_row).collect()
-}
-
-/// `retain_current` for a live world. Only the log decides what stays, so the
-/// other resources, and the text of each row, are not written out as JSON.
+/// `retain_current` for a live world. Only the log decides what stays.
 pub(crate) fn retain_current_in_world(
     outputs: &mut Vec<OutputDisplay>, world: &ddonirang_core::platform::NuriWorld,
 ) {
-    let Some(places) = plain_log_places(world) else {
+    use ddonirang_core::platform::ResourceValue;
+    if outputs.is_empty() { return; }
+    let Some((_, ResourceValue::List(rows))) =
+        world.resource_value_iter().find(|(name, _)| *name == "output_log")
+    else {
         return retain_current(outputs, &crate::runtime_surface::serialize_world_resources(world));
     };
-    // The usual madi only adds lines: every row stays, already in order.
-    if places.windows(2).all(|pair| pair[0] < pair[1])
-        && outputs.iter().map(|row| (row.madi, row.line_no)).eq(places.iter().copied()) {
+    // The common append-only path needs no position vector. A reordered,
+    // deleted or repeated row must still take the original last-wins path.
+    let mut previous = None;
+    if rows.len() == outputs.len() && rows.iter().zip(outputs.iter()).all(|(row, output)| {
+        let position = (output.madi, output.line_no);
+        let matches = plain_log_row(row) == Some(position)
+            && previous.map_or(true, |old| old < position);
+        previous = Some(position);
+        matches
+    }) {
         return;
     }
-    retain_places(outputs, &places.into_iter().collect());
+    let Some(places) = rows.iter().map(plain_log_row).collect::<Option<BTreeSet<_>>>() else {
+        return retain_current(outputs, &crate::runtime_surface::serialize_world_resources(world));
+    };
+    retain_places(outputs, &places);
 }
 
 // A3-P1: metadata follows retained world rows, including explicit log clearing.
@@ -192,13 +201,14 @@ pub(crate) fn retain_current_in_world(
 pub(crate) fn can_append_display(
     previous: &[OutputDisplay], added: &[OutputDisplay], resources: &serde_json::Value,
 ) -> bool {
+    if previous.is_empty() { return false; }
     let current = positions(resources);
-    !previous.is_empty() && previous.iter().chain(added)
+    previous.iter().chain(added)
         .map(|row| (row.madi, row.line_no)).eq(current.iter().copied())
 }
 
 pub fn retain_current(outputs: &mut Vec<OutputDisplay>, resources: &serde_json::Value) {
-    retain_places(outputs, &positions(resources));
+    if !outputs.is_empty() { retain_places(outputs, &positions(resources)); }
 }
 
 fn retain_places(outputs: &mut Vec<OutputDisplay>, current: &BTreeSet<(u64, i64)>) {

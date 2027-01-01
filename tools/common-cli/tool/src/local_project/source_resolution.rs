@@ -874,7 +874,7 @@ pub fn build_project_prepare_link(
         LocalProjectError::with_path(
             "E_PROJECT_TARGET_MISSING",
             graph.root_path.clone(),
-            format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
+            format!("프로젝트 목표 {target}{particle} 찾을 수 없습니다", particle = ddonirang_lang::name_particle(&target, "을")),
         )
     })?;
     // Missing locks and changed gaji pins are rejected in every build. The hash
@@ -1087,7 +1087,7 @@ pub(super) fn build_project_run_summary_internal(
         LocalProjectError::with_path(
             "E_PROJECT_TARGET_MISSING",
             graph.root_path.clone(),
-            format!("프로젝트 목표 {target}을 찾을 수 없습니다"),
+            format!("프로젝트 목표 {target}{particle} 찾을 수 없습니다", particle = ddonirang_lang::name_particle(&target, "을")),
         )
     })?;
     let lock_required = !graph.gaji_aliases.is_empty() || super::gaji_ddl_lock::has_j1_entry(&source, &graph);
@@ -1484,21 +1484,21 @@ pub fn build_virtual_project_source_from_disk(
             .ok_or_else(|| LocalProjectError::new("E_PROJECT_START_MODULE_MISSING", "시작 모듈이 없습니다"))
             .and_then(|module| normalize_project_reference(&module.head))
     }).transpose()?.unwrap_or_default();
-    let mut paths = BTreeSet::new();
+    let mut paths = BTreeMap::<String, PathBuf>::new();
     let mut visited = 0usize;
     for module in modules { for raw in module.sources {
-        let path = normalize_project_reference(raw.trim_end_matches('/'))?;
+        let path = raw.trim_end_matches('/').trim().trim_start_matches("./");
+        normalize_project_path(path)?;
         collect_declared_disk_sources(root_dir, &root_dir.join(path), &mut paths, &mut visited)?;
     } }
     let metadata_roles = v25_package_metadata_roles(&root_text)?;
     for path in metadata_roles.keys() {
         // A missing lock is reported by the shared lock verifier at execution.
         if path == "ddn.lock" && !root_dir.join(path).exists() { continue; }
-        paths.insert(path.clone());
+        paths.entry(path.clone()).or_insert_with(|| root_dir.join(path));
     }
     let mut files = vec![VirtualProjectFileSource { path: root_path.clone(), role: "root".into(), utf8_text: root_text }];
-    for path in paths {
-        let disk_path = root_dir.join(&path);
+    for (path, disk_path) in paths {
         ensure_project_file_present(&disk_path, root_dir)?;
         ensure_no_symlink_escape(&disk_path, root_dir)?;
         let text = fs::read_to_string(&disk_path).map_err(|error|
@@ -1664,7 +1664,7 @@ pub(crate) fn is_ddn_source_path(path: &str) -> bool {
     path.ends_with(".ddn") || path.nfc().collect::<String>().ends_with(".또니")
 }
 
-pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mut BTreeSet<String>, visited: &mut usize)
+pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mut BTreeMap<String, PathBuf>, visited: &mut usize)
     -> Result<(), LocalProjectError> {
     *visited += 1;
     if *visited > 4096 || paths.len() >= MAX_PROJECT_FILES {
@@ -1690,7 +1690,12 @@ pub(super) fn collect_declared_disk_sources(root: &Path, path: &Path, paths: &mu
     } else if metadata.is_file() {
         let logical = path.strip_prefix(root).map_err(|_| LocalProjectError::new("E_PROJECT_PATH_ESCAPE", "원문이 뿌리 밖에 있습니다"))?
             .to_str().ok_or_else(|| LocalProjectError::new("E_PROJECT_PATH", "원문 경로는 UTF-8이어야 합니다"))?.replace('\\', "/");
-        paths.insert(normalize_project_path(&logical)?);
+        let canonical = normalize_project_path(&logical)?;
+        if paths.get(&canonical).is_some_and(|prior| prior.as_path() != path) {
+            return Err(LocalProjectError::with_path("E_PROJECT_PATH_DUPLICATE", &canonical,
+                "같은 이름으로 정규화되는 원문이 둘입니다"));
+        }
+        paths.insert(canonical, path.to_path_buf());
     }
     Ok(())
 }

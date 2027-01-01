@@ -177,7 +177,8 @@ pub(super) fn apply_unit_suffix(value: Value, unit: &str) -> Result<Value, EvalE
     if unit == "도" { return degree_value(&value); }
     let Some(spec) = unit_spec_from_symbol(unit) else {
         let (dim, scale) = ddonirang_core::units::linear_unit_expression(unit)
-            .ok_or_else(|| EvalError::from(format!("단위 '{}'를 알 수 없습니다", unit)))?;
+            .ok_or_else(|| EvalError::from(format!("단위 '{}'{particle} 알 수 없습니다", unit,
+                particle = ddonirang_lang::name_particle(&unit, "를"))))?;
         use ddonirang_core::{exact_unit::ExactUnitValue, saved_rational::ExactDisplayIntent};
         let (magnitude, intent) = match &value {
             Value::Integer(number) => (number.ratio().clone(), ExactDisplayIntent::Neutral),
@@ -463,12 +464,12 @@ pub(super) fn expect_numeric_list_arg(
     work_cost: &RefCell<WorkCostMeter>,
 ) -> Result<Vec<UnitValue>, EvalError> {
     if args.len() != 1 {
-        return Err(format!("{func_name}는 인자 1개를 받습니다")
+        return Err(format!("{func_name}{particle} 인자 1개를 받습니다", particle = ddonirang_lang::name_particle(&func_name, "는"))
             .to_string()
             .into());
     }
     let Value::List(items) = &args[0] else {
-        return Err(format!("{func_name}는 차림 인자를 받습니다")
+        return Err(format!("{func_name}{particle} 차림 인자를 받습니다", particle = ddonirang_lang::name_particle(&func_name, "는"))
             .to_string()
             .into());
     };
@@ -568,12 +569,12 @@ pub(super) fn expect_numeric_derivative_args(
     label: &'static str,
 ) -> Result<(Formula, String, UnitValue, UnitValue), EvalError> {
     if args.len() != 4 {
-        return Err(format!("{label}는 인자 4개를 받습니다").to_string().into());
+        return Err(format!("{label}{particle} 인자 4개를 받습니다", particle = ddonirang_lang::name_particle(&label, "는")).to_string().into());
     }
     let formula = match &args[0] {
         Value::Formula(value) => value.clone(),
         _ => {
-            return Err(format!("{label}는 수식값 인자가 필요합니다")
+            return Err(format!("{label}{particle} 수식값 인자가 필요합니다", particle = ddonirang_lang::name_particle(&label, "는"))
                 .to_string()
                 .into())
         }
@@ -617,12 +618,12 @@ pub(super) fn expect_numeric_integral_args(
     label: &'static str,
 ) -> Result<(Formula, String, UnitValue, UnitValue, UnitValue), EvalError> {
     if args.len() != 5 {
-        return Err(format!("{label}는 인자 5개를 받습니다").to_string().into());
+        return Err(format!("{label}{particle} 인자 5개를 받습니다", particle = ddonirang_lang::name_particle(&label, "는")).to_string().into());
     }
     let formula = match &args[0] {
         Value::Formula(value) => value.clone(),
         _ => {
-            return Err(format!("{label}는 수식값 인자가 필요합니다")
+            return Err(format!("{label}{particle} 수식값 인자가 필요합니다", particle = ddonirang_lang::name_particle(&label, "는"))
                 .to_string()
                 .into())
         }
@@ -673,12 +674,12 @@ pub(super) fn expect_numeric_bisection_args(
     label: &'static str,
 ) -> Result<(Formula, String, UnitValue, UnitValue, usize), EvalError> {
     if args.len() != 5 {
-        return Err(format!("{label}는 인자 5개를 받습니다").to_string().into());
+        return Err(format!("{label}{particle} 인자 5개를 받습니다", particle = ddonirang_lang::name_particle(&label, "는")).to_string().into());
     }
     let formula = match &args[0] {
         Value::Formula(value) => value.clone(),
         _ => {
-            return Err(format!("{label}는 수식값 인자가 필요합니다")
+            return Err(format!("{label}{particle} 수식값 인자가 필요합니다", particle = ddonirang_lang::name_particle(&label, "는"))
                 .to_string()
                 .into())
         }
@@ -730,7 +731,7 @@ pub(super) fn expect_polynomial_solve_args(
     label: &'static str,
 ) -> Result<(Formula, String), EvalError> {
     if args.len() != 2 {
-        return Err(format!("{label}는 인자 2개를 받습니다").into());
+        return Err(format!("{label}{particle} 인자 2개를 받습니다", particle = ddonirang_lang::name_particle(&label, "는")).into());
     }
     let formula = match &args[0] {
         Value::Formula(value) => value.clone(),
@@ -753,7 +754,8 @@ pub(super) fn prepare_numeric_formula(
 ) -> Result<NumericFormulaPrepared, EvalError> {
     if !matches!(formula.dialect, FormulaDialect::Ascii) {
         return Err(format!(
-            "E_CALC_NUMERIC_DIALECT_UNSUPPORTED: {label}는 #ascii 수식만 지원합니다"
+            "E_CALC_NUMERIC_DIALECT_UNSUPPORTED: {label}{particle} #ascii 수식만 지원합니다",
+            particle = ddonirang_lang::name_particle(&label, "는")
         )
         .to_string()
         .into());
@@ -762,8 +764,9 @@ pub(super) fn prepare_numeric_formula(
     let parsed = parse_formula_value(formula)?;
     if !parsed.vars.contains(var_name) {
         return Err(format!(
-            "E_CALC_NUMERIC_FREEVAR_NOT_FOUND: {label} 변수 '{}'가 수식에 없습니다",
-            var_name
+            "E_CALC_NUMERIC_FREEVAR_NOT_FOUND: {label} 변수 '{}'{particle} 수식에 없습니다",
+            var_name,
+            particle = ddonirang_lang::name_particle(&var_name, "가")
         )
         .to_string()
         .into());

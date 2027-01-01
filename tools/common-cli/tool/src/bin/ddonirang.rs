@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "v1.11.0";
+const PRODUCT_VERSION: &str = "v1.12.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -12,7 +12,7 @@ mod display_language;
 
 fn usage() -> &'static str {
     "또니랑 V1 명령줄 (정본 실행파일: ddonilang, 또니랑; 호환 별칭: ddonirang)\n\
-표시 말씨: 명령 앞 --표시말씨 ko|ja (또는 --display-language), 기본 설정 DDN_DISPLAY_LANGUAGE.\n\
+표시 말씨: 명령 앞 --표시말씨 ko|ja|en (또는 --display-language), 기본 설정 DDN_DISPLAY_LANGUAGE.\n\
 표시 말씨는 도움말·보조 안내를 바꿉니다. 원문 말씨·실행 결과·저장 자료는 그대로 사용합니다.\n\
 일본어 J1 단일 원문: 첫 줄 #!日本語와 명시 글판 v1-core-v25-ja-base-r1을 함께 사용합니다.\n\
   ddonilang 검사 日本語.ddn --글판 v1-core-v25-ja-base-r1\n\
@@ -194,6 +194,7 @@ struct SourceCommand {
     source_profile: String,
     requested_madi: Option<u32>,
     json_stdout: bool,
+    detailed: bool,
     summary_json: Option<PathBuf>,
     host_resources: HostResourceOptions,
     control_input: ControlInputOptions,
@@ -593,6 +594,7 @@ fn parse_source_command(
     let mut canon_emit = None;
     let mut requested_madi = None;
     let mut json_stdout = false;
+    let mut detailed = false;
     let mut summary_json = None;
     let mut host_resources = HostResourceOptions::default();
     let mut control_input = ControlInputOptions::default();
@@ -668,6 +670,11 @@ fn parse_source_command(
             }
             "--마디중간-재열기" if allow_madi => {
                 set_host_resource_path(&mut reopen_madi_archive, next_cli_value(&args, &mut index, "--마디중간-재열기")?, "--마디중간-재열기")?;
+            }
+            // Trial spelling only. Do not publish it in help before the decision.
+            "--자세한기록" if allow_madi => {
+                if detailed { return Err("E_CLI_OPTION_DUPLICATE: --자세한기록".into()); }
+                detailed = true;
             }
             "--json" if allow_madi => {
                 if json_stdout {
@@ -777,7 +784,12 @@ fn parse_source_command(
             return Err("E_WORK_SLICE_ARCHIVE_OPTIONS: 일반 원문 봉인·재열기는 --구조출력과 기본 실행 입력을 사용하세요".into());
         }
     }
+    if detailed && (control_input.active() || bogae_entry.is_some() || host_resources.mode.is_some()
+        || save_madi_archive.is_some() || reopen_madi_archive.is_some()) {
+        return Err("E_CLI_OPTION_CONFLICT: 자세한 기록 후보는 일반 실행에서만 시험합니다.".into());
+    }
     Ok(SourceCommand {
+        detailed,
         canon_emit,
         path,
         source_profile,
@@ -1758,9 +1770,20 @@ fn recovery_shadow_notices(summary: &serde_json::Value) -> impl Iterator<Item = 
 }
 
 fn print_promise_alerts(summary: &serde_json::Value, language: display_language::Language) {
+    if let Some(warnings) = summary.get("parse_warnings").and_then(serde_json::Value::as_array) {
+        for warning in warnings {
+            if warning["code"] == "W_LOCAL_WRITE_SHADOW" {
+                if let Some(message) = warning["message"].as_str() {
+                    eprintln!("알림: {message}");
+                }
+            }
+        }
+    }
     for message in recovery_shadow_notices(summary) {
         if language == display_language::Language::Ja {
             eprintln!("お知らせ: このブロックでは、失敗の理由を表す名前が外側の同名の値を隠します。");
+        } else if language == display_language::Language::En {
+            eprintln!("Notice: The failure reason shadows an outer value of the same name in this block.");
         } else {
             eprintln!("알림: {message}");
         }
@@ -1769,6 +1792,8 @@ fn print_promise_alerts(summary: &serde_json::Value, language: display_language:
         for message in alerts.iter().filter_map(serde_json::Value::as_str) {
             if language == display_language::Language::Ja {
                 eprintln!("お知らせ: {}", japanese_promise_alert(message));
+            } else if language == display_language::Language::En {
+                eprintln!("Notice: Check the reported contract condition. {message}");
             } else {
                 eprintln!("알림: {message}");
             }
@@ -2293,7 +2318,17 @@ fn execute(command: Command, language: display_language::Language) -> Result<(St
                     "E_CLI_INTERRUPT_HANDLER Ctrl+C 중지 요청을 받을 수 없습니다. {error}"
                 )))?;
             let mut human_rational_overrides = std::collections::BTreeMap::new();
-            let summary = if let Some(entry) = &command.bogae_entry {
+            let mut detail = Vec::new();
+            let summary = if command.detailed {
+                eprintln!("자세한 기록은 물방울 600마디에서 약 353KB였습니다. 값과 마디가 많으면 더 커집니다.");
+                ddonirang_tool::runtime_surface::candidate_cli_detail(
+                    &source, &path, command.requested_madi, &command.source_profile,
+                ).map(|(summary, overrides, records)| {
+                    human_rational_overrides = overrides;
+                    detail = records;
+                    summary
+                })
+            } else if let Some(entry) = &command.bogae_entry {
                 ddonirang_tool::runtime_surface::run_summary_with_bogae_entry(
                     &source,&path,command.requested_madi,&command.source_profile,entry,
                 )
@@ -2320,8 +2355,14 @@ fn execute(command: Command, language: display_language::Language) -> Result<(St
                     Some(&command.source_profile),
                 )
             }
-            .map_err(|message| ExecutionError {
-                runtime_summary_diagnostic: true, ..ExecutionError::runtime(message)
+            .map_err(|message| {
+                use std::io::IsTerminal;
+                if io::stderr().is_terminal() {
+                    if let Some(words) = display_language::guidance_at_source(language, &message, &path, &source) {
+                        return ExecutionError::runtime(words);
+                    }
+                }
+                ExecutionError { runtime_summary_diagnostic: true, ..ExecutionError::runtime(message) }
             })?;
             let mut summary = summary;
             if let Some(path) = summary.get("source_path").and_then(|path| path.as_str()) {
@@ -2343,6 +2384,10 @@ fn execute(command: Command, language: display_language::Language) -> Result<(St
                     .as_deref()
                     .map(|path| (path, summary_json.as_str())),
             )?;
+            for record in detail {
+                writeln!(io::stderr().lock(), "{record}")
+                    .map_err(|error| ExecutionError::runtime(error.to_string()))?;
+            }
             Ok((output, 0))
         }
         Command::HelpCheck(command) => {
@@ -2874,7 +2919,19 @@ fn execute_with_display(command: Command, language: display_language::Language) 
         Command::Check(command) | Command::Build(command) => {
             let checked = ddonirang_tool::source_frontdoor_workflow::run_check_or_build_supported_profile_output(
                 &command.path, &command.source_profile).map_err(ExecutionError::from)?;
-            if let Some(guidance) = display_language::analysis_guidance(language, io::stderr().is_terminal(), checked.analysis()) {
+            let terminal = io::stderr().is_terminal();
+            if terminal && checked.analysis().outcome == "REJECTED" {
+                if let Ok(value) = serde_json::to_value(checked.analysis()) {
+                    if let Some(words) = display_language::terminal_guidance(language, true, &value) {
+                        let _ = writeln!(io::stderr(), "{words}");
+                        let (output, exit) = checked.into_output();
+                        return Ok((if io::stdout().is_terminal() { String::new() } else {
+                            display_language::summary_text(&output)
+                        }, exit));
+                    }
+                }
+            }
+            if let Some(guidance) = display_language::analysis_guidance(language, terminal, checked.analysis()) {
                 // A supplemental display failure never replaces the check result.
                 let _ = writeln!(io::stderr(), "{guidance}");
             }
@@ -2898,6 +2955,23 @@ fn execute_with_display(command: Command, language: display_language::Language) 
 fn display_execution_error(language: display_language::Language, error: &ExecutionError) {
     use std::io::IsTerminal;
     let terminal = io::stderr().is_terminal();
+    if terminal {
+        if error.message.starts_with("무엇이 · ") || error.message.starts_with("何が · ")
+            || error.message.starts_with("What · ") {
+            eprintln!("{}", error.message);
+            return;
+        }
+        let words = error.diagnostic.as_deref()
+            .and_then(|d| display_language::terminal_guidance(language, true, &d.to_json_value()))
+            .or_else(|| error.analysis.as_deref()
+                .and_then(|snapshot| serde_json::to_value(snapshot).ok())
+                .and_then(|value| display_language::terminal_guidance(language, true, &value)))
+            .or_else(|| display_language::terminal_guidance_text(language, true, &error.message));
+        if let Some(words) = words {
+            eprintln!("{words}");
+            return;
+        }
+    }
     let shown = if let Some(diagnostic) = error.diagnostic.as_deref() {
         if terminal && language == display_language::Language::Ja
             && ddonirang_tool::diagnostic_display::japanese_message(diagnostic.code, &diagnostic.message).is_some()

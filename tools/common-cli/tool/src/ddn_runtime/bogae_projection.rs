@@ -122,8 +122,10 @@ impl<'a> EvalContext<'a> {
                         canonical_dataset_observation_name(&dataset_scalar.name)?;
                     if canonical_dataset_name != field.name {
                         return Err(format!(
-                        "E_DATASET_OBSERVATION_NAME_MISMATCH: DDN 필드 {}과 자료 열 {}이 다릅니다",
-                        field.name, dataset_scalar.name
+                        "E_DATASET_OBSERVATION_NAME_MISMATCH: DDN 필드 {}{particle_2} 자료 열 {}{particle} 다릅니다",
+                        field.name, dataset_scalar.name,
+                            particle_2 = ddonirang_lang::name_particle(&field.name, "과"),
+                            particle = ddonirang_lang::name_particle(&dataset_scalar.name, "이")
                     )
                         .into());
                     }

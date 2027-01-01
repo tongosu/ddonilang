@@ -283,7 +283,8 @@ fn parse_directive_tokens(source:&str,tokens:&[Token],context:&ModuleDirectiveCo
             if let Some((alias, _)) = entry.target.split_once('.') {
                 if !known(alias) {
                     return Err(ParseError { span: directive.span, message: format!(
-                        "E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN: `{}`에서 `{alias}`는 이 머리의 `쓰임`이 정한 이름이 아닙니다", entry.target) });
+                        "E_RD457_EXPORT_TARGET_PRIVATE_OR_UNKNOWN: `{}`에서 `{alias}`{particle} 이 머리의 `쓰임`이 정한 이름이 아닙니다", entry.target,
+                        particle = crate::name_particle(&alias, "는")) });
                 }
             }
         }

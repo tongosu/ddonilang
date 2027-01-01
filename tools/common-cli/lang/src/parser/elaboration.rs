@@ -35,8 +35,10 @@ impl Parser {
                     return Err(ParseError {
                         span: seed.span,
                         message: format!(
-                            "E_SEED_NAME_CONFLICT_HA: '{}'와 '{}'를 동시에 정의할 수 없습니다",
-                            base, name
+                            "E_SEED_NAME_CONFLICT_HA: '{}'{particle_2} '{}'{particle} 동시에 정의할 수 없습니다",
+                            base, name,
+                            particle_2 = crate::name_particle(&base, "와"),
+                            particle = crate::name_particle(&name, "를")
                         ),
                     });
                 }
@@ -46,8 +48,10 @@ impl Parser {
                     return Err(ParseError {
                         span: seed.span,
                         message: format!(
-                            "E_SEED_NAME_CONFLICT_HA: '{}'와 '{}'를 동시에 정의할 수 없습니다",
-                            name, ha_name
+                            "E_SEED_NAME_CONFLICT_HA: '{}'{particle_2} '{}'{particle} 동시에 정의할 수 없습니다",
+                            name, ha_name,
+                            particle_2 = crate::name_particle(&name, "와"),
+                            particle = crate::name_particle(&ha_name, "를")
                         ),
                     });
                 }
@@ -75,8 +79,9 @@ impl Parser {
                         return Err(ParseError {
                             span: seed.span,
                             message: format!(
-                                "E_CALLABLE_SURFACE_AMBIGUOUS: '{}' 표면이 '{}'와 '{}'에 같은 typed call shape로 등록되었습니다",
-                                surface, owner, seed.canonical_name
+                                "E_CALLABLE_SURFACE_AMBIGUOUS: '{}' 표면이 '{}'{particle} '{}'에 같은 typed call shape로 등록되었습니다",
+                                surface, owner, seed.canonical_name,
+                                particle = crate::name_particle(&owner, "와")
                             ),
                         });
                     }
@@ -279,7 +284,8 @@ impl Parser {
                 DiscardedName::MissingArguments(name) if self.j1_executable_type_roles =>
                     format!("E_UNUSED_EXPRESSION: 手続き「{name}」を呼ぶには引数を指定してください。"),
                 DiscardedName::MissingArguments(name) =>
-                    format!("E_UNUSED_EXPRESSION: 움직씨 `{name}`를 부르려면 받는자리에 값을 넣으세요. 예를 들어 `(값) {name}.`처럼 적으세요."),
+                    format!("E_UNUSED_EXPRESSION: 움직씨 `{name}`{particle} 부르려면 받는자리에 값을 넣으세요. 예를 들어 `(값) {name}.`처럼 적으세요.",
+                        particle = crate::name_particle(&name, "를")),
                 DiscardedName::BareMovement(name) if self.j1_executable_type_roles =>
                     format!("E_UNUSED_EXPRESSION: 手続きを呼ぶには「() {name}.」と書いてください。"),
                 DiscardedName::BareMovement(name) =>
@@ -1035,11 +1041,13 @@ impl Parser {
                         })?;
                         if arg.josa.is_some() || !schema.iter().any(|field| field.pin_name == *pin) {
                             return Err(ParseError { span: arg.span, message:
-                                format!("E_PRODUCT_FIELD_UNKNOWN: `{func}`의 필드 `{pin}`가 아닙니다") });
+                                format!("E_PRODUCT_FIELD_UNKNOWN: `{func}`의 필드 `{pin}`{particle} 아닙니다",
+                                    particle = crate::name_particle(&pin, "가")) });
                         }
                         if !seen.insert(pin) {
                             return Err(ParseError { span: arg.span, message:
-                                format!("E_PRODUCT_FIELD_DUPLICATE: 필드 `{pin}`가 중복되었습니다") });
+                                format!("E_PRODUCT_FIELD_DUPLICATE: 필드 `{pin}`{particle} 중복되었습니다",
+                                    particle = crate::name_particle(&pin, "가")) });
                         }
                         let expected = &schema.iter().find(|field| field.pin_name == *pin).unwrap().type_ref;
                         let literal = match &arg.expr.kind {
@@ -1088,7 +1096,8 @@ impl Parser {
                     return Ok(());
                 }
                 if self.source_epoch==SourceEpoch::V25&&matches!(func.as_str(),"가리키기"|"읽기") {
-                    if signatures.contains_key(func){return Err(ParseError{span:expr.span,message:format!("E_VC04_REFERENCE_AMBIGUOUS: 사용자 정의와 등록 `{func}`가 경쟁합니다")});}
+                    if signatures.contains_key(func){return Err(ParseError{span:expr.span,message:format!("E_VC04_REFERENCE_AMBIGUOUS: 사용자 정의와 등록 `{func}`{particle} 경쟁합니다",
+                        particle = crate::name_particle(&func, "가"))});}
                     if let Some(error)=self.whole_name_read_as_particle(args,func){return Err(error);}
                     if args.len()!=1||args[0].resolved_pin.is_some()||args[0].josa.is_some(){return Err(ParseError{span:expr.span,message:format!("E_VC04_REFERENCE_RECEIVER: '{} {func}'의 값 받는자리 하나만 사용하세요",if func=="읽기"{"가리킴값"}else{"임자값"})});}
                     let binding=if func=="가리키기" {SubjectReferenceCallBinding{definition:"VC04.DEF.GARIKIGI.R1",receiver_pin:"VC04.PIN.GARIKIGI.TARGET.R1"}}
@@ -1121,7 +1130,8 @@ impl Parser {
                                 let span = self.authored_pin_label_spans.get(&arg.id).copied().unwrap_or(arg.span);
                                 return Err(ParseError {
                                     span,
-                                    message: format!("핀 '{pin}'을 찾을 수 없습니다"),
+                                    message: format!("핀 '{pin}'{particle} 찾을 수 없습니다",
+                                        particle = crate::name_particle(&pin, "을")),
                                 });
                             }
                         }
@@ -1526,7 +1536,7 @@ impl Parser {
                 if seen_keys.contains(pin) {
                     return Err(ParseError {
                         span,
-                        message: format!("{}: 키 '{}'가 중복되었습니다", func, pin),
+                        message: format!("{}: 키 '{}'{particle} 중복되었습니다", func, pin, particle = crate::name_particle(&pin, "가")),
                     });
                 }
                 seen_keys.insert(pin.clone());
@@ -1692,7 +1702,8 @@ impl Parser {
                 let preferred = format!("{base}하기");
                 if self.registered_forms.get(&preferred).is_some_and(|owner| owner == base) {
                     return Err(ParseError { span, message: format!(
-                        "E_REGISTERED_FORM_REQUIRED: '{func}' 대신 '{preferred}'를 쓰세요. 조사가 맞지 않으면 값을 괄호로 묶어 이름 뒤에 붙이지 않고 앞에 놓으세요. 예: `(7) {preferred}`") });
+                        "E_REGISTERED_FORM_REQUIRED: '{func}' 대신 '{preferred}'{particle} 쓰세요. 조사가 맞지 않으면 값을 괄호로 묶어 이름 뒤에 붙이지 않고 앞에 놓으세요. 예: `(7) {preferred}`",
+                        particle = crate::name_particle(&preferred, "를")) });
                 }
             }
         }
@@ -1704,18 +1715,20 @@ impl Parser {
                 // 연구82 §3-1: `두배고`, `돕다고` put the ending on the name itself.
                 let offer = seed.registered_form_for(func).map(|form| {
                     // `…면` ends in a final consonant, the other endings do not.
-                    let particle = if form.chars().last().is_some_and(|c| ('가'..='힣').contains(&c) && (c as u32 - 0xAC00) % 28 != 0) { "을" } else { "를" };
+                    let particle = crate::name_particle(&form, "를");
                     format!(". '{form}'{particle} 쓰세요")
                 }).unwrap_or_default();
                 return Err(ParseError { span, message: format!(
-                    "E_REGISTERED_FORM_REQUIRED: '{func}'은 등록된 호출 꼴이 아닙니다{offer}") });
+                    "E_REGISTERED_FORM_REQUIRED: '{func}'{particle} 등록된 호출 꼴이 아닙니다{offer}",
+                    particle = crate::name_particle(&func, "은")) });
             }
         }
         if crate::bytes::BytesConversion::from_registered_surface(&resolved.0).is_some()
             && func != resolved.0 {
             return Err(ParseError {
                 span,
-                message: format!("E_REGISTERED_FORM_REQUIRED: '{}'은 등록된 UTF-8 변환 표면이 아닙니다", func),
+                message: format!("E_REGISTERED_FORM_REQUIRED: '{}'{particle} 등록된 UTF-8 변환 표면이 아닙니다", func,
+                    particle = crate::name_particle(&func, "은")),
             });
         }
         if self.source_epoch == SourceEpoch::V25 && !known_seeds.contains(func)
@@ -1726,15 +1739,17 @@ impl Parser {
             }) {
             return Err(ParseError {
                 span,
-                message: format!("E_REGISTERED_FORM_REQUIRED: '{func}'은 등록된 호출 꼴이 아닙니다. 줄기에 등록 어미를 붙여 쓰세요"),
+                message: format!("E_REGISTERED_FORM_REQUIRED: '{func}'{particle} 등록된 호출 꼴이 아닙니다. 줄기에 등록 어미를 붙여 쓰세요",
+                    particle = crate::name_particle(&func, "은")),
             });
         }
         if self.explicitly_registered_owners.contains(&resolved.0) {
             return Err(ParseError {
                 span,
                 message: format!(
-                    "E_REGISTERED_FORM_REQUIRED: '{}'은 명시적으로 등록된 호출 표면이 아닙니다",
-                    func
+                    "E_REGISTERED_FORM_REQUIRED: '{}'{particle} 명시적으로 등록된 호출 표면이 아닙니다",
+                    func,
+                    particle = crate::name_particle(&func, "은")
                 ),
             });
         }
@@ -1816,7 +1831,8 @@ impl Parser {
                     .position(|p| p.pin_name == *fixed_pin)
                     .ok_or_else(|| ParseError {
                         span,
-                        message: format!("핀 '{}'을 찾을 수 없습니다", fixed_pin),
+                        message: format!("핀 '{}'{particle} 찾을 수 없습니다", fixed_pin,
+                            particle = crate::name_particle(&fixed_pin, "을")),
                     })?;
                 if used[idx] {
                     return Err(ParseError {
@@ -2092,7 +2108,9 @@ fn refuse_hidden_definition(
     if !matches!(func, "채우기" | "풀기") || !signatures.contains_key(func) { return Ok(()); }
     let work = if func == "채우기" { "글무늬를 채우는" } else { "수식을 셈하는" };
     Err(ParseError { span, message: format!(
-        "E_CALL_STANDARD_NAME: `{func}`는 {work} 표준 이름이라, 이 원문에서 만든 `{func}`를 부를 수 없습니다. 만든 곳과 부르는 곳의 이름을 `내{func}`처럼 함께 바꾸세요") })
+        "E_CALL_STANDARD_NAME: `{func}`{particle_2} {work} 표준 이름이라, 이 원문에서 만든 `{func}`{particle} 부를 수 없습니다. 만든 곳과 부르는 곳의 이름을 `내{func}`처럼 함께 바꾸세요",
+        particle_2 = crate::name_particle(&func, "는"),
+        particle = crate::name_particle(&func, "를")) })
 }
 
 #[cfg(test)]

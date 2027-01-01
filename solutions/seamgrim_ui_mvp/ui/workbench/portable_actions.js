@@ -1,5 +1,17 @@
 // Existing portable project and input-tape actions; format checks, authority and failure paths unchanged.
-export function createPortableActions({ activeRun, activeRuntimeSourceText, buildPortableProjectArtifact, buildPortableProjectInput, currentLocalProjectTreePayload, currentPortableMetadata, currentProject, currentVirtualProjectSource, els, gajiIdsFromLocalProjectPayload, hostBridge, localProjectEntryPath, localProjectTreePayloadFromSnapshot, normalizePortableMetadataDraft, normalizePortableTextArray, parsePortableProjectArtifactBytes, portableListFromText, portableProjectDiagnostic, portableProjectFromArtifact, pushDiagnostic, readPortableProjectCatalog, rememberMyWorkProject, rememberPortableProject, renderAll, runtimeBridge, seedImportedProjectExecutionRecord, selectProject, selectUnversionedDocumentProfile, SOURCE_ANALYSIS_PROFILE_IDENTITY, state, workbenchProjectRegistryState, workbenchSourceProfile, writeWorkbenchCapabilitySession }) {
+const versionMessages={
+ ko:['만든 판 기록이 없어요. 지금 판에서 답이 달라질 수 있어요.','더 새 판에서 만든 작품이에요. 지금 판에서는 열리지 않거나 답이 달라질 수 있어요.','옛 판에서 만든 작품이에요. 지금 판에서는 답이 달라질 수 있어요.','지금과 같은 판에서 만든 작품이에요.'],
+ en:['No creation version recorded. Results may differ in this version.','Made in a newer version. This version may not open it or may give different results.','Made in an older version. Results may differ in this version.','Made in this version.'],
+ ja:['作成時のバージョンは不明です。今の版では結果が変わることがあります。','新しい版で作られた作品です。今の版では開けないか、結果が変わることがあります。','古い版で作られた作品です。今の版では結果が変わることがあります。','今と同じ版で作られた作品です。']
+};
+export function creationLine(lang,created,current){
+ const parse=s=>typeof s==='string'&&/^v\d+\.\d+\.\d+$/.test(s)?s.slice(1).split('.').map(Number):null;
+ const a=parse(created),b=parse(current);
+ const delta=a&&b?(a[0]-b[0]||a[1]-b[1]||a[2]-b[2]):null;
+ const k=delta===null?0:delta>0?1:delta<0?2:3;
+ return (versionMessages[lang]??versionMessages.ko)[k]+(k?' ('+created+')':'');
+}
+export function createPortableActions({ creationVersionOf, activeRun, activeRuntimeSourceText, buildPortableProjectArtifact, buildPortableProjectInput, currentLocalProjectTreePayload, currentPortableMetadata, currentProject, currentVirtualProjectSource, els, gajiIdsFromLocalProjectPayload, hostBridge, localProjectEntryPath, localProjectTreePayloadFromSnapshot, normalizePortableMetadataDraft, normalizePortableTextArray, parsePortableProjectArtifactBytes, portableListFromText, portableProjectDiagnostic, portableProjectFromArtifact, pushDiagnostic, readPortableProjectCatalog, rememberMyWorkProject, rememberPortableProject, renderAll, runtimeBridge, seedImportedProjectExecutionRecord, selectProject, selectUnversionedDocumentProfile, SOURCE_ANALYSIS_PROFILE_IDENTITY, state, workbenchProjectRegistryState, workbenchSourceProfile, writeWorkbenchCapabilitySession }) {
 function renderPortableExportStatus() {
   const row = state.lastPortableExport;
   const hash = String(row?.file?.content_sha256 ?? "").slice(0, 12) || "-";
@@ -11,13 +23,13 @@ function renderPortableExportStatus() {
   if (els.portableExportStatus) els.portableExportStatus.textContent = message;
   if (confirmation) confirmation.textContent = message;
 }
-
 function renderPortableImportPreview() {
   const preview = els.portableImportPreview;
   if (!preview) return;
   const row = state.pendingPortableImport;
   preview.classList.toggle("hidden", !row);
   preview.dataset.state = row?.error ? "error" : row ? "ready" : "";
+  preview.querySelector('[data-creation-version]')?.remove();
   if (!row) return;
   if (row.error) {
     els.portableImportTitle.textContent = "가져오기 실패";
@@ -30,6 +42,14 @@ function renderPortableImportPreview() {
   const artifact = row.artifact;
   const snapshot = artifact.project_snapshot ?? {};
   const metadata = snapshot.metadata ?? {};
+  const lang = document.documentElement.dataset.displayLocale || 'ko';
+  const current = document.querySelector('[data-testid="browser-release-notice"]')?.textContent.trim();
+  const note = document.createElement('p');
+  note.dataset.creationVersion = '';
+  note.lang = lang;
+  note.style.cssText = 'margin:6px 0;overflow-wrap:anywhere;line-height:1.45';
+  note.textContent = creationLine(lang, creationVersionOf?.(artifact), current);
+  els.portableImportDetails.after(note);
   const title = String(metadata.title || snapshot.project_name || "받은 셈그림 프로젝트");
   const tags = normalizePortableTextArray(metadata.tags).join(", ") || "-";
   const fields = row.validation?.field_audit?.present_current_fields ?? [];
@@ -219,7 +239,7 @@ async function openPendingPortableProject() {
   if (!localProjectTreePayloadFromSnapshot(project.portableSnapshot ?? {})
     && !workbenchSourceProfile(project)
     && !project.portableSnapshot?.metadata?.source_profile_identity) {
-    const accepted = globalThis.confirm("이 파일에는 글판이 없습니다. v25 (실행 프로필 v1-core-v25) 문서로 열까요? 원본 파일은 바꾸지 않습니다.");
+    const accepted = globalThis.confirm("이 파일에는 실행 규칙(글판)이 적혀 있지 않습니다. v25(v1-core-v25)로 열까요? 원본은 바꾸지 않습니다.");
     if (!accepted) return null;
     selectUnversionedDocumentProfile(project, SOURCE_ANALYSIS_PROFILE_IDENTITY);
   }

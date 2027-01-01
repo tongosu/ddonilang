@@ -1772,10 +1772,12 @@ fn resume_saved_project_artifact_with_general_result(
         display_outputs.extend(output.display_outputs);
         crate::output_display::retain_current_in_world(&mut display_outputs,world.world());
         crate::output_display::retain_rational_overrides(&mut human_output_history,&display_outputs);
-        public_observation_frames.value_mut().as_array_mut().unwrap().push(json!({"committed_madi":next_tick,"state_hash":current_state_hash(world.world()),
-            "input_snapshot":serialize_input_snapshot(&frame,Some(input.rng_seed)),"public_observations":observations,
+        let mut observation_frame = json!({"committed_madi":next_tick,"state_hash":current_state_hash(world.world()),
+            "input_snapshot":serialize_input_snapshot(&frame,Some(input.rng_seed)),
             "input_snapshot_sha256":crate::input_receipt::snapshot_sha256(&frame),"input_reads":output.input_reads,
-            "tape_v1_recording_error":crate::input_receipt::validate_tape_v1_reads(&output.input_reads).err()}));
+            "tape_v1_recording_error":crate::input_receipt::validate_tape_v1_reads(&output.input_reads).err()});
+        observation_frame["public_observations"] = JsonValue::Array(observations);
+        public_observation_frames.value_mut().as_array_mut().unwrap().push(observation_frame);
         observation_surface=crate::unit_wire::runtime_checkpoint::build_public_observation_surface(
             source_path,&source_hash,&canonical_hash,public_observation_frames.as_array().unwrap())?;
         bogae_projection=output.bogae_projection.map(crate::unit_wire::SnapshotJsonOwner::from_value);
@@ -2038,7 +2040,70 @@ pub(crate) fn run_summary_with_legacy_cli_trace(
         .map_err(|error|error.to_json_value().to_string())
 }
 
+// A diagnostic sink exists only during a single synchronous CLI run.
+thread_local! {
+    static WRITE_SITES: std::cell::RefCell<Option<BTreeMap<String, Vec<u64>>>> =
+        std::cell::RefCell::new(None);
+}
+
+pub(crate) fn note_detailed_write(name: &str, line: impl FnOnce() -> Option<u64>) {
+    WRITE_SITES.with(|slot| {
+        if let Some(sites) = slot.borrow_mut().as_mut() {
+            if let Some(line) = line() {
+                sites.entry(name.to_owned()).or_default().push(line);
+            }
+        }
+    });
+}
+
+#[doc(hidden)]
+pub fn candidate_cli_detail(
+    source: &str, path: &str, ticks: Option<u32>, profile: &str,
+) -> Result<(JsonValue, BTreeMap<i64, String>, Vec<JsonValue>), String> {
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) { WRITE_SITES.with(|slot| { slot.take(); }); }
+    }
+    WRITE_SITES.with(|slot| {
+        let mut active = slot.borrow_mut();
+        if active.is_some() { return Err("기록 중에 기록을 다시 켤 수 없습니다.".to_string()); }
+        *active = Some(BTreeMap::new());
+        Ok(())
+    })?;
+    let _end = End;
+    let profile = resolve_supported_source_profile(Some(profile)).map_err(|error| {
+        run_summary_diagnostic(error.code, error.message, path, "source_profile").to_json_value().to_string()
+    })?;
+    let mut display = BTreeMap::new();
+    let mut records = Vec::new();
+    let summary = run_summary_with_general_input_supplier(
+        source, path, ticks, None, None, None, Some(profile),
+        None, 0, DEFAULT_UPDATE_NAME, None, false, None, None, None, None, None, None, None,
+        None, None, LegacyCliEvidence::Detailed(&mut records), None, None, Some(&mut display), None,
+    ).map_err(|error| error.to_json_value().to_string())?;
+    Ok((summary, display, records))
+}
+
+#[test]
+fn candidate_detail_keeps_answers_and_world_state() {
+    let source = "채비 { 수치 := 0. }. (매마디)마다 { 수치 <- 수치 + 1. 수치 보여주기. }.";
+    let args = (source, "detail.ddn", Some(3), "v1-core-v25");
+    let (plain, plain_display) = run_summary_for_human_output(args.0, args.1, args.2, args.3).unwrap();
+    let (shown, display, records) = candidate_cli_detail(args.0, args.1, args.2, args.3).unwrap();
+    assert_eq!(plain["output_log_texts"], shown["output_log_texts"]);
+    assert_eq!(plain_display, display);
+    assert!(plain["state_hash"].is_string());
+    assert_eq!(plain["state_hash"], shown["state_hash"]);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2]["madi"], 3);
+    assert_eq!(records[2]["state_hash"], shown["state_hash"]);
+    assert!(records[2]["values"].get("수치").is_some());
+    assert!(candidate_cli_detail("(", args.1, args.2, args.3).is_err());
+    assert!(candidate_cli_detail(args.0, args.1, args.2, args.3).is_ok());
+}
+
 pub(super) enum LegacyCliEvidence<'a> {
+    Detailed(&'a mut Vec<JsonValue>),
     None,
     Trace,
     StateHash(&'a mut Option<String>),
@@ -2850,6 +2915,19 @@ pub use ordinary_madi_archive::{NativeOrdinaryArchiveProgress, run_ordinary_nati
 pub const ORDINARY_NATIVE_ARCHIVE_INPUT_LIMIT: usize = crate::logical_input_tape::ORDINARY_CAPSULE_LIMIT + 9 + 100_000;
 
 mod general_execution;
+
+pub(crate) fn maegim_execution_rejection(source: &str, file_path: &str) -> Option<ExecutionDiagnostic> {
+    let error = crate::canon::unsupported_maegim_nesting(source)?;
+    let code = match error.code() {
+        "E_CANON_MAEGIM_NESTED_SECTION_UNSUPPORTED" => "E_PARSE_MAEGIM_NESTED_SECTION_UNSUPPORTED",
+        "E_CANON_MAEGIM_STEP_SPLIT_CONFLICT" => "E_CANON_MAEGIM_STEP_SPLIT_CONFLICT",
+        "E_CANON_MAEGIM_GROUPED_VALUE_REQUIRED" => "E_CANON_MAEGIM_GROUPED_VALUE_REQUIRED",
+        _ => "E_PARSE_MAEGIM_NESTED_FIELD_UNSUPPORTED",
+    };
+    let mut diagnostic = run_summary_diagnostic(code, error.to_string(), file_path, "execution_parse");
+    diagnostic.span = error.diagnostic_span(source);
+    Some(diagnostic)
+}
 pub use general_execution::run_summary_from_source_with_initial_state;
 use general_execution::*;
 mod native_table_history;
@@ -2939,7 +3017,7 @@ pub(crate) fn seal_result_artifact_receipt(
 fn validate_model_oneshot_ticks(requested_ticks: Option<u32>) -> Result<(), String> {
     if requested_ticks.is_some_and(|ticks| ticks != 1) {
         return Err(
-            "E_MODEL_ONESHOT_TICKS_CANDIDATE: #정밀 풀이방법은 정확히 1회 실행만 허용합니다"
+            "E_MODEL_ONESHOT_TICKS_CANDIDATE: 모형은 한 번만 풉니다. --마디수 1로 실행하세요. 계산 간격과 끝 시각은 원문에 적으세요."
                 .to_string(),
         );
     }

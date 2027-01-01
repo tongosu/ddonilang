@@ -976,7 +976,12 @@ fn top_level_decl_ranges(source: &str, trial_setup: Option<&str>) -> Vec<std::op
         };
         if depth == 0 && rest.starts_with(declaration) && is_ident_boundary(source, i, declaration) {
             let mut cursor = i + declaration.len();
-            cursor = skip_ws(source, cursor);
+            loop {
+                cursor = skip_ws(source, cursor);
+                if !source[cursor..].starts_with("//") { break; }
+                let Some(end) = end_of_text_or_comment(source, cursor) else { break; };
+                cursor = end;
+            }
             if source[cursor..].starts_with(':') {
                 cursor += ':'.len_utf8();
                 cursor = skip_ws(source, cursor);
@@ -1102,7 +1107,7 @@ pub(super) fn extract_english_trial_madi(source: &str) -> Result<Option<u64>, St
 pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
     // 글과 주석 속의 `설정`은 설정이 아니다. 자리와 줄은 그대로 두고 빈칸으로 가린다.
     let japanese = crate::ddn_runtime::first_callable_header_requires_context(source);
-    let source = &blank_text_and_comments(source);
+    let source = &setting_code(source, true);
     let mut search_start = 0;
     while let Some((rel_idx, setting)) = next_setting_header(&source[search_start..], japanese) {
         let setting_start = search_start + rel_idx;
@@ -1130,10 +1135,15 @@ pub fn extract_setting_madi(source: &str) -> Result<Option<u64>, String> {
 }
 
 fn blank_text_and_comments(source: &str) -> String {
+    setting_code(source, false)
+}
+
+fn setting_code(source: &str, mark_strings: bool) -> String {
     let mut out = String::with_capacity(source.len());
     let mut i = 0;
     while let Some(ch) = source[i..].chars().next() {
         if let Some(end) = end_of_text_or_comment(source, i) {
+            if mark_strings && ch == '"' { out.push('x'); }
             out.extend(source[i..end].chars().map(|ch| if matches!(ch, '\n' | '\r') { ch } else { ' ' }));
             i = end;
         } else {
@@ -1182,13 +1192,10 @@ fn parse_madi_from_setting_body(body: &str, key: &str) -> Result<Option<u64>, St
         return Err(format!("E_SETTING_MADI_MISSING_COLON 설정에서 {key} 뒤에 쌍점(:)을 넣으세요. 예: {key}: 3."));
     };
     let after_colon = after_colon.trim_start();
-    let raw_value = after_colon
-        .split(|ch| ch == '.' || ch == '\n' || ch == '\r' || ch == '}')
-        .next()
-        .unwrap_or("");
+    let raw_value = after_colon.split(['.', '}']).next().unwrap_or("");
     // `2.5`의 점은 문장의 끝이 아니다.
     let fraction = after_colon[raw_value.len()..].strip_prefix('.')
-        .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit()));
+        .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit() || ch == '.'));
     let raw_value = raw_value.trim();
     if fraction
         || raw_value.is_empty()

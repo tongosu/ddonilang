@@ -647,6 +647,8 @@ impl Default for InternalDdnRunnerDispatchState {
 
 pub struct DdnRunner {
     capture_contract_conditions: bool,
+    coalesce_logical_cells: bool,
+    final_cells_for_step: bool,
     subject_bootstrap:Option<crate::unit_wire::subject_execution::SubjectExecutionStage>,
     tuple_type_plan: Rc<crate::tuple_saved_type_plan::TupleSavedTypePlan>,
     program: DdnProgram,
@@ -828,11 +830,15 @@ pub(crate) struct SavedTupleRestorePlan {
     plan: crate::tuple_saved_type_plan::TupleSavedTypePlan,
     source_records: Vec<ddonirang_core::platform::RecordFieldType>,
     allows_work_end: bool,
+    ordinary_scalar_only: bool,
 }
 
 impl SavedTupleRestorePlan {
     pub(crate) fn small_integer_positions(&self, world: &NuriWorld) -> std::collections::BTreeMap<String,std::collections::BTreeSet<usize>> {
         let mut positions = std::collections::BTreeMap::new();
+        // A standalone JSON snapshot has no saved-project small-integer
+        // position table. The scalar-only plan is for value admission only.
+        if self.ordinary_scalar_only { return positions; }
         for (name, value) in world.resource_fixed64_entries() {
             if let Some(kind) = self.plan.integer_storage_kind(&name) {
                 let leaves = ResourceValue::Fixed64(value).saved_small_integer_positions(kind);
@@ -854,7 +860,34 @@ impl SavedTupleRestorePlan {
         }
         positions
     }
+    pub(crate) fn restore_ordinary_display(&self, tag: &str, value: &mut ResourceValue) -> bool {
+        self.ordinary_scalar_only && self.plan.restore_read_display(tag, value)
+    }
+
     pub(crate) fn admit_resource(&self, tag: &str, value: &ResourceValue) -> Result<(), String> {
+        if self.ordinary_scalar_only {
+            if self.plan.admits_read_numbers(tag, value) { return Ok(()); }
+            if !matches!(value, ResourceValue::RationalV1(_) | ResourceValue::ExactNumberV1(_)) {
+                return Err("E_TUPLE_PERSISTENCE_UNBOUND: 단일 원문은 나눔수·정확수 값만 복원할 수 있습니다".into());
+            }
+            if let Some(kind) = self.plan.storage_expected(tag) {
+                // A successful optional number call stores the actual scalar,
+                // not an optional container. Keep the source owner narrow.
+                use ddonirang_core::platform::RecordFieldType as R;
+                if matches!(value, ResourceValue::RationalV1(_))
+                    && matches!(kind, R::Applied { name, args } if name == "있없"
+                        && matches!(args.as_slice(), [R::Named { name }] if name == "수"))
+                {
+                    return Ok(());
+                }
+                return crate::unit_wire::validate_saved_value_type(value, kind)
+                    .map_err(|_| "E_TUPLE_PERSISTENCE_UNBOUND: 복원 값이 원문의 수 종류와 다릅니다".to_owned());
+            }
+            if self.plan.written_without_kind(tag) && crate::unit_wire::saved_exact_only_in_entries(value) {
+                return Ok(());
+            }
+            return Err("E_TUPLE_PERSISTENCE_UNBOUND: 원문의 자원 결속을 확인할 수 없습니다".into());
+        }
         if tag == WORK_ENDED {
             return if self.allows_work_end && matches!(value, ResourceValue::Bool(true)) {
                 Ok(())
@@ -885,6 +918,8 @@ struct PatchLog {
     /// How each resource name was changed, so that storing a name again does
     /// not have to read the log from its end.
     changed: Arc<HashMap<String, u8>>,
+    coalesce_logical_cells: bool,
+    fixed_cells: BTreeMap<String, BTreeMap<usize, Fixed64>>,
 }
 
 impl PatchLog {
@@ -907,10 +942,14 @@ impl PatchLog {
             PatchOp::RemoveResource { tag } => (tag, Self::REMOVED),
             _ => return,
         };
+        self.fixed_cells.remove(tag);
+        self.note_lane(tag, lane);
+    }
+    fn note_lane(&mut self, tag: &str, lane: u8) {
         let old = self.marks(tag);
         let new = if lane == Self::REMOVED { (old & Self::STORED) | Self::REMOVED } else { old | lane };
         // A name keeps its lane through a loop, so the shared table is rarely copied.
-        if new != old { Arc::make_mut(&mut self.changed).insert(tag.clone(), new); }
+        if new != old { Arc::make_mut(&mut self.changed).insert(tag.to_owned(), new); }
     }
     fn marks(&self, name: &str) -> u8 { self.changed.get(name).copied().unwrap_or(0) }
     /// Whether `name` was stored in another lane after its newest removal.
@@ -928,9 +967,49 @@ impl PatchLog {
             Arc::make_mut(&mut self.full).push(Arc::new(std::mem::take(&mut self.last)));
         }
     }
+    // Only the private single-file logical owner may omit intermediate
+    // resource payloads. A regular write supersedes any pending cells.
+    fn stage_fixed_cell(&mut self, name: &str, index: usize, value: Fixed64) {
+        self.note_lane(name, Self::VALUE | Self::STORED);
+        self.fixed_cells.entry(name.to_owned()).or_default().insert(index, value);
+    }
+
+    fn settle_fixed_cells(&mut self, resources: &ValueBindings) -> Result<(), String> {
+        if self.fixed_cells.is_empty() {
+            return Ok(());
+        }
+        let mut complete = Vec::with_capacity(self.fixed_cells.len());
+        for (name, cells) in &self.fixed_cells {
+            let Some(Value::List(items)) = resources.get(name) else {
+                return Err("E_LOGICAL_CELL_STATE: 차림의 현재 값이 없습니다".into());
+            };
+            for (&index, &number) in cells {
+                if !matches!(items.get(index), Some(Value::Fixed64(actual)) if *actual == number) {
+                    return Err("E_LOGICAL_CELL_STATE: 바뀐 칸과 현재 값이 다릅니다".into());
+                }
+            }
+            let mut stored = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::Fixed64(number) = item else {
+                    return Err("E_LOGICAL_CELL_STATE: 차림의 원소 씨가 바뀌었습니다".into());
+                };
+                stored.push(ResourceValue::Fixed64(*number));
+            }
+            complete.push((name.clone(), ResourceValue::List(stored)));
+        }
+        self.fixed_cells.clear();
+        for (tag, value) in complete {
+            if let Some(at) = self.last_value_at(&tag) {
+                self.replace_value_at(at, &tag, value);
+            } else {
+                self.push(PatchOp::SetResourceValue { tag, value });
+            }
+        }
+        Ok(())
+    }
     fn clear(&mut self) { *self = Self::default(); }
     fn len(&self) -> usize { self.full.len() * Self::PART + self.last.len() }
-    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn is_empty(&self) -> bool { self.len() == 0 && self.fixed_cells.is_empty() }
     fn iter(&self) -> impl DoubleEndedIterator<Item = &PatchOp> {
         self.full.iter().flat_map(|part| part.iter()).chain(self.last.iter()).map(Arc::as_ref)
     }
@@ -969,6 +1048,7 @@ impl PatchLog {
         for op in ops { self.push(op); }
     }
     fn into_owned(self) -> Vec<PatchOp> {
+        debug_assert!(self.fixed_cells.is_empty());
         Arc::unwrap_or_clone(self.full).into_iter().flat_map(Arc::unwrap_or_clone).chain(self.last)
             .map(Arc::unwrap_or_clone).collect()
     }
@@ -1500,6 +1580,17 @@ fn statement_cannot_abort(stmt: &Stmt) -> bool {
             | Stmt::Return {value,..} => expression_preserves_local_bindings(value),
         Stmt::Mutate {target,value,deferred:false,..} =>
             matches!(&target.kind,ExprKind::Var(_)) && expression_preserves_local_bindings(value),
+        // A single immediate assignment has its own failure snapshot.
+        // Do not recurse through nested branches or skip a callable condition.
+        Stmt::If { condition, then_body, else_body, .. } => {
+            let single_write = |body: &Body| match body.stmts.as_slice() {
+                [write @ Stmt::Mutate { .. }] => statement_cannot_abort(write),
+                _ => false,
+            };
+            expression_preserves_local_bindings(condition)
+                && single_write(then_body)
+                && else_body.as_ref().map_or(true, single_write)
+        }
         _ => false,
     }
 }
@@ -1665,7 +1756,7 @@ pub(crate) fn selection_range_bounds_message(len: usize) -> String {
     if len == 0 {
         return "E_SELECTION_RANGE_BOUNDS: 빈 차림이라 고를 칸이 없습니다. 값을 먼저 넣으세요".to_owned();
     }
-    format!("E_SELECTION_RANGE_BOUNDS: 칸이 {len}개라 범위의 끝에는 {len}까지만 적을 수 있습니다. 시작은 끝보다 클 수 없습니다. 예: `[0..<{len}]`")
+    format!("E_SELECTION_RANGE_BOUNDS: 칸이 {len}개라 범위의 끝에는 {len}까지만 적을 수 있습니다. 시작은 0 이상이어야 하고 끝보다 클 수 없습니다. 예: `[0..<{len}]`")
 }
 
 pub(crate) const RANGE_ZERO_STEP_MESSAGE: &str = "범위 간격은 0이 될 수 없습니다";
@@ -1842,7 +1933,8 @@ impl EvalError {
                         }
                     } else if matches!(actual.as_str(), "바른수" | "나눔수" | "수" | "셈수") {
                         let shown = ddonirang_core::units::unit_for_display(unit);
-                        message.push_str(&format!(". {pin}의 단위가 빠졌습니다. 값 뒤에 @{shown}을 붙이세요"));
+                        message.push_str(&format!(". {pin}의 단위가 빠졌습니다. 값 뒤에 @{shown}{particle} 붙이세요",
+                            particle = ddonirang_lang::name_particle(&shown, "을")));
                     }
                 }
                 if expected == "나눔수" && actual == "수@m^3/kg*s^2" {
@@ -1878,9 +1970,9 @@ impl EvalError {
             }
             EvalError::RationalZeroDenominator => "나눔수의 분모는 0일 수 없습니다".to_string(),
             EvalError::FormulaValueTooSmall =>
-                "수식의 0이 아닌 값이 현재 수 표현에서 0이 될 만큼 작습니다. 결과 씨를 나눔수로 정하거나 입력값에 셈수로를 명시해 다시 계산해 주세요.".to_string(),
+                "수식의 0이 아닌 값이 현재 수 표현에서 0이 될 만큼 작습니다. 입력값을 (값 셈수로)로 바꿔 다시 계산해 주세요.".to_string(),
             EvalError::FormulaPrecisionLoss =>
-                "수식의 나눗셈 결과를 현재 수 표현에 정확히 담을 수 없습니다. 결과 씨를 나눔수로 정하거나 입력값에 셈수로를 명시해 다시 계산해 주세요.".to_owned(),
+                "수식의 나눗셈 결과를 현재 수 표현에 정확히 담을 수 없습니다. 입력값을 (값 셈수로)로 바꿔 다시 계산해 주세요.".to_owned(),
             EvalError::Binary64Arithmetic(error) => {
                 use ddonirang_core::binary64::Binary64ArithmeticError as Cause;
                 match error {
@@ -2089,7 +2181,7 @@ impl From<RuntimeError> for EvalError {
     fn from(err: RuntimeError) -> Self {
         match err {
             RuntimeError::TypeMismatch { expected } => Self::Message(format!("타입 오류: {expected}")),
-            RuntimeError::NumberOutOfRange => Self::Message("E_NUMBER_RANGE: 숫자로가 읽을 수 있는 범위를 넘는 수입니다".to_string()),
+            RuntimeError::NumberOutOfRange => Self::Message("E_NUMBER_RANGE: 숫자로가 읽을 수 있는 범위를 넘는 수입니다. 큰 소수는 따옴표 없이 수로 직접 적어 보세요.".to_string()),
             RuntimeError::IndexOutOfRange => Self::CharimIndexOutOfRange { original_span: None, bounds: None },
         }
     }
@@ -2665,7 +2757,7 @@ fn contains_unresolved_bogae_relation_for_builtin<'a>(
                 if !ordered_scene_carrier { return Err("E_SCENE_OPERATION_UNSUPPORTED: 장면 값의 비교·열쇠 사용은 아직 지원하지 않습니다".to_string().into()); },
             Value::View(view) if matches!(view.without_time(), ddonirang_lang::runtime::ViewValue::Scene(_) | ddonirang_lang::runtime::ViewValue::SpaceScene(_)) =>
                 if !ordered_scene_carrier { return Err("E_SCENE_OPERATION_UNSUPPORTED: 장면 값의 비교·열쇠 사용은 아직 지원하지 않습니다".to_string().into()); },
-            Value::List(items) => stack.push(Box::new(items.iter())),
+            Value::List(items) | Value::Tuple(items) => stack.push(Box::new(items.iter())),
             Value::Set(items) | Value::Pack(items) => stack.push(Box::new(items.values())),
             Value::Map(items) => stack.push(Box::new(items.values()
                 .flat_map(|entry| [&entry.key, &entry.value]))),
@@ -2921,29 +3013,29 @@ fn stream_parse_u64(value: &Value, field: &str) -> Result<u64, EvalError> {
     match value {
         Value::Fixed64(n) => {
             if n.frac_part() != 0 {
-                return Err(format!("흐름.{}는 정수여야 합니다", field).into());
+                return Err(format!("흐름.{}{particle} 정수여야 합니다", field, particle = ddonirang_lang::name_particle(&field, "는")).into());
             }
             let v = n.int_part();
             if v < 0 {
-                return Err(format!("흐름.{}는 0 이상이어야 합니다", field).into());
+                return Err(format!("흐름.{}{particle} 0 이상이어야 합니다", field, particle = ddonirang_lang::name_particle(&field, "는")).into());
             }
             Ok(v as u64)
         }
         Value::Unit(unit) if unit.is_dimensionless() => {
             if unit.value.frac_part() != 0 {
-                return Err(format!("흐름.{}는 정수여야 합니다", field).into());
+                return Err(format!("흐름.{}{particle} 정수여야 합니다", field, particle = ddonirang_lang::name_particle(&field, "는")).into());
             }
             let v = unit.value.int_part();
             if v < 0 {
-                return Err(format!("흐름.{}는 0 이상이어야 합니다", field).into());
+                return Err(format!("흐름.{}{particle} 0 이상이어야 합니다", field, particle = ddonirang_lang::name_particle(&field, "는")).into());
             }
             Ok(v as u64)
         }
         Value::Bool(v) => Ok(if *v { 1 } else { 0 }),
         Value::String(v) => v
             .parse::<u64>()
-            .map_err(|_| format!("흐름.{}는 정수 문자열이어야 합니다", field).into()),
-        _ => Err(format!("흐름.{}는 정수 값이어야 합니다", field).into()),
+            .map_err(|_| format!("흐름.{}{particle} 정수 문자열이어야 합니다", field, particle = ddonirang_lang::name_particle(&field, "는")).into()),
+        _ => Err(format!("흐름.{}{particle} 정수 값이어야 합니다", field, particle = ddonirang_lang::name_particle(&field, "는")).into()),
     }
 }
 
@@ -2976,6 +3068,15 @@ fn stream_from_value(value: &Value) -> Result<RuntimeStream, EvalError> {
         Some(value) => stream_parse_u64(value, "길이")?,
         None => buffer_raw.len() as u64,
     };
+    if capacity_raw == 0 {
+        return Err("흐름 용량은 1 이상이어야 합니다".to_string().into());
+    }
+    if head_raw.is_some_and(|head| head >= capacity_raw) {
+        return Err("흐름 머리는 0 이상이고 용량보다 작아야 합니다".to_string().into());
+    }
+    if len_raw > capacity_raw {
+        return Err("흐름 길이는 용량을 넘을 수 없습니다".to_string().into());
+    }
     let mut capacity_u64 = capacity_raw.max(buffer_raw.len() as u64);
     if capacity_u64 > STREAM_CAPACITY_MAX as u64 {
         return Err(format!(

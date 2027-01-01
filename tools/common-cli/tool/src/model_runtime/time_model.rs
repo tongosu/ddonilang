@@ -479,7 +479,8 @@ impl<'a> TimeModel<'a> {
                     let error = failure(
                         "E_MODEL_EVENT_RESET_CONFLICT_CANDIDATE",
                         "model_event_candidate",
-                        format!("같은 마디에 상태 '{}'를 두 번 놓을 수 없습니다", reset.target),
+                        format!("같은 마디에 상태 '{}'{particle} 두 번 놓을 수 없습니다", reset.target,
+                            particle = ddonirang_lang::name_particle(&reset.target, "를")),
                         reset.provenance,
                         self.context,
                     );

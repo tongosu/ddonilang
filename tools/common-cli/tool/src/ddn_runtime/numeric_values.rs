@@ -1653,8 +1653,8 @@ pub(super) fn eval_exact_numeric_compare_infix(
     // The operator expectation must issue source literals before evaluation.
     // Do not reverse-convert an otherwise anonymous Fixed64 to a rational at
     // equality time, including recursive collection comparisons. Preserve the
-    // existing legacy integer-family/i64 producer path; statically issued
-    // cross-kind owners are still rejected by check_numeric_comparison_owners.
+    // existing integer-family/i64 producer path. Only typed integer and
+    // rational carriers may cross here; anonymous Fixed64 stays unresolved.
     // F5-GA[EXACT-KIND]: 같은 불변 값이 Some(나눔수)인 분기에서만 다시 읽으며 두 조회 사이 변경이 없다.
     let unresolved = if numeric_pack_kind(left) == Some(NUMERIC_KIND_RATIONAL) && matches!(right, Value::Fixed64(_)) {
         Some(("오른쪽", numeric_pack_kind(left).expect("exact kind")))
@@ -1665,7 +1665,9 @@ pub(super) fn eval_exact_numeric_compare_infix(
         return Err(format!("E_NUMERIC_COMPARISON_TYPE_UNRESOLVED: {op} 비교에서 {exact_kind}와 비교할 {side} 계산식의 수 종류를 확정할 수 없습니다. 미지원 수 혼합을 참·거짓으로 처리하지 않습니다. 두 값을 같은 수 종류로 명시해 주세요").into());
     }
     if let (Some(left), Some(right)) = (numeric_pack_kind(left), numeric_pack_kind(right)) {
-        if left != right {
+        if left != right && !matches!((left, right),
+            (NUMERIC_KIND_INTEGER, NUMERIC_KIND_RATIONAL)
+            | (NUMERIC_KIND_RATIONAL, NUMERIC_KIND_INTEGER)) {
             return Err(format!("E_NUMERIC_COMPARISON_TYPE_MISMATCH: {op} 비교의 왼쪽은 {left}, 오른쪽은 {right}입니다. 형식이 정해진 서로 다른 수 종류는 자동 변환하여 비교하지 않습니다").into());
         }
     }

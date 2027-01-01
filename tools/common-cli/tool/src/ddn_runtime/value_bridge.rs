@@ -79,10 +79,17 @@ pub(crate) fn value_to_display_text(value: &Value) -> String {
     format_value_text(value, true)
 }
 
+fn composite_display_leaf(value: &Value) -> Option<String> {
+    match value {
+        Value::Binary64(value) => Some(crate::output_display::human_approximate(value)),
+        _ => exact_leaf_intention(value),
+    }
+}
+
 pub(super) fn format_value_display(value: &Value, legacy_pack_display: bool, capture_intents: bool) -> (String, Option<String>) {
     let composite = matches!(value, Value::List(_) | Value::Tuple(_) | Value::Record { .. }
         | Value::SumBranch { .. } | Value::Pack(_));
-    format_value(value, true, legacy_pack_display, false, false, (capture_intents && composite).then_some(&exact_leaf_intention as LeafText))
+    format_value(value, true, legacy_pack_display, false, false, (capture_intents && composite).then_some(&composite_display_leaf as LeafText))
 }
 
 /// `보여주기`의 글. 이름씨 값의 사람 글은 실행 쪽이 아는 이름으로 `nominal`이 짓는다.
@@ -95,7 +102,7 @@ pub(super) fn format_value_display_with_nominal(
     let leaf = |leaf: &Value| match leaf {
         Value::NominalValueV1(_) => nominal(leaf),
         Value::ExactNumber(_) if capture_intents => exact_leaf_intention(leaf),
-        _ if capture_intents && composite => exact_leaf_intention(leaf),
+        _ if capture_intents && composite => composite_display_leaf(leaf),
         _ => None,
     };
     format_value(value, true, legacy_pack_display, japanese, false, Some(&leaf))
@@ -2384,7 +2391,7 @@ fn resolve_template_value<'a>(
     };
     let mut current = pack
         .get(root)
-        .ok_or_else(|| format!("채우기: 키 '{}'가 없습니다", root))?;
+        .ok_or_else(|| format!("채우기: 키 '{}'{particle} 없습니다", root, particle = ddonirang_lang::name_particle(&root, "가")))?;
     if matches!(current, Value::None) {
         return Err(format!("채우기: 키 '{}' 값이 없습니다", root).into());
     }
@@ -2392,11 +2399,13 @@ fn resolve_template_value<'a>(
     for seg in path.iter().skip(1) {
         let next_path = format!("{}.{}", current_path, seg);
         let Value::Pack(map) = current else {
-            return Err(format!("채우기: '{}'는 묶음이 아닙니다", current_path).into());
+            return Err(format!("채우기: '{}'{particle} 묶음이 아닙니다", current_path,
+                particle = ddonirang_lang::name_particle(&current_path, "는")).into());
         };
         current = map
             .get(seg)
-            .ok_or_else(|| format!("채우기: 필드 '{}'가 없습니다", next_path))?;
+            .ok_or_else(|| format!("채우기: 필드 '{}'{particle} 없습니다", next_path,
+                particle = ddonirang_lang::name_particle(&next_path, "가")))?;
         if matches!(current, Value::None) {
             return Err(format!("채우기: 필드 '{}' 값이 없습니다", next_path).into());
         }
@@ -2427,7 +2436,8 @@ fn format_template_value(
         Value::Unit(unit) => {
             if let Some(unit_str) = &format.unit {
                 let Some(spec) = unit_spec_from_symbol(unit_str) else {
-                    return Err(format!("글무늬 포맷 단위 '{}'를 알 수 없습니다", unit_str).into());
+                    return Err(format!("글무늬 포맷 단위 '{}'{particle} 알 수 없습니다", unit_str,
+                        particle = ddonirang_lang::name_particle(&unit_str, "를")).into());
                 };
                 let converted = unit.to_unit(spec).map_err(unit_error)?;
                 (converted, Some(unit_str.clone()))

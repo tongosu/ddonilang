@@ -493,13 +493,7 @@ pub(super) fn run_summary_with_general_input_supplier(
         return model_run_summary_from_source(source, file_path, project_asset_registry, standard_limits);
     }
     if general_saved_owner.is_none() {
-        if let Some(error) = crate::canon::unsupported_maegim_nesting(source) {
-            let code = match error.code() {
-                "E_CANON_MAEGIM_NESTED_SECTION_UNSUPPORTED" => "E_PARSE_MAEGIM_NESTED_SECTION_UNSUPPORTED",
-                _ => "E_PARSE_MAEGIM_NESTED_FIELD_UNSUPPORTED",
-            };
-            let mut diagnostic = run_summary_diagnostic(code, error.to_string(), file_path, "execution_parse");
-            diagnostic.span = error.diagnostic_span(source);
+        if let Some(diagnostic) = maegim_execution_rejection(source, file_path) {
             return Err(diagnostic);
         }
     }
@@ -1015,6 +1009,21 @@ pub(super) fn run_summary_with_general_input_supplier(
         } else {
             world.apply_patch(&output.patch, input.tick_id, &mut sink);
         }
+        if let LegacyCliEvidence::Detailed(records) = &mut legacy_evidence {
+            let resources = serialize_world_resources(world.world());
+            let mut values = resources["fixed64"].as_object().cloned().unwrap_or_default();
+            if let Some(other) = resources["value"].as_object() {
+                for (name, value) in other {
+                    if name != "output_log" { values.insert(name.clone(), value.clone()); }
+                }
+            }
+            let lines = WRITE_SITES.with(|slot| {
+                slot.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default()
+            });
+            records.push(json!({"madi": input.tick_id + 1, "values": values,
+                "lines": lines, "keys_pressed": input.keys_pressed,
+                "state_hash": current_state_hash(world.world())}));
+        }
         if let Some(count) = output.start_occurrences {
             *start_occurrences.get_or_insert(0) += count;
         }
@@ -1289,7 +1298,7 @@ pub(super) fn run_summary_with_general_input_supplier(
                 *output = Some(crate::replay_observation::legacy_cli_state_hash(world.world()).map_err(diagnostic)?);
                 None
             }
-            LegacyCliEvidence::None | LegacyCliEvidence::ProjectConfig { .. } => None,
+            LegacyCliEvidence::None | LegacyCliEvidence::Detailed(_) | LegacyCliEvidence::ProjectConfig { .. } => None,
         }
     } else { None };
     #[cfg(not(all(not(target_arch="wasm32"),feature="internal-tools")))]

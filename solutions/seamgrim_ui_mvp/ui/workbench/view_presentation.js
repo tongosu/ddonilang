@@ -1,14 +1,14 @@
 // Existing view controls, observation and diagnostic presentation; original state references and bodies retained.
 import { appendDiagnosticPresentation, diagnosticSummary } from './diagnostic_display.js';
 import {uiMessage,runStatusPresentation,persistencePresentation,displayMessage} from './display_locale.js';
-import {extractObservationOutputLogFromState} from '../seamgrim_runtime_state.js';
+import {extractHumanOutputLogFromState} from '../seamgrim_runtime_state.js';
 import {committedObservationRows} from './committed_observation_display.mjs';
 import {observationCellDisplay} from './authored_bogae_renderer.js';
 import {space3PrimaryProjection} from './bogae/xy/space3_primary_view.mjs';
 import { appendCancelledOutput } from './cancelled_output.mjs';
 export { appendCancelledOutput };
 
-export function createViewPresentation({ activeFrame, activeRun, activeRuntimeSourceText, applyExplorationPreset, applySourceReadinessFixIt, authoredCompositionHost, buildCommittedCanonicalViewHistory, buildCommittedFrameCanonicalViewPayloads, buildCommittedSemanticViewPayload, canShowSpace3Run, currentLogicalPresentation, currentProject, currentVirtualProjectSourceHash, describePersistenceStatus, els, escapeHtml, EXECUTION_STATES, executionStatusLabel, extractObservationOutputRowsFromState, formatNumber, getSourceReadinessCandidate, loadLocalFallbackSnapshot, localProjectRunEvidenceFromProject, overlayViewInstances, primaryViewInstance, pushDiagnostic, reconcileViewWorkspace, renderAll, renderCommittedSemanticView, renderCurrentMadi, resizeCanvasToDisplaySize, selectCommittedOutputView, selectViewTarget, sideViewInstances, sourceReadinessViewOnly, sourceAdmissionPending = () => false, stableHash, state, viewRoleCapabilities, workbenchHostExecutionState }) {
+export function createViewPresentation({ readInspection=()=>null, activeFrame, activeRun, activeRuntimeSourceText, applyExplorationPreset, applySourceReadinessFixIt, authoredCompositionHost, buildCommittedCanonicalViewHistory, buildCommittedFrameCanonicalViewPayloads, buildCommittedSemanticViewPayload, canShowSpace3Run, currentLogicalPresentation, currentProject, currentVirtualProjectSourceHash, describePersistenceStatus, els, escapeHtml, EXECUTION_STATES, executionStatusLabel, extractObservationOutputRowsFromState, formatNumber, getSourceReadinessCandidate, loadLocalFallbackSnapshot, localProjectRunEvidenceFromProject, overlayViewInstances, primaryViewInstance, pushDiagnostic, reconcileViewWorkspace, renderAll, renderCommittedSemanticView, renderCurrentMadi, resizeCanvasToDisplaySize, selectCommittedOutputView, selectViewTarget, sideViewInstances, sourceReadinessViewOnly, sourceAdmissionPending = () => false, stableHash, state, viewRoleCapabilities, workbenchHostExecutionState }) {
 let lastRunStatus = null;
 let lastPersistenceFeedback = null;
 function paintPersistenceFeedback() {
@@ -363,7 +363,7 @@ function appendCommittedExactOutput(frame) {
   const noObservations=Number(els.semanticObservations.dataset.rowCount||0)===0;
   const outputRows=(exact||noObservations)&&display?.schema==='ddn.output-display.v1'
     &&display.world_state_hash===frame?.state_hash
-    ?extractObservationOutputLogFromState(committed).filter(row=>row.kind==='output'&&row.tick===frame.madi).slice(-4):[];
+    ?extractHumanOutputLogFromState(committed).filter(row=>row.kind==='output'&&row.tick===frame.madi).slice(-4):[];
   if (noObservations && outputRows.length) els.semanticObservations.innerHTML='';
   const label=displayMessage('output',document.documentElement.dataset.displayLocale ?? 'ko').text;
   els.semanticObservations.innerHTML+=outputRows.map(row=>`<span class="semantic-observation" data-committed-output="${escapeHtml(row.text)}" data-committed-madi="${frame.madi}" data-state-hash-participation="0"><strong data-committed-output-label>${escapeHtml(label)}</strong><span>${escapeHtml(row.text)}</span></span>`).join('');
@@ -432,7 +432,7 @@ function renderSemanticObservations(project) {
         table.setAttribute("data-testid", "lesson-output-table");
         table.setAttribute("aria-label", uiMessage('work.view.outputTable'));
         table.dataset.committedStateHash = activeFrameValue.state_hash;
-        table.innerHTML = `<caption>${escapeHtml(uiMessage('work.view.outputTable'))}</caption><thead><tr><th scope="col">${escapeHtml(uiMessage('work.view.observations'))}</th><th scope="col">${escapeHtml(uiMessage('work.view.value'))}</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escapeHtml(row.key)}</th><td>${escapeHtml(formatNumber(row.value))}</td></tr>`).join("")}</tbody>`;
+        table.innerHTML = `<caption>${escapeHtml(uiMessage('work.view.outputTable'))}</caption><thead><tr><th scope="col">${escapeHtml(uiMessage('work.view.observations'))}</th><th scope="col">값</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escapeHtml(row.key)}</th><td>${escapeHtml(formatNumber(row.value))}</td></tr>`).join("")}</tbody>`;
         els.semanticObservations.appendChild(table);
       }
     }
@@ -577,7 +577,22 @@ function renderDiagnostics() {
     els.diagnostics.appendChild(row);
   }
   const readinessDiagnostic = state.sourceReadiness?.diagnostics?.[0] ?? null;
-  if (!readinessDiagnostic && !state.diagnostics.length) {
+  const inspection = readInspection();
+  if (inspection?.line && !Array.isArray(names)) {
+    const row = document.createElement('li');
+    row.textContent = inspection.line;
+    els.diagnostics.append(row);
+  }
+  const warnings = (inspection?.items ?? []).filter(item => item.code !== readinessDiagnostic?.code
+    && !state.diagnostics.some(d=>d.code===item.code && d.message===item.message));
+  for (const item of warnings) {
+    const row = document.createElement('li');
+    row.dataset.severity = item.severity;
+    row.dataset.diagnosticCode = item.code;
+    appendDiagnosticPresentation(row,item,item.message,locale);
+    els.diagnostics.append(row);
+  }
+  if (!readinessDiagnostic && !state.diagnostics.length && !warnings.length && !inspection?.line) {
     const row = document.createElement("li");
     row.textContent = labels.empty;
     els.diagnostics.appendChild(row);

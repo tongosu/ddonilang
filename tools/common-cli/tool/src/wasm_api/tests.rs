@@ -183,7 +183,7 @@
             let prepared = vm.runner.prepare_update_for_host(
                 vm.world.world(), &input, &vm.defaults, &vm.param_overrides,
             ).unwrap();
-            vm.finish_ordinary_step(input, prepared, None, false)
+            vm.finish_ordinary_step(input, prepared, None, false, false, false)
         };
         let mut reference = fresh();
         step(&mut reference).unwrap();

@@ -98,7 +98,8 @@ pub(crate) fn read(source: &str, start: usize) -> Result<HelpBlock, HelpError> {
             }
         };
         if repeated {
-            return error(at, format!("E_HELP_REPEATED: `{word}`는 도움말 하나에 한 번만 적습니다. 앞의 `{word}`에 이어서 적으세요."));
+            return error(at, format!("E_HELP_REPEATED: `{word}`{particle} 도움말 하나에 한 번만 적습니다. 앞의 `{word}`에 이어서 적으세요.",
+                particle = crate::name_particle(&word, "는")));
         }
         reader.pos += 1;
         if word == "예" {

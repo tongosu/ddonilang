@@ -583,6 +583,7 @@ impl<'a> EvalContext<'a> {
         }
         if providers.is_empty() {return Err("E_REACTION_UNHANDLED: 이 알림씨에 반응하는 정의가 없습니다".to_string().into());}
         // 앞 마디의 보임 기록은 처음 쓸 때 세계에서 온다. 먼저 불러야 반응이 새로 늘린 줄만 센다.
+        self.patch_ops.settle_fixed_cells(&self.resources)?;
         self.expand_output_log()?;
         if !self.resources.contains_key("output_log") {let _=self.get_resource("output_log");}
         let base=self.capture_frame_snapshot(locals);

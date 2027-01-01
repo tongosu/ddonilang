@@ -30,6 +30,8 @@ pub mod model;
 pub mod effect_blocks;
 pub mod name_resolution;
 mod type_names;
+#[doc(hidden)]
+pub use type_names::name_particle;
 pub mod module_directive;
 pub mod work_root;
 pub mod normalizer;

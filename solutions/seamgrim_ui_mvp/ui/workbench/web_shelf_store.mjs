@@ -19,7 +19,7 @@ export function shelfName(input) {
 export function shelfSnapshot(value) {
   if (!supportedProfiles.has(value?.profile) || !Array.isArray(value.files)
       || value.files.length < 1 || value.files.length > 64) {
-    throw new Error('지원하는 글판(v25 또는 일본어 J1)의 원문 파일을 1~64개 포함한 작품만 보관할 수 있습니다.');
+    throw new Error('v25 또는 일본어 J1로 작성한 원문 파일이 1~64개인 작품만 보관할 수 있습니다.');
   }
   const files = value.files.map(file => {
     if (!validPath(file?.path) || typeof file.source !== 'string') throw new Error(uiMessage('shelf.badFile', { path: String(file?.path ?? '') }));

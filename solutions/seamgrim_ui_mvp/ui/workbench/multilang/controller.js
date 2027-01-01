@@ -37,7 +37,7 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
   function notify() { for (const listener of listeners) listener(snapshot()); }
   function setDocument(language, document, {recheckOnly = false, replaceDocument = false} = {}) {
     const item = current(language);
-    if (!validDocument(document)) throw new TypeError('원문·경로·명시 프로필 자료가 필요합니다.');
+    if (!validDocument(document)) throw new TypeError('원문, 파일 경로, 명시한 실행 규칙이 필요합니다.');
     if (typeof recheckOnly !== 'boolean') throw new TypeError('재검사 선택은 참/거짓이어야 합니다.');
     if (typeof replaceDocument !== 'boolean' || (replaceDocument && recheckOnly)) {
       throw new TypeError('새 문서 교체는 참/거짓이며 재검사와 함께 지정할 수 없습니다.');
@@ -45,7 +45,7 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
     if (recheckOnly && (!item.document || document.sourceText !== item.document.sourceText
         || document.path !== item.document.path
         || document.sourceProfileIdentity !== item.document.sourceProfileIdentity)) {
-      throw new Error('공급 변경 재검사는 같은 원문·경로·프로필에서만 가능합니다.');
+      throw new Error('새 자료로 다시 검사하려면 원문, 경로, 실행 규칙이 같아야 합니다.');
     }
     // 진행 중 save/open 콜백의 실제 부작용은 취소할 수 없다. 중복 요청은 계속 잠근다.
     // 외부 profile/DDL/의존 변경은 host가 명시 통지한다. receipt는 재열기 위치일 뿐 분석 유효성 아님.
@@ -181,7 +181,7 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
           || typeof answer.source_revision_identity !== 'string' || !answer.source_revision_identity
           || !['ACCEPTED','REJECTED','UNSUPPORTED'].includes(answer.outcome) || !Array.isArray(answer.diagnostics)
           || (answer.outcome === 'ACCEPTED' && answer.diagnostics.some(d => d.severity === 'error'))) {
-        throw new Error('공통 분석 응답의 판본·세대·프로필 또는 상태가 맞지 않습니다.');
+        throw new Error('검사 결과의 판본, 편집 시점, 실행 규칙 또는 상태가 맞지 않습니다.');
       }
       return {status:answer.outcome === 'ACCEPTED' ? 'accepted' : answer.outcome === 'UNSUPPORTED' ? 'unsupported' : 'rejected',
         commit:item => { item.analysis = answer; item.result = null; }};
@@ -236,7 +236,7 @@ export function createMultilangController({runtimeBridge, persistence = null} = 
     const answer = await perform(language, 'reopening', async () => {
       if (typeof persistence?.openDocument !== 'function') return {status:'supply_missing'};
       reopened = clone(await persistence.openDocument(receipt));
-      if (!validDocument(reopened)) throw new Error('저장본 원문·경로·프로필 공급이 불완전합니다.');
+      if (!validDocument(reopened)) throw new Error('저장본에 원문, 파일 경로 또는 실행 규칙이 빠져 있습니다.');
       return {status:'edited', commit:target => {
         target.document = reopened; target.generation += 1;
         openedGeneration = target.generation;

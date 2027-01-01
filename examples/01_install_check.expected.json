@@ -16,10 +16,10 @@
     "맺음 복구 음수 / 대체 7",
     "설치 확인 끝"
   ],
-  "state_hash": "blake3:46a35191401cb09ea05d270811508fd750086a62f8b6dfd079406880999d469c",
+  "state_hash": "blake3:f136167d820beb1d10798140626f5c31691d25e2875492e21784bd0fc69cecea",
   "final_row": {
     "걸음": 2,
     "누계": 17
   },
-  "version": "v1.11.0"
+  "version": "v1.12.0"
 }

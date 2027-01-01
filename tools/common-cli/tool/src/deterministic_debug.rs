@@ -40,7 +40,7 @@ fn text(value: Option<&JsonValue>) -> String {
 fn require_text(obj: &Map<String, JsonValue>, key: &str) -> Result<String, String> {
     let value = text(obj.get(key));
     if value.is_empty() {
-        Err(format!("E_DEBUG_REQUIRED_IDENTITY: {key}가 비어 있습니다"))
+        Err(format!("E_DEBUG_REQUIRED_IDENTITY: {key}{particle} 비어 있습니다", particle = ddonirang_lang::name_particle(&key, "가")))
     } else {
         Ok(value)
     }

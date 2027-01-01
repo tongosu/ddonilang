@@ -1,0 +1,842 @@
+{
+  "E_PARSE": [
+    [
+      "문장 구성을 읽을 수 없어요.",
+      "표시된 줄의 괄호와 마침표, 이름을 확인하세요."
+    ],
+    [
+      "文の形を読み取れません。",
+      "示された行の括弧、句点、名前を確認してください。"
+    ],
+    [
+      "The sentence could not be parsed.",
+      "Check the brackets, final period and names on the indicated line."
+    ]
+  ],
+  "E_RUNTIME_EXECUTION": [
+    [
+      "실행 중에 계산이나 호출이 멈췄어요.",
+      "해당 식의 값과 호출 이름을 확인하세요."
+    ],
+    [
+      "計算または呼び出しが途中で止まりました。",
+      "式の値と呼び出し名を確認してください。"
+    ],
+    [
+      "Evaluation or a call stopped.",
+      "Check the values and call name in that expression."
+    ]
+  ],
+  "E_TYPE_MISMATCH": [
+    [
+      "식에 필요한 값의 종류가 맞지 않아요.",
+      "받는자리의 씨와 식의 결과를 맞추고 필요하면 명시적으로 바꾸세요."
+    ],
+    [
+      "式に必要な型と値の型が合いません。",
+      "引数の型と式の結果を合わせ、必要なら明示的に変換してください。"
+    ],
+    [
+      "The expression has the wrong type.",
+      "Match the result to the parameter type and convert it explicitly if needed."
+    ]
+  ],
+  "E_CHECK_UNKNOWN_NAME": [
+    [
+      "이 이름을 찾을 수 없어요.",
+      "철자를 확인하고 처음 만드는 이름은 :=로 먼저 정하세요."
+    ],
+    [
+      "名前が見つかりません。",
+      "綴りを確認し、新しい名前は先に := で定義してください。"
+    ],
+    [
+      "This name is not defined.",
+      "Check the spelling and define a new name with := before using it."
+    ]
+  ],
+  "E_RUNTIME_TYPE_MISMATCH": [
+    [
+      "실행한 값이 기대한 종류와 달라요.",
+      "받는자리에 적힌 씨와 단위를 실제 값과 맞추세요."
+    ],
+    [
+      "実行時の値の型が期待と違います。",
+      "引数の型と単位を実際の値に合わせてください。"
+    ],
+    [
+      "The value has an unexpected type at run time.",
+      "Match the value to the parameter’s type and unit."
+    ]
+  ],
+  "E_UNIT_FRACTION_GROUP": [
+    [
+      "분수의 어느 부분에 단위를 붙일지 모호해요.",
+      "분수 전체에 붙이려면 (1/2)@s처럼 괄호를 쓰세요."
+    ],
+    [
+      "分数のどこに単位を付けるかが曖昧です。",
+      "分数全体には (1/2)@s のように括弧を使ってください。"
+    ],
+    [
+      "The unit’s scope in this fraction is unclear.",
+      "Use parentheses, as in (1/2)@s, to apply the unit to the whole fraction."
+    ]
+  ],
+  "E_CHECK_TYPE_MISMATCH": [
+    [
+      "정한 이름에 다른 종류의 값을 넣었어요.",
+      "처음 정한 씨와 맞는 값을 넣거나 새 이름을 쓰세요."
+    ],
+    [
+      "定義済みの名前に別の型の値を代入しました。",
+      "最初の型に合う値を使うか、別の名前を定義してください。"
+    ],
+    [
+      "The assignment changes the type of a name.",
+      "Use a value of the original type or define a new name."
+    ]
+  ],
+  "E_UNIT_MISMATCH": [
+    [
+      "두 값의 단위 차원이 달라요.",
+      "길이는 길이끼리, 시간은 시간끼리 더하거나 견주세요."
+    ],
+    [
+      "二つの値の次元が違います。",
+      "長さ同士、時間同士で加算または比較してください。"
+    ],
+    [
+      "The quantities have different dimensions.",
+      "Add or compare lengths with lengths and times with times."
+    ]
+  ],
+  "E_CALL_TAIL_NO_SEED": [
+    [
+      "부른 셈씨나 움직씨를 찾지 못했어요.",
+      "정의와 호출의 이름을 맞추고 다른 모듬이면 쓰임을 확인하세요."
+    ],
+    [
+      "呼び出した関数または手続きが見つかりません。",
+      "定義と呼び出しの名前を合わせ、別のモジュールなら使用宣言を確認してください。"
+    ],
+    [
+      "The function or procedure was not found.",
+      "Match the call to its definition and check imports for another module."
+    ]
+  ],
+  "E_UNUSED_EXPRESSION": [
+    [
+      "식의 값을 쓰는 곳이 없어요.",
+      "이름에 담거나 식 뒤에 보여주기를 붙이세요."
+    ],
+    [
+      "式の値が使われていません。",
+      "名前に代入するか、式の後に表示を付けてください。"
+    ],
+    [
+      "The expression’s value is unused.",
+      "Assign the result to a name or display it."
+    ]
+  ],
+  "E_UNIT_UNKNOWN": [
+    [
+      "등록된 단위 이름을 찾지 못했어요.",
+      "길이는 @m처럼 등록된 단위 철자를 쓰세요."
+    ],
+    [
+      "登録された単位名が見つかりません。",
+      "長さなら @m のように登録済みの表記を使ってください。"
+    ],
+    [
+      "The unit is not recognized.",
+      "Use a registered unit symbol, such as @m for length."
+    ]
+  ],
+  "E_SEED_NAME_UNMADE": [
+    [
+      "낱말 안에서 필요한 이름이 준비되지 않았어요.",
+      "받는자리로 넘기거나 마디마다 쓸 값은 채비에서 먼저 만드세요."
+    ],
+    [
+      "関数や手続きで使う名前が用意されていません。",
+      "引数で渡すか、毎ステップ使う値を準備で定義してください。"
+    ],
+    [
+      "A name used by this definition has not been initialized.",
+      "Pass it as a parameter or initialize persistent state in 채비."
+    ]
+  ],
+  "E_LOGICAL_INPUT_PROFILE_REQUIRED": [
+    [
+      "이 글은 논리 입력을 필요로 해요.",
+      "조작 계약과 입력 기록을 갖춘 놀이 실행 경로에서 여세요."
+    ],
+    [
+      "このプログラムには論理入力が必要です。",
+      "操作契約と入力記録を指定して、ゲームの実行手順で開いてください。"
+    ],
+    [
+      "This program requires logical input.",
+      "Use the play workflow with its input contract and recording."
+    ]
+  ],
+  "E_SPACE3_UNIT": [
+    [
+      "입체 좌표의 단위나 수 표현을 받지 못했어요.",
+      "자리와 꼭짓점은 @m, 위와 시야각은 무단위로 확인하세요. 모두 맞으면 이 판의 단위 처리도 확인하세요."
+    ],
+    [
+      "空間座標の単位または数の表現を受け取れません。",
+      "位置と頂点は @m、上方向と視野角は無単位にします。正しければこの版の単位処理も確認してください。"
+    ],
+    [
+      "The 3D coordinate or unit was rejected.",
+      "Check @m on positions and vertices and use unitless up and field of view. If correct, check the runtime version."
+    ]
+  ],
+  "E_EXACT_TO_INTEGER_NONINTEGER": [
+    [
+      "이 수를 정수로 정확하게 나타낼 수 없어요.",
+      "분수를 유지하거나 정수가 필요한 경우 반올림 방식을 정하세요."
+    ],
+    [
+      "この値を正確な整数にできません。",
+      "分数のまま使うか、整数が必要なら丸め方を指定してください。"
+    ],
+    [
+      "The value is not an exact integer.",
+      "Keep the fraction or choose a rounding rule if an integer is required."
+    ]
+  ],
+  "E_UNIT_OPERATOR_SPACING": [
+    [
+      "단위와 연산자가 붙어 있어요.",
+      "1@m / 2처럼 연산자 양쪽에 공백을 넣으세요."
+    ],
+    [
+      "単位と演算子が続いています。",
+      "1@m / 2 のように演算子の両側に空白を入れてください。"
+    ],
+    [
+      "The operator touches a unit symbol.",
+      "Put spaces around the operator, as in 1@m / 2."
+    ]
+  ],
+  "E_V25_RESERVED_BINDING": [
+    [
+      "예약된 말을 이름으로 썼어요.",
+      "뜻을 나타내는 다른 이름으로 바꾸고 쓰는 곳도 함께 고치세요."
+    ],
+    [
+      "予約語を名前に使っています。",
+      "別の名前を選び、参照箇所も変更してください。"
+    ],
+    [
+      "A reserved word was used as a name.",
+      "Choose another name and update its references."
+    ]
+  ],
+  "E_CALL_PIN_UNKNOWN": [
+    [
+      "없는 받는자리 이름을 썼어요.",
+      "정의에 적힌 받는자리 이름과 호출의 이름표를 맞추세요."
+    ],
+    [
+      "定義にない引数名を使っています。",
+      "呼び出しの引数名を定義に合わせてください。"
+    ],
+    [
+      "The named argument does not exist.",
+      "Use the parameter name declared by the definition."
+    ]
+  ],
+  "E_OFFSET_TEMPERATURE_ARITHMETIC": [
+    [
+      "섭씨나 화씨의 온도끼리 더할 수 없어요.",
+      "온도의 평균을 구하거나 온도 차이와 온도를 구분하세요."
+    ],
+    [
+      "摂氏や華氏の温度同士は足せません。",
+      "平均を求めるか、温度と温度差を区別してください。"
+    ],
+    [
+      "Absolute Celsius or Fahrenheit temperatures cannot be added.",
+      "Use a mean or distinguish a temperature from a temperature difference."
+    ]
+  ],
+  "E_LOOP_CONTROL_SCOPE": [
+    [
+      "되풀이 밖에서 멈추거나 넘어가려고 했어요.",
+      "멈추기나 넘어가기를 해당 되풀이 몸 안에 넣으세요."
+    ],
+    [
+      "繰り返しの外で中断または続行しようとしました。",
+      "制御文を対象の繰り返しの本体に移してください。"
+    ],
+    [
+      "Loop control was used outside a loop.",
+      "Move the break or continue statement into the loop body."
+    ]
+  ],
+  "E_WORK_END_CLEANUP_ONLY": [
+    [
+      "마무리에 허용되지 않은 일을 넣었어요.",
+      "값 정리와 보여주기만 남기고 다른 일은 마무리 전에 하세요."
+    ],
+    [
+      "終了処理に許可されない操作があります。",
+      "値の整理と表示だけを残し、ほかの処理は終了前に行ってください。"
+    ],
+    [
+      "The final block contains an unsupported action.",
+      "Keep cleanup and display there and move other actions before it."
+    ]
+  ],
+  "E_ROUND_UNIT": [
+    [
+      "단위가 있는 수를 바로 반올림할 수 없어요.",
+      "맞출 단위로 나누고 반올림한 뒤 같은 단위를 다시 곱하세요."
+    ],
+    [
+      "単位付きの数をそのまま丸められません。",
+      "基準単位で割って丸め、同じ単位を掛け直してください。"
+    ],
+    [
+      "A quantity with a unit cannot be rounded directly.",
+      "Divide by the target unit, round, then multiply by that unit."
+    ]
+  ],
+  "E_V25_IF_SURFACE": [
+    [
+      "조건을 중괄호로 둘렀어요.",
+      "조건은 (3 > 2)이면처럼 소괄호에, 할 일은 중괄호에 적으세요."
+    ],
+    [
+      "条件を波括弧で囲んでいます。",
+      "条件は丸括弧に入れ、処理は波括弧に入れてください。"
+    ],
+    [
+      "The condition is in braces.",
+      "Use parentheses for the condition and braces for the body."
+    ]
+  ],
+  "E_SEMSSI_WORLD_WRITE": [
+    [
+      "셈씨가 세계의 값을 바꾸려고 해요.",
+      "셈씨는 답을 돌려주고 값 변경은 움직씨에서 하세요."
+    ],
+    [
+      "関数が世界の値を変更しようとしています。",
+      "関数は結果を返し、値の変更は手続きで行ってください。"
+    ],
+    [
+      "A function tries to change world state.",
+      "Return the result from the function and change state in a procedure."
+    ]
+  ],
+  "E_EXACT_STORAGE_UNSUPPORTED": [
+    [
+      "현재 저장 형식에 이 정확식을 담을 수 없어요.",
+      "저장할 값을 지원되는 정확수로 줄이거나 근삿값이 허용될 때만 셈수로 바꾸세요."
+    ],
+    [
+      "現在の保存形式ではこの厳密な式を保存できません。",
+      "保存できる厳密な値に簡約するか、近似が許される場合だけ変換してください。"
+    ],
+    [
+      "This exact expression cannot be stored in the current format.",
+      "Simplify it to a supported exact value or approximate it only if acceptable."
+    ]
+  ],
+  "E_MAP_DUPLICATE_KEY": [
+    [
+      "짝맞춤에서 같은 열쇠가 반복됐어요.",
+      "한 열쇠에 값 하나만 남기거나 서로 다른 열쇠를 쓰세요."
+    ],
+    [
+      "同じキーが二度使われています。",
+      "キーごとに値を一つだけ残すか、異なるキーを使ってください。"
+    ],
+    [
+      "A map key appears more than once.",
+      "Keep one value per key or use distinct keys."
+    ]
+  ],
+  "E_COLLECTION_CONSTRUCTOR_ELEMENT_TYPE_REQUIRED": [
+    [
+      "빈 차림의 원소 종류를 정할 수 없어요.",
+      "차림을 담는 이름에 원소의 씨를 명시하세요."
+    ],
+    [
+      "空の列の要素型を決められません。",
+      "列を受ける名前に要素型を指定してください。"
+    ],
+    [
+      "The element type of the empty list is unknown.",
+      "Declare the element type on the receiving name."
+    ]
+  ],
+  "E_UNIT_ALREADY_ATTACHED": [
+    [
+      "단위가 있는 값에 단위를 다시 붙였어요.",
+      "기존 단위를 확인하고 필요한 경우 단위 변환을 쓰세요."
+    ],
+    [
+      "単位のある値にもう一度単位を付けています。",
+      "元の単位を確認し、必要なら単位を変換してください。"
+    ],
+    [
+      "The value already has a unit.",
+      "Check the original unit and convert it if needed."
+    ]
+  ],
+  "E_CALL_REQUIRED_PIN_MISSING": [
+    [
+      "필수 받는자리가 비어 있어요.",
+      "정의에서 빠진 자리의 이름을 확인하고 값을 넘기세요."
+    ],
+    [
+      "必須の引数がありません。",
+      "定義で不足している引数を確認し、値を渡してください。"
+    ],
+    [
+      "A required argument is missing.",
+      "Check the definition and supply the missing value."
+    ]
+  ],
+  "E_ROOT_PROGRAM_ABORTED": [
+    [
+      "작품이 물림으로 멈췄어요.",
+      "물림을 낸 조건과 까닭을 확인하고 되돌릴 범위를 정하세요."
+    ],
+    [
+      "取り消しにより実行が止まりました。",
+      "取り消しの条件と理由を確認し、戻す範囲を決めてください。"
+    ],
+    [
+      "A rollback stopped the program.",
+      "Check the condition and reason for the rollback and choose its scope."
+    ]
+  ],
+  "E_PACK_MIXED_SHAPE": [
+    [
+      "묶음의 이름표와 위치를 섞었어요.",
+      "묶음의 칸은 (등불: 3)처럼 :로 적고 위치로만 쓸 때는 이름표를 빼세요."
+    ],
+    [
+      "名前付きの値と位置指定の値が混ざっています。",
+      "欄名には (등불: 3) のように : を使い、位置指定なら名前を外してください。"
+    ],
+    [
+      "Named and positional fields were mixed.",
+      "Use a colon for a named field, as in (등불: 3), or omit names for positional values."
+    ]
+  ],
+  "E_EXACT_SQRT_NEGATIVE": [
+    [
+      "음수의 실수 제곱근은 없어요.",
+      "제곱근 안의 값이 0 이상인지 확인하세요."
+    ],
+    [
+      "負の数には実数の平方根がありません。",
+      "平方根の中が 0 以上か確認してください。"
+    ],
+    [
+      "A negative number has no real square root.",
+      "Check that the radicand is nonnegative."
+    ]
+  ],
+  "E_UNKNOWN_CONTROL_ITEM": [
+    [
+      "설정에 없는 항목을 썼어요.",
+      "지원하는 설정 이름을 확인하고 모르는 항목을 빼세요."
+    ],
+    [
+      "未登録の設定項目があります。",
+      "使える項目名を確認し、未登録の項目を外してください。"
+    ],
+    [
+      "The setting is unknown.",
+      "Check the supported options and remove the unrecognized one."
+    ]
+  ],
+  "E_NAME_UNDERSCORE_ONLY": [
+    [
+      "밑줄만으로는 이름을 만들 수 없어요.",
+      "글자 하나 이상을 넣은 이름을 쓰세요."
+    ],
+    [
+      "下線だけの名前は使えません。",
+      "文字を一つ以上含む名前にしてください。"
+    ],
+    [
+      "A name cannot consist only of underscores.",
+      "Include at least one letter in the name."
+    ]
+  ],
+  "E_EXACT_SQRT_UNDECIDABLE": [
+    [
+      "이렇게 겹친 제곱근을 정확하게 계산할 수 없어요.",
+      "식을 단순하게 만들거나 근삿값이 허용되면 셈수로 바꾸세요."
+    ],
+    [
+      "この入れ子の平方根を厳密に計算できません。",
+      "式を簡約するか、近似が可能なら近似値に変換してください。"
+    ],
+    [
+      "This nested square root cannot be evaluated exactly.",
+      "Simplify the expression or use an approximation if appropriate."
+    ]
+  ],
+  "E_V25_DEFINITION_MIGRATION_REQUIRED": [
+    [
+      "새 이름을 정하는 옛 표기를 썼어요.",
+      "처음 정할 때는 물 := 10.처럼 :=를 쓰세요."
+    ],
+    [
+      "名前の定義に旧表記を使っています。",
+      "最初の定義は 물 := 10. のように := を使ってください。"
+    ],
+    [
+      "The definition uses an older notation.",
+      "Use := for a new name, as in 물 := 10."
+    ]
+  ],
+  "E_MULTILANG_HEADER_UNSUPPORTED": [
+    [
+      "첫 줄의 말씨를 이 글판에서 열 수 없어요.",
+      "첫 줄의 말씨와 실행할 글판을 함께 확인하세요."
+    ],
+    [
+      "このプロファイルでは先頭行の言語を使えません。",
+      "先頭行の言語と実行プロファイルを確認してください。"
+    ],
+    [
+      "The language header is unsupported in this profile.",
+      "Check the language on the first line and the selected source profile."
+    ]
+  ],
+  "E_NUMERIC_COMPARISON_TYPE_MISMATCH": [
+    [
+      "서로 다른 수의 종류를 바로 견줄 수 없어요.",
+      "두 값을 같은 씨로 명시적으로 바꾼 뒤 견주세요."
+    ],
+    [
+      "異なる種類の数をそのまま比較できません。",
+      "両方を同じ型に明示的に変換してから比較してください。"
+    ],
+    [
+      "These numeric types cannot be compared directly.",
+      "Convert both values explicitly to the same type."
+    ]
+  ],
+  "E_CALL_PIN_MIXED": [
+    [
+      "이름표와 순서나 조사로 주는 인자를 섞었어요.",
+      "한 호출에서는 같은 방식으로 모든 받는자리를 채우세요."
+    ],
+    [
+      "名前付き引数と位置または助詞による引数が混ざっています。",
+      "一つの呼び出しでは同じ方式で引数を指定してください。"
+    ],
+    [
+      "The call mixes named and positional or particle arguments.",
+      "Use one argument style throughout the call."
+    ]
+  ],
+  "E_CONDITION_ACTION_CALL": [
+    [
+      "조건에서 움직씨를 불렀어요.",
+      "조건은 참이나 거짓을 내는 식으로 쓰고 동작은 몸에 넣으세요."
+    ],
+    [
+      "条件式で手続きを呼び出しています。",
+      "条件は真偽値を返す式にし、動作は本体に移してください。"
+    ],
+    [
+      "A condition calls a procedure.",
+      "Use a Boolean expression and move the action into the body."
+    ]
+  ],
+  "E_V25_DO_BLOCK_REMOVED": [
+    [
+      "지금은 { … }하고 꼴을 쓰지 않아요.",
+      "할 일을 필요한 자리에 문장으로 나누어 적으세요."
+    ],
+    [
+      "{ … }하고 は現在使えません。",
+      "処理を分けて必要な位置に文として書いてください。"
+    ],
+    [
+      "The { … }하고 form is no longer supported.",
+      "Write the actions as separate statements where they are needed."
+    ]
+  ],
+  "E_RANGE_STEP_DIRECTION": [
+    [
+      "범위의 방향과 간격이 맞지 않아요.",
+      "내려가는 범위에는 음수 간격을 명시하세요."
+    ],
+    [
+      "範囲の向きと刻みが合いません。",
+      "降順なら負の刻みを指定してください。"
+    ],
+    [
+      "The step has the wrong direction for the range.",
+      "Supply a negative step for a descending range."
+    ]
+  ],
+  "E_FIELD_MISSING": [
+    [
+      "묶음에 그 칸이 없어요.",
+      "묶음을 만든 곳에서 칸 이름을 확인하고 점 뒤의 이름을 맞추세요."
+    ],
+    [
+      "レコードにその欄がありません。",
+      "定義を確認し、点の後に正しい欄名を書いてください。"
+    ],
+    [
+      "The record has no such field.",
+      "Check the definition and correct the field name after the dot."
+    ]
+  ],
+  "E_PARSE_EXPECTED_TARGET": [
+    [
+      "바꿀 자리를 이 꼴로 쓸 수 없어요.",
+      "칸 하나를 직접 바꾸기 어렵다면 새 묶음을 만들어 원래 이름에 넣으세요."
+    ],
+    [
+      "この形式では代入先を指定できません。",
+      "欄を直接更新できない場合はレコードを作り直して代入してください。"
+    ],
+    [
+      "This assignment target is unsupported.",
+      "If a field cannot be updated directly, rebuild the record and assign it to the original name."
+    ]
+  ],
+  "E_SELECTION_KEY_MISSING": [
+    [
+      "짝맞춤에 찾는 열쇠가 없어요.",
+      "열쇠를 확인하고 없을 때의 처리를 먼저 정하세요."
+    ],
+    [
+      "辞書に指定したキーがありません。",
+      "キーを確認し、見つからない場合の処理を用意してください。"
+    ],
+    [
+      "The requested map key is missing.",
+      "Check the key and handle the missing case before using the value."
+    ]
+  ],
+  "E_NATURAL_FOREACH_BINDER_NAME_REQUIRED": [
+    [
+      "되풀이에서 쓸 이름이 빠졌어요.",
+      "범위의 각 값을 받을 이름을 괄호에 적으세요."
+    ],
+    [
+      "繰り返しで使う変数名がありません。",
+      "範囲の各値を受ける名前を括弧に入れてください。"
+    ],
+    [
+      "The loop has no item name.",
+      "Put the name for each item in parentheses."
+    ]
+  ],
+  "E_REACTION_PATCH_CONFLICT": [
+    [
+      "같은 신호를 받은 두 일이 한 값을 바꾸려고 해요.",
+      "바꿀 일을 한 곳으로 모으거나 서로 다른 이름을 쓰세요."
+    ],
+    [
+      "同じ通知への二つの処理が一つの値を変更しようとしています。",
+      "更新を一か所にまとめるか、別の名前を使ってください。"
+    ],
+    [
+      "Two reactions try to update the same value.",
+      "Combine the updates or use distinct names."
+    ]
+  ],
+  "E_SUM_OWNER_UNKNOWN": [
+    [
+      "고름씨의 선언을 찾지 못했어요.",
+      "고름씨를 먼저 선언하고 갈래 앞의 이름을 확인하세요."
+    ],
+    [
+      "選択型の宣言が見つかりません。",
+      "先に型を宣言し、分岐名の前の型名を確認してください。"
+    ],
+    [
+      "The sum type is not declared.",
+      "Declare the type first and check its name before the variant."
+    ]
+  ],
+  "E_CALL_IN_ACTION": [
+    [
+      "움직씨 호출에 인을 붙였어요.",
+      "인을 빼고 움직씨를 부르거나 셈씨의 정의를 확인하세요."
+    ],
+    [
+      "手続きの呼び出しに 인 を付けています。",
+      "인 を外して手続きを呼ぶか、関数の定義を確認してください。"
+    ],
+    [
+      "The marker 인 was used on a procedure call.",
+      "Remove 인 or check whether the intended definition is a function."
+    ]
+  ],
+  "E_FIELD_TARGET_TYPE": [
+    [
+      "점 앞의 값에 이름으로 고를 칸이 없어요.",
+      "묶음이나 이름이 붙은 값인지 확인하고 알맞은 선택 방법을 쓰세요."
+    ],
+    [
+      "点の前の値に名前付きの欄がありません。",
+      "レコードなどの値か確認し、適切な選択方法を使ってください。"
+    ],
+    [
+      "The value before the dot has no named fields.",
+      "Check the value’s type and use the appropriate selection syntax."
+    ]
+  ],
+  "E_SPACE3_SOURCE_PROFILE": [
+    [
+      "입체 점의 성분이나 단위가 빠졌어요.",
+      "각 점을 차림[2@m,0@m,0@m]처럼 직접 세 성분으로 쓰세요."
+    ],
+    [
+      "空間の点に成分または単位が足りません。",
+      "各点を 차림[2@m,0@m,0@m] のように三成分で直接書いてください。"
+    ],
+    [
+      "A 3D point lacks a component or unit.",
+      "Write three explicit metre coordinates, as in 차림[2@m,0@m,0@m]."
+    ]
+  ],
+  "E_INTEGER_MIGRATION_REQUIRED": [
+    [
+      "옛 정수 이름을 썼어요.",
+      "큰바른수 대신 바른수로 적으세요."
+    ],
+    [
+      "旧整数型の名前を使っています。",
+      "큰바른수 を 바른수 に置き換えてください。"
+    ],
+    [
+      "The integer type name is obsolete.",
+      "Replace 큰바른수 with 바른수."
+    ]
+  ],
+  "E_CALL_PARTICLE_UNREGISTERED": [
+    [
+      "조사가 등록된 받는자리와 맞지 않아요.",
+      "정의에 맞는 조사를 쓰세요. 사인에 각도를 줄 때는 라디안으로 바꾸세요."
+    ],
+    [
+      "助詞が引数の定義と合いません。",
+      "定義された助詞を使ってください。正弦に渡す角度はラジアンに変換してください。"
+    ],
+    [
+      "The particle does not match a parameter.",
+      "Use the declared particle. Convert angles to radians before calling sine."
+    ]
+  ],
+  "E_TYPE_UNIT_FORM": [
+    [
+      "씨에 단위를 붙이는 꼴이 달라요.",
+      "짐:나눔수@kg처럼 씨 뒤에 @와 단위를 적으세요."
+    ],
+    [
+      "型に付ける単位の書き方が違います。",
+      "짐:나눔수@kg のように型の後に @ と単位を付けてください。"
+    ],
+    [
+      "The unit annotation on the type is malformed.",
+      "Put @ and the unit after the type, as in 짐:나눔수@kg."
+    ]
+  ],
+  "E_PARTICLE_NEGATIVE_AMBIGUOUS": [
+    [
+      "음수 뒤에 조사가 바로 붙었어요.",
+      "(-7)처럼 음수를 괄호로 묶은 뒤 조사를 붙이세요."
+    ],
+    [
+      "負の数の直後に助詞が続いています。",
+      "(-7) のように負の数を括弧に入れてから助詞を付けてください。"
+    ],
+    [
+      "A particle directly follows a negative number.",
+      "Put the number in parentheses, as in (-7), before the particle."
+    ]
+  ],
+  "E_CALLABLE_SURFACE_SET_UNCLOSED": [
+    [
+      "낱말의 다른 부름꼴이 닫히지 않았어요.",
+      "부름꼴의 끝에 빠진 닫는 중괄호를 넣으세요."
+    ],
+    [
+      "呼び出し形式の宣言が閉じていません。",
+      "形式の末尾に閉じ波括弧を追加してください。"
+    ],
+    [
+      "The callable form is missing its closing brace.",
+      "Close the form with a right brace."
+    ]
+  ],
+  "E_CONDITIONAL_REBINDING_RESULT": [
+    [
+      "조건에 따라 다시 넣을 값의 종류가 달라요.",
+      "각 갈래에서 같은 씨의 값을 넣도록 맞추세요."
+    ],
+    [
+      "条件によって再代入する値の型が変わります。",
+      "すべての分岐で同じ型の値を代入してください。"
+    ],
+    [
+      "The conditional assignment produces incompatible types.",
+      "Use the same value type on each branch."
+    ]
+  ],
+  "E_COMPARISON_CHAIN": [
+    [
+      "한 식에서 견줌을 이어 썼어요.",
+      "두 값씩 견주고 두 조건을 따로 이으세요."
+    ],
+    [
+      "比較を一つの式で連結しています。",
+      "二つずつ比較して、条件を別々につないでください。"
+    ],
+    [
+      "Comparisons are chained in one expression.",
+      "Compare two values at a time and combine the conditions."
+    ]
+  ],
+  "E_BINARY64_CONVERSION_ZERO": [
+    [
+      "셈수로 바꾸면 0이 아닌 값이 0이 돼요.",
+      "정확한 값으로 유지하거나 단위를 바꿔 크기를 조정하세요."
+    ],
+    [
+      "近似数への変換でゼロでない値がゼロになります。",
+      "厳密な値を保つか、単位を変えて桁を調整してください。"
+    ],
+    [
+      "A nonzero value would round to zero.",
+      "Keep it exact or rescale the quantity."
+    ]
+  ],
+  "E_BINARY64_CONVERSION_RANGE": [
+    [
+      "셈수로 담기에는 값이 너무 커요.",
+      "정확한 수로 두거나 계산하는 규모를 줄이세요."
+    ],
+    [
+      "近似数で表すには値が大きすぎます。",
+      "厳密な数のまま使うか、計算の規模を小さくしてください。"
+    ],
+    [
+      "The value is too large for the approximate number type.",
+      "Keep an exact value or rescale the calculation."
+    ]
+  ]
+}

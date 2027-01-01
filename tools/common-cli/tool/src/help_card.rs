@@ -12,7 +12,8 @@ pub const SCHEMA: &str = "ddn.help_card.v1";
 /// 원문의 모든 셈씨와 움직씨. 아무것도 돌리지 않으므로 확인은 모두 `not_checked`다.
 pub fn read_cards(source: &str, path: &str) -> Result<Value, String> {
     let prepared = Prepared::read(source, path)?;
-    let words = callables(&prepared).map(|seed| card(&prepared, seed, false)).collect::<Vec<_>>();
+    let access = crate::branch_names::word_access(&prepared.program);
+    let words = callables(&prepared).map(|seed| card(&prepared, seed, false, access.get(&seed.id))).collect::<Vec<_>>();
     Ok(cards(source, words))
 }
 
@@ -21,7 +22,8 @@ pub fn check_card(source: &str, path: &str, word: &str) -> Result<Value, String>
     let prepared = Prepared::read(source, path)?;
     let seed = callables(&prepared).find(|seed| seed.canonical_name == word)
         .ok_or_else(|| format!("E_HELP_WORD_UNKNOWN: 이 원문에 `{word}`라는 셈씨나 움직씨가 없습니다"))?;
-    Ok(cards(source, vec![card(&prepared, seed, true)]))
+    let access = crate::branch_names::word_access(&prepared.program);
+    Ok(cards(source, vec![card(&prepared, seed, true, access.get(&seed.id))]))
 }
 
 fn cards(source: &str, words: Vec<Value>) -> Value {
@@ -57,7 +59,7 @@ fn split_code(message: &str) -> (Option<&str>, &str) {
     }
 }
 
-fn card(prepared: &Prepared, seed: &SeedDef, run: bool) -> Value {
+fn card(prepared: &Prepared, seed: &SeedDef, run: bool, access: Option<&crate::source_analysis::WordAccess>) -> Value {
     let source = prepared.source.as_str();
     let help = prepared.help(seed);
     let world = prepared.world(seed);
@@ -102,9 +104,8 @@ fn card(prepared: &Prepared, seed: &SeedDef, run: bool) -> Value {
         "check": check,
         "examples": examples,
         "bad_examples": bad_examples,
-        // 읽고 바꾸는 이름은 아직 세지 않는다. 빈 차림을 "없음"으로 읽지 않게 한다.
-        "reads": { "known": false, "names": [] },
-        "writes": { "known": false, "names": [] },
+        "reads": access.map(|word| json!(word.reads)).unwrap_or_else(|| json!({"known": false, "status": "모름", "names": []})),
+        "writes": access.map(|word| json!(word.writes)).unwrap_or_else(|| json!({"known": false, "status": "모름", "names": []})),
     })
 }
 
@@ -180,7 +181,46 @@ mod tests {
         assert_eq!(words[1]["kind"], "움직씨");
         assert_eq!(words[1]["output"], Value::Null);
         assert_eq!(words[1]["intro"], Value::Null);
-        assert_eq!(words[1]["reads"], json!({"known": false, "names": []}));
+        let water = json!({"known": true, "names": [{"name": "물"}]});
+        assert_eq!(words[1]["reads"], water);
+        assert_eq!(words[1]["writes"], water);
+        assert_eq!(word["reads"], json!({"known": true, "names": []}));
+        assert_eq!(word["writes"], json!({"known": true, "names": []}));
+    }
+
+    #[test]
+    fn access_is_shared_by_the_check_and_both_card_paths() {
+        use crate::source_analysis::{analyze_source, SourceAnalysisRequest};
+        let source = "채비 { 물 := 1. }.\n() 붓기:움직씨 := { 물 <- 물 + 1. }.\n() 내채우기:움직씨 := { () 붓기. }.\n(매마디)마다 { () 내채우기. }.";
+        let snapshot = analyze_source(SourceAnalysisRequest {
+            source_text: source.into(), path: "카드.ddn".into(), analysis_generation: 1,
+            source_profile_identity: "v1-core-v25".into(),
+        });
+        let access = snapshot.word_access.unwrap();
+        let cards = read_cards(source, "카드.ddn").unwrap();
+        let checked = check_card(source, "카드.ddn", "내채우기").unwrap();
+        let expected = json!({"known": true, "names": [{"name": "물", "through": "붓기"}]});
+        assert_eq!(access.len(), 2);
+        assert_eq!(access[1].name, "내채우기");
+        for key in ["reads", "writes"] {
+            assert_eq!(json!(access[1])[key], expected);
+            assert_eq!(cards["words"][1][key], expected);
+            assert_eq!(checked["words"][0][key], expected);
+        }
+    }
+
+    #[test]
+    fn access_distinguishes_a_destination_a_parameter_and_an_unknown_call() {
+        let source = "채비 { 물 := 1. }.\n() 비우기:움직씨 := { 물 <- 0. }.\n(물:바른수) 남은것:바른수:셈씨 := { 남은것 <- 물 + 1. }.";
+        let cards = read_cards(source, "카드.ddn").unwrap();
+        let empty = json!({"known": true, "names": []});
+        assert_eq!(cards["words"][0]["reads"], empty);
+        assert_eq!(cards["words"][0]["writes"], json!({"known": true, "names": [{"name": "물"}]}));
+        assert_eq!(cards["words"][1]["reads"], empty);
+        assert_eq!(cards["words"][1]["writes"], empty);
+        let unknown = read_cards("() 붓기:움직씨 := { () 없는일. }.", "카드.ddn").unwrap();
+        assert_eq!(unknown["words"][0]["writes"], json!({"known": false, "status": "모름", "names": []}));
+        assert_eq!(unknown["words"][0]["reads"], json!({"known": false, "status": "모름", "names": []}));
     }
 
     #[test]

@@ -99,6 +99,7 @@ pub struct WorkCostCounters {
 
 /// Baseline for a live execution slice. Renewing it does not reset any of
 /// the meter's cumulative protections or its receipt counters.
+#[derive(Clone)]
 pub(crate) struct WorkSliceBudget {
     start: Cell<[u64; 4]>,
     max: [u64; 4],

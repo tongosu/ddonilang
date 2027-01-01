@@ -19,7 +19,9 @@ body.책이다{background:#f1eee3}body.책이다 #hd{position:sticky;top:0;z-ind
 header{flex-wrap:wrap}
 header #st{margin-left:0}
 header #nm{font-weight:700;line-height:1.35}
-header #back{white-space:nowrap}
+header #back,header #nm{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+header #nm{overflow:visible}
+header #back{min-width:0}
 header h1{font:inherit;font-weight:700;margin:0;min-width:0;flex:1;overflow-wrap:anywhere}
 header nav{display:flex;gap:14px;align-items:center}
 header a,main a{color:#1c5d4a;min-height:44px;display:inline-flex;align-items:center}
@@ -48,7 +50,8 @@ article input{max-width:100%;width:100%}
 .book-single .verify input{width:140px}
 table{border-collapse:collapse;white-space:nowrap}th,td{padding:4px 10px;border-bottom:1px solid #d5d8d0}
 textarea{font:inherit;max-width:100%;width:100%}
-#in #o>span,#in .lines>span{display:block;min-height:30px}
+#in textarea,#in pre,#in .lines{line-height:1.875}
+#in #o>span,#in .lines>span{display:block;min-height:1.875em}
 @media(max-width:600px){
  #in{width:100%;min-width:0}
  #in textarea,#in #o,article pre.book-source{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal}

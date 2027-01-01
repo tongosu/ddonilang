@@ -119,6 +119,7 @@ function requireTypedFrameInput(input) {
 }
 
 export class WasmVmHandle {
+  #stepAdmission = null;
   constructor({
     loader,
     defaultSourceText = "",
@@ -199,6 +200,7 @@ export class WasmVmHandle {
   }
 
   async ensureClient(sourceText) {
+    this.#stepAdmission = null;
     if(this.closed)throw new Error('E_RUNTIME_SESSION_CLOSED: 닫힌 실행은 다시 사용할 수 없습니다.');
     const pre = this.preprocess(sourceText);
     // A supported-profile VM must be constructed from the loader's inert
@@ -408,12 +410,21 @@ export class WasmVmHandle {
     }
   }
 
-  async step({ n = null, input = null, sourceText = null, observeSource = null } = {}) {
-    const client = await this.ensureClientForOp(
-      sourceText ?? this.lastSourceText ?? this.defaultSourceText,
-      "E_WASM_STEP_ENSURE_FAILED",
+  async step({ n = null, input = null, sourceText = null, observeSource = null, displayOnly = false } = {}) {
+    const source = sourceText ?? this.lastSourceText ?? this.defaultSourceText;
+    const previous = this.#stepAdmission;
+    this.#stepAdmission = null;
+    // Reuse only the already admitted, unchanged single-file session.
+    const repeat = n === 1 && typeof source === "string" && !this.closed &&
+      !this.sourceBoundProject && this.seedU64 === null && this.client &&
+      previous?.client === this.client && previous.source === source &&
+      source === this.lastSourceText && previous.profile === this.sourceProfileIdentity &&
+      previous.path === this.sourcePath && previous.entry === this.projectEntryName;
+    const client = repeat ? this.client : await this.ensureClientForOp(
+      source, "E_WASM_STEP_ENSURE_FAILED",
       "step 진입을 위한 wasm client 준비에 실패했습니다.",
     );
+    if (repeat) this.lastRuntimeDiags = [];
     const configuredMadi =
       n === null || n === undefined
         ? (typeof client.configuredMadi === "function" ? client.configuredMadi() : 0)
@@ -423,7 +434,10 @@ export class WasmVmHandle {
     let state = null;
     const hasFrameInput = input !== null && input !== undefined;
     try {
-      if (!hasFrameInput && count === 1 && typeof client.stepOneParsed === "function") {
+      if (displayOnly && !hasFrameInput && !observeSource && count === 1
+          && !this.hasNativeSource() && typeof client.stepOneDisplayParsed === "function") {
+        state = client.stepOneDisplayParsed();
+      } else if (!hasFrameInput && count === 1 && typeof client.stepOneParsed === "function") {
         state = client.stepOneParsed(observeSource);
       } else if (!hasFrameInput && typeof client.runTicksParsed === "function") {
         state = client.runTicksParsed(count);
@@ -479,7 +493,12 @@ export class WasmVmHandle {
       // A valid non-visual V25 single-file run has no observation manifest.
       // Preserve its typed state/result rather than manufacturing a visual
       // projection failure; observed programs still retain their manifest.
-      return this.captureNativeObservationManifest(state, "step");
+      const result = this.captureNativeObservationManifest(state, "step");
+      if (n === 1 && !this.sourceBoundProject && !this.closed && this.client === client) {
+        this.#stepAdmission = {client, source, profile: this.sourceProfileIdentity,
+          path: this.sourcePath, entry: this.projectEntryName};
+      }
+      return result;
     } catch (err) {
       this.addOperationFailureDiag(
         err,

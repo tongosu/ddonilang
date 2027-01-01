@@ -342,7 +342,7 @@
         let output=reopened.run_update(&restored,&empty_input(),&HashMap::new()).unwrap();
         assert!(output.display_outputs.last().unwrap().text.contains("값=1/3"));
         let value=world.world().get_resource_value("결과").unwrap();
-        let unrelated=SavedTupleRestorePlan{plan:crate::tuple_saved_type_plan::TupleSavedTypePlan::default(),source_records:Vec::new(), allows_work_end:false};
+        let unrelated=SavedTupleRestorePlan{plan:crate::tuple_saved_type_plan::TupleSavedTypePlan::default(),source_records:Vec::new(), ordinary_scalar_only:false, allows_work_end:false};
         assert!(unrelated.admit_resource("결과",&value).is_err());
         let mut altered=equation_saved_value::decode(&value).unwrap();
         let Value::Pack(fields)=&mut altered else{panic!("result")};
@@ -1055,6 +1055,18 @@
     }
 
     #[test]
+    fn approximate_members_have_the_same_human_mark_as_scalars() {
+        use ddonirang_core::{binary64::Binary64Value, UnitDim};
+        let half = BigRational::new(1.into(), 2.into());
+        let value = Value::List(vec![Value::Binary64(Binary64Value::from_exact(&half, UnitDim::NONE).unwrap()),
+            Value::String("0.5".into())]);
+        let (structured, human) = super::value_bridge::format_value_display(&value, false, true);
+        assert_eq!(structured, "차림[0.5, 0.5]");
+        assert_eq!(human.as_deref(), Some("차림[≈0.5, 0.5]"));
+        assert_eq!(super::value_bridge::format_value_display(&value, false, false), (structured, None));
+    }
+
+    #[test]
     fn composite_display_intents_preserve_structured_text_and_occurrences() {
         use ddonirang_core::saved_rational::{ExactDisplayIntent, NormalizedRationalValueV1};
         let half = |intent| Value::Rational(NormalizedRationalValueV1::from_ratio_with_intent(
@@ -1265,6 +1277,33 @@
             .err().expect("a canonical approximate value must not become rational");
         assert!(error.contains("E_TYPE_MISMATCH"),"{error}");
         assert_eq!(world.state_hash(),before);
+    }
+
+    #[test]
+    fn proposed_exact_scalar_comparisons_keep_their_source_kinds() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "candidate.ddn", Some(1), Some("v1-core-v25"),
+        );
+        for (left, right, order) in [
+            ("정수", "분수", 1), ("분수", "정수", -1),
+            ("정수", "뿌리", 1), ("뿌리", "정수", -1),
+            ("분수", "뿌리", 1), ("뿌리", "분수", -1),
+            ("정수", "같은분수", 0), ("같은분수", "정수", 0),
+            ("정수", "같은정확", 0), ("같은정확", "분수", 1),
+            ("정수", "1.5", 1), ("1.5", "정수", -1),
+            ("정수", "(3/2)", 1), ("분수", "2", -1),
+            ("큰값", "큰분수", 1), ("큰분수", "큰값", -1),
+        ] {
+            for (op, result) in [
+                ("==", order == 0), ("!=", order != 0), ("<", order < 0),
+                ("<=", order <= 0), (">", order > 0), (">=", order >= 0),
+            ] {
+                let source = format!("정수:바른수 := 2. 분수:나눔수 := 3/2. 뿌리:정확수 := √(2).                     같은분수:나눔수 := 2/1. 같은정확:정확수 := 2.                     큰값:바른수 := 9007199254740993. 큰분수:나눔수 := 9007199254740992/1.                     ({left} {op} {right}) 보여주기.");
+                let output = run(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+                let expected = if result { "참" } else { "거짓" };
+                assert_eq!(output["output_log_texts"], serde_json::json!([expected]), "{source}");
+            }
+        }
     }
 
     #[test]
@@ -2492,6 +2531,14 @@
             ("값 := (차림[1,2]) 길이.", false),
             ("값[0] <- 1.", false),
             ("(참)이면 { 값 := 1. }.", false),
+            ("(값 > 0)이면 { 값 <- 값 + 1. }.", true),
+            ("(값 > 0)이면 { 값 <- 값 + 1. } 아니면 { 값 <- 0. }.", true),
+            ("(참)이면 { 값 <- 1. } 아니면 { 값[0] <- 0. }.", false),
+            ("(참)이면 { 값 <- 1. } 아니면 { 값 <- (차림[1,2]) 길이. }.", false),
+            ("(참)이면 { 값[0] <- 1. }.", false),
+            ("(참)이면 { 값 <- (차림[1,2]) 길이. }.", false),
+            ("(참)이면 { 값 <- 1. 값 <- 2. }.", false),
+            ("(참)이면 { (참)이면 { 값 <- 1. }. }.", false),
             ("{ 참 }인 동안 { 멈추기. }.", false),
             ("값 보여주기.", true),
             ("(차림[1,2]) 길이 보여주기.", false),
@@ -2723,6 +2770,21 @@
     }
 
     #[test]
+    fn bare_template_does_not_emit_unfilled_placeholders() {
+        let program = DdnProgram::from_v25_source("1 보여주기.", "placeholder.ddn").unwrap();
+        let defaults = HashMap::new();
+        let world = NuriWorld::new();
+        let mut ctx = EvalContext::new(&program, &world, &defaults, None, InputState::new(0, 0), 0, 0, None);
+        let text = DdnProgram::from_v25_source(r#"글무늬{"점수 {점수}"} 보여주기."#, "template.ddn").unwrap();
+        let Stmt::Show { expr, .. } = &text.root_stmts[0] else { panic!("show") };
+        let ExprKind::Template(template) = &expr.kind else { panic!("template") };
+        let error = ctx.append_output_log(Value::Template(template.clone())).unwrap_err();
+        assert!(error.to_string().contains("주입 키가 누락되었습니다: 점수"));
+        assert!(ctx.display_outputs.is_empty());
+        assert!(!ctx.patch_ops.stored("output_log"));
+    }
+
+    #[test]
     fn previous_madi_output_is_shared_until_the_commit_boundary() {
         let program = DdnProgram::from_v25_source("1 보여주기.", "output-prefix.ddn").unwrap();
         let defaults = HashMap::new();
@@ -2744,7 +2806,11 @@
         assert!(matches!(next.resources.get("output_log"), Some(Value::List(rows)) if rows.len() == 2));
         assert!(matches!(next.get_resource("output_log"), Some(Value::List(rows)) if rows.len() == 3));
         assert_eq!(next.display_outputs.iter().map(|row| row.structured.line_no).collect::<Vec<_>>(), [2, 3]);
+        let (old_log, _) = next.output_log_for_export().unwrap();
+        let expected = resource_value_from_value(&old_log).unwrap();
         next.settle_output_log().unwrap();
+        assert_eq!(next.patch_ops.last_value("output_log"), Some(&expected));
+        assert_eq!(next.resources.get("output_log"), Some(&old_log));
         assert_eq!(world.get_resource_value("output_log"), Some(previous));
         assert!(matches!(next.patch_ops.last_value("output_log"), Some(ResourceValue::List(rows)) if rows.len() == 3));
         let writes = next.patch_ops.iter().filter_map(|op| match op {
@@ -15544,6 +15610,29 @@ include!("../../tests/bogae_xy/static_png_runtime_context.rs");
 include!("../../tests/bogae_xy/static_image_call.rs");
 
     #[test]
+    fn j1_consumer_keeps_embedded_korean_boolean_literals_separate() {
+        let run = |source: &str| crate::runtime_surface::run_summary_from_supported_source_profile(
+            source, "j1-gaji.ddn", Some(1), Some("v1-core-v25-ja-base-r1"),
+        );
+        for (source, expected) in [
+            ("#!日本語\n((시작=1, 개수=6, 표본=2) 분포.정수눈금) 表示.", "(바른수, 글)맺음.$잘됨(3)"),
+            ("#!日本語\n((분할수=2, 표본들=列[0,1,4]) 적분.심프슨가중합) 表示.", "(값: 8, 문제: )"),
+        ] {
+            let result = run(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(result["output_log_texts"], serde_json::json!([expected]));
+            for word in ["참", "거짓"] {
+                let mixed = format!("{source} {word} 表示.");
+                let error = run(&mixed).unwrap_err();
+                assert!(error.contains("E_J1_UNREGISTERED_SURFACE"), "{error}");
+            }
+        }
+        for source in ["#!日本語\n참 表示.", "#!日本語\n거짓 表示."] {
+            assert!(run(source).unwrap_err().contains("E_J1_UNREGISTERED_SURFACE"));
+        }
+        assert!(run("#!日本語\n真 表示. 偽 表示.").is_ok());
+    }
+
+    #[test]
     fn v12_default_gaji_exact_and_approximate_boundaries() {
         // Exercise the same runtime depth the CLI gives to published programs.
         std::thread::Builder::new()
@@ -16450,6 +16539,33 @@ include!("../../tests/bogae_xy/static_image_call.rs");
     }
 
     #[test]
+    fn cleanup_outputs_and_indexed_update_run_once() {
+        for (source, expected) in [
+            (r#"채비 { 점수:바른수 := 3. 줄 := 차림[1, 2]. }.
+(매마디)마다 { 점수 <- 점수 + 1. 작품끝내기. }.
+(마무리)할때 { ((점=점수) 글무늬{"점수 {점}"}) 보여주기. }.
+"#, "점수 4"),
+            (r#"채비 { 점수:바른수 := 3. 줄 := 차림[1, 2]. }.
+(매마디)마다 { 점수 <- 점수 + 1. 작품끝내기. }.
+(마무리)할때 { (점수 > 3)이면 { "이겼어요" 보여주기. }. }.
+"#, "이겼어요"),
+            (r#"채비 { 점수:바른수 := 3. 줄 := 차림[1, 2]. }.
+(매마디)마다 { 점수 <- 점수 + 1. 작품끝내기. }.
+(마무리)할때 { ((줄) 합계) 보여주기. }.
+"#, "3"),
+            (r#"채비 { 점수:바른수 := 3. 줄 := 차림[1, 2]. }.
+(매마디)마다 { 점수 <- 점수 + 1. 작품끝내기. }.
+(마무리)할때 { 줄[0] <- 0. 줄 보여주기. }.
+"#, "차림[0, 2]"),
+        ] {
+            let result = crate::runtime_surface::run_summary_from_supported_source_profile(
+                source, "cleanup.ddn", Some(3), Some("v1-core-v25"),
+            ).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(result["output_log_texts"], serde_json::json!([expected]), "{source}");
+        }
+    }
+
+    #[test]
     fn failed_cleanup_does_not_commit_the_last_madi_or_the_end() {
         let source = r#"채비 { 분모:바른수 := 0. }.
 (매마디)마다 {
@@ -16494,6 +16610,7 @@ include!("../../tests/bogae_xy/static_image_call.rs");
         let plan = SavedTupleRestorePlan {
             plan: reopened.tuple_type_plan.as_ref().clone(),
             source_records: Vec::new(),
+            ordinary_scalar_only: false,
             allows_work_end: reopened.program.program.origin.has_work_end_request,
         };
         crate::unit_wire::restore_world_resources_with_tuple_plan(&mut restored, &parsed, Some(&plan)).unwrap();

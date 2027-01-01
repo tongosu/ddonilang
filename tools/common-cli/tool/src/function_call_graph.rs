@@ -116,7 +116,8 @@ pub(crate) fn builtin_call(program:&CanonProgram,expr:&Expr,shadowed:impl Fn(&st
 pub(crate) fn function_name_text_message(name:&str)->String{
     let name=name.trim_start_matches('#');
     if is_pure_builtin(name){
-        return format!("함수 자리에는 글이 아니라 셈씨를 넘깁니다. '{name}'을 부르는 셈씨를 만들어 그 이름을 따옴표 없이 쓰세요");
+        return format!("함수 자리에는 글이 아니라 셈씨를 넘깁니다. '{name}'{particle} 부르는 셈씨를 만들어 그 이름을 따옴표 없이 쓰세요",
+            particle = ddonirang_lang::name_particle(&name, "을"));
     }
     format!("함수 자리에는 글이 아니라 셈씨를 넘깁니다. 셈씨 이름을 따옴표 없이 쓰세요: {name}")
 }

@@ -74,7 +74,11 @@ pub(super) fn candidate_with_world_root(payload: &Value, budget: &mut super::sav
         super::saved_resource_value::decode_compact_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map(|value|(value,Default::default()))
     } else {
         super::saved_resource_value::decode_saved_resource_value_with_catalog(&bytes,budget,contracts,references,catalog,false).map(|value|(value,Default::default()))
-    }.map_err(|_| error())?;
+    }.map_err(|failure| match failure {
+        crate::snapshot_v2_durable_transaction::SnapshotV2DurabilityFailureV1::LimitExceeded =>
+            format!("{} 저장 검증의 작업량 또는 크기 한도를 넘었습니다. 마지막으로 검증한 저장본을 확인하세요.", error()),
+        _ => error(),
+    })?;
     let projection = if kind=="compact_nominal_v2" {super::compact_nominal_projection(&bytes)} else if kind == "compact_exact_v1" {
         super::compact_typed_integer_detjson(&value,&small)?
     }

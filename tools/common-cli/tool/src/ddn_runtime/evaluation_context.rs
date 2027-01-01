@@ -3150,7 +3150,12 @@ impl<'a> EvalContext<'a> {
         {
             super::numeric_values::bind_declared_exact_number(value, &TypeRef::Named("정확수".into()))?
         } else { value };
-        self.set_resource_with_source_owner(name, value, kind.as_ref(), equation)
+        self.set_resource_with_source_owner(name, value, kind.as_ref(), equation)?;
+        crate::runtime_surface::note_detailed_write(name, || {
+            let span = self.program.program.origin.node_spans.get(&site)?;
+            self.source_span_from_span(span).map(|place| place.start_line as u64)
+        });
+        Ok(())
     }
 
     pub(super) fn set_resource_with_type(&mut self, name: &str, value: Value, kind: Option<&ddonirang_core::platform::RecordFieldType>) -> Result<(), EvalError> {
@@ -3452,6 +3457,13 @@ impl<'a> EvalContext<'a> {
 
     pub(super) fn append_output_log(&mut self, value: Value) -> Result<(), EvalError> {
         if value.contains_source_read_ref() { return Err(super::source_snapshot_calls::reference_escape()); }
+        // A template can still be passed as data. At display time a bare
+        // template must satisfy the same placeholders as an empty argument pack.
+        if self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+            if let Value::Template(template) = &value {
+                super::value_bridge::render_template(template, &BTreeMap::new())?;
+            }
+        }
         let compatibility_none = matches!(value, Value::None)
             && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::PreV25;
         let (display_text, human_composite) = if compatibility_none {
@@ -3592,13 +3604,40 @@ impl<'a> EvalContext<'a> {
 
     /// Give the last staged output log its real rows before the patch leaves.
     pub(super) fn settle_output_log(&mut self) -> Result<(), EvalError> {
+        // The first staged write must still hold the original prefix and its
+        // first new line. For a later write, reuse the admitted resource
+        // prefix instead of encoding every old row from the exported Value.
+        let final_rows = if let Some((first, count)) = self.patch_ops.output_start {
+            let last = self.patch_ops.last_value_at("output_log");
+            if last.is_some_and(|last| last != first) {
+                let prefix = self.world.resource_value_ref("output_log");
+                let suffix = self.resources.get("output_log");
+                match (prefix, suffix) {
+                    (Some(ResourceValue::List(prefix)), Some(value @ Value::List(suffix)))
+                        if prefix.len() == count && !suffix.is_empty() =>
+                    {
+                        let ResourceValue::List(tail) = &resource_value_from_value(value)? else {
+                            return Err(EvalError::from("보여주기 기록을 이어 붙일 수 없습니다".to_string()));
+                        };
+                        let mut rows = Vec::with_capacity(prefix.len() + tail.len());
+                        rows.extend_from_slice(prefix);
+                        rows.extend_from_slice(tail);
+                        Some(ResourceValue::List(rows))
+                    }
+                    _ => None,
+                }
+            } else { None }
+        } else { None };
+        // The returned run resources and explicit reads still need the Value.
         self.expand_output_log()?;
         let Some(staged) = self.patch_ops.last_value("output_log") else { return Ok(()); };
         // Only a mark is empty. A log staged in full already holds every row.
         if matches!(staged, ResourceValue::List(rows) if !rows.is_empty()) {
             return Ok(());
         }
-        if let Some(log @ Value::List(_)) = self.resources.get("output_log") {
+        if let Some(rows) = final_rows {
+            self.patch_ops.replace_last_value("output_log", rows);
+        } else if let Some(log @ Value::List(_)) = self.resources.get("output_log") {
             let rows = resource_value_from_value(log)?;
             self.patch_ops.replace_last_value("output_log", rows);
         }

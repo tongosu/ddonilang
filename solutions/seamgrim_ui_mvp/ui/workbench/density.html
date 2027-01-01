@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>감기 · 골목별 밀도</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui;color:#162130;background:#f8fafa}main{max-width:900px;margin:auto;padding:16px}h1{font-size:22px}label,output{display:block;margin:10px 0}input{max-width:100%}canvas{display:block;width:100%;height:clamp(240px,55vh,480px);background:white;border:1px solid #bbc4c9;cursor:crosshair}select,button{font:inherit;padding:6px}button{margin-left:8px}#day{width:100%}#note{overflow-wrap:anywhere}
+</style>
+<main><h1>감기 · 골목별 밀도</h1>
+<label>마디 기록 <input type="file" accept=".jsonl,.json"></label>
+<output id="note" role="status"></output>
+<section hidden><label>날 <input type="range" id="day" min="1" value="1"></label>
+<label>골목 <select id="lane"><option value="-1">전체</option></select></label>
+<canvas aria-label="골목별 사람과 아픈 사람의 분포"></canvas></section>
+</main><script type="module" src="./density.mjs"></script></html>

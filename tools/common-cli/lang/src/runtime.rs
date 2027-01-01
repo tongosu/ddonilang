@@ -1251,6 +1251,13 @@ pub fn list_len(list: &Value) -> Result<Value, RuntimeError> {
 }
 
 pub fn list_nth(list: &Value, index: &Value) -> Result<Value, RuntimeError> {
+    // An exact integer outside the signed index range is still an integer.
+    // Such a position cannot address any element of a Rust list.
+    if matches!(list, Value::List(_))
+        && matches!(index, Value::Integer(n) if n.integer().bits() > 63)
+    {
+        return Err(RuntimeError::IndexOutOfRange);
+    }
     let idx = parse_index(index)?;
     match list {
         Value::List(items) => items
@@ -1463,7 +1470,16 @@ fn map_key_leaf_canon(value: &Value) -> String {
         Value::View(view) => match view.table_selection() {
             Some(selection) => format!("<선택결과표:{selection:?}:시간={}>",view.time_policy().canonical_text()),
             None if view.bar_selection().is_some() => format!("<선택막대:{:?}:시간={}>",view.bar_selection().unwrap(),view.time_policy().canonical_text()),
-            None => match view.xy_selection() {Some(selection)=>format!("<선택XY:{selection:?}:시간={}>",view.time_policy().canonical_text()),None=>match view.without_time() {ViewValue::ResultTable=>"<보기값:결과표>",_=>"<보기값:장면>"}.to_string()},
+            None => match view.xy_selection() {Some(selection)=>format!("<선택XY:{selection:?}:시간={}>",view.time_policy().canonical_text()),None => {
+                let kind = match view.without_time() {
+                    ViewValue::ResultTable => "<보기값:결과표>",
+                    _ => "<보기값:장면>",
+                };
+                match view.time_policy() {
+                    BogaeTimePolicy::Common => kind.to_string(),
+                    policy => format!("{kind}:시간={}", policy.canonical_text()),
+                }
+            }},
         },
         Value::TimePolicy(policy) => policy.canonical_text(),
         Value::ProgressionRange(range) => range.identity_key(),
@@ -1803,6 +1819,27 @@ mod tests {
             panic!("expected list")
         };
         assert_eq!(items, &vec![Value::String("b".to_string())]);
+    }
+
+    #[test]
+    fn large_integer_index_is_a_bounds_error_and_small_indices_are_unchanged() {
+        let list = list_new(vec![Value::String("a".into()), Value::String("b".into())]);
+        let large = ddonirang_core::saved_rational::NormalizedLargeIntegerV1::from_integer(
+            (1u64 << 63).into(),
+        ).unwrap();
+        assert_eq!(list_nth(&list, &Value::Integer(large)).unwrap_err(), RuntimeError::IndexOutOfRange);
+        let mut seed = 5005u32;
+        for _ in 0..2000 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let position = ((seed >> 16) % 8) as i64 - 3;
+            let index = Value::Fixed64(Fixed64::from_i64(position));
+            match position {
+                0 | 1 => assert_eq!(list_nth(&list, &index).unwrap(), Value::String(
+                    if position == 0 { "a" } else { "b" }.into()
+                )),
+                _ => assert_eq!(list_nth(&list, &index).unwrap_err(), RuntimeError::IndexOutOfRange),
+            }
+        }
     }
 
     #[test]

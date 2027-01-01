@@ -375,7 +375,8 @@ fn infer_expr(
                         }
                         return static_error(
                             "E_CHECK_NILADIC_CALL_REQUIRED",
-                            format!("'{name}'은 값 자리가 아닙니다. 받을 값이 없는 일을 부를 때는 '{form}'처럼 명시하세요."),
+                            format!("'{name}'{particle} 값 자리가 아닙니다. 받을 값이 없는 일을 부를 때는 '{form}'처럼 명시하세요.",
+                                particle = ddonirang_lang::name_particle(&name, "은")),
                             expr,
                         );
                     }
@@ -623,6 +624,12 @@ fn infer_expr(
         }
         ExprKind::Suffix { value, .. } | ExprKind::Nuance { expr: value, .. } => {
             infer_expr(value, symbols, call_results, unknown_names_allowed)
+        }
+        ExprKind::ProductConstruction { fields, .. } => {
+            for field in fields {
+                infer_expr(&field.expr, symbols, call_results, unknown_names_allowed)?;
+            }
+            Ok(StaticType::Unknown)
         }
         ExprKind::Pack { fields } => {
             for (_, value) in fields {
@@ -923,15 +930,20 @@ fn validate_root_statements(
                 body,
                 ..
             } => {
-                infer_expr(iterable, symbols, call_results, unknown_names_allowed)?;
+                let collection = infer_expr(iterable, symbols, call_results, unknown_names_allowed)?;
                 let mut nested = symbols.clone();
-                nested.insert(
-                    item.clone(),
-                    item_type
-                        .as_ref()
-                        .map(type_ref_kind)
-                        .unwrap_or(StaticType::Unknown),
-                );
+                let declared = item_type.as_ref().map(type_ref_kind);
+                let actual = match collection {
+                    StaticType::Collection(element) => *element,
+                    _ => StaticType::Unknown,
+                };
+                if let Some(expected) = &declared {
+                    if actual != StaticType::Unknown && !static_types_compatible(expected, &actual) {
+                        return Err(static_error("E_CHECK_TYPE_MISMATCH",
+                            format!("반복 이름 {item}의 씨와 차림 원소의 씨가 다릅니다"), iterable));
+                    }
+                }
+                nested.insert(item.clone(), declared.unwrap_or(actual));
                 validate_root_statements(&body.stmts, &mut nested, call_results, true)?;
             }
             Stmt::Quantifier {
@@ -1277,7 +1289,8 @@ fn validate_minimal_root_program(program: &CanonProgram) -> Result<(), StaticDia
         return Err(StaticDiagnostic {
             code: "E_CHECK_UNKNOWN_NAME",
             message: format!(
-                "이 셈씨에서 바깥 실행값 '{name}'을 직접 읽을 수 없습니다. 셈씨 안에서 정하거나 핀으로 넘기세요."
+                "이 셈씨에서 바깥 실행값 '{name}'{particle} 직접 읽을 수 없습니다. 셈씨 안에서 정하세요. 거르기에는 한 값만 받는 셈씨를 쓰고, 바깥 값과 비교하려면 되풀이 안에서 직접 비교하세요.",
+                particle = ddonirang_lang::name_particle(&name, "을")
             ),
             start: span.start,
             end: span.end,
@@ -1490,6 +1503,30 @@ pub struct SourceAnalysisDiagnostic {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AccessName {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AccessSide {
+    pub known: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'static str>,
+    pub names: Vec<AccessName>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WordAccess {
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+    pub reads: AccessSide,
+    pub writes: AccessSide,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SourceAnalysisSnapshot {
     pub schema: &'static str,
     pub source_revision_identity: String,
@@ -1503,6 +1540,9 @@ pub struct SourceAnalysisSnapshot {
     /// Names found in the source, independent of whether their values are ready.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_world_names: Option<Vec<String>>,
+    /// Static effects by authored definition. No execution or example checking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_access: Option<Vec<WordAccess>>,
 }
 
 fn parsed_proof_source_present(program: &CanonProgram) -> bool {
@@ -1764,7 +1804,7 @@ pub fn analyze_source(request: SourceAnalysisRequest) -> SourceAnalysisSnapshot 
                     analysis_generation: request.analysis_generation,
                     source_profile_identity: request.source_profile_identity,
                     outcome: "UNSUPPORTED",
-                    proof_source_present: None, new_world_names: None,
+                    proof_source_present: None, new_world_names: None, word_access: None,
                     diagnostics: vec![SourceAnalysisDiagnostic {
                         code: error.code.to_string(),
                         severity: "error",
@@ -1807,7 +1847,7 @@ fn analyze_model_source(request: SourceAnalysisRequest, revision: String) -> Sou
     let outcome = if diagnostics.iter().any(|item| item.severity == "error") { "REJECTED" } else { "ACCEPTED" };
     SourceAnalysisSnapshot { schema: SOURCE_ANALYSIS_SNAPSHOT_SCHEMA, source_revision_identity: revision,
         analysis_generation: request.analysis_generation, source_profile_identity: request.source_profile_identity,
-        new_world_names: None, proof_source_present: if outcome == "ACCEPTED" { Some(false) } else { None }, outcome, diagnostics }
+        new_world_names: None, word_access: None, proof_source_present: if outcome == "ACCEPTED" { Some(false) } else { None }, outcome, diagnostics }
 }
 
 /// Compilation-local facts stay bound to the actual supplied context. The
@@ -1903,7 +1943,7 @@ fn finish_source_analysis_diagnostic(request:SourceAnalysisRequest,revision:Stri
             diagnostic_identity:None,repair_proposal:None});
         SourceAnalysisSnapshot {schema:SOURCE_ANALYSIS_SNAPSHOT_SCHEMA,
             source_revision_identity:revision,analysis_generation:request.analysis_generation,
-            source_profile_identity:request.source_profile_identity,outcome:"REJECTED",proof_source_present:None,new_world_names:None,
+            source_profile_identity:request.source_profile_identity,outcome:"REJECTED",proof_source_present:None,new_world_names:None,word_access:None,
             diagnostics}
     } else {
         finish_source_analysis(request,revision,Err(error.message))
@@ -1929,7 +1969,9 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
                 diagnostics.push(SourceAnalysisDiagnostic {
                     code: "W_NOMINAL_COMPARE_DISTINCT".to_string(),
                     severity: "warning",
-                    message: format!("`{left}`와 `{right}`는 서로 다른 이름씨입니다. 둘을 `==`로 견주면 늘 거짓이고 `!=`로 견주면 늘 참입니다. 칸의 값을 견주려면 `.칸이름`으로 꺼내 견주세요."),
+                    message: format!("`{left}`{particle_2} `{right}`{particle} 서로 다른 이름씨입니다. 둘을 `==`로 견주면 늘 거짓이고 `!=`로 견주면 늘 참입니다. 칸의 값을 견주려면 `.칸이름`으로 꺼내 견주세요.",
+                        particle_2 = ddonirang_lang::name_particle(&left, "와"),
+                        particle = ddonirang_lang::name_particle(&right, "는")),
                     path: request.path.clone(),
                     span: request.source_text.get(start..end).map(|_| SourceAnalysisSpan { encoding: "utf-8-byte", start, end }),
                     diagnostic_identity: None,
@@ -1966,6 +2008,14 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
                 new_world_names: (outcome == "ACCEPTED"
                     && program.canonical_program().source_epoch == ddonirang_lang::SourceEpoch::V25)
                     .then(|| crate::branch_names::new_world_names(program.canonical_program())),
+                word_access: (outcome == "ACCEPTED"
+                    && program.canonical_program().source_epoch == ddonirang_lang::SourceEpoch::V25)
+                    .then(|| {
+                        let mut words: Vec<_> = crate::branch_names::word_access(program.canonical_program())
+                            .into_values().collect();
+                        words.sort_by_key(|word| (word.line, word.column));
+                        words
+                    }),
                 proof_source_present: Some(parsed_proof_source_present(program.canonical_program())),
                 diagnostics,
             }
@@ -1983,7 +2033,7 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
             analysis_generation: request.analysis_generation,
             source_profile_identity: request.source_profile_identity,
             outcome: if code == "E_MULTILANG_CONTEXT_REQUIRED" { "UNSUPPORTED" } else { "REJECTED" },
-            proof_source_present: None, new_world_names: None,
+            proof_source_present: None, new_world_names: None, word_access: None,
             diagnostics: spans.into_iter().map(|span|SourceAnalysisDiagnostic {
                 code: code.clone(),
                 severity: "error",
@@ -2172,6 +2222,21 @@ mod tests {
             analysis_generation: generation,
             source_profile_identity: profile.to_string(),
         }
+    }
+
+    #[test]
+    fn first_value_and_shadowed_pin_are_reported_before_execution() {
+        let check = |source: &str| analyze_source(request(source, 1, V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY));
+        let later = check("물 := 3. 물 <- (3) 셈수로. 물 보여주기.");
+        assert_eq!(later.outcome, "REJECTED");
+        assert!(later.diagnostics.iter().any(|d| d.message.contains("물:셈수")));
+        let first = check("물 := (3) 셈수로. 물 보여주기.");
+        assert_eq!(first.outcome, "ACCEPTED");
+        let shadow = check("채비 { 물:바른수 := 5. }. (물:바른수) 덜은:바른수:셈씨 := { 물 <- 물 - 1. 덜은 <- 물. }. ((3) 덜은) 보여주기. 물 보여주기.");
+        assert_eq!(shadow.outcome, "ACCEPTED");
+        assert!(shadow.diagnostics.iter().any(|d| d.code == "W_LOCAL_WRITE_SHADOW" && d.message.contains("지역값")));
+        let world = check("채비 { 물:바른수 := 5. }. () 덜은:바른수:셈씨 := { 물 <- 3. 덜은 <- 물. }. (() 덜은) 보여주기.");
+        assert_eq!(world.outcome, "REJECTED");
     }
 
     #[test]

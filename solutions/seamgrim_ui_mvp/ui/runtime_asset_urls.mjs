@@ -1,9 +1,9 @@
-const paths = {"/ui/wasm/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.c24638f56301af5eaf343b13246cd9c9ca07b3a7da66f89a72a0d0b9fe726d62.js","/ui/wasm/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.463ebf3008672e4a0ee13196270b711f1477b43b68546b88d26ced584a78981b.detjson","/ui/wasm/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.53d4adc98df57757ce797191a2c706b0005890e4d2ba71eaa02dc292b26792a9.wasm","/ui/wasm/starter/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.c24638f56301af5eaf343b13246cd9c9ca07b3a7da66f89a72a0d0b9fe726d62.js","/ui/wasm/starter/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.62c502ba4d89125acfbf6b039101bff4f56528a918c7ace3d8073a037b579828.detjson","/ui/wasm/starter/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.53d4adc98df57757ce797191a2c706b0005890e4d2ba71eaa02dc292b26792a9.wasm","/ui/wasm_ddn_wrapper.js":"/ui/wasm_ddn_wrapper.22506590276108d669b028c4fc11ac4c2706a8b91ef0e5442d68c22990e99235.js","/ui/runtime/wasm_vm_runtime.js":"/ui/runtime/wasm_vm_runtime.fad6556f25643df49ae48e866aea17dde70e15b561f34a88d504528617f237a4.js","/ui/runtime/runtime_bridge.js":"/ui/runtime/runtime_bridge.2bebee901866ec0d7f7fbc1acb4fbb5e5551ef5323477bb6215d8ceff749252e.js"};
-export const starterVerificationInputs = ["/ui/wasm/fixed/ddonirang_tool.manifest.8d4c21bacf512c89213b86c671d7805a8f157bcc8b7d798ecd5f4138cc551199.detjson","/ui/wasm/fixed/ddonirang_tool.fa5f5b6c33e029f40002300dd480e8c6da729d90a665edbcbee1216e6e23fc85.js","/ui/wasm_ddn_wrapper.22506590276108d669b028c4fc11ac4c2706a8b91ef0e5442d68c22990e99235.js"];
+const paths = {"/ui/wasm/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.9e913ba4375e4c97d22bfd6df0f8538296fbf71c9b34d8c545720cb8b87de7ac.js","/ui/wasm/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.03b5df573f4da94298173e7e1ab402d10570d4ecc584a271b5f8f371855782f5.detjson","/ui/wasm/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.7c7aee7a70757d34f40e2fea6f82e0941134441760a627715bbea3ce8947650c.wasm","/ui/wasm/starter/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.9e913ba4375e4c97d22bfd6df0f8538296fbf71c9b34d8c545720cb8b87de7ac.js","/ui/wasm/starter/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.6c3586534fa12284788434b0e06f335fcbfc824adfc687dbf814b16bcbf6147f.detjson","/ui/wasm/starter/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.7c7aee7a70757d34f40e2fea6f82e0941134441760a627715bbea3ce8947650c.wasm","/ui/wasm_ddn_wrapper.js":"/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js","/ui/runtime/wasm_vm_runtime.js":"/ui/runtime/wasm_vm_runtime.106f76259a9a033eaf33e42a89204df6c0f2cf740f52a5b3d57930011d9417ee.js","/ui/runtime/runtime_bridge.js":"/ui/runtime/runtime_bridge.2bebee901866ec0d7f7fbc1acb4fbb5e5551ef5323477bb6215d8ceff749252e.js"};
+export const starterVerificationInputs = ["/ui/wasm/fixed/ddonirang_tool.manifest.10e64ca7decfafae97b2a02bf5a4ad5988785f02e7003069a79fbb7ae9601971.detjson","/ui/wasm/fixed/ddonirang_tool.fa5f5b6c33e029f40002300dd480e8c6da729d90a665edbcbee1216e6e23fc85.js","/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js"];
 const immutablePaths = new Set(Object.values(paths));
 const localOrigin = new URL(import.meta.url).origin;
 const storageName = 'seamgrim-verified-engine-v1';
-export const primaryRuntime = {"bytes":20686595,"path":"/ui/wasm/fixed/ddonirang_tool_bg.e71e5120d35ea798be0fa1611a56b5c74af81efb2f2f942f8990945c6539a5ac.wasm","sha256":"e71e5120d35ea798be0fa1611a56b5c74af81efb2f2f942f8990945c6539a5ac"};
+export const primaryRuntime = {"bytes":20643933,"path":"/ui/wasm/fixed/ddonirang_tool_bg.145d49c78df0539e698857e586d2c6f9c1fdd0cf6a37b2d7cf8ef6791b2e5964.wasm","sha256":"145d49c78df0539e698857e586d2c6f9c1fdd0cf6a37b2d7cf8ef6791b2e5964"};
 const starterStore = 'seamgrim-verified-engine-body-v1';
 const starterSlot = 'primary';
 const starterHint = 'seamgrim.verified-engine-body.v1';
@@ -98,7 +98,7 @@ export function fetchImmutableRuntime(input, options = {}) {
 export function fetchImmutableRuntimeBytes(input, options = {}) {
   return readRuntime(input, options, async response => ({
     response,
-    bytes: response.ok ? await response.arrayBuffer() : null,
+    bytes: response.ok ? await runtimeBytes(response, input) : null,
   }));
 }
 
@@ -137,4 +137,50 @@ export async function storeVerifiedPrimaryRuntime(bytes, onVerified) {
       await cache.put(url, new Response(bytes, {headers: {'Content-Type': 'application/wasm'}}));
     }
   } catch { /* Use the standard HTTP response when storage is unavailable. */ }
+}
+
+// The book and the worker share the verified engine cache, not a second runtime.
+let warming;
+export function warmBookEngine(onBytes) {
+  if (warming) return warming;
+  const url=immutableRuntimeURL('../ui/wasm/ddonirang_tool_bg.wasm');
+  const hash=url?.pathname.match(/\.([a-f0-9]{64})\.wasm$/)?.[1];
+  if (!hash || !globalThis.crypto?.subtle || !globalThis.caches) return Promise.resolve();
+  warming=(async()=>{
+    const cache=await caches.open(storageName).catch(()=>null);
+    if(!cache || await cache.match(url))return;
+    const response=await fetchImmutableRuntime(url);
+    if(!response.ok || !response.body)throw Error('engine download');
+    const reader=response.body.getReader(),parts=[];
+    let count=0;
+    onBytes(0);
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      parts.push(value);count+=value.byteLength;onBytes(count);
+    }
+    const blob=new Blob(parts,{type:'application/wasm'});
+    const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+    if(Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')!==hash)
+      throw Error('engine digest');
+    await cache.put(url,new Response(blob)).catch(()=>{});
+  })().finally(()=>{warming=null});
+  return warming;
+}
+
+// Only a worker fetching an engine reports decoded bytes. The loader still verifies the digest.
+async function runtimeBytes(response,input){
+ if(typeof WorkerGlobalScope==='undefined'||!(globalThis instanceof WorkerGlobalScope)||
+    !new URL(input,import.meta.url).pathname.endsWith('.wasm')||!response.body)
+   return response.arrayBuffer();
+ const reader=response.body.getReader(),chunks=[];
+ let size=0,last=-Infinity;
+ for(;;){
+   const {done,value}=await reader.read();
+   if(done)break;
+   chunks.push(value);size+=value.byteLength;
+   const now=performance.now();
+   if(now-last>=1000){last=now;globalThis.postMessage({kind:'engineDownload',bytes:size,total:20911935});}
+ }
+ return new Blob(chunks).arrayBuffer();
 }

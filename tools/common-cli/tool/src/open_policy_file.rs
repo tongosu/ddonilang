@@ -177,7 +177,7 @@ fn parse_open_policy_json(text: &str, path: &Path) -> Result<OpenPolicy, String>
 
 fn parse_json_string_array(value: &JsonValue, label: &str) -> Result<Vec<String>, String> {
     let Some(array) = value.as_array() else {
-        return Err(format!("open.policy {}는 배열이어야 합니다", label));
+        return Err(format!("open.policy {}{particle} 배열이어야 합니다", label, particle = ddonirang_lang::name_particle(&label, "는")));
     };
     let mut out = Vec::new();
     for item in array {

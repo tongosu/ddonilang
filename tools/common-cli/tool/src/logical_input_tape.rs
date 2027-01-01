@@ -9,6 +9,8 @@ use ddonirang_core::input::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub(crate) mod compact;
+
 pub const LOGICAL_INPUT_PROFILE: &str = "v1-core-v25-logical-alpha2";
 const MAGIC: &[u8] = b"DDN_LOGICAL_INPUT_TAPE_V1\n";
 const DOMAIN: &[u8] = b"ddn.logical_input_tape.v1\0";
@@ -399,6 +401,7 @@ pub struct LogicalInputSession {
     runner: crate::ddn_runtime::DdnRunner,
     world: ddonirang_core::platform::DetNuri,
     settled: BTreeMap<String, bool>,
+    private_cursor: bool,
     frames: Vec<LogicalFrame>,
     // Kept only for successfully committed madi, by the execution producer.
     core_inputs: Vec<ddonirang_core::InputSnapshot>,
@@ -535,8 +538,8 @@ impl LogicalInputSession {
             settled: binding.initial_held.clone(), binding,
             result_emissions:Default::default(),
             result_evidence_required:false,
-            runner: crate::ddn_runtime::DdnRunner::new(program, "매마디").with_bogae_activation(),
-            world, frames: Vec::new(), core_inputs: Vec::new(), receipts: Vec::new(), failure: None, pending_madi: None, handed_off_madi: false,
+            runner: crate::ddn_runtime::DdnRunner::new(program, "매마디").with_bogae_activation().for_single_file_logical_input(),
+            world, private_cursor: false, frames: Vec::new(), core_inputs: Vec::new(), receipts: Vec::new(), failure: None, pending_madi: None, handed_off_madi: false,
             last_bogae_projection: None, last_observation_table: None,
             display_outputs: Vec::new(),
             human_output_history: BTreeMap::new(),
@@ -571,7 +574,7 @@ impl LogicalInputSession {
             }
             Ok(LogicalMadiPoll::Complete(completed)) => {
                 let (output, receipt, core_input) = *completed;
-                let result = self.commit_logical_output(input, None, settled, output, receipt, core_input);
+                let result = self.commit_logical_output(input, None, settled, output, receipt, core_input, false);
                 if let Err(reason) = &result { self.failure = Some(reason.clone()); }
                 result.map(|result| LogicalMadiProgress::Completed { result })
             }
@@ -712,7 +715,7 @@ impl LogicalInputSession {
             || binding.initial_world != crate::runtime_surface::current_state_hash(world.world()) {
             return Err(error("E_LOGICAL_INPUT_BINDING_MISMATCH", "저장 원문 또는 초기 세계 결속이 다릅니다"));
         }
-        Ok(Self {settled:binding.initial_held.clone(),binding,runner:runner.with_bogae_activation(),world,
+        Ok(Self {settled:binding.initial_held.clone(),binding,runner:runner.with_bogae_activation(),world, private_cursor:false,
             result_emissions:Default::default(),
             result_evidence_required:false,
             result_original_start:None,
@@ -746,11 +749,23 @@ impl LogicalInputSession {
     fn step_expected(&mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>)
         -> Result<serde_json::Value, String>
     {
+        self.step_response(input, expected, false)
+    }
+
+    pub(crate) fn step_delta_candidate(&mut self, input: &LogicalSnapshot)
+        -> Result<serde_json::Value, String>
+    {
+        self.step_response(input, None, true)
+    }
+
+    fn step_response(&mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>, delta: bool)
+        -> Result<serde_json::Value, String>
+    {
         if self.failure.is_some() {
             return Err(error("E_LOGICAL_INPUT_SESSION_ABORTED", "중단된 실행은 다시 시작해야 합니다"));
         }
         self.require_madi_boundary()?;
-        let result = self.prepare_and_commit(input, expected);
+        let result = self.prepare_and_commit(input, expected, delta);
         if let Err(reason) = &result {
             self.failure = Some(reason.clone());
         }
@@ -758,17 +773,19 @@ impl LogicalInputSession {
     }
 
     fn prepare_and_commit(
-        &mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>,
+        &mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>, delta: bool,
     ) -> Result<serde_json::Value, String> {
         let settled = self.validate_madi_input(input)?;
         let (output, receipt, core_input) = self.runner.run_update_logical_retaining_input(
             self.world.world(), &self.binding, input, &HashMap::new(), Some(&self.settled),
         )?;
-        self.commit_logical_output(input, expected, settled, output, receipt, core_input)
+        self.commit_logical_output(input, expected, settled, output, receipt, core_input, delta)
     }
 
     fn validate_madi_input(&self, input: &LogicalSnapshot) -> Result<BTreeMap<String, bool>, String> {
-        if input.madi != self.frames.len() as u64 {
+        let expected = if self.private_cursor { self.result_emissions.next_madi() }
+            else { self.frames.len() as u64 };
+        if input.madi != expected {
             return Err(error(
                 "E_LOGICAL_INPUT_ORDER",
                 "마디가 처음부터 연속되어야 합니다",
@@ -803,7 +820,7 @@ impl LogicalInputSession {
 
     fn commit_logical_output(
         &mut self, input: &LogicalSnapshot, expected: Option<&LogicalFrame>, settled: BTreeMap<String, bool>,
-        output: crate::ddn_runtime::DdnRunOutput, receipt: serde_json::Value, core_input: ddonirang_core::InputSnapshot,
+        output: crate::ddn_runtime::DdnRunOutput, receipt: serde_json::Value, core_input: ddonirang_core::InputSnapshot, delta: bool,
     ) -> Result<serde_json::Value, String> {
         use ddonirang_core::VecSignalSink;
         self.world.world().validate_typed_resource_patch(&output.patch)
@@ -831,13 +848,18 @@ impl LogicalInputSession {
         // 세계 해시에는 넣지 않으며 CLI/WASM이 같은 원문에서 다시 만든다.
         let run_id = format!("logical:{}", self.binding.source_revision);
         let observations = crate::deterministic_debug::public_observation_events_json(&output.public_observations)?;
-        let observation_frame=serde_json::json!({"committed_madi":input.madi,"state_hash":frame.accepted_world_digest,
-            "input_snapshot":input,"public_observations":observations});
-        let trace = crate::deterministic_debug::build_public_observation_trace(&serde_json::json!({
+        let mut observation_frame=serde_json::json!({"committed_madi":input.madi,"state_hash":frame.accepted_world_digest,
+            "input_snapshot":input});
+        // These rows already are JSON. Move the candidate into the trace
+        // request and recover it only after validation, before publication.
+        observation_frame["public_observations"] = serde_json::Value::Array(observations);
+        let mut trace_input = serde_json::json!({
             "run_id":run_id,"source_identity":self.binding.source_revision,
             "revision_identity":self.binding.source_revision,"run_status":"completed",
-            "frames":[observation_frame]
-        }))?;
+        });
+        trace_input["frames"] = serde_json::Value::Array(vec![observation_frame]);
+        let trace = crate::deterministic_debug::build_public_observation_trace(&trace_input)?;
+        let observation_frame = trace_input["frames"][0].take();
         let table = crate::deterministic_debug::build_public_observation_table_projection(&trace["trace"], &run_id)?;
         let mut bogae_projection=output.bogae_projection;
         if let Some(projection)=bogae_projection.as_mut().filter(|projection|projection["schema"]=="ddn.bogae_projection.v2") {
@@ -846,21 +868,58 @@ impl LogicalInputSession {
         }
         let mut result = serde_json::json!({
             "frame": frame, "input_receipt": receipt,
-            "resources": crate::runtime_surface::serialize_world_resources(candidate.world()),
+
             "reaction_support": self.runner.public_provider_source_ingress_count() > 0,
             "state_hash":frame.accepted_world_digest,
             "public_observation_table_projection":table,
         });
+        if !delta {
+            result["resources"] = crate::runtime_surface::serialize_world_resources(candidate.world());
+        }
         crate::bogae_projection::attach(&mut result, bogae_projection.as_ref());
         self.result_emissions.commit_madi(pending_outputs)?;
         crate::output_display::record_rational_overrides(
             &mut self.human_output_history, &output.display_outputs, &output.rational_outputs, true, |_| None,
         );
+        let prior_count = self.display_outputs.len();
+        let added_count = output.display_outputs.len();
         self.display_outputs.extend(output.display_outputs);
-        crate::output_display::retain_current(&mut self.display_outputs, &result["resources"]);
+        if delta {
+            crate::output_display::retain_current_in_world(&mut self.display_outputs, candidate.world());
+        } else {
+            crate::output_display::retain_current(&mut self.display_outputs, &result["resources"]);
+        }
         crate::output_display::retain_rational_overrides(&mut self.human_output_history, &self.display_outputs);
-        crate::output_display::attach(&mut result, &self.display_outputs);
-        self.attach_human_output_history(&mut result);
+        if delta {
+            result["schema"] = serde_json::json!("ddn.logical-step-delta.candidate.v1");
+            result["committed_madi"] = serde_json::json!(input.madi);
+            if input.madi == 0 {
+                result["first_rng_base_seed"] = serde_json::json!(
+                    crate::input_receipt::exact_u64_text(self.binding.initial_rng));
+            }
+            if prior_count != 0 && self.display_outputs.len() != prior_count + added_count {
+                result["output_replacement"] = serde_json::json!(&self.display_outputs);
+            }
+            let rows: Vec<_> = self.display_outputs.iter()
+                .filter(|row| row.madi == input.madi).cloned().collect();
+            if !rows.is_empty() {
+                let texts: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+                result["output_display"] = serde_json::json!({
+                    "schema": "ddn.output-display.v1", "rounding": "roundTiesToEven",
+                    "fraction_digits": 6, "world_hash_participation": false,
+                    "world_state_hash": frame.accepted_world_digest,
+                    "texts": texts, "rows": rows,
+                });
+                let history = crate::output_display::human_history_json(
+                    &frame.accepted_world_digest, &rows, &self.human_output_history);
+                if history["rows"].as_array().is_some_and(|list| !list.is_empty()) {
+                    result["human_output_display"] = history;
+                }
+            }
+        } else {
+            crate::output_display::attach(&mut result, &self.display_outputs);
+            self.attach_human_output_history(&mut result);
+        }
         crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_projection);
         self.last_bogae_projection = bogae_projection;
         crate::unit_wire::clear_retained_json_option(&mut self.last_observation_table);

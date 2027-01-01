@@ -6,6 +6,7 @@ import {bindObservation,markObservation,nearestObservation} from './bogae/observ
 import {renderAuthoredBogae} from './authored_bogae_renderer.js';
 import {createRuntimeBridgeV1} from '../runtime/runtime_bridge.js';
 import {playPage,bookSettings,showError,bookOutputTexts} from './book_play.mjs';
+import {sourceControls} from './drop_play.mjs';
 import {매김검사,값넣} from './book_controls.mjs';
 
 function element(name,text){
@@ -42,7 +43,7 @@ function bookNotice(steps,index,word,details){
  return [...messages,...details].filter(Boolean).join(' ');
 }
 
-async function calculate(source){
+async function calculate(source,detail=false){
  const {count=1,profile}=bookSettings(source);
  if(!Number.isSafeInteger(count)||count<1||count>128)throw Error('count');
  const bridge=createRuntimeBridgeV1();
@@ -76,6 +77,8 @@ async function calculate(source){
      .map(row=>row.cells.map((cell,j)=>({name:table.columns[j].label,value:cell.value_text}))));
    const text=bookOutputTexts(result,result.tick_id);
    steps.push({hash:result.state_hash,text:text.join('\n'),observations,worldNames,
+     receipt:result.input_receipt?.input_snapshot_sha256,
+     ...(detail?{input:result.input_receipt?.input_snapshot?.input}:{}),
      cancelled:result.cancelled_output_texts ? {state_hash:result.state_hash,tick_id:result.tick_id,
        cancelled_output_texts:result.cancelled_output_texts} : null,
      partial:partialBookData(result,display,tableSupply)||partialObservationData(tables),
@@ -115,9 +118,9 @@ export async function displayBook(book,host,word){
   const japanese=bookSettings(page.글).profile==='v1-core-v25-ja-base-r1';
   const japanesePlay=japanese
     && /(?:^|[^\p{L}\p{N}_])キーが押されている(?![\p{L}\p{N}_])/u.test(tokens);
-  const logical=japanese
+  const logical=!!sourceControls(page.글)|| (japanese
     ? /(?:^|[^\p{L}\p{N}_])押したキー(?![\p{L}\p{N}_])/u.test(tokens)
-    : /(?:^|[^\p{L}\p{N}_])누른키들(?![\p{L}\p{N}_])/u.test(tokens);
+    : /(?:^|[^\p{L}\p{N}_])누른키들(?![\p{L}\p{N}_])/u.test(tokens));
   if(/눌렸나/u.test(visible)||japanesePlay||logical){
     playPage(page,article,word,logical,bookProject(page.글));
     continue;
@@ -152,7 +155,16 @@ export async function displayBook(book,host,word){
   slider.setAttribute('aria-label',word.mirror+' · '+word.step);
   const run=element('button',word.rerun);
   run.disabled=true;
+  const details=element('details'), report=element('pre');
+  const words={ko:['자세히','다시 확인 중…','같은 실행을 확인하지 못했어요.','관찰값 없음','입력 없음'],
+    en:['Details','Checking…','Replay did not match.','No observations','No input'],
+    ja:['詳しく','確認中…','同じ実行を確認できません。','観察値なし','入力なし']}[document.documentElement.lang]??['Details','Checking…','Replay did not match.','No observations','No input'];
+  details.append(element('summary',words[0]),report);
+  report.setAttribute('role','status');
+  report.style.whiteSpace='pre-wrap';report.style.overflowWrap='anywhere';
+  let detailToken=0,refreshDetails=()=>{};
   const render=async()=>{
+    ++detailToken;details.open=false;report.textContent='';refreshDetails=()=>{};
     const mine=++token,held=document.activeElement===run;
     run.disabled=true;result.textContent=word.busy;slider.hidden=true;
     showCancelledOutput(result,null);
@@ -164,10 +176,39 @@ export async function displayBook(book,host,word){
       if(mine!==token)return;
       showWorldNames(names,steps[0]?.worldNames??'');
       baseline??=steps;
+      delete run.dataset.pending;
+      run.style.fontWeight='';
       slider.max=String(steps.length);slider.value=slider.max;
       mirror.hidden=slider.hidden=steps.length<2;
+      details.hidden=!!bookProject(source);
+      let verified=null;
+      refreshDetails=()=>{
+        if(!details.open||!verified)return;
+        const i=Number(slider.value)-1,step=verified[i];
+        const input=step.input;
+        report.textContent=[word.step+' '+(i+1),
+          ...(!input||(!input.keys_pressed&&!input.last_key_name)?[words[4]]:[String(input.last_key_name||input.keys_pressed)]),
+          ...(step.observations.length?step.observations.flat().map(v=>v.name+' : '+v.value):[words[3]]),
+          step.text].filter(Boolean).join('\n');
+      };
+      details.ontoggle=async()=>{
+        const request=++detailToken;
+        if(!details.open){report.textContent='';verified=null;return}
+        report.textContent=words[1];
+        try{
+          const replay=await calculate(source,true);
+          if(request!==detailToken||mine!==token||!details.isConnected||!details.open)return;
+          if(replay.length!==steps.length||replay.some((v,i)=>v.hash!==steps[i].hash||
+             !v.receipt||v.receipt!==steps[i].receipt||v.text!==steps[i].text))throw Error('mismatch');
+          verified=replay;refreshDetails();
+        }catch{if(request===detailToken&&mine===token&&details.open)report.textContent=words[2]}
+      };
+      let picked = null;
       slider.oninput=()=>{
+        const selected = picked;
+        picked = null;
         const i=Number(slider.value)-1;
+        refreshDetails();
         showCancelledOutput(result,steps[i].cancelled,document.documentElement.lang);
         const projection=steps[i].projection;
         const view=projection?.candidates?.[0]?.artifact?.view;
@@ -183,7 +224,9 @@ export async function displayBook(book,host,word){
             return bounds&&Number.isFinite(Number(value))&&
               (Number(value)<Number(bounds[0])||Number(value)>Number(bounds[1]));
           })))messages.push(word.outsideView);
-        const summary=bookNotice(steps,i,word,messages);
+        const alerts=steps.slice(0,i+1).flatMap(step=>step.alerts);
+        const summary=[bookNotice(steps,i,word,messages),...alerts].filter(Boolean).join('\n');
+        notice.style.whiteSpace='pre-line';
         if(notice.textContent!==summary)notice.textContent=summary;
         notice.hidden=!summary;
         clearPlotLinks(graph);
@@ -196,14 +239,22 @@ export async function displayBook(book,host,word){
           drawScene(graph,projection,view);
         }else if(view?.kind==='result_table')graph.hidden=true;
         else draw=key=>plot(graph,source===page.글?[steps]:[baseline,steps],i,key);
-        const rows=renderTables(table,steps,i);
-        if(draw)linkPlot(graph,rows,draw);
+        const rows=renderTables(table,steps,i,source!==page.글?baseline:null);
+        linkPlot(graph,rows,draw,i,selected,(step,key)=>{
+          picked = key;
+          slider.value = String(step+1);
+          slider.oninput();
+        },steps.length);
         choice.refresh();
+        if(source!==page.글&&table.childElementCount){
+          const comparison=table.closest('details');
+          if(comparison)comparison.open=true;
+        }
         result.textContent=steps.slice(0,i+1).map((step,index)=>{
           const previous=baseline[index]?.text;
           const separator=previous?.includes('\n')||step.text.includes('\n')?' →\n':' → ';
-          const before=source!==page.글&&previous!==undefined?previous+separator:'';
-          return [word.step+' '+(index+1),...step.alerts,before+step.text].join('\n');
+          const before=source!==page.글&&previous&&step.text?previous+separator:'';
+          return [word.step+' '+(index+1),before+step.text].join('\n');
         }).join('\n');
       };
       slider.oninput();
@@ -227,14 +278,20 @@ export async function displayBook(book,host,word){
     const label=element('label',m.이름+' '),input=element('input'),shown=element('output',m.값);
     Object.assign(input,{type:'range',min:m.밑,max:m.위,step:m.간격,value:m.값});
     input.setAttribute('aria-label',m.이름);
-    input.oninput=()=>{values[i]=input.value;shown.textContent=input.value};
+    input.oninput=()=>{
+      values[i]=input.value;shown.textContent=input.value;
+      run.dataset.pending='true';
+      run.style.fontWeight='bold';
+    };
     label.append(shown,input);article.append(label);
   }
-  const mirror=element('label',word.mirror);
-  mirror.className='book-mirror';
-  mirror.append(slider);
+  const mirror=element('div'),label=element('label',word.mirror);
+  label.className='book-mirror';
+  label.append(slider);
+  mirror.append(label,details);
   result.before(choice.root);
   article.append(mirror);
+  details.hidden=true;
   mirror.hidden=true;
   if(marks.length){run.onclick=render;article.append(run)}
   await render();
@@ -305,24 +362,28 @@ function clearPlotLinks(graph){
  graph.onclick=graph.onkeydown=null;
  graph.removeAttribute('tabindex');
 }
-function linkPlot(graph,rows,draw){
- const points=draw();
- if(!points)return;
- const keys=[...new Set(points.map(p=>p.key))].filter(key=>rows.has(key));
- if(!keys.length)return;
- let current,clear;
- const select=key=>{
-   const row=rows.get(key);
-   if(!row||!keys.includes(key))return;
-   clear?.();current=key;clear=markObservation(row);
+function linkPlot(graph,rows,draw,index,selected,move,count){
+ const points=draw?.(selected)??[];
+ const byKey=new Map(points.map(p=>[p.key,p.step]));
+ const keys=[...byKey.keys()];
+ const selectedRow=rows.get(selected);
+ for(const [key,{row,step}] of rows){
+   bindObservation(row,()=>move(step,key));
+   if(step===index)markObservation(row);
+ }
+ if(selectedRow){
+   const row=selectedRow.row;
    const detail=row.closest('details');
    if(detail)detail.open=true;
-   draw(key);
+   row.focus?.({preventScroll:true});
    row.scrollIntoView?.({block:'nearest'});
- };
- for(const key of keys)bindObservation(rows.get(key),()=>select(key));
+ }
+ if(graph.hidden||(!keys.length&&count<2))return;
  graph.tabIndex=0;
- graph.onclick=event=>{
+ const select=key=>{
+   if(byKey.has(key))move(byKey.get(key),key);
+ };
+ if(keys.length)graph.onclick=event=>{
    const r=graph.getBoundingClientRect();
    if(!r.width||!r.height)return;
    const key=nearestObservation(points,(event.clientX-r.left)*graph.width/r.width,
@@ -334,11 +395,16 @@ function linkPlot(graph,rows,draw){
    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-1,ArrowDown:1}[event.key];
    if(!step&&!['Enter',' '].includes(event.key))return;
    event.preventDefault();
-   const i=keys.indexOf(current);
+   if(!keys.length){
+     move(Math.min(count-1,Math.max(0,index+(step??0))),null);
+     return;
+   }
+   const current=keys.indexOf(selected);
+   const i=current<0 ? keys.findLastIndex(key=>byKey.get(key)<=index) : current;
    select(keys[Math.min(keys.length-1,Math.max(0,i+(step??0)))]);
  };
 }
-function renderTables(host,steps,index){
+function renderTables(host,steps,index,baseline=null){
  const targets=new Map();
  host.replaceChildren();
  for(const rows of groupRows(steps,index).values()){
@@ -348,16 +414,46 @@ function renderTables(host,steps,index){
    const body=table.createTBody();
    for(const {cells,step} of rows){
      const row=body.insertRow();
-     targets.set(cells,row);
+     targets.set(cells,{row,step});
      if(steps.length>1&&step===index){
        row.setAttribute('aria-current','step');
        row.style.fontWeight='bold';
      }
-     for(const cell of cells)row.append(element('td',observationLabel(cell.value)));
+     const earlier=baseline?.[step]?.observations;
+     const old=earlier?.[steps[step].observations.indexOf(cells)];
+     const comparable=old?.length===cells.length&&cells.every((cell,j)=>old[j].name===cell.name);
+     cells.forEach((cell,j)=>{
+       const value=observationLabel(cell.value);
+       const previous=comparable?observationLabel(old[j].value):value;
+       row.append(element('td',previous===value?value:previous+' → '+value));
+     });
    }
    host.append(table);
  }
  return targets;
+}
+// Translate only the generated axis captions in the drawing copy, not the source or the sealed artifact.
+function displayAxisText(projection,view,lang){
+ if(!['scatter','timeline'].includes(view.form)||!['en','ja'].includes(lang))return projection;
+ const words=lang==='en'
+   ? ['X','Y','first column','last column','no unit','no samples','exact range in table','Approx. · exact values in table']
+   : ['横','縦','表の最初の列','表の最後の列','単位なし','標本なし','正確な範囲は表','概算・正確な値は表'];
+ const captions=view.elements.filter(el=>el.kind==='text');
+ if(captions.length!==5||captions[4].content!=='화면 근사 / 정확값은 표')return projection;
+ const translated=captions.map((el,i)=>{
+   if(i===4)return words[7];
+   const axis=i<2?'가로':'세로';
+   const title=words[i<2?0:1];
+   if(!el.content.startsWith(axis+': ')&&!el.content.startsWith(axis+' ≈ '))return null;
+   const body=el.content.slice(axis.length);
+   if(i%2)return title+body.replace(': 현재 표본 없음',': '+words[5]).replace(': 정확한 범위는 표',': '+words[6]);
+   return title+body.replace(/^: 표의 (첫|끝) 열(?= \[|$)/u,(_,side)=>': '+words[side==='첫'?2:3])
+     .replace(/\[단위 미표기\]$/u,'['+words[4]+']');
+ });
+ if(translated.includes(null))return projection;
+ const elements=view.elements.map(el=>el.kind==='text'?{...el,content:translated[captions.indexOf(el)]}:el);
+ return {...projection,candidates:projection.candidates.map(c=>c.artifact?.view===view
+   ? {...c,artifact:{...c.artifact,view:{...view,elements}}}:c)};
 }
 function drawScene(canvas,projection,view){
  const ctx=canvas.getContext('2d');
@@ -368,7 +464,8 @@ function drawScene(canvas,projection,view){
    &&elements[0]?.kind==='text'&&elements[1]?.kind==='polygon'
    &&elements.length>=5&&(elements.length-2)%3===0
    &&elements.slice(2).every((item,i)=>item.kind===(i%3===0?'polygon':'text'));
- const rendered=renderAuthoredBogae(ctx,canvas.width,canvas.height,{bogae_projection:projection},{
+ const display=displayAxisText(projection,view,document.documentElement.lang.split('-')[0]);
+ const rendered=renderAuthoredBogae(ctx,canvas.width,canvas.height,{bogae_projection:display},{
    overlayStyle:{color:ink},compactXY:centeredBars
  });
  // A single position marker can be much smaller than a screen pixel.
@@ -434,7 +531,7 @@ function plot(canvas,runs,index,selectedKey){
  const y=n=>170-(n-lo)*140/(hi-lo||1);
  ctx.fillStyle=ink;
  ctx.fillText(loText,4,175);if(hi!==lo)ctx.fillText(hiText,4,30);
- ctx.fillText(first[0].name,42,216);
+ ctx.fillText(first[0].name,left-6,216,canvas.width-left);
   const xLabels=rows.map(row=>observationLabel(row.cells[0].value));
  const main=visible[0]??series[0],most=(canvas.width-8-left)/2;
  const mark=(i,shift)=>{
@@ -444,7 +541,26 @@ function plot(canvas,runs,index,selectedKey){
  const middle=wide=>wide/2,widest=Math.max(...xLabels.map(text=>ctx.measureText(text).width));
  // The end marks move inward to stay on the canvas, so they need half a width more.
  if(!placed&&Math.max(widest+8,widest*1.5)*(rows.length-1)<=503-left)rows.forEach((_,i)=>mark(i,middle));
- else{mark(0,()=>0);mark(rows.length-1,()=>10)}
+ else if(!placed){mark(0,()=>0);mark(rows.length-1,()=>10)}
+ else{
+   // Include the actual ends of the previous dotted line, even after a shorter run.
+   const ticks=new Map();
+   for(const s of series)s.places.forEach((place,i)=>{
+     if(!ticks.has(place))ticks.set(place,{at:x(s,i),text:observationLabel(s.cells[i][0].value)});
+   });
+   const ordered=[...ticks.values()].sort((a,b)=>a.at-b.at);
+   const labels=ordered.map(({text,at})=>{
+     const width=Math.min(most,ctx.measureText(text).width);
+     return {text,width,start:Math.max(4,Math.min(at-width/2,canvas.width-4-width))};
+   });
+   const last=labels.at(-1);
+   let end=-Infinity;
+   for(const label of labels){
+     if(label!==last&&end>=0&&(label.start<end+8||label.start+label.width+8>last.start))continue;
+     ctx.fillText(label.text,label.start,193,most);
+     end=label.start+label.width;
+   }
+ }
  const links=[];
  for(const s of series){
    ctx.beginPath();ctx.setLineDash(s.previous?[6,4]:[2,3]);
@@ -455,14 +571,15 @@ function plot(canvas,runs,index,selectedKey){
    // Each observation stays visible, even when several share a pixel.
    s.points.forEach((n,i)=>{
      ctx.beginPath();ctx.arc(x(s,i),y(n),radius,0,Math.PI*2);ctx.fill();
-     if(!s.previous&&i<=index)links.push({key:s.cells[i],x:x(s,i),y:y(n)});
+     if(!s.previous)links.push({key:s.cells[i],step:rows[i].step,x:x(s,i),y:y(n)});
    });
    if(!s.previous&&index>=0){
      ctx.beginPath();ctx.fillStyle=s.color;ctx.arc(x(s,index),y(s.points[index]),7,0,Math.PI*2);ctx.fill();
    }
  }
  ctx.setLineDash([]);
- for(const point of links)if(point.key===selectedKey){
+ const chosen=links.some(point=>point.key===selectedKey)?selectedKey:rows[index]?.cells;
+ for(const point of links)if(point.key===chosen){
    ctx.beginPath();ctx.strokeStyle=ink;ctx.lineWidth=2;
    ctx.arc(point.x,point.y,10,0,2*Math.PI);ctx.stroke();
  }

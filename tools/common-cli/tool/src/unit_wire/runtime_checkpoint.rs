@@ -86,7 +86,8 @@ pub(crate) fn parse_input(payload:Option<&JsonValue>)->Result<RestoredInputState
     let payload=payload.ok_or("E_INPUT_RECORD_LEGACY_UNSUPPORTED: 입력 기록이 없어 정확한 dt를 확인할 수 없습니다")?;
     let object=payload.as_object().ok_or("E_WASM_STATE_INPUT_INVALID: state.input은 object여야 합니다")?;
     let u=|key:&str|object.get(key).map(|v|uint(v).ok_or_else(||format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}"))).transpose();
-    let missing=|key:&str|format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}가 없어 처리한 입력을 복원할 수 없습니다");
+    let missing=|key:&str|format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}{particle} 없어 처리한 입력을 복원할 수 없습니다",
+        particle = ddonirang_lang::name_particle(&key, "가"));
     let i=|key:&str|object.get(key).ok_or_else(||missing(key))
         .and_then(|v|int(v).ok_or_else(||format!("E_WASM_STATE_INPUT_INVALID: state.input.{key}")));
     let last_key_name=match object.get("last_key_name"){

@@ -205,6 +205,47 @@ impl ModelSourceSession {
     }
 
     #[test]
+    fn model_examples_resume_at_each_solver_step_without_publishing_a_partial_state() {
+        let spring = include_str!("../../tests/fixtures/model_time_r1/용수철_시간_선언_v25.또니")
+            .replace("끝=4@s", "끝=0.25@s");
+        for source in [
+            include_str!("../../tests/fixtures/model_time_r1/떨어지는물체.또니"),
+            include_str!("../../tests/fixtures/model_time_r1/식는물.또니"),
+            spring.as_str(),
+        ] {
+            let start = || {
+                ModelSourceSession::prepare(source, "model.ddn", SupportedSourceProfile::V1CoreV25)
+                    .unwrap()
+            };
+            let mut whole = start();
+            whole.step().unwrap();
+
+            let limits = StandardResourceLimitsV1 {
+                slice_solver_evaluations: 4,
+                ..StandardResourceLimitsV1::CANDIDATE
+            };
+            let mut running = start();
+            let parent = running.state().clone();
+            running.begin_execution(Some(limits));
+            let mut pauses = 0;
+            while !running.poll().unwrap() {
+                pauses += 1;
+                assert!(pauses <= 16);
+                assert_eq!(running.state(), &parent);
+                let (packet, seal) = running.hand_off().unwrap();
+                let mut next = start();
+                next.accept_handoff_with_limits(&packet, &seal, limits).unwrap();
+                assert_eq!(next.state(), &parent);
+                running = next;
+            }
+            assert!(pauses > 0);
+            assert_eq!(running.state(), whole.state());
+            assert!(running.step().unwrap_err().contains("E_MODEL_ONESHOT_COMPLETED"));
+            assert_eq!(running.state(), whole.state());
+        }
+    }
+
+    #[test]
     fn protected_model_packet_reopens_fresh_owner_at_every_solver_pause() {
         let source=include_str!("../../tests/fixtures/model_time_r1/용수철_시간_선언_v25.또니")
             .replace("끝=4@s","끝=0.25@s")

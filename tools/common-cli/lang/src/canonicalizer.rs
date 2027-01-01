@@ -836,7 +836,8 @@ fn lint_redundant_top_level_chaebi_reassign(
                         code: "W_CHAEBI_REDUNDANT_TOP_REASSIGN",
                         span: target.span,
                         message: format!(
-                            "`채비 {{}}`에서 이미 준비한 `{name}`를 같은 최상위에서 다시 대입했습니다. 중복 준비가 아니면 일반 대입만 남기세요."
+                            "`채비 {{}}`에서 이미 준비한 `{name}`{particle} 같은 최상위에서 다시 대입했습니다. 중복 준비가 아니면 일반 대입만 남기세요.",
+                            particle = crate::name_particle(&name, "를")
                         ),
                     });
                 }
@@ -1412,8 +1413,10 @@ fn canonicalize_ident(
             code: entry.code,
             span,
             message: format!(
-                "TERM-LINT-01: 레거시 용어 '{}'는 '{}'를 권장합니다",
-                entry.input, entry.canonical
+                "TERM-LINT-01: 레거시 용어 '{}'{particle_2} '{}'{particle} 권장합니다",
+                entry.input, entry.canonical,
+                particle_2 = crate::name_particle(&entry.input, "는"),
+                particle = crate::name_particle(&entry.canonical, "를")
             ),
         });
     }

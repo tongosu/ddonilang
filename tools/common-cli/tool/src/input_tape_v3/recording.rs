@@ -185,6 +185,35 @@ impl RecordingControllerV1 {
         }
         Ok(())
     }
+    // An exclusive direct call cannot interleave an accepted step between
+    // preparation and publication. Detached Native candidates still recheck.
+    pub(super) fn finish_exclusive_logical_json(&mut self, session: &mut logical::LogicalInputSession)
+        -> Result<String, String> {
+        #[derive(Serialize)]
+        struct Output<'a> {
+            summary: &'a serde_json::Value,
+            tape_bytes: &'a [u8],
+        }
+        let serialize = |bytes: &[u8], summary: &serde_json::Value| {
+            serde_json::to_string(&Output { summary, tape_bytes: bytes }).map_err(|e| e.to_string())
+        };
+        session.require_madi_boundary()?;
+        self.check_owner(session)?;
+        if let RecordingStateV1::Finished { bytes, summary, proof, .. } = &self.state {
+            if !self.generation.matches(&proof.generation) {
+                return Err(error("종료 증거 세대 불일치"));
+            }
+            return serialize(bytes, summary);
+        }
+        let candidate = self.prepare_direct_finish(session)?;
+        let output = serialize(&candidate.bytes, &candidate.summary)?;
+        self.state = RecordingStateV1::Finished {
+            bytes: candidate.bytes, summary: candidate.summary,
+            proof: candidate.proof, notice: candidate.notice,
+        };
+        Ok(output)
+    }
+
     pub(super) fn finished(&self)->Result<(Vec<u8>,serde_json::Value),String> {
         match &self.state {
             RecordingStateV1::Finished{bytes,summary,proof,..}=>{

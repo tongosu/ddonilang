@@ -1,6 +1,9 @@
 import { mountCoursePlay } from './course_play_panel.mjs';
 import { createRuntimeBridgeV1 } from '../runtime/runtime_bridge.js';
 import { LogicalActionInput } from '../runtime/logical_action_input.js';
+import { PlayClock, timedInput, trial, padWorldPoint, worldRawAt } from '../runtime/play_clock.mjs';
+import { dropView, paintDrop, dropExperiment } from './drop_play.mjs';
+const TimedInput = timedInput(LogicalActionInput);
 import { checkSpace3WorldSave, hasReadOnlySpace3Projection } from '../runtime/wasm_vm_runtime.js';
 import { createNativeLogicalFinishBarrier,recoverNativeLogicalFinish } from '../runtime/native_recording_finish.js';
 import { nativeSourceAvailable,nativeSourceRequest,sourceStorageErrorMessage } from '../runtime/native_source_transport.js';
@@ -19,15 +22,15 @@ export function committedLogicalSpace2d(value) {
 
 // Explicit, run-local Alpha2 contract intake. No source sniffing, project
 // metadata defaults, new persisted schema, or Alpha1 execution replacement.
-export function installLogicalInputPanel({ parent, readSource, readAuthoredProject = () => null, prepareEditorSource = null, readEditorSourceKey = null, prepareNativeNewRun = async () => null, prepareNativeNewRecord = null, onNativeCheckpoint = () => {}, openExample, onStateChange = () => {}, playbackControls = [], inputRegion = null, viewControls = [], onPresentation = null, valueControlsParent = null, coursePlay = null }) {
+export function installLogicalInputPanel({ parent, readSource, readAuthoredProject = () => null, prepareEditorSource = null, readEditorSourceKey = null, prepareNativeNewRun = async () => null, prepareNativeNewRecord = null, onNativeCheckpoint = () => {}, openExample, onStateChange = () => {}, playbackControls = [], inputRegion = null, viewControls = [], onPresentation = null, valueControlsParent = null, coursePlay = null, playTiming = {} }) {
   const panel = document.createElement('details');
   panel.id = 'logical-input-panel';
   panel.style.cssText = 'margin:12px;padding:12px;border:1px solid #888;border-radius:8px';
   panel.innerHTML = `<summary>입력 기록</summary>
     <div data-field="region" tabindex="0" aria-label="논리 행동 입력 영역">
       <button data-action="start">현재 원문으로 새로 시작</button>
-      <button data-action="step">한 마디</button>
-      <button data-action="play">60마디/초 재생</button>
+      <button data-action="step">입력 한 걸음</button>
+      <button data-action="play">계속 흐르기</button>
       <button data-action="pause">일시정지</button>
       <button data-action="seal">기록 마치기·저장</button>
       <button data-action="stop">실행 닫기</button>
@@ -43,20 +46,20 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     <p data-field="feedback" role="status"></p>
     <div data-field="value-controls" hidden></div>
     <details data-field="advanced"><summary>고급 설정</summary>
-      <p>입력 계약·키 배치·실행 증거를 확인하거나 바꿉니다. 변경하면 현재 실행을 닫습니다.
-      통합 V3 후보로 저장합니다. 기록 마치기는 성공한 마디까지만 정상 기록으로 남깁니다. 별도 중단은 미완 기록이며 정상 재생은 할 수 없습니다. 옛 형식의 자동 변환과 글자 입력은 지원하지 않습니다.</p>
+      <p>입력 방식, 키 배치, 실행 기록을 확인하거나 바꿀 수 있습니다. 바꾸면 현재 실행이 끝납니다.
+      기록은 시험용 V3 형식으로 저장합니다. 마치고 저장하면 성공한 마디까지만 남습니다. 중단한 기록은 끝까지 재생할 수 없습니다. 옛 형식 자동 변환과 글자 입력은 지원하지 않습니다.</p>
       <button data-action="stop-recording">미완 기록으로 중단·저장</button>
       <button data-action="verify-receipt" hidden>저장한 완료 기록 재현 확인</button>
       <button data-action="recover-finish" hidden>마치기 중단 확인·복구</button>
       <button data-action="new-record" hidden>저장한 시점에서 새 기록</button>
       <label>미리 정한 입력 요청으로 기록 <input data-field="finite-request" type="file" accept=".json,application/json"></label>
-      <p>현재 원문·입력 계약에 맞는 요청 JSON의 모든 마디를 실행해 정상 V3 기록을 저장합니다. 실시간 중단 기록을 완료로 바꾸는 기능은 아닙니다.</p>
+      <p>현재 글과 입력 방식에 맞는 JSON 파일의 모든 마디를 실행해 V3 기록을 저장합니다. 중단한 기록을 완료로 바꾸지는 않습니다.</p>
       <button data-action="open-tetris" ${typeof openExample==='function'?'':'hidden'}>새 테트리스 작업</button>
-      <button data-action="tetris-contract">테트리스 입력 계약</button>
-      <button data-action="bind-source">현재 원문에 다시 결속</button>
-      <p data-field="contract-summary" style="overflow-wrap:anywhere">입력 계약을 선택하지 않았습니다.</p>
-      <details data-field="contract-editor"><summary>입력 계약 편집</summary>
-        <label>입력 계약(JSON) <textarea data-field="binding" rows="4"></textarea></label>
+      <button data-action="tetris-contract">테트리스 입력 방식</button>
+      <button data-action="bind-source">현재 글에 입력 다시 연결</button>
+      <p data-field="contract-summary" style="overflow-wrap:anywhere">입력 방식을 선택하지 않았습니다.</p>
+      <details data-field="contract-editor"><summary>입력 방식 편집</summary>
+        <label>입력 방식(JSON) <textarea data-field="binding" rows="4"></textarea></label>
         <label>키 배치(action_map.v1) <textarea data-field="actions" rows="4"></textarea></label>
         <label>한 마디 사건 용량 <input data-field="capacity" type="number" min="1" step="1"></label>
       </details>
@@ -77,7 +80,46 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
   let host = null, session = null, source = '', bindingJson = '', actionsJson = '', capacityText = '';
   let timer = null, running = false, busy = false, settling = false, generation = 0, inFlightPump = null;
   let boundSource = null;
-  let boundStandaloneContext = null;
+  let boundStandaloneContext = null, dropTrial = false, dropFinished = false, experiment = false;
+  let startingDrop = null, sourceTrial = false;
+  // On narrow screens the preview is not focusable until the first frame.
+  // Only the active trial and its own controls may receive these first arrows.
+  function firstArrow(event) {
+    if (!sourceTrial || dropFinished || (!startingDrop && !running) ||
+        event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        !['ArrowLeft','ArrowUp','ArrowDown','ArrowRight'].includes(event.key) ||
+        document.querySelector('dialog[open]')) return;
+    const body = event.target === document.body;
+    // Focus can move from the run control to the admitted preview during startup.
+    const target=event.target;
+    const admitted=target===inputRegion || playbackControls.includes(target) || viewControls.includes(target);
+    if (!body && !(startingDrop && admitted)) return;
+    const released = event.type === 'keyup';
+    if (startingDrop) {
+      event.stopImmediatePropagation();
+      startingDrop.push([{key:event.key,repeat:event.repeat,timeStamp:event.timeStamp},released]);
+    } else {
+      try { if (!host?.receive(event,released)) return; }
+      catch (error) { pause(); show(String(error)); }
+    }
+    event.preventDefault();
+  }
+  if (inputRegion) {
+    // The preview loads a fixed first-screen bundle, not the standalone shell stylesheet.
+    const dropStyle = document.createElement('style');
+    dropStyle.textContent = `
+      .sg-screen .workbench-layout .bogae-panel[data-drop-view] > .bogae-stage {
+        height:auto; min-height:0; block-size:auto; flex:0 0 auto;
+      }
+      .sg-screen .workbench-layout .bogae-panel[data-drop-view] .bogae-stage > .canvas-wrap {
+        aspect-ratio:840/392; width:100%; max-width:100%; height:auto; margin:0;
+      }
+      .sg-screen .workbench-layout .bogae-panel[data-drop-view] .semantic-view-contract {display:none;}
+    `;
+    panel.append(dropStyle);
+    document.addEventListener('keydown',firstArrow,true);
+    document.addEventListener('keyup',firstArrow,true);
+  }
   let authoredSource = null, boundAuthoredSource = null;
   // Editor-local source material is admitted by the existing Rust producer.
   // It never grants a Native world, once-permit or recording receipt.
@@ -96,23 +138,23 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     ?Object.fromEntries(Object.entries(part).sort(([a],[b])=>a<b?-1:a>b?1:0)):part);
   const checkpointMatches = summary => nativeCheckpointSummary!==null&&nativeCheckpointSummary===stableCheckpoint(summary);
   const typedBinding = json => JSON.parse(json).source_profile==='v1-core-v25-manipulation-alpha4-provisional';
-  let valueIntake = Promise.resolve();
   function renderValueControls(binding) {
     panel.querySelector('[data-action="verify-receipt"]').hidden=Boolean(editorSource)||!boundAuthoredSource||typedBinding(JSON.stringify(binding));
     panel.querySelector('[data-action="recover-finish"]').hidden=Boolean(editorSource)||!boundAuthoredSource||typedBinding(JSON.stringify(binding));
     panel.querySelector('[data-action="new-record"]').hidden=Boolean(editorSource)||!boundAuthoredSource||typedBinding(JSON.stringify(binding))||typeof prepareNativeNewRecord!=='function';
     const controls=field('value-controls');controls.replaceChildren();
     const controlNames=Object.entries(binding.channels).filter(([,contract])=>contract==='Control'||contract.kind==='Control').map(([name])=>name);
+    if (sourceTrial) controlNames.sort((a,b)=>['왼쪽','위','아래','오른쪽'].indexOf(a)-['왼쪽','위','아래','오른쪽'].indexOf(b));
     controls.hidden=!controlNames.length&&binding.source_profile!=='v1-core-v25-manipulation-alpha4-provisional';
     if(controls.hidden)return;
     const controlGeneration=generation,controlHost=host;
     for(const channel of controlNames) {
       const button=document.createElement('button');button.type='button';
       button.textContent=channel;button.dataset.controlChannel=channel;
-      button.addEventListener('click',()=>{
+      button.addEventListener('click',event=>{
         try {
           if(generation!==controlGeneration||host!==controlHost||!host)throw new Error('E_LOGICAL_INPUT_SESSION: 현재 실행의 조작을 사용하세요.');
-          unchanged();host.activateControl(channel);
+          unchanged();host.activateControl(channel,event.timeStamp);
           field('feedback').textContent=`${channel}: 다음 마디에 적용합니다.`;
         } catch(error) {
           if(generation!==controlGeneration||host!==controlHost)return;
@@ -122,27 +164,28 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       controls.append(button);
     }
     const decimal=raw=>Number(BigInt(raw))/4294967296;
-    const admit=(channel,phase,texts)=>{
-      const token=generation;
-      valueIntake=valueIntake.then(async()=>{
-        if(token!==generation || !host)throw new Error('E_MANIPULATION_SESSION: ▶로 먼저 실행하세요.');
-        const raw=await Promise.all(texts.map(text=>bridge.manipulationValueRaw(text)));
-        if(token!==generation)throw new Error('E_MANIPULATION_SESSION: 실행이 바뀌었습니다.');
-        host.receiveValue(channel,{phase,raw:raw.length===1?raw[0]:raw});
-      }).catch(error=>{
-        // An old conversion completing after explicit close belongs to the old
-        // run; it must never abort or enqueue into its successor.
-        if(token!==generation)return;
-        host?.loseInput(String(error));field('feedback').textContent=String(error);
-      });
+    const admit=(channel, phase, raw, timeStamp)=>{
+      if(generation!==controlGeneration || host!==controlHost)return;
+      if(!host){field('feedback').textContent='▶로 먼저 실행하세요.';return;}
+      try {
+        unchanged();
+        host.receiveValue(channel,{phase,raw},timeStamp);
+      } catch(error) {
+        host.loseInput(String(error));field('feedback').textContent=String(error);
+      }
     };
     for(const [channel,contract] of Object.entries(binding.channels)) {
       if(contract.kind==='Number') {
         const label=document.createElement('label');label.textContent=channel;
         const slider=document.createElement('input');slider.type='range';slider.dataset.manipulationChannel=channel;
-        slider.min=String(decimal(contract.domain.min_raw));slider.max=String(decimal(contract.domain.max_raw));
-        slider.step='any';slider.value=slider.min;
-        slider.addEventListener('input',()=>admit(channel,'Set',[slider.value]));label.append(slider);controls.append(label);
+        slider.min='0';slider.max='1';slider.step='any';slider.value='0';
+        const worldValue=raw=>{slider.setAttribute('aria-valuetext',String(decimal(raw)));};
+        worldValue(contract.domain.min_raw);
+        slider.addEventListener('input',event=>{
+          const raw=worldRawAt(contract.domain,slider.valueAsNumber);
+          worldValue(raw);admit(channel,'Set',raw,event.timeStamp);
+        });
+        label.append(slider);controls.append(label);
       } else if(contract.kind==='Coordinate') {
         const pad=document.createElement('canvas');pad.width=240;pad.height=140;pad.tabIndex=0;pad.dataset.manipulationChannel=channel;
         pad.style.cssText='display:block;max-width:100%;border:1px solid #738577;touch-action:none';
@@ -152,15 +195,19 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         const send=(event,phase)=>{
           const rect=pad.getBoundingClientRect();
           const ratios=[Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),Math.max(0,Math.min(1,1-(event.clientY-rect.top)/rect.height))];
-          const texts=contract.axes.map((axis,index)=>(decimal(axis.min_raw)+(decimal(axis.max_raw)-decimal(axis.min_raw))*ratios[index]).toFixed(6));
-          admit(channel,phase,texts);
+          const raw=padWorldPoint(contract.axes,rect,event.clientX,event.clientY);
+          const texts=raw.map(value=>String(decimal(value)));
+          admit(channel,phase,raw,event.timeStamp);
           context.clearRect(0,0,pad.width,pad.height);context.fillText(`${channel} (${texts.join(', ')})`,10,20);
           context.beginPath();context.arc(ratios[0]*pad.width,(1-ratios[1])*pad.height,5,0,Math.PI*2);context.fill();
         };
         pad.addEventListener('pointerdown',event=>{if(pointer!==null)return;pointer=event.pointerId;pad.setPointerCapture(pointer);send(event,'Begin');});
         pad.addEventListener('pointermove',event=>{if(pointer===event.pointerId)send(event,'Move');});
         pad.addEventListener('pointerup',event=>{if(pointer!==event.pointerId)return;send(event,'End');pointer=null;});
-        pad.addEventListener('pointercancel',()=>{pointer=null;host?.loseInput('끌기 입력이 취소됐습니다.');});
+        pad.addEventListener('pointercancel',()=>{
+          pointer=null;
+          if(generation===controlGeneration&&host===controlHost)host?.loseInput('끌기 입력이 취소됐습니다.');
+        });
         controls.append(pad);
       }
     }
@@ -170,7 +217,17 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
   const hasObservedSpace3 = value => hasReadOnlySpace3Projection(value?.bogae_projection, {includeAuthored:true});
   const compositionHost = createAuthoredCompositionHost(() => renderView(committedView));
   function renderView(value) {
-    if (onPresentation) { onPresentation(value, generation); return; }
+    if (onPresentation) {
+      onPresentation(value, generation);
+      const view = dropTrial && dropView(value);
+      if (view && inputRegion) {
+        inputRegion.closest('.bogae-panel')?.setAttribute('data-drop-view','');
+        paintDrop(inputRegion, view);
+        if (running && document.activeElement === document.body && inputRegion.getClientRects().length)
+          inputRegion.focus({preventScroll:true});
+      }
+      return;
+    }
     const canvas = field('canvas');
     if (value?.bogae_projection) {
       canvas.hidden = false;
@@ -188,7 +245,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     canvas.dataset.renderSource = space2d ? 'rust_legacy_drawlist' : '';
     if (space2d) renderSpace2dCanvas2d({canvas,space2d,yAxisDown:true,pad:0,showViewMetrics:false});
   }
-  const show = value => {
+  const show = (value, draw = true) => {
     if(editorSource && value?.frame && editorEvidence)editorEvidence.lastCommitted=structuredClone(value);
     field('result').textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
     field('feedback').textContent = (editorSource?'편집판 임시 입력 실행 · 저장본·진행·Native 영수증은 바꾸지 않습니다. ':'') + (typeof value === 'string' ? sourceStorageErrorMessage(value)
@@ -197,7 +254,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       : `실행 상태: ${value?.outcome ?? '준비'} · 계산한 마디 ${value?.madi_count ?? 0}`);
     const acceptedSummary = value?.madi_count > 0 && value?.outcome !== 'ABORTED'
       && (value?.bogae_projection || committedLogicalSpace2d(value));
-    if (value?.frame || acceptedSummary) { committedView = value; renderView(value); }
+    if (value?.frame || acceptedSummary) { committedView = value; if (draw) renderView(value); }
     else if(committedView&&Number.isSafeInteger(value?.madi_count)&&value.madi_count>0
       &&Number.isSafeInteger(committedView.frame?.input?.madi)&&value.madi_count===committedView.frame.input.madi+1
       &&typeof value.state_hash==='string'&&value.state_hash===(committedView.state_hash??committedView.frame?.state_hash)) {
@@ -219,7 +276,15 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       field('canvas').dataset.renderSource = '';
     }
   };
-  function pause() { running = false; clearTimeout(timer); timer = null; onStateChange(); }
+  function pause() {
+    const wasRunning = running;
+    running = false;
+    if (host?.clock) host.clock.active = false;
+    clearTimeout(timer);
+    timer = null;
+    if (wasRunning && committedView) renderView(committedView);
+    onStateChange();
+  }
   async function pauseAndSettle() {
     settling = true;
     try { pause(); if(inFlightPump) await inFlightPump; }
@@ -235,8 +300,8 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
   function unchanged() {
     if (!standaloneContextCurrent() || readSource() !== source || readExecutionArtifact() !== authoredSource || field('binding').value !== bindingJson
       || field('actions').value !== actionsJson || field('capacity').value !== capacityText) {
-      host?.loseInput('원문·입력 계약·키 사상 또는 사건 용량이 바뀌었습니다. 새로 시작하세요.');
-      throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 원문·입력 계약·키 사상 또는 사건 용량이 바뀌었습니다.');
+      host?.loseInput('글, 입력 방식, 키 배치 또는 입력 개수 한도가 바뀌었습니다. 새로 시작하세요.');
+      throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 글, 입력 방식, 키 배치 또는 입력 개수 한도가 바뀌었습니다.');
     }
   }
   async function close() {
@@ -247,11 +312,17 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     compositionHost.reset(); committedView = null;
     onPresentation?.(null, generation);
     const retained=host, old=session;host=null;session=null;
+    dropFinished = experiment = false;
+    inputRegion?.closest('.bogae-panel')?.removeAttribute('data-drop-view');
     retained?.detach?.();
     try { await retained?.finishBarrier?.close?.(); }
     finally { if(old)await old.close(); }
   }
-  async function step() {
+  function requireOpenPlay() {
+    if (dropFinished) throw new Error('놀이가 끝났습니다. 새로 시작하거나 원문을 다시 여세요.');
+  }
+  async function step(flow = false) {
+    requireOpenPlay();
     if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
     unchanged();
     const token = generation;
@@ -259,18 +330,55 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     if (token !== generation) return null;
     unchanged();
     observedSpace3 ||= hasObservedSpace3(result);
-    show(result); // Rust result/receipt only; never fabricate a world in JS.
+    if (dropTrial && result.frame.input.madi === 0) {
+      experiment = dropExperiment(result.frame);
+      if (host.clock) host.clock.experiment = experiment;
+    }
+    dropFinished = dropTrial && dropView(result)?.done === true;
+    if (dropFinished) {
+      pause();
+      // The finished game no longer accepts input. Tab to the record menu must not invalidate it.
+      host.detach?.();
+    }
+    const draw = !flow || !running || host.clock.position(performance.now()) < host.madi + 1;
+    show(result, draw);
+    const late = host.clock?.late.at(-1);
+    field('feedback').textContent += dropFinished ? ' · 놀이 끝' : running ? (sourceTrial ? ` · 계속 흐르기 · 시험용 초당 ${host.clock.rate}마디` : ' · 계속 흐르기') : ' · 입력 한 걸음';
+    const presses = result.frame.input.events?.filter(item=>item.event?.kind==='Press' && typeof item.channel==='string') ?? [];
+    if (presses.length>1 && !flow) field('feedback').textContent += ' · ' + presses.map(item=>item.channel).join(' → ');
+    if (experiment) field('feedback').textContent += ' · 실험';
+    if (late) field('feedback').textContent += ` · 늦은 키: ${late.wanted+1} → ${late.applied+1}마디${late.arrival?' (도착 기준)':''}`;
+    if (host.clock?.arrivalMadi === result.frame.input.madi && !(late?.arrival && late.applied === host.clock.arrivalMadi))
+      field('feedback').textContent += ' · 키 시각은 도착 기준';
     return result;
   }
   async function pump(token) {
     if (!running || token !== generation) return;
-    const started = performance.now(); // Host scheduling only, never snapshot dt.
-    const pending = step();
-    inFlightPump = pending;
-    try { await pending; }
-    catch (error) { pause(); show(String(error)); return; }
-    finally { if(inFlightPump===pending) inFlightPump=null; }
-    if (running && token === generation) timer = setTimeout(() => pump(token), Math.max(0, 1000 / 60 - (performance.now() - started)));
+    const clock = host.clock;
+    try {
+      for (let i = 0; i < trial.batch && running && token === generation; i++) {
+        const plan = clock.schedule(performance.now(), host.madi);
+        if (plan.stop) {
+          pause();
+          field('feedback').textContent = '계산이 밀려 놀이를 멈췄습니다. 한 걸음씩 진행하거나 다시 재생하세요.';
+          return;
+        }
+        if (!plan.due) {
+          timer = setTimeout(() => pump(token), plan.wait);
+          return;
+        }
+        const pending = step(true);
+        inFlightPump = pending;
+        try { await pending; }
+        finally { if (inFlightPump === pending) inFlightPump = null; }
+        if (token === generation && clock.slowed) field('feedback').textContent += ' · 실험 속도를 낮췄습니다.';
+      }
+      if (running && token === generation) timer = setTimeout(() => pump(token), 0);
+    } catch (error) {
+      if (token !== generation) return;
+      pause();
+      show(String(error));
+    }
   }
   async function execute(action) {
     if (action === 'pause') { await pauseAndSettle(); return; }
@@ -281,7 +389,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       if (action === 'tetris-contract' || action === 'bind-source' || action === 'open-tetris') {
         const readAsset = async name => {
           const response = await fetch(new URL(`../../samples/${name}`, import.meta.url));
-          if (!response.ok) throw new Error(`E_LOGICAL_INPUT_CONTRACT_LOAD: 입력 계약 파일을 읽지 못했습니다 (${response.status}).`);
+          if (!response.ok) throw new Error(`E_LOGICAL_INPUT_CONTRACT_LOAD: 입력 방식 파일을 읽지 못했습니다 (${response.status}).`);
           return response.text();
         };
         const exampleSource = action==='open-tetris' ? await readAsset('alpha2_logical_tetris.ddn') : null;
@@ -316,16 +424,17 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         if ((standaloneContext!==null&&(captureGeneration!==generation||readEditorSourceKey?.()!==standaloneContext))
           || readSource() !== chosenSource || readExecutionArtifact() !== chosenAuthoredSource || field('binding').value !== originalBinding
           || field('actions').value !== originalActions || field('capacity').value !== originalCapacity) {
-          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 결속 도중 원문 또는 계약이 바뀌었습니다. 다시 선택하세요.');
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 입력을 연결하는 동안 글이나 입력 방식이 바뀌었습니다. 다시 선택하세요.');
         }
         const bound = JSON.parse(prepared);
         field('binding').value = JSON.stringify(bound, null, 2);
         boundSource = chosenSource;
         boundAuthoredSource = chosenAuthoredSource;
         boundStandaloneContext = standaloneContext;
+        dropTrial = sourceTrial = false;
         if (chosenActions !== null) {field('actions').value=chosenActions;field('capacity').value='128';}
         field('contract-summary').textContent = `${editorSource?'편집판 임시 입력 · ':''}${bound.source_profile} · 화면 ${bound.madi_hz}마디/초 · 세계 dt=1 · 원문 ${bound.source_revision}`;
-        field('result').textContent='현재 원문에 결속했습니다. 상단 ▶로 실행하세요. 아직 세계 마디는 실행하지 않았습니다.';
+        field('result').textContent='현재 글에 입력을 연결했습니다. 아직 실행 전입니다. 위의 ▶를 눌러 시작하세요.';
         field('feedback').textContent='';
         renderValueControls(bound);
       } else if (action === 'start') {
@@ -338,7 +447,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         const actionMap = JSON.parse(actionsJson);
         const maxEvents = Number(capacityText);
         const typed=typedBinding(bindingJson);
-        if(authoredSource!==boundAuthoredSource)throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 작품 원문을 다시 결속하세요.');
+        if(authoredSource!==boundAuthoredSource)throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 현재 글에 입력을 다시 연결하세요.');
         if(typed && authoredSource)throw new Error('E_MANIPULATION_PROJECT_UNSUPPORTED: 여러 파일 조작 입력은 아직 지원하지 않습니다.');
         // Native consumes the protected once-permit before a fresh WASM VM.
         // It records the explicit initial empty-input tick, not an old run.
@@ -361,7 +470,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           const finishGeneration=generation,finishSession=session;
           const finishUnchanged=()=>{unchanged();if(generation!==finishGeneration||session!==finishSession)
             throw new Error('E_NATIVE_FINISH_SESSION_CHANGED: 기록 생산자가 바뀌었습니다.');};
-          host = new LogicalActionInput({ session, channels, initialHeld:binding.initial_held, actionMap, maxEvents, valueChannels:typed?binding.channels:null,nextMadi:nativeSummary?1:0,
+          host = new TimedInput({ session, channels, initialHeld:binding.initial_held, actionMap, maxEvents, valueChannels:typed?binding.channels:null,nextMadi:nativeSummary?1:0,
             finishBarrier:!editorSource&&!typed&&authoredSource?createNativeLogicalFinishBarrier({authored:authoredSource,binding,unchanged:finishUnchanged,onCheckpoint:onNativeCheckpoint,checkpointMatches,
               onProgress:message=>{finishUnchanged();field('feedback').textContent=message;}}):null });
           renderValueControls(binding);
@@ -380,10 +489,19 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         return summary.madi_count;
       } else if (action === 'step') { await pauseAndSettle(); return await step(); }
       else if (action === 'play') {
+        requireOpenPlay();
         if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
-        unchanged(); pause(); running = true; void pump(generation);
+        unchanged(); await pauseAndSettle(); unchanged();
+        const clock = new PlayClock(JSON.parse(bindingJson), dropTrial ? {...playTiming, experiment} : playTiming);
+        clock.pending = host.clock?.pending ?? [];
+        clock.late = host.clock?.late ?? [];
+        host.clock = clock;
+        clock.begin(performance.now(), host.madi);
+        running = true;
+        field('feedback').textContent = `계속 흐르기 · ${sourceTrial ? "시험용 " : ""}초당 ${clock.rate}마디 · ${clock.speed}배`;
+        void pump(generation);
       } else if (action === 'seal') {
-        await pauseAndSettle(); await valueIntake; unchanged();
+        await pauseAndSettle(); unchanged();
         if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
         const token = generation;
         const record = await host.seal();
@@ -398,7 +516,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           :'성공한 마디까지 기록을 마쳤습니다. 작품 저장은 별도입니다.';
       } else if (action === 'new-record') {
         if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판은 Native 세계·완료 기록이 아닙니다.');
-        await pauseAndSettle();await valueIntake;
+        await pauseAndSettle();
         // A cold source/contract selection has no live producer yet. Validate
         // that selection, not the empty prior run's binding. An existing run
         // still has to pass its own unchanged check before it can be closed.
@@ -413,7 +531,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           if(readSource()!==selectedSource||readAuthoredProject()!==selected
             ||boundSource!==selectedSource||boundAuthoredSource!==selected
             ||field('binding').value!==selectedBinding||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
-            throw new Error('E_NEW_RECORD_SOURCE_CHANGED: 선택한 원문이나 입력 계약이 바뀌었습니다.');
+            throw new Error('E_NEW_RECORD_SOURCE_CHANGED: 선택한 글이나 입력 방식이 바뀌었습니다.');
         };
         requireSelection();
         await close();const token=generation;
@@ -424,7 +542,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         field('feedback').textContent='끝난 기록을 보존하고 실제 저장 시점에서 새 기록을 시작했습니다. ▶로 계속하세요.';
       } else if (action === 'recover-finish') {
         if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판은 Native 세계·완료 기록이 아닙니다.');
-        await pauseAndSettle();await valueIntake;
+        await pauseAndSettle();
         // Preserve live/unsaved execution. Only the user can explicitly close it.
         if(host||session)throw new Error(`E_NATIVE_FINISH_RECOVERY_CLOSE_REQUIRED: 현재 실행은 보존했습니다. 먼저 ${onPresentation?'입력 창을 닫고 상단 ■ 중지':'‘실행 닫기’'}를 누른 뒤 확인·복구하세요.`);
         const selected=readAuthoredProject(),selectedSource=readSource(),token=generation;
@@ -433,10 +551,10 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           if(host||session||token!==generation||readAuthoredProject()!==selected||readSource()!==selectedSource
               ||boundAuthoredSource!==selected||boundSource!==selectedSource||field('binding').value!==selectedBinding
               ||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
-            throw new Error('E_NATIVE_FINISH_RECOVERY_SOURCE_CHANGED: 선택한 작품이나 입력 계약이 바뀌었습니다. 복구 결과를 현재 화면에 게시하지 않았습니다.');
+            throw new Error('E_NATIVE_FINISH_RECOVERY_SOURCE_CHANGED: 선택한 작품이나 입력 방식이 바뀌었습니다. 복구 결과를 현재 화면에 게시하지 않았습니다.');
         };
         requireSelection();
-        if(!selected||typedBinding(selectedBinding))throw new Error('E_NATIVE_FINISH_RECOVERY_UNSUPPORTED: 저장한 논리 입력 작품과 계약을 먼저 선택하세요.');
+        if(!selected||typedBinding(selectedBinding))throw new Error('E_NATIVE_FINISH_RECOVERY_UNSUPPORTED: 저장한 작품과 입력 방식을 먼저 선택하세요.');
         const recovered=await recoverNativeLogicalFinish({authored:selected,binding:JSON.parse(selectedBinding),unchanged:requireSelection});
         requireSelection();
         // Display exact original bytes as text, not a resumed world/VM or HTML.
@@ -446,7 +564,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           +(recovered.original_failure===null?'':` 원래 실패: ${recovered.original_failure}`);
       } else if (action === 'verify-receipt') {
         if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판은 Native 세계·완료 기록이 아닙니다.');
-        await pauseAndSettle();await valueIntake;
+        await pauseAndSettle();
         const selected=readAuthoredProject(),selectedSource=readSource(),token=generation,originalHost=host;
         const selectedBinding=field('binding').value,selectedActions=field('actions').value,selectedCapacity=field('capacity').value;
         const requireSelection=()=>{
@@ -456,7 +574,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           if(token!==generation||host!==originalHost||readAuthoredProject()!==selected||readSource()!==selectedSource
               ||boundAuthoredSource!==selected||boundSource!==selectedSource||field('binding').value!==selectedBinding
               ||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
-            throw new Error('E_NATIVE_RECEIPT_SOURCE_CHANGED: 선택한 원문이나 입력 계약이 바뀌었습니다.');
+            throw new Error('E_NATIVE_RECEIPT_SOURCE_CHANGED: 선택한 글이나 입력 방식이 바뀌었습니다.');
         };
         requireSelection();
         if(!selected||typedBinding(selectedBinding)||!await nativeSourceAvailable())
@@ -472,7 +590,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         field('feedback').textContent='재현 확인: 저장한 완료 기록과 원래 결과가 같습니다. 현재 실행·세계·입력은 바꾸지 않았습니다.';
         field('result').textContent=JSON.stringify({status:verified.status,result_identity:verified.result_identity},null,2);
       } else if (action === 'stop-recording') {
-        await pauseAndSettle(); await valueIntake; unchanged();
+        await pauseAndSettle(); unchanged();
         if (!host) throw new Error('E_LOGICAL_INPUT_SESSION: 먼저 새로 시작하세요.');
         const token = generation;
         const record = await host.stopRecording();
@@ -506,7 +624,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       const replayAuthored=readExecutionArtifact();
       const requireCurrent = () => {
         if (generation !== token || readSource() !== replaySource || field('binding').value !== replayBinding || readExecutionArtifact()!==replayAuthored || field('partial-replay').checked!==allowPartial) {
-          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 재생 도중 원문 또는 입력 계약이 바뀌었습니다. 다시 파일을 여세요.');
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 재생 도중 글이나 입력 방식이 바뀌었습니다. 다시 파일을 여세요.');
         }
       };
       const tapeBytes = Array.from(new Uint8Array(await file.arrayBuffer()));
@@ -537,7 +655,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       const originalSource=readSource(),expectedBinding=field('binding').value,originalProject=readExecutionArtifact(),token=generation;
       const current=()=>{
         if(generation!==token||readSource()!==originalSource||field('binding').value!==expectedBinding||readExecutionArtifact()!==originalProject)
-          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 기록 도중 원문 또는 입력 계약이 바뀌었습니다.');
+          throw new Error('E_LOGICAL_INPUT_BINDING_CHANGED: 기록 도중 글이나 입력 방식이 바뀌었습니다.');
       };
       const requestJson=await file.text();current();
       const record=await bridge.recordFiniteInput({sourceText:originalSource,requestJson,bindingJson:expectedBinding,
@@ -665,17 +783,17 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     },
     async captureStorageContext() {
       if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판의 입력 실행은 Native 세계 저장이 아닙니다. 원문 저장을 사용하세요.');
-      await pauseAndSettle();await valueIntake;
+      await pauseAndSettle();
       if(!session||!authoredSource||!host||host.failure||typedBinding(bindingJson))
         throw new Error('E_PROJECT_RUNTIME_LOGICAL: 정상 논리 입력 프로젝트 실행이 필요합니다.');
       unchanged();
-      if(host.events.length||host.inFlight)throw new Error('E_LOGICAL_INPUT_PENDING: 전달하지 않은 입력을 먼저 한 마디 처리하세요.');
+      if(host.events.length||host?.clock?.pending.length||host.inFlight)throw new Error('E_LOGICAL_INPUT_PENDING: 전달하지 않은 입력을 먼저 한 마디 처리하세요.');
       const retained=session,token=generation,position=host.madi;
       const held=JSON.stringify(host.held);
       const requireCurrent=()=>{
         unchanged();
         if(token!==generation||session!==retained||running||host?.failure||host?.madi!==position
-          ||host?.events.length||host?.inFlight||JSON.stringify(host?.held)!==held)
+          ||host?.events.length||host?.clock?.pending.length||host?.inFlight||JSON.stringify(host?.held)!==held)
           throw new Error('E_PROJECT_RUNTIME_CHANGED: 저장 중 입력이나 실행이 바뀌었습니다.');
       };
       return {unchanged:requireCurrent,rememberNativeCheckpoint(value){
@@ -698,7 +816,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     storageInputBinding(){
       if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판의 입력 실행은 Native 세계 저장이 아닙니다. 원문 저장을 사용하세요.');
       if(!boundAuthoredSource||readAuthoredProject()!==boundAuthoredSource||readSource()!==boundSource||typedBinding(field('binding').value))
-        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 현재 작품의 논리 입력 계약을 먼저 선택하세요.');
+        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 현재 작품에서 쓸 입력 방식을 먼저 선택하세요.');
       return JSON.parse(field('binding').value);
     },
     async prepareStoredCheckpoint(record) {
@@ -711,13 +829,13 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       const previousHeld=JSON.stringify(host?.held);
       if(!selectedAuthored||!selectedBinding||typedBinding(selectedBinding)
         ||selectedSource!==boundSource||selectedAuthored!==boundAuthoredSource)
-        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 현재 작품의 논리 입력 계약을 먼저 선택하세요.');
+        throw new Error('E_PROJECT_RUNTIME_LOGICAL: 현재 작품에서 쓸 입력 방식을 먼저 선택하세요.');
       const requireCurrent=()=>{
         if(token!==generation||session!==previousSession||host!==previousHost||host?.madi!==previousMadi
-          ||running||host?.inFlight||host?.events.length||host?.failure||JSON.stringify(host?.held)!==previousHeld
+          ||running||host?.inFlight||host?.events.length||host?.clock?.pending.length||host?.failure||JSON.stringify(host?.held)!==previousHeld
           ||readSource()!==selectedSource||(readAuthoredProject()||null)!==selectedAuthored
           ||field('binding').value!==selectedBinding||field('actions').value!==selectedActions||field('capacity').value!==selectedCapacity)
-          throw new Error('E_PROJECT_RUNTIME_CHANGED: 복원 중 작품이나 입력 계약이 바뀌었습니다.');
+          throw new Error('E_PROJECT_RUNTIME_CHANGED: 복원 중 작품이나 입력 방식이 바뀌었습니다.');
       };
       const bytes=hex=>Uint8Array.from(hex.match(/../g)??[],pair=>parseInt(pair,16));
       const nativeSummary=record.native_logical_summary;
@@ -747,7 +865,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         const binding=JSON.parse(selectedBinding),last=summary.frames?.at(-1)?.input;
         if(!last||summary.outcome==='ABORTED'||last.madi+1!==summary.madi_count)
           throw new Error('E_PROJECT_RUNTIME_LOGICAL: 완료된 마디와 실제 입력이 필요합니다.');
-        const nextHost=new LogicalActionInput({session:candidate,channels:binding.channels,initialHeld:last.held,
+        const nextHost=new TimedInput({session:candidate,channels:binding.channels,initialHeld:last.held,
           actionMap:JSON.parse(selectedActions),maxEvents:Number(selectedCapacity),nextMadi:summary.madi_count,
           finishBarrier:createNativeLogicalFinishBarrier({authored:selectedAuthored,binding,onCheckpoint:onNativeCheckpoint,checkpointMatches,
             onProgress:message=>{if(session===candidate&&host===nextHost)field('feedback').textContent=message;},unchanged:()=>{
@@ -756,7 +874,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           }})});
         return {summary,close:()=>candidate.close(),publish:()=>{
           requireCurrent();
-          if(running||host?.inFlight||host?.events.length)
+          if(running||host?.inFlight||host?.events.length||host?.clock?.pending.length)
             throw new Error('E_LOGICAL_INPUT_PENDING: 현재 실행을 일시정지하고 입력 처리를 마치세요.');
           nextHost.attach(inputRegion??field('region'),{controls:[...playbackControls,...viewControls,
             panel.querySelector('summary'),field('advanced').querySelector(':scope > summary'),panel.querySelector('[data-action="seal"]'),field('value-controls'),
@@ -776,7 +894,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
     },
     async exportSavedProjectArtifact(parent,revision) {
       if(editorSource)throw new Error('E_LOGICAL_EDITOR_SOURCE_ONLY: 편집판의 입력 실행은 Native 세계 저장이 아닙니다. 원문 저장을 사용하세요.');
-      await pauseAndSettle();await valueIntake;
+      await pauseAndSettle();
       if(!session || !authoredSource || host?.failure)throw new Error('E_PROJECT_RUNTIME_LOGICAL: 정상 프로젝트 실행을 먼저 시작하세요.');
       unchanged();const token=generation;
       const artifact=await session.exportSavedProjectArtifact(parent,revision);
@@ -795,7 +913,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       for (const name of ['binding','actions','capacity','replay','finite-request']) field(name).value = '';
       field('partial-replay').checked=false;
       field('partial-replay').disabled=false;
-      field('contract-summary').textContent = '입력 계약을 선택하지 않았습니다.';
+      field('contract-summary').textContent = '입력 방식을 선택하지 않았습니다.';
       field('result').textContent = ''; field('feedback').textContent = '';
       panel.open = false;
       panel.closest('dialog')?.close();
@@ -805,13 +923,17 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       if(!host)throw new Error('E_MANIPULATION_SESSION: ▶로 조작 실행을 먼저 시작하세요.');
       host.receiveValue(channel,payload);
     },
-    async selectContract({bindingJson,actionsJson,capacity,reveal=true}) {
+    async selectContract({bindingJson,actionsJson,capacity,reveal=true,trial=null}) {
       await close();
       field('binding').value=bindingJson;
       field('actions').value=actionsJson;
       field('capacity').value=String(capacity);
       panel.open=reveal;
       await execute('bind-source');
+      dropTrial = trial === 'drop' && ownsCurrentSource();
+      // Binding renders the controls before the trial is confirmed.
+      sourceTrial = dropTrial || (trial === 'source' && ownsCurrentSource());
+      if (sourceTrial) renderValueControls(JSON.parse(field('binding').value));
     },
     ownsCurrentSource,
     ownsBoundStandaloneSource: () => boundStandaloneContext!==null && ownsCurrentSource(),
@@ -824,7 +946,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
       return pending.catch(error=>{if(generation===closedGeneration)throw error;});
     },
     status: () => ({ running, temporary:Boolean(editorSource), busy:busy || settling, started: Boolean(host), failed: Boolean(host?.failure) }),
-    async command(action) {
+    async command(action,early=[]) {
       if (!onPresentation) panel.open = true;
       try {
         // Move focus within the admitted region before disabling a clicked
@@ -833,9 +955,15 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
         if (action === 'primary') {
           if (host?.stopped) throw new Error('E_INPUT_RECORDING_STOPPED: 기록을 중단했습니다. 새로 시작하거나 저장된 작품을 다시 여세요.');
           if (running) return await execute('pause');
+          requireOpenPlay();
+          if (sourceTrial && inputRegion) startingDrop = early;
           if (!host || host.failure) await execute('start');
           if (inputRegion) focusPlaybackInput();
           else field('canvas').hidden ? field('region').focus() : field('canvas').focus();
+          if (startingDrop) {
+            for (const [event,released] of startingDrop) host.receive(event,released);
+            startingDrop = null;
+          }
           await execute('play');
         } else if(action==='step' && !host && ownsCurrentSource()) {
           const committed=await execute('start');
@@ -844,7 +972,7 @@ export function installLogicalInputPanel({ parent, readSource, readAuthoredProje
           if(committed===0)await execute('step');
         } else await execute(action);
       } catch (error) { pause(); show(String(error)); }
-      finally { onStateChange(); }
+      finally { startingDrop = null; onStateChange(); }
     },
   };
   if (playbackControls.length) {

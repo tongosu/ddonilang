@@ -1286,7 +1286,10 @@ mod tests {
         assert!(super::super::parse_snapshot_json(&two).is_ok());
         let three=serde_json::json!({"value_det":{"a":leaf.clone(),"b":leaf.clone(),"c":leaf}}).to_string();
         assert!(three.len()<2_000_000);
-        assert!(super::super::parse_snapshot_json(&three).is_err(),"the JSON parser must not reset work per leaf");
+        let diagnostic = super::super::parse_snapshot_json(&three).err()
+            .expect("the JSON parser must not reset work per leaf");
+        assert!(diagnostic.contains("E_TUPLE_PERSISTENCE_UNBOUND"));
+        assert!(diagnostic.contains("저장 검증의 작업량 또는 크기 한도"), "{diagnostic}");
         let rows=[("a".into(),large.clone()),("b".into(),large.clone()),("c".into(),large)].into_iter().collect();
         assert!(matches!(super::super::complete_state_tables::encode_resource_table(&rows),Err(Failure::LimitExceeded)),"save must not reset per row");
     }

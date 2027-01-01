@@ -68,7 +68,7 @@ impl Parser {
 }
 
 fn topic(word: &str) -> &'static str {
-    if word.chars().last().is_some_and(crate::type_names::has_final_consonant) { "은" } else { "는" }
+    crate::name_particle(word, "는")
 }
 
 /// `(전체=5, 쓴양=값)`: each written value in the first free parameter it may

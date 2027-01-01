@@ -2,9 +2,63 @@ use serde_json::{json, Value};
 
 /// Presentation only. Shared diagnostic codes, source ranges and program
 /// values are produced by the runtime and are never replaced with translations.
+fn approved_guidance(code: &str, message: &str) -> Option<(&'static str, &'static str)> {
+    if !matches!(code, "E_PARSE" | "E_RUNTIME_EXECUTION" | "E_RENDEZVOUS_PRODUCT_OPEN" | "E_TYPE_MISMATCH") {
+        return None;
+    }
+    let detail = message.strip_prefix("파싱 실패: ").unwrap_or(message);
+    let first = detail.lines().next().unwrap_or("");
+    let text = first.strip_prefix("NAME-LINT-01: ").unwrap_or(first);
+    let text = text.strip_prefix("E_RENDEZVOUS_PRODUCT_OPEN: ").unwrap_or(text);
+    let text = text.strip_prefix("E_TYPE_MISMATCH: 이 식에 어떤 씨의 값을 써야 하는지 정할 수 없습니다: ").unwrap_or(text);
+    for (ko, en, ja) in [
+        ("도 단위가 든 차림의 합계는 구할 수 없습니다. 도끼리 더할 때는 +를 쓰세요.", "You cannot sum a list containing angles in degrees. Use + to add angles in degrees.", "度を単位とする値を含むリストの合計は求められません。度どうしの加算には + を使ってください。"),
+        ("동기 알림(<~~, ~~>)은 실행할 수 없습니다.", "Synchronous notifications (<~~, ~~>) cannot be executed.", "同期通知（<~~, ~~>）は実行できません。"),
+        ("도 단위가 있는 값의 크기는 견줄 수 없습니다.", "You cannot compare the magnitudes of values in degrees.", "度を単位とする値の大小は比較できません。"),
+        ("도 단위에 이 연산을 쓸 수 없습니다.", "This operation cannot be used with degrees.", "度を単位とする値にはこの演算を使えません。"),
+        ("도를 씨 이름으로 쓸 수 없습니다. 각도 값에 30@도처럼 단위를 붙이세요.", "You cannot use 도 as a type name. Add the unit to the angle, as in 30@도.", "型名に 도 は使えません。30@도 のように角度の値に単位を付けてください。"),
+        ("이름에는 빈칸을 넣지 않습니다. 첫거리처럼 붙여 쓰세요.", "A name cannot contain spaces. Write 첫거리 as one word.", "名前に空白は入れられません。첫거리 のように続けて書いてください。"),
+        ("곱하려면 x 대신 *를 쓰세요. 3 * 4 보여주기.", "To multiply, use * instead of x. For example, 3 * 4.", "掛け算には x ではなく * を使います。例 3 * 4"),
+    ] {
+        if text == ko || text.strip_prefix(ko).is_some_and(|tail| tail.starts_with(" ("))
+            || (code == "E_PARSE" && matches!(first, "문장 종결" | ")") && detail.lines().nth(1).is_some_and(|line| line.starts_with(ko)))
+        {
+            return Some((en, ja));
+        }
+    }
+    if code == "E_PARSE" && matches!(first, "문장 종결" | ")") {
+        let hint = detail.lines().nth(1)?;
+        if hint.starts_with("이름에는 빈칸을 넣지 않습니다.") {
+            return Some(("A name cannot contain spaces. Write it as one word.", "名前に空白は入れられません。続けて書いてください。"));
+        }
+        if hint.starts_with("곱하려면 x 대신 *를 쓰세요.") {
+            return Some(("To multiply, use * instead of x.", "掛け算には x ではなく * を使います。"));
+        }
+    }
+    None
+}
+
 pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
+    if code == "E_PARSE" {
+        let detail = message.strip_prefix("파싱 실패: ").unwrap_or(message);
+        if let Some((first, rest)) = detail.split_once('\n') {
+            if matches!(first, "문장 종결" | ")") {
+                let hint = rest.lines().next().unwrap_or("");
+                if hint.starts_with("名前に空白は入れられません。") || hint.starts_with("掛け算には x ではなく * を使います。") {
+                    return Some(hint.rsplit_once(" (").map_or(hint, |(text, _)| text));
+                }
+            }
+        }
+    }
+    if let Some(pair) = approved_guidance(code, message) { return Some(pair.1); }
+    if code == "E_WORK_SLICE_RESUME_STATE" && message.contains("자원 변경 기록이 보관 한도를 넘었습니다 (LimitExceeded)") {
+        return Some("資源の変更記録が保存上限を超え、この刻みは完了していません。一度に変更する項目を減らすか、複数の刻みに分けてください。風邪の例では最初の刻みが2,470人で完了し、2,480人で停止しました。人数は作品によって異なります。");
+    }
     let first_line = message.lines().next().unwrap_or("");
     let detail = first_line.strip_prefix("파싱 실패: ").unwrap_or(first_line);
+    if code == "E_RUNTIME_EXECUTION" && detail == "0으로 나눌 수 없습니다" {
+        return Some("0で割ることはできません。割る数を確認してください。");
+    }
     if matches!(code, "E_PARSE" | "E_J1_RETIRED_TERM") {
         if let Some(notice) = detail.strip_prefix("E_J1_RETIRED_TERM: ") {
             if let Some((replacement, suffix)) = notice.split_once("に変わりました") {
@@ -15,6 +69,56 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
                 }
             }
         }
+    }
+    if matches!(code, "E_SELECTION_TEXT_INDEX" | "E_RUNTIME_EXECUTION" | "E_PARSE")
+        && detail.starts_with("E_SELECTION_TEXT_INDEX: 글 위치는 0 이상의 정수")
+    {
+        return Some("文字の番号は0以上の整数で書いてください。");
+    }
+    if matches!(code, "E_SELECTION_TEXT_BOUNDS" | "E_RUNTIME_EXECUTION" | "E_PARSE")
+        && detail.starts_with("E_SELECTION_TEXT_BOUNDS: 글 위치가 글자 수 범위")
+    {
+        return Some("その番号の文字はありません。最初の文字は[0]、最後の文字は[長さ - 1]です。");
+    }
+    if matches!(code, "E_TYPE_MISMATCH" | "E_RUNTIME_EXECUTION")
+        && detail.contains("도 단위의 삼각함수 값은 식으로 남을 수 있습니다")
+    {
+        return Some("三角関数の値は式のまま残ることがあります。近似値が必要なときは、角度を度からラジアンに変換して `셈수로` を使ってください。");
+    }
+    if matches!(code, "E_RUNTIME_EXECUTION" | "E_TYPE_MISMATCH" | "E_CHECK_UNKNOWN_NAME" | "E_PARSE") {
+        if detail.contains("셈수를 담으려면") {
+            return Some("初めから近似数として定義してください。例: 물:셈수 := (3) 셈수로.");
+        }
+        if detail.contains("첫번째·마지막의 답은 없음일 수 있습니다") {
+            return Some("先頭や末尾の値がない場合があります。空でないことを確認して番号で取り出してください。");
+        }
+        if detail.contains("채우기: 주입 키가 누락되었습니다:") {
+            return Some("文字列の空欄に入れる値を指定してください。");
+        }
+        if detail.contains("거르기에는 한 값만 받는 셈씨") {
+            return Some("絞り込みには引数を一つ取る関数を使ってください。外側の値との比較は繰り返しの中で行ってください。");
+        }
+        if detail.contains("최솟값에는 글 대신 수") {
+            return Some("最小値には文字列ではなく数を使ってください。");
+        }
+        if detail.contains("최댓값에는 글 대신 수") {
+            return Some("最大値には文字列ではなく数を使ってください。");
+        }
+    }
+    if matches!(code, "E_RUNTIME_EXECUTION" | "E_TYPE_MISMATCH")
+        && detail.starts_with("E_TYPE_MISMATCH: 셈수로 계산할 때는 함께 쓰는 수도")
+    {
+        return Some("近似数の計算では、相手の数も近似数にしてください。例: (値) 셈수로");
+    }
+    if matches!(code, "E_PARSE" | "E_UNUSED_EXPRESSION")
+        && detail.starts_with("E_UNUSED_EXPRESSION: 이 식의 값을 쓰는 곳이 없습니다")
+    {
+        return Some("式の値が使われていません。名前に入れるか、式の後に「表示」を書いてください。");
+    }
+    if matches!(code, "E_MODEL_TICK_POLICY" | "E_MODEL_ONESHOT_TICKS_CANDIDATE")
+        && detail.starts_with("E_MODEL_ONESHOT_TICKS_CANDIDATE:")
+    {
+        return Some("モデルを解くのは1回だけです。--마디수 1 で実行してください。計算の間隔と終わりの時刻はプログラムの中に書きます。");
     }
     if code == "E_PARSE" && detail.starts_with("送り手を示すときは「の」") {
         return Some("送り手を示すときは「の」ではなく「의」を使ってください。例: (扉)의 (() 開扉) ~> 店.");
@@ -75,7 +179,7 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
         "E_PARSE" if detail.starts_with("`数`という型はありません。") =>
             "「数」という型はありません。「整数」か「有理数」を選んでください。",
         "E_PARSE" if message.contains("괄호 안 값 사이에 연산자·쉼표 또는 호출 조사가 필요합니다") => "括弧内の値と値の間には演算子、コンマ、または呼び出しの助詞が必要です。",
-        "E_PARSE" if message.contains("핀 '") && message.contains("'을 찾을 수 없습니다") => "指定された引数名が見つかりません。呼び出す関数の宣言で引数名を確認してください。",
+        "E_PARSE" if message.contains("핀 '") && (message.contains("'을 찾을 수 없습니다") || message.contains("'를 찾을 수 없습니다")) => "指定された引数名が見つかりません。呼び出す関数の宣言で引数名を確認してください。",
         "E_PARSE" if detail.starts_with("E_ORDINARY_CALLABLE_ADMISSION_NOT_DISJOINT:")
             && detail.contains("의 별칭입니다.") && detail.contains("같은 종류의 값을 받을 수 있습니다") =>
             "二つの名前は別名によって同じ定義名になります。受け取る値の範囲が重なっています。元の診断に示された名前または引数を区別してください。",
@@ -188,11 +292,11 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
             "指定されたフィールドはこの型にありません。型の定義にあるフィールド名を確認してください。",
         "E_RUNTIME_EXECUTION" if message.contains("0으로 나눌 수 없습니다") =>
             "0で割ることはできません。割る数が0になる条件を確認してください。",
-        "E_RUNTIME_EXECUTION" if message.starts_with("함수 '") && message.ends_with("'를 찾을 수 없습니다") =>
+        "E_RUNTIME_EXECUTION" if message.starts_with("함수 '") && (message.ends_with("'를 찾을 수 없습니다") || message.ends_with("'을 찾을 수 없습니다")) =>
             "呼び出した関数が見つかりません。関数名と引数を確認してください。例: (1, 1) 有理数 表示.",
         "E_RUNTIME_EXECUTION" if message.starts_with("실행할 문장이 없습니다") =>
             "実行する文がありません。定義したものを呼び出すか、表示する文を書いてください。",
-        "E_RUNTIME_EXECUTION" if message.starts_with("업데이트 함수 '") && message.ends_with("'를 찾을 수 없습니다") =>
+        "E_RUNTIME_EXECUTION" if message.starts_with("업데이트 함수 '") && (message.ends_with("'를 찾을 수 없습니다") || message.ends_with("'을 찾을 수 없습니다")) =>
             "実行を進める関数が見つかりません。実行の入口に指定した名前と定義を確認してください。",
         "E_RUNTIME_EXECUTION" if message.starts_with("FATAL:CHARIM_INDEX_OUT_OF_RANGE")
             || message.contains("(FATAL:CHARIM_INDEX_OUT_OF_RANGE") =>
@@ -461,6 +565,57 @@ pub fn japanese_display_text(code: &str, message: &str) -> Option<String> {
 
 /// English guidance for this diagnostic, without selecting a source profile.
 pub fn english_message(code: &str, message: &str) -> Option<&'static str> {
+    if let Some(pair) = approved_guidance(code, message) { return Some(pair.0); }
+    if code == "E_WORK_SLICE_RESUME_STATE" && message.contains("자원 변경 기록이 보관 한도를 넘었습니다 (LimitExceeded)") {
+        return Some("The resource change log exceeded its storage limit. This step did not finish. Change fewer cells per step or split the changes over several steps. In the cold simulation, the first step finished with 2,470 people and stopped with 2,480. The limit varies by program.");
+    }
+    let detail = message.strip_prefix("파싱 실패: ").unwrap_or(message);
+    if matches!(code, "E_RUNTIME_EXECUTION" | "E_TYPE_MISMATCH" | "E_CHECK_UNKNOWN_NAME" | "E_PARSE") {
+        if detail.contains("셈수를 담으려면") {
+            return Some("Declare the name as approximate from its first value. Example: 물:셈수 := (3) 셈수로.");
+        }
+        if detail.contains("첫번째·마지막의 답은 없음일 수 있습니다") {
+            return Some("The first or last value may be absent. Check that the list is nonempty and select by index.");
+        }
+        if detail.contains("채우기: 주입 키가 누락되었습니다:") {
+            return Some("Supply the missing value for the placeholder in the text.");
+        }
+        if detail.contains("거르기에는 한 값만 받는 셈씨") {
+            return Some("Use a one-argument function for filtering. Compare with an outside value inside a loop.");
+        }
+        if detail.contains("최솟값에는 글 대신 수") {
+            return Some("Use numbers, not text, for the minimum.");
+        }
+        if detail.contains("최댓값에는 글 대신 수") {
+            return Some("Use numbers, not text, for the maximum.");
+        }
+    }
+    if matches!(code, "E_RUNTIME_EXECUTION" | "E_TYPE_MISMATCH")
+        && detail.starts_with("E_TYPE_MISMATCH: 셈수로 계산할 때는 함께 쓰는 수도")
+    {
+        return Some("When calculating with an approximate number, convert the other number too. For example, `((5/3) 셈수로)`.");
+    }
+    if matches!(code, "E_PARSE" | "E_UNUSED_EXPRESSION")
+        && detail.starts_with("E_UNUSED_EXPRESSION: 이 식의 값을 쓰는 곳이 없습니다")
+    {
+        return Some("The value of this expression is unused. Assign it to a name or write `보여주기` after the expression.");
+    }
+    if matches!(code, "E_MODEL_TICK_POLICY" | "E_MODEL_ONESHOT_TICKS_CANDIDATE")
+        && detail.starts_with("E_MODEL_ONESHOT_TICKS_CANDIDATE:")
+    {
+        return Some("Solve the model once. Run it with `--마디수 1`. Set the calculation interval and end time in the program.");
+    }
+    if code == "E_RUNTIME_EXECUTION" && detail == "최솟값에는 글 대신 수를 넣으세요." {
+        return Some("Use numbers, not text, to find the minimum.");
+    }
+    if code == "E_RUNTIME_EXECUTION" && detail == "최댓값에는 글 대신 수를 넣으세요." {
+        return Some("Use numbers, not text, to find the maximum.");
+    }
+    if matches!(code, "E_TYPE_MISMATCH" | "E_RUNTIME_EXECUTION")
+        && detail.contains("도 단위의 삼각함수 값은 식으로 남을 수 있습니다")
+    {
+        return Some("The trigonometric value may remain an exact expression. For an approximation, convert the angle from degrees to radians and use `셈수로`.");
+    }
     const TEMPERATURE: &str = "E_OFFSET_TEMPERATURE_ARITHMETIC";
     if code == TEMPERATURE || (code == "E_RUNTIME_EXECUTION"
         && message.split_once(':').is_some_and(|(cause, _)| cause == TEMPERATURE))
@@ -484,6 +639,19 @@ pub fn japanese_presentation(diagnostic: &Value) -> Result<Value, &'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guidance_for_numeric_expression_unused_result_and_model_ticks() {
+        for (code, message) in [
+            ("E_RUNTIME_EXECUTION", "E_TYPE_MISMATCH: 셈수로 계산할 때는 함께 쓰는 수도 셈수로 바꾸세요."),
+            ("E_PARSE", "파싱 실패: E_UNUSED_EXPRESSION: 이 식의 값을 쓰는 곳이 없습니다."),
+            ("E_MODEL_TICK_POLICY", "E_MODEL_ONESHOT_TICKS_CANDIDATE: 모형은 한 번만 풉니다."),
+        ] {
+            assert!(english_message(code, message).is_some());
+            assert!(japanese_display_text(code, message).is_some());
+        }
+        assert!(japanese_message("E_RUNTIME_EXECUTION", "E_TYPE_MISMATCH: 다른 오류").is_none());
+    }
 
     #[test]
     fn japanese_scene_guidance_preserves_codes_ranges_and_units() {

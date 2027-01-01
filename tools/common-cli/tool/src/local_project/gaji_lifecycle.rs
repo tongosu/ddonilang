@@ -172,7 +172,7 @@ pub fn build_gaji_lifecycle_plan(
             if before_graph.gaji_aliases.contains_key(&alias) {
                 return Err(LocalProjectError::new(
                     "E_GAJI_ALIAS_EXISTS",
-                    format!("가지 alias {alias}가 이미 설치되어 있습니다"),
+                    format!("가지 alias {alias}{particle} 이미 설치되어 있습니다", particle = ddonirang_lang::name_particle(&alias, "가")),
                 ));
             }
             let affected = install_artifact_into_source(&mut source, &alias, &artifact, false)?;
@@ -182,7 +182,7 @@ pub fn build_gaji_lifecycle_plan(
             if !before_graph.gaji_aliases.contains_key(&alias) {
                 return Err(LocalProjectError::new(
                     "E_GAJI_ALIAS_MISSING",
-                    format!("갱신할 가지 alias {alias}가 없습니다"),
+                    format!("갱신할 가지 alias {alias}{particle} 없습니다", particle = ddonirang_lang::name_particle(&alias, "가")),
                 ));
             }
             let old_path = before_graph.gaji_aliases.get(&alias).expect("alias");
@@ -221,7 +221,7 @@ pub fn build_gaji_lifecycle_plan(
             let old_path = before_graph.gaji_aliases.get(&alias).ok_or_else(|| {
                 LocalProjectError::new(
                     "E_GAJI_ALIAS_MISSING",
-                    format!("제거할 가지 alias {alias}가 없습니다"),
+                    format!("제거할 가지 alias {alias}{particle} 없습니다", particle = ddonirang_lang::name_particle(&alias, "가")),
                 )
             })?;
             let old_id = gaji_id_from_vendor_path(old_path)?.to_string();
@@ -246,7 +246,8 @@ pub fn build_gaji_lifecycle_plan(
                     return Err(LocalProjectError::with_path(
                         "E_GAJI_REMOVE_REFERENCED",
                         &file.path,
-                        format!("쓰임 alias {alias}를 참조 중이므로 제거할 수 없습니다"),
+                        format!("쓰임 alias {alias}{particle} 참조 중이므로 제거할 수 없습니다",
+                            particle = ddonirang_lang::name_particle(&alias, "를")),
                     ));
                 }
             }

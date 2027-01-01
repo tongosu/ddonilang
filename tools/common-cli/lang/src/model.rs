@@ -1156,6 +1156,14 @@ impl<'a> Parser<'a> {
         while !self.at_eof() {
             if self.is_model_definition_start() {
                 let definition = self.parse_definition()?;
+                if self.exact_prelude_bindings.iter().any(|item| item.name == definition.name)
+                    || self.recipes.iter().any(|item| item.name == definition.name)
+                    || self.requests.iter().any(|item| item.binding_name == definition.name)
+                {
+                    return Err(error("E_MODEL_DEFINITION_DUP_CANDIDATE",
+                        format!("'{}'{particle} 이미 있습니다", definition.name,
+                            particle = crate::name_particle(&definition.name, "은")), definition.span.start, definition.span.end));
+                }
                 self.definitions.push(definition);
                 continue;
             }
@@ -1217,7 +1225,8 @@ impl<'a> Parser<'a> {
         for definition in &self.definitions {
             if !models.insert(definition.name.as_str()) {
                 return Err(error("E_MODEL_DEFINITION_DUP_CANDIDATE",
-                    format!("모형 '{}'을 두 번 정했습니다", definition.name), definition.span.start, definition.span.end));
+                    format!("모형 '{}'{particle} 두 번 정했습니다", definition.name,
+                        particle = crate::name_particle(&definition.name, "을")), definition.span.start, definition.span.end));
             }
         }
         for request in &self.requests {
@@ -1232,7 +1241,8 @@ impl<'a> Parser<'a> {
                         && field.value.references.contains(&other.name)
                 }) {
                     return Err(error("E_MODEL_INITIAL_OVERRIDE_ORDER_CANDIDATE",
-                        format!("처음 값 '{}'의 식이 함께 바꾸는 '{}'을 읽습니다. 그 값을 풀기 앞에서 자료로 정해 주세요", field.name, other.name),
+                        format!("처음 값 '{}'의 식이 함께 바꾸는 '{}'{particle} 읽습니다. 그 값을 풀기 앞에서 자료로 정해 주세요", field.name, other.name,
+                            particle = crate::name_particle(&other.name, "을")),
                         field.span.start, field.span.end));
                 }
             }
@@ -1242,7 +1252,8 @@ impl<'a> Parser<'a> {
             for binding in self.exact_prelude_bindings.iter().filter(|binding| binding.span.start > request.span.start) {
                 if before.contains(binding.name.as_str()) || read.contains(binding.name.as_str()) {
                     return Err(error("E_MODEL_EXACT_PRELUDE_AFTER_RUN_CANDIDATE",
-                        format!("풀기에 넣는 자료 '{}'은 풀기보다 앞에서 정해야 합니다", binding.name),
+                        format!("풀기에 넣는 자료 '{}'{particle} 풀기보다 앞에서 정해야 합니다", binding.name,
+                            particle = crate::name_particle(&binding.name, "은")),
                         binding.span.start, binding.span.end));
                 }
             }
@@ -1368,8 +1379,9 @@ impl<'a> Parser<'a> {
                 return Err(error(
                     "E_MODEL_DECL_DUP_CANDIDATE",
                     format!(
-                        "선언 '{}'이 중복되었습니다(첫 위치 {}..{})",
-                        declaration.name, previous.start, previous.end
+                        "선언 '{}'{particle} 중복되었습니다(첫 위치 {}..{})",
+                        declaration.name, previous.start, previous.end,
+                        particle = crate::name_particle(&declaration.name, "이")
                     ),
                     declaration.identity.span.start,
                     declaration.identity.span.end,
@@ -1511,8 +1523,15 @@ impl<'a> Parser<'a> {
         if crate::stdlib::is_retired_integer_spelling(&type_name) {
             let site = span_of(type_part);
             return Err(error("E_INTEGER_MIGRATION_REQUIRED",
-                format!("'{type_name}'은 바른수에 통합되었습니다. 씨를 바른수로 명시적으로 옮겨 주세요."),
+                format!("'{type_name}'{particle} 바른수에 통합되었습니다. 씨를 바른수로 명시적으로 옮겨 주세요.",
+                    particle = crate::name_particle(&type_name, "은")),
                 site.start, site.end));
+        }
+        if unit_part.is_some_and(|tokens| tokens.is_empty() || tokens.windows(2).any(|pair|
+            pair[0].raw.ends_with(|ch: char| ch.is_ascii_digit())
+                && pair[1].raw.starts_with(|ch: char| ch.is_ascii_digit())))
+        {
+            return Err(error("E_MODEL_UNIT_INVALID_CANDIDATE", "단위 기호와 지수를 확인하세요", span.start, span.end));
         }
         let unit = unit_part
             .map(compact_tokens)
@@ -1562,7 +1581,8 @@ impl<'a> Parser<'a> {
             if !seen_properties.insert(property_surface.clone()) {
                 return Err(error(
                     "E_MODEL_PROPERTY_DUP_CANDIDATE",
-                    format!("성질 '{property_surface}'이 중복되었습니다"),
+                    format!("성질 '{property_surface}'{particle} 중복되었습니다",
+                        particle = crate::name_particle(&property_surface, "이")),
                     span_of(group).start,
                     span_of(group).end,
                 ));
@@ -1987,7 +2007,7 @@ impl<'a> Parser<'a> {
             if !clause_names.insert(quantity.clone()) {
                 return Err(error(
                     "E_MODEL_CONNECTION_QUANTITY_DUP_CANDIDATE",
-                    format!("잇기 양 '{quantity}'가 중복되었습니다"),
+                    format!("잇기 양 '{quantity}'{particle} 중복되었습니다", particle = crate::name_particle(&quantity, "가")),
                     span_of(group).start,
                     span_of(group).end,
                 ));
@@ -2163,14 +2183,12 @@ impl<'a> Parser<'a> {
             .merge(self.tokens[expression_end].span);
         let expression = &self.tokens[expression_start..expression_end];
         self.reject_deferred_v1_solver(expression)?;
-        let is_request = expression
-            .iter()
-            .rev()
-            .find_map(token_ident)
-            .is_some_and(|word| word == "풀기");
+        let is_request = expression.last().and_then(token_ident) == Some("풀기")
+            && expression.len() > 1;
         let source_hash =
             hash_prefixed(self.source[statement_span.start..statement_span.end].as_bytes());
-        let is_recipe = !is_request && outer_paren_contents(expression).is_some();
+        let is_recipe = !is_request && outer_paren_contents(expression).is_some_and(|inner|
+            inner.iter().any(|token| matches!(token.kind, TokenKind::Colon)));
         let data = self.exact_prelude_bindings.iter().any(|binding| binding.name == name);
         let recipe = self.recipes.iter().any(|recipe| recipe.name == name);
         let result = self.requests.iter().any(|request| request.binding_name == name);
@@ -2178,14 +2196,15 @@ impl<'a> Parser<'a> {
         if rebind && !exists {
             let code = if is_request { "E_MODEL_RESULT_DEFINITION_REQUIRED" }
                 else { "E_MODEL_BINDING_DEFINITION_REQUIRED" };
-            return Err(error(code, format!("'{name}'을 처음 만들 때는 :=를 쓰세요"),
+            return Err(error(code, format!("'{name}'{particle} 처음 만들 때는 :=를 쓰세요", particle = crate::name_particle(&name, "을")),
                 marker.start, marker.end));
         }
         if !rebind && exists {
             let code = if is_request { "E_MODEL_RESULT_DUP_CANDIDATE" }
                 else if is_recipe { "E_MODEL_RECIPE_DUP_CANDIDATE" }
                 else { "E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE" };
-            return Err(error(code, format!("'{name}'은 이미 있습니다. 다시 담을 때는 <-를 쓰세요"),
+            return Err(error(code, format!("'{name}'{particle} 이미 있습니다. 다시 담을 때는 <-를 쓰세요",
+                particle = crate::name_particle(&name, "은")),
                 marker.start, marker.end));
         }
         if rebind && !(if is_request { data || result } else if is_recipe { recipe } else { data }) {
@@ -2259,7 +2278,7 @@ impl<'a> Parser<'a> {
         let TokenKind::Ident(value) = token.kind else {
             return Err(error(
                 "E_MODEL_EXPECTED_NAME_CANDIDATE",
-                format!("{expected}이 필요합니다"),
+                format!("{expected}{particle} 필요합니다", particle = crate::name_particle(&expected, "이")),
                 token.span.start,
                 token.span.end,
             ));
@@ -2273,7 +2292,7 @@ impl<'a> Parser<'a> {
         if token_ident(&token) != Some(expected) {
             return Err(error(
                 "E_MODEL_EXPECTED_KEYWORD_CANDIDATE",
-                format!("'{expected}'이 필요합니다"),
+                format!("'{expected}'{particle} 필요합니다", particle = crate::name_particle(&expected, "이")),
                 token.span.start,
                 token.span.end,
             ));
@@ -2287,7 +2306,7 @@ impl<'a> Parser<'a> {
         if std::mem::discriminant(&token.kind) != std::mem::discriminant(&expected) {
             return Err(error(
                 "E_MODEL_EXPECTED_TOKEN_CANDIDATE",
-                format!("{surface}가 필요합니다"),
+                format!("{surface}{particle} 필요합니다", particle = crate::name_particle(&surface, "가")),
                 token.span.start,
                 token.span.end,
             ));
@@ -2437,7 +2456,7 @@ fn parse_event_resets(
             let span = span_of(group);
             return Err(error(
                 "E_MODEL_EVENT_RESET_DUP_CANDIDATE",
-                format!("한 사건에서 reset target '{target}'이 중복되었습니다"),
+                format!("한 사건에서 reset target '{target}'{particle} 중복되었습니다", particle = crate::name_particle(&target, "이")),
                 span.start,
                 span.end,
             ));
@@ -2536,7 +2555,7 @@ fn parse_recipe(
             let item_span = span_of(group);
             return Err(error(
                 "E_MODEL_RECIPE_FIELD_DUP_CANDIDATE",
-                format!("방법 필드 '{field_name}'이 중복되었습니다"),
+                format!("방법 필드 '{field_name}'{particle} 중복되었습니다", particle = crate::name_particle(&field_name, "이")),
                 item_span.start,
                 item_span.end,
             ));
@@ -2654,7 +2673,7 @@ fn parse_execution_contract(
         if fields.contains_key(field_name) {
             return Err(error(
                 "E_MODEL_EXECUTION_CONTRACT_FIELD_DUPLICATE_CANDIDATE",
-                format!("실행계약 필드 '{field_name}'이 중복되었습니다"),
+                format!("실행계약 필드 '{field_name}'{particle} 중복되었습니다", particle = crate::name_particle(&field_name, "이")),
                 field_span.start,
                 field_span.end,
             ));
@@ -2884,7 +2903,7 @@ fn parse_run_request(
             let item_span = span_of(group);
             return Err(error(
                 "E_MODEL_RUN_PIN_DUP_CANDIDATE",
-                format!("풀기 핀 '{pin_name}'이 중복되었습니다"),
+                format!("풀기 핀 '{pin_name}'{particle} 중복되었습니다", particle = crate::name_particle(&pin_name, "이")),
                 item_span.start,
                 item_span.end,
             ));
@@ -3036,7 +3055,7 @@ fn parse_named_record_fields(
             let span = span_of(group);
             return Err(error(
                 "E_MODEL_OPEN_FIELD_DUP_CANDIDATE",
-                format!("열린 값꾸러미 필드 '{name}'이 중복되었습니다"),
+                format!("열린 값꾸러미 필드 '{name}'{particle} 중복되었습니다", particle = crate::name_particle(&name, "이")),
                 span.start,
                 span.end,
             ));
@@ -3085,7 +3104,7 @@ fn parse_ordered_name_list(tokens: &[Token]) -> Result<Vec<String>, ModelParseEr
             let span = span_of(group);
             return Err(error(
                 "E_MODEL_OUTPUT_SELECTION_DUP_CANDIDATE",
-                format!("내줌 이름 '{name}'이 중복되었습니다"),
+                format!("내줌 이름 '{name}'{particle} 중복되었습니다", particle = crate::name_particle(&name, "이")),
                 span.start,
                 span.end,
             ));
@@ -3584,7 +3603,7 @@ fn build_ir(
                 if !declarations.contains_key(reference) {
                     diagnostics.push(diag(
                         "E_MODEL_RELATION_REFERENCE_UNDECLARED_CANDIDATE",
-                        format!("관계가 선언되지 않은 값 '{reference}'을 참조합니다"),
+                        format!("관계가 선언되지 않은 값 '{reference}'{particle} 참조합니다", particle = crate::name_particle(&reference, "을")),
                         relation.identity.span,
                     ));
                 }
@@ -3653,8 +3672,9 @@ fn build_ir(
                 diagnostics.push(diag(
                     "E_MODEL_UNDERDETERMINED_CANDIDATE",
                     format!(
-                        "구함 slot '{}'을 계산할 relation producer가 없습니다",
-                        declaration.name
+                        "구함 slot '{}'{particle} 계산할 relation producer가 없습니다",
+                        declaration.name,
+                        particle = crate::name_particle(&declaration.name, "을")
                     ),
                     declaration.identity.span,
                 ));
@@ -3801,7 +3821,8 @@ fn validate_instance_and_request_bindings(
         } else {
             diagnostics.push(binding_diag(
                 "E_MODEL_INSTANCE_PATH_CANDIDATE",
-                format!("풀기 대상 model value 또는 instance path '{target}'를 찾을 수 없습니다"),
+                format!("풀기 대상 model value 또는 instance path '{target}'{particle} 찾을 수 없습니다",
+                    particle = crate::name_particle(&target, "를")),
                 target_span,
             ));
             continue;
@@ -3843,7 +3864,8 @@ pub fn validate_model_capabilities(
         for capability in definition.required_capabilities.difference(supported) {
             diagnostics.push(capability_diag(
                 "E_MODEL_SOLVER_CAPABILITY_UNSUPPORTED_CANDIDATE",
-                format!("선택한 backend가 capability '{capability}'를 지원하지 않습니다"),
+                format!("선택한 backend가 capability '{capability}'{particle} 지원하지 않습니다",
+                    particle = crate::name_particle(&capability, "를")),
                 definition.span,
             ));
         }
@@ -3998,15 +4020,16 @@ fn algebraic_target_diagnostic(
     match (left, right) {
         (Some(left), Some(right)) => (
             "E_MODEL_RELATION_TARGET_AMBIGUOUS_CANDIDATE",
-            format!("관계 양쪽 '{left}', '{right}'이 모두 ::구함 target 조건을 만족합니다"),
+            format!("관계 양쪽 '{left}', '{right}'{particle} 모두 ::구함 target 조건을 만족합니다",
+                particle = crate::name_particle(&right, "이")),
         ),
         (Some(target), None) if relation.right.references.iter().any(|name| name == target) => (
             "E_MODEL_RELATION_TARGET_SELF_REFERENCE_CANDIDATE",
-            format!("target '{target}'이 반대쪽 식에 다시 나타납니다"),
+            format!("target '{target}'{particle} 반대쪽 식에 다시 나타납니다", particle = crate::name_particle(&target, "이")),
         ),
         (None, Some(target)) if relation.left.references.iter().any(|name| name == target) => (
             "E_MODEL_RELATION_TARGET_SELF_REFERENCE_CANDIDATE",
-            format!("target '{target}'이 반대쪽 식에 다시 나타납니다"),
+            format!("target '{target}'{particle} 반대쪽 식에 다시 나타납니다", particle = crate::name_particle(&target, "이")),
         ),
         _ if matches!(relation.left.kind, ModelExprKind::Path(_))
             || matches!(relation.right.kind, ModelExprKind::Path(_)) =>
@@ -4361,6 +4384,9 @@ fn parse_unit_dimension(surface: &str) -> Result<UnitDim, String> {
     let mut divide = false;
     while index < chars.len() {
         if chars[index] == '*' {
+            if index == 0 || matches!(chars[index - 1], '/' | '*') || index + 1 == chars.len() {
+                return Err(format!("단위 곱의 앞뒤에 단위가 필요합니다: {surface}"));
+            }
             divide = false;
             index += 1;
             continue;
@@ -4673,7 +4699,8 @@ fn validate_fixed_default_recipe_name(ir: &ModelIr) -> Result<(), ModelParseErro
         return Ok(());
     };
     // A user record/model/result may not steal the builtin selector's owner.
-    let public_conflict=ir.definitions.iter().filter(|value|value.name==PRECISE_SOLVER_VALUE_NAME).map(|value|value.span)
+    let public_conflict=ir.exact_prelude_bindings.iter().filter(|value|value.name==PRECISE_SOLVER_VALUE_NAME)
+        .map(|value|value.span).chain(ir.definitions.iter().filter(|value|value.name==PRECISE_SOLVER_VALUE_NAME).map(|value|value.span))
         .chain(ir.recipes.iter().filter(|value|value.name==PRECISE_SOLVER_VALUE_NAME).map(|value|value.span))
         .chain(ir.instances.iter().filter(|value|value.binding_name==PRECISE_SOLVER_VALUE_NAME).map(|value|value.provenance))
         .chain(ir.requests.iter().filter(|value|value.binding_name==PRECISE_SOLVER_VALUE_NAME).map(|value|value.span)).next();
@@ -4878,16 +4905,19 @@ fn collect_paths(tokens: &[Token]) -> Vec<String> {
             index += 1;
             continue;
         };
-        let mut parts = vec![strip_josa(first)];
+        let mut parts = vec![first.clone()];
         let mut cursor = index + 1;
         while cursor + 1 < tokens.len()
             && matches!(tokens[cursor].kind, TokenKind::Dot)
             && matches!(tokens[cursor + 1].kind, TokenKind::Ident(_))
         {
             if let TokenKind::Ident(part) = &tokens[cursor + 1].kind {
-                parts.push(strip_josa(part));
+                parts.push(part.clone());
             }
             cursor += 2;
+        }
+        if let Some(last) = parts.last_mut() {
+            *last = strip_josa(last);
         }
         let path = parts.join(".");
         if !is_non_reference_word(&path) && !paths.contains(&path) {
@@ -5161,7 +5191,7 @@ fn request_public_method_surface(ir: &ModelIr, request: &RunRequest) -> Option<S
     let binding = request.recipe_binding.as_deref()?;
     ir.recipes
         .iter()
-        .find(|recipe| recipe.name == binding)
+        .rfind(|recipe| recipe.name == binding && recipe.span.start < request.span.start)
         .and_then(|recipe| recipe.method_value.as_ref())
         .map(|method| method.diagnostic_surface().to_string())
 }

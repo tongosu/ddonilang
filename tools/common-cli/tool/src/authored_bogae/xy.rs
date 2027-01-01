@@ -386,9 +386,39 @@ fn plot_number(cell:&Value,kind:&TableColumnKind)->Result<Option<f64>,String> {
         _=>text,
     };
     let parse=|s:&str|s.trim().parse::<f64>().map_err(|_|fail("축 값의 화면 투영 범위를 지원하지 않습니다"));
-    let value=if let Some((a,b))=text.split_once('/') {let b=parse(b)?;if b==0.0{return Err(fail("축 분모가 영입니다"))}parse(a)?/b}else{parse(text)?};
+    let value=if let Some((a,b))=text.split_once('/') {
+        let denominator=parse(b)?;
+        if denominator==0.0{return Err(fail("축 분모가 영입니다"))}
+        let numerator=parse(a)?;
+        if numerator.is_finite() && denominator.is_finite() { numerator/denominator }
+        else { screen_ratio(a,b)? }
+    }else{parse(text)?};
     if !value.is_finite(){return Err(fail("축 값의 화면 투영 범위를 지원하지 않습니다"))}
     Ok(Some(value))
+}
+// Only project the ratio. Never round or rewrite the canonical observation.
+fn screen_ratio(a:&str,b:&str)->Result<f64,String> {
+    fn parts(input:&str)->Result<(f64,i64),String> {
+        let raw=input.trim();
+        let digits=raw.strip_prefix('-').or_else(||raw.strip_prefix('+')).unwrap_or(raw);
+        if digits.is_empty() || !digits.bytes().all(|c|c.is_ascii_digit()) {
+            return Err(fail("축 값의 화면 투영 범위를 지원하지 않습니다"))
+        }
+        let digits=digits.trim_start_matches('0');
+        if digits.is_empty(){return Ok((0.0,0))}
+        let prefix=&digits[..digits.len().min(17)];
+        let value=prefix.parse::<f64>().map_err(|_|fail("축 값의 화면 투영 범위를 지원하지 않습니다"))?;
+        let mantissa=value / 10f64.powi(prefix.len() as i32-1);
+        Ok((if raw.starts_with('-'){-mantissa}else{mantissa},digits.len() as i64-1))
+    }
+    let (a,ae)=parts(a)?;
+    let (b,be)=parts(b)?;
+    if b==0.0{return Err(fail("축 분모가 영입니다"))}
+    if a==0.0{return Ok(0.0)}
+    let value=format!("{}e{}",a/b,ae-be).parse::<f64>()
+        .map_err(|_|fail("축 값의 화면 투영 범위를 지원하지 않습니다"))?;
+    if value==0.0 || !value.is_finite(){return Err(fail("축 값의 화면 투영 범위를 지원하지 않습니다"))}
+    Ok(value)
 }
 fn axis_screen_fraction(value:f64,min:f64,max:f64)->f64 {
     if min==max {return 0.5;}
@@ -512,6 +542,15 @@ mod sparse_projection_tests;
 mod tests {
     use super::*;
     pub(super) const SOURCE:&str="(경과: 1@s, 위치: 2@m, 완료: 참) 내보임.";
+    #[test]
+    fn long_fraction_is_approximated_only_for_screen() {
+        let zeros="0".repeat(2424);
+        assert_eq!(screen_ratio(&format!("1{zeros}"),&format!("2{zeros}")).unwrap(),0.5);
+        assert_eq!(screen_ratio(&format!("-1{zeros}"),&format!("2{zeros}")).unwrap(),-0.5);
+        assert!(screen_ratio(&format!("1{zeros}"),"0").is_err());
+        assert!(screen_ratio("1",&format!("1{zeros}")).is_err());
+        assert!(screen_ratio(&format!("1{zeros}"),"1").is_err());
+    }
     #[test]
     fn screen_range_keeps_finite_extremes_ordered() {
         for (min,max) in [(-1e308,1e308),(-f64::MAX,f64::MAX)] {

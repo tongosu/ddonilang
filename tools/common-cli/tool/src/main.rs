@@ -2818,7 +2818,7 @@ fn parse_u64_arg(arg: Option<String>, default: u64, name: &str) -> Result<u64, S
     match arg {
         Some(v) => v
             .parse::<u64>()
-            .map_err(|_| format!("{name}는 정수여야 합니다")),
+            .map_err(|_| format!("{name}{particle} 정수여야 합니다", particle = ddonirang_lang::name_particle(&name, "는"))),
         None => Ok(default),
     }
 }
@@ -2827,7 +2827,7 @@ fn parse_i64_arg(arg: Option<String>, default: i64, name: &str) -> Result<i64, S
     match arg {
         Some(v) => v
             .parse::<i64>()
-            .map_err(|_| format!("{name}는 정수여야 합니다")),
+            .map_err(|_| format!("{name}{particle} 정수여야 합니다", particle = ddonirang_lang::name_particle(&name, "는"))),
         None => Ok(default),
     }
 }

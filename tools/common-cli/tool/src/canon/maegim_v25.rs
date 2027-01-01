@@ -86,6 +86,11 @@ fn fields(
         let start = i + 1;
         i = start;
         while i < tokens.len() && tokens[i].kind != K::Dot {
+            if matches!(tokens[i].kind, K::Ident(_))
+                && matches!(tokens.get(i + 1).map(|token| &token.kind), Some(K::Colon))
+            {
+                break;
+            }
             let pair = match tokens[i].kind {
                 K::LParen => Some((K::LParen, K::RParen)),
                 K::LBracket => Some((K::LBracket, K::RBracket)),
@@ -98,7 +103,7 @@ fn fields(
             }
             i += 1;
         }
-        if start == i || i == tokens.len() {
+        if start == i {
             return Err(malformed("매김 값과 문장 끝 점이 필요합니다."));
         }
         let value_canon = source_text(source, &tokens[start..i]).trim().to_string();
@@ -119,7 +124,9 @@ fn fields(
             name.clone()
         };
         output.push(MaegimControlField { name, value_canon });
-        i += 1;
+        if i < tokens.len() && tokens[i].kind == K::Dot {
+            i += 1;
+        }
     }
     Ok(())
 }
@@ -146,17 +153,21 @@ fn project(
     brace: usize,
     end: usize,
 ) -> Result<LocatedControl, CanonError> {
-    let close = keyword
-        .checked_sub(1)
-        .filter(|&i| tokens[i].kind == K::RParen)
-        .ok_or_else(|| {
-            CanonError::new(
-                "E_CANON_MAEGIM_GROUPED_VALUE_REQUIRED",
-                "매김은 (<식>) 매김 { ... } 형태여야 합니다.",
-            )
-        })?;
-    let init =
-        opening_paren(tokens, close).ok_or_else(|| malformed("매김 초기값 괄호가 필요합니다."))?;
+    let close = keyword.checked_sub(1).ok_or_else(|| malformed("매김 초기값이 필요합니다."))?;
+    let (init, init_tokens) = if tokens[close].kind == K::RParen {
+        let open = opening_paren(tokens, close).ok_or_else(|| malformed("매김 초기값 괄호가 필요합니다."))?;
+        (open, &tokens[open + 1..close])
+    } else {
+        // The checked source also permits a bare numeric literal.
+        let start = if close > 0 && matches!(tokens[close - 1].kind, K::Plus | K::Minus)
+            && tokens[close - 1].span.end == tokens[close].span.start { close - 1 } else { close };
+        let literal = &tokens[start..keyword];
+        if literal_span(literal).is_none() {
+            return Err(CanonError::new("E_CANON_MAEGIM_GROUPED_VALUE_REQUIRED",
+                "매김은 숫자 또는 (<식>) 매김 { ... } 형태여야 합니다."));
+        }
+        (start, literal)
+    };
     let op = init
         .checked_sub(1)
         .filter(|&i| matches!(tokens[i].kind, K::Define | K::Equals | K::Arrow))
@@ -203,7 +214,6 @@ fn project(
             "매김에서 간격과 분할수는 동시에 사용할 수 없습니다.",
         ));
     }
-    let init_tokens = &tokens[init + 1..close];
     Ok(LocatedControl {
         name_span: (span.start, span.end),
         literal_span: literal_span(init_tokens),

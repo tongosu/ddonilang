@@ -92,14 +92,14 @@ fn rectangle<'a>(fields: &BTreeMap<&str, &'a ResourceValue>) -> Result<(&'a str,
     }
     let text = |name: &str| match fields[name] {
         ResourceValue::String(value) => Ok(value.as_str()),
-        _ => Err(format!("{name}은 글이어야 합니다")),
+        _ => Err(format!("{name}{particle} 글이어야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     if text("결")? != "#보개/2D.Rect" {
         return Err("채운 사각형 목록만 지원합니다".into());
     }
     let coordinate = |name: &str| match fields[name] {
         ResourceValue::Fixed64(value) => exact_pixel(*value, name),
-        _ => Err(format!("{name}은 수여야 합니다")),
+        _ => Err(format!("{name}{particle} 수여야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let (x,y,w,h) = (coordinate("x")?,coordinate("y")?,coordinate("w")?,coordinate("h")?);
     let id = text("id")?;
@@ -117,11 +117,11 @@ fn pixel_sprite<'a>(fields: &BTreeMap<&str, &'a ResourceValue>) -> Result<(&'a s
     }
     let text = |name: &str| match fields[name] {
         ResourceValue::String(value) => Ok(value.as_str()),
-        _ => Err(format!("{name}은 글이어야 합니다")),
+        _ => Err(format!("{name}{particle} 글이어야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let coordinate = |name: &str| match fields[name] {
         ResourceValue::Fixed64(value) => exact_pixel(*value, name),
-        _ => Err(format!("{name}은 수여야 합니다")),
+        _ => Err(format!("{name}{particle} 수여야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let (x, y, w, h) = (coordinate("x")?, coordinate("y")?, coordinate("w")?, coordinate("h")?);
     let id = text("id")?;
@@ -144,11 +144,11 @@ fn pixel_text<'a>(fields: &BTreeMap<&str, &'a ResourceValue>) -> Result<(&'a str
     }
     let text = |name: &str| match fields[name] {
         ResourceValue::String(value) => Ok(value.as_str()),
-        _ => Err(format!("{name}은 글이어야 합니다")),
+        _ => Err(format!("{name}{particle} 글이어야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let coordinate = |name: &str| match fields[name] {
         ResourceValue::Fixed64(value) => exact_pixel(*value, name),
-        _ => Err(format!("{name}은 수여야 합니다")),
+        _ => Err(format!("{name}{particle} 수여야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let id = text("id")?;
     let size = coordinate("size")?;
@@ -172,16 +172,16 @@ fn typed_shape<'a>(
 ) -> Result<(&'a str, Vec<BogaeCmd>), String> {
     let text = |name: &str| match fields.get(name) {
         Some(ResourceValue::String(value)) => Ok(value.as_str()),
-        _ => Err(format!("{name}은 글이어야 합니다")),
+        _ => Err(format!("{name}{particle} 글이어야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let coordinate = |name: &str| match fields.get(name) {
         Some(ResourceValue::Fixed64(value)) => exact_shape_coordinate(*value, name, codec),
-        _ => Err(format!("{name}은 수여야 합니다")),
+        _ => Err(format!("{name}{particle} 수여야 합니다", particle = ddonirang_lang::name_particle(&name, "은"))),
     };
     let positive = |name: &str| {
         let value = coordinate(name)?;
         if value <= 0.0 {
-            return Err(format!("{name}은 양수여야 합니다"));
+            return Err(format!("{name}{particle} 양수여야 합니다", particle = ddonirang_lang::name_particle(&name, "은")));
         }
         Ok(value)
     };
@@ -229,14 +229,15 @@ fn exact_shape_coordinate(value: Fixed64, field: &str, codec: BogaeCodec) -> Res
         BogaeCodec::Bdl2 => exact_q24_8,
     };
     if !exact_f32 || !exact_codec {
-        return Err(format!("{field}는 {}에 정확히 표현할 수 없습니다", codec.tag()));
+        return Err(format!("{field}{particle} {}에 정확히 표현할 수 없습니다", codec.tag(),
+            particle = ddonirang_lang::name_particle(&field, "는")));
     }
     Ok(coordinate)
 }
 
 fn exact_pixel(value: Fixed64, name: &str) -> Result<i32, String> {
     if value.raw_i64() % Fixed64::ONE_RAW != 0 {
-        return Err(format!("{name}은 정수 픽셀이어야 합니다"));
+        return Err(format!("{name}{particle} 정수 픽셀이어야 합니다", particle = ddonirang_lang::name_particle(&name, "은")));
     }
     let px = (value.raw_i64() / Fixed64::ONE_RAW) as i32;
     if (px as f32) as i64 != i64::from(px) {

@@ -1,3 +1,20 @@
+// Korean display only. A final digit is read in Korean, a Latin letter by its Korean name.
+export function nameParticle(name,closed,open){
+ const last=Array.from(name.normalize('NFC')).pop()??'';
+ const code=last.codePointAt(0)-0xAC00;
+ const jong=code>=0&&code<11172?code%28:0;
+ const liquid=jong===8||/[ㄹ178lr]/iu.test(last);
+ const final=jong!==0||/[ㄱ-ㅎ013678flmnrsxz]/iu.test(last);
+ return final&&!(closed==='으로'&&liquid)?closed:open;
+}
+export function adjustNameParticles(text){
+ const pairs=[['으로','로'],['이라는','라는'],['이','가'],['을','를'],['은','는'],['과','와']];
+ return text.replace(/‘([^’\n]+)’(으로|이라는|라는|이|가|을|를|은|는|과|와|로)(?=\s|[.,!?;:]|$)/gu,
+  (all,name,particle)=>{
+    const pair=pairs.find(p=>p.includes(particle));
+    return '‘'+name+'’'+nameParticle(name,...pair);
+  });
+}
 // 사람용 안내만 구성합니다. 진단·원문·증거·위치·실행 결과를 수정하지 않습니다.
 const words = [{"id":"02","codes":["E_PARSE"],"contains":["파싱 실패: )"],"category":"온전하지 않음","what":"닫는 괄호가 없습니다.","why":"","how":"괄호 안 식을 확인하고 ')'를 붙이세요."},{"id":"39","codes":["E_PARSE"],"contains":["문장 종결: 짝이 없는 `)`"],"category":"온전하지 않음","what":"짝이 없는 ‘)’가 있습니다.","why":"","how":"앞에 ‘(’가 빠졌는지 보세요. 빠진 것이 없으면 이 ‘)’를 지우세요."},{"id":"40","codes":["E_PARSE"],"contains":["문장 종결: 짝이 없는 `]`"],"category":"온전하지 않음","what":"짝이 없는 ‘]’가 있습니다.","why":"","how":"앞에 ‘[’가 빠졌는지 보세요. 빠진 것이 없으면 이 ‘]’를 지우세요."},{"id":"03","codes":["E_PARSE"],"contains":["문장 종결"],"category":"온전하지 않음","what":"문장이 여기서 끝나지 않고 다른 말이 이어집니다.","why":"","how":"이 자리 앞에 빠진 기호나 이름이 있는지 보세요. 새 이름은 ‘이름 := 값.’으로 만듭니다."},{"id":"04","codes":["E_PARSE"],"contains":["파싱 실패: 표현식"],"category":"온전하지 않음","what":"값이나 계산식이 필요합니다.","why":"","how":"표시된 자리와 앞 문장의 식을 확인하세요."},{"id":"05","codes":["E_PARSE"],"contains":["알 수 없는 문자"],"category":"온전하지 않음","what":"이 자리의 기호를 읽을 수 없습니다.","why":"또니랑 문법에서 쓰지 않는 기호입니다.","how":"표시된 기호를 확인하세요."},{"id":"06","codes":["E_PARSE"],"contains":["문자열이 닫히지"],"category":"온전하지 않음","what":"글을 끝내는 따옴표가 없습니다.","why":"글의 시작과 끝을 따옴표로 표시해야 합니다.","how":"글의 끝에 닫는 따옴표를 붙이세요."},{"id":"07","codes":["E_CHECK_UNKNOWN_NAME","E_STATIC_VALIDATION"],"contains":["정의되지 않은 이름입니다"],"category":"모름","what":"사용한 이름을 찾지 못했습니다.","why":"","how":"이름의 철자와 앞선 정의를 확인하세요."},{"id":"08","codes":["E_RUNTIME_EXECUTION"],"contains":["0으로 나눌 수 없습니다"],"category":"온전하지 않음","what":"0으로 나눌 수 없습니다.","why":"","how":"나누는 값이 0이 되는 조건을 확인하세요."},{"id":"09","codes":["E_CHECK_TYPE_MISMATCH"],"contains":["피연산자 형식이 맞지"],"category":"온전하지 않음","what":"연산에 쓰인 값의 씨가 맞지 않습니다.","why":"","how":"연산에 맞는 씨의 값을 사용하세요."},{"id":"10","codes":["E_PARSE"],"contains":["같은 지역 범위에 같은 이름"],"category":"온전하지 않음","what":"이미 있는 이름입니다.","why":"","how":"값을 바꾸려면 ‘<-’를 쓰고, 새로 담으려면 다른 이름을 쓰세요."},{"id":"11","codes":["E_PARSE"],"contains":["E_FIXED64_LITERAL_RANGE"],"category":"온전하지 않음","what":"이 수 표기를 읽거나 표현할 수 없습니다.","why":"허용 범위를 벗어났거나 10진 표기가 잘못됐습니다.","how":"수의 크기와 소수점 표기를 확인하세요."},{"id":"15","codes":["E_CALL_REQUIRED_PIN_MISSING"],"contains":["E_CALL_REQUIRED_PIN_MISSING"],"category":"온전하지 않음","what":"필수 받는자리의 값이 빠졌습니다.","why":"호출한 정의는 필수 값을 모두 받아야 합니다.","how":"정의에 적힌 받는자리와 호출에서 빠진 값을 확인하세요."},{"id":"16","codes":["E_PARSE"],"contains":["해당하는 핀이 없습니다"],"category":"모름","what":"이 조사에 맞는 받는자리가 없습니다.","why":"호출한 정의에서 이 조사에 대응하는 받는자리를 찾지 못했습니다.","how":"정의의 받는자리 이름과 조사를 확인하세요."},{"id":"17","codes":["E_RUNTIME_TYPE_MISMATCH"],"contains":["E_RUNTIME_TYPE_MISMATCH"],"category":"온전하지 않음","what":"받는자리와 전달된 값의 씨가 다릅니다.","why":"","how":"받는자리에 맞는 씨의 값을 사용하세요."},{"id":"21","codes":["E_PARSE"],"contains":["을 찾을 수 없습니다","핀 '"],"category":"모름","what":"정의에 없는 받는자리입니다.","why":"","how":"정의에 적힌 받는자리 이름을 확인하세요."},{"id":"22","codes":["E_PARSE_CALL_PIN_DUPLICATE"],"contains":["인자가 중복되었습니다"],"category":"온전하지 않음","what":"같은 받는자리에 값이 두 번 있습니다.","why":"","how":"겹친 지정을 하나로 정리하세요."},{"id":"24","codes":["E_PARSE"],"contains":["E_SUM_MATCH_EXHAUSTIVE_REQUIRED"],"category":"온전하지 않음","what":"갈래 선택을 끝까지 확인할 수 없습니다.","why":"'아니면'이 없으면 선언된 모든 갈래를 한 번씩 다뤄야 합니다.","how":"빠지거나 겹친 갈래를 확인하세요."},{"id":"25","codes":["E_PARSE"],"contains":["E_SUM_BRANCH_UNKNOWN"],"category":"모름","what":"선언되지 않은 갈래입니다.","why":"이 고름씨에 그 갈래가 없습니다.","how":"고름씨에 적힌 갈래 이름을 확인하세요."},{"id":"30","codes":["E_RUNTIME_EXECUTION"],"contains":["E_ROOT_BINDING_TYPE_MISMATCH"],"category":"온전하지 않음","what":"다시 넣을 값의 씨와 단위가 맞지 않습니다.","why":"","how":"기대하는 씨와 단위에 맞는 값을 사용하세요."},{"id":"31","codes":["E_PARSE"],"contains":["를 알 수 없습니다. 핀 고정"],"category":"모름","what":"등록된 내용에서 단위를 찾지 못했습니다.","why":"이 단위 이름을 이 판에서 확인할 수 없습니다.","how":"단위 이름과 철자를 확인하세요."},{"id":"37","codes":["E_MODEL_RUN_PIN_UNKNOWN_CANDIDATE","E_MODEL_FRONTDOOR"],"contains":["알 수 없는 풀기 고정 핀: 푸는법"],"category":"아직 지원하지 않음","what":"이 풀이 지정은 아직 쓸 수 없습니다.","why":"이 표기는 정해져 있지만 아직 만들지 않았습니다.","how":"지금은 이 예제의 실행을 보류하세요."},{"id":"14","codes":["E_WORK_COST_REGISTRY_MISSING_CANDIDATE"],"contains":["E_WORK_COST_REGISTRY_MISSING_CANDIDATE"],"category":"","what":"이 호출을 실행할 준비 정보가 없습니다.","why":"","how":"호출한 셈씨 이름과 실행 안내를 확인하세요."},{"id":"19","codes":["E_TYPE_MISMATCH"],"contains":["선언씨"],"category":"","what":"받는자리에 적힌 씨를 확인할 수 없습니다.","why":"","how":"정의에 적힌 씨 이름을 확인하세요."},{"id":"33","codes":["E_PARSE","E_SELECTION_BOUNDS"],"contains":["CHARIM_INDEX_OUT_OF_RANGE"],"category":"","what":"자리 번호가 차림 범위를 벗어났습니다.","why":"","how":"차림의 크기와 자리 번호를 확인하세요."},{"id":"34","codes":["E_CHECK_TYPE_MISMATCH","E_STATIC_VALIDATION"],"contains":["차림 위치는 수여야 합니다"],"category":"","what":"차림의 자리 번호는 수여야 합니다.","why":"","how":"자리 번호에 수를 사용하세요."},{"id":"38","codes":["E_RUNTIME_EXECUTION"],"contains":["FATAL:CHARIM_INDEX_OUT_OF_RANGE"],"category":"","what":"자리 번호가 차림 범위를 벗어났습니다.","why":"","how":"차림의 크기와 자리 번호를 확인하세요."},{"id":"44","codes":["E_PARSE"],"contains":["파싱 실패: 파라미터"],"category":"온전하지 않음","what":"여는 괄호의 짝이 없는 것 같습니다.","why":"","how":"식 끝에 ')'를 붙였는지, 셈씨 머리의 받는자리를 바르게 적었는지 확인하세요."},{"id":"45","codes":["E_PARSE"],"contains":["파싱 실패: ]"],"category":"온전하지 않음","what":"대괄호 안을 여기까지만 읽었습니다.","why":"","how":"값 사이에는 쉼표를 넣고, 끝에는 ']'를 붙이세요. 수에 붙은 글자가 있으면 빼세요."},{"id":"46","codes":["E_PARSE"],"contains":["파싱 실패: 씨앗 종류"],"category":"온전하지 않음","what":"‘:’ 뒤에는 씨가 와야 합니다.","why":"","how":"이름에 값을 담을 때는 ‘점수 := 3.’처럼 ‘:=’를 쓰세요."},{"id":"47","codes":["E_PARSE"],"contains":["파싱 실패: 타입"],"category":"온전하지 않음","what":"‘:’ 뒤에는 씨가 와야 합니다.","why":"","how":"이름에 값을 담을 때는 ‘점수 := 3.’처럼 ‘:=’를 쓰세요."},{"id":"48","codes":["E_PARSE"],"contains":["파싱 실패: . ("],"category":"온전하지 않음","what":"여기에 마침표(.)가 필요합니다.","why":"","how":"마침표가 빠졌거나, 이름이나 씨를 띄어 쓴 것인지 보세요."},{"id":"49","codes":["E_PARSE"],"contains":["파싱 실패: { ("],"category":"온전하지 않음","what":"여기에 ‘{’가 필요합니다.","why":"","how":"할 일은 ‘{’와 ‘}’로 감쌉니다. ‘아니면’에 조건을 달려면 ‘아니면 (조건)이면 { … }’으로 적으세요."},{"id":"50","codes":["E_PARSE"],"contains":["파싱 실패: 차림 원소"],"category":"온전하지 않음","what":"대괄호 안에 값이 빠진 자리가 있습니다.","why":"","how":"쉼표가 하나 더 있는지 보세요."},{"id":"51","codes":["E_PARSE"],"contains":["파싱 실패: 넣을 값을 앞에, 셈씨 이름을 뒤에 적으세요"],"category":"온전하지 않음","what":"넣을 값을 앞에, 셈씨 이름을 뒤에 적으세요.","why":"","how":""}];
 const firstLine=d=>d.message.split(/\r?\n/)[0];
@@ -16,7 +33,7 @@ export function diagnosticPrefix(d,context){
 // 중급에서 하는 실수의 안내. 엔진이 한 말과 그 줄을 보고 고칠 길을 적는다. 고칠 길이 하나로 정해지지 않으면 둘을 함께 적는다.
 // 한 줄: [엔진의 말, (잡은 말, 그 줄, 원문)=>[알릴 것, 고칠 길] 또는 null]. 줄은 {앞, 뒤}로 나눈 틀린 자리이고, 원문은 없을 수 있다.
 const 이름꼴='[^\\s:(){}\\[\\],.]+',글자=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-const 붙=(말,있,없)=>{const c=말.codePointAt(말.length-1);return `‘${말}’`+(c>=0xAC00&&c<=0xD7A3&&(c-0xAC00)%28===0?없:있);}; // 받침에 맞는 조사
+const 붙=(말,있,없)=>'‘'+말+'’'+nameParticle(말,있,없);
 const 씨는=(원문,이름,씨)=>typeof 원문==='string'&&new RegExp(`(?:^|[\\s{])${글자(이름)}:${씨}\\s*:=`,'u').test(원문);
 const pointed=[
  [/resource=call_depth, actual=\d+, limit=(\d+)/,m=>[`셈씨나 움직씨를 부른 것이 ${m[1]}겹을 넘었습니다.`,'제 이름을 다시 부르는 글이면 멈추는 조건과 ‘마침.’이 있는지, 부를 때마다 멈추는 쪽으로 값이 바뀌는지 보세요. 바르게 적었는데도 많이 부른다면 되풀이로 바꾸세요.']],
@@ -130,7 +147,7 @@ function pointedWords(d,context){
 // hint는 {source, span}이다. source는 틀린 글이 든 파일 하나의 글, span은 그 글에서의 자리다. 없으면 진단에 든 줄만 본다.
 const NAME='[\\p{L}_][\\p{L}\\p{N}_]*',UNIT='(?:m\\/s\\^2|m\\/s|mol|min|rad|cm|mm|km|ms|kg|m|s|h|g|N|K)(?![\\p{L}\\p{N}_])',NUMBER='\\d+(?:\\.\\d+)?(?:@[A-Za-z]+(?:\\/s(?:\\^2)?)?)?';
 // 앞말의 끝소리에 맞춰 조사를 고른다. 따옴표는 건너뛴다. 로마자는 끝소리를 모르니 둘째 것을 쓴다.
-const josa=(word,closed,open)=>{const last=Array.from(word.replace(/["’\])]+$/u,'')).pop()??'',code=(last.codePointAt(0)??0)-0xAC00;return '‘'+word+'’'+((code>=0&&code<11172?code%28!==0:/[ㄱ-ㅎ013678]/u.test(last))?closed:open);};
+const josa=붙;
 const seen=(pattern,text)=>new RegExp(pattern,'u').exec(text);
 // 글과 풀이글의 속을 같은 길이의 빈칸으로 바꾼다.
 const blank=text=>text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu,part=>part[0]==='"'?'"'+part.slice(1,-1).replace(/[^\n]/gu,char=>' '.repeat(char.length))+'"':part.replace(/[^\n]/gu,char=>' '.repeat(char.length)));
@@ -303,6 +320,10 @@ function learnerWords(d,hint){
  return d.code.startsWith('E_')||/^파싱 실패: /u.test(first)?learnerParse(first,message,spot):null;
 }
 export function diagnosticWordsKo(d,context){
+ const result=wordsForDisplay(d,context);
+ return result?Object.freeze({...result,what:adjustNameParticles(result.what),why:adjustNameParticles(result.why),how:adjustNameParticles(result.how)}):null;
+}
+function wordsForDisplay(d,context){
  const unitAdvice=typeof d?.message==='string'&&d.message.match(/(단위 뒤 연산자는 양쪽을 띄우세요|단위가 있는 값은 아직 거듭제곱할 수 없습니다)[.] ([^\n]+)/u);
  if(unitAdvice)return Object.freeze({id:'단위',category:'',what:unitAdvice[1]+'.',why:'',how:unitAdvice[2],facts:Object.freeze([]),fragment:diagnosticExcerpt(d,context),prefix:diagnosticPrefix(d,context)});
  if(!d||typeof d.code!=='string'||typeof d.message!=='string')return null;

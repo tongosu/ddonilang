@@ -401,6 +401,15 @@ impl LiveRecording {
         controller.commit_direct_finish(session,candidate)?;
         controller.finished()
     }
+    pub(crate) fn finish_logical_json(&mut self, session: &mut logical::LogicalInputSession)
+        -> Result<String, String> {
+        if self.stopped {
+            return Err(error("중단 기록을 정상 마치기로 바꿀 수 없습니다"));
+        }
+        self.completion.as_mut().ok_or_else(|| error("MissingReplayProgress: 원 기록의 진행 증거가 없습니다"))?
+            .finish_exclusive_logical_json(session)
+    }
+
     pub(crate) fn finish_notice(&self)->Result<serde_json::Value,String> {
         let count=self.completion.as_ref().ok_or_else(||error("정상 종료 증거가 없습니다"))?.finish_excluded_count()?;
         Ok(serde_json::json!({"excluded_input_count":count.to_string()}))

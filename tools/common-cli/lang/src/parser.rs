@@ -51,6 +51,7 @@ pub struct Parser {
     tokens: Vec<Token>,
     source_epoch: SourceEpoch,
     j1_executable_type_roles: bool,
+    j1_embedded_korean_ranges: Vec<std::ops::Range<usize>>,
     j1_probe_scope_start: Option<usize>,
     j1_declared_type_words: HashSet<String>,
     discovering_module_declarations: bool,
@@ -89,6 +90,7 @@ pub struct Parser {
     registered_form_candidates: HashMap<String, Vec<NodeId>>,
     registered_call_candidates: HashMap<NodeId, Vec<NodeId>>,
     authored_call_candidates: HashMap<NodeId, Vec<NodeId>>,
+    cleanup_sum_calls: Vec<(NodeId, Span)>,
     j1_basic_overload_targets: HashMap<NodeId, &'static str>,
     authored_call_name_spans: HashMap<NodeId,Span>,
     authored_definition_name_spans: HashMap<NodeId, Span>,
@@ -114,6 +116,7 @@ pub struct Parser {
     product_definitions: HashMap<String, (NodeId, Vec<ParamPin>)>,
     schema_categories: HashMap<String, SchemaCategory>,
     schema_header_names: HashSet<String>,
+    product_sequence_names: HashSet<String>,
     schema_construction_nodes: HashSet<NodeId>,
     /// Calls written `(받는자리=값)인 셈씨`.
     labelled_in_calls: HashSet<NodeId>,
@@ -379,6 +382,7 @@ impl Parser {
             tokens,
             source_epoch,
             j1_executable_type_roles: false,
+            j1_embedded_korean_ranges: Vec::new(),
             j1_probe_scope_start: None,
             j1_declared_type_words: HashSet::new(),
             discovering_module_declarations: false,
@@ -412,6 +416,7 @@ impl Parser {
             current_item_stack: Vec::new(),
             registered_forms: HashMap::new(),
             registered_form_candidates: HashMap::new(),
+            cleanup_sum_calls: Vec::new(),
             registered_call_candidates: HashMap::new(),
             authored_call_candidates: HashMap::new(),
             j1_basic_overload_targets: HashMap::new(),
@@ -438,6 +443,7 @@ impl Parser {
             product_definitions: HashMap::new(),
             schema_categories: HashMap::new(),
             schema_header_names: HashSet::new(),
+            product_sequence_names: HashSet::new(),
             schema_construction_nodes: HashSet::new(),
             labelled_in_calls: HashSet::new(),
             acting_callables: HashSet::new(),
@@ -816,7 +822,8 @@ impl Parser {
         let mut payload=Vec::new();
         if self.check(&TokenKind::LParen) {
             if !imported&&declaration.payload.is_empty() {return Err(ParseError{span:self.current_span(),
-                message:format!("E_SUM_BRANCH_NULLARY_PAYLOAD: `{owner}.${branch}`는 값을 받지 않는 갈래입니다")});}
+                message:format!("E_SUM_BRANCH_NULLARY_PAYLOAD: `{owner}.${branch}`{particle} 값을 받지 않는 갈래입니다",
+                    particle = crate::name_particle(&branch, "는"))});}
             self.advance();
             let mut supplied=HashSet::new();
             loop {
@@ -1003,7 +1010,8 @@ impl Parser {
                 if !imported && declaration.payload.is_empty() {
                     return Err(ParseError {
                         span: self.current_span(),
-                        message: format!("E_SUM_MATCH_NULLARY_BINDER: `{owner}.${branch}`는 값을 받지 않는 갈래입니다"),
+                        message: format!("E_SUM_MATCH_NULLARY_BINDER: `{owner}.${branch}`{particle} 값을 받지 않는 갈래입니다",
+                            particle = crate::name_particle(&branch, "는")),
                     });
                 }
                 self.advance();
@@ -1024,7 +1032,8 @@ impl Parser {
                         "E_SUM_MATCH_BINDER_UNKNOWN: 맺음의 실패 받는 이름은 `까닭`으로 바뀌었습니다".to_owned()
                     } else {
                         format!(
-                            "E_SUM_MATCH_BINDER_UNKNOWN: `{owner}.${branch}`에서 `{pin}`을 받을 수 없습니다. 받을 수 있는 이름: {allowed}"
+                            "E_SUM_MATCH_BINDER_UNKNOWN: `{owner}.${branch}`에서 `{pin}`{particle} 받을 수 없습니다. 받을 수 있는 이름: {allowed}",
+                            particle = crate::name_particle(&pin, "을")
                         )
                     };
                     return Err(ParseError { span: self.to_ast_span(token.span), message });
@@ -1483,6 +1492,7 @@ impl Parser {
         self.product_definitions.clear();
         self.schema_categories.clear();
         self.schema_header_names.clear();
+        self.product_sequence_names.clear();
         self.schema_construction_nodes.clear();
         self.labelled_in_calls.clear();
         self.acting_callables.clear();
@@ -1535,6 +1545,7 @@ impl Parser {
         self.registered_form_candidates.clear();
         self.registered_call_candidates.clear();
         self.authored_call_candidates.clear();
+        self.cleanup_sum_calls.clear();
         self.j1_basic_overload_targets.clear();
         self.authored_call_name_spans.clear();
         self.authored_definition_name_spans.clear();
@@ -1756,6 +1767,14 @@ impl Parser {
         validate_record_field_accesses(&program)?;
         if resolve_calls && program.source_epoch == SourceEpoch::V25 {
             let names=crate::name_resolution::resolve(&program,&self.tokens);
+            for &(id, span) in &self.cleanup_sum_calls {
+                if !names.is_builtin_sum(id) {
+                    return Err(ParseError {
+                        span,
+                        message: "E_WORK_END_CLEANUP_ONLY: 마무리에서 합계는 기본 셈씨를 가리킬 때만 쓸 수 있습니다. 같은 이름의 정의나 지역 값을 확인하세요.".into(),
+                    });
+                }
+            }
             if let Some((span,message))=names.first_admission_error() {
                 return Err(ParseError { span,message:message.into() });
             }
@@ -2317,8 +2336,9 @@ impl Parser {
             return Err(ParseError {
                 span: self.to_ast_span(token.span),
                 message: format!(
-                    "TERM-LINT-01: 치명 금지어 '{}'({})는 사용할 수 없습니다. 정본 '{}'를 사용하세요",
-                    entry.input, entry.code, entry.canonical
+                    "TERM-LINT-01: 치명 금지어 '{}'({})는 사용할 수 없습니다. 정본 '{}'{particle} 사용하세요",
+                    entry.input, entry.code, entry.canonical,
+                    particle = crate::name_particle(&entry.canonical, "를")
                 ),
             });
         }
@@ -2347,7 +2367,8 @@ impl Parser {
                     if spelling != name && dialect.canonicalize_keyword(spelling) == Some(name) {
                         format!("NAME-LINT-01: '{}' 표기는 예약어 '{}'의 별칭입니다. 식별자로 사용할 수 없습니다", spelling, name)
                     } else {
-                        format!("NAME-LINT-01: 예약어 '{}'는 식별자로 사용할 수 없습니다", name)
+                        format!("NAME-LINT-01: 예약어 '{}'{particle} 식별자로 사용할 수 없습니다", name,
+                            particle = crate::name_particle(&name, "는"))
                     }
                 },
             });
@@ -2641,10 +2662,14 @@ impl Parser {
         {
             "조사를 둘 다 받으려면 빗금 대신 물결표를 쓰세요. 예: `~을~를`"
         } else { m };
-        ParseError {
-            span: self.current_span(),
-            message: message.to_string(),
+        let mut message = message.to_string();
+        if self.source_epoch == SourceEpoch::V25 && message == ")" && self.current().raw == "x" {
+            if let Some(hint) = self.spacing_or_multiply_hint() {
+                message.push('\n');
+                message.push_str(&hint);
+            }
         }
+        ParseError { span: self.current_span(), message }
     }
 
     /// A same-line list of bound names followed by a declared callable may
@@ -2736,6 +2761,67 @@ impl Parser {
         })
     }
 
+    // Only the failed statement is inspected. Never repair or reparse the input.
+    fn spacing_or_multiply_hint(&self) -> Option<String> {
+        let current = self.current();
+        let previous = self.tokens.get(self.pos.checked_sub(1)?)?;
+        let before = self.source.get(..current.span.start)?;
+        let start = before.rfind('\n').map_or(0, |pos| pos + 1);
+        let line = self.source.get(start..)?.lines().next()?.trim();
+        let words: Vec<_> = line.split_whitespace().collect();
+        let number = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+        let japanese = self.j1_executable_type_roles;
+        let name = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_alphabetic());
+        if let [left, right, ":=", value] = words.as_slice() {
+            if *left == previous.raw && *right == current.raw && name(left) && name(right)
+                && matches!(previous.kind, TokenKind::Ident(_)) && matches!(current.kind, TokenKind::Ident(_))
+                && value.strip_suffix('.').is_some_and(number)
+            {
+                let joined = format!("{left}{right}");
+                if self.pattern_name_is_bound(left) || self.pattern_name_is_bound(right)
+                    || self.pattern_name_is_bound(&joined)
+                    || self.tokens[..self.pos-1].iter().any(|t| t.raw == joined)
+                    || self.registered_forms.contains_key(&joined)
+                    || self.registered_form_candidates.contains_key(&joined)
+                {
+                    return None;
+                }
+                return Some(if japanese {
+                    format!("名前に空白は入れられません。{joined} のように続けて書いてください。")
+                } else {
+                    format!("이름에는 빈칸을 넣지 않습니다. {joined}처럼 붙여 쓰세요.")
+                });
+            }
+        }
+        if current.raw != "x" || self.pattern_name_is_bound("x")
+            || self.registered_forms.contains_key("x") || self.registered_form_candidates.contains_key("x")
+            || self.tokens.iter().enumerate().any(|(i,t)| i != self.pos && t.raw == "x")
+        {
+            return None;
+        }
+        let (left, right) = match words.as_slice() {
+            [a, "x", b, show] if *show == if japanese { "表示." } else { "보여주기." } => {
+                if let Some(left) = a.strip_prefix('(') { (left, b.strip_suffix(')')?) }
+                else { (*a, *b) }
+            }
+            [id, ":=", a, "x", b] if name(id) => (*a, b.strip_suffix('.')?),
+            [a, "x", b, "+", last, show]
+                if *show == if japanese { "表示." } else { "보여주기." }
+                    && last.strip_suffix(')').is_some_and(name) => (a.strip_prefix('(')?, *b),
+            _ => return None,
+        };
+        if previous.raw != left || !number(left) || !number(right) { return None; }
+        Some(if japanese {
+            format!("掛け算には x ではなく * を使います。例 {left} * {right}")
+        } else {
+            if let [id, ":=", _, "x", _] = words.as_slice() {
+                format!("곱하려면 x 대신 *를 쓰세요. {id} := {left} * {right}.")
+            } else {
+                format!("곱하려면 x 대신 *를 쓰세요. {left} * {right} 보여주기.")
+            }
+        })
+    }
+
     fn consume_stmt_terminator(&mut self) -> Result<Mood, ParseError> {
         if self.check(&TokenKind::Dot) {
             let mood = self.infer_mood_from_suffix();
@@ -2751,6 +2837,13 @@ impl Parser {
             return Ok(Mood::Exclamative);
         }
         let mut error = self.error("문장 종결");
+        if self.source_epoch == SourceEpoch::V25 && error.message == "문장 종결" {
+            if let Some(hint) = self.spacing_or_multiply_hint() {
+                error.message.push('\n');
+                error.message.push_str(&hint);
+                return Err(error);
+            }
+        }
         // RD-357: a joined field has consumed the point. Explain the boundary
         // only when the following output word would otherwise give a bare error.
         if error.message == "문장 종결" && self.source_epoch == SourceEpoch::V25
@@ -3111,7 +3204,7 @@ impl Parser {
             } => Ok(()),
             _ => Err(ParseError {
                 span: expr.span,
-                message: format!("{}은 {{...}}인것 형태여야 합니다", label),
+                message: format!("{}{particle} {{...}}인것 형태여야 합니다", label, particle = crate::name_particle(&label, "은")),
             }),
         }
     }
@@ -3453,9 +3546,10 @@ fn resolve_call_tail_candidates(
         return Err(ParseError {
             span,
             message: format!(
-                "E_CALL_TAIL_AMBIGUOUS: '{}'는 다음 씨앗 중 모호합니다: {}",
+                "E_CALL_TAIL_AMBIGUOUS: '{}'{particle} 다음 씨앗 중 모호합니다: {}",
                 func,
-                matches.join(", ")
+                matches.join(", "),
+                particle = crate::name_particle(&func, "는")
             ),
         });
     }
@@ -3464,7 +3558,7 @@ fn resolve_call_tail_candidates(
     Ok((stem.to_string(), canonical_call))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum FieldShape {
     Unknown,
     Scalar,
@@ -3573,9 +3667,16 @@ fn validate_field_body(
                 ..
             } => {
                 validate_field_expr(condition, env)?;
-                validate_field_body(then_body, &mut env.clone())?;
+                let mut then_env = env.clone();
+                validate_field_body(then_body, &mut then_env)?;
+                let mut else_env = env.clone();
                 if let Some(else_body) = else_body {
-                    validate_field_body(else_body, &mut env.clone())?;
+                    validate_field_body(else_body, &mut else_env)?;
+                }
+                for (name, shape) in env.iter_mut() {
+                    if then_env.get(name) != Some(shape) || else_env.get(name) != Some(shape) {
+                        *shape = FieldShape::Unknown;
+                    }
                 }
             }
             Stmt::Try { action, body, .. } => {
@@ -3609,7 +3710,13 @@ fn validate_field_body(
                 condition, body, ..
             } => {
                 validate_field_expr(condition, env)?;
-                validate_field_body(body, &mut env.clone())?;
+                let mut nested = env.clone();
+                validate_field_body(body, &mut nested)?;
+                for (name, shape) in env.iter_mut() {
+                    if nested.get(name) != Some(shape) {
+                        *shape = FieldShape::Unknown;
+                    }
+                }
             }
             Stmt::ForEach {
                 item,
@@ -3621,6 +3728,11 @@ fn validate_field_body(
                 let mut nested = env.clone();
                 nested.insert(item.clone(), FieldShape::Unknown);
                 validate_field_body(body, &mut nested)?;
+                for (name, shape) in env.iter_mut() {
+                    if name != item && nested.get(name) != Some(shape) {
+                        *shape = FieldShape::Unknown;
+                    }
+                }
             }
             Stmt::Quantifier { variable, body, .. } => {
                 let mut nested = env.clone();
@@ -4640,7 +4752,7 @@ impl Parser {
         let mut tokens = j1_role_tokens(consumer, profile)?;
         tokens.extend(supplied);
         tokens.sort_by_key(|token| token.span.start);
-        Self::parse_j1_tokens(source, path, tokens, mode, profile)
+        Self::parse_j1_tokens_from(source, path, tokens, mode, profile, 1, true, ranges)
     }
 
     /// Read standalone J1 syntax for link discovery. Module metadata and
@@ -4649,7 +4761,7 @@ impl Parser {
         source: &str, path: &str, profile: crate::ddl::CheckedJ1Profile,
     ) -> Result<CanonProgram, ParseError> {
         let tokens = j1_role_tokens(source, profile)?;
-        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, 1, false)
+        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, 1, false, &[])
     }
 
     /// Imported checked definitions reserve their existing node range.
@@ -4658,20 +4770,22 @@ impl Parser {
         context: &RegisteredPublicCallableContext,
     ) -> Result<CanonProgram, ParseError> {
         let tokens = j1_role_tokens(source, profile)?;
-        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, context.next_node, true)
+        Self::parse_j1_tokens_from(source, path, tokens, ParseMode::Strict, profile, context.next_node, true, &[])
     }
 
     pub(crate) fn parse_j1_tokens(source:&str,path:&str,tokens:Vec<Token>,mode:ParseMode,profile:crate::ddl::CheckedJ1Profile)->Result<CanonProgram,ParseError>{
-        Self::parse_j1_tokens_from(source, path, tokens, mode, profile, 1, true)
+        Self::parse_j1_tokens_from(source, path, tokens, mode, profile, 1, true, &[])
     }
 
     fn parse_j1_tokens_from(
         source: &str, path: &str, tokens: Vec<Token>, mode: ParseMode,
         profile: crate::ddl::CheckedJ1Profile, next_node: NodeId, resolve_calls: bool,
+        embedded_korean_ranges: &[std::ops::Range<usize>],
     ) -> Result<CanonProgram, ParseError> {
         let show_roles=tokens.iter().filter(|t|matches!(t.kind,TokenKind::KwBoyeojugi)&&t.raw==JA.show).map(|t|t.span.start).collect::<Vec<_>>();
         let mut parser=Self::new_v25_with_mode(tokens,mode);
         parser.j1_executable_type_roles = true;
+        parser.j1_embedded_korean_ranges = embedded_korean_ranges.to_vec();
         parser.nid = next_node;
         let mut program = parser.parse_program_phase(source.into(), path.into(), resolve_calls, &ModuleHeaders::default())?;
         resolve_j1_expression_roles(&mut program,&show_roles)?;Ok(program)
@@ -5468,6 +5582,7 @@ mod r31_j1_scope_tests{
         for source in [
             "값들:(글)차림 := 차림[].",
             "값들:(바른수)차림 := ((차림[])).",
+            "(값:바른수) 항:묶음씨 := { }. 목록:(항)차림 := 차림[].",
             "채비 { 값들:(글)차림 := 차림[]. }.",
         ] {
             crate::parse_v25(source, "empty-sequence.또니").unwrap();
@@ -5765,6 +5880,15 @@ mod r31_j1_scope_tests{
         assert!(parse("#!日本語\nそうでなければ := 3. そうでなければ 表示.").is_ok());
         assert!(crate::parse_v25("() 일:움직씨 := { 먼저 (1 > 0) 아니면 물림. 1 보여주기. }.", "ko.ddn").is_ok());
         assert!(crate::parse_v25("() 일:움직씨 := { 먼저 (1 > 0) そうでなければ 물림. 1 보여주기. }.", "ko.ddn").is_err());
+    }
+
+    #[test]
+    fn j1_choice_is_an_expression_and_does_not_consume_statement_blocks() {
+        let source = "#!日本語\n((1 < 2)なら \"가\" そうでなければ \"나\") 表示.";
+        parse(source).unwrap();
+        assert!(parse(&source.replace("そうでなければ", "でなければ")).is_err());
+        assert!(parse(&source.replace("そうでなければ \"나\"", "")).is_err());
+        parse("#!日本語\n(1 < 2)なら { \"가\" 表示. } そうでなければ { \"나\" 表示. }.").unwrap();
     }
 
     #[test]

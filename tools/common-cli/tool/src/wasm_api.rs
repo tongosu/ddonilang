@@ -102,6 +102,54 @@ pub struct DdnLogicalInputVm {
     recording:crate::input_tape_v3::LiveRecording,
 }
 
+/// Single-file direct input. No saved-project, frontend queue or result
+/// evidence methods are exposed by this read/recording owner.
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
+pub struct DdnCompactLogicalInputVm {
+    execution: crate::logical_input_tape::compact::CompactRun,
+    recording: crate::input_tape_v3::LiveRecording,
+}
+
+#[cfg(not(feature = "web-course-starter"))]
+#[wasm_bindgen]
+impl DdnCompactLogicalInputVm {
+    #[wasm_bindgen(constructor)]
+    pub fn new(source: &str, binding_json: &str, source_profile_identity: Option<String>) -> Result<Self, JsValue> {
+        let binding = serde_json::from_str(binding_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mut session = crate::logical_input_tape::LogicalInputSession::new_with_source_profile(
+            source, binding, logical_source_profile(source_profile_identity.as_deref())?,
+        ).map_err(|e| JsValue::from_str(&e))?;
+        let recording = crate::input_tape_v3::LiveRecording::for_logical(&mut session)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let execution = crate::logical_input_tape::compact::CompactRun::new(session)
+            .map_err(|e| JsValue::from_str(&e))?;
+        Ok(Self { execution, recording })
+    }
+
+    pub fn step_json(&mut self, snapshot_json: &str) -> Result<String, JsValue> {
+        self.recording.ensure_running().map_err(|e| JsValue::from_str(&e))?;
+        let snapshot = serde_json::from_str(snapshot_json).map_err(|_| {
+            let reason = "E_LOGICAL_INPUT_SNAPSHOT: 논리 입력 필드가 올바르지 않습니다";
+            self.execution.reject(reason.to_owned());
+            JsValue::from_str(reason)
+        })?;
+        let result = self.execution.step(&snapshot).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn observation_json(&self, madi: u32) -> Result<String, JsValue> {
+        let result = self.execution.read(u64::from(madi)).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&result["public_observation_table_projection"])
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn seal_json(&mut self) -> Result<String, JsValue> {
+        let session = self.execution.materialize().map_err(|e| JsValue::from_str(&e))?;
+        self.recording.finish_logical_json(session).map_err(|e| JsValue::from_str(&e))
+    }
+}
+
 /// A one-use handoff between authored VMs in this host instance.
 #[cfg(not(feature = "web-course-starter"))]
 #[wasm_bindgen]
@@ -284,6 +332,24 @@ impl DdnLogicalInputVm {
         serde_json::to_string(&result).map_err(|reason| JsValue::from_str(&reason.to_string()))
     }
 
+    /// Single-file logical input only. The authenticated recording and
+    /// full summary remain owned by the same VM, not by the delta.
+    pub fn step_json_delta_candidate(&mut self, snapshot_json: &str) -> Result<String, JsValue> {
+        self.recording.ensure_running().map_err(|e| JsValue::from_str(&e))?;
+        let LogicalVmExecution::SingleFile(session) = &mut self.execution else {
+            return Err(JsValue::from_str("E_STEP_DELTA_OWNER_UNSUPPORTED"));
+        };
+        let snapshot = serde_json::from_str(snapshot_json).map_err(|_| {
+            let reason = "E_LOGICAL_INPUT_SNAPSHOT: 논리 입력 필드가 올바르지 않습니다";
+            session.reject_input(reason.to_owned());
+            JsValue::from_str(reason)
+        })?;
+        let mut result = session.step_delta_candidate(&snapshot).map_err(|e| JsValue::from_str(&e))?;
+        result["view_meta"] = build_view_meta(session.committed_world());
+        result["done"] = json!(crate::ddn_runtime::work_ended(session.committed_world()));
+        serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Run one budget-limited batch of authored input. On pause the caller
     /// can export the accepted project checkpoint and submit only the suffix.
     pub fn step_authored_work_slice_json(&mut self, snapshots_json: &str) -> Result<String, JsValue> {
@@ -420,8 +486,7 @@ impl DdnLogicalInputVm {
             LogicalVmExecution::SingleFile(session)=>session,
             LogicalVmExecution::Authored(run)=>run.session_mut_for_recording(),
         };
-        let (bytes,summary)=self.recording.finish_logical(session,None).map_err(|e|JsValue::from_str(&e))?;
-        Ok(json!({"tape_bytes":bytes,"summary":summary}).to_string())
+        self.recording.finish_logical_json(session).map_err(|e|JsValue::from_str(&e))
     }
 }
 
@@ -1623,6 +1688,35 @@ fn attach_wasm_observation_parts(
     attach_wasm_observation_tail(payload, trace, observations, debug_evidence);
 }
 
+// A display delta is not a sealed full table. The hashes refer to the
+// complete engine-owned prefix, never to the one-madi transport below.
+fn attach_wasm_observation_delta(
+    payload: &mut crate::unit_wire::SnapshotJsonOwner,
+    trace: &JsonValue, projection: &JsonValue, madi: u64,
+) {
+    let current = |rows: &JsonValue| -> Vec<JsonValue> {
+        rows.as_array().into_iter().flatten().rev()
+            .take_while(|row| row["committed_madi"].as_u64() == Some(madi))
+            .map(|row| crate::unit_wire::SnapshotJsonOwner::clone_from_value(row).into_parent_value())
+            .collect::<Vec<_>>().into_iter().rev().collect()
+    };
+    let tables = projection["tables"].as_array().into_iter().flatten().map(|table| {
+        json!({"columns": table["columns"], "rows": current(&table["rows"])})
+    }).collect::<Vec<_>>();
+    let frame = payload.value_mut();
+    frame["observation_columns"] = trace["columns"].clone();
+    frame["output_rows"] = JsonValue::Array(current(&trace["samples"]));
+    frame["observation_delta"] = json!({
+        "schema": "ddn.observation-delta.candidate.v1",
+        "committed_madi": madi,
+        "run": projection["run"],
+        "presentation_state": projection["presentation_state"],
+        "source_trace_hash": projection["source_trace_hash"],
+        "full_projection_hash": projection["projection_hash"],
+        "tables": tables,
+    });
+}
+
 fn attach_wasm_observation_tail(
     payload: &mut crate::unit_wire::SnapshotJsonOwner,
     trace: &JsonValue, observations: &[JsonValue], debug_evidence: &JsonValue,
@@ -1728,6 +1822,7 @@ pub struct DdnWasmVm {
     world: DetNuri,
     defaults: HashMap<String, Value>,
     param_overrides: BTreeMap<String, Value>,
+    committed_parameters: JsonValue,
     tick_id: u64,
     rng_seed: u64,
     view_prefixes: Vec<String>,
@@ -1776,7 +1871,61 @@ impl DdnWasmVm {
         let frames = staged.public_observation_frames.as_array().expect("staged observation array");
         let mut replay = self.runner.fresh_view_replay();
         let mut world = DetNuri::new();
+        let direct = if staged.param_overrides.is_empty() {
+            HashMap::new()
+        } else {
+            self.runner.direct_parameter_observations()
+        };
         let mismatch = || "E_WASM_TABLE_HISTORY_MISMATCH: 저장한 입력과 세계·관찰·보기 이력이 다릅니다".to_owned();
+        let mut verified = HashMap::new();
+        let recording = frames.iter().any(|frame| frame.get("parameter_changes").is_some());
+        let mut recorded = BTreeMap::new();
+        let mut prefix = Vec::new();
+        let mut recovery_work = 0usize;
+        let domain = if staged.param_overrides.len() == 1 {
+            staged.param_overrides.iter().next().and_then(|(name, value)| {
+                if !matches!(value, Value::Fixed64(_)) || !self.runner.has_parameter_target(name) {
+                    return None;
+                }
+                let source = self.runner.replay_control_source();
+                if runtime_surface::sha256_hex(source.as_bytes()) != self.source_bytes_sha256 {
+                    return None;
+                }
+                let plan: JsonValue = serde_json::from_str(
+                    &canon::maegim_control_plan_with_source(source, &self.source_path).ok()?
+                ).ok()?;
+                let mut matches = plan["controls"].as_array()?.iter().filter(|c| c["name"] == *name);
+                let control = matches.next()?;
+                if matches.next().is_some() { return None; }
+                let number = |v: &JsonValue| Fixed64::parse_decimal_exact(v.as_str()?).map(|n| n.raw_i64());
+                let range = &control["range"];
+                let min = number(&range["min_expr_canon"])?;
+                let max = number(&range["max_expr_canon"])?;
+                let step = number(&control["step_expr_canon"])?;
+                if step <= 0 || min > max { return None; }
+                let mut values = Vec::new();
+                let mut n = min;
+                while n <= max {
+                    if values.len() == 16 { return None; }
+                    values.push(Fixed64::from_raw_i64(n));
+                    n = n.checked_add(step)?;
+                }
+                Some((name, values))
+            })
+        } else { None };
+        let advance = |runner: &mut DdnRunner, world: &mut DetNuri, input: &InputSnapshot,
+                       params: &BTreeMap<String, Value>| -> Result<Vec<JsonValue>, String> {
+            for (name, value) in params {
+                let Value::Fixed64(next) = value else { continue };
+                if !recording && !direct.values().any(|key| key == name) && domain.is_none() { continue; }
+                if world.world().get_resource_fixed64(name) != Some(*next) {
+                    apply_param_value(world.world_mut(), runner, name, value)?;
+                }
+            }
+            let result = runner.run_update_with_param_overrides(world.world(), input, &self.defaults, params)?;
+            world.apply_patch(&result.patch, input.tick_id, &mut ddonirang_core::signals::VecSignalSink::default());
+            public_observation_events_json(&result.public_observations)
+        };
         for (index, frame) in frames.iter().enumerate() {
             let tick = index as u64;
             let raw = &frame["input_snapshot"];
@@ -1797,15 +1946,82 @@ impl DdnWasmVm {
             {
                 return Err(mismatch());
             }
-            let result = replay.run_update_with_param_overrides(
-                world.world(), &input, &self.defaults, &staged.param_overrides,
-            )?;
-            world.apply_patch(&result.patch, tick, &mut ddonirang_core::signals::VecSignalSink::default());
-            let observations = public_observation_events_json(&result.public_observations)?;
-            if frame["state_hash"] != current_state_hash(&world, &self.view_prefixes)
-                || frame["public_observations"].as_array() != Some(&observations)
-            {
-                return Err(mismatch());
+            // A saved parameter map describes the final setting, not the
+            // preceding settings. Only a direct, source-bound observation
+            // supplies a candidate. The full replay below remains mandatory.
+            let mut step_params = None;
+            let mut seen = HashMap::new();
+            for event in frame["public_observations"].as_array().into_iter().flatten() {
+                let Some(name) = event["source_ref"].as_str().and_then(|site| direct.get(site)) else { continue };
+                if event["name"].as_str() != Some(name.as_str()) || event["dtype"] != "fixed64"
+                    || event["status"] != "present" || event["unit"] != "" { continue; }
+                let Some(Value::Fixed64(saved)) = staged.param_overrides.get(name) else { continue };
+                let raw = event["value_canon"].as_str().ok_or_else(mismatch)?;
+                let value = Fixed64::parse_decimal_exact(raw).ok_or_else(mismatch)?;
+                // Multiple direct reads in one frame must agree on the candidate.
+                // The replay still compares every event, in order, including its source.
+                if let Some(previous) = seen.insert(name, value) {
+                    if previous != value { return Err(mismatch()); }
+                    continue;
+                }
+                if value != *saved {
+                    step_params.get_or_insert_with(|| staged.param_overrides.clone())
+                        .insert(name.clone(), Value::Fixed64(value));
+                }
+            }
+            // A new history uses only its own deltas. Never combine it
+            // with guesses or observed values from an older history.
+            let key = frame["state_hash"].as_str().ok_or_else(mismatch)?;
+            if let Some(delta) = frame.get("parameter_changes") {
+                if !recording { return Err(mismatch()); }
+                let changes = parse_param_overrides(delta)?;
+                if changes.is_empty() { return Err(mismatch()); }
+                for (name, value) in changes {
+                    if !self.runner.has_parameter_target(&name)
+                        || recorded.get(&name) == Some(&value) { return Err(mismatch()); }
+                    recorded.insert(name, value);
+                }
+            }
+            let earlier = if seen.is_empty() { verified.get(key) } else { None };
+            let params = if recording { &recorded } else {
+                step_params.as_ref().or(earlier).unwrap_or(&staged.param_overrides)
+            };
+            let mut chosen = params.clone();
+            let agrees = |world: &DetNuri, events: &Vec<JsonValue>| {
+                frame["state_hash"] == current_state_hash(world, &self.view_prefixes)
+                    && frame["public_observations"].as_array() == Some(events)
+            };
+            let observations = advance(&mut replay, &mut world, &input, params)?;
+            if !agrees(&world, &observations) {
+                if recording { return Err(mismatch()); }
+                let Some((name, values)) = &domain else { return Err(mismatch()) };
+                if !seen.is_empty() { return Err(mismatch()); }
+                let mut match_result = None;
+                for number in values {
+                    if matches!(params.get(*name), Some(Value::Fixed64(n)) if n == number) { continue; }
+                    recovery_work = recovery_work.saturating_add(index + 1);
+                    if recovery_work > 256 { return Err(mismatch()); }
+                    let mut candidate = self.runner.fresh_view_replay();
+                    let mut candidate_world = DetNuri::new();
+                    for (prior_input, prior_params) in &prefix {
+                        advance(&mut candidate, &mut candidate_world, prior_input, prior_params)?;
+                    }
+                    let mut trial = params.clone();
+                    trial.insert((*name).clone(), Value::Fixed64(*number));
+                    let events = advance(&mut candidate, &mut candidate_world, &input, &trial)?;
+                    if agrees(&candidate_world, &events) {
+                        if match_result.is_some() { return Err(mismatch()); }
+                        match_result = Some((candidate, candidate_world, trial));
+                    }
+                }
+                let Some((runner, state, parameters)) = match_result else { return Err(mismatch()) };
+                replay = runner;
+                world = state;
+                chosen = parameters;
+            }
+            prefix.push((input, chosen));
+            if let Some(changed) = step_params {
+                verified.insert(key, changed);
             }
         }
         if staged.tick_id != frames.len() as u64
@@ -1970,6 +2186,7 @@ impl DdnWasmVm {
         Ok(())
     }
     fn clear_retained_observation_json(&mut self) {
+        self.committed_parameters = json!({});
         crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_projection);
         crate::unit_wire::clear_retained_json_option(&mut self.last_bogae_xy_point_links);
         crate::unit_wire::clear_retained_json_rows(&mut self.last_public_observations);
@@ -2002,6 +2219,9 @@ fn update_wasm_logic_with_supported_source_profile(
         return vm.install_model_source(source, &path, profile);
         #[cfg(feature = "web-course-starter")]
         return Err(JsValue::from_str("E_WEB_FULL_RUNTIME_REQUIRED: 모형 원문은 전체 웹 실행기에서 열어 주세요"));
+    }
+    if let Some(error) = runtime_surface::maegim_execution_rejection(source, &path) {
+        return Err(web_public_diagnostic(error.to_json_value()));
     }
     let mut program = DdnProgram::from_supported_source_profile_diagnostic(
         source, &path, vm.lang_mode, profile, crate::ddn_runtime::default_age_target(),
@@ -2249,6 +2469,7 @@ fn build_wasm_vm_from_program(
             world: DetNuri::new(),
             defaults,
             param_overrides: BTreeMap::new(),
+            committed_parameters: json!({}),
             tick_id: 0,
             rng_seed: 0,
             view_prefixes: DEFAULT_VIEW_PREFIXES
@@ -2571,6 +2792,7 @@ impl DdnWasmVm {
             world: DetNuri::new(),
             defaults,
             param_overrides: BTreeMap::new(),
+            committed_parameters: json!({}),
             tick_id: 0,
             rng_seed: 0,
             view_prefixes: DEFAULT_VIEW_PREFIXES
@@ -3249,6 +3471,25 @@ impl DdnWasmVm {
         self.step_one()
     }
 
+    /// Trial input path. Use the same setter and the same delta commit as
+    /// the input-free candidate. Do not change the existing full entry.
+    pub fn step_one_with_input_fixed64_v1_delta_candidate(
+        &mut self,
+        keys_pressed: u32,
+        last_key_name: &str,
+        pointer_x_i32: i32,
+        pointer_y_i32: i32,
+        dt_high_i32: i32,
+        dt_low_u32: u32,
+    ) -> Result<JsValue, JsValue> {
+        self.require_delta_ordinary()?;
+        self.set_input_fixed64_v1(
+            keys_pressed, last_key_name, pointer_x_i32, pointer_y_i32,
+            dt_high_i32, dt_low_u32,
+        )?;
+        self.step_one_with_response(false, true, true, false)
+    }
+
     fn ordinary_input_snapshot(&self) -> InputSnapshot {
         let tick_seed = ddonirang_core::deterministic_mix::tick_seed(self.rng_seed, self.tick_id);
         let ai_injections = self
@@ -3363,6 +3604,11 @@ impl DdnWasmVm {
     /// Trial only. Existing clients continue using the full step response.
     /// The complete committed state is available through get_state_json.
     pub fn step_one_delta_candidate(&mut self) -> Result<JsValue, JsValue> {
+        self.require_delta_ordinary()?;
+        self.step_one_inner(false, true)
+    }
+
+    fn require_delta_ordinary(&self) -> Result<(), JsValue> {
         #[cfg(not(feature = "web-course-starter"))]
         if self.model_source.is_some() {
             return Err(JsValue::from_str("E_STEP_DELTA_MODEL_UNSUPPORTED"));
@@ -3370,10 +3616,45 @@ impl DdnWasmVm {
         if self.native_source_binding.is_some() || self.runner.has_temporary_registration() {
             return Err(JsValue::from_str("E_STEP_DELTA_OWNER_UNSUPPORTED"));
         }
-        self.step_one_inner(false, true)
+        Ok(())
+    }
+
+    /// Trial only. This caller accepts final fixed-list patches rather than
+    /// every intermediate cell write. Never switch modes on a suspended step.
+    pub fn step_one_final_cells_candidate(&mut self) -> Result<JsValue, JsValue> {
+        #[cfg(not(feature = "web-course-starter"))]
+        if self.model_source.is_some() {
+            return Err(JsValue::from_str("E_FINAL_CELLS_MODEL_UNSUPPORTED"));
+        }
+        if self.native_source_binding.is_some() || self.runner.has_temporary_registration()
+            || self.runner.ordinary_update_paused()
+        {
+            return Err(JsValue::from_str("E_FINAL_CELLS_OWNER_UNSUPPORTED"));
+        }
+        self.runner.request_final_cells_for_step(true);
+        let result = self.step_one_inner(false, false);
+        self.runner.request_final_cells_for_step(false);
+        result
+    }
+
+    /// The ordinary frame keeps every published operation in state.patch.
+    /// Owners outside the ordinary path keep their existing response contract.
+    pub fn step_one_single_candidate(&mut self) -> Result<JsValue, JsValue> {
+        if self.require_delta_ordinary().is_err() || self.runner.ordinary_update_paused() {
+            return self.step_one();
+        }
+        self.step_one_with_response(false, false, false, true)
     }
 
     fn step_one_inner(&mut self, expose_pause: bool, delta: bool) -> Result<JsValue, JsValue> {
+        self.step_one_with_response(expose_pause, delta, false, false)
+    }
+
+    fn step_one_with_response(
+        &mut self, expose_pause: bool, delta: bool, input_delta: bool, single_patch: bool,
+    )
+        -> Result<JsValue, JsValue>
+    {
         #[cfg(not(feature = "web-course-starter"))]
         if self.model_source.is_some() {
             self.check_model_slice_inputs()?;
@@ -3457,7 +3738,7 @@ impl DdnWasmVm {
                 };
                 web_public_diagnostic(diagnostic.to_json_value())
             })?;
-        self.finish_ordinary_step(input, prepared, native_expected.as_deref(), delta)
+        self.finish_ordinary_step(input, prepared, native_expected.as_deref(), delta, input_delta, single_patch)
             .map(|text| JsValue::from_str(&text))
             .map_err(|error| JsValue::from_str(&error))
     }
@@ -3465,7 +3746,7 @@ impl DdnWasmVm {
     // Keep acceptance and rollback testable without constructing a JS value.
     fn finish_ordinary_step(
         &mut self, input: InputSnapshot, mut prepared: crate::ddn_runtime::PreparedDdnUpdate,
-        native_expected: Option<&JsonValue>, delta: bool,
+        native_expected: Option<&JsonValue>, delta: bool, input_delta: bool, single_patch: bool,
     ) -> Result<String, String> {
         let output = &mut prepared.output;
         let public_observations = crate::unit_wire::SnapshotJsonOwner::from_value(JsonValue::Array(
@@ -3497,6 +3778,18 @@ impl DdnWasmVm {
             "tape_v1_recording_error": crate::input_receipt::validate_tape_v1_reads(&output.input_reads).err(),
         }));
         frame.value_mut()["public_observations"] = public_observations.clone().into_parent_value();
+        let parameters = serialize_param_overrides(&self.param_overrides);
+        if !self.committed_parameters.is_null() {
+            let mut changes = serde_json::Map::new();
+            for (name, value) in parameters.as_object().expect("parameter map") {
+                if self.committed_parameters.get(name) != Some(value) {
+                    changes.insert(name.clone(), value.clone());
+                }
+            }
+            if !changes.is_empty() {
+                frame.value_mut()["parameter_changes"] = JsonValue::Object(changes);
+            }
+        }
         self.public_observation_frames.push(frame.into_parent_value());
         let next_surface = (|| {
             let surface = stage_wasm_public_observation_surface(self, Some(&output.table_selections))?;
@@ -3572,12 +3865,38 @@ impl DdnWasmVm {
                 }));
                 payload.value_mut()["public_observations"] = public_observations.clone().into_parent_value();
                 payload.value_mut()["debug_pause"] = debug_evidence.clone().into_parent_value();
+                attach_wasm_observation_delta(
+                    &mut payload, &surface.trace, &surface.table_projection, input.tick_id,
+                );
+                if crate::ddn_runtime::work_ended(candidate.world()) {
+                    payload.value_mut()["done"] = json!(true);
+                }
                 crate::bogae_projection::attach(payload.value_mut(), next_projection.as_ref());
                 if let Some(links) = links.as_ref() {
                     payload.value_mut()["bogae_xy_point_links"] = crate::unit_wire::SnapshotJsonOwner::clone_from_value(links).into_parent_value();
                 }
                 let rows: Vec<_> = display_outputs.iter().filter(|row| row.madi == input.tick_id).cloned().collect();
                 attach_wasm_display_outputs(payload.value_mut(), &rows, &integer_rational_outputs);
+                if input_delta {
+                    if input.tick_id == 0 {
+                        payload.value_mut()["first_rng_base_seed"] =
+                            json!(crate::input_receipt::exact_u64_text(self.rng_seed));
+                    }
+                    payload.value_mut()["done"] = json!(crate::ddn_runtime::work_ended(candidate.world()));
+                    let human = crate::output_display::human_history_json(
+                        &state_hash, &rows, &human_rational_outputs);
+                    if human["rows"].as_array().is_some_and(|items| !items.is_empty()) {
+                        payload.value_mut()["human_output_display"] = human;
+                    }
+                    // A successful prefix borrow proves that all earlier lines
+                    // survived in order. Only send a replacement if that proof
+                    // failed and the committed prefix actually changed.
+                    if borrowed_prefix.is_none() && !self.display_outputs.is_empty()
+                        && !display_outputs.starts_with(&self.display_outputs)
+                    {
+                        payload.value_mut()["output_replacement"] = json!(&display_outputs);
+                    }
+                }
                 if !prepared.output.cancelled_output_texts.is_empty() {
                     payload.value_mut()["cancelled_output_texts"] = json!(&prepared.output.cancelled_output_texts);
                 }
@@ -3593,7 +3912,7 @@ impl DdnWasmVm {
                 );
                 let snapshot_resources = crate::unit_wire::SnapshotJsonOwner::from_value(serialize_world_resources_snapshot(candidate.world()));
                 let snapshot_params = serialize_param_overrides(&self.param_overrides);
-                // The same serialized patch feeds the frame and snapshot paths.
+                // The single response keeps the complete list only in state.patch.
                 let patch_json = crate::unit_wire::SnapshotJsonOwner::from_value(
                     serialize_patch(&prepared.output.patch),
                 );
@@ -3640,7 +3959,15 @@ impl DdnWasmVm {
                 payload.value_mut()["resources"] = resources.clone().into_parent_value();
                 payload.value_mut()["state"]["resources"] = resources.into_parent_value();
                 payload.value_mut()["state"]["snapshot_v2"] = snapshot.into_parent_value();
-                payload.value_mut()["patch"] = patch_json.clone().into_parent_value();
+                if single_patch {
+                    let frame = payload.value_mut().as_object_mut().expect("step response object");
+                    frame.remove("patch");
+                    frame.insert("engine_schema".into(), json!(ENGINE_RESPONSE_SCHEMA));
+                    frame.insert("schema".into(), json!("ddn.step-compact.candidate.v1"));
+                    frame.insert("patch_mode".into(), json!("single"));
+                } else {
+                    payload.value_mut()["patch"] = patch_json.clone().into_parent_value();
+                }
                 payload.value_mut()["state"]["patch"] = patch_json.into_parent_value();
                 if crate::ddn_runtime::work_ended(candidate.world()) {
                     payload.value_mut()["done"] = json!(true);
@@ -3720,6 +4047,7 @@ impl DdnWasmVm {
         self.integer_rational_outputs = integer_rational_outputs;
         self.human_rational_outputs = human_rational_outputs;
         self.tick_id = next_tick;
+        if !self.committed_parameters.is_null() { self.committed_parameters = parameters; }
         crate::unit_wire::clear_retained_json_rows(&mut self.last_public_observations);
         self.last_public_observations = copy_wasm_json_rows(public_observations.as_array().expect("observation rows"));
         self.debug_evaluator = debug_evaluator;
@@ -3995,8 +4323,10 @@ impl DdnWasmVm {
             )));
         }
 
-        let tuple_plan = self.runner.saved_tuple_restore_plan();
         let ordinary = frame.is_none() && self.saved_project_owner.is_none() && self.native_source_binding.is_none();
+        let tuple_plan = self.runner.saved_tuple_restore_plan().or_else(|| {
+            if ordinary { self.runner.ordinary_scalar_restore_plan() } else { None }
+        });
         let mut staged = crate::unit_wire::runtime_checkpoint::stage_runtime_state_with_complete_frame(
             &payload,
             &self.source_path,
@@ -4065,6 +4395,11 @@ impl DdnWasmVm {
         self.display_outputs = display_outputs;
         self.integer_rational_outputs.clear();
         self.human_rational_outputs = human_history;
+        // A legacy prefix has no authority for a new delta history.
+        self.committed_parameters = if staged.public_observation_frames.as_array()
+            .is_some_and(|frames| frames.is_empty() || frames.iter().any(|f| f.get("parameter_changes").is_some())) {
+            serialize_param_overrides(&self.param_overrides)
+        } else { JsonValue::Null };
         self.public_observation_frames = match staged.public_observation_frames.into_parent_value() {
             JsonValue::Array(values)=>values,_=>unreachable!("staged frames are an array"),
         };

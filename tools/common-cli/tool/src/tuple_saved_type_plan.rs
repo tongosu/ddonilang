@@ -38,6 +38,43 @@ pub(crate) struct TupleSavedTypePlan {
     block_roots: BTreeMap<String, Binding>,
     // Names also written at the top level. Such a write may come after a block.
     root_writes: BTreeSet<String>,
+    read_numbers: BTreeMap<String, (NodeId, ReadNumbers)>,
+    read_replacements: BTreeMap<NodeId, String>,
+    scalar_display: BTreeMap<String, (NodeId, ddonirang_core::saved_rational::ExactDisplayIntent)>,
+}
+
+#[derive(Clone, Debug)]
+enum ReadSlot {
+    Number,
+    Integer(i64),
+    Alias(String, NodeId),
+    Nested(Vec<ReadSlot>),
+}
+
+impl ReadSlot {
+    fn from_source(expr: &Expr, depth: usize, leaf: &impl Fn(&Expr) -> Option<Self>) -> Option<Self> {
+        match &expr.kind {
+            ExprKind::CollectionConstructor { elements } if depth > 0 && !elements.is_empty() =>
+                elements.iter().map(|item| Self::from_source(item, depth - 1, leaf))
+                    .collect::<Option<Vec<_>>>().map(Self::Nested),
+            _ => leaf(expr),
+        }
+    }
+
+
+    fn has_read(&self) -> bool {
+        match self {
+            Self::Number | Self::Alias(..) => true,
+            Self::Integer(_) => false,
+            Self::Nested(items) => items.iter().any(Self::has_read),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ReadNumbers {
+    List(Vec<ReadSlot>),
+    Pack(BTreeSet<String>),
 }
 
 // An inferred exact slot owns the stored copy. Its initializer and each
@@ -69,6 +106,7 @@ impl TupleSavedTypePlan {
         numeric: Option<&crate::numeric_constraint_plan::NumericConstraintPlan>,nominals:&BTreeMap<String,(u8,[u8;32])>) -> Self {
         let mut result = Self::default();
         let mut bindings = BTreeMap::<String, Binding>::new();
+        let mut read_roots = BTreeMap::<String, NodeId>::new();
         // One admitted numeric producer feeds execution and persistence. A
         // missing position owner is not re-inferred from spelling or a value.
         let expression_type = |expr: &Expr, bindings: &BTreeMap<String, Binding>, calls: &BTreeMap<String, Option<RecordFieldType>>| {
@@ -131,9 +169,54 @@ impl TupleSavedTypePlan {
             Stmt::Mutate { target: Expr { kind: ExprKind::Var(name), .. }, .. } => Some(name.clone()),
             _ => None,
         }).collect();
+            let read_number = |expr: &Expr, bindings: &BTreeMap<String, Binding>| {
+                let Some(plan) = numeric else { return false };
+                let ExprKind::Call { func, args } = &expr.kind else { return false };
+                let name = crate::numeric_constraint_plan::builtin_candidate_name(program, expr.id, func);
+                let course_read = name == ddonirang_lang::stdlib::vc17::SUJARO_CALL_TAIL
+                    && program.origin.vc17_named_calls.get(&expr.id)
+                        == Some(&ddonirang_lang::stdlib::vc17::Definition::Sujaro);
+                (name == ddonirang_lang::stdlib::builtin_registry::숫자로 || course_read)
+                    && args.len() == 1 && !bindings.contains_key(func)
+                    && !call_results.contains_key(func) && !call_results.contains_key(name)
+                    && !plan.source_calls.contains_key(&expr.id)
+                    && !program.origin.authored_call_candidates.contains_key(&expr.id)
+                    && !program.origin.registered_call_candidates.contains_key(&expr.id)
+            };
         for stmt in statements {
             match stmt {
                 Stmt::DeclBlock { items, .. } => for item in items {
+                    if matches!(item.type_ref, TypeRef::Infer)
+                        && program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                    {
+                        if let (Some(value), Some(_)) = (&item.value, numeric) {
+                            let read = |expr: &Expr| read_number(expr, &bindings);
+                            if read(value) { read_roots.insert(item.name.clone(), item.id); }
+                            let shape = match &value.kind {
+                                ExprKind::CollectionConstructor { elements } => {
+                                    let slot = |expr: &Expr| match &expr.kind {
+                                        ExprKind::Literal(Literal::Fixed64(n)) if n.frac_part() == 0 =>
+                                            Some(ReadSlot::Integer(n.int_part() as i64)),
+                                        ExprKind::Literal(Literal::Int(n)) => Some(ReadSlot::Integer(*n)),
+                                        ExprKind::Var(name) => read_roots.get(name)
+                                            .map(|root| ReadSlot::Alias(name.clone(), *root)),
+                                        _ if read(expr) => Some(ReadSlot::Number),
+                                        _ => None,
+                                    };
+                                    let slots = elements.iter().map(|expr| ReadSlot::from_source(expr, 3, &slot))
+                                        .collect::<Option<Vec<_>>>();
+                                    slots.filter(|rows| rows.iter().any(ReadSlot::has_read)).map(ReadNumbers::List)
+                                }
+                                ExprKind::Pack { fields }
+                                    if !fields.is_empty() && fields.iter().all(|(_, expr)| read(expr)) =>
+                                    Some(ReadNumbers::Pack(fields.iter().map(|(key, _)| key.clone()).collect())),
+                                _ => None,
+                            };
+                            if let Some(shape) = shape {
+                                result.read_numbers.insert(item.name.clone(), (item.id, shape));
+                            }
+                        }
+                    }
                     let kind = if matches!(item.type_ref, TypeRef::Infer) {
                         if numeric.is_some_and(|plan| plan.inferred_exact_storage.contains(&item.id)) {
                             Some(RecordFieldType::Named { name: "정확수".into() })
@@ -141,6 +224,54 @@ impl TupleSavedTypePlan {
                             item.value.as_ref().and_then(|expr| expression_type(expr, &bindings, &call_results))
                         }
                     } else { record_type_identity(&item.type_ref, records).ok().map(|kind|resolve_nominal_type(&kind,nominals)) };
+                    if program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                        if let Some(value) = &item.value {
+                            let whole = |arg: &Expr| matches!(&arg.kind,
+                                ExprKind::Literal(Literal::Int(_)) | ExprKind::Literal(Literal::ExactInteger { .. }))
+                                || matches!(&arg.kind, ExprKind::Literal(Literal::Fixed64(n)) if n.frac_part() == 0);
+                            let division = |expr: &Expr| matches!(&expr.kind,
+                                ExprKind::Infix { left, op, right } if op == "/" && whole(left) && whole(right));
+                            let fraction = match &value.kind {
+                                ExprKind::Call { func, args } if args.len() == 1 => {
+                                    func == ddonirang_lang::ast::RATIONAL_CONVERSION_FORM
+                                        || (func == ddonirang_lang::stdlib::builtin_registry::수
+                                            && division(&args[0].expr)
+                                            && !bindings.contains_key(func) && !call_results.contains_key(func)
+                                            && numeric.is_some_and(|plan| !plan.source_calls.contains_key(&value.id))
+                                            && !program.origin.authored_call_candidates.contains_key(&value.id)
+                                            && !program.origin.registered_call_candidates.contains_key(&value.id))
+                                }
+                                _ => division(value),
+                            };
+                            use ddonirang_core::saved_rational::ExactDisplayIntent as Intent;
+                            let decimal = |expr: &Expr| expr.numeric_literal_source.as_ref()
+                                .is_some_and(|source| source.is_decimal())
+                                || matches!(&expr.kind, ExprKind::Literal(Literal::ExactDecimal { .. }));
+                            let literal_intent = |expr: &Expr| {
+                                if division(expr) { Some(Intent::Fraction) }
+                                else if decimal(expr) { Some(Intent::Decimal) }
+                                else if whole(expr) { Some(Intent::Neutral) }
+                                else { None }
+                            };
+                            let intent = if fraction {
+                                Some(Intent::Fraction)
+                            } else if read_number(value, &bindings) {
+                                Some(Intent::Neutral)
+                            } else if let ExprKind::Suffix { value: operand, at: ddonirang_lang::AtSuffix::Unit(_), .. } = &value.kind {
+                                literal_intent(operand)
+                            } else if let ExprKind::Infix { left, op, right } = &value.kind {
+                                if matches!(op.as_str(), "+" | "-" | "*" | "/") {
+                                    literal_intent(left).zip(literal_intent(right))
+                                        .map(|(a, b)| a.combine(b, op == "/"))
+                                } else { None }
+                            } else {
+                                literal_intent(value)
+                            };
+                            if let Some(intent) = intent {
+                                result.scalar_display.insert(item.name.clone(), (item.id, intent));
+                            }
+                        }
+                    }
                     if bindings.contains_key(&item.name) { result.rejected.insert(item.name.clone()); }
                     let binding = Binding { root: item.id, kind, equation:item.value.as_ref().is_some_and(|expr|equation_type(expr,&bindings)) };
                     bindings.insert(item.name.clone(), binding.clone());
@@ -257,6 +388,20 @@ impl TupleSavedTypePlan {
                                     bindings.insert(name.clone(), binding);
                                 }
                                 if let Some(binding)=bindings.get(name) {
+                                    // Only a complete, same-length replacement by direct readers.
+                                    if matches!(stmt, Stmt::Hook { kind: ddonirang_lang::HookKind::EveryMadi, .. })
+                                        && keep_on_failure.is_none()
+                                        && result.read_numbers.get(name).is_some_and(|(root, shape)|
+                                            *root == binding.root && matches!(shape, ReadNumbers::List(slots)
+                                                if !slots.is_empty() && slots.iter().all(|slot| matches!(slot, ReadSlot::Number))
+                                                    && matches!(&value.kind, ExprKind::CollectionConstructor { elements }
+                                                        if elements.len() == slots.len()
+                                                            && elements.iter().all(|expr| read_number(expr, &bindings)))))
+                                    {
+                                        result.write(*id, name, binding);
+                                        result.read_replacements.insert(*id, name.clone());
+                                        continue;
+                                    }
                                     let exact_number=matches!(&binding.kind,Some(RecordFieldType::Named{name})
                                         if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name),"바른수" | "나눔수" | "정확수"));
                                     let root_owned = (binding.root == *id && numeric.is_some_and(|plan|
@@ -570,6 +715,83 @@ impl TupleSavedTypePlan {
         } else { self.rows.insert(name.to_owned(), binding.clone()); }
         if let Some(previous) = self.writes.insert(site, (name.to_owned(), binding.root)) {
             if previous != (name.to_owned(), binding.root) { self.rejected.insert(name.to_owned()); }
+        }
+    }
+
+    fn accepts_read_slot(&self, slot: &ReadSlot, item: &ddonirang_core::platform::ResourceValue) -> bool {
+        use ddonirang_core::platform::ResourceValue as V;
+        let scalar = matches!(item, V::RationalV1(_))
+            || matches!(item, V::Fixed64(n) if n.frac_part() == 0);
+        match slot {
+            ReadSlot::Number => scalar,
+            ReadSlot::Integer(expected) => matches!(item, V::Fixed64(n)
+                if n.frac_part() == 0 && n.int_part() as i64 == *expected),
+            ReadSlot::Alias(name, root) => scalar && !self.rejected.contains(name)
+                && !self.root_writes.contains(name)
+                && self.rows.get(name).is_some_and(|binding| binding.root == *root)
+                && !self.writes.iter().any(|(site, (tag, _))| tag == name && site != root),
+            ReadSlot::Nested(slots) => matches!(item, V::List(items) if slots.len() == items.len()
+                && slots.iter().zip(items).all(|(slot, item)| self.accepts_read_slot(slot, item))),
+        }
+    }
+
+    // Ordinary snapshots omit presentation. Recover only the intent guaranteed
+    // by the admitted writer, never by a matching ratio or text in the log.
+    pub(crate) fn restore_read_display(&self, name: &str, value: &mut ddonirang_core::platform::ResourceValue) -> bool {
+        use ddonirang_core::platform::ResourceValue as V;
+        use ddonirang_core::saved_rational::ExactDisplayIntent as Intent;
+        fn set(value: &mut V, intent: Intent) -> bool {
+            if let V::ExactUnitV1(number) = value {
+                if number.saved_magnitude().display_intent() == Intent::Legacy {
+                    *number = number.with_display_intent(intent);
+                    return true;
+                }
+            }
+            if let V::RationalV1(number) = value {
+                if number.display_intent() == Intent::Legacy {
+                    *number = number.with_display_intent(intent);
+                    return true;
+                }
+            }
+            false
+        }
+        fn reads(value: &mut V) -> bool {
+            match value {
+                V::List(items) => items.iter_mut().fold(false, |changed, item| reads(item) || changed),
+                V::Record { fields, .. } => fields.values_mut().fold(false, |changed, item| reads(item) || changed),
+                _ => set(value, Intent::Neutral),
+            }
+        }
+        if self.admits_read_numbers(name, value) { return reads(value); }
+        if let Some((root, intent)) = self.scalar_display.get(name) {
+            if !self.rejected.contains(name) && !self.rejected.contains("*") && !self.root_writes.contains(name)
+                && self.rows.get(name).is_some_and(|binding| binding.root == *root)
+                && !self.writes.iter().any(|(site, (tag, _))| tag == name && site != root)
+            {
+                return set(value, *intent);
+            }
+        }
+        false
+    }
+
+    pub(crate) fn admits_read_numbers(&self, name: &str, value: &ddonirang_core::platform::ResourceValue) -> bool {
+        use ddonirang_core::platform::ResourceValue as V;
+        let Some((root, shape)) = self.read_numbers.get(name) else { return false };
+        if self.rejected.contains(name) || self.rejected.contains("*") || self.root_writes.contains(name)
+            || !self.rows.get(name).is_some_and(|row| row.root == *root)
+            || self.writes.iter().any(|(site, (tag, _))| tag == name && site != root
+                && self.read_replacements.get(site).is_none_or(|owner| owner != name))
+        {
+            return false;
+        }
+        let scalar = |v: &V| matches!(v, V::RationalV1(_))
+            || matches!(v, V::Fixed64(n) if n.frac_part() == 0);
+        match (shape, value) {
+            (ReadNumbers::List(slots), V::List(items)) => items.len() == slots.len()
+                && slots.iter().zip(items).all(|(slot, item)| self.accepts_read_slot(slot, item)),
+            (ReadNumbers::Pack(keys), V::Record { fields, .. }) =>
+                value.is_untyped_pack() && fields.keys().eq(keys.iter()) && fields.values().all(scalar),
+            _ => false,
         }
     }
 

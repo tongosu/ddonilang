@@ -353,7 +353,8 @@ pub(crate) fn called_inner_name(
             // A `채비` of a name an arm receives is refused as a captured pin:
             // the advice has to lead to a source that runs.
             let advice = if pins.contains(name) {
-                format!("`{name}`은 `에 따라`의 갈래가 받는 이름이기도 하니 다른 이름으로 바꾸고, 맨 위에 `채비 {{ 새이름 := … }}.` 꼴로 먼저 만드세요")
+                format!("`{name}`{particle} `에 따라`의 갈래가 받는 이름이기도 하니 다른 이름으로 바꾸고, 맨 위에 `채비 {{ 새이름 := … }}.` 꼴로 먼저 만드세요",
+                    particle = ddonirang_lang::name_particle(&name, "은"))
             } else {
                 format!("맨 위에 `채비 {{ {name} := … }}.` 꼴로 먼저 만드세요")
             };
@@ -682,7 +683,11 @@ fn unmade_name(
     if start.is_some() { made.extend(written.iter().cloned()); }
     for seed in seeds {
         let Some(body) = &seed.body else { continue; };
-        all_writes(&body.stmts, &mut written);
+        // A value function's local definitions cannot shadow a builtin in
+        // another seed. World bindings and root writes are collected above.
+        if !matches!(seed.seed_kind, ddonirang_lang::SeedKind::Semssi | ddonirang_lang::SeedKind::ValueFunc) {
+            all_writes(&body.stmts, &mut written);
+        }
         if makes(seed) {
             let params = seed.params.iter().map(|param| param.pin_name.clone()).collect();
             crate::source_analysis::collect_world_bindings(&body.stmts, &params, &mut made);
@@ -956,6 +961,9 @@ fn write_span(statement: &Stmt) -> Option<ddonirang_lang::Span> {
 /// statement on and in the bodies inside; a loop holds its item inside the loop.
 #[derive(Default)]
 struct Mentions<'m> {
+    // The card walk distinguishes a plain destination from a value read.
+    card: bool,
+    incomplete: bool,
     /// The joins of the body read, when it is a seed's: a name every normal
     /// branch of a condition writes first is made there (#19, 답변 2002).
     merges: Option<&'m BranchNames>,
@@ -1034,8 +1042,14 @@ impl<'m> Mentions<'m> {
             },
             Stmt::Definition { name, value, .. } => { self.expr(value); self.hold(name); }
             Stmt::DerivedBinding { value, .. } | Stmt::Return { value, .. } => self.expr(value),
-            Stmt::Mutate { target, value, .. } => { self.expr(target); self.expr(value); }
-            Stmt::ResultFlow { producer, destination, .. } => { self.expr(producer); self.expr(destination); }
+            Stmt::Mutate { target, value, .. } => {
+                if !self.card || !matches!(&target.kind, ExprKind::Var(_)) { self.expr(target); }
+                self.expr(value);
+            }
+            Stmt::ResultFlow { producer, destination, .. } => {
+                self.expr(producer);
+                if !self.card || !matches!(&destination.kind, ExprKind::Var(_)) { self.expr(destination); }
+            }
             Stmt::Expr { expr, .. } if expr.is_work_end_request() => {}
             Stmt::Expr { expr, .. } | Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => self.expr(expr),
             Stmt::Receive { sender, binding, condition, body, .. } => {
@@ -1112,10 +1126,13 @@ impl<'m> Mentions<'m> {
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Var(name) => {
-                if !self.held.iter().any(|names| names.contains(name)) { self.read.insert(name.clone()); }
+                if !self.held.iter().any(|names| names.contains(name)) && !(self.card && self.joined.contains(name)) {
+                    self.read.insert(name.clone());
+                }
                 self.name(name, expr.span);
             }
             ExprKind::Call { args, func } => {
+                if self.card && self.held.iter().any(|names| names.contains(func)) { self.incomplete = true; }
                 self.calls.entry((func.clone(), expr.span.start)).or_insert(expr.id);
                 self.name(func, expr.span);
                 let reads_kind = ddonirang_lang::stdlib::canonicalize_stdlib_alias(func) == ddonirang_lang::stdlib::builtin_registry::제이슨_읽기;
@@ -1132,8 +1149,11 @@ impl<'m> Mentions<'m> {
                     self.expr(&arg.expr);
                 }
             }
-            ExprKind::Literal(_) | ExprKind::FlowValue | ExprKind::MathematicalSet(_) | ExprKind::Assertion(_)
-            | ExprKind::StateMachine(_) | ExprKind::StateMachineSpec(_) | ExprKind::Formula(_) | ExprKind::Template(_) => {}
+            ExprKind::Literal(_) | ExprKind::FlowValue => {}
+            ExprKind::MathematicalSet(_) | ExprKind::Assertion(_) | ExprKind::StateMachine(_)
+            | ExprKind::StateMachineSpec(_) | ExprKind::Formula(_) | ExprKind::Template(_) => {
+                self.incomplete = true;
+            }
             ExprKind::Tensor(value) => self.expr(value.input()),
             ExprKind::MultiAxisSelection(selection) => for child in selection.children() { self.expr(child); },
             ExprKind::SumBranchValue { payload, .. } => for argument in payload { self.expr(&argument.value); },
@@ -1148,10 +1168,12 @@ impl<'m> Mentions<'m> {
             ExprKind::FieldAccess { target: value, .. } | ExprKind::Suffix { value, .. }
             | ExprKind::Nuance { expr: value, .. } | ExprKind::Eval { thunk: value, .. } => self.expr(value),
             ExprKind::SeedLiteral { param, body } => {
+                self.incomplete = true;
                 let params = param.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
                 self.inside(params, |found| found.expr(body));
             }
             ExprKind::FunctionBlock { statements, result } => {
+                self.incomplete = true;
                 let before = self.joined.clone();
                 self.inside(Names::new(), |found| {
                     for statement in &statements.stmts { found.statement(statement); }
@@ -1159,7 +1181,10 @@ impl<'m> Mentions<'m> {
                 });
                 self.joined = before;
             }
-            ExprKind::Thunk(body) => self.body(&body.stmts),
+            ExprKind::Thunk(body) => {
+                self.incomplete = true;
+                self.body(&body.stmts);
+            }
             ExprKind::Pack { fields: values } | ExprKind::TemplateRender { inject: values, .. }
             | ExprKind::FormulaEval { inject: values, .. } => for (_, value) in values { self.expr(value); },
         }
@@ -1200,6 +1225,93 @@ fn rebound_names(statements: &[Stmt], held: &Names, top: bool, found: &mut BTree
             rebound_names(&body.stmts, &inner, false, found);
         }
     }
+}
+
+/// Direct effects use the same lexical walk and rebound roots as the changing-read check.
+/// A single spelling with several potential owners is not evidence of a selected overload.
+pub(crate) fn word_access(program: &CanonProgram) -> BTreeMap<NodeId, crate::source_analysis::WordAccess> {
+    use crate::source_analysis::{AccessName, AccessSide, WordAccess};
+    use ddonirang_lang::{SeedKind, TopLevelItem};
+    let seeds: Vec<_> = program.items.iter().map(|TopLevelItem::SeedDef(seed)| seed).collect();
+    let mut owners: BTreeMap<String, Option<usize>> = BTreeMap::new();
+    for (i, seed) in seeds.iter().enumerate() {
+        for surface in seed.callable_surface_names() {
+            owners.entry(surface).and_modify(|owner| *owner = None).or_insert(Some(i));
+        }
+    }
+    let mut world: Names = new_world_names(program).into_iter().collect();
+    let mut root_changes = BTreeMap::new();
+    rebound_names(&program.root_stmts, &Names::new(), true, &mut root_changes);
+    world.extend(root_changes.into_keys());
+    let merges = BranchNames::of_program(program);
+    let mut direct = Vec::with_capacity(seeds.len());
+    for seed in &seeds {
+        let mut held: Names = seed.params.iter().flat_map(|param|
+            std::iter::once(param.pin_name.clone()).chain(param.explicit_local_name.clone())).collect();
+        held.insert(seed.canonical_name.clone());
+        held.extend(seed.alternate_forms.iter().cloned());
+        let mut found = Mentions { merges: Some(&merges), card: true, ..Mentions::default() };
+        for value in seed.params.iter().filter_map(|param| param.default_value.as_ref()) {
+            found.expr(value);
+        }
+        let mut changes = BTreeMap::new();
+        if let Some(body) = &seed.body {
+            found.inside(held.clone(), |walk| walk.body(&body.stmts));
+            rebound_names(&body.stmts, &held, false, &mut changes);
+        } else {
+            found.incomplete = true;
+        }
+        let mut calls = BTreeSet::new();
+        for (name, _) in found.calls.keys() {
+            if let Some(Some(index)) = owners.get(name) {
+                calls.insert(*index);
+            } else {
+                found.incomplete = true;
+            }
+        }
+        let writes: Names = changes.into_keys().filter(|name| !held.contains(name)).collect();
+        let known = !found.incomplete && found.orders.is_empty()
+            && found.read.iter().all(|name| world.contains(name) || matches!(name.as_str(), "참" | "거짓" | "없음"))
+            && writes.is_subset(&world);
+        let reads: Names = found.read.intersection(&world).cloned().collect();
+        direct.push((known, reads, writes, calls));
+    }
+    let mut words = BTreeMap::new();
+    for (index, seed) in seeds.iter().enumerate() {
+        if !matches!(seed.seed_kind, SeedKind::Semssi | SeedKind::Umjikssi) || engine_called(seed) { continue; }
+        let Some(authored) = program.origin.source.get(seed.span.start..seed.span.end) else { continue; };
+        if !authored.contains(seed.canonical_name.as_str()) { continue; }
+        let prefix = &program.origin.source[..seed.span.start];
+        let mut pending = std::collections::VecDeque::from([(index, None::<String>)]);
+        let mut seen = BTreeSet::new();
+        let mut known = true;
+        let mut reads = BTreeMap::new();
+        let mut writes = BTreeMap::new();
+        while let Some((current, through)) = pending.pop_front() {
+            if !seen.insert(current) { continue; }
+            let (complete, inputs, outputs, calls) = &direct[current];
+            known &= *complete;
+            for name in inputs { reads.entry(name.clone()).or_insert_with(|| through.clone()); }
+            for name in outputs { writes.entry(name.clone()).or_insert_with(|| through.clone()); }
+            for &next in calls {
+                pending.push_back((next, through.clone().or_else(|| Some(seeds[next].canonical_name.clone()))));
+            }
+        }
+        let side = |names: BTreeMap<String, Option<String>>| AccessSide {
+            known,
+            status: (!known).then_some("모름"),
+            names: if known { names.into_iter().map(|(name, through)| AccessName { name, through }).collect() }
+                else { Vec::new() },
+        };
+        words.insert(seed.id, WordAccess {
+            name: seed.canonical_name.clone(),
+            line: prefix.matches('\n').count() + 1,
+            column: prefix.rsplit('\n').next().unwrap_or_default().chars().count() + 1,
+            reads: side(reads),
+            writes: side(writes),
+        });
+    }
+    words
 }
 
 /// 한 줄 셈씨(`이름 (… --> …) := 식.`, RD-406) answers from what it receives and

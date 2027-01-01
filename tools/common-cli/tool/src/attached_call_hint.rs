@@ -144,12 +144,8 @@ fn replace_word(source: &str, name: &str, form: &str) -> String {
     out
 }
 
-fn closed(word: &str) -> Option<u32> {
-    let code = word.chars().next_back()? as u32;
-    (0xAC00..=0xD7A3).contains(&code).then(|| (code - 0xAC00) % 28)
-}
-fn by(word: &str) -> &'static str { if closed(word).is_some_and(|last| last != 0 && last != 8) { "으로" } else { "로" } }
-fn object(word: &str) -> &'static str { if closed(word).is_some_and(|last| last != 0) { "을" } else { "를" } }
+fn by(word: &str) -> &'static str { ddonirang_lang::name_particle(word, "로") }
+fn object(word: &str) -> &'static str { ddonirang_lang::name_particle(word, "를") }
 
 #[cfg(test)]
 mod tests {

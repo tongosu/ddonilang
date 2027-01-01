@@ -208,6 +208,7 @@ use projection_ast::*;
 #[doc(hidden)]
 pub struct Parser {
     teul_projection: bool,
+    reading_maegim_field: bool,
     source_spans:Vec<(usize,usize)>,source_hash:Option<blake3::Hash>,
     tokens: Vec<Token>,
     pos: usize,
@@ -232,13 +233,24 @@ pub(crate) fn unsupported_maegim_nesting(source: &str) -> Option<CanonError> {
         if matches!(parser.tokens[index].kind, TokenKind::Newline) {
             continue;
         }
-        if matches!(previous, Some(TokenKind::RParen))
+        if matches!(previous, Some(TokenKind::RParen | TokenKind::Number(_)))
             && matches!(&parser.tokens[index].kind, TokenKind::Ident(name) if name == "매김" || name == "조건")
         {
             parser.pos = index;
-            if let Err(error) = parser.parse_maegim_spec() {
+            let parsed = parser.parse_maegim_spec();
+            // The execution reader accepts an ungrouped numeric expression.
+            // Keep rejecting malformed blocks, including unsupported nested fields.
+            if matches!(previous, Some(TokenKind::Number(_))) && parsed.is_err() {
+                let mut error = CanonError::new("E_CANON_MAEGIM_GROUPED_VALUE_REQUIRED",
+                    "매김은 처음 값을 괄호로 묶어 적으세요.");
+                error.source_span = parser.source_spans.get(index).copied();
+                error.source_hash = parser.source_hash;
+                return Some(error);
+            }
+            if let Err(error) = parsed {
                 if matches!(error.code(), "E_CANON_MAEGIM_NESTED_SECTION_UNSUPPORTED"
-                    | "E_CANON_MAEGIM_NESTED_FIELD_UNSUPPORTED")
+                    | "E_CANON_MAEGIM_NESTED_FIELD_UNSUPPORTED"
+                    | "E_CANON_MAEGIM_STEP_SPLIT_CONFLICT")
                 {
                     return Some(error);
                 }
@@ -610,7 +622,8 @@ pub fn apply_maegim_source_edit(
     if matches.len() != 1 {
         return Err(CanonError::new(
             "E_MAEGIM_CONTROL_NOT_UNIQUE",
-            format!("원문에서 채비 '{control_name}'을 하나로 확정할 수 없습니다"),
+            format!("원문에서 채비 '{control_name}'{particle} 하나로 확정할 수 없습니다",
+                particle = ddonirang_lang::name_particle(&control_name, "을")),
         ));
     }
     // F5-GA[CANON_ONE_CONTROL] The unchanged local matches vector was required to have exactly one entry immediately above.
@@ -1471,8 +1484,9 @@ fn collect_top_level_chaebi_reassign_warnings(surface: &[SurfaceStmt], warnings:
                         continue;
                     }
                     warnings.push(format!(
-                        "W_CHAEBI_REDUNDANT_TOP_REASSIGN `채비 {{}}`에서 이미 준비한 `{}`를 같은 최상위에서 다시 대입했습니다. 중복 준비가 아니면 일반 대입만 남기세요.",
-                        name
+                        "W_CHAEBI_REDUNDANT_TOP_REASSIGN `채비 {{}}`에서 이미 준비한 `{}`{particle} 같은 최상위에서 다시 대입했습니다. 중복 준비가 아니면 일반 대입만 남기세요.",
+                        name,
+                        particle = ddonirang_lang::name_particle(&name, "를")
                     ));
                 }
                 _ => {}

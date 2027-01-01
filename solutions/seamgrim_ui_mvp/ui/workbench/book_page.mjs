@@ -28,6 +28,17 @@ export function mountBookPage({id,editor,read,isCurrent,saved,bookId,index,revis
    const more=document.querySelector('[data-testid="project-more-menu"] .project-more-actions');
    const history=document.querySelector('[data-testid="cleanup-history-group"]');
    const picture=document.querySelector('[data-testid="png-product-host"]');
+   const exportPage=menu?.querySelector('[data-testid="portable-project-export"]');
+   if(more&&exportPage){
+     const parent=exportPage.parentNode, next=exportPage.nextSibling;
+     more.append(exportPage);
+     const restore=()=>{
+       if(isCurrent(id))return;
+       parent.insertBefore(exportPage,next?.parentNode===parent?next:null);
+       document.removeEventListener('ddn-project-changed',restore);
+     };
+     document.addEventListener('ddn-project-changed',restore);
+   }
    if(more&&history)more.append(history);
    if(more&&picture)more.append(picture);
    if(menu){

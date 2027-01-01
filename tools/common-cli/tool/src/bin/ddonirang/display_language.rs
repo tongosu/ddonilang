@@ -6,7 +6,7 @@ use std::path::Path;
 pub(super) const PREFERENCE_ENV: &str = "DDN_DISPLAY_LANGUAGE";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Language { Ko, Ja }
+pub(super) enum Language { Ko, Ja, En }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Selection {
@@ -18,7 +18,8 @@ fn parse_language(value: &str) -> Result<Language, String> {
     match value {
         "ko" => Ok(Language::Ko),
         "ja" => Ok(Language::Ja),
-        _ => Err("표시 말씨는 ko 또는 ja만 지원합니다. 원문 글판은 바뀌지 않습니다.".into()),
+        "en" => Ok(Language::En),
+        _ => Err("표시 말씨는 ko, ja 또는 en만 지원합니다. 원문 글판은 바뀌지 않습니다.".into()),
     }
 }
 
@@ -43,7 +44,7 @@ pub(super) fn select_for_executable(
         cursor += 1;
         let value = if let Some(value) = inline { value } else {
             let value = args.get(cursor).filter(|value| !value.starts_with("--"))
-                .ok_or("표시 말씨 옵션 뒤에 ko 또는 ja를 지정하세요.")?;
+                .ok_or("표시 말씨 옵션 뒤에 ko, ja 또는 en를 지정하세요.")?;
             cursor += 1;
             value
         };
@@ -53,7 +54,7 @@ pub(super) fn select_for_executable(
         Some(language) => language,
         None => match preference {
             Some(value) => parse_language(&value.into_string()
-                .map_err(|_| "표시 말씨 환경 설정은 ko 또는 ja 문자열이어야 합니다.")?)?,
+                .map_err(|_| "표시 말씨 환경 설정은 ko, ja 또는 en 문자열이어야 합니다.")?)?,
             None => if executable.and_then(Path::file_name) == Some(OsStr::new("トニラン.exe")) {
                 Language::Ja
             } else { Language::Ko },
@@ -67,7 +68,25 @@ pub(super) fn select_for_executable(
 struct KoreanWords { id:String, codes:Vec<String>, contains:Vec<String>, category:String, what:String, why:String, how:String }
 fn capture(pattern:&str,text:&str)->Option<String>{regex::Regex::new(pattern).ok()?.captures(text)?.get(1).map(|m|m.as_str().to_owned())}
 fn named(value:Option<&str>)->Option<String>{let value=value?;if let Some(v)=value.strip_prefix("Named(\"").and_then(|s|s.strip_suffix("\")")){return Some(v.into());}if value.contains('(')||value.contains('{'){None}else{Some(value.into())}}
+fn beginner_hint(message: &str) -> Option<&str> {
+    let detail = message.strip_prefix("파싱 실패: ").unwrap_or(message);
+    let (first, rest) = detail.split_once('\n')?;
+    if !matches!(first, "문장 종결" | ")") { return None; }
+    let hint = rest.lines().next()?;
+    if !hint.starts_with("이름에는 빈칸을 넣지 않습니다.") && !hint.starts_with("곱하려면 x 대신 *를 쓰세요.")
+        && !hint.starts_with("名前に空白は入れられません。") && !hint.starts_with("掛け算には x ではなく * を使います。")
+    {
+        return None;
+    }
+    Some(hint)
+}
+
 fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Option<&str>,pin:Option<&str>,fragment:Option<&str>)->Option<String>{
+ if code == "E_PARSE" {
+     if let Some(hint) = beginner_hint(message) {
+         return Some(hint.rsplit_once(" (").map_or(hint, |(text, _)| text).to_owned());
+     }
+ }
  if code == "E_PARSE" && message.contains(ddonirang_lang::parser::MISSING_STMT_PERIOD_MESSAGE) {
      return Some(message.to_owned());
  }
@@ -77,7 +96,9 @@ fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Opti
      return Some(message.to_owned());
  }
  let rows:Vec<KoreanWords>=serde_json::from_str(include_str!("diagnostic_words_ko.json")).ok()?;
- let row=rows.iter().find(|r|r.codes.iter().any(|c|c==code)&&r.contains.iter().all(|s|message.contains(s)))?;
+ let row=rows.iter().find(|r|r.codes.iter().any(|c|c==code)&&r.contains.iter().all(|s| {
+     message.contains(s) || (r.id == "21" && s == "을 찾을 수 없습니다" && message.contains("'를 찾을 수 없습니다"))
+ }))?;
  let mut what=row.what.clone();let mut facts:Vec<(&str,String)>=Vec::new();let m=message.lines().next().unwrap_or("");
  let mut expected=named(expected);let mut actual=named(actual);let mut pin=pin.map(str::to_owned);
  if row.id=="17"{expected=expected.or_else(||capture(r#"기대=Named\("([^"]+)"\)"#,m)).or_else(||capture(r"기대=([^ ]+) 실제=",m));actual=actual.or_else(||capture(r#"실제=Named\("([^"]+)"\)"#,m)).or_else(||capture(r"실제=([^ ]+)(?: |$)",m));pin=pin.or_else(||capture(r"핀=([^\s]+)",m));}
@@ -93,7 +114,13 @@ fn korean_words_details(code:&str,message:&str,expected:Option<&str>,actual:Opti
  if row.id=="07"{if let Some(name)=capture(r"정의되지 않은 이름입니다: ([^\s]+)",m){what=format!("‘{name}’라는 이름을 찾지 못했습니다.");}}
  if matches!(row.id.as_str(),"15"|"21"|"22"){
   let p=pin.clone().or_else(||capture(if row.id=="15"{r"필수 인자 '([^']+)'"}else{r"핀 '([^']+)'"},m));
-  if let Some(p)=p{if pin.is_none(){facts.push(("받는자리",p.clone()));}if row.id=="21"{what=format!("받는자리 ‘{p}’를 찾지 못했습니다.");}if row.id=="22"{what=format!("받는자리 ‘{p}’에 값이 두 번 있습니다.");}}
+  if let Some(p) = p {
+      if pin.is_none() { facts.push(("받는자리", p.clone())); }
+      if row.id == "21" {
+          what = format!("받는자리 ‘{p}’{} 찾지 못했습니다.", ddonirang_lang::name_particle(&p, "를"));
+      }
+      if row.id == "22" { what = format!("받는자리 ‘{p}’에 값이 두 번 있습니다."); }
+  }
  }
  if row.id=="16"{if let Some(v)=capture(r"조사 '([^']+)'",m){facts.push(("확인할 조사",v));}}
  if row.id=="25"{if let Some(v)=capture(r"`([^`]+)` 갈래가 선언되지",m){what=format!("선언에 없는 갈래입니다: ‘{v}’.");}}
@@ -126,6 +153,32 @@ fn korean_value(value:&serde_json::Value)->Option<String>{
 }
 pub(super) fn korean_diagnostic(d:&ddonirang_tool::preprocess::ExecutionDiagnostic)->Option<String>{korean_value(&d.to_json_value())}
 
+fn english_reason(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "E_CLI_COMMAND_UNKNOWN" => "Unknown command. Use --help to list commands.",
+        "E_CLI_OPTION_UNKNOWN" => "Unknown option. Check the command's options.",
+        "E_CLI_OPTION_DUPLICATE" => "Specify the option only once.",
+        "E_CLI_OPTION_VALUE_INVALID" => "Check the value supplied to this option.",
+        "E_CLI_OPTION_VALUE_REQUIRED" => "Supply a value after this option.",
+        "E_CLI_POSITIONAL_UNEXPECTED" => "Remove the extra argument.",
+        "E_CLI_SOURCE_REQUIRED" => "Supply a source file.",
+        "E_PARSE" => "Check the syntax at the reported location.",
+        "E_CHECK_UNKNOWN_NAME" => "Check the name and its declaration.",
+        "E_CHECK_TYPE_MISMATCH" => "The value has a different type from the one required.",
+        "E_CALL_PIN_DUPLICATE" => "Supply each named argument only once.",
+        "E_CALL_PIN_MIXED" => "Use either named or positional arguments throughout this call.",
+        "E_CALL_PIN_UNKNOWN" => "Check the argument name against the declaration.",
+        "E_CALL_REQUIRED_PIN_MISSING" => "Supply the missing required argument.",
+        "E_FIELD_MISSING" => "Check that the value has the requested field.",
+        "E_EMPTY_COLLECTION" => "The collection is empty.",
+        "E_SELECTION_BOUNDS" => "The selected position is outside the available range.",
+        "E_J1_HEADER_PROFILE_MISMATCH" => "Match the Japanese source header to the source profile.",
+        "E_MULTILANG_FULLWIDTH_SYNTAX" => "Use half-width syntax marks at the indicated position.",
+        "E_BINARY64_DOMAIN" => "The input is outside the numeric operation's domain.",
+        _ => return None,
+    })
+}
+
 fn japanese_reason(code: &str, message: &str) -> Option<String> {
     if matches!(code, "E_RUNTIME_EXECUTION" | "E_SELECTION_BOUNDS" | "E_PARSE")
         && message.contains("CHARIM_INDEX_OUT_OF_RANGE") {
@@ -152,6 +205,16 @@ pub(super) enum ErrorPhase { Command, Operation, Output }
 /// intact, without guessing the protocol by parsing the error message text.
 pub(super) fn error_text(language: Language, terminal: bool, phase: ErrorPhase, original: &str) -> String {
     if !terminal { return original.into(); }
+    if language == Language::En {
+        let code = serde_json::from_str::<serde_json::Value>(original).ok()
+            .and_then(|data| data.get("code")?.as_str().map(str::to_owned));
+        let reason = code.as_deref().and_then(english_reason).unwrap_or(match phase {
+            ErrorPhase::Command => "Check the command and its arguments with --help.",
+            ErrorPhase::Operation => "The operation failed. See the original diagnostic below.",
+            ErrorPhase::Output => "The output could not be written.",
+        });
+        return format!("{reason}\n{original}");
+    }
     if language == Language::Ko {
         if let Some(words) = matches!(phase, ErrorPhase::Command).then(|| korean_command_error(original)).flatten() {
             return words;
@@ -292,6 +355,9 @@ pub(super) fn import_needs_project_words(language: Language, source: &str, path:
     regex::Regex::new(r"^\([^()]*\)\s*(?:쓰임|使用)\s*\.").ok()?.find(rest)?;
     let line = source[..source.len() - rest.len()].matches('\n').count() + 1;
     let name = file_name(path);
+    if language == Language::En {
+        return Some(format!("What · This file imports another module.\nWhere · {name}:{line}\nHow to fix · Run the project root with ddonilang project-run."));
+    }
     if language == Language::Ja {
         return Some(format!("`使用`（쓰임）は作品として動かすときだけ使えます。`run` はファイルを一つだけ読むので、ほかのファイルの名前は見つかりません。\n\
 直し方 · このファイルを書いた作品の見出しを動かしてください。例: `ddonilang project-run 作品の見出し.ddn`\n\
@@ -355,9 +421,212 @@ pub(super) fn summary_text(text: &str) -> String {
     if prefix.is_empty() { result } else { format!("{prefix}\n{result}") }
 }
 
+
+/// Read-only terminal presentation. The producer's diagnostic and redirected
+/// output are never rewritten. Use the first line only, not quoted source.
+fn guidance_code<'a>(outer: &'a str, message: &'a str) -> &'a str {
+    if !matches!(outer, "E_PARSE" | "E_RUNTIME_EXECUTION" | "E_TYPE_MISMATCH" |
+        "E_CHECK_UNKNOWN_NAME" | "E_RUNTIME_TYPE_MISMATCH" | "E_RUNTIME" |
+        "E_RUNTIME_PARSE" | "E_CHECK" | "E_RUNTIME_VALIDATION") {
+        return outer;
+    }
+    let first = message.lines().next().unwrap_or_default();
+    let Ok(pattern) = regex::Regex::new(r"\bE_[A-Z0-9_]+\b") else { return outer; };
+    let code = pattern.find_iter(first).map(|m| m.as_str()).find(|s| *s != outer).unwrap_or(outer);
+    code
+}
+
+fn guidance_location(language: Language, diagnostic: &serde_json::Value, message: &str) -> String {
+    let name = diagnostic.get("path").or_else(|| diagnostic.get("source_path"))
+        .and_then(|s| s.as_str()).map(file_name).filter(|s| !s.is_empty());
+    let fallback = match language {
+        Language::Ko => "실행한 글", Language::Ja => "実行したソース", Language::En => "Input source",
+    };
+    let name = name.unwrap_or(fallback);
+    let first = beginner_hint(message).unwrap_or_else(|| message.lines().next().unwrap_or_default());
+    if let Ok(pattern) = regex::Regex::new(r"\(([1-9][0-9]*):([1-9][0-9]*)\)") {
+        if let Some(found) = pattern.captures(first) {
+            return format!("{name} · {}:{}", &found[1], &found[2]);
+        }
+    }
+    let span = diagnostic.get("span").or_else(|| diagnostic.get("source_span"));
+    if let Some((a, b)) = span.and_then(|s| Some((s.get("start")?.as_u64()?, s.get("end")?.as_u64()?))) {
+        if a <= b {
+            return format!("{name} · UTF-8 {a}..{b}");
+        }
+    }
+    name.to_owned()
+}
+
+pub(super) fn terminal_guidance(language: Language, terminal: bool, value: &serde_json::Value) -> Option<String> {
+    if !terminal { return None; }
+    let diagnostic = value.get("diagnostics").and_then(|v| v.as_array())
+        .and_then(|rows| rows.iter().find(|row| row["severity"] == "error")).unwrap_or(value);
+    let message = diagnostic.get("message")?.as_str()?;
+    let code = guidance_code(diagnostic.get("code")?.as_str()?, message);
+    let (index, what, where_, how) = match language {
+        Language::Ko => (0, "무엇이", "어디서", "이렇게 고치기"),
+        Language::Ja => (1, "何が", "場所", "直し方"),
+        Language::En => (2, "What", "Where", "How to fix"),
+    };
+    let rows: std::collections::BTreeMap<String, [[String; 2]; 3]> =
+        serde_json::from_str(include_str!("human_guidance.json")).ok()?;
+    // A broad producer code can still have an actionable, specific cause.
+    let specific = match code {
+        "E_RUNTIME_EXECUTION" if message.contains("0으로 나눌 수 없습니다") => Some([
+            ["0으로 나누려고 했어요.", "나누는 값이 0인지 먼저 확인하고 0일 때는 따로 처리하세요."],
+            ["ゼロで割ろうとしました。", "除数がゼロのときは別の処理を用意してください。"],
+            ["The divisor is zero.", "Check the divisor and handle zero before dividing."],
+        ]),
+        "E_RUNTIME_EXECUTION" if message.contains("실행할 문장이 없습니다") => Some([
+            ["실행할 문장이 없어요.", "정의한 낱말을 부르거나 결과를 보여주세요."],
+            ["実行する文がありません。", "定義を呼び出すか、結果を表示してください。"],
+            ["There is no statement to run.", "Call the definition or display a result."],
+        ]),
+        "E_PARSE" if message.contains("마침표(.)가 빠진") => Some([
+            ["문장 끝의 마침표가 빠졌어요.", "이 줄의 문장 끝에 .을 넣으세요."],
+            ["文末のピリオドがありません。", "この行の文末に . を入れてください。"],
+            ["A final period is missing.", "Add a period at the end of this statement."],
+        ]),
+        "E_TYPE_MISMATCH" if message.contains("나눗셈의 답은") => Some([
+            ["나눗셈의 답은 나눔수예요.", "나눔수로 받거나 정수로 정확하게 바뀔 때만 바른수로를 쓰세요."],
+            ["除算の結果は分数です。", "分数で受けるか、整数に正確に変換できるときだけ変換してください。"],
+            ["Division returns a rational number.", "Use a rational result or convert to an integer only when exact."],
+        ]),
+        _ => None,
+    };
+    let reason = message.lines().next().unwrap_or_default().trim();
+    let detail = reason.strip_prefix("파싱 실패: ").unwrap_or(reason);
+    let advice = detail.strip_prefix("E_UNUSED_EXPRESSION: ").unwrap_or(detail);
+    let movement = code == "E_UNUSED_EXPRESSION" && (advice.starts_with("움직씨")
+        || advice.starts_with("手続きを呼ぶには") || advice.starts_with("手続き「"));
+    let location = guidance_location(language, diagnostic, message);
+    if code == "E_PARSE" && language == Language::Ko {
+        if let Some(hint) = beginner_hint(message) {
+            let repair = hint.rsplit_once(" (").map_or(hint, |(text, _)| text);
+            return Some(format!("{what} · 문장이 여기서 끝나지 않습니다. [{code}]\n{where_} · {location}\n{how} · {repair}"));
+        }
+    }
+    if movement {
+        let problem = ["움직씨 이름만 적었습니다.", "手続きの名前だけが書かれています。", "Only the procedure name was written."][index];
+        let repair = match language {
+            Language::Ko if advice.starts_with("움직씨") => advice.to_owned(),
+            Language::Ja => japanese_reason(code, message).unwrap_or_else(|| {
+                let call = advice.split('`').find(|part| part.starts_with("() ") || part.starts_with("(값) "));
+                match call {
+                    Some(call) => format!("手続きを呼ぶには「{}」と書いてください。", call.replace("(값)", "(値)")),
+                    None => "名前の前に引数を書いて呼び出してください。引数がなければ () を使います。".into(),
+                }
+            }),
+            _ => ["이름 앞에 받는 값을 적고, 값이 없으면 ()를 붙여 부르세요.", "",
+                "Call the procedure with its arguments. Use () before its name if it takes none."][index].into(),
+        };
+        return Some(format!("{what} · {problem} [{code}]\n{where_} · {location}\n{how} · {repair}"));
+    }
+    let fallback = &rows.get(code)?[index];
+    let [problem, repair] = specific.map(|pair| pair[index]).unwrap_or([fallback[0].as_str(), fallback[1].as_str()]);
+
+    let translated = if language == Language::Ja && specific.is_none() {
+        japanese_reason(code, message)
+            .or_else(|| japanese_reason(diagnostic["code"].as_str()?, message))
+            .filter(|text| !text.trim().is_empty())
+    } else if language == Language::En && specific.is_none() {
+        ddonirang_tool::diagnostic_display::english_message(code, message)
+            .or_else(|| ddonirang_tool::diagnostic_display::english_message(diagnostic["code"].as_str()?, message))
+            .map(str::to_owned)
+    } else { None };
+    if language == Language::Ko {
+        let advice = if code == "E_V25_IF_SURFACE" {
+            Some(("조건의 소괄호를 확인하세요.", "조건을 (값 > 2)이면처럼 소괄호로 묶으세요."))
+        } else if reason.contains("연산자 +의 피연산자") && reason.contains("글 + 수") {
+            Some(("글과 수를 바로 더할 수 없습니다.", "수를 글로 바꾼 뒤 글끼리 이으세요."))
+        } else if reason.contains("문자열이 닫히지 않았습니다") {
+            Some(("글의 끝에 따옴표가 없습니다.", "글의 끝에 닫는 따옴표를 붙이세요."))
+        } else if reason.contains("같은 이름을 중복 결속") {
+            Some(("같은 자리에서 이름을 두 번 정했습니다.", "값을 바꾸려면 둘째 줄에 <-를 쓰세요. 다른 값이면 새 이름을 쓰세요."))
+        } else if reason.contains("NAME-LINT-01") && reason.contains("조사") {
+            Some(("조사는 혼자서 이름이 될 수 없습니다.", "조사가 아닌 다른 이름을 쓰세요."))
+        } else if reason.contains("셈수를 담으려면") {
+            Some(("처음 정한 값과 넣으려는 값의 씨가 다릅니다.", "처음부터 물:셈수 := (3) 셈수로.처럼 적으세요."))
+        } else if reason.contains("셈수로 계산할 때는") {
+            Some(("함께 쓰는 수의 씨가 다릅니다.", "셈수로 계산할 때는 함께 쓰는 수도 셈수로 바꾸세요. 예: 물 := (3) 셈수로."))
+        } else if reason.contains("나눔수 차림에는 바른수") {
+            Some(("나눔수 차림에 바른수를 넣었습니다.", "예를 들어 차림[5, 5, 5] 대신 차림[5.0, 5.0, 5.0]으로 적으세요."))
+        } else if reason.contains("묶음에 `") && reason.contains("필드가 없습니다") {
+            Some((reason, "칸 이름과 조사를 띄거나 (날.달)에 대해처럼 묶으세요."))
+        } else { None };
+        if let Some((problem, repair)) = advice {
+            return Some(format!("{what} · {problem} [{code}]\n{where_} · {location}\n{how} · {repair}"));
+        }
+    }
+    let problem = translated.as_deref().unwrap_or(problem);
+    let repair = if language == Language::Ja && reason.contains("글 + 수") {
+        "数を文字列に変換してから文字列同士を連結してください。"
+    } else if language == Language::Ja && reason.contains("셈수로 계산할 때는") {
+        "もう一方の数にも「셈수로」を付けてください。"
+    } else if language == Language::Ja && reason.contains("셈수를 담으려면") {
+        "初めから近似数として定義してください。"
+    } else { repair };
+    let detail = if matches!(code, "E_PARSE" | "E_RUNTIME_EXECUTION" | "E_TYPE_MISMATCH"
+        | "E_RUNTIME_TYPE_MISMATCH" | "E_CHECK_UNKNOWN_NAME" | "E_CHECK_TYPE_MISMATCH")
+        && specific.is_none() && !reason.is_empty() && language == Language::Ko {
+        format!(" {reason}")
+    } else { String::new() };
+    Some(format!("{what} · {problem}{detail} [{code}]\n{where_} · {location}\n{how} · {repair}"))
+}
+
+// Use only the bytes already read for this attempt. Never reopen a file
+// to reconstruct a position, or borrow another module's source.
+pub(super) fn guidance_at_source(language: Language, original: &str, path: &str, source: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(original).ok()?;
+    let diagnostic = value.get("diagnostics").and_then(|v| v.as_array())
+        .and_then(|rows| rows.iter().find(|row| row["severity"] == "error")).unwrap_or(&value);
+    if diagnostic.get("source_path").or_else(|| diagnostic.get("path"))?.as_str()? != path {
+        return None;
+    }
+    let words = terminal_guidance(language, true, &value)?;
+    let message = diagnostic["message"].as_str()?.lines().next()?;
+    let span = diagnostic.get("span").or_else(|| diagnostic.get("source_span"));
+    let (line, col) = if let Some(m) = regex::Regex::new(r"\(([1-9][0-9]*):([1-9][0-9]*)\)").ok()?.captures(message) {
+        (m[1].parse::<usize>().ok()?, m[2].parse::<usize>().ok()?)
+    } else {
+        let span = span?;
+        let start = usize::try_from(span["start"].as_u64()?).ok()?;
+        let end = usize::try_from(span["end"].as_u64()?).ok()?;
+        source.get(start..end)?;
+        let prefix = source.get(..start)?;
+        (prefix.bytes().filter(|b| *b == b'\n').count()+1,
+         prefix.rsplit('\n').next()?.chars().count()+1)
+    };
+    let text = source.split('\n').nth(line.checked_sub(1)?)?.trim_end_matches('\r');
+    if text.chars().any(char::is_control) || col > text.chars().count()+1 { return None; }
+    let padding = text.chars().take(col-1).map(|ch| if ch.is_ascii() { " " } else { "  " }).collect::<String>();
+    let place = match language {
+        Language::Ko => format!("{line}줄 {col}칸"),
+        Language::Ja => format!("{line}行 {col}列"),
+        Language::En => format!("line {line}, column {col}"),
+    };
+    let mut rows = words.lines();
+    let what = rows.next()?;
+    let label = rows.next()?.split_once(" · ")?.0;
+    let how = rows.next()?;
+    Some(format!("{what}\n{label} · {} · {place}\n{text}\n{padding}^\n{how}", file_name(path)))
+}
+
+pub(super) fn terminal_guidance_text(language: Language, terminal: bool, original: &str) -> Option<String> {
+    if !terminal { return None; }
+    terminal_guidance(language, true, &serde_json::from_str(original).ok()?)
+}
+
 pub(super) fn analysis_guidance(language: Language, terminal: bool,
     snapshot: &ddonirang_tool::source_analysis::SourceAnalysisSnapshot) -> Option<String> {
     if !terminal || snapshot.outcome != "REJECTED" { return None; }
+    if language == Language::En {
+        let lines = snapshot.diagnostics.iter().filter(|d| d.severity == "error")
+            .map(|d| format!("{}: {}", d.code, english_reason(&d.code).unwrap_or("Check the original diagnostic.")))
+            .collect::<Vec<_>>();
+        return (!lines.is_empty()).then(|| lines.join("\n"));
+    }
     if language == Language::Ko {
         let mut lines=Vec::new();
         for d in snapshot.diagnostics.iter().filter(|d|d.severity=="error") {
@@ -412,6 +681,10 @@ pub(super) fn error_text_with_analysis(language: Language, terminal: bool, phase
 /// custody errors get no invented source range or function-specific advice.
 pub(super) fn error_text_with_diagnostic(language: Language, terminal: bool, original: &str,
     diagnostic: &ddonirang_tool::preprocess::ExecutionDiagnostic) -> String {
+    if language == Language::En && terminal {
+        let reason = english_reason(diagnostic.code).unwrap_or("Check the original diagnostic.");
+        return format!("{}: {reason}\n{original}", diagnostic.code);
+    }
     if language != Language::Ja || !terminal { return original.into(); }
     let Some(reason) = japanese_reason(diagnostic.code, &diagnostic.message) else {
         return error_text(language, terminal, ErrorPhase::Operation, original);
@@ -444,11 +717,21 @@ pub(super) fn runtime_summary_error_text_ja(original: &str) -> String {
 }
 
 pub(super) fn help_text(language: Language, original: &str) -> String {
-    if language == Language::Ko { return original.into(); }
+    if language == Language::Ko {
+        return format!("표시 말씨 선택 순서: 명시 옵션 → DDN_DISPLAY_LANGUAGE → 저장된 설정 → 실행 파일 이름 → 한국어.\n현재 CLI는 저장된 설정보다 뒤의 단계로 바로 넘어갑니다.\n{original}");
+    }
+    if language == Language::En {
+        return "Ddonilang: use --display-language en before the command.
+  Order: option, DDN_DISPLAY_LANGUAGE, saved preference, executable name, Korean.
+  This CLI currently skips the saved preference.
+  ddonilang check source.ddn --source-profile v1-core-v25
+  ddonilang run source.ddn --source-profile v1-core-v25
+".into();
+    }
     format!("또니랑 コマンドライン\n\
 表示言語はソースの言語・実行結果・保存データを変更しません。\n\
-表示言語: コマンドの前に --표시말씨 ko|ja または --display-language ko|ja を指定します。\n\
-現在のCLIの優先順位: 明示オプション → DDN_DISPLAY_LANGUAGE → 登録実行ファイル名の既定値 → 韓国語。\n\
+表示言語: コマンドの前に --표시말씨 ko|ja|en または --display-language ko|ja|en を指定します。\n\
+表示言語の優先順位: 明示オプション → DDN_DISPLAY_LANGUAGE → 保存済み設定 → 登録実行ファイル名の既定値 → 韓国語。\n\
 保存済みの表示設定はCLIにはまだ接続されていません。\n\
 例:\n\
   ddonilang --display-language ja check source.ddn --source-profile v1-core-v25\n\
@@ -473,6 +756,8 @@ pub(super) fn workbench_terminal(no_open: bool, stdout: bool, stderr: bool) -> b
 
 pub(super) fn workbench_notice(language: Language, ready: bool) -> &'static str {
     match (language, ready) {
+        (Language::En, false) => "Opening the workbench in your browser.",
+        (Language::En, true) => "The workbench is ready. Press Enter to stop.",
         (Language::Ko, false) => "작업대를 여는 중입니다. 브라우저가 저절로 열립니다(30초쯤).",
         (Language::Ko, true) => "열렸습니다. 끝내려면 Enter.",
         (Language::Ja, false) => "作業台を開いています。ブラウザーが自動で開きます（約30秒）。",
@@ -482,12 +767,14 @@ pub(super) fn workbench_notice(language: Language, ready: bool) -> &'static str 
 
 pub(super) fn workbench_open_help(language: Language) -> &'static str {
     match language {
+        Language::En => "Check your default browser. Press Enter to stop, then reopen the workbench.",
         Language::Ko => "기본 브라우저 설정을 확인하세요. Enter로 끝낸 뒤 작업대를 다시 여세요.",
         Language::Ja => "既定のブラウザーを確認してください。Enter で終了し、作業台を開き直してください。",
     }
 }
 
 pub(super) fn workbench_prompt(language: Language, terminal: bool) -> &'static str {
+    if language == Language::En && terminal { return "Press Enter to stop."; }
     if language == Language::Ja && terminal {
         "セルグリムのサーバーを終了するには、この画面で Enter を押してください。ブラウザーを閉じてもサーバーは動作し続けます。"
     } else {
@@ -497,6 +784,21 @@ pub(super) fn workbench_prompt(language: Language, terminal: bool) -> &'static s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn english_terminal_and_redirect() {
+        let selected = select(words(&["--display-language", "en", "check", "a.ddn"]), None).unwrap();
+        assert_eq!(selected.language, Language::En);
+        assert_eq!(selected.args, words(&["check", "a.ddn"]));
+        for code in ["E_CLI_COMMAND_UNKNOWN","E_CLI_OPTION_UNKNOWN","E_CLI_OPTION_DUPLICATE","E_CLI_OPTION_VALUE_INVALID","E_CLI_OPTION_VALUE_REQUIRED","E_CLI_POSITIONAL_UNEXPECTED","E_CLI_SOURCE_REQUIRED","E_PARSE","E_CHECK_UNKNOWN_NAME","E_CHECK_TYPE_MISMATCH","E_CALL_PIN_DUPLICATE","E_CALL_PIN_MIXED","E_CALL_PIN_UNKNOWN","E_CALL_REQUIRED_PIN_MISSING","E_FIELD_MISSING","E_EMPTY_COLLECTION","E_SELECTION_BOUNDS","E_J1_HEADER_PROFILE_MISMATCH","E_MULTILANG_FULLWIDTH_SYNTAX","E_BINARY64_DOMAIN"] {
+            let original = format!(r#"{{"code":"{code}","message":"원문"}}"#);
+            let shown = error_text(Language::En, true, ErrorPhase::Operation, &original);
+            assert!(shown.starts_with(english_reason(code).unwrap()));
+            assert!(shown.ends_with(&original));
+            assert_eq!(error_text(Language::En, false, ErrorPhase::Operation, &original), original);
+        }
+    }
+
+    use super::*;
     use super::*;
     fn words(values: &[&str]) -> Vec<String> { values.iter().map(|value| (*value).into()).collect() }
 
@@ -534,7 +836,68 @@ mod tests {
             words(&["--표시말씨="]), words(&["--표시말씨=JA"]), words(&["--display-language=ja "])] {
             assert!(select(args, None).is_err());
         }
-        assert!(select(words(&["run"]), Some("en".into())).is_err());
+        assert_eq!(select(words(&["run"]), Some("en".into())).unwrap().language, Language::En);
+        assert!(select(words(&["run"]), Some("fr".into())).is_err());
+    }
+
+    #[test]
+    fn missing_pin_guidance_recognizes_both_particles() {
+        for (name, particle) in [("높이", "를"), ("둘째거리", "를"), ("값", "을"), ("길", "을")] {
+            let message = format!("핀 '{name}'{particle} 찾을 수 없습니다");
+            let words = korean_words("E_PARSE", &message).unwrap();
+            assert!(words.contains(&format!("받는자리 ‘{name}’{particle} 찾지 못했습니다.")));
+        }
+    }
+
+    #[test]
+    fn source_guidance_needs_the_same_file_and_a_valid_utf8_boundary() {
+        let text = "값 := 1.\n점슈 보여주기.";
+        let mut value = serde_json::json!({"source_path":"글.ddn","code":"E_CHECK_UNKNOWN_NAME",
+            "message":"정의되지 않은 이름입니다: 점슈","span":{"start":10,"end":16}});
+        let words = guidance_at_source(Language::Ko, &value.to_string(), "글.ddn", text).unwrap();
+        assert!(words.contains("2줄 1칸\n점슈 보여주기.\n^"));
+        assert!(guidance_at_source(Language::Ko, &value.to_string(), "다른.ddn", text).is_none());
+        value["span"]["start"] = 11.into();
+        assert!(guidance_at_source(Language::Ko, &value.to_string(), "글.ddn", text).is_none());
+    }
+
+    #[test]
+    fn console_preserves_specific_advice_without_changing_redirects() {
+        for (language, message, expected) in [
+            (Language::Ja, "手続きを呼ぶには「() 一日.」と書いてください。", "() 一日."),
+            (Language::Ko, "움직씨를 부르려면 `() 하루.`처럼 적으세요.", "() 하루."),
+        ] {
+            let value = serde_json::json!({"code":"E_PARSE","message":format!("파싱 실패: E_UNUSED_EXPRESSION: {message}")});
+            let shown = terminal_guidance(language, true, &value).unwrap();
+            assert_eq!(shown.lines().count(), 3);
+            assert!(shown.contains(expected) && !shown.contains("代入") && !shown.contains("이름에 담"));
+            assert!(terminal_guidance(language, false, &value).is_none());
+        }
+        let value = serde_json::json!({"code":"E_PARSE","message":"파싱 실패: E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: 高さ"});
+        let shown = terminal_guidance(Language::Ja, true, &value).unwrap();
+        assert!(shown.starts_with("何が · 定義されていない名前です: 高さ"));
+        assert!(!shown.contains("最初の文"));
+    }
+
+    #[test]
+    fn human_guidance_keeps_machine_diagnostics_and_reports_a_location() {
+        let original = r#"{"code":"E_PARSE","message":"파싱 실패: E_UNIT_FRACTION_GROUP: 분수 (2:3)","source_path":"folder/글.ddn"}"#;
+        for language in [Language::Ko, Language::Ja, Language::En] {
+            assert!(terminal_guidance_text(language, false, original).is_none());
+            let shown = terminal_guidance_text(language, true, original).unwrap();
+            assert_eq!(shown.lines().count(), 3);
+            assert!(shown.contains("글.ddn · 2:3") && shown.contains("E_UNIT_FRACTION_GROUP"));
+            assert!(!shown.contains("folder/"));
+        }
+        let rows: std::collections::BTreeMap<String, [[String; 2]; 3]> =
+            serde_json::from_str(include_str!("human_guidance.json")).unwrap();
+        assert_eq!(rows.len(), 60);
+        for code in rows.keys() {
+            let value = serde_json::json!({"code":code,"message":"test","source_path":"글.ddn"});
+            for language in [Language::Ko, Language::Ja, Language::En] {
+                assert_eq!(terminal_guidance(language, true, &value).unwrap().lines().count(), 3);
+            }
+        }
     }
 
     #[test]
@@ -657,7 +1020,9 @@ mod tests {
     #[test]
     fn help_marks_untranslated_material_and_prompt_preserves_redirects() {
         let original = "사용법: ddonilang run --source-profile v1-core-v25\n";
-        assert_eq!(help_text(Language::Ko, original), original);
+        let ko = help_text(Language::Ko, original);
+        assert!(ko.starts_with("표시 말씨 선택 순서: "));
+        assert!(ko.ends_with(original));
         let shown = help_text(Language::Ja, original);
         assert!(shown.contains("[ko]")); assert!(shown.ends_with(original));
         assert!(workbench_prompt(Language::Ja, true).contains("Enter"));
@@ -710,9 +1075,9 @@ mod typed_analysis_tests {
     #[test]
     fn r20_help_matches_current_selection_and_discloses_saved_setting_gap() {
         let original="기존 한국어 도움말";
-        assert_eq!(help_text(Language::Ko,original),original);
+        assert!(help_text(Language::Ko,original).ends_with(original));
         let shown=help_text(Language::Ja,original);
-        assert!(shown.contains("DDN_DISPLAY_LANGUAGE → 登録実行ファイル名の既定値 → 韓国語"));
+        assert!(shown.contains("DDN_DISPLAY_LANGUAGE → 保存済み設定 → 登録実行ファイル名の既定値 → 韓国語"));
         assert!(shown.contains("保存済みの表示設定はCLIにはまだ接続されていません"));
         assert!(shown.ends_with(original));
     }

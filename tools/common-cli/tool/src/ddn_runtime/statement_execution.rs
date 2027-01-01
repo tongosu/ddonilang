@@ -469,12 +469,14 @@ enum IndexedWriteStep<'stmt> {
     Evaluate(&'stmt Expr, Option<TypeRef>),
     Complete(Value),
     LocalCell { position: usize, replacement: Value },
+    ResourceCell { position: usize, replacement: Fixed64, stored: Option<ResourceValue> },
 }
 
 fn indexed_write_result(step: Result<IndexedWriteStep<'_>, EvalError>) -> Result<Value, EvalError> {
     step.map(|step| match step {
         IndexedWriteStep::Complete(value) => value,
-        IndexedWriteStep::Evaluate(..) | IndexedWriteStep::LocalCell { .. } =>
+        IndexedWriteStep::Evaluate(..) | IndexedWriteStep::LocalCell { .. }
+        | IndexedWriteStep::ResourceCell { .. } =>
             unreachable!("only an ordinary value can be published here"),
     })
 }
@@ -4670,6 +4672,17 @@ impl<'a> EvalContext<'a> {
         let one_name = (!field_write && !self.resources.1.is_empty() && !locals.1.is_empty()
             && !keep_on_failure && selection_indices.is_empty() && statement_cannot_abort(stmt))
             .then_some(target_name.as_str());
+        // Root declarations may have filled the mutable overlay after the
+        // initial share. Move the stable bindings once before a scalar write
+        // so subsequent rollback snapshots share them instead of cloning them.
+        if one_name.is_none() && !local_only_destination && !field_write
+            && !keep_on_failure && selection_indices.is_empty()
+            && self.resources.1.is_empty() && self.resources.0.len() >= 32
+            && statement_cannot_abort(stmt)
+            && matches!(self.resources.get(target_name), Some(Value::Fixed64(_)))
+        {
+            self.resources.share_current();
+        }
         let snapshot = Box::new(self.capture_frame_for_name(locals, keep_locals, one_name));
         let expected = (!keep_on_failure && selection_indices.is_empty()).then(|| {
             if field_write {
@@ -4855,6 +4868,29 @@ impl<'a> EvalContext<'a> {
         &mut self, locals: &mut ValueBindings, write: IndexedWrite<'_>,
         outcome: Result<IndexedWriteStep<'_>, EvalError>,
     ) -> Result<(), EvalError> {
+        if let Ok(IndexedWriteStep::ResourceCell { position, replacement, stored }) = outcome {
+            // All checks including the original builtin work charges have
+            // succeeded. The patch owns its immutable stored list. Release
+            // only the snapshots of this statement, never a surrounding one.
+            let name = write.assignment.target_name;
+            let statement = write.statement;
+            drop(write.assignment.snapshot);
+            drop(write.outer_snapshot);
+            drop(write.shared_local);
+            self.resources.record_change(name);
+            let slot = self.resources.0.get_mut(name).expect("checked resource slot");
+            let Value::List(items) = Arc::make_mut(slot) else { unreachable!("checked list") };
+            items[position] = Value::Fixed64(replacement);
+            if let Some(stored) = stored {
+                self.patch_ops.push(ddonirang_core::platform::PatchOp::SetResourceValue {
+                    tag: name.to_owned(), value: stored,
+                });
+            } else {
+                self.patch_ops.stage_fixed_cell(name, position, replacement);
+            }
+            self.capture_written_root_value(locals, statement);
+            return Ok(());
+        }
         if let Ok(IndexedWriteStep::LocalCell { position, replacement }) = outcome {
             // All fallible work is finished. Release only this statement's
             // snapshots. A surrounding rollback or a saved alias still owns
@@ -4880,8 +4916,8 @@ impl<'a> EvalContext<'a> {
         self.restore_aborted_statement(locals, write.outer_snapshot)
     }
 
-    // Only an ordinary local binding can publish a cell without building a
-    // new root. World writes must still publish their own immutable patch.
+    // A world list keeps a separate immutable patch. Only the live root
+    // may be reused, and only when no other owner holds its previous value.
     fn shared_local_list(&self, locals: &ValueBindings, write: &IndexedWrite<'_>) -> Option<Arc<Value>> {
         #[cfg(test)]
         if LOCAL_CELL_COMMITS.with(|counter| counter.get().is_none()) { return None; }
@@ -4890,9 +4926,8 @@ impl<'a> EvalContext<'a> {
         if self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25
             || !matches!(write.statement, Stmt::Mutate { deferred: false, .. })
             || assignment.keep_on_failure || assignment.selection_indices.len() != 1
-            || self.aborted || self.guard_rejected || self.resource_exists(name)
+            || self.aborted || self.guard_rejected
             || self.current_seed_name.as_deref() == Some(name.as_str())
-            || self.root_program_active && self.current_seed_name.is_none()
             || !self.program.program.origin.registered_call_candidates.is_empty()
             || self.program.numeric_constraint_plan.as_ref().is_some_and(|plan|
                 plan.use_conversions.contains_key(&assignment.target.id))
@@ -4900,8 +4935,54 @@ impl<'a> EvalContext<'a> {
         {
             return None;
         }
+        if self.resource_exists(name) {
+            let value = self.resources.0.get(name)?;
+            if !self.can_reuse_fixed_resource(locals, write, value) {
+                return None;
+            }
+            return Some(Arc::clone(value));
+        }
+        if self.root_program_active && self.current_seed_name.is_none() {
+            return None;
+        }
         let value = locals.0.get(name)?;
         matches!(value.as_ref(), Value::List(_)).then(|| Arc::clone(value))
+    }
+
+    // The narrow equivalent of an ordinary, untyped fixed-number list
+    // write. A name with a second owner, a conversion, or any other lane
+    // needs the complete assignment and storage path.
+    fn can_reuse_fixed_resource(
+        &self, locals: &ValueBindings, write: &IndexedWrite<'_>, value: &Arc<Value>,
+    ) -> bool {
+        let assignment = &write.assignment;
+        let name = assignment.target_name;
+        if self.aborted || self.guard_rejected || locals.contains_key(name)
+            || self.current_seed_name.as_deref() == Some(name.as_str())
+            || self.owns_pure_local_bindings() || self.current_call_binds(name)
+            || self.sum_pattern_bindings.iter().any(|item| item == name)
+            || self.result_place_frames.iter().any(|frame| frame.canonical_name == *name)
+            || self.is_const(name)
+            || self.program.derived_plan.contains(name)
+            || self.tuple_type_plan.equation_write(assignment.id, name)
+            || self.tuple_type_plan.for_write(assignment.id, name).is_some()
+            || super::numeric_analysis::parse_resource_unit_tag(name).is_some()
+            || self.world.get_resource_fixed64(name).is_some()
+            || self.world.get_resource_handle(name).is_some()
+            || self.patch_ops.stored_in_other_lane(name, 2)
+            || self.program.numeric_constraint_plan.as_ref().is_some_and(|plan|
+                plan.inferred_exact_storage.contains(&assignment.id)
+                || plan.use_conversions.contains_key(&assignment.target.id))
+            || !matches!(self.visible_binding_type(name), Some((TypeRef::Named(kind), _)) if kind == "차림")
+        {
+            return false;
+        }
+        if self.root_program_active && self.current_seed_name.is_none()
+            && !self.root_binding_types.get(name).is_some_and(|kind| kind == &root_binding_type_key(value))
+        {
+            return false;
+        }
+        matches!(value.as_ref(), Value::List(items) if items.iter().all(|item| matches!(item, Value::Fixed64(_))))
     }
 
     fn advance_indexed_write<'stmt>(
@@ -4956,6 +5037,33 @@ impl<'a> EvalContext<'a> {
                         let name = write.assignment.target_name;
                         let unchanged = locals.0.get(name).is_some_and(|current| Arc::ptr_eq(current, &shared));
                         if let EvaluatedIndexedSelection::Single { value: position, .. } = &index {
+                            if let Value::Fixed64(number) = &replacement {
+                                if self.resources.0.get(name).is_some_and(|current| Arc::ptr_eq(current, &shared))
+                                    && self.can_reuse_fixed_resource(locals, write, &shared)
+                                {
+                                    let position = self.checked_local_list_write(&shared, position, &replacement)
+                                        .map_err(|error| self.locate_charim_index(error, target, true))?;
+                                    self.check_binding_type(name, &shared)?;
+                                    if self.patch_ops.coalesce_logical_cells
+                                        && !self.async_outbox.is_staging() && name != "output_log"
+                                    {
+                                        return Ok(IndexedWriteStep::ResourceCell {
+                                            position, replacement: *number, stored: None,
+                                        });
+                                    }
+                                    let Value::List(items) = shared.as_ref() else { unreachable!("checked list") };
+                                    // The public patch and saved format still require one
+                                    // complete, independent list. Build just that list.
+                                    let mut stored = Vec::with_capacity(items.len());
+                                    for (i, item) in items.iter().enumerate() {
+                                        let Value::Fixed64(old) = item else { unreachable!("checked numbers") };
+                                        stored.push(ResourceValue::Fixed64(if i == position { *number } else { *old }));
+                                    }
+                                    return Ok(IndexedWriteStep::ResourceCell {
+                                        position, replacement: *number, stored: Some(ResourceValue::List(stored)),
+                                    });
+                                }
+                            }
                             if unchanged && !self.aborted && !self.guard_rejected && !self.resource_exists(name)
                                 && matches!(self.visible_binding_type(name), Some((TypeRef::Named(kind), _)) if kind == "차림")
                                 && matches!(&replacement, Value::Fixed64(_) | Value::Integer(_))
@@ -5692,7 +5800,7 @@ impl<'a> EvalContext<'a> {
                         )?;
                     }
                     MessageTransfer::Rendezvous(_) => {
-                        return Err("E_RENDEZVOUS_PRODUCT_OPEN: 이 시험판에서는 동기 알림(<~~, ~~>)을 실행할 수 없습니다.".to_string().into());
+                        return Err("E_RENDEZVOUS_PRODUCT_OPEN: 동기 알림(<~~, ~~>)은 실행할 수 없습니다.".to_string().into());
                     }
                 }
                 Ok(FlowControl::Continue)

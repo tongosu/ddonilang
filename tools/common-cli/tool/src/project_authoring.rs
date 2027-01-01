@@ -372,7 +372,7 @@ fn serialize_authoring_result<T: Serialize>(
         .map_err(|err| {
             LocalProjectError::new(
                 "E_PROJECT_AUTHORING_SERIALIZE",
-                format!("authoring {label}을 직렬화할 수 없습니다: {err}"),
+                format!("authoring {label}{particle} 직렬화할 수 없습니다: {err}", particle = ddonirang_lang::name_particle(&label, "을")),
             )
         })
 }

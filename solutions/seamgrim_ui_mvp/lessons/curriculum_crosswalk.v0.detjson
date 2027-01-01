@@ -33,17 +33,17 @@
       "source_url": "https://ncic.re.kr/"
     },
     "ngss.practice.analyze_data": {
-      "description": "관찰한 수를 표와 그림으로 비교하고, 어떤 차이가 나타났는지 설명합니다.",
+      "description": "Analyze and interpret data.",
       "label": "자료 해석",
       "source_url": "https://www.nextgenscience.org/three-dimensional-learning"
     },
     "ngss.practice.modeling": {
-      "description": "모형으로 다음에 일어날 일을 예상하고, 관찰과 다르면 모형을 고쳐 봅니다.",
+      "description": "Develop and use models.",
       "label": "모델 만들기",
       "source_url": "https://www.nextgenscience.org/three-dimensional-learning"
     },
     "ngss.practice.plan_investigation": {
-      "description": "무엇을 바꾸고 무엇을 그대로 둘지 정한 뒤, 실험하고 결과를 기록합니다.",
+      "description": "Plan and carry out investigations.",
       "label": "실험 설계",
       "source_url": "https://www.nextgenscience.org/three-dimensional-learning"
     },

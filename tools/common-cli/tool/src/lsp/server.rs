@@ -2777,10 +2777,12 @@ fn closed_object(params: Option<Value>, keys: &[&str]) -> Result<serde_json::Map
 
 fn closed_keys(object: &serde_json::Map<String, Value>, keys: &[&str], name: &str) -> Result<(), ServerError> {
     if let Some(unknown) = object.keys().find(|key| !keys.contains(&key.as_str())) {
-        return Err(ServerError::InvalidParams(format!("{name}에 모르는 키 {unknown}가 있습니다")));
+        return Err(ServerError::InvalidParams(format!("{name}에 모르는 키 {unknown}{particle} 있습니다",
+            particle = ddonirang_lang::name_particle(&unknown, "가"))));
     }
     if let Some(missing) = keys.iter().find(|key| !object.contains_key(**key)) {
-        return Err(ServerError::InvalidParams(format!("{name}에 {missing}가 없습니다")));
+        return Err(ServerError::InvalidParams(format!("{name}에 {missing}{particle} 없습니다",
+            particle = ddonirang_lang::name_particle(&missing, "가"))));
     }
     Ok(())
 }

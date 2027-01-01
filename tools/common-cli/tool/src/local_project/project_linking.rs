@@ -598,7 +598,8 @@ fn connect_modules(
                         let preferred = format!("{base}하기");
                         if forms_by_module[module].get(&preferred).is_some_and(|owner| owner == base) {
                             return Err(LocalProjectError::with_path_span(
-                                "E_REGISTERED_FORM_REQUIRED", path, format!("{name} 대신 {preferred}를 쓰세요"),
+                                "E_REGISTERED_FORM_REQUIRED", path, format!("{name} 대신 {preferred}{particle} 쓰세요",
+                                    particle = ddonirang_lang::name_particle(&preferred, "를")),
                                 (span.start, span.end)));
                         }
                     }
@@ -640,7 +641,8 @@ fn connect_modules(
                 Some((alias, symbol)) => directives[module].imports.iter().find(|row| row.alias == alias)
                     .and_then(|import| export_origins.get(&(import.source.clone(), symbol.to_string())).cloned())
                     .ok_or_else(|| LocalProjectError::with_path("E_SYMBOL_NOT_EXPORTED", &graph.module_paths[module],
-                        format!("`드러냄`에 적은 `{}`는 그 모듬이 드러낸 이름이 아닙니다", export.internal_name)))?,
+                        format!("`드러냄`에 적은 `{}`{particle} 그 모듬이 드러낸 이름이 아닙니다", export.internal_name,
+                            particle = ddonirang_lang::name_particle(&export.internal_name, "는"))))?,
             };
             export_origins.insert((module.clone(), export.external_name.clone()), origin);
         }
@@ -658,7 +660,8 @@ fn connect_modules(
                         || directives[module].imports.iter().any(|row| &row.alias == alias)
                         || facts.readable_locals.contains(alias) || module_definitions[module].contains(alias) { continue; }
                     let mut error = LocalProjectError::with_path_span("E_ALIAS_UNKNOWN", path,
-                        format!("모듬 `{alias}`를 아직 들이지 않았습니다. 머리 파일에 `({alias}={alias}) 쓰임.`을 적으세요"),
+                        format!("모듬 `{alias}`{particle} 아직 들이지 않았습니다. 머리 파일에 `({alias}={alias}) 쓰임.`을 적으세요",
+                            particle = ddonirang_lang::name_particle(&alias, "를")),
                         request.source_span.unwrap_or((0, 0)));
                     error.phase = Some("project_prepare");
                     return Err(error);
@@ -679,7 +682,8 @@ fn connect_modules(
                 if let Some(import) = imports.iter().find(|row|
                     facts.readable_locals.contains(&row.alias) || facts.globals.contains(&row.alias)) {
                     return Err(LocalProjectError::with_path("E_IMPORT_ALIAS_DUPLICATE", path, format!(
-                        "쓰임 별칭 `{}`와 같은 이름을 이 파일에서 정했습니다. 별칭이나 이름 가운데 하나를 바꾸세요", import.alias)));
+                        "쓰임 별칭 `{}`{particle} 같은 이름을 이 파일에서 정했습니다. 별칭이나 이름 가운데 하나를 바꾸세요", import.alias,
+                        particle = ddonirang_lang::name_particle(&import.alias, "와"))));
                 }
             }
             let mut uses = Vec::new();
@@ -694,8 +698,9 @@ fn connect_modules(
                             forms_by_module[origin].get(&request.symbol) == Some(internal)
                                 || ddonirang_lang::SeedDef::rd714_generated_forms(&row.external_name)
                                     .contains(&request.symbol)
-                        }).map(|row| format!(" 이 이름으로 부르려면 드러냄에 `{}={}`를 적으세요.",
-                            request.symbol, row.internal_name)).unwrap_or_default();
+                        }).map(|row| format!(" 이 이름으로 부르려면 드러냄에 `{}={}`{particle} 적으세요.",
+                            request.symbol, row.internal_name,
+                            particle = ddonirang_lang::name_particle(&row.internal_name, "를"))).unwrap_or_default();
                         LocalProjectError::with_path_span(
                             "E_SYMBOL_NOT_EXPORTED", path,
                             format!("공개하지 않은 이름입니다: {}.{}.{}", request.alias, request.symbol, hint),

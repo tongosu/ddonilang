@@ -20,6 +20,13 @@ export async function inspectWorldNames(bridge, source, path, profile, locale) {
   const request = {source_text:source, path, source_profile_identity:profile, analysis_generation:++generation};
   const snapshot = await bridge.sourceAnalysis(request);
   const items = snapshot.diagnostics.filter(item => item.severity === 'warning' && item.code.startsWith('W_'));
+  if (locale === 'ko') {
+    for (const item of items) {
+      if (item.code !== 'W_INNER_DEFINITION_SHADOW' || !item.message.endsWith('바깥 이름과 구별하려면 새 이름을 정하세요.')) continue;
+      const name = /^여기서 만든 `([^`]+)`/u.exec(item.message)?.[1];
+      if (name) item.message = `이 블록에서 새로 만든 이름: \`${name}\`. 바깥 값에 더하려면 \`${name} <- ${name} + 값.\`처럼 쓰세요. 새 값이면 다른 이름을 쓰세요.`;
+    }
+  }
   const line = worldNamesText(snapshot, request, locale);
   // The checker reports an empty list; a lesson only shows names it introduces.
   return {items, line, bookLine: snapshot.new_world_names?.length ? line : ''};

@@ -1612,7 +1612,8 @@ fn build_project_graph_inner(
         Some(start) => {
             let head = module_paths.get(&start.module).ok_or_else(|| {
                 LocalProjectError::with_path_span("E_PROJECT_START_MODULE_MISSING", &root_path,
-                    format!("시작 모듈 {}이 모듬에 선언되어 있지 않습니다", start.module),
+                    format!("시작 모듈 {}{particle} 모듬에 선언되어 있지 않습니다", start.module,
+                        particle = ddonirang_lang::name_particle(&start.module, "이")),
                     (start.span.start, start.span.end))
             })?;
             (head.clone(), Some(start.definition))
@@ -2282,7 +2283,8 @@ fn resolve_work_project_module_directives_in_graph(
     for source_path in closure.iter().filter(|source_path| *source_path != head_path) {
         if let Some((name, span)) = source_resolution::first_module_directive(texts[source_path], j1) {
             return Err(LocalProjectError::with_path_span("E_MODULE_DIRECTIVE_OUTSIDE_HEAD", source_path,
-                format!("`{name}`은 모듬의 머리 파일에만 적습니다. `{head_path}`에 적으세요"), span));
+                format!("`{name}`{particle} 모듬의 머리 파일에만 적습니다. `{head_path}`에 적으세요",
+                    particle = ddonirang_lang::name_particle(&name, "은")), span));
         }
     }
     let headers=module_headers(source,&graph,module,closure,j1)?;
@@ -2641,7 +2643,10 @@ pub(crate) fn resolve_public_callable_module_translation_request_selected(text:&
     let request=binding.translation.ok_or_else(||LocalProjectError::with_path("E_DDL_ACTIVATION_REQUIRED",path,"쓰임만으로 말씨를 활성화하지 않습니다"))?;
     if binding.entries.len()!=1{return Err(LocalProjectError::with_path("E_DDL_ACTIVATION_OWNER_OR_PROFILE",path,"정확한 한 모듈·말씨·판본이 필요합니다"));}
     if request.target_language!=first.profile().canonical_name()||request.target_version!=first.profile().version(){
-        return Err(LocalProjectError::with_path_span("E_DDL_ACTIVATION_OWNER_OR_PROFILE",path,"정확한 한 모듈·말씨·판본이 필요합니다",(request.span.start,request.span.end)));
+        return Err(LocalProjectError::with_path_span("E_DDL_ACTIVATION_OWNER_OR_PROFILE", path,
+            format!("옮김에서 요구한 말씨·판본은 {} {}, 공급된 말씨·판본은 {} {}입니다.",
+                request.target_language, request.target_version, first.profile().canonical_name(), first.profile().version()),
+            (request.span.start, request.span.end)));
     }
     let entry=&binding.entries[0];
     let head=if graph.module_paths.contains_key(&entry.target){if j1.is_some(){graph.module_paths[&entry.target].clone()}else{resolve_work_import_source_path(original,&entry.target)?}}
@@ -3117,7 +3122,8 @@ fn resolve_imported_symbol_surface(
             if let Some(internal) = module.exports.get(&stem) {
                 return Err(LocalProjectError::with_path(
                     "E_SYMBOL_NOT_EXPORTED", module_path,
-                    format!("드러냄에 `{authored_symbol}={internal}`를 적으세요."),
+                    format!("드러냄에 `{authored_symbol}={internal}`{particle} 적으세요.",
+                        particle = ddonirang_lang::name_particle(&internal, "를")),
                 ));
             }
         }
@@ -3149,7 +3155,7 @@ fn resolve_exported_symbol(
         LocalProjectError::with_path(
             "E_SYMBOL_NOT_EXPORTED",
             module_path,
-            format!("{external_name}는 드러냄 목록에 없습니다"),
+            format!("{external_name}{particle} 드러냄 목록에 없습니다", particle = ddonirang_lang::name_particle(&external_name, "는")),
         )
     })?;
     let result = if let Some((alias, symbol)) = split_alias_symbol(internal) {
@@ -3170,7 +3176,8 @@ fn resolve_exported_symbol(
             return Err(LocalProjectError::with_path(
                 "E_SYMBOL_NOT_FOUND",
                 module_path,
-                format!("내부 심볼 {internal}를 Wave 1 linked 실행으로 확인할 수 없습니다"),
+                format!("내부 심볼 {internal}{particle} Wave 1 linked 실행으로 확인할 수 없습니다",
+                    particle = ddonirang_lang::name_particle(&internal, "를")),
             ));
         }
         SymbolValue {

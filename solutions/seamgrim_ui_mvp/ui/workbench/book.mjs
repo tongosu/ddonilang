@@ -1,4 +1,6 @@
+import {warmBookEngine} from '../runtime_asset_urls.mjs';
 import {bookText} from './book_text.mjs';
+import {prepareArrows} from './drop_play.mjs';
 import {openSubject,openCourse,addBook,openFirstBook,newBook,bookMode,readBook,movePage,savePage,validateImage} from './book_store.mjs';
 import {readShelfWork} from './web_shelf_store.mjs';
 import {bookLocale,bookWords} from './book_words.mjs';
@@ -6,6 +8,7 @@ const params=new URLSearchParams(location.search);
 const lang=bookLocale(params.get('ui'));
 document.documentElement.lang=lang;
 const word=bookWords(lang);
+if(lang==='en')document.title='Ddonilang notebook';
 const back=document.querySelector('#back');
 back.textContent=word.shelf;
 back.href='./web_shelf.html?ui='+lang;
@@ -45,7 +48,7 @@ try{
      const pos=links.indexOf(index);
      const go=(n,label)=>{
        const link=document.createElement('a');
-       link.textContent=n<index?'‹':'›';
+       link.textContent=n<index?'‹ '+label:label+' ›';link.style.fontSize='16px';
        link.setAttribute('aria-label',label);link.title=label;
        link.href='./book.html?'+new URLSearchParams({ui:lang,notebook:item.id,page:n});
        nav.append(link);
@@ -54,8 +57,8 @@ try{
      nav.append(document.createTextNode((pos+1)+' / '+links.length));
      if(pos+1<links.length)go(links[pos+1],word.next);
      heading.textContent=page.이름||word.newPage;
-     back.textContent='‹ '+item.book.이름;
-     back.title=word.order;
+     back.textContent='‹ '+word.order+' · '+item.book.이름;
+     back.title=word.order;back.href+='#page-'+index;
      document.querySelector('header').append(nav);
      list.classList.add('book-single');
      const editor=document.createElement('textarea'),status=document.createElement('span');
@@ -117,6 +120,33 @@ try{
      output.setAttribute('aria-live','polite');
      const run=document.createElement('button');
      run.textContent=word.run;run.id="go";
+     let downloading=null,received=null,lastUpdate=-Infinity;
+     const totalMB=20911935/1000000;
+     const progress=bytes=>{
+       const now=performance.now();
+       if(now-lastUpdate<1000)return;
+       lastUpdate=now;
+       const n=(Math.floor(bytes/100000)/10).toFixed(1),total=totalMB.toFixed(1);
+       const message={
+         ko:'실행기를 처음 한 번만 받아요. '+total+'MB 가운데 '+n+'MB 받았어요.',
+         en:'One-time engine download: '+n+' MB of '+total+' MB received.',
+         ja:'実行エンジンは初回のみダウンロードします。'+total+'MB中'+n+'MB受信しました。'
+       }[lang];
+       if(!output.firstChild||output.dataset.loading==='1'){
+         output.dataset.loading='1';output.textContent=message;
+       }
+     };
+     const loading=()=>{
+       if(!downloading)downloading=warmBookEngine(bytes=>{
+         received=bytes;progress(bytes);
+       }).finally(()=>{downloading=null;received=null});
+       return downloading;
+     };
+     const warmAfterPaint=()=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+       if(!run.disabled&&!navigator.connection?.saveData)loading().then(()=>{
+         if(!run.disabled&&output.dataset.loading==='1'){delete output.dataset.loading;output.replaceChildren()}
+       },()=>{if(!run.disabled)output.textContent=word.error});
+     }));
      let token=0;
      editor.oninput=()=>{
        save.disabled=!dirty();save.hidden=!dirty();
@@ -124,7 +154,8 @@ try{
        status.textContent=dirty()?word.unsaved:word.pageSaved;
        status.classList.toggle("no",dirty());
        token++;
-       output.replaceChildren();
+       output.querySelector("[data-book-play]")?.stopPlay();
+       delete output.dataset.loading;output.replaceChildren();
        run.disabled=false;
      };
      let editText;
@@ -206,20 +237,48 @@ try{
      toRead.textContent=word.read;
      if(editText)menu.append(editText);
      menu.append(toRead);
+     if(!page.글쪽){
+       const desk=document.createElement('button');
+       desk.type='button';
+       desk.textContent=({ko:'작업대에서 열기',ja:'作業台で開く',en:'Open in workbench'})[lang];
+       desk.onclick=()=>{
+         try{
+           const id=crypto.randomUUID();
+           sessionStorage.setItem('sg-book-draft:'+id,JSON.stringify({source:editor.value,title:page.이름}));
+           location.assign('./index.html?'+new URLSearchParams({browse:'1',ui:lang,bookDraft:id}));
+         }catch{status.textContent=word.error;}
+       };
+       // Keep the existing read link and the new action in the same tab order.
+       toRead.style.position='static';
+       menu.append(desk);
+     }
      document.querySelector('header').append(menu);
      if(!page.글쪽){
        run.onclick=async()=>{
          const current=++token,held=document.activeElement===run;
+         const pending=prepareArrows(editor.value,run);
          run.disabled=true;
          const view=document.createElement('div');
-         output.replaceChildren(view);
+         output.querySelector("[data-book-play]")?.stopPlay();
+         output.dataset.loading='1';
          try{
+           if(received!==null)progress(received);
+           await loading();
+           if(current!==token)return;
+           delete output.dataset.loading;
+           output.replaceChildren(view);
            await displayBook({쪽들:[{...page,글:editor.value}]},view,word);
            const duplicate=view.querySelector('article>h2');
            if(duplicate)duplicate.hidden=true;
+           // The page's explicit Run also starts its input play, not merely the controls.
+           if(current===token){
+             const play=view.querySelector('[data-book-play]');
+             if(play){run.textContent=word.again;await play.startPlay(pending)}
+             else run.textContent=word.run;
+           }
          }
-         catch{if(current===token)view.textContent=word.error}
-         finally{if(current===token){
+         catch{if(current===token){delete output.dataset.loading;output.textContent=word.error}}
+         finally{pending?.stop();if(current===token){
            run.disabled=false;
            if(held&&document.activeElement===document.body)run.focus({preventScroll:true});
          }}
@@ -230,7 +289,7 @@ try{
          const image=document.createElement('img');image.alt=name;image.src=url;fields.append(image);
        }
      }
-     if(!page.글쪽)list.append(output);
+     if(!page.글쪽){list.append(output);warmAfterPaint()}
    }else if(params.has('read')){
      document.body.classList.add('책이다');
      back.textContent=word.order;
@@ -241,7 +300,6 @@ try{
    const read=document.createElement('a');
    read.textContent=word.read;
    read.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:lang,read:'1'});
-   list.append(read);
    let moving=false;
    const change=async(index,to)=>{
      if(moving||to<0||to>=item.book.쪽들.length||index===to)return;
@@ -350,6 +408,7 @@ try{
      add.replaceWith(text,source);
      source.focus();
    };
+   list.append(read);
    list.append(add);
    const file=document.createElement('a');
    file.textContent=word.download;

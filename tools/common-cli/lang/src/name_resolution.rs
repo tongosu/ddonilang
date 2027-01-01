@@ -106,6 +106,7 @@ pub struct NameResolutionFacts {
     uses: Vec<NameUse>,
     errors: Vec<(Span, &'static str)>,
     owned_source_calls: HashSet<NodeId>,
+    builtin_sums: HashSet<NodeId>,
     named_callable_root_value_reads: Vec<Span>,
 }
 impl NameResolutionFacts {
@@ -134,6 +135,9 @@ impl NameResolutionFacts {
     }
     pub fn named_callable_root_value_reads(&self) -> &[Span] {
         &self.named_callable_root_value_reads
+    }
+    pub(crate) fn is_builtin_sum(&self, id: NodeId) -> bool {
+        self.builtin_sums.contains(&id)
     }
     pub(crate) fn first_admission_error(&self) -> Option<(Span, &'static str)> {
         self.errors.first().copied()
@@ -577,6 +581,35 @@ impl Resolver<'_> {
                 self.body(body);
                 self.phase_scope = previous;
             }
+            Stmt::Hook { kind: HookKind::End, body, .. } => {
+                // Preserve opaque hook tokens for navigation. Check only the
+                // cleanup subset, which has no declarations of its own.
+                let name = crate::stdlib::builtin_registry::합계;
+                if !self.uncertain_name(name, true) && !self.unknown_global.contains(name)
+                    && self.lookup(name, true).is_none()
+                    && crate::stdlib::minimal_stdlib_sigs().iter().any(|sig| sig.name == name)
+                {
+                    let mut pending: Vec<_> = body.stmts.iter().collect();
+                    while let Some(inner) = pending.pop() {
+                        match inner {
+                            Stmt::Show { expr, .. } => {
+                                if matches!(&expr.kind, ExprKind::Call { func, .. } if func == name)
+                                    && !self.authored_call_candidates.contains_key(&expr.id)
+                                    && !self.program.origin.registered_call_candidates.contains_key(&expr.id)
+                                {
+                                    self.facts.builtin_sums.insert(expr.id);
+                                }
+                            }
+                            Stmt::If { then_body, else_body, .. } => {
+                                pending.extend(&then_body.stmts);
+                                if let Some(other) = else_body { pending.extend(&other.stmts); }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.opaque(body.span);
+            }
             Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. }
             | Stmt::Hook { body, .. }
             | Stmt::HookWhenBecomes { body, .. }
@@ -777,6 +810,7 @@ fn resolve_with_call_candidates(
         uses: vec![],
         errors: vec![],
         owned_source_calls: HashSet::new(),
+        builtin_sums: HashSet::new(),
         named_callable_root_value_reads: Vec::new(),
     };
     let mut r = Resolver {

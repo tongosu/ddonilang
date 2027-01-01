@@ -1,0 +1,79 @@
+{
+  "profile": "v1-core-v25",
+  "release_gate_active": false,
+  "requires": [
+    "approved_and_sealed_default_relation",
+    "independent_review_of_relation"
+  ],
+  "cases": {
+    "gcd_remainder": {
+      "expected_output": [
+        "6",
+        "48"
+      ],
+      "source_sha256": "af82396679d3c7c0f41b8b8359d3cd7294db9d6e9174ec2450ad74b18750f3d3"
+    },
+    "power_quotient": {
+      "expected_output": [
+        "243",
+        "729",
+        "1"
+      ],
+      "source_sha256": "317cae398b85661a3637ca22d3145654a4da7a22fe4da19924674d2d1a86289a"
+    },
+    "countdown": {
+      "expected_output": [
+        "6"
+      ],
+      "source_sha256": "a7a153e5a450836ac9972fea1750f530a4fe217b885c1205f104a281a912b83e"
+    },
+    "same_value": {
+      "compile_reject": "decrease_violation",
+      "source_sha256": "a238cb66f7d31f6dfbe3054c9794a254c032d4dfbafc0374730372ac9a2cd043"
+    },
+    "increase": {
+      "compile_reject": "decrease_violation",
+      "source_sha256": "f568b5ae86a77bb222083f9e62234f4f49eacae5e77d1c6ac5230b2ae57bf2f0"
+    },
+    "missing_nonnegative_premise": {
+      "compile_reject": "decrease_unproved",
+      "source_sha256": "9fa46dce8f58b46e8ed918a43633129504826235a0bfa6b1c1cea8dc831dcc5c"
+    },
+    "noninteger_default": {
+      "compile_reject": "default_relation_pin_type",
+      "source_sha256": "334f92169c3d14f7e90b0fd175def39c8fe55ed786cc3d452fcda9ff16d3b6ac"
+    },
+    "depth_512": {
+      "expected_output": [
+        "511"
+      ],
+      "call_depth_peak": 512,
+      "source_sha256": "70752eeeb000975ca62fdda70ede6431c5cc7e7394f2bc5b96a7dcac4a681992"
+    },
+    "depth_513": {
+      "runtime_code": "E_STANDARD_RESOURCE_LIMIT_EXCEEDED_CANDIDATE",
+      "resource": "call_depth",
+      "actual": 513,
+      "limit": 512,
+      "source_sha256": "62782fadbd227f4723b5d68dfc371062ca19a3f78cd3b6af76e84418b5b9db5b"
+    }
+  },
+  "diagnostics": {
+    "scope": "structured diagnostic code or structured cause code shared by both surfaces",
+    "must_differ": [
+      "decrease_violation",
+      "decrease_unproved"
+    ],
+    "exact_codes": "awaiting the reviewed relation contract"
+  },
+  "work_limit": {
+    "source": "countdown.ddn",
+    "expected_output_if_within_budget": [
+      "6"
+    ],
+    "method": "measure charged work at depth 7, then use the same sealed source and an established work limit below that amount with a call depth limit of 512; require the existing work-limit diagnostic and no published result",
+    "current_cli_slice_limit_enforcement": "NOT_ENFORCED_IN_OBSERVED_NATIVE_AND_WASM_RUN",
+    "status": "NOT_RUN",
+    "expected_diagnostic": "Use the established work-only limit code from the supplied execution path. Do not use a depth, counter overflow, or other resource limit as evidence for a work limit."
+  }
+}

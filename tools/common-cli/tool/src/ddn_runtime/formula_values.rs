@@ -491,8 +491,9 @@ pub(super) fn expect_formula_transform(
         Value::Formula(value) => value.clone(),
         _ => {
             return Err(EvalError::Message(format!(
-                "{}는 수식값 인자가 필요합니다",
-                label
+                "{}{particle} 수식값 인자가 필요합니다",
+                label,
+                particle = ddonirang_lang::name_particle(&label, "는")
             )))
         }
     };
@@ -506,13 +507,15 @@ pub(super) fn expect_formula_transform(
 pub(super) fn expect_single_formula(values: &[Value], label: &'static str) -> Result<Formula, EvalError> {
     if values.len() != 1 {
         return Err(EvalError::Message(format!(
-            "{label}는 수식값 인자 1개를 받습니다"
+            "{label}{particle} 수식값 인자 1개를 받습니다",
+            particle = ddonirang_lang::name_particle(&label, "는")
         )));
     }
     match &values[0] {
         Value::Formula(value) => Ok(value.clone()),
         _ => Err(EvalError::Message(format!(
-            "{label}는 수식값 인자가 필요합니다"
+            "{label}{particle} 수식값 인자가 필요합니다",
+            particle = ddonirang_lang::name_particle(&label, "는")
         ))),
     }
 }
@@ -523,7 +526,8 @@ pub(super) fn expect_two_formulas(
 ) -> Result<(Formula, Formula), EvalError> {
     if values.len() != 2 {
         return Err(EvalError::Message(format!(
-            "{label}는 수식값 인자 2개를 받습니다"
+            "{label}{particle} 수식값 인자 2개를 받습니다",
+            particle = ddonirang_lang::name_particle(&label, "는")
         )));
     }
     let left = match &values[0] {
@@ -658,8 +662,9 @@ pub(super) fn transform_formula_value(
     let dialect = formula.dialect.clone();
     if !matches!(dialect, FormulaDialect::Ascii) {
         return Err(EvalError::Message(format!(
-            "{}는 #ascii 수식만 지원합니다",
-            label
+            "{}{particle} #ascii 수식만 지원합니다",
+            label,
+            particle = ddonirang_lang::name_particle(&label, "는")
         )));
     }
 
@@ -671,8 +676,9 @@ pub(super) fn transform_formula_value(
             Some(name) => {
                 if !vars.contains(&name) {
                     return Err(EvalError::Message(format!(
-                        "E_CALC_FREEVAR_NOT_FOUND: {} 변수 '{}'가 수식에 없습니다",
-                        label, name
+                        "E_CALC_FREEVAR_NOT_FOUND: {} 변수 '{}'{particle} 수식에 없습니다",
+                        label, name,
+                        particle = ddonirang_lang::name_particle(&name, "가")
                     )));
                 }
                 name
@@ -1156,22 +1162,25 @@ fn diff_formula_expr(
                 }
             } else {
                 return Err(EvalError::Message(format!(
-                    "E_CALC_TRANSFORM_UNSUPPORTED: {}는 거듭제곱 미분을 지원하지 않습니다",
-                    label
+                    "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 거듭제곱 미분을 지원하지 않습니다",
+                    label,
+                    particle = ddonirang_lang::name_particle(&label, "는")
                 )));
             }
         }
         Binary { op: Mod, .. } => {
             return Err(EvalError::Message(format!(
-                "E_CALC_TRANSFORM_UNSUPPORTED: {}는 나머지 미분을 지원하지 않습니다",
-                label
+                "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 나머지 미분을 지원하지 않습니다",
+                label,
+                particle = ddonirang_lang::name_particle(&label, "는")
             )));
         }
         Func { name, args } => {
             let Some(first) = args.first() else {
                 return Err(EvalError::Message(format!(
-                    "E_CALC_TRANSFORM_UNSUPPORTED: {}는 빈 함수 미분을 지원하지 않습니다",
-                    label
+                    "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 빈 함수 미분을 지원하지 않습니다",
+                    label,
+                    particle = ddonirang_lang::name_particle(&label, "는")
                 )));
             };
             let du = diff_formula_expr(first, var, label)?;
@@ -1199,8 +1208,9 @@ fn diff_formula_expr(
                 }
                 _ => {
                     return Err(EvalError::Message(format!(
-                        "E_CALC_TRANSFORM_UNSUPPORTED: {}는 함수 '{}' 미분을 지원하지 않습니다",
-                        label, name
+                        "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 함수 '{}' 미분을 지원하지 않습니다",
+                        label, name,
+                        particle = ddonirang_lang::name_particle(&label, "는")
                     )))
                 }
             }
@@ -1269,8 +1279,9 @@ fn integrate_formula_expr(
                 div(num, num_i(next))
             } else {
                 return Err(EvalError::Message(format!(
-                    "E_CALC_TRANSFORM_UNSUPPORTED: {}는 곱셈 적분을 지원하지 않습니다",
-                    label
+                    "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 곱셈 적분을 지원하지 않습니다",
+                    label,
+                    particle = ddonirang_lang::name_particle(&label, "는")
                 )));
             }
         }
@@ -1286,28 +1297,32 @@ fn integrate_formula_expr(
                     div(num, num_i(next))
                 } else {
                     return Err(EvalError::Message(format!(
-                        "E_CALC_TRANSFORM_UNSUPPORTED: {}는 거듭제곱 적분을 지원하지 않습니다",
-                        label
+                        "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 거듭제곱 적분을 지원하지 않습니다",
+                        label,
+                        particle = ddonirang_lang::name_particle(&label, "는")
                     )));
                 }
             } else {
                 return Err(EvalError::Message(format!(
-                    "E_CALC_TRANSFORM_UNSUPPORTED: {}는 거듭제곱 적분을 지원하지 않습니다",
-                    label
+                    "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 거듭제곱 적분을 지원하지 않습니다",
+                    label,
+                    particle = ddonirang_lang::name_particle(&label, "는")
                 )));
             }
         }
         Binary { op: Div, .. } | Binary { op: Mod, .. } => {
             return Err(EvalError::Message(format!(
-                "E_CALC_TRANSFORM_UNSUPPORTED: {}는 나눗셈 적분을 지원하지 않습니다",
-                label
+                "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 나눗셈 적분을 지원하지 않습니다",
+                label,
+                particle = ddonirang_lang::name_particle(&label, "는")
             )));
         }
         Func { name, args } => {
             let Some(first) = args.first() else {
                 return Err(EvalError::Message(format!(
-                    "E_CALC_TRANSFORM_UNSUPPORTED: {}는 빈 함수 적분을 지원하지 않습니다",
-                    label
+                    "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 빈 함수 적분을 지원하지 않습니다",
+                    label,
+                    particle = ddonirang_lang::name_particle(&label, "는")
                 )));
             };
             match name.as_str() {
@@ -1316,8 +1331,9 @@ fn integrate_formula_expr(
                 "exp" => func("exp", vec![first.clone()]),
                 _ => {
                     return Err(EvalError::Message(format!(
-                        "E_CALC_TRANSFORM_UNSUPPORTED: {}는 함수 '{}' 적분을 지원하지 않습니다",
-                        label, name
+                        "E_CALC_TRANSFORM_UNSUPPORTED: {}{particle} 함수 '{}' 적분을 지원하지 않습니다",
+                        label, name,
+                        particle = ddonirang_lang::name_particle(&label, "는")
                     )))
                 }
             }
@@ -1553,8 +1569,9 @@ fn infer_single_var(vars: &BTreeSet<String>, label: &'static str) -> Result<Stri
     match vars.len() {
         1 => Ok(vars.iter().next().unwrap().to_string()),
         0 => Err(EvalError::Message(format!(
-            "E_CALC_FREEVAR_AMBIGUOUS: {}는 변수 이름을 지정해야 합니다",
-            label
+            "E_CALC_FREEVAR_AMBIGUOUS: {}{particle} 변수 이름을 지정해야 합니다",
+            label,
+            particle = ddonirang_lang::name_particle(&label, "는")
         ))),
         _ => Err(EvalError::Message(format!(
             "E_CALC_FREEVAR_AMBIGUOUS: {} 변수 이름이 여러 개입니다",
@@ -1794,7 +1811,7 @@ pub(super) fn publish_formula_root(
     for _ in 0..64 {
         let Some(expr) = pending.pop() else { break };
         match expr {
-            FormulaExpr::ExactNumber { text, value, .. } if text.len() <= 32 => {
+            FormulaExpr::ExactNumber { text, value } if text.len() <= 32 => {
                 if !value.is_zero() && Fixed64::parse_decimal(text) == Some(Fixed64::ZERO) {
                     return Err(EvalError::FormulaValueTooSmall);
                 }
@@ -1811,17 +1828,15 @@ pub(super) fn publish_formula_root(
                 root = true;
                 pending.push(&args[0]);
             }
-            FormulaExpr::Func { name, args } if name == "mod" && args.len() == 2 => {
-                binary_root = false;
-                pending.extend(args.iter());
-            }
+            FormulaExpr::Func { name, args } if name == "mod" && args.len() == 2 =>
+                pending.extend(args.iter()),
             _ => { root = false; break; }
         }
     }
     let eligible = root && pending.is_empty() && env.values().all(|v|
         matches!(v, Value::Fixed64(n) if n.frac_part()==0) || matches!(v, Value::Integer(_) | Value::Rational(_)));
     if eligible {
-        if let Some(exact) = bounded_exact_result(parsed, env, true)? {
+        if let Some(exact) = exact_formula_proof(parsed, env, true)? {
             if let Some(raw) = ddonirang_numeric::round_scaled_ratio_to_i64(&exact, Fixed64::ONE_RAW as u64) {
                 let fixed = Fixed64::from_raw_i64(raw);
                 if super::numeric_values::ExactNumeric::from_fixed64(fixed).value == exact {
@@ -1859,35 +1874,6 @@ pub(super) fn eval_formula_fixed64_call(
     parsed: &ParsedFormula,
     env: &BTreeMap<String, Value>,
 ) -> Result<UnitValue, EvalError> {
-    // Only short, unitless arithmetic with a proven rational square root.
-    let mut pending = vec![&parsed.expr];
-    let mut root = false;
-    for _ in 0..64 {
-        let Some(expr) = pending.pop() else { break };
-        match expr {
-            FormulaExpr::ExactNumber { text, .. } if text.len() <= 32 => {}
-            FormulaExpr::Var(_) => {}
-            FormulaExpr::Unary { op: FormulaOp::Add | FormulaOp::Sub, expr } => pending.push(expr),
-            FormulaExpr::Binary { op: FormulaOp::Add | FormulaOp::Sub | FormulaOp::Mul | FormulaOp::Div | FormulaOp::Mod, left, right } =>
-                pending.extend([&**left, &**right]),
-            FormulaExpr::Func { name, args } if name == "sqrt" && args.len() == 1 => {
-                root = true;
-                pending.push(&args[0]);
-            }
-            FormulaExpr::Func { name, args } if name == "mod" && args.len() == 2 =>
-                pending.extend(args.iter()),
-            _ => { root = false; break; }
-        }
-    }
-    if root && pending.is_empty() {
-        if let Some(exact) = bounded_exact_result(parsed, env, true)? {
-            if let Some(raw) = ddonirang_numeric::round_scaled_ratio_to_i64(&exact, Fixed64::ONE_RAW as u64) {
-                if raw != 0 || exact.is_zero() {
-                    return Ok(UnitValue { value: Fixed64::from_raw_i64(raw), dim: UnitDim::NONE });
-                }
-            }
-        }
-    }
     let result = match eval_formula_expr_with_range(&parsed.expr, env, true) {
         Ok(result) => result,
         Err(error) => {
@@ -1966,10 +1952,10 @@ fn bounded_formula_division_result(parsed: &ParsedFormula, env: &BTreeMap<String
         return None;
     }
 
-    bounded_exact_result(parsed, env, false).ok().flatten()
+    exact_formula_proof(parsed, env, false).ok().flatten()
 }
 
-fn bounded_exact_result(parsed: &ParsedFormula, env: &BTreeMap<String, Value>, check_fixed_range: bool)
+fn exact_formula_proof(parsed: &ParsedFormula, env: &BTreeMap<String, Value>, check_fixed_range: bool)
     -> Result<Option<BigRational>, EvalError> {
     use num_bigint::BigInt;
     let mut exact_env = env.clone();
@@ -2024,8 +2010,9 @@ fn eval_formula_expr_with_range(
                 });
             }
             Err(EvalError::Message(format!(
-                "풀기: 키 '{}'가 없습니다",
-                name
+                "풀기: 키 '{}'{particle} 없습니다",
+                name,
+                particle = ddonirang_lang::name_particle(&name, "가")
             )))
         }
         FormulaExpr::Func { name, args } => {
@@ -2804,7 +2791,8 @@ fn eval_formula_exact_inner(
             FormulaExpr::ExactNumber { value, .. } => Ok(value.clone()),
             FormulaExpr::Number(_) => Err("정확 수식에는 정확한 원문 상수가 필요합니다".to_string().into()),
             FormulaExpr::Var(name) => {
-                let value=env.get(name).ok_or_else(||EvalError::from(format!("풀기: 키 '{name}'가 없습니다")))?;
+                let value=env.get(name).ok_or_else(||EvalError::from(format!("풀기: 키 '{name}'{particle} 없습니다",
+                    particle = ddonirang_lang::name_particle(&name, "가"))))?;
                 // Only exact carriers enter this path. Approximate inputs are
                 // never widened based on their runtime numeric appearance.
                 if matches!(value,Value::Fixed64(_) | Value::Unit(_)) {
@@ -2828,15 +2816,16 @@ fn eval_formula_exact_inner(
             FormulaExpr::Func {name,args} if name=="abs" && args.len()==1 =>
                 Ok(num_traits::Signed::abs(&visit(&args[0],env,check_fixed_range)?)),
             FormulaExpr::Func {name,args} if name=="sqrt" && args.len()==1 => {
+                // A supplied exact operand need not fit Fixed64 before taking its root.
                 let check_input = check_fixed_range && !matches!(&args[0], FormulaExpr::Var(_));
                 let value = visit(&args[0],env,check_input)?;
                 if num_traits::Signed::is_negative(&value) {
-                    return Err("제곱근은 음수가 아닌 수에만 씁니다".to_string().into());
+                    return Err("음수의 제곱근을 구할 수 없습니다".to_string().into());
                 }
                 let n = value.numer().sqrt();
                 let d = value.denom().sqrt();
                 if &n * &n != *value.numer() || &d * &d != *value.denom() {
-                    return Err("정확한 제곱근으로 나타낼 수 없습니다".to_string().into());
+                    return Err("정확한 제곱근이 아닙니다".to_string().into());
                 }
                 Ok(BigRational::new(n,d))
             }

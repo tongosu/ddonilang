@@ -29,7 +29,9 @@ pub fn is_retired_integer_spelling(name: &str) -> bool {
 
 pub(crate) fn integer_migration_message(name: &str) -> String {
     let replacement = if name == "大整数" { "整数(바른수)" } else { "바른수" };
-    format!("E_INTEGER_MIGRATION_REQUIRED: '{name}'은 바른수에 통합되었습니다. 이 원문의 씨나 호출을 '{replacement}'로 명시적으로 옮겨 주세요.")
+    format!("E_INTEGER_MIGRATION_REQUIRED: '{name}'{particle_2} 바른수에 통합되었습니다. 이 원문의 씨나 호출을 '{replacement}'{particle} 명시적으로 옮겨 주세요.",
+        particle_2 = crate::name_particle(&name, "은"),
+        particle = crate::name_particle(&replacement, "로"))
 }
 
 /// Existing fixed-arity public receiving roles with an unambiguous name.
@@ -118,14 +120,13 @@ pub(crate) fn unregistered_pin(name: &str, written: &str, args: &[crate::ast::Ar
     let known = is_call_without_signature(canonical)
         || minimal_stdlib_sigs().iter().any(|sig| sig.name == canonical);
     if (reads_pins && only_pin.is_none()) || !known { return None; }
-    let joined = |word: &str| if word.chars().last().is_some_and(crate::type_names::has_final_consonant) { "이" } else { "" };
     // `((물 = 1) 아님)`: 같은지 물으려던 `=`가 이름표로 읽힌 것이다.
     let guide = if matches!(canonical, "아님" | "아니다") {
         format!("같은지 물으려던 것이면 `=`를 `==`로 바꾸세요: `(({pin} == 값) {written})`. 이름표를 적으려던 것이면 `값`이라고 쓰거나 이름표를 빼세요") }
-        else if let Some(only) = only_pin { format!("`{only}`{}라고 쓰거나 이름표를 빼세요", joined(only)) }
+        else if let Some(only) = only_pin { format!("`{only}`{} 쓰거나 이름표를 빼세요", crate::name_particle(only, "라고")) }
         else if canonical == "붙이기" { "`앞차림`과 `뒤차림`, 또는 `글차림`과 `사이글`이라고 쓰거나 이름표를 빼세요".into() }
         else { "이름표를 빼고 값만 차례로 쓰세요".into() };
-    Some((index, format!("E_CALL_PIN_UNKNOWN: `{written}`에는 `{pin}`{}라는 이름표가 없습니다. {guide}", joined(pin))))
+    Some((index, format!("E_CALL_PIN_UNKNOWN: `{written}`에는 `{pin}`{} 이름표가 없습니다. {guide}", crate::name_particle(pin, "라는"))))
 }
 
 /// 서명표에는 없지만 원문에서 부를 수 있는 셈씨. 작품을 잇는 쪽도 이 답을 쓴다.
@@ -302,7 +303,8 @@ pub fn fixed_named_builtin_order(name: &str, args: &[crate::ast::ArgBinding])
         }
     }
     if let Some(slot) = slots.iter().position(Option::is_none) {
-        return Err(fail("E_CALL_REQUIRED_PIN_MISSING", format!("필수 받는자리 '{}'가 빠졌습니다", pins[slot]), None));
+        return Err(fail("E_CALL_REQUIRED_PIN_MISSING", format!("필수 받는자리 '{}'{particle} 빠졌습니다", pins[slot],
+            particle = crate::name_particle(&pins[slot], "가")), None));
     }
     Ok(Some(slots.into_iter().map(Option::unwrap).collect()))
 }

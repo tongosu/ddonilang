@@ -1820,6 +1820,12 @@
         let error = run_summary_from_source("값 := 모형 { }.", "model.ddn", Some(2))
             .expect_err("model backend is one-shot");
         assert!(error.contains("E_MODEL_ONESHOT_TICKS_CANDIDATE"));
+        let spring = include_str!("../../tests/fixtures/model_time_r1/용수철_시간_선언_v25.또니");
+        let error = run_summary_from_source(spring, "spring.ddn", Some(2))
+            .expect_err("RK4 is also a single explicit solve");
+        assert!(error.contains("E_MODEL_ONESHOT_TICKS_CANDIDATE"));
+        assert!(error.contains("계산 간격과 끝 시각"));
+        assert!(!error.contains("#정밀"));
     }
 
     #[test]

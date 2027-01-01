@@ -194,10 +194,36 @@ export class DdnWasmVmClient {
     return result;
   }
 
+  // Only the live display owner may store these rows. A stopped frame
+  // must retain the committed state, not use a partial response for saving.
+  stepOneDisplayParsed() {
+    if (typeof this.vm.step_one_delta_candidate !== "function") return this.stepOneParsed();
+    const response = JSON.parse(this.vm.step_one_delta_candidate());
+    if (response.schema !== "ddn.step-delta.candidate.v1" || !response.state_hash
+        || response.tick_id !== response.committed_madi) {
+      throw new Error("E_STEP_DELTA_RESULT");
+    }
+    const pause = response.debug_pause;
+    if (pause?.triggered === true || pause?.reasons?.length || response.done === true) {
+      const full = JSON.parse(this.vm.get_state_json());
+      if (full.state_hash !== response.state_hash) throw new Error("E_STEP_DELTA_STOP_STATE");
+      return this.attachDerived({ ...parseStateJson(full), debug_pause: pause,
+        input_receipt: response.input_receipt, done: response.done,
+        committed_madi: response.committed_madi, tick_id: response.tick_id }, true);
+    }
+    return this.attachDerived(response, true);
+  }
+
   stepOneParsed(observeSource) {
-    const state = parseStateJson(observeSource && typeof this.vm.step_one_with_source_observer === "function"
-      ? this.vm.step_one_with_source_observer(observeSource) : this.vm.step_one());
-    return this.attachDerived(state, true);
+    let response;
+    if (observeSource && typeof this.vm.step_one_with_source_observer === "function") {
+      response = this.vm.step_one_with_source_observer(observeSource);
+    } else if (typeof this.vm.step_one_single_candidate === "function") {
+      response = this.vm.step_one_single_candidate();
+    } else {
+      response = this.vm.step_one();
+    }
+    return this.attachDerived(parseStateJson(response), true);
   }
 
   runTicksParsed(count) {

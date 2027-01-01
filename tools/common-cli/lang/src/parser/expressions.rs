@@ -451,7 +451,8 @@ impl Parser {
                 if digits && args.len() == 1 {
                     return Err(ParseError {
                         span: right.span,
-                        message: format!("E_RANGE_STEP_SHAPE: 끝이 괄호로 끝나면 뒤의 `{func}`이 셈씨 부름으로 읽힙니다. `시작..간격..=끝` 꼴로 적거나 끝의 괄호를 벗기세요"),
+                        message: format!("E_RANGE_STEP_SHAPE: 끝이 괄호로 끝나면 뒤의 `{func}`{particle} 셈씨 부름으로 읽힙니다. `시작..간격..=끝` 꼴로 적거나 끝의 괄호를 벗기세요",
+                            particle = crate::name_particle(&func, "이")),
                     });
                 }
             }
@@ -799,6 +800,8 @@ impl Parser {
             }
             if matches!(number.kind, TokenKind::Integer(_) | TokenKind::Float(_))
                 && Fixed64::parse_decimal_exact(&number.raw).is_none()
+                && !(self.source_epoch == SourceEpoch::V25
+                    && self.peek_kind_n_is(1, |kind| matches!(kind, TokenKind::Caret)))
             {
                 // 양수 magnitude가 표현 범위 밖이어도 signed MIN은 유효하다.
                 // 일반 음수의 기존 0 - rhs AST는 이 경로에서 바꾸지 않는다.
@@ -996,6 +999,18 @@ impl Parser {
         // 읽어 재귀하지 말고 기존 표현식 오류로 끝낸다.
         if self.is_at_end() {
             return Err(self.error("표현식"));
+        }
+        // Embedded modules were separately lexed as Korean. Only a token
+        // wholly inside an authorized module range belongs to that source.
+        if self.j1_executable_type_roles && matches!(self.current().raw.as_str(), "참" | "거짓")
+            && !self.j1_embedded_korean_ranges.iter().any(|range|
+                range.start <= self.current().span.start && self.current().span.end <= range.end)
+        {
+            let word = if self.current().raw == "참" { "真" } else { "偽" };
+            return Err(ParseError {
+                span: self.current_span(),
+                message: format!("E_J1_UNREGISTERED_SURFACE: 日本語の真偽値には「{word}」を使ってください。"),
+            });
         }
         let reserved_literal = self.split_reserved_literal_particle()?;
         self.split_progression_start()?;

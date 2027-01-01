@@ -305,7 +305,8 @@ pub fn execution_envelope_json(source: &str) -> Result<JsonValue, ModelExecution
         )
     })?;
     let temporal=program.ir.requests.first().and_then(|request|request.recipe_binding.as_deref())
-        .and_then(|name|program.ir.recipes.iter().rfind(|recipe|recipe.name==name))
+        .and_then(|name|program.ir.recipes.iter().rfind(|recipe|recipe.name==name
+            && recipe.span.start < program.ir.requests[0].span.start))
         .is_some_and(|recipe|recipe.method_value==Some(ddonirang_lang::model::SolveMethodValue::FixedStepRk4));
     let selected_backend=if temporal{ModelBackendKind::FixedRk4}else{ModelBackendKind::Exact};
     let model_ir = ddonirang_lang::model_ir_candidate_json(&program);
@@ -1280,13 +1281,13 @@ fn resolve_recipe<'a>(
         .ir
         .recipes
         .iter()
-        .rfind(|recipe| recipe.name == binding)
+        .rfind(|recipe| recipe.name == binding && recipe.span.start < request.span.start)
         .map(Cow::Borrowed)
         .ok_or_else(|| {
             failure(
                 "E_MODEL_RECIPE_BINDING_MISMATCH_CANDIDATE",
                 "model_request_candidate",
-                format!("푸는법 '{binding}'을 찾을 수 없습니다"),
+                format!("푸는법 '{binding}'{particle} 찾을 수 없습니다", particle = ddonirang_lang::name_particle(&binding, "을")),
                 request.method_provenance.source_range(),
                 context,
             )
@@ -1630,7 +1631,7 @@ fn observation_field(
         return Err(failure(
             "E_MODEL_VIEW_BINDING_MISMATCH_CANDIDATE",
             "model_view_candidate",
-            format!("결과표 path '{path}'가 현재 결과 binding과 다릅니다"),
+            format!("결과표 path '{path}'{particle} 현재 결과 binding과 다릅니다", particle = ddonirang_lang::name_particle(&path, "가")),
             field.span,
             context,
         ));
@@ -1639,7 +1640,7 @@ fn observation_field(
         failure(
             "E_MODEL_VIEW_OUTPUT_UNAVAILABLE_CANDIDATE",
             "model_view_candidate",
-            format!("결과표가 선택되지 않은 output '{output}'을 참조합니다"),
+            format!("결과표가 선택되지 않은 output '{output}'{particle} 참조합니다", particle = ddonirang_lang::name_particle(&output, "을")),
             field.span,
             context,
         )
@@ -1779,7 +1780,7 @@ fn eval_node(
                 failure(
                     "E_MODEL_INPUT_MISSING_CANDIDATE",
                     "model_solve_candidate",
-                    format!("식이 참조한 값 '{path}'이 아직 준비되지 않았습니다"),
+                    format!("식이 참조한 값 '{path}'{particle} 아직 준비되지 않았습니다", particle = ddonirang_lang::name_particle(&path, "이")),
                     span,
                     context,
                 )
@@ -1862,7 +1863,8 @@ fn eval_node(
                 }
                 "*" => ExactQuantity {
                     base_value: left.base_value * right.base_value,
-                    dimension: left.dimension.add(right.dimension),
+                    dimension: left.dimension.checked_combine(right.dimension, false).ok_or_else(||
+                        arithmetic_failure("E_MODEL_UNIT_INVALID_CANDIDATE", "단위 지수가 표현 범위를 넘습니다", span, context))?,
                     numeric_kind: left.numeric_kind,
                     authored_scale: left.authored_scale * right.authored_scale,
                     authored_unit: combine_units(
@@ -1882,7 +1884,8 @@ fn eval_node(
                     }
                     ExactQuantity {
                         base_value: left.base_value / right.base_value,
-                        dimension: left.dimension.sub(right.dimension),
+                        dimension: left.dimension.checked_combine(right.dimension, true).ok_or_else(||
+                            arithmetic_failure("E_MODEL_UNIT_INVALID_CANDIDATE", "단위 지수가 표현 범위를 넘습니다", span, context))?,
                         numeric_kind: left.numeric_kind,
                         authored_scale: left.authored_scale / right.authored_scale,
                         authored_unit: combine_units(
@@ -1988,7 +1991,7 @@ fn numeric_kind(declaration: &ModelDeclaration) -> Result<NumericKind, String> {
     match declaration.model_type.name.as_str() {
         "수" | "셈수" => Ok(NumericKind::FixedQ32),
         "바른수" | "큰바른수" | "나눔수" => Ok(NumericKind::Exact),
-        other => Err(format!("수 갈래 '{other}'는 #정밀 풀이방법 범위 밖입니다")),
+        other => Err(format!("수 갈래 '{other}'{particle} #정밀 풀이방법 범위 밖입니다", particle = ddonirang_lang::name_particle(&other, "는"))),
     }
 }
 

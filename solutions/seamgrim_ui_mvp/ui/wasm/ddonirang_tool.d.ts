@@ -21,6 +21,19 @@ export class DdnAuthoredMadiHandoff {
 }
 
 /**
+ * Single-file direct input. No saved-project, frontend queue or result
+ * evidence methods are exposed by this read/recording owner.
+ */
+export class DdnCompactLogicalInputVm {
+    free(): void;
+    [Symbol.dispose](): void;
+    constructor(source: string, binding_json: string, source_profile_identity?: string | null);
+    observation_json(madi: number): string;
+    seal_json(): string;
+    step_json(snapshot_json: string): string;
+}
+
+/**
  * Live logical input uses the same transactional session as file replay.
  * Device mapping remains outside this VM; no raw-key/default-input fallback.
  */
@@ -81,6 +94,11 @@ export class DdnLogicalInputVm {
      */
     step_authored_work_slice_json(snapshots_json: string): string;
     step_json(snapshot_json: string): string;
+    /**
+     * Single-file logical input only. The authenticated recording and
+     * full summary remain owned by the same VM, not by the delta.
+     */
+    step_json_delta_candidate(snapshot_json: string): string;
     stop_recording_v3_json(): string;
     summary_json(): string;
     /**
@@ -223,7 +241,22 @@ export class DdnWasmVm {
      * The complete committed state is available through get_state_json.
      */
     step_one_delta_candidate(): any;
+    /**
+     * Trial only. This caller accepts final fixed-list patches rather than
+     * every intermediate cell write. Never switch modes on a suspended step.
+     */
+    step_one_final_cells_candidate(): any;
+    /**
+     * The ordinary frame keeps every published operation in state.patch.
+     * Owners outside the ordinary path keep their existing response contract.
+     */
+    step_one_single_candidate(): any;
     step_one_with_input_fixed64_v1(keys_pressed: number, last_key_name: string, pointer_x_i32: number, pointer_y_i32: number, dt_high_i32: number, dt_low_u32: number): any;
+    /**
+     * Trial input path. Use the same setter and the same delta commit as
+     * the input-free candidate. Do not change the existing full entry.
+     */
+    step_one_with_input_fixed64_v1_delta_candidate(keys_pressed: number, last_key_name: string, pointer_x_i32: number, pointer_y_i32: number, dt_high_i32: number, dt_low_u32: number): any;
     update_logic(source: string): void;
     update_logic_with_mode(source: string, mode: string): void;
     update_logic_with_source_path(source: string, source_path: string): void;
@@ -521,6 +554,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_ddnauthoredmadihandoff_free: (a: number, b: number) => void;
+    readonly __wbg_ddncompactlogicalinputvm_free: (a: number, b: number) => void;
     readonly __wbg_ddnlogicalinputvm_free: (a: number, b: number) => void;
     readonly __wbg_ddnmanipulationvm_free: (a: number, b: number) => void;
     readonly __wbg_ddnwasmvm_free: (a: number, b: number) => void;
@@ -530,6 +564,10 @@ export interface InitOutput {
     readonly ddnauthoredmadihandoff_protect_browser_archive: (a: number, b: number, c: number) => void;
     readonly ddnauthoredmadihandoff_protect_ordinary_browser_archive: (a: number, b: number, c: number) => void;
     readonly ddnauthoredmadihandoff_take_packet: (a: number, b: number) => void;
+    readonly ddncompactlogicalinputvm_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly ddncompactlogicalinputvm_observation_json: (a: number, b: number, c: number) => void;
+    readonly ddncompactlogicalinputvm_seal_json: (a: number, b: number) => void;
+    readonly ddncompactlogicalinputvm_step_json: (a: number, b: number, c: number, d: number) => void;
     readonly ddnlogicalinputvm_abort_input: (a: number, b: number, c: number) => void;
     readonly ddnlogicalinputvm_accept_authored_madi_handoff: (a: number, b: number, c: number) => void;
     readonly ddnlogicalinputvm_accept_authored_madi_packet: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -551,6 +589,7 @@ export interface InitOutput {
     readonly ddnlogicalinputvm_seal_json: (a: number, b: number) => void;
     readonly ddnlogicalinputvm_step_authored_work_slice_json: (a: number, b: number, c: number, d: number) => void;
     readonly ddnlogicalinputvm_step_json: (a: number, b: number, c: number, d: number) => void;
+    readonly ddnlogicalinputvm_step_json_delta_candidate: (a: number, b: number, c: number, d: number) => void;
     readonly ddnlogicalinputvm_stop_recording_v3_json: (a: number, b: number) => void;
     readonly ddnlogicalinputvm_summary_json: (a: number, b: number) => void;
     readonly ddnlogicalinputvm_view_json: (a: number, b: number) => void;
@@ -621,7 +660,10 @@ export interface InitOutput {
     readonly ddnwasmvm_set_rng_seed: (a: number, b: bigint) => void;
     readonly ddnwasmvm_step_one: (a: number, b: number) => void;
     readonly ddnwasmvm_step_one_delta_candidate: (a: number, b: number) => void;
+    readonly ddnwasmvm_step_one_final_cells_candidate: (a: number, b: number) => void;
+    readonly ddnwasmvm_step_one_single_candidate: (a: number, b: number) => void;
     readonly ddnwasmvm_step_one_with_input_fixed64_v1: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly ddnwasmvm_step_one_with_input_fixed64_v1_delta_candidate: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly ddnwasmvm_update_logic: (a: number, b: number, c: number, d: number) => void;
     readonly ddnwasmvm_update_logic_with_mode: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly ddnwasmvm_update_logic_with_source_path: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
@@ -715,8 +757,8 @@ export interface InitOutput {
     readonly wasm_source_analysis_snapshot_json: (a: number, b: number, c: number) => void;
     readonly wasm_verify_assumption_source_json: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasm_verify_local_gaji_artifact_json: (a: number, b: number, c: number) => void;
-    readonly __wasm_bindgen_func_elem_1687: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_1688: (a: number, b: number, c: number, d: number) => void;
+    readonly __wasm_bindgen_func_elem_1705: (a: number, b: number) => void;
+    readonly __wasm_bindgen_func_elem_1706: (a: number, b: number, c: number, d: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number) => void;

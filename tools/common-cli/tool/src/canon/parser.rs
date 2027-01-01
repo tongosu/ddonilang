@@ -7,6 +7,7 @@ impl Parser {
             source_spans:Vec::new(),source_hash:None,
             tokens,
             teul_projection: false,
+            reading_maegim_field: false,
             pos: 0,
             bridge,
             deprecated_block_header_colon_count: 0,
@@ -700,6 +701,23 @@ impl Parser {
         }
     }
 
+    fn parse_maegim_field_value(&mut self) -> Result<Expr, CanonError> {
+        let previous = std::mem::replace(&mut self.reading_maegim_field, true);
+        let value = self.parse_expr();
+        self.reading_maegim_field = previous;
+        value
+    }
+
+    fn consume_maegim_field_end(&mut self) -> Result<(), CanonError> {
+        if self.peek_is(|k| matches!(k, TokenKind::RBrace))
+            || (self.peek_is(|k| matches!(k, TokenKind::Ident(_)))
+                && self.peek_n_is(1, |k| matches!(k, TokenKind::Colon)))
+        {
+            return Ok(());
+        }
+        self.consume_terminator()
+    }
+
     pub(super) fn parse_maegim_spec(&mut self) -> Result<MaegimSpec, CanonError> {
         let keyword = self.expect_ident()?;
         if keyword != "조건" && keyword != "매김" {
@@ -752,7 +770,6 @@ impl Parser {
                     let field_index = self.pos;
                     let nested_name = self.expect_ident()?;
                     self.expect(TokenKind::Colon)?;
-                    let value = self.parse_expr()?;
                     if !Self::is_supported_maegim_nested_field(&name, &nested_name) {
                         let mut error = CanonError::new(
                             "E_CANON_MAEGIM_NESTED_FIELD_UNSUPPORTED",
@@ -765,6 +782,7 @@ impl Parser {
                         error.source_hash = self.source_hash;
                         return Err(error);
                     }
+                    let value = self.parse_maegim_field_value()?;
                     if nested_name == "간격" {
                         has_step = true;
                     } else if nested_name == "분할수" {
@@ -776,7 +794,7 @@ impl Parser {
                             "`매김`에서 `간격`과 `분할수`는 동시에 사용할 수 없습니다.",
                         ));
                     }
-                    self.consume_terminator()?;
+                    self.consume_maegim_field_end()?;
                     fields.push(Binding {
                         name: format!("{}.{}", name, nested_name),
                         value,
@@ -793,7 +811,7 @@ impl Parser {
                 }
             } else {
                 self.expect(TokenKind::Colon)?;
-                let value = self.parse_expr()?;
+                let value = self.parse_maegim_field_value()?;
                 if name == "간격" {
                     has_step = true;
                 } else if name == "분할수" {
@@ -805,7 +823,7 @@ impl Parser {
                         "`매김`에서 `간격`과 `분할수`는 동시에 사용할 수 없습니다.",
                     ));
                 }
-                self.consume_terminator()?;
+                self.consume_maegim_field_end()?;
                 fields.push(Binding { name, value });
             }
         }
@@ -2380,6 +2398,15 @@ impl Parser {
     }
 
     pub(super) fn try_parse_dot_segment(&mut self) -> Result<Option<String>, CanonError> {
+        // A field separator belongs to the enclosing block, even when the
+        // preceding operand is the right endpoint of a range.
+        if self.reading_maegim_field
+            && self.peek_is(|k| matches!(k, TokenKind::Dot))
+            && self.peek_n_is(1, |k| matches!(k, TokenKind::Ident(_)))
+            && self.peek_n_is(2, |k| matches!(k, TokenKind::Colon))
+        {
+            return Ok(None);
+        }
         if !self.peek_is(|k| matches!(k, TokenKind::Dot)) {
             return Ok(None);
         }

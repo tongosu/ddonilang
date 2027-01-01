@@ -332,7 +332,8 @@ pub(super) async fn prepare_exact(program:&ModelProgram,definition:&ModelDefinit
                 let binding=&program.ir.exact_prelude_bindings[cursor.next];
                 charge_model_elements(context,binding.span,1)?;
                 let key=source_key(&binding.name,&declarations);
-                if values.contains_key(&key) != binding.rebind {return Err(failure("E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE","model_binding_candidate",format!("자료 바인딩 '{}'이 중복되었습니다",binding.name),binding.span,context));}
+                if values.contains_key(&key) != binding.rebind {return Err(failure("E_MODEL_EXACT_PRELUDE_DUP_CANDIDATE","model_binding_candidate",format!("자료 바인딩 '{}'{particle} 중복되었습니다",binding.name,
+                    particle = ddonirang_lang::name_particle(&binding.name, "이")),binding.span,context));}
                 let expression=outside_expression(&binding.value,&values);
                 let node=expression.node.as_ref().ok_or_else(||failure("E_MODEL_EXACT_PRELUDE_VALUE_CANDIDATE","model_binding_candidate","자료 바인딩은 exact 산술 값이어야 합니다",binding.span,context))?;
                 let quantity=eval_node(node,&values,Some(NumericKind::Exact),binding.span,context)?;
@@ -354,7 +355,8 @@ pub(super) async fn prepare_exact(program:&ModelProgram,definition:&ModelDefinit
             PreparationStage::Inputs=>{
                 let field=&request.input_bindings[cursor.next];charge_model_elements(context,field.span,1)?;
                 let declaration=declarations.get(field.name.as_str()).ok_or_else(||failure("E_MODEL_INPUT_EXTRA_CANDIDATE","model_binding_candidate",format!("들임 '{}' 선언이 없습니다",field.name),field.span,context))?;
-                if declaration.role!=PrimaryRole::Input || declaration.unknown{return Err(failure("E_MODEL_INPUT_AUTHORITY_CANDIDATE","model_binding_candidate",format!("'{}'은 들임으로 공급할 수 없습니다",field.name),field.span,context));}
+                if declaration.role!=PrimaryRole::Input || declaration.unknown{return Err(failure("E_MODEL_INPUT_AUTHORITY_CANDIDATE","model_binding_candidate",format!("'{}'{particle} 들임으로 공급할 수 없습니다",field.name,
+                    particle = ddonirang_lang::name_particle(&field.name, "은")),field.span,context));}
                 let quantity=evaluate_for_declaration(&outside_expression(&field.value,&values),declaration,&values,context)?;values.insert(field.name.clone(),quantity);field.span
             }
             PreparationStage::Required=>{

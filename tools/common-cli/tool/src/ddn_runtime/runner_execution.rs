@@ -70,6 +70,18 @@ fn compile_runner_tuple_plan(
 }
 
 impl DdnRunner {
+    #[cfg(feature = "wasm")]
+    pub(crate) fn ordinary_scalar_restore_plan(&self) -> Option<SavedTupleRestorePlan> {
+        if self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25
+            || self.program.sealed_project_sources().is_some() { return None; }
+        Some(SavedTupleRestorePlan {
+            plan: self.tuple_type_plan.as_ref().clone(),
+            source_records: Vec::new(),
+            allows_work_end: false,
+            ordinary_scalar_only: true,
+        })
+    }
+
     pub(crate) fn saved_tuple_restore_plan(&self) -> Option<SavedTupleRestorePlan> {
         let saved = self.program.sealed_project_sources()?;
         if !self.named_entry_after_definitions || self.update_name != saved.entry_declaration().name() { return None; }
@@ -83,12 +95,47 @@ impl DdnRunner {
                 &self.program.program, Some(&self.update_name), false, &self.program.top_level_decl_names, &self.program.record_schemas,
                 self.program.numeric_constraint_plan.as_deref(), &nominals),
             source_records,
+            ordinary_scalar_only: false,
             allows_work_end: self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
                 && self.program.program.origin.has_work_end_request,
         })
     }
 
     #[cfg(feature = "wasm")]
+    // A direct public read of an explicit parameter can supply a replay
+    // candidate. Bind it to the original declaration, not just its label.
+    pub(crate) fn direct_parameter_observations(&self) -> HashMap<String, String> {
+        let mut found = HashMap::new();
+        let mut blocks = vec![self.program.program.root_stmts.as_slice()];
+        for seed in self.program.functions.values() {
+            if let Some(body) = &seed.body {
+                blocks.push(&body.stmts);
+            }
+        }
+        while let Some(stmts) = blocks.pop() {
+            for stmt in stmts {
+                match stmt {
+                    Stmt::Hook { body, .. } => blocks.push(&body.stmts),
+                    Stmt::If { then_body, else_body, .. } => {
+                        blocks.push(&then_body.stmts);
+                        if let Some(body) = else_body { blocks.push(&body.stmts); }
+                    }
+                    Stmt::PublicObservation { fields, .. } => {
+                        for field in fields {
+                            let ddonirang_lang::ExprKind::Var(name) = &field.value.kind else { continue };
+                            if name != &field.name || !self.has_parameter_target(name) { continue; }
+                            if let Ok((source_ref, _, _)) = self.program.public_observation_source_ref(field.id) {
+                                found.insert(source_ref, name.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
     pub(crate) fn has_parameter_target(&self, key: &str) -> bool {
         self.program.top_level_decl_names.contains(key)
             || self.param_number_kind(key).is_some()
@@ -178,6 +225,8 @@ impl DdnRunner {
         Self {
             subject_bootstrap:temporary_subject_bootstrap,
             capture_contract_conditions: false,
+            coalesce_logical_cells: false,
+            final_cells_for_step: false,
             tuple_type_plan,
             program,
             update_name: update_name.to_string(),
@@ -202,6 +251,15 @@ impl DdnRunner {
             lifecycle_pending:None,
             legacy_condition_edges: None,
         }
+    }
+
+    pub(crate) fn request_final_cells_for_step(&mut self, enabled: bool) {
+        self.final_cells_for_step = enabled;
+    }
+
+    pub(crate) fn for_single_file_logical_input(mut self) -> Self {
+        self.coalesce_logical_cells = true;
+        self
     }
 
     pub(crate) fn enable_legacy_condition_hooks(&mut self) {
@@ -454,6 +512,11 @@ impl DdnRunner {
 
     pub(crate) fn capture_contract_conditions(&mut self) {
         self.capture_contract_conditions = true;
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(crate) fn replay_control_source(&self) -> &str {
+        &self.program.program.origin.source
     }
 
     pub(crate) fn uses_exact_runtime_source(&self, source: &str, path: &str) -> bool {
@@ -1115,6 +1178,13 @@ impl DdnRunner {
             self.internal_dispatch.clone(),
         );
         ctx.live_slice = live_slice;
+        ctx.patch_ops.coalesce_logical_cells = if logical_input.is_some() {
+            self.coalesce_logical_cells
+        } else {
+            // An explicitly compact step also uses ordinary work slices. Its
+            // pause export settles a copy; restore retains the selected mode.
+            self.final_cells_for_step && live_slice.is_none_or(|slice| slice.ordinary)
+        };
         if self.capture_contract_conditions {
             ctx.contract_condition_spans = Some(Rc::new(RefCell::new(Vec::new())));
         }
@@ -1383,7 +1453,8 @@ impl DdnRunner {
             if seed_name == "매마디" {
                 return Err("실행할 문장이 없습니다. 정의한 것을 부르거나 `보여주기`를 적으세요".to_string().into());
             }
-            return Err(format!("업데이트 함수 '{}'를 찾을 수 없습니다", seed_name).into());
+            return Err(format!("업데이트 함수 '{}'{particle} 찾을 수 없습니다", seed_name,
+                particle = ddonirang_lang::name_particle(&seed_name, "를")).into());
         };
         let replay_root_already_initialized = ctx.program.legacy_recording_root_once
             && seed_name == self.update_name
@@ -1435,6 +1506,10 @@ impl DdnRunner {
             if world.subject_world()!=Some(&snapshot) {ctx.patch_ops.push(PatchOp::SetSubjectWorld{value:snapshot});}
         }
         if let Err(error)=ctx.settle_output_log() {self.prev_keys_pressed=prev_keys_pressed;return Err(error);}
+        if let Err(error) = ctx.patch_ops.settle_fixed_cells(&ctx.resources) {
+            self.prev_keys_pressed = prev_keys_pressed;
+            return Err(error.into());
+        }
         let patch = Patch {
             ops: ctx.patch_ops.into_owned(),
             origin: Origin::system("ddn"),
@@ -1659,6 +1734,7 @@ impl DdnRunner {
     pub(crate) fn fresh_view_replay(&self) -> Self {
         let mut runner = Self::new(self.program.clone(), &self.update_name);
         runner.named_entry_after_definitions = self.named_entry_after_definitions;
+        runner.coalesce_logical_cells = self.coalesce_logical_cells;
         runner.tuple_type_plan = self.tuple_type_plan.clone();
         runner.bogae_activation_requested = self.bogae_activation_requested;
         runner.bogae_entry = self.bogae_entry.clone();
@@ -1667,6 +1743,27 @@ impl DdnRunner {
         runner.project_asset_registry = self.project_asset_registry.clone();
         runner.source_bound_binary_assets = self.source_bound_binary_assets.clone();
         runner
+    }
+
+    /// An isolated observation cursor, never a saved-project or result owner.
+    pub(crate) fn fork_for_observation(&self) -> Result<Self, String> {
+        if self.ordinary_pending_pause.is_some() || self.ordinary_pause_parent.is_some()
+            || self.ordinary_handed_off || self.lifecycle_pending.is_some()
+            || self.subject_bootstrap.is_some() || self.capture_contract_conditions
+            || self.legacy_condition_edges.is_some() {
+            return Err("E_RESUME_EXECUTION_STATE_UNSUPPORTED".into());
+        }
+        let mut cursor = self.fresh_view_replay();
+        cursor.work_cost = Rc::new(RefCell::new(self.work_cost_meter_snapshot()));
+        cursor.ordinary_slice_budget = self.ordinary_slice_budget.as_ref()
+            .map(|budget| Rc::new(budget.as_ref().clone()));
+        cursor.prev_keys_pressed = self.prev_keys_pressed;
+        cursor.bogae_history = self.bogae_history.clone();
+        cursor.table_selection_history = self.table_selection_history.clone();
+        cursor.internal_dispatch = self.internal_dispatch.clone();
+        cursor.lifecycle_active = self.lifecycle_active;
+        cursor.async_queue_capacity = self.async_queue_capacity;
+        Ok(cursor)
     }
 
     pub(crate) fn table_selection_history_for_rollback(&self)->Option<crate::bogae_time::TableSelectionTimeline> {

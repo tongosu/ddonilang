@@ -2112,6 +2112,14 @@ impl EvalContext<'_> {
             Ok((name.clone(), save_paused_runtime_value(value)?))
         }).collect::<Result<FrameLocalValues, SnapshotFailure>>()?;
         let patch = full.as_ref().map_or(&self.patch_ops, |(_, patch)| patch);
+        let mut settled;
+        let patch = if patch.fixed_cells.is_empty() {
+            patch
+        } else {
+            settled = patch.clone();
+            settled.settle_fixed_cells(&self.resources).map_err(|_| SnapshotFailure::InvalidInput)?;
+            &settled
+        };
         let operations = patch.iter().map(|op| {
             let (kind, tag, value) = match op {
                 PatchOp::RemoveResource { tag } => ("remove", tag, Saved::None),
@@ -2126,7 +2134,12 @@ impl EvalContext<'_> {
             };
             Ok(Saved::List(vec![Saved::String(kind.into()), Saved::String(tag.clone()), value]))
         }).collect::<Result<Vec<_>, _>>()?;
-        let patch = FrameLocalValues::from([("patch".into(), Saved::List(operations))]);
+        let mut patch = FrameLocalValues::from([("patch".into(), Saved::List(operations))]);
+        // A request belongs to this unfinished update. It takes effect only
+        // when the rest of the body has completed, even across several pauses.
+        if self.work_end_requested {
+            patch.insert("work_end_requested".into(), Saved::Bool(true));
+        }
         encode_paused_locals_supply_for(&[bindings, patch], self.live_slice.is_some_and(|slice| slice.ordinary))
     }
 
@@ -2136,9 +2149,15 @@ impl EvalContext<'_> {
         let invalid = SnapshotFailure::InvalidInput;
         let [bindings, patch] = <[FrameLocalValues; 2]>::try_from(check_paused_locals_supply_for(bytes, seal, 2, self.live_slice.is_some_and(|slice| slice.ordinary))?)
             .map_err(|_| invalid)?;
-        if patch.len() != 1 { return Err(invalid); }
+        let work_end_requested = match patch.get("work_end_requested") {
+            None if patch.len() == 1 => false,
+            Some(Saved::Bool(true)) if patch.len() == 2
+                && self.program.program.origin.has_work_end_request => true,
+            _ => return Err(invalid),
+        };
         let Some(Saved::List(operations)) = patch.get("patch") else { return Err(invalid); };
         let mut restored_patch = PatchLog::default();
+        restored_patch.coalesce_logical_cells = self.patch_ops.coalesce_logical_cells;
         let value_source = PausedViewSource::context(self);
         for row in operations {
             let Saved::List(fields) = row else { return Err(invalid); };
@@ -2168,6 +2187,7 @@ impl EvalContext<'_> {
         // not apply the patch to the committed world.
         self.resources = ValueBindings::from(bindings);
         self.patch_ops = restored_patch;
+        self.work_end_requested = work_end_requested;
         Ok(())
     }
 
@@ -2977,14 +2997,14 @@ impl<'expr> AggregateArguments<'expr> {
                 let Some((key, child)) = remaining.next() else { return Ok(None) };
                 context.work_cost.borrow_mut().charge_element_visits(1)?;
                 if values.contains_key(key) {
-                    return Err(format!("묶음 키 '{}'가 중복되었습니다", key).into());
+                    return Err(format!("묶음 키 '{}'{particle} 중복되었습니다", key, particle = ddonirang_lang::name_particle(&key, "가")).into());
                 }
                 Ok(Some((Some(key), child)))
             }
             Self::Injection { remaining, values } => {
                 let Some((key, child)) = remaining.next() else { return Ok(None) };
                 if values.contains_key(key) {
-                    return Err(format!("주입 키 '{}'가 중복되었습니다", key).into());
+                    return Err(format!("주입 키 '{}'{particle} 중복되었습니다", key, particle = ddonirang_lang::name_particle(&key, "가")).into());
                 }
                 Ok(Some((Some(key), child)))
             }
@@ -3672,7 +3692,10 @@ impl<'a> EvalContext<'a> {
                     let left = ddonirang_lang::stdlib::canonicalize_type_alias(&left);
                     let right = ddonirang_lang::stdlib::canonicalize_type_alias(&right);
                     let numeric = |name: &str| matches!(name, "바른수" | "셈수" | "8셈수" | "나눔수" | "큰바른수" | "곱수");
-                    if numeric(left) && numeric(right) && left != right {
+                    let exact = |name: &str| matches!(name, "바른수" | "나눔수" | "정확수");
+                    if numeric(left) && numeric(right) && left != right
+                        && !(self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                            && exact(left) && exact(right)) {
                         return Err(format!("E_NUMERIC_COMPARISON_TYPE_MISMATCH: {op} 비교의 왼쪽은 {left}, 오른쪽은 {right}입니다. 형식이 정해진 서로 다른 수 종류는 자동 변환하여 비교하지 않습니다. 같은 수 종류로 명시적으로 맞춰 주세요").into());
                     }
                 }
@@ -4629,7 +4652,7 @@ impl<'a> EvalContext<'a> {
         }
         if matches!(func.as_str(), "그리고" | "또는") {
             if args.len() != 2 {
-                return Err(format!("{func}는 인자 2개를 받습니다").into());
+                return Err(format!("{func}{particle} 인자 2개를 받습니다", particle = ddonirang_lang::name_particle(&func, "는")).into());
             }
             use ddonirang_lang::stdlib::logic_callable_registration_r1::LogicEvaluationPolicy as P;
             let policy=if func=="그리고"{P::AndShortCircuit}else{P::OrShortCircuit};
@@ -5139,6 +5162,25 @@ impl<'a> EvalContext<'a> {
             });
             exact.then_some(NumericKind::Integer)
         } else { collection_numeric_kind };
+        let collection_numeric_kind = if ddonirang_lang::stdlib::canonicalize_stdlib_alias(func)
+            == ddonirang_lang::stdlib::builtin_registry::들어있나
+        {
+            use crate::numeric_constraint_plan::NumericKind;
+            args.first().and_then(|arg| {
+                let plan = self.program.numeric_constraint_plan.as_ref()?;
+                let integer = |node: &Expr| match plan.expressions.get(&node.id) {
+                    Some(kind) => NumericKind::from_type(kind) == Some(NumericKind::Integer),
+                    None => node.numeric_literal_source.as_ref().is_some_and(|s| !s.is_decimal()),
+                };
+                let proven = match &arg.expr.kind {
+                    ExprKind::CollectionConstructor { elements } => elements.iter().all(integer),
+                    _ => matches!(plan.expressions.get(&arg.expr.id),
+                        Some(TypeRef::Applied { name, args }) if name == "차림"
+                            && matches!(args.as_slice(), [kind] if NumericKind::from_type(kind) == Some(NumericKind::Integer))),
+                };
+                proven.then_some(NumericKind::Integer)
+            })
+        } else { collection_numeric_kind };
         let t24_plan = self.program.numeric_constraint_plan.as_ref().and_then(|plan| plan.t24_calls.get(&expr.id)).cloned();
         let function_map = self.program.numeric_constraint_plan.as_ref()
             .filter(|plan| plan.function_map_sources.contains_key(&expr.id))
@@ -5440,9 +5482,27 @@ impl<'a> EvalContext<'a> {
                     Ok(ExpressionRunProgress::Advanced)
                 }
             });
-        progress.map_err(|(stage, cause)| EvalError::Lifecycle {
-            code: "E_WORK_SLICE_RESUME_STATE",
-            message: format!("일시정지한 실행조각을 확인할 수 없습니다. 확인 항목 {stage} ({cause:?})"),
+        progress.map_err(|(stage, cause)| {
+            let mut message = format!("일시정지한 실행조각을 확인할 수 없습니다. 확인 항목 {stage} ({cause:?})");
+            if stage == "자원 변경" && matches!(cause, SnapshotFailure::LimitExceeded) {
+                message = "자원 변경 기록이 보관 한도를 넘었습니다 (LimitExceeded). 이 마디는 끝나지 않았습니다. 한 마디에 바꾸는 칸을 줄이거나 여러 마디로 나누세요. 감기 예제의 첫 마디는 2,470명에서 완료됐고 2,480명에서 멈췄습니다. 작품마다 한도에 닿는 인원은 다릅니다.".into();
+                let fraction = self.resources.iter().filter_map(|(name, value)| match value {
+                    Value::Rational(ratio) => Some((name, ratio.ratio().denom().bits())),
+                    _ => None,
+                }).max_by_key(|(_, bits)| *bits);
+                if let Some((name, bits)) = fraction {
+                    let mut lines = self.program.program.origin.source.lines().enumerate().filter_map(|(i, line)| {
+                        let (before, _) = line.split_once("<-")?;
+                        (before.split_whitespace().last()? == name.as_str()).then_some(i + 1)
+                    });
+                    let place = match (lines.next(), lines.next()) {
+                        (Some(row), None) => format!(" {row}줄의 대입을 확인하세요."),
+                        _ => String::new(),
+                    };
+                    message.push_str(&format!(" 변경값에 `{name}`의 분수(분모 {bits}비트)가 있습니다.{place} 분수가 계속 길어지면 마디마다 필요한 자리에서 반올림해 보세요."));
+                }
+            }
+            EvalError::Lifecycle { code: "E_WORK_SLICE_RESUME_STATE", message }
         })
     }
 
@@ -5835,7 +5895,14 @@ impl<'a> EvalContext<'a> {
             position, operands,
             locals: run.encode_owned_frame_locals(locals, self, ordinary).map_err(|error| ("지역값", error))?,
             outputs: self.encode_paused_outputs().map_err(|error| ("임시 출력", error))?,
-            staged: self.encode_staged_resources().map_err(|error| ("자원 변경", error))?,
+            staged: self.encode_staged_resources().map_err(|error| {
+                let stage = if ordinary && matches!(error, SnapshotFailure::LimitExceeded) {
+                    "자원 변경: 마디 중간의 자원과 변경 목록을 보관할 한도를 넘었습니다. 한 마디에 바꾸는 칸 수를 줄이거나, 여러 마디로 나누어 보세요"
+                } else {
+                    "자원 변경"
+                };
+                (stage, error)
+            })?,
             lexical: self.encode_paused_lexical_scopes().map_err(|error| ("이름의 씨와 범위", error))?,
             work: Vec::new(),
         };
@@ -7568,7 +7635,29 @@ impl<'a> EvalContext<'a> {
             else if matches!(&r, Value::String(_)) { Some(right) }
             else { None }
         } else { None };
-        let result = self.eval_infix(op, l, r).map_err(|error| {
+        // The source can rule out an approximate operand. For an unresolved
+        // answer the numeric representation is available only after evaluation.
+        let selected_integer = |operand: &Expr, value: &Value, other: &Value| {
+            if !matches!(op, "<" | "<=" | ">" | ">=" | "==" | "!=")
+                || numeric_pack_kind(other) != Some(NUMERIC_KIND_RATIONAL)
+                || self.program.program.source_epoch != ddonirang_lang::SourceEpoch::V25
+            {
+                return None;
+            }
+            let plan = self.program.numeric_constraint_plan.as_ref()?;
+            if matches!(plan.expressions.get(&operand.id), Some(TypeRef::Named(name))
+                if matches!(ddonirang_lang::stdlib::canonicalize_type_alias(name), "셈수" | "8셈수"))
+            {
+                return None;
+            }
+            let Value::Fixed64(number) = value else { return None };
+            if number.frac_part() != 0 { return None; }
+            let exact = BigRational::from_integer(BigInt::from(number.int_part()));
+            Some(super::make_rational_pack_from_big_rational(&exact))
+        };
+        let left_exact = selected_integer(left, &l, &r);
+        let right_exact = selected_integer(right, &r, &l);
+        let result = self.eval_infix(op, left_exact.unwrap_or(l), right_exact.unwrap_or(r)).map_err(|error| {
             if let Some(operand) = text_operand {
                 if matches!(&error, EvalError::Message(message) if message == "수치가 필요합니다") {
                     let message = "글은 크기 비교에 쓸 수 없습니다. 비교할 양쪽에 수를 쓰세요.";
@@ -7818,7 +7907,9 @@ impl<'a> EvalContext<'a> {
                                 // `장터[0].떡에 대해` reads the particle as part of the field name.
                                 format!("묶음에 `{field}` 필드가 없습니다. `{name}` 필드를 쓰려면 `(묶음.{name})에`처럼 괄호로 싸세요")
                             } else {
-                                format!("묶음에 `{field}` 필드가 없습니다")
+                                let line = self.source_span_from_span(&field_span)
+                                    .map(|place| format!("{}줄: ", place.start_line)).unwrap_or_default();
+                                format!("{line}묶음에 `{field}` 필드가 없습니다. A.B의 B 이름을 확인하세요.")
                             };
                             return Err(EvalError::FieldAccess {
                                 code: "E_FIELD_MISSING",

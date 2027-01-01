@@ -225,7 +225,7 @@ export function installNotebookHost({ root, opener, runtimeBridge, readSource,
     const raw = readSource();
     if (!raw) throw new Error('현재 작품 원문을 먼저 저장하세요.');
     const id = JSON.parse(raw)?.authored_identity?.logical_dependency_id;
-    if (!id) throw new Error('실제 작품 정체가 필요합니다.');
+    if (!id) throw new Error('작품의 고유 번호가 필요합니다.');
     if (!session || sessionId !== id) {
       session?.dispose();
       const { createNotebookSourceSession } = await import('./persistence/notebook_source.js');

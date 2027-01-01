@@ -57,6 +57,38 @@ const STYLE = `
 html[data-full-view-open] { overflow:hidden; }
 `;
 
+// Keep the original canvas and world in the workbench; only copy its visible pixels.
+export function pictureWindow(source, openWindow = () => window.open('', '_blank', 'popup,width=800,height=560')) {
+  if (!source?.width || !source.height) return null;
+  const view = openWindow();
+  if (!view) return null;
+  view.opener = null;
+  const page = view.document;
+  page.title = '셈그림 · 그림';
+  page.body.style.cssText = 'margin:0;display:grid;place-items:center;height:100vh;background:#fff';
+  const target = page.createElement('canvas');
+  target.style.cssText = 'width:100%;height:100%;object-fit:contain;min-width:0;min-height:0';
+  page.body.replaceChildren(target);
+  const ctx = target.getContext('2d');
+  let timer = null;
+  const close = () => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    if (!view.closed) view.close();
+  };
+  const copy = () => {
+    if (view.closed || !source.isConnected || source.hidden || !source.width || !source.height) return close();
+    if (target.width !== source.width) target.width = source.width;
+    if (target.height !== source.height) target.height = source.height;
+    ctx.clearRect(0,0,target.width,target.height);
+    ctx.drawImage(source,0,0);
+  };
+  view.addEventListener('pagehide',close,{once:true});
+  timer = setInterval(copy,100);
+  copy();
+  return {close, view};
+}
+
 export function mountFullView({ panel, canvas, readTitle }) {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(STYLE);
@@ -84,7 +116,11 @@ export function mountFullView({ panel, canvas, readTitle }) {
   const text = make('pre', 'full-view-text');
   text.dataset.fullViewText = '';
   text.tabIndex = 0;
-  bar.append(title, status, setupToggle, run, stop, close);
+  const picture = make('button', 'picture-window');
+  picture.textContent = '그림만 새 창';
+  picture.hidden = true;
+  let pictureOnly = null;
+  bar.append(title, status, setupToggle, run, stop, picture, close);
   panel.append(text, bar);
 
   // 실행·멈추기는 원래 단추를 대신 눌러 준다. 글과 막힘도 원래 단추를 그대로 따른다.
@@ -105,6 +141,8 @@ export function mountFullView({ panel, canvas, readTitle }) {
     const drawn = inLesson && lessonCanvas()?.offsetHeight > 1;
     panel.dataset.fullViewKind = kind;
     if (drawn) { panel.dataset.fullViewPicture = ''; fitLesson(); }
+    picture.hidden = !drawn && kind !== 'picture';
+    if (picture.hidden) { pictureOnly?.close(); pictureOnly = null; }
   };
   // 그림 밖의 것(시간 막대, 아래 줄)이 차지하고 남는 높이를 모두 그림에 준다.
   let ratio = 0;
@@ -126,6 +164,12 @@ export function mountFullView({ panel, canvas, readTitle }) {
   };
   setup.addEventListener('input', () => { setupChanged = true; });
   setupToggle.addEventListener('click', () => placeSetup(!setupHome.isConnected));
+  picture.addEventListener('click', () => {
+    if (picture.hidden) return;
+    pictureOnly?.close();
+    pictureOnly = pictureWindow(panel.dataset.fullViewKind === 'lesson' ? lessonCanvas() : canvas);
+    if (!pictureOnly) status.textContent = '그림창을 열 수 없습니다.';
+  });
   const copy = () => {
     for (const [shown, source] of [[run, sources.run], [stop, sources.stop]]) {
       shown.textContent = source.textContent.trim();
@@ -182,6 +226,7 @@ export function mountFullView({ panel, canvas, readTitle }) {
     panel.style.removeProperty('--full-view-ratio');
     delete document.documentElement.dataset.fullViewOpen;
     watcher.disconnect();
+    pictureOnly?.close(); pictureOnly = null;
     if (document.fullscreenElement === panel) document.exitFullscreen().catch(() => {});
     panel.scrollTop = before.panel;
     scrollTo(before.x, before.y);

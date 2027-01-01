@@ -222,7 +222,8 @@ pub(super) fn collect(program: &CanonProgram) -> Vec<DdnParseWarning> {
             if overlaps {
                 collector.warnings.push(DdnParseWarning {
                     code:"W_BUILTIN_CALL_OVERLAP".into(),
-                    message:format!("기본 셈씨 `{}`와 받는 씨가 겹칩니다. 겹치는 값에는 직접 쓴 셈씨를 씁니다.",seed.canonical_name),
+                    message:format!("기본 셈씨 `{}`{particle} 받는 씨가 겹칩니다. 겹치는 값에는 직접 쓴 셈씨를 씁니다.",seed.canonical_name,
+                        particle = ddonirang_lang::name_particle(&seed.canonical_name, "와")),
                     span_start:seed.span.start,span_end:seed.span.end,
                 });
             }

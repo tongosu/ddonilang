@@ -564,7 +564,8 @@ pub(super) fn std_grid_game_score_fields(value: &Value) -> Result<&BTreeMap<Stri
 pub(super) fn std_score_int_field(fields: &BTreeMap<String, Value>, field: &str) -> Result<i64, EvalError> {
     fields
         .get(field)
-        .ok_or_else(|| std_grid_game_error(&format!("격자게임점수 {field}가 없습니다")))
+        .ok_or_else(|| std_grid_game_error(&format!("격자게임점수 {field}{particle} 없습니다",
+            particle = ddonirang_lang::name_particle(&field, "가"))))
         .and_then(value_to_i64)
 }
 
@@ -627,7 +628,8 @@ pub(super) fn std_session_field(fields: &BTreeMap<String, Value>, field: &str) -
     fields
         .get(field)
         .cloned()
-        .ok_or_else(|| std_grid_game_error(&format!("격자게임세션 {field}가 없습니다")))
+        .ok_or_else(|| std_grid_game_error(&format!("격자게임세션 {field}{particle} 없습니다",
+            particle = ddonirang_lang::name_particle(&field, "가"))))
 }
 
 pub(super) fn std_grid_game_next_piece(bag: &Value) -> Result<Value, EvalError> {

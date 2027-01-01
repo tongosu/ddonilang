@@ -127,7 +127,9 @@ fn with_legacy_token_fixits(
         let (_, end_col) = position(source, end)?;
         proposals.push(json!({
             "code": code,
-            "message": format!("`{old}`은 별칭입니다. 정본 키워드 `{canonical}`을 사용하세요"),
+            "message": format!("`{old}`{particle_2} 별칭입니다. 정본 키워드 `{canonical}`{particle} 사용하세요",
+                particle_2 = ddonirang_lang::name_particle(&old, "은"),
+                particle = ddonirang_lang::name_particle(&canonical, "을")),
             "span": {"file": path.to_string_lossy(), "start_line": line, "start_col": column,
                 "end_line": line, "end_col": end_col - 1},
             "suggestion": {"kind": "replace", "old": old, "new": canonical}

@@ -184,7 +184,8 @@ impl Parser {
         };
         Err(ParseError {
             span: self.current_span(),
-            message: format!("E_LOOP_CONTROL_SCOPE: {word}는 되풀이 안에서만 쓸 수 있습니다. {advice}"),
+            message: format!("E_LOOP_CONTROL_SCOPE: {word}{particle} 되풀이 안에서만 쓸 수 있습니다. {advice}",
+                particle = crate::name_particle(&word, "는")),
         })
     }
 
@@ -734,6 +735,9 @@ impl Parser {
         }
 
         if sender.is_some() {
+            if self.current().raw == "->" {
+                return Err(self.error("E_SEND_RECEIVER_REQUIRED: 알림을 보낼 때는 -> 대신 ~>를 쓰세요."));
+            }
             return Err(self.error("E_SEND_RECEIVER_REQUIRED: 보내는 문장에만 보낸 이의 이름을 적으세요. 알림을 보내려면 받을 곳을 적으세요."));
         }
         let e = payload;
@@ -1501,8 +1505,7 @@ impl Parser {
                     depth -= 1;
                     if depth == 0 {
                         let end = self.pos + offset;
-                        return self.tokens.get(end + 1)
-                            .is_some_and(|next| next.raw == "이면").then_some(end);
+                        return self.condition_marker_at(end + 1).then_some(end);
                     }
                 }
                 _ => {}
@@ -1644,6 +1647,13 @@ impl Parser {
         })
     }
 
+    fn condition_marker_at(&self, position: usize) -> bool {
+        self.tokens.get(position).is_some_and(|next| {
+            next.raw == "이면" || (self.j1_executable_type_roles
+                && crate::dialect::j1_role_term("이면").is_some_and(|(term, _)| next.raw == term))
+        })
+    }
+
     pub(super) fn is_current_if_start(&self) -> bool {
         self.if_condition_end().is_some()
     }
@@ -1663,7 +1673,7 @@ impl Parser {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         let end = open + offset;
-                        return self.tokens.get(end + 1).is_some_and(|next| next.raw == "이면")
+                        return self.condition_marker_at(end + 1)
                             && self.tokens.get(end + 2).is_some_and(|next| !matches!(next.kind, TokenKind::LBrace | TokenKind::Colon));
                     }
                 }
@@ -1689,7 +1699,8 @@ impl Parser {
         let start = self.current_span();
         let condition = self.parse_if_condition()?;
         let then_value = self.parse_expr()?;
-        if !(matches!(self.current().kind, TokenKind::KwAniramyeon) && self.current().raw == "아니면") {
+        let japanese_else = self.is_j1_term_at_cursor("아니면");
+        if !japanese_else && !(matches!(self.current().kind, TokenKind::KwAniramyeon) && self.current().raw == "아니면") {
             return Err(self.error("E_CHOICE_ELSE: 값을 고르는 식에는 `아니면`과 그때의 값이 있어야 합니다. `(조건)이면 값1 아니면 값2`처럼 적으세요. 할 일을 가르려면 `(조건)이면 { … }`처럼 중괄호를 씁니다"));
         }
         self.advance();
@@ -1727,7 +1738,7 @@ impl Parser {
             });
         }
         let condition = self.parse_paren_condition(whole, "이면", |parser| {
-            parser.tokens.get(parser.pos + 1).is_some_and(|next| next.raw == "이면")
+            parser.condition_marker_at(parser.pos + 1)
         })?;
         self.advance(); // 정확한 `이면`
         Ok(condition)
@@ -2021,7 +2032,8 @@ impl Parser {
             "`(시작)할때` 뒤에는 ':' 없이 바로 '{'를 사용하세요",
         )?;
         if closing {
-            // Only the directly checkable cleanup subset is admitted in this candidate.
+            // Keep the cleanup subset closed: no arbitrary callable, even
+            // behind a false condition or inside a template injection.
             fn plain(expr: &Expr) -> bool {
                 match &expr.kind {
                     ExprKind::Literal(_) | ExprKind::Var(_) => true,
@@ -2029,19 +2041,59 @@ impl Parser {
                     _ => false,
                 }
             }
-            for stmt in &body.stmts {
-                let allowed = match stmt {
-                    Stmt::Show { expr, .. } => plain(expr),
-                    Stmt::Mutate { target, value, deferred: false, keep_on_failure: None, .. } =>
-                        matches!(target.kind, ExprKind::Var(_)) && plain(value),
-                    _ => false,
-                };
-                if !allowed {
-                    return Err(ParseError {
-                        span: Self::stmt_span(stmt),
-                        message: "E_WORK_END_CLEANUP_ONLY: 마무리에는 값 정리와 보여주기만 적으세요. 새 알림·예약·끝내기는 쓸 수 없습니다".into(),
-                    });
+            fn output(expr: &Expr) -> bool {
+                match &expr.kind {
+                    ExprKind::TemplateRender { inject, .. } =>
+                        inject.iter().all(|(_, value)| plain(value)),
+                    ExprKind::Call { func, args } if func == "합계" =>
+                        matches!(args.as_slice(), [arg] if plain(&arg.expr)),
+                    _ => plain(expr),
                 }
+            }
+            fn place(target: &Expr) -> bool {
+                match &target.kind {
+                    ExprKind::Var(_) => true,
+                    ExprKind::SelectionPlace { target, index } =>
+                        matches!(target.kind, ExprKind::Var(_)) && plain(index),
+                    ExprKind::MultiAxisSelection(selection) =>
+                        selection.writable && matches!(selection.target.kind, ExprKind::Var(_))
+                            && matches!(selection.selectors.as_slice(),
+                                [TensorAxisSelector::Index(index)] if plain(index)),
+                    _ => false,
+                }
+            }
+            let mut pending: Vec<_> = body.stmts.iter().rev().collect();
+            while let Some(stmt) = pending.pop() {
+                let span = match stmt {
+                    Stmt::Show { expr, .. } if output(expr) => {
+                        // The complete name resolution must still authorize
+                        // this call, including definitions later in the file.
+                        if matches!(&expr.kind, ExprKind::Call { .. }) {
+                            self.cleanup_sum_calls.push((expr.id, expr.span));
+                        }
+                        continue;
+                    }
+                    Stmt::Show { expr, .. } => expr.span,
+                    Stmt::Mutate { target, value, deferred: false, keep_on_failure: None, .. } => {
+                        if !place(target) { target.span }
+                        else if !plain(value) { value.span }
+                        else { continue; }
+                    }
+                    Stmt::If { condition, then_body, else_body, .. } => {
+                        if !plain(condition) { condition.span } else {
+                            if let Some(other) = else_body {
+                                pending.extend(other.stmts.iter().rev());
+                            }
+                            pending.extend(then_body.stmts.iter().rev());
+                            continue;
+                        }
+                    }
+                    _ => Self::stmt_span(stmt),
+                };
+                return Err(ParseError {
+                    span,
+                    message: "E_WORK_END_CLEANUP_ONLY: 마무리에는 값 정리와 보여주기만 적으세요. 새 알림·예약·끝내기는 쓸 수 없습니다".into(),
+                });
             }
         }
         Ok(Stmt::Hook {
@@ -2290,7 +2342,8 @@ impl Parser {
                 return Err(ParseError {
                     span: name_span,
                     message: format!(
-                        "E_BOIM_DUPLICATE_FIELD: 공개 관찰 필드 `{name}`이 중복되었습니다"
+                        "E_BOIM_DUPLICATE_FIELD: 공개 관찰 필드 `{name}`{particle} 중복되었습니다",
+                        particle = crate::name_particle(&name, "이")
                     ),
                 });
             }
@@ -2507,7 +2560,8 @@ impl Parser {
                 if role.strip_suffix(':') == Some(name.as_str()) {
                     return Some(ParseError {
                         span: self.current_span(),
-                        message: format!("E_V1_RESERVED_BLOCK_UNSUPPORTED: `{role}`는 예약된 블록 머릿말이며 아직 실행할 수 없습니다"),
+                        message: format!("E_V1_RESERVED_BLOCK_UNSUPPORTED: `{role}`{particle} 예약된 블록 머릿말이며 아직 실행할 수 없습니다",
+                            particle = crate::name_particle(&role, "는")),
                     });
                 }
                 if self.j1_executable_type_roles {
@@ -2523,7 +2577,8 @@ impl Parser {
                     if current.strip_suffix(':') == Some(name.as_str()) {
                         return Some(ParseError {
                             span: self.current_span(),
-                            message: format!("E_V1_RESERVED_BLOCK_UNSUPPORTED: `{current}`는 예약된 블록 머릿말이며 아직 실행할 수 없습니다"),
+                            message: format!("E_V1_RESERVED_BLOCK_UNSUPPORTED: `{current}`{particle} 예약된 블록 머릿말이며 아직 실행할 수 없습니다",
+                                particle = crate::name_particle(&current, "는")),
                         });
                     }
                 }
@@ -2771,9 +2826,11 @@ impl Parser {
             && !self.declared_scopes.last().is_some_and(|scope| scope.explicit.contains(&name))
         {
             let message = if matches!(self.seed_kind_stack.last(), Some(SeedKind::Semssi | SeedKind::ValueFunc)) {
-                format!("여기서 만든 `{name}`은 이 블록 안에서만 쓰입니다. 바깥 이름과 구별하려면 새 이름을 정하세요.")
+                format!("여기서 만든 `{name}`{particle} 이 블록 안에서만 쓰입니다. 바깥 이름과 구별하려면 새 이름을 정하세요.",
+                    particle = crate::name_particle(&name, "은"))
             } else {
-                format!("여기서 만든 `{name}`은 이 블록 안에서만 쓰입니다. 바깥의 값을 바꾸려면 `{name} <- 값.`처럼 적으세요")
+                format!("여기서 만든 `{name}`{particle} 이 블록 안에서만 쓰입니다. 바깥의 값을 바꾸려면 `{name} <- 값.`처럼 적으세요",
+                    particle = crate::name_particle(&name, "은"))
             };
             self.authored_advice.push((start, "W_INNER_DEFINITION_SHADOW", message));
         }
@@ -2836,7 +2893,9 @@ impl Parser {
         {
             return self.parse_expr();
         }
-        if !concrete_empty_sequence_element(element, &self.schema_header_names, |name| self.known_sum(name).is_some()) {
+        if !concrete_empty_sequence_element(element, &self.schema_header_names, |name| {
+            self.product_sequence_names.contains(name) || self.known_sum(name).is_some()
+        }) {
             if matches!(element, TypeRef::Named(name) if name == "묶음") {
                 return Err(ParseError {
                     span: self.to_ast_span(word.span).merge(&self.to_ast_span(right.span)),

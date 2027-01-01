@@ -116,14 +116,20 @@ fn complete_frame_resource_candidate(resources:&Value,frame:&super::complete_sta
 }
 
 impl ResourceCandidate {
-    fn admit(self, plan: Option<&crate::ddn_runtime::SavedTupleRestorePlan>, current_saved:bool) -> Result<NuriWorld, String> {
+    fn admit(mut self, plan: Option<&crate::ddn_runtime::SavedTupleRestorePlan>, current_saved:bool) -> Result<NuriWorld, String> {
         if current_saved || !self.1.is_empty() {
             let expected=plan.map(|plan|plan.small_integer_positions(&self.0)).unwrap_or_default();
             if expected!=self.1 {return Err("E_EXACT_INTEGER_SOURCE_TYPE_REQUIRED: 바른수 저장 기록과 원문의 씨 결속이 다릅니다".into());}
         }
-        for (tag, value) in self.0.resource_value_entries() {
+        for (tag, mut value) in self.0.resource_value_entries() {
             if self.1.contains_key(&tag) || super::tuple_value::requires_source_type(&value) {
-                plan.ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 복원 원문·위치씨 공급이 필요합니다")?.admit_resource(&tag, &value)?;
+                let owner = plan.ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 복원 원문·위치씨 공급이 필요합니다")?;
+                owner.admit_resource(&tag, &value)?;
+            }
+            if let Some(owner) = plan {
+                if owner.restore_ordinary_display(&tag, &mut value) {
+                    self.0.set_resource_value(tag, value);
+                }
             }
         }
         Ok(self.0)

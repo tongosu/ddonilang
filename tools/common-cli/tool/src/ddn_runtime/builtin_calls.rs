@@ -365,7 +365,8 @@ impl<'a> EvalContext<'a> {
         let base = dim.format();
         let unit = ddonirang_core::units::unit_for_display(
             match base.as_str() { "m" => "cm", "kg" => "g", other => other });
-        Err(format!("E_ROUND_UNIT: 단위가 붙은 수는 어느 단위의 정수로 맞출지 알 수 없어 `{name}`을 할 수 없습니다. 맞출 단위로 나눈 뒤에 하고 다시 곱해 주세요. 예: `((값 / 1@{unit}) {name} * 1@{unit})`").into())
+        Err(format!("E_ROUND_UNIT: 단위가 붙은 수는 어느 단위의 정수로 맞출지 알 수 없어 `{name}`{particle} 할 수 없습니다. 맞출 단위로 나눈 뒤에 하고 다시 곱해 주세요. 예: `((값 / 1@{unit}) {name} * 1@{unit})`",
+            particle = ddonirang_lang::name_particle(&name, "을")).into())
     }
 
     /// Answer a formula that takes a 정확수. Written arithmetic stays exact and
@@ -427,7 +428,8 @@ impl<'a> EvalContext<'a> {
             FormulaExpr::ExactNumber { value, .. } =>
                 self.eval_exact_numeric_infix("+", &make_rational_pack_from_big_rational(value), &zero()),
             FormulaExpr::Var(name) => {
-                let value = inputs.get(name).ok_or_else(|| EvalError::from(format!("풀기: 키 '{name}'가 없습니다")))?;
+                let value = inputs.get(name).ok_or_else(|| EvalError::from(format!("풀기: 키 '{name}'{particle} 없습니다",
+                    particle = ddonirang_lang::name_particle(&name, "가"))))?;
                 match value {
                     Value::ExactNumber(_) => Ok(value.clone()),
                     value => self.eval_exact_numeric_infix("*", value, &super::numeric_values::make_integer_value(&BigInt::from(1))),
@@ -1894,7 +1896,8 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::글자수 | builtin::코드점수 | builtin::코드점들 => in_call_arm_frame(|| {
                     let [text] = args.as_slice() else {
-                        return Err(format!("{func}는 글 인자 1개를 받습니다").into());
+                        return Err(format!("{func}{particle} 글 인자 1개를 받습니다",
+                            particle = ddonirang_lang::name_particle(&func, "는")).into());
                     };
                     let operation = match func {
                         builtin::코드점수 => ddonirang_lang::runtime::string_scalar_len,
@@ -2522,7 +2525,16 @@ impl<'a> EvalContext<'a> {
                     let mut exists = false;
                     for item in items {
                         self.work_cost.borrow_mut().charge_element_visits(1)?;
-                        if self.eval_collection_search_equality(item, target)? {
+                        let exact = if collection_numeric_kind == Some(crate::numeric_constraint_plan::NumericKind::Integer)
+                            && numeric_pack_kind(target) == Some(NUMERIC_KIND_RATIONAL)
+                        {
+                            match item {
+                                Value::Fixed64(number) if number.frac_part() == 0 =>
+                                    Some(make_rational_pack_from_big_rational(&BigRational::from_integer(BigInt::from(number.int_part())))),
+                                _ => None,
+                            }
+                        } else { None };
+                        if self.eval_collection_search_equality(exact.as_ref().unwrap_or(item), target)? {
                             exists = true;
                             break;
                         }
@@ -2963,7 +2975,7 @@ impl<'a> EvalContext<'a> {
                     let sum_operand = |item: &Value| {
                         unit_value_from_value(item).map_err(|error| match item {
                             Value::Formula(formula) if formula.is_degree() =>
-                                EvalError::from("이 시험판에서는 도 단위가 든 차림의 합계를 구할 수 없습니다. 도끼리 더할 때는 +를 쓰세요.".to_owned()),
+                                EvalError::from("도 단위가 든 차림의 합계는 구할 수 없습니다. 도끼리 더할 때는 +를 쓰세요.".to_owned()),
                             _ => error,
                         })
                     };
@@ -3437,7 +3449,8 @@ impl<'a> EvalContext<'a> {
                             let Some((first, rest)) = items.split_first() else {
                                 return Err(EvalError::Lifecycle {
                                     code: "E_EMPTY_COLLECTION",
-                                    message: format!("빈 차림에는 {func}이 없습니다. 수를 하나 이상 담아 주세요."),
+                                    message: format!("빈 차림에는 {func}{particle} 없습니다. 수를 하나 이상 담아 주세요.",
+                                        particle = ddonirang_lang::name_particle(&func, "이")),
                                 });
                             };
                             self.work_cost.borrow_mut().charge_element_visits(items.len())?;
@@ -3451,7 +3464,8 @@ impl<'a> EvalContext<'a> {
                             Ok(best)
                         }
                         [left, right] => self.ordered_extremum(func, left, right),
-                        _ => Err(format!("{func}은 차림 하나 또는 수 두 개를 받습니다").into()),
+                        _ => Err(format!("{func}{particle} 차림 하나 또는 수 두 개를 받습니다",
+                            particle = ddonirang_lang::name_particle(&func, "은")).into()),
                     }
                 }),
                 builtin::CLAMP => in_call_arm_frame(|| {
@@ -3515,7 +3529,8 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::SIN | builtin::COS | builtin::TAN => in_call_arm_frame(|| {
                     if args.len() != 1 {
-                        return Err(format!("{}는 인자 1개를 받습니다", func).into());
+                        return Err(format!("{}{particle} 인자 1개를 받습니다", func,
+                            particle = ddonirang_lang::name_particle(&func, "는")).into());
                     }
                     if let Some(value) = self.degree_trig(func, &args[0])? { return Ok(value); }
                     if let Value::Binary64(input) = args[0] {
@@ -3549,7 +3564,8 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::ASIN | builtin::ACOS | builtin::ATAN => in_call_arm_frame(|| {
                     if args.len() != 1 {
-                        return Err(format!("{}는 인자 1개를 받습니다", func).into());
+                        return Err(format!("{}{particle} 인자 1개를 받습니다", func,
+                            particle = ddonirang_lang::name_particle(&func, "는")).into());
                     }
                     if let Value::Binary64(input) = args[0] {
                         let operation = match func { builtin::ASIN => "asin", builtin::ACOS => "acos", _ => "atan" };
@@ -3733,7 +3749,7 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::입력키 | builtin::입력키_질문 | builtin::입력키_감탄 => {
                     if !args.is_empty() {
-                        return Err(format!("{func}는 인자를 받지 않습니다").into());
+                        return Err(format!("{func}{particle} 인자를 받지 않습니다", particle = ddonirang_lang::name_particle(&func, "는")).into());
                     }
                     let name = ["샘.입력키", "입력상태.입력키", "입력키"]
                         .into_iter()
@@ -4464,11 +4480,15 @@ impl<'a> EvalContext<'a> {
                 _ => {
                     let (seed, owner) = self.select_ordinary_call_body(func, ordinary_overload)
                         .ok_or_else(|| match ddonirang_lang::parser::show_statement_hint(func) {
-                            Some(hint) => format!("함수 '{func}'를 찾을 수 없습니다: {hint}"),
+                            Some(hint) => format!("함수 '{func}'{particle} 찾을 수 없습니다: {hint}",
+                                particle = ddonirang_lang::name_particle(&func, "를")),
                             None if func.ends_with('씩') && func.chars().count() > 1 => format!(
-                                "함수 '{func}'를 찾을 수 없습니다: 간격을 둔 범위에서 끝이 괄호로 끝나면 뒤의 `{func}`은 셈씨 부름으로 읽힙니다. `시작..간격..=끝` 꼴로 적으세요"
+                                "함수 '{func}'{particle_2} 찾을 수 없습니다: 간격을 둔 범위에서 끝이 괄호로 끝나면 뒤의 `{func}`{particle} 셈씨 부름으로 읽힙니다. `시작..간격..=끝` 꼴로 적으세요",
+                                particle_2 = ddonirang_lang::name_particle(&func, "를"),
+                                particle = ddonirang_lang::name_particle(&func, "은")
                             ),
-                            None => format!("함수 '{func}'를 찾을 수 없습니다"),
+                            None => format!("함수 '{func}'{particle} 찾을 수 없습니다",
+                                particle = ddonirang_lang::name_particle(&func, "를")),
                         })?;
                     return Ok(PreparedRuntimeCall::Authored {
                         seed, arguments: args, argument_producers: Vec::new(), result_rule: rule, ordinary_body_owner: Some(owner),
@@ -4491,8 +4511,12 @@ impl<'a> EvalContext<'a> {
                 .map_err(|error| self.program.name_nominal_mismatch(error))?;
         }
         self.work_cost.borrow_mut().charge_element_visits(items.len())?;
+        // Scalar numbers have no scene children. Keep the collection walk
+        // charge, but avoid a RefCell borrow and a zero charge per number.
         for value in items.iter().chain(std::iter::once(added)) {
-            self.work_cost.borrow_mut().charge_element_visits(crate::scene_value::clone_visits(value))?;
+            if !matches!(value, Value::Fixed64(_)) {
+                self.work_cost.borrow_mut().charge_element_visits(crate::scene_value::clone_visits(value))?;
+            }
         }
         Ok(())
     }

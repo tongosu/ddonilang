@@ -43,7 +43,7 @@ export function installMultilangHost({root, runtimeBridge, readContext, remember
     if (!captured) throw new Error('E_MULTILANG_PROJECT_REQUIRED: 먼저 현재 작품을 가져오세요.');
     unchanged(captured);
     if (value.path !== captured.path || value.sourceProfileIdentity !== captured.profile) {
-      throw new Error('E_MULTILANG_DOCUMENT_CONTEXT: 원래 문서·프로필과 다릅니다.');
+      throw new Error('E_MULTILANG_DOCUMENT_CONTEXT: 원래 문서나 실행 규칙과 다릅니다.');
     }
     return captured;
   }
@@ -306,13 +306,13 @@ export function installMultilangHost({root, runtimeBridge, readContext, remember
       if (Object.values(controller.snapshot().slots).some(slot=>slot.busy)) return;
       if (!raw?.artifactText) {
         if (quietWhenMissing) return;
-        throw new Error('E_MULTILANG_PROJECT_REQUIRED: 작성 정체 자료에서 정체를 만들거나 Native 저장본을 먼저 여세요.');
+        throw new Error('E_MULTILANG_PROJECT_REQUIRED: 작품 고유 번호를 만들거나 이 기기에 저장한 작품을 먼저 여세요.');
       }
       if (raw.running) throw new Error('E_MULTILANG_PAUSE_REQUIRED: 원래 작품을 일시정지한 뒤 가져오세요.');
       const checked = await admitted(raw.artifactText);
       if (disposed || token(readContext()) !== originalToken) throw new Error('E_MULTILANG_CONTEXT_CHANGED');
       if (raw.profile !== checked.artifact.source_profile || !sameSnapshot(raw.sourceSnapshot,checked.artifact.source_snapshot)) {
-        throw new Error('E_MULTILANG_PROJECT_SOURCE_CHANGED: 전체 작품 원문과 정체 자료가 다릅니다. 기존 원문 저장 경로에서 먼저 확인하세요.');
+        throw new Error('E_MULTILANG_PROJECT_SOURCE_CHANGED: 작품 전체의 글과 고유 번호에 연결된 자료가 다릅니다. 원문을 저장한 위치에서 먼저 확인하세요.');
       }
       const captured = {token:originalToken,epoch:++epoch,artifact:checked.artifact,artifactText:checked.text,
         projectId:checked.artifact.authored_identity.logical_dependency_id,profile:raw.profile,path:raw.path,locator:raw.locator??''};

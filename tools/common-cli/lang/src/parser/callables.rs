@@ -629,7 +629,8 @@ impl Parser {
             for field in &params {
                 if !names.insert(&field.pin_name) {
                     return Err(ParseError { span: field.span, message:
-                        format!("E_PRODUCT_FIELD_DUPLICATE: 필드 `{}`가 중복되었습니다", field.pin_name) });
+                        format!("E_PRODUCT_FIELD_DUPLICATE: 필드 `{}`{particle} 중복되었습니다", field.pin_name,
+                            particle = crate::name_particle(&field.pin_name, "가")) });
                 }
                 if field.type_ref == TypeRef::Infer || field.optional || field.default_value.is_some()
                     || !field.josa_list.is_empty() {
@@ -653,6 +654,12 @@ impl Parser {
             body: Some(body),
             modifiers: Vec::new(),
         };
+        // Product declarations use a parenthesized field list. They do not
+        // match the leading-name VC04 header scan. Register only after the
+        // product body and every field have passed the existing checks.
+        if self.source_epoch == SourceEpoch::V25 && seed.seed_kind == SeedKind::Product {
+            self.product_sequence_names.insert(seed.canonical_name.clone());
+        }
         if let Some(help) = help { self.definition_help.insert(seed.id, help); }
         self.authored_definition_name_spans.insert(seed.id, name_span);
         Ok(seed)
@@ -1177,7 +1184,7 @@ impl Parser {
         if self.source_epoch == SourceEpoch::V25 && self.current().raw == "도" {
             return Err(ParseError {
                 span: self.current_span(),
-                message: "NAME-LINT-01: 이 시험판에서는 도를 씨 이름으로 쓸 수 없습니다. 각도 값에 30@도처럼 단위를 붙이세요.".into(),
+                message: "NAME-LINT-01: 도를 씨 이름으로 쓸 수 없습니다. 각도 값에 30@도처럼 단위를 붙이세요.".into(),
             });
         }
         if self.source_epoch == SourceEpoch::V25 && self.current().raw == "8"
@@ -1427,7 +1434,9 @@ impl Parser {
                     return Err(ParseError {
                         span: self.to_ast_span(t.span),
                         message: format!(
-                            "`{name}`는 더 이상 허용하지 않습니다. `{replacement}`를 사용하세요"
+                            "`{name}`{particle_2} 더 이상 허용하지 않습니다. `{replacement}`{particle} 사용하세요",
+                            particle_2 = crate::name_particle(&name, "는"),
+                            particle = crate::name_particle(&replacement, "를")
                         ),
                     });
                 }
@@ -1456,15 +1465,13 @@ fn retired_unit_type_message(name: &str, unit: &str, japanese: bool) -> String {
     if japanese && !word.is_empty() {
         return format!("E_TYPE_UNIT_FORM: 単位つきの型は`{word}@{unit}`と書いてください");
     }
-    format!("E_TYPE_UNIT_FORM: 단위를 적는 씨 `({unit}){name}`는 `{}@{unit}`처럼 적으세요", authored_number_type(name))
+    format!("E_TYPE_UNIT_FORM: 단위를 적는 씨 `({unit}){name}`{particle} `{}@{unit}`처럼 적으세요", authored_number_type(name),
+        particle = crate::name_particle(&name, "는"))
 }
 
 /// `을` after a final consonant, otherwise `를`.
 fn object_particle(word: &str) -> &'static str {
-    match word.chars().last() {
-        Some(last @ '가'..='힣') if (last as u32 - '가' as u32) % 28 != 0 => "을",
-        _ => "를",
-    }
+    crate::name_particle(word, "를")
 }
 
 #[cfg(test)]
