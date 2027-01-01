@@ -39,6 +39,7 @@ pub(crate) struct TupleSavedTypePlan {
     // Names also written at the top level. Such a write may come after a block.
     root_writes: BTreeSet<String>,
     read_numbers: BTreeMap<String, (NodeId, ReadNumbers)>,
+    sequence: BTreeMap<String, (Vec<ReadSlot>, Option<ReadSlot>)>,
     read_replacements: BTreeMap<NodeId, String>,
     scalar_display: BTreeMap<String, (NodeId, ddonirang_core::saved_rational::ExactDisplayIntent)>,
 }
@@ -46,12 +47,34 @@ pub(crate) struct TupleSavedTypePlan {
 #[derive(Clone, Debug)]
 enum ReadSlot {
     Number,
+    Rational(ddonirang_core::saved_rational::ExactDisplayIntent),
     Integer(i64),
+    Counter,
     Alias(String, NodeId),
     Nested(Vec<ReadSlot>),
 }
 
 impl ReadSlot {
+    fn leaf(expr: &Expr, aliases: &BTreeMap<String, NodeId>, read: &impl Fn(&Expr) -> bool) -> Option<Self> {
+        match &expr.kind {
+            ExprKind::Literal(Literal::Fixed64(n)) if n.frac_part() == 0 =>
+                Some(ReadSlot::Integer(n.int_part() as i64)),
+            ExprKind::Literal(Literal::Int(n)) => Some(ReadSlot::Integer(*n)),
+            ExprKind::Var(name) => aliases.get(name)
+                .map(|root| ReadSlot::Alias(name.clone(), *root)),
+            _ if read(expr) => Some(ReadSlot::Number),
+            _ if expr.numeric_literal_source.as_ref().is_some_and(|s| s.is_decimal())
+                || matches!(&expr.kind, ExprKind::Literal(Literal::ExactDecimal { .. })) =>
+                Some(ReadSlot::Rational(ddonirang_core::saved_rational::ExactDisplayIntent::Decimal)),
+            ExprKind::Infix { left, op, right } if op == "/"
+                && matches!(left.kind, ExprKind::Literal(_))
+                && matches!(right.kind, ExprKind::Literal(_)) =>
+                Some(ReadSlot::Rational(ddonirang_core::saved_rational::ExactDisplayIntent::Fraction)),
+            _ => None,
+                                    }
+    }
+
+
     fn from_source(expr: &Expr, depth: usize, leaf: &impl Fn(&Expr) -> Option<Self>) -> Option<Self> {
         match &expr.kind {
             ExprKind::CollectionConstructor { elements } if depth > 0 && !elements.is_empty() =>
@@ -64,8 +87,8 @@ impl ReadSlot {
 
     fn has_read(&self) -> bool {
         match self {
-            Self::Number | Self::Alias(..) => true,
-            Self::Integer(_) => false,
+            Self::Number | Self::Rational(_) | Self::Alias(..) => true,
+            Self::Integer(_) | Self::Counter => false,
             Self::Nested(items) => items.iter().any(Self::has_read),
         }
     }
@@ -183,7 +206,7 @@ impl TupleSavedTypePlan {
                     && !program.origin.authored_call_candidates.contains_key(&expr.id)
                     && !program.origin.registered_call_candidates.contains_key(&expr.id)
             };
-        for stmt in statements {
+        for &stmt in &statements {
             match stmt {
                 Stmt::DeclBlock { items, .. } => for item in items {
                     if matches!(item.type_ref, TypeRef::Infer)
@@ -194,15 +217,7 @@ impl TupleSavedTypePlan {
                             if read(value) { read_roots.insert(item.name.clone(), item.id); }
                             let shape = match &value.kind {
                                 ExprKind::CollectionConstructor { elements } => {
-                                    let slot = |expr: &Expr| match &expr.kind {
-                                        ExprKind::Literal(Literal::Fixed64(n)) if n.frac_part() == 0 =>
-                                            Some(ReadSlot::Integer(n.int_part() as i64)),
-                                        ExprKind::Literal(Literal::Int(n)) => Some(ReadSlot::Integer(*n)),
-                                        ExprKind::Var(name) => read_roots.get(name)
-                                            .map(|root| ReadSlot::Alias(name.clone(), *root)),
-                                        _ if read(expr) => Some(ReadSlot::Number),
-                                        _ => None,
-                                    };
+                                    let slot = |expr: &Expr| ReadSlot::leaf(expr, &read_roots, &read);
                                     let slots = elements.iter().map(|expr| ReadSlot::from_source(expr, 3, &slot))
                                         .collect::<Option<Vec<_>>>();
                                     slots.filter(|rows| rows.iter().any(ReadSlot::has_read)).map(ReadNumbers::List)
@@ -464,6 +479,48 @@ impl TupleSavedTypePlan {
                 }
             }
         }
+        // Only one unshadowed world declaration and one unconditional tick hook.
+        // No inferred shape from the saved values, no cross-frame provenance.
+        let only_setup = match program.items.as_slice() {
+            [] => true,
+            [ddonirang_lang::TopLevelItem::SeedDef(seed)] => seed.params.is_empty()
+                && seed.body.as_ref().is_some_and(|body| body.stmts.len() == 1
+                    && seed.is_relocated_top_level_setup(&body.stmts[0])),
+            _ => false,
+        };
+        if only_setup {
+            if let [Stmt::DeclBlock { items, .. }, Stmt::Hook {
+                kind: ddonirang_lang::HookKind::EveryMadi, body, ..
+            }] = statements.as_slice() {
+                let read = |expr: &Expr| read_number(expr, &bindings)
+                    && matches!(&expr.kind, ExprKind::Call { args, .. }
+                        if matches!(args[0].expr.kind, ExprKind::Literal(_)));
+                let leaf = |expr: &Expr| ReadSlot::leaf(expr, &BTreeMap::new(), &read);
+                let (counter, item) = match items.as_slice() {
+                    [item] => (None, Some(item)),
+                    [counter, item] if counter.name != item.name
+                        && matches!(counter.type_ref, TypeRef::Infer)
+                        && matches!(counter.value.as_ref().and_then(leaf), Some(ReadSlot::Integer(0))) =>
+                        (Some(counter.name.as_str()), Some(item)),
+                    _ => (None, None),
+                };
+                if let Some(item) = item {
+                    let name = &item.name;
+                    if matches!(item.type_ref, TypeRef::Infer)
+                        && result.rows.get(name).is_some_and(|row| row.root == item.id) {
+                        if let Some(Expr { kind: ExprKind::CollectionConstructor { elements }, .. }) = &item.value {
+                            if let Some(initial) = elements.iter().map(leaf).collect::<Option<Vec<_>>>() {
+                                if initial.iter().any(ReadSlot::has_read) {
+                                    if let Some(proof) = Self::sequence(name, &initial, &body.stmts, counter, &leaf) {
+                                        result.sequence.insert(name.clone(), proof);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         result
     }
 
@@ -718,12 +775,89 @@ impl TupleSavedTypePlan {
         }
     }
 
+    fn sequence(name: &str, initial: &[ReadSlot], body: &[Stmt], counter: Option<&str>,
+        leaf: &impl Fn(&Expr) -> Option<ReadSlot>) -> Option<(Vec<ReadSlot>, Option<ReadSlot>)> {
+        let variable = |expr: &Expr| matches!(&expr.kind, ExprKind::Var(tag) if tag == name);
+        let count = |expr: &Expr| matches!(&expr.kind, ExprKind::Var(tag) if Some(tag.as_str()) == counter);
+        let mut slots = initial.to_vec();
+        let mut tail = None;
+        let body = if counter.is_some() {
+            let [Stmt::Mutate { target, value, deferred: false, keep_on_failure: None, .. },
+                Stmt::Show { expr, .. }, rest @ ..] = body else { return None };
+            let ExprKind::Infix { left, op, right } = &value.kind else { return None };
+            if !count(target) || !count(left) || op != "+" || !variable(expr)
+                || !matches!(leaf(right), Some(ReadSlot::Integer(1))) { return None; }
+            rest
+        } else { body };
+        let body = match body {
+            [Stmt::If { condition, then_body, else_body: None, .. }] => {
+                // The runtime lowers a Boolean condition to a single-expression
+                // thunk. A larger body may have effects and cannot prove a write.
+                let condition = match &condition.kind {
+                    ExprKind::Eval { thunk, mode: ddonirang_lang::ast::ThunkEvalMode::Bool } => {
+                        let ExprKind::Thunk(body) = &thunk.kind else { return None };
+                        let [Stmt::Expr { expr, .. }] = body.stmts.as_slice() else { return None };
+                        expr
+                    }
+                    _ => condition,
+                };
+                let ExprKind::Infix { left, op, right } = &condition.kind else { return None };
+                // A zero-based counter incremented before the test writes on
+                // the first tick, and there are no other writes to this list.
+                let first_tick = count(left) && matches!(leaf(right), Some(ReadSlot::Integer(1)));
+                let always = matches!((leaf(left), leaf(right)),
+                    (Some(ReadSlot::Integer(a)), Some(ReadSlot::Integer(b))) if a == b);
+                if op != "==" || !(first_tick || always) { return None; }
+                &then_body.stmts
+            }
+            _ => body,
+        };
+        for statement in body {
+            let Stmt::Mutate { target, value, deferred: false, keep_on_failure: None, .. } = statement
+                else { return None };
+            if variable(target) {
+                match &value.kind {
+                    ExprKind::CollectionConstructor { elements } => {
+                        slots = elements.iter().map(leaf).collect::<Option<Vec<_>>>()?;
+                        tail = None;
+                    }
+                    ExprKind::Call { func, args } if func == "추가" && args.len() == 2
+                        && variable(&args[0].expr) && body.len() == 1 => {
+                        let item = leaf(&args[1].expr)?;
+                        if !matches!(item, ReadSlot::Integer(_)) { return None; }
+                        tail = Some(item);
+                    }
+                    _ => return None,
+                }
+            } else if let ExprKind::SelectionPlace { target, index } = &target.kind {
+                if !variable(target) || body.len() != 1 { return None; }
+                let ReadSlot::Integer(i) = leaf(index)? else { return None };
+                *slots.get_mut(usize::try_from(i).ok()?)? = if count(value) { ReadSlot::Counter } else { leaf(value)? };
+            } else { return None; }
+        }
+        if body.is_empty() { return None; }
+        Some((slots, tail))
+    }
+
+    fn sequence_slots(&self, name: &str, items: &[ddonirang_core::platform::ResourceValue])
+        -> Option<&[ReadSlot]> {
+        let (slots, tail) = self.sequence.get(name)?;
+        let rest = items.get(slots.len()..)?;
+        if !slots.iter().zip(items).all(|(slot, item)| self.accepts_read_slot(slot, item))
+            || !rest.iter().all(|item| tail.as_ref().is_some_and(|slot| self.accepts_read_slot(slot, item))) {
+            return None;
+        }
+        Some(slots)
+    }
+
     fn accepts_read_slot(&self, slot: &ReadSlot, item: &ddonirang_core::platform::ResourceValue) -> bool {
         use ddonirang_core::platform::ResourceValue as V;
         let scalar = matches!(item, V::RationalV1(_))
             || matches!(item, V::Fixed64(n) if n.frac_part() == 0);
         match slot {
             ReadSlot::Number => scalar,
+            ReadSlot::Rational(_) => matches!(item, V::RationalV1(_)),
+            ReadSlot::Counter => matches!(item, V::Fixed64(n) if n.frac_part() == 0 && n.int_part() > 0),
             ReadSlot::Integer(expected) => matches!(item, V::Fixed64(n)
                 if n.frac_part() == 0 && n.int_part() as i64 == *expected),
             ReadSlot::Alias(name, root) => scalar && !self.rejected.contains(name)
@@ -762,7 +896,34 @@ impl TupleSavedTypePlan {
                 _ => set(value, Intent::Neutral),
             }
         }
-        if self.admits_read_numbers(name, value) { return reads(value); }
+        fn restore_slots(slots: &[ReadSlot], items: &mut [V]) -> bool {
+            slots.iter().zip(items).fold(false, |changed, (slot, item)| {
+                let updated = match (slot, item) {
+                    (ReadSlot::Nested(slots), V::List(items)) => restore_slots(slots, items),
+                    (ReadSlot::Rational(intent), item) => set(item, *intent),
+                    (_, item) => reads(item),
+                };
+                changed || updated
+            })
+        }
+        if let V::List(items) = &mut *value {
+            if let Some(slots) = self.sequence_slots(name, items) {
+                let mut changed = restore_slots(slots, items);
+                if let Some(tail) = &self.sequence[name].1 {
+                    for item in &mut items[slots.len()..] {
+                        changed |= restore_slots(std::slice::from_ref(tail), std::slice::from_mut(item));
+                    }
+                }
+                return changed;
+            }
+        }
+        if self.admits_read_numbers(name, value) {
+            if let (Some((_, ReadNumbers::List(slots))), V::List(items)) =
+                (self.read_numbers.get(name), &mut *value) {
+                return restore_slots(slots, items);
+            }
+            return reads(value);
+        }
         if let Some((root, intent)) = self.scalar_display.get(name) {
             if !self.rejected.contains(name) && !self.rejected.contains("*") && !self.root_writes.contains(name)
                 && self.rows.get(name).is_some_and(|binding| binding.root == *root)
@@ -776,6 +937,9 @@ impl TupleSavedTypePlan {
 
     pub(crate) fn admits_read_numbers(&self, name: &str, value: &ddonirang_core::platform::ResourceValue) -> bool {
         use ddonirang_core::platform::ResourceValue as V;
+        if let V::List(items) = value {
+            if self.sequence_slots(name, items).is_some() { return true; }
+        }
         let Some((root, shape)) = self.read_numbers.get(name) else { return false };
         if self.rejected.contains(name) || self.rejected.contains("*") || self.root_writes.contains(name)
             || !self.rows.get(name).is_some_and(|row| row.root == *root)

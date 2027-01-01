@@ -2,7 +2,7 @@ import { courseName, sharedCourseName } from './screen_r1_course_names.mjs';
 import { isSupportedShareProfile, readWorkShareLink } from './work_share_link.mjs';
 import { installDisplayLocale, uiMessage, currentDisplayLocale } from './display_locale.js';
 import { mountGuideLine } from './guide_line.mjs';
-import { mountTemporaryEditorRun } from './co_creation/temporary_run.mjs';
+import { mountTemporaryEditorRun, readsPhysicalKeys } from './co_creation/temporary_run.mjs';
 
 const status = document.querySelector('[data-share-status]');
 const heading = document.querySelector('[data-share-title]');
@@ -98,7 +98,7 @@ async function openLink() {
     refreshGuideLine();
     run.hidden = false;
     player = mountTemporaryEditorRun(run, {
-      readContext: () => ({ projectId: 'share-link', documentId: path, source, profile, revision: hash }),
+      readContext: () => ({ projectId: 'share-link', documentId: path, source, profile, revision: hash, bookKeys:readsPhysicalKeys(source) }),
     });
     say(run.querySelector('summary'), 'run');
     say(run.querySelector(':scope > p'), 'work.result.placeholder');
@@ -136,7 +136,8 @@ async function openLink() {
     const evidence=run.querySelector('[data-temp="evidence"]').parentElement;
     say(evidence.querySelector('summary'),'work.save.details');
     const runStatus=run.querySelector('[data-temp="status"]');
-    evidence.append(runStatus);
+    if(readsPhysicalKeys(source))run.querySelector('[data-temp="readout"]').before(runStatus);
+    else evidence.append(runStatus);
     // 상태 글은 접힌 자세히 안에 있다. 돌다가 멈추면 받은 사람이 볼 수 있게 밖에도 적는다.
     const stopped=document.createElement('p');
     stopped.dataset.shareStopped='';stopped.setAttribute('role','alert');stopped.hidden=true;

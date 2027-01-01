@@ -659,6 +659,15 @@ pub(super) fn transform_formula_value(
     call_name: &'static str,
     label: &'static str,
 ) -> Result<Formula, EvalError> {
+    transform_formula_with_status(formula, options, call_name, label).map(|(value, _)| value)
+}
+
+pub(super) fn transform_formula_with_status(
+    formula: Formula,
+    options: FormulaTransformOptions,
+    call_name: &'static str,
+    label: &'static str,
+) -> Result<(Formula, bool), EvalError> {
     let dialect = formula.dialect.clone();
     if !matches!(dialect, FormulaDialect::Ascii) {
         return Err(EvalError::Message(format!(
@@ -704,10 +713,14 @@ pub(super) fn transform_formula_value(
     }
 
     let expr_text = format_symbolic_formula_expr(&analysis.expr);
+    let mut applied = true;
     let expr_text = match call_name {
         "simplify" => ddonirang_symbolic::simplify(&expr_text),
         "expand" => ddonirang_symbolic::expand(&expr_text),
-        "factor" => ddonirang_symbolic::factor(&expr_text),
+        "factor" => ddonirang_symbolic::factor_with_status(&expr_text).map(|(text, matched)| {
+            applied = matched;
+            text
+        }),
         "diff" => {
             let mut out = expr_text;
             let order = options.order.unwrap_or(1);
@@ -731,11 +744,11 @@ pub(super) fn transform_formula_value(
         expr_text
     };
     let formatted = format_formula_body(&body, &dialect)?;
-    Ok(Formula {
+    Ok((Formula {
         raw: formatted,
         dialect,
         explicit_tag: formula.explicit_tag,
-    })
+    }, applied))
 }
 
 pub(super) fn symbolic_formula_error(call_name: &str, message: String) -> EvalError {

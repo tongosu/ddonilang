@@ -47,7 +47,7 @@ const lessonRules = [
   [/^두 값으로 어떤 셈을 할 수 있는지 정할 수 없습니다/u,"두 값으로 할 계산을 정할 수 없습니다. 두 값이 모두 주어졌는지, 수의 씨가 맞는지 확인하세요.","The calculation is ambiguous. Check that both values are present and their number types agree.","計算を決められません。両方の値があり、数の型が合っているか確認してください。"],
   [/^([^\s]+)의 (?:재결속|정의) 형식이 맞지 않습니다: 기대 ([^,]+), 실제 ([^\s]+)/u,"‘$1’의 씨가 다릅니다. 필요한 씨는 $2, 들어온 씨는 $3입니다.","“$1” expects $2, but received $3.","「$1」には$2が必要ですが、$3が入りました。"],
   [/^\.$/u,"문장 끝에 마침표(.)를 적으세요.","Put a period (.) at the end of the statement.","文末にピリオド（.）を書いてください。"],
-  [/^설정 마디수는 1 이상의 정수/u,"마디수에는 1 이상의 정수를 쓰세요. 예: 마디수: 4.","Use a whole number of at least 1 for 마디수. Example: 마디수: 4.","「마디수」には1以上の整数を使ってください。例: 마디수: 4."],
+  [/^설정 마디수는 1 이상의 정수/u,"마디수에는 1 이상의 정수를 쓰세요. 예: 마디수=4.","Use a whole number of at least 1 for 마디수. Example: 마디수=4.","「마디수」には1以上の整数を使ってください。例: 마디수=4."],
   [/^선언 이름$/u,"새로 만들 이름을 적으세요. 불필요한 마침표가 있는지도 확인하세요.","Write the name you want to define. Check for an extra period.","定義する名前を書いてください。余分なピリオドがないかも確認してください。"],
   [/^두 값의 씨를 함께 쓸 수 없습니다/u,"두 값을 함께 쓸 수 없습니다. 수의 씨와 단위를 확인하세요.","These values cannot be used together. Check their number types and units.","この二つの値は一緒に使えません。数の型と単位を確認してください。"],
   [/^정확수 연산에는 정확한 수 또는 정확한 단위량/u,"정확수 계산에는 정확한 수나 정확한 단위량만 쓰세요.","Use exact numbers or exact quantities with units for this calculation.","この計算には正確な数か、単位の付いた正確な量を使ってください。"],
@@ -70,6 +70,15 @@ const lessonRules = [
   [/^(최솟값|최댓값)에는 글 대신 수를 넣으세요/u,"$1을 구하려면 글 대신 수를 쓰세요.","Use numbers, not text, to find the $1.","$1を求めるには、文字列ではなく数を使ってください。"],
 ];
 function lessonAdvice(code, message, locale) {
+  const head=String(message??'').split('\n')[0].replace(/^(?:파싱 실패: |E_[A-Z0-9_]+: )+/u,'');
+  const examples=[
+    [/^설정 마디수는 1 이상의 정수/u,'마디수는 1 이상의 정수로 정하세요. 예: 마디수=4.','Use a positive integer, as in 마디수=4.','1以上の整数を使います。例：마디수=4.'],
+    [/^설정에서 마디수 뒤에 쌍점/u,'마디수 뒤에 =를 쓰세요. 예: 마디수=3.','Use = after 마디수, as in 마디수=3.','마디수 の後に = を書きます。例：마디수=3.'],
+    [/^(?:E_PACK_MIXED_SHAPE: )?여기는 이름표를 받지 않습니다/u,'이 자리에는 이름표를 쓸 수 없어요. 한 칸 묶음은 (id:3), 두 칸 묶음은 (id=3, 값=4)처럼 쓰세요.','Labels are not allowed here. Use (id:3) for one field or (id=3, 값=4) for two fields.','ここでは名札を使えません。1項目なら (id:3)、2項目なら (id=3, 값=4) と書きます。'],
+    [/^(?:여러 공개 관찰 필드는 모두|공개 관찰 식에는) `이름: 식`/u,'보여줄 값마다 이름을 붙이세요. 예: (점수=점수) 내보임.','Name each value, as in (점수=점수) 내보임.','値ごとに名前を付けます。例：(점수=점수) 내보임.'],
+    [/^매김의 `범위:`에는 아직/u,'범위에는 ..를 쓰세요. 예: 범위=0..40.','Use .. for the range, as in 범위=0..40.','範囲には .. を使います。例：범위=0..40.']
+  ];
+  for(const [pattern,ko,en,ja] of examples)if(pattern.test(head))return ({ko,en,ja})[locale]??null;
   const heading = String(message ?? "").split("\n")[0]
     .replace(/^(?:파싱 실패: |E_[A-Z0-9_]+: )+/u, "")
     .replace(/ \(\d+:\d+\)$/u, "");
@@ -128,12 +137,17 @@ function learnerHint(code, message, locale, hint) {
         "「" + pin[1] + "」という引数はありません。= の前を、関数の定義にある引数名に直してください。"
       );
     }
+    if(first==="표현식" && /\(\s*[\p{L}_][\p{L}\p{N}_]*\s*=\s*\)\s*내보임\./u.test(line)){
+      return choose("표에 적을 값이 비었어요. = 뒤에 수를 넣어 (점=3) 내보임.처럼 쓰세요.",
+        "The table cell is empty. Put a value after =, as in (점=3) 내보임.",
+        "表に入れる値がありません。= の後に値を入れ、(점=3) 내보임. のように書いてください。");
+    }
     if (first === "표현식" && /\(\s*[\p{L}_][\p{L}\p{N}_]*\s*:\s*\)/u.test(line)) {
       if (/\)\s*내보임\./u.test(line)) {
         return choose(
-          "표에 적을 값이 비었어요. 점: 뒤에 수를 넣어 (점:3) 내보임.처럼 쓰세요.",
-          "The table cell is empty. Put a value after the colon, as in (점:3) 내보임.",
-          "表に入れる値がありません。コロンの後に値を入れ、(점:3) 내보임. のように書いてください。"
+          "표에 적을 값이 비었어요. 점= 뒤에 수를 넣어 (점=3) 내보임.처럼 쓰세요.",
+          "The table cell is empty. Put a value after =, as in (점=3) 내보임.",
+          "表に入れる値がありません。= の後に値を入れ、(점=3) 내보임. のように書いてください。"
         );
       }
       return choose(
@@ -196,10 +210,53 @@ function learnerHint(code, message, locale, hint) {
 }
 
 function displayVersionText(value){return typeof value==="string"?value.replace(/이 시험판에서는(?= (?:도 단위가 있는 값의 크기를 견줄 수 없습니다|도를 씨 이름으로 쓸 수 없습니다|도 단위가 든 차림의 합계를 구할 수 없습니다|동기 알림))/u,"이 판에서는"):value}function displayEasyDiagnostic(...args){
+ const [code,message,lang]=args;
+ const raw=String(message??'');
+ const depth=raw.match(/resource=call_depth,\s*actual=\d+,\s*limit=(\d+)/u);
+ if(depth&&lang==='en')return 'Calls nested more than '+depth[1]+' levels deep. Check the stopping condition and whether each call moves closer to it.';
+ if(depth&&lang==='ja')return '呼び出しが'+depth[1]+'段を超えました。終了条件と、呼び出すたびにその条件に近づくかを確認してください。';
+ const space=raw.match(/이름 안의 전각 빈칸을 지우고 ([\p{L}\p{N}_]+)처럼 붙여 쓰세요/u);
+ if(space){
+   const name=space[1];
+   if(lang==='en')return 'Remove the full-width space inside the name and write '+name+' without a space.';
+   if(lang==='ja')return '名前の中の全角スペースを取り、'+name+' のように続けて書いてください。';
+   if(lang==='ko')return '이름 안의 전각 빈칸을 지우고 '+name+'처럼 붙여 쓰세요.';
+ }
+ if(lang==='ko'){
+   const line=raw.split(/\r?\n/u,1)[0];
+   if(line.includes('半角のピリオド'))return '문장 끝에 반각 마침표(.)를 붙이세요. 예: 1 表示.';
+   const width=line.match(/全角の「([^」]+)」を半角の「([^」]+)」/u);
+   if(width)return '전각 '+width[1]+' 대신 반각 '+width[2]+'을 쓰세요.';
+   const suggestion=line.match(/「([^」]+)」を使ってください/u);
+   if(suggestion)return '일본어 글에서는 '+suggestion[1]+'을 쓰세요.';
+   if(/E_J1_|[ぁ-んァ-ン]/u.test(line))return '일본어 글의 표시된 위치에서 낱말과 문장 끝의 마침표(.)를 확인하세요. 자세한 내용은 원문 진단에서 볼 수 있습니다.';
+ }
+ if(code==='E_BOIM_FIELD_NAME_REQUIRED'||/E_BOIM_FIELD_NAME_REQUIRED|(?:여러 공개 관찰 필드는 모두|공개 관찰 식에는) `이름: 식`/u.test(raw)){
+   const advice={
+     ko:'내보임의 각 칸에 이름=값을 쓰세요. 예: (점수=점수) 내보임.',
+     en:'Use name=value for each field, as in (점수=점수) 내보임.',
+     ja:'各項目を 名前=値 の形で書きます。例：(점수=점수) 내보임.'
+   }[lang];
+   if(advice)return advice;
+ }
+ // The original diagnostic and source span remain available to the detail view.
+ const lines=raw.split(/\r?\n/u);
+ const unitNote='수와 단위는 @로 붙여 쓰세요. 더할 때는 길이와 시간처럼 종류가 다른 단위를 섞지 마세요.';
+ const oldNote='옛은 이제 정한 말입니다. 이름에는 다른 낱말을 쓰세요.';
+ const marker=/ \(\d+:\d+\)$/u.test(lines[0])&&/^\s*\^+\s*$/u.test(lines[2]??'');
+ if(lines.length===4&&marker&&lines[3]===oldNote&&lines[0].includes('옛은 마치면 조건 안에서만')){
+   return ({en:'옛 is reserved. Choose another name.',ja:'옛 は予約語です。別の名前を使ってください。'})[args[2]]??oldNote;
+ }
+ if((lines.length===4&&marker||lines.length===2)&&lines.at(-1)===unitNote){
+   const first=lines[0];
+   if(/E_UNIT_FRACTION_GROUP|@ 뒤 단위 또는 자원|E_TYPE_MISMATCH: .*지수/u.test(first)){
+     args[1]=lines.slice(0,-1).join('\n');
+   }
+ }
  const text=displayVersionText(parseAware(...args));
  return args[2]==='ko'&&typeof text==='string'&&text!==args[1]?adjustNameParticles(text):text;
 }function parseAware(t,n,e,z){const hint=learnerHint(t,n,e,z);if(hint!==null)return hint;const lesson=lessonAdvice(t,n,e);if(lesson!==null)return lesson;if(t!=="E_PARSE"&&t!=="E_PROJECT_MODULE_PARSE")return E(t,n,e,z);const i=String(n??"");if(!/^(?:\uD30C\uC2F1 \uC2E4\uD328: |E_|NAME-LINT)/u.test(i)){const o="\uD30C\uC2F1 \uC2E4\uD328: "+i,s=E("E_PARSE",o,e,z);if(s!==w(h("E_PARSE",o)))return s}return E("E_PARSE",n,e,z)}r(parseAware,"easyDiagnostic");function h(t,n){const e=String(n??""),i=e.split(`
-`),o=i.length===3&&/^\s*\^+\s*$/u.test(i[2])?i[0]:e,s=typeof t=="string"&&t?t+": ":"";return s&&o.startsWith(s)?o.slice(s.length):o}r(h,"diagnosticHeadline");export{y as appendDiagnosticPresentation,h as diagnosticHeadline,f as diagnosticPresentation,x as diagnosticSummary,displayEasyDiagnostic as easyDiagnostic,b as loadEasyDiagnostics};
+`),o=i.length>=3&&/ \(\d+:\d+\)$/u.test(i[0])&&/^\s*\^+\s*$/u.test(i[2])?i[0]:e,s=typeof t=="string"&&t?t+": ":"";return s&&o.startsWith(s)?o.slice(s.length):o}r(h,"diagnosticHeadline");export{y as appendDiagnosticPresentation,h as diagnosticHeadline,f as diagnosticPresentation,x as diagnosticSummary,displayEasyDiagnostic as easyDiagnostic,b as loadEasyDiagnostics};
 /* 한국어 안내가 글을 읽고 찾은 칸과 고칠 글을 영어·일본어로 옮긴다. 모르는 꼴이면 null이라 위의 표로 간다(982) */
 function placeAdvice(message,hint){
  if(!u||!/꺼낸 값의 씨를|유일한 수 서명|두 값으로 어떤 셈을|owner가 필요합니다/u.test(message))return null;
@@ -427,7 +484,7 @@ a("정의되지 않은 변수: (\\S+)",t=>["Name not found: `"+t+"`. Check the s
 a("채비 항목은 `(.+?)` 또는 `(.+?)` 형태",(x,y)=>["Inside `채비`, write each line as `"+x+"` or `"+y+"`","`채비` の中は、一つずつ `"+x+"` か `"+y+"` の形で書きます。"]);
 a("`채비 \\{\\}`는 되풀이하거나",()=>["`채비 { … }` cannot be inside a loop or a block that runs at a set time. Put it outside everything else.","`채비 { … }` は、くり返しや、決まった時にする仕事の中には書けません。いちばん外側に書いてください。"]);
 a("`붙박이마련:`는 더 이상",()=>["`붙박이마련:` is no longer used. Prepare names in `채비 { … }.`","`붙박이마련:` は使えなくなりました。名前は `채비 { … }.` で用意してください。"]);
-a("설정에서 마디수 뒤에 쌍점",()=>["Put `:` after `마디수`, as in `마디수: 3.`","`마디수` のあとに `:` を入れてください。例: `마디수: 3.`"]);
+a("설정에서 마디수 뒤에 쌍점",()=>["Put `=` after `마디수`, as in `마디수=3.`","`마디수` のあとに `=` を入れてください。例: `마디수=3.`"]);
 a("(\\S.*?) 안에 `\\(매마디\\)마다`나 `이 될때` 같은 훅",t=>["A block such as `(매마디)마다` or `이 될때` is inside "+t+". Move it outside everything else, or directly into the starting action of the project.",t+" の中に `(매마디)마다` や `이 될때` があります。いちばん外側か、作品の最初の動作のすぐ中に移してください。"]);
 a("`([^`]+)` 안에 `([^`]+)`(?:으)?로 시작하는 일이 있습니다",(x,y)=>["`"+y+"` is inside `"+x+"`. Work that runs at a set time goes outside everything else, or directly into the starting action of the project. "+(/이면$/u.test(x)?"Put the condition inside it instead: `"+y+" { (조건)이면 { … }. }.`":"Write the two side by side."),"`"+x+"` の中に `"+y+"` があります。決まった時にする仕事は、いちばん外側か、作品の最初の動作のすぐ中に書きます。"+(/이면$/u.test(x)?"条件はその中に入れてください: `"+y+" { (조건)이면 { … }. }.`":"二つを並べて書いてください。")]);
 a("한 마디에 함께 참이 된 `이 될때` 둘이 같은 이름을 바꾸려고 합니다: `([^`]+)`\\. 부딪힌 것은 `([^`]+)`(?:과|와) `([^`]+)`",(n,x,y)=>["Two `이 될때` blocks became true in the same step and both tried to change `"+n+"`: `"+x+"` and `"+y+"`. Put the changes to `"+n+"` in a single `될때`.","同じステップで二つの `이 될때` が真になり、どちらも `"+n+"` を変えようとしました: `"+x+"` と `"+y+"`。`"+n+"` を変えるのは一つの `될때` にまとめてください。"]);
@@ -455,7 +512,7 @@ a("처음\\((.+?)\\)이 끝\\((.+?)\\)보다 큰데 간격을",(x,y)=>["The star
 a("범위(?:의)? 간격은 0(?:일|이 될) 수 없습니다",()=>["The step of a range cannot be 0.","範囲の間隔を 0 にすることはできません。"]);
 a("`씩` 앞에는 음수를 적지 않습니다",()=>["Do not write a negative number before `씩`. Put a negative step in the middle, as in `6..(-2)..=0`.","`씩` の前に負の数は書けません。負の間隔は `6..(-2)..=0` のように真ん中に書いてください。"]);
 /* 부르기 */
-a("여기는 이름표를 받지 않습니다",()=>["Labels with `=` cannot be used here. To make a `묶음`, write `:` instead of `=`, as in `(id: 3)`.","ここでは `=` の名札は使えません。`묶음` を作るときは、`=` ではなく `:` を使います。例: `(id: 3)`"]);
+a("여기는 이름표를 받지 않습니다",()=>["Labels with `=` cannot be used here. To make a `묶음`, use `(id:3)` for one field or `(id=3, 값=4)` for two.","ここでは `=` の名札は使えません。`묶음` を作るときは、1項目なら `(id:3)`、2項目なら `(id=3, 값=4)` と書きます"]);
 a("(?:위치형 값꾸러미에는 조사나|이름형 값꾸러미 필드는)",()=>["These values are written in mixed ways. Write them all in order, as in `(1, 2)`, or label them all, as in `(가로: 1, 세로: 2)`.","値の書き方が混ざっています。`(1, 2)` のように順に並べるか、`(가로: 1, 세로: 2)` のように全部に名前を付けてください。"]);
 a("괄호 안 값 사이에 연산자",()=>["Something is missing between the values in the parentheses. Write a sign such as `+`, a comma, or a particle.","丸かっこの中の値と値の間に何かが抜けています。`+` などの記号、コンマ、助詞のどれかを入れてください。"]);
 a("셈씨나 움직씨의 이름을 찾지 못했습니다: '([^']+)'",t=>["No function or action called `"+t+"` was found. Check the spelling.","`"+t+"` という関数や動作は見つかりません。つづりを確かめてください。"]);
@@ -567,12 +624,12 @@ a("단위는 수치에만",()=>["A unit can be put only on a number.","単位を
 a("이미 단위가 있는 값에는",()=>["This value already has a unit, so another one cannot be added.","この値にはすでに単位があるので、もう一つは付けられません。"]);
 a("정확한 단위량과 근삿값은",()=>["An exact value with a unit and an approximate number cannot be calculated together. Make them the same kind first.","単位のある正確な値と近似の数は、そのままでは一緒に計算できません。先に同じ種類にそろえてください。"]);
 /* 보임과 누른 키 */
-a("`보임 \\{\\}` 블록은 제거|공개 관찰 선언은 `\\(필드들\\) 내보임",()=>["`보임 { … }` is no longer used. Write `(이름: 값, …) 내보임.`","`보임 { … }` は使えなくなりました。`(이름: 값, …) 내보임.` と書いてください。"]);
-a("(?:여러 공개 관찰 필드는 모두|공개 관찰 식에는) `이름: 식`",()=>["Give each value you send out a name, as in `(점수: 점수) 내보임.`","外に見せる値には、一つずつ名前を付けてください。例: `(점수: 점수) 내보임.`"]);
+a("`보임 \\{\\}` 블록은 제거|공개 관찰 선언은 `\\(필드들\\) 내보임",()=>["`보임 { … }` is no longer used. Write `(이름=값, …) 내보임.`","`보임 { … }` は使えなくなりました。`(이름=값, …) 내보임.` と書いてください。"]);
+a("(?:여러 공개 관찰 필드는 모두|공개 관찰 식에는) `이름: 식`",()=>["Give each value you send out a name, as in `(점수=점수) 내보임.`","外に見せる値には、一つずつ名前を付けてください。例: `(점수=점수) 내보임.`"]);
 a("눌렸나와 막눌렸나가 읽지 못하는 키 이름입니다: (\"[^\"]*\")",t=>["`눌렸나` and `막눌렸나` cannot read the key `"+t+"`. They read ArrowUp, ArrowDown, ArrowLeft, ArrowRight, w, a, s, d and Space. For other keys, `() 입력키` gives the name of the last key pressed.","`눌렸나` と `막눌렸나` は、キー `"+t+"` を読めません。読めるのは ArrowUp、ArrowDown、ArrowLeft、ArrowRight、w、a、s、d、Space です。ほかのキーは、最後に押したキーの名前を出す `() 입력키` で読んでください。"]);
 a("입력키!를 평가했지만",()=>["`입력키!` was used, but no key is pressed now.","`입력키!` を使いましたが、今は何も押されていません。"]);
 a("그림에 글을 넣을 때는 위치 다음에",()=>["To put text in a picture, write the text after its place. Change a number to text with `((3) 글로)`.","絵に文字を入れるときは、場所のあとに文字列を書きます。数は `((3) 글로)` のように文字列に変えてください。"]);
-a("매김의 `범위:`에는 아직",()=>["`..<` cannot be used in `범위:` yet. Write `..`, as in `범위: 0..40`.","`범위:` では、まだ `..<` を使えません。`범위: 0..40` のように `..` と書いてください。"]);
+a("매김의 `범위:`에는 아직",()=>["`..<` cannot be used in `범위` yet. Write `..`, as in `범위=0..40`.","`범위` では、まだ `..<` を使えません。`범위=0..40` のように `..` と書いてください。"]);
 /* 옛 꼴과 그 밖 */
 a("이전 실행정책 블록은",()=>["This block belongs to an older version and is not used now. If the usual way of running is fine for you, delete it.","このまとまりは古い版のもので、今は使いません。ふつうの動かし方でよければ消してください。"]);
 a("(?:이 정규식 표기는|옛 함수 리터럴은)",()=>["This way of writing belongs to an older version and cannot be used here.","この書き方は古い版のもので、ここでは使えません。"]);
@@ -592,7 +649,7 @@ a("`([^`]+)` 앞의 값은 이름형 값꾸러미가 아닙니다",t=>["The valu
 a("막대에는 열들·단위·이름",()=>["`막대` needs all three: `열들`, `단위` and `이름`.","`막대` には、`열들`・`단위`・`이름` の三つがすべて必要です。"]);
 a("시간선에는 열들·단위",()=>["`시간선` needs both `열들` and `단위`.","`시간선` には、`열들` と `단위` の両方が必要です。"]);
 a("가로와 세로 축이 각각",()=>["Write one `가로` axis and one `세로` axis.","`가로` と `세로` の軸を一つずつ書いてください。"]);
-a("공개 관측 선언이 없거나",()=>["There is no single `(이름: 값, …) 내보임.` for this picture to use. Write exactly one.","この絵が使う `(이름: 값, …) 내보임.` がないか、二つ以上あります。一つだけ書いてください。"]);
+a("공개 관측 선언이 없거나",()=>["There is no single `(이름=값, …) 내보임.` for this picture to use. Write exactly one.","この絵が使う `(이름=값, …) 내보임.` がないか、二つ以上あります。一つだけ書いてください。"]);
 a("보기나 보개짜임이 여러 개",()=>["There is more than one view. Write the one to show first in `보개 시작`.","見せるものが二つ以上あります。初めに見せる一つを `보개 시작` に書いてください。"]);
 a("조건별 구간 검사: 정의역을 덮지",()=>["Some values are not covered by any of the conditions. Add the missing part.","どの条件にも入らない値があります。足りない部分を足してください。"]);
 a("조건별 구간 검사: 값이 같아도",()=>["Two of the conditions overlap. Change them so that each value fits only one.","二つの条件が重なっています。一つの値が一つの条件だけに入るようにしてください。"]);

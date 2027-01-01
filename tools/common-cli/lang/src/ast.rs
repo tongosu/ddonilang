@@ -147,6 +147,9 @@ pub struct OriginMap {
     pub(crate) shadowed_recovery_causes: Vec<Span>,
     pub(crate) authored_advice: Vec<(Span, &'static str, String)>,
     pub(crate) short_promises: std::collections::HashMap<NodeId, ShortPromise>,
+    pub(crate) simultaneous: std::collections::HashSet<NodeId>,
+    pub(crate) promise_old: std::collections::HashMap<NodeId, Vec<Expr>>,
+    pub(crate) promise_answers: std::collections::HashSet<NodeId>,
     pub(crate) lexical_names: Option<crate::name_resolution::NameResolutionFacts>,
     /// 원문에 처음 나오는 없는 씨 이름과 안내. 실행 준비가 거부한다.
     /// 씨를 등록하는 길은 자기 검사를 따로 가진다.
@@ -843,7 +846,7 @@ pub enum Stmt {
         body: Body,
     },
     /// RD-713 source scope. Execution uses the surrounding commit boundary.
-    RequiredBlock { id: NodeId, span: Span, mood: Mood, body: Body, single: bool },
+    RequiredBlock { id: NodeId, span: Span, mood: Mood, body: Body, single: bool, recovery: Option<Body> },
     BeatBlock {
         id: NodeId,
         span: Span,
@@ -1419,6 +1422,18 @@ impl OriginMap {
             }
         }
         false
+    }
+
+    pub fn promise_old(&self, id: NodeId) -> &[Expr] {
+        self.promise_old.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn promise_reads_answer(&self, id: NodeId) -> bool {
+        self.promise_answers.contains(&id)
+    }
+
+    pub fn is_simultaneous(&self, id: NodeId) -> bool {
+        self.simultaneous.contains(&id)
     }
 
     pub fn short_promise(&self, id: NodeId) -> Option<ShortPromise> {

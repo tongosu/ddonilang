@@ -1188,13 +1188,13 @@ fn parse_madi_from_setting_body(body: &str, key: &str) -> Result<Option<u64>, St
     let Some((_, after_key)) = find_setting_key(body, key) else {
         return Ok(None);
     };
-    let Some(after_colon) = after_key.trim_start().strip_prefix(':') else {
+    let Some(after_separator) = after_key.trim_start().strip_prefix([':', '=']) else {
         return Err(format!("E_SETTING_MADI_MISSING_COLON 설정에서 {key} 뒤에 쌍점(:)을 넣으세요. 예: {key}: 3."));
     };
-    let after_colon = after_colon.trim_start();
-    let raw_value = after_colon.split(['.', '}']).next().unwrap_or("");
+    let after_separator = after_separator.trim_start();
+    let raw_value = after_separator.split(['.', '}']).next().unwrap_or("");
     // `2.5`의 점은 문장의 끝이 아니다.
-    let fraction = after_colon[raw_value.len()..].strip_prefix('.')
+    let fraction = after_separator[raw_value.len()..].strip_prefix('.')
         .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit() || ch == '.'));
     let raw_value = raw_value.trim();
     if fraction
@@ -1223,7 +1223,7 @@ fn find_setting_key<'a>(body: &'a str, key: &str) -> Option<(usize, &'a str)> {
             Some(ch) => ch == '.' || ch == '{',
             None => true,
         };
-        if key_boundary && (after_ws.starts_with(':')
+        if key_boundary && (after_ws.starts_with([':', '='])
             || (after_key.len() != after_ws.len() && after_ws.starts_with(|ch: char| ch.is_ascii_digit()))) {
             return Some((key_idx, after_ws));
         }

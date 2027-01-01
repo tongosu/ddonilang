@@ -1,0 +1,22 @@
+{
+  "schema": "ddn.gaji_extraction_plan.v1",
+  "source": {
+    "schema": "ddn.virtual_project_source.v1",
+    "kind": "seamgrim.local_project_tree.v0",
+    "root_path": "뿌리.ddn",
+    "entry_path": "app/main.ddn",
+    "files": [
+      {"path":"뿌리.ddn","role":"root","utf8_text":"(글판=\"v25\", 모듬=차림[(이름=앱,머리=\"app/main.ddn\",원문=\"app/main.ddn\"),(이름=운동,머리=\"lib/운동.ddn\",원문=\"lib/운동.ddn\"),(이름=수치,머리=\"lib/수치.ddn\",원문=\"lib/수치.ddn\")], 시작=(모듈=앱,정의=앱)) 얽음."},
+      {"path":"app/main.ddn","role":"ddn_source","utf8_text":"(운동=운동) 쓰임.\n앱:움직씨 := { 운동.속도 보여주기. }."},
+      {"path":"lib/운동.ddn","role":"ddn_source","utf8_text":"(수치=수치) 쓰임.\n(속도=속도) 드러냄.\n// 드러냄 { 가짜. }\n설명 := \"드러냄 { 문자열가짜. }\".\n속도 := 수치.기본값."},
+      {"path":"lib/수치.ddn","role":"ddn_source","utf8_text":"(기본값=기본값) 드러냄.\n기본값 := 7."}
+    ]
+  },
+  "selected_modules": ["lib/운동.ddn"],
+  "gaji_id": "운동",
+  "version": "1.0.0",
+  "description": "운동 helper",
+  "tags": ["물리", "재사용"],
+  "profile": "내",
+  "origin_project_ref": "project:g2-fixture"
+}

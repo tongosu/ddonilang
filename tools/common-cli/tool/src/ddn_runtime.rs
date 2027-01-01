@@ -867,6 +867,14 @@ impl SavedTupleRestorePlan {
     pub(crate) fn admit_resource(&self, tag: &str, value: &ResourceValue) -> Result<(), String> {
         if self.ordinary_scalar_only {
             if self.plan.admits_read_numbers(tag, value) { return Ok(()); }
+            if matches!(value, ResourceValue::List(_)) {
+                use ddonirang_core::platform::RecordFieldType as R;
+                let kind = self.plan.storage_expected(tag)
+                    .filter(|kind| matches!(kind, R::Applied { name, args } if name == "차림" && args.len() == 1))
+                    .ok_or("E_TUPLE_PERSISTENCE_UNBOUND: 차림의 원문 위치씨가 없습니다")?;
+                return crate::unit_wire::validate_saved_value_type(value, kind)
+                    .map_err(|_| "E_TUPLE_PERSISTENCE_UNBOUND: 차림의 칸과 원문 위치씨가 다릅니다".to_owned());
+            }
             if !matches!(value, ResourceValue::RationalV1(_) | ResourceValue::ExactNumberV1(_)) {
                 return Err("E_TUPLE_PERSISTENCE_UNBOUND: 단일 원문은 나눔수·정확수 값만 복원할 수 있습니다".into());
             }
@@ -1335,6 +1343,7 @@ struct EvalContext<'a> {
     guard_rejected: bool,
     aborted: bool,
     short_promise_abort: Option<Value>,
+    promise_values: std::collections::BTreeMap<NodeId, Value>,
     cancelled_outputs: Vec<std::collections::VecDeque<crate::output_display::CapturedOutput>>,
     current_seed_name: Option<String>,
     // Actual invocation owners, including pure callers hidden by nested calls.
@@ -1392,7 +1401,7 @@ impl LogicalMadiPause {
 
     /// Only the enclosing verified handoff admission may rebuild this owner.
     pub(crate) fn from_verified_handoff(bytes: Vec<u8>, seal: [u8; 32], depth: u64) -> Self {
-        Self(expression_execution::SealedEvaluatorPause { bytes, seal, depth })
+        Self(expression_execution::SealedEvaluatorPause { bytes, seal, depth, live_promises: None })
     }
 }
 

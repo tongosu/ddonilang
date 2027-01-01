@@ -1,4 +1,5 @@
-import { uiMessage } from './display_locale.js';
+import { uiMessage, currentDisplayLocale } from './display_locale.js';
+import { gajiWords } from './gaji_words.mjs';
 import { addGaji, gajiIn, projectFromOneFile, readArtifact, removeGaji, startNames } from './gaji_work.mjs';
 
 // 이 사이트에 함께 둔 가지 목록을 보고 고른다. 넣거나 뺀 결과는 새 작품으로 열고, 보던 작품은 그대로 둔다.
@@ -64,17 +65,18 @@ export function createGajiPicker({ bridge, read, open }) {
       if (!response.ok) throw new Error(say('no.list'));
       return readArtifact(item, await response.text());
     };
-    for (const item of list.gaji) {
+    for (const original of list.gaji) {
+      const item = gajiWords(original, currentDisplayLocale());
       const row = node('details'), head = node('summary'), body = node('div');
       row.dataset.gaji = item.name;
-      row.dataset.words = [item.name, item.does, item.more, ...item.groups, ...item.words.flatMap(word => [word.name, word.means])].join(' ').toLowerCase();
-      head.append(korean(node('strong', item.name)), ' ', korean(node('span', item.does)));
+      row.dataset.words = [item.name, item.does, original.does, original.more, ...item.groups, ...original.words.map(word => word.means), ...item.words.flatMap(word => [word.name, word.means])].join(' ').toLowerCase();
+      head.append(korean(node('strong', item.name)), ' ', node('span', item.does));
       if (item.more && item.more !== item.does) body.append(korean(node('p', item.more)));
-      const words = korean(node('dl'));
+      const words = node('dl');
       for (const word of item.words) {
         const means = node('dd', word.means);
         if (word.line) means.append(node('code', word.line), node('samp', '→ ' + word.answer.join(', ')));
-        words.append(node('dt', word.name), means);
+        words.append(korean(node('dt', word.name)), means);
       }
       const put = node('button', say('add'), { type: 'button', className: 'primary' }), example = node('button', say('example'), { type: 'button' });
       put.dataset.testid = 'gaji-add'; example.dataset.testid = 'gaji-example';

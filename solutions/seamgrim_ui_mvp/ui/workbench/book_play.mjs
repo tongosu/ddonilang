@@ -32,7 +32,7 @@ export function bookSettings(source){
  if(misplacedHeader)return {profile:'v1-core-v25-ja-base-r1',misplacedHeader:true};
  const clean=source.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu,' ');
  const block=(japanese?/(?:^|[^\p{L}\p{N}_])設定\s*\{([^{}]*)\}/u:/(?:^|[^\p{L}\p{N}_])설정\s*\{([^{}]*)\}/u).exec(clean)?.[1]??'';
- const count=(japanese?/(?:^|[^\p{L}\p{N}_])ステップ数\s*:\s*(\d+)/u:/(?:^|[^\p{L}\p{N}_])마디수\s*:\s*(\d+)/u).exec(block)?.[1];
+ const count=(japanese?/(?:^|[^\p{L}\p{N}_])ステップ数\s*[:=]\s*(\d+)/u:/(?:^|[^\p{L}\p{N}_])마디수\s*[:=]\s*(\d+)/u).exec(block)?.[1];
  return {count:count===undefined?undefined:Number(count),profile:japanese?'v1-core-v25-ja-base-r1':'v1-core-v25'};
 }
 // 엔진이 준 까닭과 자리를 보인다. 까닭이 없는 실패만 word.error로 둔다. files는 여러 파일 쪽의 파일들이다.
@@ -77,7 +77,19 @@ export async function showError(view,error,source,word,live,files){
  const told=document.createElement('span');told.style.whiteSpace='pre-wrap';
  told.textContent=text.replace(/^파싱 실패: /u,'').replace(/ \(FATAL:[^()]*(?:\([^()]*\))?\)$/u,'');
  view.replaceChildren(told);
- if(!span||typeof whole!=='string')return;
+ if(typeof whole!=='string')return;
+ if(!span){
+   // A runtime promise failure carries the clause, but may not carry a byte span.
+   const clause=/^E_ROOT_PROGRAM_ABORTED: 물림: (마치면 [^\r\n]+)$/u.exec(own)?.[1];
+   if(!clause)return;
+   const lines=whole.split(/\r?\n/u);
+   const matches=lines.flatMap((line,i)=>line.trim()===clause?[i]:[]);
+   if(matches.length!==1)return;
+   const number=matches[0]+1;
+   const label=lang==='ko'?number+'줄':lang==='ja'?number+'行':'line '+number;
+   view.append('\n\n'+label+'\n'+lines[number-1]);
+   return;
+ }
  // 자리는 UTF-8 바이트로 온다.
  const bytes=new TextEncoder().encode(whole),read=(a,b)=>new TextDecoder().decode(bytes.slice(a,b));
  if(span.end>bytes.length)return;
@@ -245,6 +257,14 @@ export function playPage(page,host,word,logical=false,project=null){
        if(ended||atLimit){
          if(queue.length&&!notice)notice=word.pendingInput;
          if(ended)notice=[word.workEnded,notice].filter(Boolean).join('\n');
+         else if(atLimit){
+           const lang=document.documentElement.lang;
+           const limit=lang==='en'?'Reached the '+(count??128)+'-step limit.'
+             :lang==='ja'?(count??128)+'ステップの上限に達しました。'
+             :'정한 '+(count??128)+'마디가 끝났어요.';
+           notice=[limit,notice].filter(Boolean).join('\n');
+         }
+         for(const button of pad.children)button.disabled=true;
        }
        show();
        if(ended||atLimit){
@@ -263,6 +283,7 @@ export function playPage(page,host,word,logical=false,project=null){
    replayButton.disabled=false;
    currentSeed=seed;
    fresh.hidden=true;log.open=false;
+   for(const button of pad.children)button.disabled=false;
    starting=!logical;view.focus({preventScroll:true});run.disabled=true;output=notice=view.textContent=history.textContent='';
    showCancelledOutput(view,null);
    showWorldNames(names,'');
@@ -303,7 +324,16 @@ export function playPage(page,host,word,logical=false,project=null){
        if(earlyKeys.length>24){earlyKeys.length=24;warn(word.queueFull)}
      }
      const first=step('');await first;
-     if(current===epoch&&active&&matchMedia('(max-width: 600px)').matches){host.scrollIntoView({block:'start',behavior:'instant'});}
+     if(current===epoch&&active&&document.activeElement===view){
+       const box=view.getBoundingClientRect(),top=window.visualViewport?.offsetTop??0;
+       const bottom=top+(window.visualViewport?.height??innerHeight);
+       const controls=pad.getBoundingClientRect();
+       const start=Math.min(box.top,controls.top);
+       const reserve=compact.matches?Math.min(120,(bottom-top)/6):0;
+       const end=Math.max(box.bottom,controls.bottom)+reserve;
+       const delta=start<top?start-top-8:end>bottom?Math.min(end-bottom+8,Math.max(0,start-top-8)):0;
+       if(delta)window.scrollBy({top:delta,behavior:'instant'});
+     }
    }catch(error){if(current===epoch){close();const now=epoch;await showError(view,error,page.글,word,()=>now===epoch,project?.files)}}
    finally{pending?.stop();run.disabled=false}
  };
@@ -351,5 +381,14 @@ export function playPage(page,host,word,logical=false,project=null){
    en:'The notebook keeps the code, not your progress. Reopening starts the game over.',
    ja:'ノートにはコードだけが残ります。開き直すと最初から始まります。'
  })[document.documentElement.lang]??'공책에는 글만 남아요. 다시 열면 처음부터 놀아요.';
+ pad.className='book-pad';
  host.append(savedNote,run,view,names,pad,log);
+ const compact=matchMedia('(max-width:600px)');
+ const placePad=()=>{
+   if(compact.matches)view.before(pad);
+   else names.after(pad);
+ };
+ placePad();
+ compact.addEventListener('change',placePad);
+ window.addEventListener('pagehide',()=>compact.removeEventListener('change',placePad),{once:true});
 }

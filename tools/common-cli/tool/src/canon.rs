@@ -791,7 +791,7 @@ fn canonicalize_with_fallback_mode(
         if ddonirang_lang::has_legacy_boim_surface(&prepared) {
             return Err(CanonError::new(
                 "E_BOIM_LEGACY_REMOVED",
-                "`보임 {}` 블록은 제거되었습니다. `(<이름>: <식>, ...) 내보임.`을 사용하세요",
+                "`보임 {}` 블록은 제거되었습니다. `(<이름>=<식>, ...) 내보임.`을 사용하세요",
             ));
         }
         let shared_assignment = ddonirang_lang::has_right_assignment_arrow(&prepared)

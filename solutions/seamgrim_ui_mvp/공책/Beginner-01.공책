@@ -1,0 +1,54 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 1 - How far did the ball roll?",
+  "쪽들": [
+    {
+      "이름": "Make a prediction",
+      "글": "## How far did the ball roll?\n\nA ball rolls 3 squares, then 4 more. How many squares has it rolled altogether? Write down your guess before you run the program.\n\nYou do not need a Korean keyboard. Use › to open the next page, then select **Run** below the code. Compare the result with your guess.\n\nWould you like to type the program yourself? In a new notebook, open **Contents** and choose **New page**, then **Ddonilang**. Copy the four lines from page 2 into the empty editor, one line at a time. Keep the period at the end of each line. Then select **Run**.\n\nThe program is written in Korean. Here are the four words you will see. The syllables in parentheses show roughly how to say them.\n\n- `첫거리` (cheot-geo-ri) means first distance.\n- `둘째거리` (dul-jjae-geo-ri) means second distance.\n- `전체` (jeon-che) means total.\n- `보여주기` (bo-yeo-ju-gi) means show the value.",
+      "글쪽": true
+    },
+    {
+      "이름": "Run the example",
+      "글": "첫거리 := 3.\n둘째거리 := 4.\n전체 := 첫거리 + 둘째거리.\n전체 보여주기.\n",
+      "설명": "Select **Run** below the code. Did the number match your prediction?",
+      "글쪽": false
+    },
+    {
+      "이름": "How it works",
+      "글": "## How the four lines work\n\nThe first line, `첫거리 := 3.`, creates the name `첫거리` and gives it its first value, 3. Whenever you create a name, use `:=`. (Chapter 3 shows how to change a value later.) The second line, `둘째거리 := 4.`, works the same way.\n\nThe third line, `전체 := 첫거리 + 둘째거리.`, adds the two distances and stores the result under the name `전체`. The last line, `전체 보여주기.`, shows that value on the screen.\n\nThe answer is 7. This program does all its work in a single step. In Chapter 3 you will meet programs that run for several steps, and you will learn how to replay them.\n\n### If the program does not run\n\n- End each statement with a period. Here, each line is one statement. If you forget the first period, the program may tell you that a period is missing.\n- Use `:=` to create a name. If you write `첫거리 = 3.`, the program asks you to use `:=` instead of `=`.\n- Write each name as one word, and start it with a letter. Neither `첫 거리` (with a space) nor `1거리` (starting with a digit) works.\n- Spell a name the same way every time. If you use `둘째거리` before it has a value, the program asks you to give it a value first or to check the spelling.",
+      "글쪽": true
+    },
+    {
+      "이름": "Change one number",
+      "글": "## What if the second stretch is longer?\n\nOn page 2, change the 4 in `둘째거리 := 4.` to 5, and nothing else. What do you expect the total to be? Do you also need to change `전체 := 첫거리 + 둘째거리.`?\n\nSelect **Contents** at the top and open page 2. Make the change, leave the addition line alone and select **Run**. To keep your change, select **Save page**. Come back to page 4 through **Contents**, then use › to compare your code with the next page.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check your change",
+      "글": "첫거리 := 3.\n둘째거리 := 5.\n전체 := 첫거리 + 둘째거리.\n전체 보여주기.\n",
+      "설명": "Run this version. What changed since your first run?",
+      "글쪽": false
+    },
+    {
+      "이름": "Try one more change",
+      "글": "## Change the first distance\n\nOpen page 2 from **Contents**. If the second distance is still 5, put it back to 4. Now change the first distance to 6. Check that the two distances are 6 and 4, then select **Run**.\n\nSelect **Save page** if you want to keep the change. Use **Contents** to come back to page 6.",
+      "글쪽": true
+    },
+    {
+      "이름": "Your turn",
+      "글": "## A third stretch\n\nThe ball rolls 2 more squares. Go back to the first two distances, 3 and 4. Give the third distance its own name, `셋째거리` (set-jjae-geo-ri), and include it in the total.\n\nOpen **Contents**, scroll to the bottom and choose **New page**, then **Ddonilang**. Copy the first two lines of the original example. (If you saved a change, use 3 and 4 again.) Add a third line, `셋째거리 := 2.`\n\nNow write the line that adds the distances. You can copy the original addition line and paste `+ 셋째거리` just before the period. Check that all three names are there. Finish with `전체 보여주기.`\n\nSelect **Run**, then **Save page**. Open page 7 from **Contents** and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "One possible solution",
+      "글": "첫거리 := 3.\n둘째거리 := 4.\n셋째거리 := 2.\n전체 := 첫거리 + 둘째거리 + 셋째거리.\n전체 보여주기.\n",
+      "설명": "Compare this program with yours. You can use different names or put the lines in a different order as long as every name has a value before you use it.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## What changed?\n\nWrite down which names got new values and which kept their original values. Then check the answers below.\n\n### Answers and reasons\n\n- With 3 and 5, the total is **8**. The second distance grew by 1, so the total grew by 1. The addition line uses the names, not the numbers, so it works with the new values just as it is.\n- With 6 and 4, the total is **10**.\n- With a third stretch of 2, the total is **9**. If you create `셋째거리` but leave it out of `전체 := 첫거리 + 둘째거리 + 셋째거리.`, the total stays at **7**.\n\nSo far every number has been a whole number. In the next chapter you will work with numbers that fall between whole numbers.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 2 of the English beginner course.",
+      "글쪽": true
+    }
+  ]
+}

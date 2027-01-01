@@ -896,6 +896,9 @@ impl DdnRunner {
         use crate::logical_input_tape::{MadiPacket, MadiPacketKind};
         let pause = self.ordinary_pending_pause.as_ref().filter(|_| self.ordinary_pause_parent == Some(parent))
             .ok_or_else(|| "E_WORK_SLICE_RESUME_STATE: 넘길 일시정지 마디와 확정 상태가 다릅니다".to_string())?;
+        if pause.live_promises.is_some() {
+            return Err("E_WORK_SLICE_ARCHIVE_PACKET: 옛값을 쓰는 몸이 끝난 뒤 보관하세요.".into());
+        }
         let packet = MadiPacket::encode_parts(MadiPacketKind::Ordinary, &parent, &input, pause.depth,
             &pause.seal, &instance, &pause.bytes)
             .map_err(|reason| format!("E_WORK_SLICE_ARCHIVE_PACKET: {reason}"))?;
@@ -920,6 +923,7 @@ impl DdnRunner {
         }
         self.ordinary_pending_pause = Some(SealedEvaluatorPause {
             bytes: decoded.capsule, seal: decoded.capsule_hash, depth: decoded.depth,
+            live_promises: None,
         });
         self.ordinary_pause_parent = Some(parent);
         self.ordinary_slice_budget = None;

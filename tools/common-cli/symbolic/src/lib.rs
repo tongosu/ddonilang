@@ -431,14 +431,20 @@ pub fn expand(input: &str) -> Result<String, String> {
 }
 
 pub fn factor(input: &str) -> Result<String, String> {
+    factor_with_status(input).map(|(text, _)| text)
+}
+
+/// Whether the polynomial matched a supported factorization rule.
+/// A normal form alone is not a proof that it cannot be factored.
+pub fn factor_with_status(input: &str) -> Result<(String, bool), String> {
     let poly = parse_polynomial(input)?;
     if poly.is_zero() {
-        return Ok("0".to_string());
+        return Ok(("0".to_string(), true));
     }
     if let Some(text) = factor_difference_of_squares(&poly) {
-        return Ok(text);
+        return Ok((text, true));
     }
-    Ok(poly.to_canonical())
+    Ok((poly.to_canonical(), false))
 }
 
 pub fn diff(input: &str, var: &str) -> Result<String, String> {

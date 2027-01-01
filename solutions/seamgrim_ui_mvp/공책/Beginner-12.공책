@@ -1,0 +1,92 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 12 - Count and collect",
+  "쪽들": [
+    {
+      "이름": "Three days of stars",
+      "글": "## Three days of stars\n\nYou collect one star on day one, two on day two and three on day three. How many stars do you have after each day? Write down the running totals.\n\n`모은별` (mo-eun-byeol) means stars collected. `에 대해` (e dae-hae) means for each value in the range. Use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check three days",
+      "글": "모은별 := 0.\n(날) 1..=3에 대해 {\n    모은별 <- 모은별 + 날.\n    모은별 보여주기.\n}.\n",
+      "글쪽": false,
+      "설명": "Compare the running totals with your prediction."
+    },
+    {
+      "이름": "Count one day at a time",
+      "글": "## Count one day at a time\n\n`(날) 1..=3에 대해 {` repeats the block for days 1, 2 and 3. A block that repeats like this is called a loop. `날` (nal) means day, and on each pass it holds the current number. The running totals are **1, 3, 6**.\n\n### Where the range ends\n\n`1..=3` includes the 3. Both `1..3` and `1..<3` stop at 2. That is not how the slider in Chapter 10 worked: there, `1..10` included 10. In a loop, write `..=` when you want the last number included.\n\n### Names inside the block\n\nUse `<-` to carry the total forward. To see why, change it to `:=` on line 3 and add `모은별 보여주기.` after `}.`. Now the program shows 1, 2, 3 and then 0. Why? A new name inside the block hides the original total. Put `<-` back, check the final number and take out the extra line.\n\nUse `날` only inside the braces. After the closing brace, that name is gone.",
+      "글쪽": true
+    },
+    {
+      "이름": "Count to one hundred",
+      "글": "## Count to one hundred\n\nOn line 2, change the 3 to 100. Then move line 4, `모은별 보여주기.`, to a new line below `}.`. How many lines of output would you get if you left it inside the block? Predict the final total.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the total",
+      "글": "모은별 := 0.\n(날) 1..=100에 대해 {\n    모은별 <- 모은별 + 날.\n}.\n모은별 보여주기.\n",
+      "글쪽": false,
+      "설명": "Only the last total should appear. How could you check it without adding a hundred numbers one at a time?"
+    },
+    {
+      "이름": "Keep the daily counts",
+      "글": "## Keep the daily counts\n\nThis time you collect twice the day number each day: 2, 4, 6 and so on. Write the five daily counts on paper. The program on the next page stores them in a list and finds the sum.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the list",
+      "글": "별들:(바른수)차림 := 차림[].\n(날) 1..=5에 대해 {\n    별들 <- (별들, 날 * 2) 추가.\n}.\n별들 보여주기.\n((별들) 합계) 보여주기.\n",
+      "글쪽": false,
+      "설명": "The first line is the list. The second is the sum. `별들` (byeol-deul) means stars. `추가` (chu-ga) means append."
+    },
+    {
+      "이름": "Start with an empty list",
+      "글": "## Start with an empty list\n\n`별들:(바른수)차림 := 차림[].` creates a list with nothing in it. You have to say what the list will hold. Here `:(바른수)차림` means a list of integers.\n\n`별들 <- (별들, 날 * 2) 추가.` appends twice the day number and stores the new list under the same name. After five passes the list holds **2, 4, 6, 8, 10**. The sum is **30**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Read positions in order",
+      "글": "## Read positions in order\n\nGo back to the scores 4, 6 and 5 from Chapter 11. This time, read each entry by its index inside a loop. Rounds are numbered from 1, but indexes start at 0. How can you turn a round number into the right index?",
+      "글쪽": true
+    },
+    {
+      "이름": "Compare the graph and table",
+      "글": "점수들 := 차림[4, 6, 5].\n(판) 1..=3에 대해 {\n    (판=판, 점수=점수들[판 - 1]) 내보임.\n}.\n",
+      "글쪽": false,
+      "설명": "The graph appears first because there are two columns. Open the table below it."
+    },
+    {
+      "이름": "Match each round to its score",
+      "글": "## Match each round to its score\n\nThe loop counts rounds 1, 2 and 3. Its counter is named 판 (pan), which means round. Each pass records one row with two columns, separated by a comma. The score for round 1 is at position 0, so the program uses `점수들[판 - 1]`.\n\nThe rows are **1 and 4, 2 and 6, 3 and 5**. With `[판]`, the program would try to read an entry that does not exist in round 3.\n\nThere are two ways to write the end of a range. Use `..=` to include the last number and `..<` to leave it out.",
+      "글쪽": true
+    },
+    {
+      "이름": "Find the mean",
+      "글": "## Find the mean\n\nThe three scores are 4, 6 and 5. Suppose you had earned the same total with an equal score in every round. What would each score be? To find out, draw 15 stars and divide them equally into three rows.\n\n`평균` (pyeong-gyun) means mean. To find a mean, add all the values and divide by how many there are. In a program it goes in the same place as the sum operation.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the mean",
+      "글": "점수들 := 차림[4, 6, 5].\n((점수들) 합계) 보여주기.\n((점수들) 평균) 보여주기.\n",
+      "글쪽": false,
+      "설명": "Compare the total and the mean with your drawing. The screen shows 15 and 5. Divide the total by the three scores to get the mean."
+    },
+    {
+      "이름": "Ten days of stars",
+      "글": "## Ten days of stars\n\nYou collect three times the day number each day for ten days. Store the daily counts in a list. Show the last count and then the total.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 14 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check ten days",
+      "글": "별들:(바른수)차림 := 차림[].\n(날) 1..=10에 대해 {\n    별들 <- (별들, 날 * 3) 추가.\n}.\n별들[9] 보여주기.\n((별들) 합계) 보여주기.\n",
+      "글쪽": false,
+      "설명": "Check the index of the last day before comparing the results."
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWrite down the values that `1..=5` counts through, and the values that `0..<5` counts through.\n\n### Answers and reasons\n\nThe first range counts **1, 2, 3, 4, 5** and the second counts **0, 1, 2, 3, 4**. Each has five values.\n\nThe sum from 1 through 100 is **5050**. Here is a quick way to check it. Pair 1 with 100, 2 with 99 and so on. That makes 50 pairs, and each pair adds up to 101. If you had left the display line inside the loop, you would have got 100 lines.\n\nThe mean is **5**, because 15 divided by 3 is 5. The list 4, 5, 6 also has a mean of 5. Ten days give **30, 165**. The tenth day is at index 9.\n\nLoops can also count by twos or stop early. The manual covers those topics, and you can skip them for now. In the next chapter you will compare your score with a target.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 13 of the English beginner course.",
+      "글쪽": true
+    }
+  ]
+}

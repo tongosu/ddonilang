@@ -65,6 +65,48 @@ use super::{
 };
 
 /// The body that a name first written in a branch or loop belongs to.
+fn simultaneous_cell(expr: &Expr) -> Result<(&Expr, &Expr), EvalError> {
+    match &expr.kind {
+        ExprKind::SelectionPlace { target, index } => return Ok((target, index)),
+        ExprKind::MultiAxisSelection(selection) => {
+            if let [ddonirang_lang::ast::TensorAxisSelector::Index(index)] = selection.selectors.as_slice() {
+                return Ok((&selection.target, index));
+            }
+        }
+        _ => {}
+    }
+    Err(EvalError::from("한꺼번에는 차림의 한 칸을 지정하세요.".to_owned()))
+}
+
+fn check_simultaneous_index(expr: &Expr, item: &str) -> Result<(), EvalError> {
+    match &expr.kind {
+        ExprKind::Literal(_) => Ok(()),
+        ExprKind::Var(name) if name == item => Ok(()),
+        ExprKind::Infix { left, right, .. } => {
+            check_simultaneous_index(left, item)?;
+            check_simultaneous_index(right, item)
+        }
+        _ => Err(EvalError::from("한꺼번에의 칸 번호는 차례 번호와 수로 먼저 정하세요.".to_owned())),
+    }
+}
+
+fn check_simultaneous_value(expr: &Expr) -> Result<(), EvalError> {
+    match &expr.kind {
+        ExprKind::Var(_) | ExprKind::Literal(_) => Ok(()),
+        ExprKind::Infix { left, right, .. } => {
+            check_simultaneous_value(left)?;
+            check_simultaneous_value(right)
+        }
+        ExprKind::FieldAccess { target, .. } => check_simultaneous_value(target),
+        ExprKind::MultiAxisSelection(_) | ExprKind::SelectionPlace { .. } => {
+            let (base, index) = simultaneous_cell(expr)?;
+            check_simultaneous_value(base)?;
+            check_simultaneous_value(index)
+        }
+        _ => Err(EvalError::from("한꺼번에 안의 추첨과 부름은 아직 정하지 않았습니다.".to_owned())),
+    }
+}
+
 enum BranchNameOwner { Root, Body(usize) }
 
 struct SeedInvocationScope {
@@ -355,6 +397,7 @@ struct BodyCursor<'body> {
     statements: &'body [Stmt],
     position: StatementPosition,
     change_depth: Option<(usize, usize)>,
+    old_values: std::collections::BTreeMap<NodeId, Value>,
 }
 
 impl<'body> BodyCursor<'body> {
@@ -377,7 +420,17 @@ impl<'body> BodyCursor<'body> {
         if source.owner() != position.owner || next_statement > statements.len() {
             return None;
         }
-        Some(Self { statements, position, change_depth: None })
+        Some(Self { statements, position, change_depth: None, old_values: Default::default() })
+    }
+
+    // Binding a source position reconstructs statements, not entry-time
+    // values. Carry the live contract through re-addressing of this frame.
+    fn rebind(&mut self, mut cursor: Self) {
+        debug_assert_eq!(self.position.owner, cursor.position.owner);
+        debug_assert_eq!(self.position.next_statement, cursor.position.next_statement);
+        cursor.change_depth = self.change_depth.take();
+        cursor.old_values = std::mem::take(&mut self.old_values);
+        *self = cursor;
     }
 
     fn next(&mut self) -> Option<&'body Stmt> {
@@ -421,6 +474,18 @@ pub(super) struct PreparedAssignment<'stmt> {
 std::thread_local! {
     pub(super) static LOCAL_APPEND_COMMITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
     pub(super) static LOCAL_CELL_COMMITS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
+}
+
+std::thread_local! {
+    static REQUIRED_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct RequiredDepth;
+
+impl Drop for RequiredDepth {
+    fn drop(&mut self) {
+        REQUIRED_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
 }
 
 enum IndexedWritePhase<'stmt> {
@@ -929,6 +994,7 @@ pub(super) struct ReboundBodyCursors<'body> {
     returns: Vec<ReboundBranch<'body>>,
     scheduled: Option<ReboundLoop<'body>>,
     requires_live_body: bool,
+    awaiting_unresolved: bool,
     pending_request: Option<ReboundBodyRequest<'body>>,
     rollback_branches: Vec<bool>,
     rollback_scheduled: bool,
@@ -956,7 +1022,25 @@ impl<T> BodyRollbackFrames<T> {
     }
 }
 
+// Only held by the VM that paused, never encoded as a saved position.
+pub(super) struct LivePromises {
+    frames: Vec<(StatementPosition, std::collections::BTreeMap<NodeId, Value>)>,
+}
+
 impl<'body> ReboundBodyCursors<'body> {
+    pub(super) fn restore_live_promises(&mut self, saved: &LivePromises) -> Option<()> {
+        if self.awaiting_unresolved || saved.frames.len() != self.returns.len() + 1 {
+            return None;
+        }
+        for (cursor, (position, values)) in std::iter::once(&mut self.next)
+            .chain(self.returns.iter_mut().map(|branch| &mut branch.cursor)).zip(&saved.frames) {
+            if cursor.position != *position { return None; }
+            cursor.old_values = values.clone();
+        }
+        self.requires_live_body = false;
+        Some(())
+    }
+
     pub(super) fn can_rebuild<T>(&self, frames: Option<&BodyRollbackFrames<T>>) -> bool {
         let pending = frames.and_then(|frames| frames.pending.as_ref());
         let assignment = frames.and_then(|frames| frames.assignment.as_ref());
@@ -1158,6 +1242,7 @@ impl BodyControlPosition {
             }).collect::<Option<_>>()?,
             scheduled,
             requires_live_body: (self.awaiting_operand && pending_request.is_none()) || self.has_contract,
+            awaiting_unresolved: self.awaiting_operand && pending_request.is_none(),
             pending_request,
             rollback_branches: self.rollback_branches.clone(),
             rollback_scheduled: self.rollback_scheduled,
@@ -1185,6 +1270,18 @@ impl<'body> BodyJobs<'body> {
         Self { remaining, branches: Vec::new(), pending: None, next_iteration: None }
     }
 
+    pub(super) fn live_promises(&self) -> Option<LivePromises> {
+        if self.branches.iter().any(|branch| branch.contract.is_some())
+            || (self.remaining.old_values.is_empty()
+                && self.branches.iter().all(|branch| branch.remaining.old_values.is_empty())) {
+            return None;
+        }
+        let frames = std::iter::once(&self.remaining)
+            .chain(self.branches.iter().map(|branch| &branch.remaining))
+            .map(|cursor| (cursor.position, cursor.old_values.clone())).collect();
+        Some(LivePromises { frames })
+    }
+
     pub(super) fn control_position(&self) -> BodyControlPosition {
         BodyControlPosition {
             next: self.remaining.position,
@@ -1199,7 +1296,10 @@ impl<'body> BodyJobs<'body> {
             scheduled: self.next_iteration.as_ref().map(PendingIteration::position),
             awaiting_operand: self.pending.is_some(),
             pending_request: self.pending.as_ref().and_then(PendingBodyWork::checkpoint).map(|capture| capture.position),
-            has_contract: self.branches.iter().any(|branch| branch.contract.is_some()),
+            // A source position alone cannot rebuild an open promise.
+            has_contract: !self.remaining.old_values.is_empty()
+                || self.branches.iter().any(|branch| branch.contract.is_some()
+                    || !branch.remaining.old_values.is_empty()),
             rollback_branches: self.branches.iter().map(|branch| branch.snapshot.is_some()).collect(),
             rollback_scheduled: self.next_iteration.as_ref().and_then(PendingIteration::snapshot).is_some(),
         }
@@ -1236,9 +1336,9 @@ impl<'body> BodyJobs<'body> {
 
     pub(super) fn replace_cursors(&mut self, cursors: ReboundBodyCursors<'body>) {
         debug_assert_eq!(self.branches.len(), cursors.returns.len());
-        self.remaining = cursors.next;
+        self.remaining.rebind(cursors.next);
         for (branch, rebound) in self.branches.iter_mut().zip(cursors.returns) {
-            branch.remaining = rebound.cursor;
+            branch.remaining.rebind(rebound.cursor);
             branch.has_scope = rebound.has_scope;
             let unwind = rebound.unwind.expect("admitted branch unwind");
             branch.previous_try_value = unwind.previous_try_value;
@@ -1339,7 +1439,10 @@ impl<'body> ValueBodyJobs<'body> {
             scheduled: self.next_iteration.as_ref().map(PendingIteration::position),
             awaiting_operand: false,
             pending_request: None,
-            has_contract: self.branches.iter().any(|branch| branch.contract.is_some()),
+            // A source position alone cannot rebuild an open promise.
+            has_contract: !self.remaining.old_values.is_empty()
+                || self.branches.iter().any(|branch| branch.contract.is_some()
+                    || !branch.remaining.old_values.is_empty()),
             rollback_branches: self.branches.iter().map(|branch| branch.snapshot.is_some()).collect(),
             rollback_scheduled: self.next_iteration.as_ref().and_then(PendingIteration::snapshot).is_some(),
         };
@@ -1351,9 +1454,9 @@ impl<'body> ValueBodyJobs<'body> {
     ) {
         debug_assert_eq!(self.branches.len(), cursors.returns.len());
         self.last_source = cursors.value_last_source.map(|expr| expr.id);
-        self.remaining = cursors.next;
+        self.remaining.rebind(cursors.next);
         for (branch, rebound) in self.branches.iter_mut().zip(cursors.returns) {
-            branch.remaining = rebound.cursor;
+            branch.remaining.rebind(rebound.cursor);
             branch.has_scope = rebound.has_scope;
             let unwind = rebound.unwind.expect("admitted value branch unwind");
             debug_assert!(unwind.pattern.is_none());
@@ -2497,6 +2600,30 @@ impl<'a> EvalContext<'a> {
         self.run_statement_body(locals, BodyJobs::new(body))
     }
 
+    fn eval_required_group(
+        &mut self, locals: &mut ValueBindings, body: &Body, recovery: Option<&Body>,
+    ) -> Result<FlowControl, EvalError> {
+        let _depth = REQUIRED_DEPTH.with(|depth| {
+            if depth.get() >= 3 {
+                return Err(EvalError::from("꼭 묶음은 한 번에 세 겹까지 실행할 수 있습니다. 안쪽 묶음을 나누세요.".to_owned()));
+            }
+            depth.set(depth.get() + 1);
+            Ok(RequiredDepth)
+        })?;
+        let before = Box::new(self.capture_frame_snapshot(locals));
+        let result = self.eval_body(locals, body);
+        if result.is_ok() && !self.aborted { return result; }
+        self.restore_frame_snapshot(locals, &before);
+        let rejected = matches!(&result, Err(EvalError::RequiredCallRejected { .. }))
+            || (self.aborted && self.short_promise_abort.is_some());
+        if let Some(recovery) = recovery.filter(|_| rejected) {
+            self.short_promise_abort = None;
+            self.aborted = false;
+            return self.eval_body(locals, recovery);
+        }
+        result
+    }
+
     // Trial: short promises belong to the whole body, not to individual writes.
     fn check_short_promises(
         &mut self, locals: &mut ValueBindings, statements: &[Stmt],
@@ -2524,6 +2651,18 @@ impl<'a> EvalContext<'a> {
                     }
                     Some(value)
                 } else { None };
+                let answer_message = if origin.promise_reads_answer(*id) {
+                    let answer = locals.get("답").ok_or_else(|| {
+                        EvalError::from("마치면에서 확인할 답이 없습니다.".to_owned())
+                    })?;
+                    let promise = origin.source.get(span.start..span.end)
+                        .ok_or_else(|| EvalError::from("물린 약속의 원문 위치를 찾을 수 없습니다".to_owned()))?;
+                    Some(format!("{} 답은 {}입니다. 약속은 {}", message,
+                        super::value_bridge::value_to_display_text(answer), promise.trim()))
+                } else {
+                    None
+                };
+                let message = answer_message.as_deref().unwrap_or(message);
                 let message = if matches!(mode, ddonirang_lang::ContractMode::Alert) {
                     let owner = self.current_seed_name.as_deref();
                     let line = self.source_span_from_span(span).map(|source| source.start_line);
@@ -2540,6 +2679,7 @@ impl<'a> EvalContext<'a> {
                 if self.aborted {
                     self.short_promise_abort = Some(match reason {
                         Some(value) => value,
+                        None if answer_message.is_some() => Value::String(answer_message.unwrap()),
                         None => Value::String(origin.source.get(span.start..span.end)
                             .ok_or_else(|| EvalError::from("물린 약속의 원문 위치를 찾을 수 없습니다".to_owned()))?.to_owned()),
                     });
@@ -2551,10 +2691,40 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
-    fn finish_short_promises(&mut self, locals: &mut ValueBindings, statements: &[Stmt]) -> Result<(), EvalError> {
+    fn finish_short_promises(
+        &mut self, locals: &mut ValueBindings, cursor: &mut BodyCursor<'_>, answer: Option<&Value>,
+    ) -> Result<(), EvalError> {
+        let statements = cursor.statements;
         use ddonirang_lang::ShortPromise;
         if matches!(statements.first(), Some(Stmt::Contract { .. })) {
-            self.check_short_promises(locals, statements, ShortPromise::After)?;
+            let origin = &self.program.program.origin;
+            let reads_answer = statements.iter().take_while(|stmt| origin.short_promise(stmt.id()).is_some())
+                .any(|stmt| origin.promise_reads_answer(stmt.id()));
+            if reads_answer {
+                if locals.contains_key("답") || self.resources.contains_key("답") {
+                    return Err("마치면의 답과 이미 있는 이름 답이 겹칩니다.".to_string().into());
+                }
+                // An explicit return takes precedence. A named assignment already
+                // lives in the result place of this invocation, including recursion.
+                let result = self.result_place_frames.last().filter(|frame| {
+                    self.current_seed_name.as_deref() == Some(frame.canonical_name.as_str())
+                        && self.active_callable_name.as_deref() == Some(frame.canonical_name.as_str())
+                });
+                let value = answer.or_else(|| result.and_then(|frame| frame.place.value()))
+                    .ok_or_else(|| match result {
+                        Some(frame) => EvalError::from(format!(
+                            "E_RESULTPLACE_UNASSIGNED: '{}'의 마치면에서 답을 읽으려면 먼저 결과 이름에 값을 담으세요.",
+                            frame.canonical_name
+                        )),
+                        None => EvalError::from("답을 돌려주는 셈씨의 마치면에서만 답을 읽으세요.".to_owned()),
+                    })?;
+                locals.insert("답".to_owned(), value.clone());
+            }
+            let previous = std::mem::replace(&mut self.promise_values, std::mem::take(&mut cursor.old_values));
+            let checked = self.check_short_promises(locals, statements, ShortPromise::After);
+            self.promise_values = previous;
+            if reads_answer { locals.discard("답"); }
+            checked?;
             if !self.aborted {
                 self.check_short_promises(locals, statements, ShortPromise::Invariant)?;
             }
@@ -2583,8 +2753,6 @@ impl<'a> EvalContext<'a> {
             Ok(step @ (BodyStep::Paused | BodyStep::Expression(..) | BodyStep::Statement(_))) => step,
             done => {
                 let mut done = done;
-                let owner = jobs.branches.first().map_or(&jobs.remaining, |branch| &branch.remaining);
-                let statements = owner.statements;
                 // A nested return leaves each scope before the owning body checks its promises.
                 for mut branch in jobs.branches.drain(..).rev() {
                     if let Err(error) = self.close_short_changes(locals, &mut jobs.remaining, self.aborted || done.is_err()) {
@@ -2597,7 +2765,11 @@ impl<'a> EvalContext<'a> {
                 if matches!(&done, Ok(BodyStep::Complete(Ok(FlowControl::Continue | FlowControl::Return(..)))))
                     && !self.aborted
                 {
-                    if let Err(error) = self.finish_short_promises(locals, statements) {
+                    let answer = match &done {
+                        Ok(BodyStep::Complete(Ok(FlowControl::Return(value, _)))) => value.as_ref(),
+                        _ => None,
+                    };
+                    if let Err(error) = self.finish_short_promises(locals, &mut jobs.remaining, answer) {
                         done = Err(error);
                     }
                 }
@@ -2612,10 +2784,10 @@ impl<'a> EvalContext<'a> {
         }
     }
 
-    fn advance_body_jobs<'body>(
+    #[inline(never)]
+    fn resume_pending_body_work<'body>(
         &mut self, locals: &mut ValueBindings, jobs: &mut BodyJobs<'body>, input: BodyInput,
-        budget: Option<&WorkSliceBudget>,
-    ) -> Result<BodyStep<'body>, EvalError> {
+    ) -> Result<Option<BodyStep<'body>>, EvalError> {
         match (jobs.pending.take(), input) {
             (None, BodyInput::Start) => {}
             (Some(PendingBodyWork::Condition { snapshot, .. }
@@ -2649,20 +2821,29 @@ impl<'a> EvalContext<'a> {
             }
             (Some(PendingBodyWork::TryAction { statement, snapshot }), BodyInput::Expression(result)) => {
                 let Stmt::Try { action, mode, body, .. } = statement else { unreachable!("try statement") };
-                let result = result?;
-                match mode {
-                    ddonirang_lang::TryMode::Probe => {
-                        let previous = locals.replace("그것".to_owned(), result);
-                        self.enter_body_branch(locals, jobs, body, None, snapshot);
-                        let branch = jobs.branches.last_mut().expect("new try body");
-                        branch.previous_try_value = Some(previous);
-                        if branch.has_scope { self.bind_probe_source_type(action); }
-                    }
-                    ddonirang_lang::TryMode::Recovery { cause_span } => {
-                        if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some(), snapshot.as_deref())? {
+                if matches!(&result, Err(EvalError::RequiredCallRejected { .. }))
+                    && matches!(mode, ddonirang_lang::TryMode::Recovery { .. })
+                {
+                    let before = snapshot.as_deref().ok_or_else(|| EvalError::from(
+                        "안되면의 호출 전 복원 지점이 필요합니다".to_owned()))?;
+                    self.restore_frame_snapshot(locals, before);
+                    self.enter_body_branch(locals, jobs, body, None, snapshot);
+                } else {
+                    let result = result?;
+                    match mode {
+                        ddonirang_lang::TryMode::Probe => {
+                            let previous = locals.replace("그것".to_owned(), result);
                             self.enter_body_branch(locals, jobs, body, None, snapshot);
-                            jobs.branches.last_mut().expect("new recovery body").sum_pattern_scope = pattern;
-                        } else { self.restore_aborted_statement(locals, snapshot)?; }
+                            let branch = jobs.branches.last_mut().expect("new try body");
+                            branch.previous_try_value = Some(previous);
+                            if branch.has_scope { self.bind_probe_source_type(action); }
+                        }
+                        ddonirang_lang::TryMode::Recovery { cause_span } => {
+                            if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some(), snapshot.as_deref())? {
+                                self.enter_body_branch(locals, jobs, body, None, snapshot);
+                                jobs.branches.last_mut().expect("new recovery body").sum_pattern_scope = pattern;
+                            } else { self.restore_aborted_statement(locals, snapshot)?; }
+                        }
                     }
                 }
             }
@@ -2694,7 +2875,7 @@ impl<'a> EvalContext<'a> {
                     jobs.pending = Some(PendingBodyWork::ChooseCondition {
                         remaining, body: &branch.body, else_body, snapshot,
                     });
-                    return Ok(BodyStep::Expression(&branch.condition, None));
+                    return Ok(Some(BodyStep::Expression(&branch.condition, None)));
                 } else {
                     self.enter_body_branch(locals, jobs, else_body, None, snapshot);
                 }
@@ -2707,7 +2888,7 @@ impl<'a> EvalContext<'a> {
             (Some(PendingBodyWork::DeclBlock(mut block)), BodyInput::Expression(result)) => {
                 if let Some((expr, expected)) = self.advance_decl_block(locals, &mut block, Some(result))? {
                     jobs.pending = Some(PendingBodyWork::DeclBlock(block));
-                    return Ok(BodyStep::Expression(expr, Some(expected)));
+                    return Ok(Some(BodyStep::Expression(expr, Some(expected))));
                 }
                 self.restore_aborted_statement(locals, block.snapshot)?;
             }
@@ -2733,13 +2914,13 @@ impl<'a> EvalContext<'a> {
             (Some(PendingBodyWork::Return(value)), BodyInput::Expression(result)) => {
                 let result = result?;
                 let producer = self.result_storage_producer(locals, value.id, value, false);
-                return Ok(BodyStep::Complete(Ok(FlowControl::Return(Some(result), producer))));
+                return Ok(Some(BodyStep::Complete(Ok(FlowControl::Return(Some(result), producer)))));
             }
             (Some(PendingBodyWork::IndexedResultFlow(mut flow)), BodyInput::Expression(result)) => {
                 match self.advance_indexed_result_flow(locals, &mut flow, result) {
                     Ok(IndexedWriteStep::Evaluate(expr, expected)) => {
                         jobs.pending = Some(PendingBodyWork::IndexedResultFlow(flow));
-                        return Ok(BodyStep::Expression(expr, expected));
+                        return Ok(Some(BodyStep::Expression(expr, expected)));
                     }
                     done => self.finish_deferred_result_flow(locals, *flow, done)?,
                 }
@@ -2747,7 +2928,7 @@ impl<'a> EvalContext<'a> {
             (Some(PendingBodyWork::IndexedWrite(write)), BodyInput::Expression(result)) => {
                 if let Some((pending, step)) = self.resume_indexed_write_in_body(locals, write, Some(result))? {
                     jobs.pending = Some(pending);
-                    return Ok(step);
+                    return Ok(Some(step));
                 }
             }
             (Some(PendingBodyWork::Assignment { statement, assignment, snapshot }),
@@ -2776,7 +2957,7 @@ impl<'a> EvalContext<'a> {
                                 return Err(self.continue_outside_loop(span));
                             }
                             if let Some(step) = self.resume_body_loop(locals, jobs, frame)? {
-                                return Ok(step);
+                                return Ok(Some(step));
                             }
                         }
                         (FlowControl::Break(_), Some(mut index)) => {
@@ -2791,13 +2972,23 @@ impl<'a> EvalContext<'a> {
                                 match outer { Some(outer) if joined => index = outer, _ => break }
                             }
                         }
-                        (flow, _) => return Ok(BodyStep::Complete(Ok(flow))),
+                        (flow, _) => return Ok(Some(BodyStep::Complete(Ok(flow)))),
                     }
                 }
             }
             _ => unreachable!("the body resumes with the result of its pending work"),
         }
 
+        Ok(None)
+    }
+
+    fn advance_body_jobs<'body>(
+        &mut self, locals: &mut ValueBindings, jobs: &mut BodyJobs<'body>, input: BodyInput,
+        budget: Option<&WorkSliceBudget>,
+    ) -> Result<BodyStep<'body>, EvalError> {
+        if let Some(step) = self.resume_pending_body_work(locals, jobs, input)? {
+            return Ok(step);
+        }
         loop {
             if !self.aborted {
                 if jobs.remaining.position.next_statement == 0 {
@@ -2811,6 +3002,13 @@ impl<'a> EvalContext<'a> {
                             self.resources.begin_changes();
                             locals.begin_changes();
                             jobs.remaining.change_depth = Some((self.resources.1.len(), locals.1.len()));
+                        }
+                        let origin = &self.program.program.origin;
+                        for statement in statements.iter().take_while(|stmt| origin.short_promise(stmt.id()).is_some()) {
+                            for expression in origin.promise_old(statement.id()) {
+                                let value = self.eval_expr(locals, expression)?;
+                                jobs.remaining.old_values.insert(expression.id, value);
+                            }
                         }
                         self.check_short_promises(locals, statements, ddonirang_lang::ShortPromise::Before)?;
                         if self.aborted { continue; }
@@ -2868,6 +3066,12 @@ impl<'a> EvalContext<'a> {
                                 PendingBodyWork::ChooseCondition { remaining, body: &branch.body, else_body, snapshot },
                                 BodyStep::Expression(&branch.condition, None),
                             )
+                        }
+                        Stmt::RequiredBlock { body, recovery, single: false, .. } => {
+                            match self.eval_required_group(locals, body, recovery.as_ref())? {
+                                FlowControl::Continue => continue,
+                                flow => return Ok(BodyStep::Complete(Ok(flow))),
+                            }
                         }
                         Stmt::RequiredBlock { body, single, .. } => {
                             if *single {
@@ -2948,6 +3152,10 @@ impl<'a> EvalContext<'a> {
                             BodyStep::Expression(action, None),
                         ),
                         Stmt::ForEach { iterable, .. } => {
+                            if self.program.program.origin.is_simultaneous(stmt.id()) {
+                                self.eval_simultaneous(locals, stmt)?;
+                                continue;
+                            }
                             if let Some(items) = self.direct_range_items(locals, stmt, iterable)? {
                                 let state = self.bind_foreach(locals, stmt, items);
                                 self.schedule_body_foreach(locals, jobs, state, snapshot)?;
@@ -3003,7 +3211,7 @@ impl<'a> EvalContext<'a> {
                 return Ok(BodyStep::Complete(Ok(FlowControl::Continue)));
             };
             let checked = if self.aborted { Ok(()) } else {
-                self.finish_short_promises(locals, jobs.remaining.statements)
+                self.finish_short_promises(locals, &mut jobs.remaining, None)
             };
             self.close_short_changes(locals, &mut jobs.remaining, self.aborted || checked.is_err())?;
             self.leave_body_branch_scope(locals, &mut branch);
@@ -3487,26 +3695,35 @@ impl<'a> EvalContext<'a> {
                 }
                 Pending::TryAction { statement, snapshot } => {
                     let Stmt::Try { action, mode, body, .. } = statement else { unreachable!("try statement") };
-                    let result = result?;
-                    match mode {
-                        ddonirang_lang::TryMode::Probe => {
-                            let previous = locals.replace("그것".to_owned(), result);
-                            self.enter_value_branch(locals, jobs, body, None, snapshot);
-                            let branch = jobs.branches.last_mut().expect("new try body");
-                            branch.previous_try_value = Some(previous);
-                            if branch.has_scope { self.bind_probe_source_type(action); }
-                        }
-                        ddonirang_lang::TryMode::Recovery { cause_span } => {
-                            if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some(), snapshot.as_deref())? {
-                                let body = Box::new(ValueStatementBody {
-                                    completion: ValueStatementCompletion::Sum { pattern, snapshot },
-                                    jobs: BodyJobs::new(body),
-                                    has_scope: self.enter_local_body_scope(locals, false),
-                                });
-                                if let Some(step) = self.advance_value_statement_body(locals, jobs, body, BodyInput::Start, budget)? {
-                                    return Ok(step);
-                                }
-                            } else { self.restore_aborted_statement(locals, snapshot)?; }
+                    if matches!(&result, Err(EvalError::RequiredCallRejected { .. }))
+                        && matches!(mode, ddonirang_lang::TryMode::Recovery { .. })
+                    {
+                        let before = snapshot.as_deref().ok_or_else(|| EvalError::from(
+                            "안되면의 호출 전 복원 지점이 필요합니다".to_owned()))?;
+                        self.restore_frame_snapshot(locals, before);
+                        self.enter_value_branch(locals, jobs, body, None, snapshot);
+                    } else {
+                        let result = result?;
+                        match mode {
+                            ddonirang_lang::TryMode::Probe => {
+                                let previous = locals.replace("그것".to_owned(), result);
+                                self.enter_value_branch(locals, jobs, body, None, snapshot);
+                                let branch = jobs.branches.last_mut().expect("new try body");
+                                branch.previous_try_value = Some(previous);
+                                if branch.has_scope { self.bind_probe_source_type(action); }
+                            }
+                            ddonirang_lang::TryMode::Recovery { cause_span } => {
+                                if let Some(pattern) = self.prepare_recovery_branch(locals, action, result, cause_span.is_some(), snapshot.as_deref())? {
+                                    let body = Box::new(ValueStatementBody {
+                                        completion: ValueStatementCompletion::Sum { pattern, snapshot },
+                                        jobs: BodyJobs::new(body),
+                                        has_scope: self.enter_local_body_scope(locals, false),
+                                    });
+                                    if let Some(step) = self.advance_value_statement_body(locals, jobs, body, BodyInput::Start, budget)? {
+                                        return Ok(step);
+                                    }
+                                } else { self.restore_aborted_statement(locals, snapshot)?; }
+                            }
                         }
                     }
                 }
@@ -3679,6 +3896,10 @@ impl<'a> EvalContext<'a> {
                             })));
                         }
                         Stmt::ForEach { iterable, .. } => {
+                            if self.program.program.origin.is_simultaneous(stmt.id()) {
+                                self.eval_simultaneous(locals, stmt)?;
+                                continue;
+                            }
                             if let Some(items) = self.direct_range_items(locals, stmt, iterable)? {
                                 let state = self.bind_foreach(locals, stmt, items);
                                 self.schedule_value_foreach(locals, jobs, state, snapshot)?;
@@ -4043,7 +4264,16 @@ impl<'a> EvalContext<'a> {
                 }
             }
             Stmt::Try { action, mode, body, .. } => {
-                let value = self.eval_expr(locals, action)?;
+                let before = matches!(mode, ddonirang_lang::TryMode::Recovery { .. })
+                    .then(|| self.capture_frame_snapshot(locals));
+                let result = self.eval_expr(locals, action);
+                if matches!(&result, Err(EvalError::RequiredCallRejected { .. })) {
+                    if let Some(before) = before {
+                        self.restore_frame_snapshot(locals, &before);
+                        return self.eval_body_for_value_inner(locals, body);
+                    }
+                }
+                let value = result?;
                 if let ddonirang_lang::TryMode::Recovery { cause_span } = mode {
                     let Some(pattern) = self.prepare_recovery_branch(locals, action, value, cause_span.is_some(), None)? else {
                         return Ok(ThunkResult::Value(Value::None));
@@ -4125,6 +4355,10 @@ impl<'a> EvalContext<'a> {
                 body,
                 ..
             } => {
+                if self.program.program.origin.is_simultaneous(stmt.id()) {
+                    self.eval_simultaneous(locals, stmt)?;
+                    return Ok(ThunkResult::Value(Value::None));
+                }
                 let mut items = self.snapshot_foreach_items(locals, stmt, iterable)?;
                 let previous = locals.get(item).cloned();
                 let previous_types = self.binding_type_scopes.last().unwrap().clone();
@@ -4616,6 +4850,7 @@ impl<'a> EvalContext<'a> {
             return Ok(None);
         }
         let mut selection_indices = Vec::new();
+        let mut field_write = false;
         let mut root = target;
         let target_name = loop {
             match &root.kind {
@@ -4628,14 +4863,10 @@ impl<'a> EvalContext<'a> {
                     selection_indices.push(IndexedSelectionExpr::Single(&args[1].expr));
                     root = &args[0].expr;
                 }
-                ExprKind::FieldAccess { target: base, .. }
-                    if root.id == target.id && matches!(&base.kind, ExprKind::Var(_)) =>
-                {
+                ExprKind::FieldAccess { target: base, .. } => {
+                    field_write = true;
                     root = base;
                 }
-                ExprKind::FieldAccess { .. } => return Err(
-                    "묶음이나 이름씨로 만든 값은 칸 하나만 바꿀 수 없습니다. 모든 칸을 적어 새 값을 만든 뒤 이름에 다시 담으세요.".to_string().into()
-                ),
                 ExprKind::MultiAxisSelection(selection) => {
                     selection_indices.push(IndexedSelectionExpr::Axes(&selection.selectors));
                     root = &selection.target;
@@ -4643,6 +4874,28 @@ impl<'a> EvalContext<'a> {
                 _ => return Err("값을 담을 이름을 먼저 적으세요. 차림의 한 칸을 바꾸려면 이름 뒤에 칸 번호를 적으세요".to_string().into()),
             }
         };
+        if field_write {
+            if self.sum_pattern_bindings.contains(target_name) {
+                let program = &self.program.program;
+                let statements = program.root_stmts.iter().chain(program.items.iter().flat_map(|item| {
+                    let ddonirang_lang::TopLevelItem::SeedDef(seed) = item;
+                    seed.body.iter().flat_map(|body| body.stmts.iter())
+                }));
+                let source = statements.filter_map(|line| {
+                    let Stmt::ForEach { item, iterable, body, .. } = line else { return None };
+                    if item != target_name || !body.stmts.iter().any(|line| line.id() == id) {
+                        return None;
+                    }
+                    let ExprKind::Var(name) = &iterable.kind else { return None };
+                    Some(name.as_str())
+                }).next().unwrap_or("차림이름");
+                let ExprKind::FieldAccess { field, .. } = &target.kind else {
+                    return Err("되풀이에서 꺼낸 값 대신 원래 차림의 칸을 쓰세요.".to_owned().into());
+                };
+                return Err(format!("E_LOOP_ITEM_FIELD_WRITE: 되풀이에서 꺼낸 ‘{target_name}’은 복사한 값입니다. 원래 차림의 칸을 쓰세요. 예: {source}[번째].{field} <- 값.").into());
+            }
+            selection_indices.clear();
+        }
         selection_indices.reverse();
         if matches!(stmt, Stmt::ResultFlow { .. })
             && (self.current_seed_name.as_deref() != Some(target_name.as_str())
@@ -4664,7 +4917,6 @@ impl<'a> EvalContext<'a> {
         // write locals, so rollback needs metadata but no local copy.
         let local_only_destination = self.owns_pure_local_bindings()
             || self.current_call_binds(target_name);
-        let field_write = matches!(&target.kind, ExprKind::FieldAccess { .. });
         let keep_locals = !(!field_write && local_only_destination && selection_indices.is_empty()
             && expression_preserves_local_bindings(value));
         // An active synchronous promise boundary already records the first write.
@@ -5143,22 +5395,126 @@ impl<'a> EvalContext<'a> {
     }
 
     fn replace_record_field(
-        &mut self, locals: &ValueBindings, target: &Expr, name: &str, value: Value,
+        &mut self, locals: &mut ValueBindings, target: &Expr, name: &str, value: Value,
     ) -> Result<Value, EvalError> {
-        let ExprKind::FieldAccess { field, field_span, .. } = &target.kind else {
-            unreachable!()
-        };
+        let mut path = Vec::new();
+        let mut current = target;
+        while !matches!(current.kind, ExprKind::Var(_)) {
+            path.push(current);
+            current = match &current.kind {
+                ExprKind::FieldAccess { target, .. } | ExprKind::SelectionPlace { target, .. } => target,
+                ExprKind::MultiAxisSelection(selection) => &selection.target,
+                ExprKind::Call { func, args } if func == "차림.값" && args.len() == 2 => &args[0].expr,
+                _ => return Err("E_PARSE_EXPECTED_TARGET: 이름부터 이어진 자리를 써 주세요".to_owned().into()),
+            };
+        }
         let mut record = if self.current_seed_name.as_deref() == Some(name) {
             self.result_place_frames.last().filter(|frame| frame.canonical_name == name)
                 .and_then(|frame| frame.place.value()).cloned()
-                .ok_or_else(|| EvalError::from(
-                    "E_RESULTPLACE_UNASSIGNED: 답 자리에 묶음 전체를 먼저 담으세요".to_string()
-                ))?
+                .ok_or_else(|| EvalError::from("E_RESULTPLACE_UNASSIGNED: 답 자리에 묶음 전체를 먼저 담으세요".to_owned()))?
         } else {
             locals.get(name).cloned().or_else(|| self.get_resource(name))
                 .ok_or_else(|| EvalError::from(format!("E_CHECK_UNKNOWN_NAME: {name}")))?
         };
+        let mut parents = Vec::new();
+        while let Some(place) = path.pop() {
+            let index = match &place.kind {
+                ExprKind::FieldAccess { field, field_span, .. } => {
+                    if !path.is_empty() {
+                        let child = self.read_write_field(locals, place, &record)?;
+                        parents.push((record, place, None));
+                        record = child;
+                        continue;
+                    }
+                    parents.push((record, place, None));
+                    break;
+                }
+                ExprKind::SelectionPlace { index, .. } => IndexedSelectionExpr::Single(index),
+                ExprKind::MultiAxisSelection(selection) => IndexedSelectionExpr::Axes(&selection.selectors),
+                ExprKind::Call { args, .. } => IndexedSelectionExpr::Single(&args[1].expr),
+                _ => unreachable!(),
+            };
+            let index = self.eval_indexed_selection(locals, &index)?;
+            if path.is_empty() {
+                parents.push((record, place, Some(index)));
+                break;
+            }
+            let child = self.read_indexed_selection(locals, &record, &index, place)?;
+            parents.push((record, place, Some(index)));
+            record = child;
+        }
+        let mut updated = value;
+        for (parent, place, index) in parents.into_iter().rev() {
+            updated = if let Some(index) = index {
+                self.replace_indexed_selection(locals, parent, &index, updated, place)?
+            } else {
+                self.replace_field_value(locals, place, parent, updated)?
+            };
+        }
+        Ok(updated)
+    }
+
+    fn read_write_field(&self, locals: &ValueBindings, target: &Expr, record: &Value) -> Result<Value, EvalError> {
+        let ExprKind::FieldAccess { field, field_span, .. } = &target.kind else { unreachable!() };
+        match record {
+            Value::Record { fields, .. } | Value::Pack(fields) => fields.get(field).cloned(),
+            Value::NominalValueV1(saved) => Some(self.nominal_field_change(locals, target, saved, None)?),
+            _ => None,
+        }.ok_or_else(|| EvalError::FieldAccess {
+            code: "E_FIELD_MISSING", span: (field_span.start, field_span.end),
+            message: format!("묶음에 `{field}` 칸이 없습니다"),
+        })
+    }
+
+    fn nominal_field_change(&self, locals: &ValueBindings, target: &Expr,
+        saved: &Arc<ddonirang_core::nominal::NominalSlotTableV1>, replacement: Option<Value>,
+    ) -> Result<Value, EvalError> {
+        let ExprKind::FieldAccess { field, field_span, .. } = &target.kind else { unreachable!() };
         let span = (field_span.start, field_span.end);
+        let catalog = self.program.registered_nominal_catalog.as_ref()
+            .ok_or("E_SCHEMA_REGISTERED_CONTEXT_REQUIRED: 이름씨 등록 정보가 필요합니다".to_owned())?;
+        let schema = catalog.schema(saved.name_type_identity()).filter(|s| s.category == 2)
+            .ok_or("E_SCHEMA_REGISTERED_CONTEXT_REQUIRED: 다른 원문의 이름씨입니다".to_owned())?;
+        let slot = schema.slots.iter().find(|s| s.label == *field)
+            .ok_or_else(|| EvalError::FieldAccess {
+                code: "E_FIELD_MISSING", span, message: format!("이름씨에 `{field}` 칸이 없습니다"),
+            })?;
+        let stage = self.subject_stage.as_ref().map(|s| s.borrow());
+        let refs = stage.as_ref().map(|s| s.reference_context()).transpose().map_err(EvalError::from)?;
+        let mut fields = crate::unit_wire::read_registered_nominal_slots(
+            saved, catalog, refs.as_ref(), &self.program.registered_atom_contracts,
+        ).map_err(|_| EvalError::from("E_SCHEMA_VALUE_BINDING: 이름씨의 칸 결속이 다릅니다".to_owned()))?;
+        let old = super::value_bridge::value_from_resource_value(fields.get(&slot.identity)
+            .ok_or("E_FIELD_MISSING: 이름씨의 칸이 없습니다".to_owned())?);
+        let Some(value) = replacement else { return Ok(old) };
+        let kind = self.inferred_expression_binding_type(locals, target, &old);
+        let value = super::numeric_values::bind_declared_exact_number(value, &kind)?;
+        if !matches!(kind, TypeRef::Infer) {
+            self.check_value_type(&value, &kind).map_err(|detail| type_mismatch_error(field, &detail.expected, &detail.actual))?;
+        }
+        let replacement = super::value_bridge::resource_value_from_typed_value(&value, &slot.kind)?;
+        fields.insert(slot.identity, replacement);
+        let slots = schema.slots.iter().map(|s| {
+            let value = fields.remove(&s.identity).ok_or("E_FIELD_MISSING: 이름씨의 칸이 없습니다".to_owned())?;
+            Ok((s.identity, s.kind.clone(), value))
+        }).collect::<Result<Vec<_>, EvalError>>()?;
+        let updated = ddonirang_core::nominal::NominalSlotTableV1::from_slots(
+            *saved.name_type_identity(), &slots, 2_000_000, 1_000_000,
+        ).map_err(|_| EvalError::from("E_SCHEMA_VALUE_LIMIT: 이름씨의 칸 결속이 다릅니다".to_owned()))?;
+        let updated = Arc::new(updated);
+        crate::unit_wire::read_registered_nominal_slots(
+            &updated, catalog, refs.as_ref(), &self.program.registered_atom_contracts,
+        ).map_err(|_| EvalError::from("E_SCHEMA_VALUE_BINDING: 새 값이 이름씨의 약속에 맞지 않습니다".to_owned()))?;
+        Ok(Value::NominalValueV1(updated))
+    }
+
+    fn replace_field_value(&mut self, locals: &ValueBindings, target: &Expr, mut record: Value, value: Value)
+        -> Result<Value, EvalError> {
+        let ExprKind::FieldAccess { field, field_span, .. } = &target.kind else { unreachable!() };
+        let span = (field_span.start, field_span.end);
+        if let Value::NominalValueV1(saved) = &record {
+            return self.nominal_field_change(locals, target, saved, Some(value));
+        }
         let numeric = super::numeric_values::numeric_pack_kind(&record).is_some();
         let (fields, schema) = match &mut record {
             Value::Record { fields, field_types } => (fields, field_types.get(field)),
@@ -5227,7 +5583,7 @@ impl<'a> EvalContext<'a> {
                 EvalError::from("E_CONDITIONAL_REBINDING_RESULT: 해보고에는 같은 맺음 소유자의 값이 필요합니다".to_string())
             })?;
         }
-        let field_write = matches!(&target.kind, ExprKind::FieldAccess { .. });
+        let field_write = !has_selection && !matches!(&target.kind, ExprKind::Var(_));
         if field_write {
             val = self.replace_record_field(locals, target, target_name, val).map_err(|error| {
                 self.restore_frame_snapshot(locals, &assignment_snapshot);
@@ -5716,6 +6072,192 @@ impl<'a> EvalContext<'a> {
         Ok(())
     }
 
+    fn eval_simultaneous(
+        &mut self, locals: &mut ValueBindings, stmt: &Stmt,
+    ) -> Result<FlowControl, EvalError> {
+        let Stmt::ForEach { item, iterable, body, .. } = stmt else { unreachable!() };
+        let before = self.capture_frame_snapshot(locals);
+        let previous = locals.get(item).cloned();
+        let result = (|| {
+            let mut items = self.snapshot_foreach_items(locals, stmt, iterable)?;
+            let mut owners = Vec::new();
+            while let Some(value) = items.next() {
+                self.work_cost.borrow_mut().charge_element_visits(1)?;
+                owners.push(value);
+            }
+            if let [Stmt::Mutate { target, value, .. }] = body.stmts.as_slice() {
+                if let ExprKind::FieldAccess { target: cell, .. } = &target.kind {
+                    let (root, index) = simultaneous_cell(cell)?;
+                    let ExprKind::Var(name) = &root.kind else {
+                        return Err("한꺼번에에는 이름 붙은 차림을 쓰세요.".to_owned().into());
+                    };
+                    if self.is_const(name) || name == item {
+                        return Err("한꺼번에에서 바꿀 차림의 이름을 확인하세요.".to_owned().into());
+                    }
+                    check_simultaneous_index(index, item)?;
+                    check_simultaneous_value(value)?;
+                    let Some(Value::List(cells)) = locals.get(name).or_else(|| self.resources.get(name)) else {
+                        return Err("한꺼번에에는 차림의 칸을 쓰세요.".to_owned().into());
+                    };
+                    let mut staged = cells.clone();
+                    let ExprKind::FieldAccess { field, .. } = &target.kind else { unreachable!() };
+                    let mut positions = std::collections::BTreeMap::new();
+                    let mut deltas = std::collections::BTreeMap::<usize, i128>::new();
+                    for owner in owners {
+                        self.charge_statement_dispatch(&body.stmts[0])?;
+                        locals.insert(item.clone(), owner.clone());
+                        let position = super::value_to_index(&self.eval_expr(locals, index)?)?;
+                        let own = position == super::value_to_index(&owner)?;
+                        if positions.insert(position, own).is_some_and(|prior| prior || own) {
+                            return Err("같은 칸의 지정과 남의 증감은 두 줄로 나누세요.".to_owned().into());
+                        }
+                        let old = staged.get(position).cloned().ok_or_else(|| EvalError::from(
+                            "한꺼번에에서 차림의 칸 번호가 범위를 벗어났습니다.".to_owned()))?;
+                        if own {
+                            let updated = self.eval_replacement_value(locals, target, value)?;
+                            staged[position] = self.replace_field_value(locals, target, old, updated)?;
+                            continue;
+                        }
+                        let ExprKind::Infix { left, op, right } = &value.kind else {
+                            return Err("남의 칸에는 더하거나 빼기만 하세요.".to_owned().into());
+                        };
+                        let sign = match op.as_str() {
+                            "+" => 1_i128,
+                            "-" => -1_i128,
+                            _ => return Err("남의 칸에는 더하거나 빼기만 하세요.".to_owned().into()),
+                        };
+                        let ExprKind::FieldAccess { target: left_cell, field: left_field, .. } = &left.kind else {
+                            return Err("남의 칸은 같은 칸에서 더하거나 빼세요.".to_owned().into());
+                        };
+                        let (base, at) = simultaneous_cell(left_cell)?;
+                        check_simultaneous_index(at, item)?;
+                        if left_field != field || !matches!(&base.kind, ExprKind::Var(other) if other == name)
+                            || super::value_to_index(&self.eval_expr(locals, at)?)? != position {
+                            return Err("남의 칸은 같은 칸에서 더하거나 빼세요.".to_owned().into());
+                        }
+                        let Value::Fixed64(number) = self.eval_expr(locals, right)? else {
+                            return Err("수 칸에는 수를 넣으세요.".to_owned().into());
+                        };
+                        *deltas.entry(position).or_default() += sign * i128::from(number.to_raw());
+                    }
+                    for (position, delta) in deltas {
+                        let old = staged[position].clone();
+                        let Value::Fixed64(slot) = self.read_write_field(locals, target, &old)? else {
+                            return Err("한꺼번에는 차림 안의 수 칸만 바꿀 수 있습니다.".to_owned().into());
+                        };
+                        let total = i128::from(slot.to_raw()) + delta;
+                        if total < 0 {
+                            return Err("합쳐서 모자랄 때의 처리는 아직 정하지 않았습니다.".to_owned().into());
+                        }
+                        let raw = i64::try_from(total).map_err(|_| EvalError::from("한꺼번에 수의 범위를 넘었습니다.".to_owned()))?;
+                        staged[position] = self.replace_field_value(locals, target, old, Value::Fixed64(Fixed64::from_raw_i64(raw)))?;
+                    }
+                    if locals.contains_key(name) {
+                        locals.insert(name.clone(), Value::List(staged));
+                    } else {
+                        self.set_resource(name, Value::List(staged))?;
+                    }
+                    return Ok(FlowControl::Continue);
+                }
+            }
+            let mut table = None;
+            let mut plans = Vec::new();
+            // Resolve each destination and its writer before evaluating any right-hand side.
+            for line in &body.stmts {
+                let Stmt::Mutate { target, value, .. } = line else {
+                    return Err(EvalError::from("한꺼번에 안의 갈래와 여러 차례는 아직 정하지 않았습니다.".to_owned()));
+                };
+                let (root, index) = simultaneous_cell(target)?;
+                let ExprKind::Var(name) = &root.kind else {
+                    return Err(EvalError::from("한꺼번에는 이름 붙은 차림 한 개만 씁니다.".to_owned()));
+                };
+                if table.is_some_and(|prior| prior != name) {
+                    return Err(EvalError::from("한꺼번에에서 다른 표의 칸을 맡는 법은 아직 정하지 않았습니다.".to_owned()));
+                }
+                table = Some(name);
+                check_simultaneous_value(value)?;
+                check_simultaneous_index(index, item)?;
+                let mut writes = Vec::with_capacity(owners.len());
+                let mut changed = std::collections::BTreeMap::new();
+                for owner in &owners {
+                    self.charge_statement_dispatch(line)?;
+                    locals.insert(item.clone(), owner.clone());
+                    let position = super::value_to_index(&self.eval_expr(locals, index)?)?;
+                    let own = position == super::value_to_index(owner)?;
+                    if changed.insert(position, own).is_some_and(|prior| prior != own) {
+                        return Err(EvalError::from("같은 칸의 지정과 남의 증감은 두 줄로 나누세요.".to_owned()));
+                    }
+                    writes.push((position, own));
+                }
+                let mut changes = Vec::with_capacity(writes.len());
+                for (owner, (position, own)) in owners.iter().zip(writes) {
+                    if own {
+                        changes.push((position, value, None));
+                        continue;
+                    }
+                    let ExprKind::Infix { left, op, right } = &value.kind else {
+                        return Err(EvalError::from("남의 칸에는 더하거나 빼기만 하세요.".to_owned()));
+                    };
+                    let sign = match op.as_str() {
+                        "+" => 1_i128,
+                        "-" => -1_i128,
+                        _ => return Err(EvalError::from("남의 칸에는 더하거나 빼기만 하세요.".to_owned())),
+                    };
+                    let (base, at) = simultaneous_cell(left)?;
+                    check_simultaneous_index(at, item)?;
+                    locals.insert(item.clone(), owner.clone());
+                    if !matches!(&base.kind, ExprKind::Var(other) if other == name)
+                        || super::value_to_index(&self.eval_expr(locals, at)?)? != position
+                    {
+                        return Err(EvalError::from("남의 칸은 같은 칸에서 더하거나 빼세요.".to_owned()));
+                    }
+                    changes.push((position, right.as_ref(), Some(sign)));
+                }
+                plans.push((name, changes));
+            }
+            for (name, changes) in plans {
+                let source = locals.get(name).or_else(|| self.resources.get(name));
+                let Some(Value::List(cells)) = source else {
+                    return Err(EvalError::from("한꺼번에는 차림의 칸을 바꿉니다.".to_owned()));
+                };
+                let mut staged = cells.clone();
+                let mut deltas = std::collections::BTreeMap::<usize, i128>::new();
+                for (owner, (position, expr, sign)) in owners.iter().zip(changes) {
+                    locals.insert(item.clone(), owner.clone());
+                    let Some(Value::Fixed64(slot)) = staged.get_mut(position) else {
+                        return Err(EvalError::from("한꺼번에는 차림 안의 수 칸만 바꿀 수 있습니다.".to_owned()));
+                    };
+                    let Value::Fixed64(number) = self.eval_expr(locals, expr)? else {
+                        return Err(EvalError::from("수 칸에는 수를 넣으세요.".to_owned()));
+                    };
+                    if let Some(sign) = sign {
+                        *deltas.entry(position).or_default() += sign * i128::from(number.to_raw());
+                    } else {
+                        *slot = number;
+                    }
+                }
+                for (position, delta) in deltas {
+                    let Value::Fixed64(slot) = &mut staged[position] else { unreachable!() };
+                    let total = i128::from(slot.to_raw()) + delta;
+                    if total < 0 {
+                        return Err(EvalError::from("합쳐서 모자랄 때의 처리는 아직 정하지 않았습니다.".to_owned()));
+                    }
+                    let raw = i64::try_from(total).map_err(|_| EvalError::from("한꺼번에 수의 범위를 넘었습니다.".to_owned()))?;
+                    *slot = Fixed64::from_raw_i64(raw);
+                }
+                if locals.contains_key(name) {
+                    locals.insert(name.clone(), Value::List(staged));
+                } else {
+                    self.set_resource(name, Value::List(staged))?;
+                }
+            }
+            Ok(FlowControl::Continue)
+        })();
+        restore_local_binding(locals, item, previous);
+        if result.is_err() { self.restore_frame_snapshot(locals, &before); }
+        result
+    }
+
     fn eval_stmt_inner(
         &mut self,
         locals: &mut ValueBindings,
@@ -5867,7 +6409,16 @@ impl<'a> EvalContext<'a> {
                 }
             }),
             Stmt::Try { action, mode, body, .. } => in_statement_frame(|| {
-                let value = self.eval_expr(locals, action)?;
+                let before = matches!(mode, ddonirang_lang::TryMode::Recovery { .. })
+                    .then(|| self.capture_frame_snapshot(locals));
+                let result = self.eval_expr(locals, action);
+                if matches!(&result, Err(EvalError::RequiredCallRejected { .. })) {
+                    if let Some(before) = before {
+                        self.restore_frame_snapshot(locals, &before);
+                        return self.eval_body(locals, body);
+                    }
+                }
+                let value = result?;
                 if let ddonirang_lang::TryMode::Recovery { cause_span } = mode {
                     let Some(pattern) = self.prepare_recovery_branch(locals, action, value, cause_span.is_some(), None)? else {
                         return Ok(FlowControl::Continue);
@@ -5949,6 +6500,9 @@ impl<'a> EvalContext<'a> {
                 body,
                 ..
             } => in_statement_frame(|| {
+                if self.program.program.origin.is_simultaneous(stmt.id()) {
+                    return self.eval_simultaneous(locals, stmt);
+                }
                 let mut items = self.snapshot_foreach_items(locals, stmt, iterable)?;
                 let previous = locals.get(item).cloned();
                 let previous_types = self.binding_type_scopes.last().unwrap().clone();
@@ -6008,8 +6562,9 @@ impl<'a> EvalContext<'a> {
                     Ok(FlowControl::Continue)
                 }
             }),
-            Stmt::RequiredBlock { body, single, .. } => in_statement_frame(|| {
-                if *single { self.eval_body_unscoped(locals, body) } else { self.eval_body(locals, body) }
+            Stmt::RequiredBlock { body, single, recovery, .. } => in_statement_frame(|| {
+                if *single { self.eval_body_unscoped(locals, body) }
+                else { self.eval_required_group(locals, body, recovery.as_ref()) }
             }),
             Stmt::HookWhile { .. } => in_statement_frame(|| Err(
                 "E_RUNTIME_UNSUPPORTED_STMT: `(조건)인 동안`은 여기서 쓸 수 없습니다. 되풀이는 `(조건)인 동안 { ... }.`으로 적으세요"

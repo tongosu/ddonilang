@@ -865,6 +865,23 @@ impl Parser {
         }))
     }
     pub(super) fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        if self.current().raw == "옛" {
+            if self.after_condition.is_none() {
+                return Err(ParseError { span: self.current_span(),
+                    message: "옛은 마치면 조건 안에서만 쓰세요.".into() });
+            }
+            self.advance();
+            let value = self.parse_primary_inner(true)?;
+            if let Some((old, _)) = &mut self.after_condition {
+                old.push(value.clone());
+            }
+            return Ok(value);
+        }
+        if self.current().raw == "답" {
+            if let Some((_, answer)) = &mut self.after_condition {
+                *answer = true;
+            }
+        }
         self.parse_primary_inner(true)
     }
     fn uses_exact_decimal_literal(&self, number: &Token, following: usize) -> bool {
@@ -1282,6 +1299,29 @@ impl Parser {
                         && self.tokens.get(self.pos+1).is_some_and(|field|
                             matches!(field.kind,TokenKind::Ident(_)|TokenKind::Josa(_))
                                 && field.span.start==self.current().span.end)) => {
+                return self.parse_named_or_parenthesized_primary(t, allow_bare_bound_call);
+            }
+            TokenKind::LParen => {
+                return self.parse_named_or_parenthesized_primary(t, allow_bare_bound_call);
+            }
+            _ => return Err(self.error("표현식")),
+        };
+        self.parse_primary_tail(expr, allow_bare_bound_call)
+    }
+
+    #[inline(never)]
+    fn parse_named_or_parenthesized_primary(
+        &mut self, t: Token, allow_bare_bound_call: bool,
+    ) -> Result<Expr, ParseError> {
+        let expr = match &t.kind {
+            TokenKind::Ident(_) | TokenKind::Josa(_) | TokenKind::KwSam
+                if !matches!(t.kind,TokenKind::KwSam)
+                    || (self.source_epoch==SourceEpoch::PreV25
+                        && self.check(&TokenKind::Dot)
+                        && self.current().span.start==t.span.end
+                        && self.tokens.get(self.pos+1).is_some_and(|field|
+                            matches!(field.kind,TokenKind::Ident(_)|TokenKind::Josa(_))
+                                && field.span.start==self.current().span.end)) => {
                 // Existing compatibility input paths are expressions here,
                 // not a new Sam declaration or a freely usable keyword name.
                 let n=match &t.kind {
@@ -1470,7 +1510,7 @@ impl Parser {
                             saw_pack = true;
                             pack_fields.push((name, value?));
                         } else if saw_pack {
-                            return Err(self.error("E_PACK_MIXED_SHAPE: 이름형 값꾸러미 필드는 이름:값 형태여야 하며 위치값·고정 인자를 섞을 수 없습니다"));
+                            return Err(self.error("E_PACK_MIXED_SHAPE: 이름형 값꾸러미 필드는 이름=값 형태여야 하며 위치값·고정 인자를 섞을 수 없습니다"));
                         } else {
                             let arg = self.parse_call_arg()?;
                             args.push(arg);
@@ -1745,6 +1785,20 @@ impl Parser {
                             grouped.source_group_span = Some(span);
                             grouped
                         } else {
+                            if self.source_epoch == SourceEpoch::V25 && args.len() >= 2
+                                && args.iter().all(|arg| arg.josa.is_none() && arg.resolved_pin.is_some()) {
+                                let mut names = std::collections::HashSet::new();
+                                let mut fields = Vec::with_capacity(args.len());
+                                for arg in args {
+                                    let name = arg.resolved_pin.unwrap();
+                                    if !names.insert(name.clone()) {
+                                        return Err(ParseError { span: arg.span,
+                                            message: format!("E_PACK_DUPLICATE_FIELD: 묶음의 이름표 {name}이 중복되었습니다") });
+                                    }
+                                    fields.push((name, arg.expr));
+                                }
+                                return Ok(Expr::new(self.next_id(), span, ExprKind::Pack { fields }));
+                            }
                             if args.iter().any(|arg| arg.josa.is_some() || arg.resolved_pin.is_some()) {
                                 return Err(self.error("E_PACK_MIXED_SHAPE: 위치형 값꾸러미에는 조사나 고정 받는자리를 넣을 수 없습니다"));
                             }
@@ -1755,7 +1809,7 @@ impl Parser {
                     }
                 }
             }
-            _ => return Err(self.error("표현식")),
+            _ => unreachable!("only name and parenthesized forms are dispatched here"),
         };
         self.parse_primary_tail(expr, allow_bare_bound_call)
     }

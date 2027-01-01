@@ -1,3 +1,4 @@
+import {offerUpgrade} from './legacy_upgrade.mjs';
 import { onRuntimePrefetchProgress, readRuntimePrefetchProgress } from './runtime_prefetch.mjs';
 import { bookWords } from './book_words.mjs';
 import { inspectWorldNames, showWorldNames } from './world_names.mjs';
@@ -46,7 +47,8 @@ function invalidateCoCreation(reason='edit'){
   if(worldNamesRow)showWorldNames(worldNamesRow,'');
 }
 import { displayMessage,uiMessage } from './display_locale.js';
-import { installMultilangHost } from './multilang/host.js';
+import {createCurrentProjectLanguageSupport} from './multilang/current_project_languages.js';
+import {createAuthoredSourceStorage} from './persistence/authored_source_save.js';
 import { installProofSourceInspection } from "./proof_source_inspection.js";
 import { mountSelectedTableView } from './bogae/selected_table_view.mjs';
 const projectMathSourceListeners = new Set();
@@ -92,7 +94,7 @@ import { mountOpenAnyFile, tellNotOpened } from './open_any_file.mjs';
 import { importShelfFile } from './web_shelf_store.mjs';
 import { mountWorkShare, readWorkShareLink } from './work_share_link.mjs';
 import { rememberShelfRow, shelfState, shelfTime } from './shelf_memory.mjs';
-import {mountTemporaryEditorRun} from './co_creation/temporary_run.mjs';
+import {mountTemporaryEditorRun,readsPhysicalKeys} from './co_creation/temporary_run.mjs';
 import {mountPngProductHost} from './bogae/xy/png_product_host.mjs';
 import { mountValuesPanel } from './bogae/data_view/values_panel.mjs';
 let pngProductHost=null;
@@ -100,12 +102,12 @@ const pngProductListeners=new Set();
 let pictureValues=null;
 const syncPngSelector=()=>{const choice=document.querySelector('[data-testid="bogae-entry"]')?.closest('details');if(choice)choice.hidden=!pngProductHost?.state().hasInput;};
 const notifyPngProduct=()=>{syncPngSelector();for(const listener of pngProductListeners)listener();};
-import {installMathWorkbenchProductHost} from './math_workbench_product_host.mjs';
+
 import {nativeSourceAvailable,nativeSourceRequest,sourceStorageErrorMessage} from '../runtime/native_source_transport.js';
 import { installLogicalInputPanel, committedLogicalSpace2d } from "./logical_input_panel.js";
 import { installAuthoredProjectPanel } from "./authored_project_panel.js";
 import { createEditRecoveryGuard } from './persistence/edit_recovery_guard.js';
-import { readDdnSourceFile } from './source_file.js';
+import { readDdnSourceFile, sourceForDownload, versionHint } from './source_file.js';
 import {installDdnWorkOpen, prepareDdnWork} from './source_project_open.mjs';
 import { loadRuntimeProject, commitRuntimeProject, newRuntimeRevisionHex, runtimeStorageRecord } from './persistence/runtime_project_store.js';
 import { renderAuthoredBogae, createAuthoredCompositionHost } from "./authored_bogae_renderer.js";
@@ -663,6 +665,7 @@ function renderEditRecoveryNotice(notice){
   }
   lastEditRecoveryNotice=notice;
   const root=document.querySelector('[data-testid="edit-recovery-notice"]');
+  delete root.dataset.tabResume;
   root.hidden=!notice.visible;
   const continuable=notice.canOpen&&continueEdit?.can(notice.work);
   root.querySelector('[data-testid="edit-recovery-open"]').textContent=uiMessage(continuable?'continue.open':'work.recovery.open');
@@ -720,16 +723,29 @@ document.querySelector('[data-testid="edit-recovery-open"]').addEventListener('c
 });
 // Capture runs before the normal input handler. A renderer/control exception
 // cannot erase the just-typed text by preventing its model update.
-els.sourceEditor.addEventListener('input',()=>{
+function saveEditorDraft(){
   const exact=coCreationApplying?coCreationExactEdit:null;
   const text=exact&&exact.projectId===state.projectId&&exact.documentId===state.activeFilePath
     &&coCreationDisplayText(exact.source)===els.sourceEditor.value?exact.source
     :sourceFromTextarea(state.fileTexts.get(state.activeFilePath)??'',els.sourceEditor.value);
   editRecoveryGuard.saveEditor(state.activeFilePath,text);
+  rememberTabEdit();
+}
+els.sourceEditor.addEventListener('input',()=>{
+  if(!state.completionComposing)saveEditorDraft();
 },{capture:true});
 // 임시 글을 두는 자리는 작품마다 하나라, 두 탭이 같은 작품을 고치면 나중에 고친 글이 그 자리에 남는다. 덮인 글은 예전 모습에 남기고 알린다.
 window.addEventListener('storage',event=>{
+  if(lastEditRecoveryNotice?.messageKey==='continue.here'&&lastEditRecoveryNotice.work?.project_id===state.projectId&&
+     event.key==='seamgrim.workbench.edit_draft.b2-provisional-1:'+encodeURIComponent(state.projectId)){
+    const pending=editRecoveryGuard.pendingWorks([state.projectId]).find(x=>x.project_id===state.projectId);
+    if(JSON.stringify(pending)!==JSON.stringify(lastEditRecoveryNotice.work)){
+      renderEditRecoveryNotice({visible:true,canRestore:false,canOpen:false,messageKey:'work.recovery.otherTab',message:''});
+      return;
+    }
+  }
   if(!editRecoveryGuard.otherTabWrote(event.key,event.newValue))return;
+  try{sessionStorage.removeItem('sg-tab-edit');}catch{}
   editRecoveryGuard.keepOwn();
   otherTabKept=state.projectId;
   renderEditRecoveryNotice({visible:true,canRestore:false,canOpen:false,messageKey:'work.recovery.otherTab',message:''});
@@ -1450,7 +1466,7 @@ async function executePrimary(pending,origin,originalSource) {
       const count = currentLessonMadiLimit() ?? temporaryEditorRun.readRequestedMadi();
       const view = lessonRun?.view ?? temporaryRunRoot.querySelector('[data-temp="view"]').value;
       const result=await temporaryEditorRun.start(count,
-        {bogaeEntry:pngProductHost?.state().hasInput?document.querySelector('[data-testid="bogae-entry"]').value.trim():view});
+        {pending,bogaeEntry:pngProductHost?.state().hasInput?document.querySelector('[data-testid="bogae-entry"]').value.trim():view});
       renderExecutionControls();cleanupShell.refresh();return result;
     }
   }
@@ -2215,6 +2231,7 @@ async function selectProject(projectId, { preserveServerSession = false, selecte
     window.open(target.href, "_blank", "noopener");
     return;
   }
+  if(projectId!==state.projectId)leaveComposition();
   if(!copied&&workCopies&&projectId!==state.projectId&&!await workCopies.before('open'))return;
   if(projectId!==state.projectId){
     temporaryEditorRun?.retireForContextChange();
@@ -2612,7 +2629,8 @@ function handleSourcePaste(event) {
 }
 els.sourceEditor.addEventListener('paste', handleSourcePaste);
 
-els.sourceEditor.addEventListener("input", (event) => {
+function applyEditorInput(){
+  if(state.completionComposing)return;
   const editedPath = activeFile().path;
   const exactEdit = coCreationApplying ? coCreationExactEdit : null;
   if (exactEdit && (exactEdit.projectId !== state.projectId || exactEdit.documentId !== editedPath
@@ -2688,7 +2706,8 @@ els.sourceEditor.addEventListener("input", (event) => {
   drawPreview();
   cleanupShell?.refresh();
   // Suggestions are explicit only; ordinary edits never reopen the popup.
-});
+}
+els.sourceEditor.addEventListener("input", applyEditorInput);
 
 els.sourceEditor.addEventListener("blur", (event) => {
   // A completion button keeps its pending click. Other controls and project
@@ -2696,13 +2715,46 @@ els.sourceEditor.addEventListener("blur", (event) => {
   if (!els.completionPopup?.contains(event.relatedTarget)) closeCompletionPopup();
 });
 
+let composingDraft;
+// An unfinished composition is not an edit. Keep the last confirmed text on the old owner.
+function leaveComposition(){
+  const draft=composingDraft;
+  if(!draft)return;
+  composingDraft=null;
+  state.completionComposing=false;
+  if(draft.project!==state.projectId||draft.path!==state.activeFilePath)return;
+  if(els.sourceEditor.value!==draft.text)els.sourceEditor.value=draft.text;
+  if(state.fileTexts.get(draft.path)!==draft.text){
+    saveEditorDraft();
+    applyEditorInput();
+  }
+}
+window.addEventListener('pagehide',leaveComposition,{capture:true});
+window.addEventListener('beforeunload',leaveComposition,{capture:true});
+document.addEventListener('pointerdown',event=>{
+  if(event.target.closest?.('[data-testid="cleanup-title"],[data-testid="cleanup-new"],[data-testid="cleanup-browse"],[data-testid="cleanup-open-work"]'))leaveComposition();
+},true);
+els.sourceEditor.addEventListener("beforeinput",event=>{
+  if(state.completionComposing&&event.inputType==="insertLineBreak"&&event.cancelable)event.preventDefault();
+});
 els.sourceEditor.addEventListener("compositionstart", () => {
+  if(state.fileTexts.get(state.activeFilePath)!==els.sourceEditor.value){
+    saveEditorDraft();
+    applyEditorInput();
+  }
+  composingDraft={project:state.projectId,path:state.activeFilePath,text:els.sourceEditor.value};
   state.completionComposing = true;
   closeCompletionPopup();
 });
 els.sourceEditor.addEventListener("compositionend", () => {
   state.completionComposing = false;
   closeCompletionPopup();
+  const draft=composingDraft;
+  composingDraft=null;
+  if(draft&&draft.project===state.projectId&&draft.path===state.activeFilePath&&draft.text!==els.sourceEditor.value){
+    saveEditorDraft();
+    applyEditorInput();
+  }
 });
 document.querySelector('[data-testid="completion-request"]')?.addEventListener("click", () => {
   els.sourceEditor.focus();
@@ -2818,6 +2870,7 @@ const directFirstCourse = !state.capabilitySession?.project_id && firstCoursePro
     && isBundledFirstCourse(project) && !currentVirtualProjectSource(project));
 performance.mark('seamgrim:initial-project-start');
 await selectProject(directFirstCourse ? firstCourseProjectId : state.projectId, {
+  openDraft: !directFirstCourse && !location.search,
   preserveServerSession: Boolean(state.capabilitySession?.project_id),
   deferFirstCourseAnalysis: (!globalThis.location?.search || directFirstCourse) && !state.capabilitySession?.project_id,
 });
@@ -3869,7 +3922,7 @@ function downloadCurrentSource() {
   const name=c.documentId.split(/[\\/]/u).at(-1);
   if(!/\.(ddn|또니)$/iu.test(name))throw Error('현재 DDN 파일의 이름을 확인하세요.');
   const filename=sourceDownloadName(c.documentId);
-  const url=URL.createObjectURL(new Blob([c.source],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');
+  const url=URL.createObjectURL(new Blob([sourceForDownload(c.source)],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');
   a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
   return filename;
@@ -3918,6 +3971,25 @@ sourceFileInput?.addEventListener('change',async()=>{
     if (drop) project.logicalInput = drop;
     workbenchProjectRegistryState.receivedPortableProjects=[project,...workbenchProjectRegistryState.receivedPortableProjects.filter(row=>row.id!==id)];
     await selectProject(id);
+    const anchor=document.querySelector('[data-testid="cleanup-source-notice"]');
+    const still=()=>request===sourceFileRequest&&state.projectId===id&&editor.value===opened.source;
+    const clear=()=>anchor.parentElement.querySelector('[data-legacy-upgrade]')?.remove();
+    clear();
+    if(profile===SOURCE_ANALYSIS_PROFILE_IDENTITY)await offerUpgrade({
+      anchor,lang:document.documentElement.dataset.displayLocale??'ko',pages:[{글:opened.source}],still,oldEdition:opened.madeWith==="v1.12.0",
+      open:async ([page],status)=>{
+        clear();
+        await openStandaloneSource(status+' · '+opened.name,{profile,root:'',entry:opened.name,files:[{path:opened.name,role:'main',source:page.글}]});
+      }
+    });
+    if(still()){
+      editor.addEventListener('input',clear,{once:true});
+      const hint=versionHint(opened.madeWith,document.documentElement.dataset.displayLocale??'ko');
+      if(hint){
+        editor.dataset.completionNotice=hint;
+        document.dispatchEvent(new CustomEvent('ddn-completion-notice'));
+      }
+    }
   }catch(error){
     const diagnostic=projectDiagnosticFromError(error,'E_SOURCE_FILE_OPEN');
     pushDiagnostic(diagnostic.code,diagnostic.message,'error');renderAll();
@@ -4253,7 +4325,7 @@ els.myWorkList?.addEventListener("click", (event) => {
         const markClosed=()=>{closed=true;};
         multilangDialog.addEventListener('close',markClosed,{once:true});
         try{
-          await multilangHost.openSavedDdlEdition(projectId,()=>!closed&&stillCurrent()&&multilangDialog.open);
+          await (await loadLanguagePanel()).openSavedDdlEdition(projectId,()=>!closed&&stillCurrent()&&multilangDialog.open);
         }finally{
           multilangDialog.removeEventListener('close',markClosed);
         }
@@ -4313,7 +4385,7 @@ els.myWorkList?.addEventListener("click", (event) => {
   });
 });
 
-window.__SEAMGRIM_APPROVED_WORKBENCH__ = createApprovedWorkbenchApi({ activeFrame, analyzeSourceReadiness, applySourceReadinessFixIt, attemptMutateParentHash, attemptOverwriteActiveRun, attemptReuseRunId, branchFromCursor, buildCurrentPortableProjectArtifact, buildProjectSnapshot, buildServerProjectArtifact, cloneCurrentPortableProject, currentPortableLineage, currentProject, els, exportPortableProject, getSourceReadinessCandidate, openPendingPortableProject, openRunArchiveDetail, pauseRun, previewPortableProjectFile, projectStorageKey, readMyWorkIndex, readPortableProjectCatalog, reopenProjectSnapshot, resumeRun, saveProjectSnapshot, sourceReadinessSnapshot, startRun, state, stepForward, stopRun, summarizeRunArchiveBoundary, workbenchProjectRegistryState, readProjectLanguageSupport:()=>multilangHost.languageSupportState(), refreshProjectLanguageSupport:()=>multilangHost.refreshLanguageSupport() });
+window.__SEAMGRIM_APPROVED_WORKBENCH__ = createApprovedWorkbenchApi({ activeFrame, analyzeSourceReadiness, applySourceReadinessFixIt, attemptMutateParentHash, attemptOverwriteActiveRun, attemptReuseRunId, branchFromCursor, buildCurrentPortableProjectArtifact, buildProjectSnapshot, buildServerProjectArtifact, cloneCurrentPortableProject, currentPortableLineage, currentProject, els, exportPortableProject, getSourceReadinessCandidate, openPendingPortableProject, openRunArchiveDetail, pauseRun, previewPortableProjectFile, projectStorageKey, readMyWorkIndex, readPortableProjectCatalog, reopenProjectSnapshot, resumeRun, saveProjectSnapshot, sourceReadinessSnapshot, startRun, state, stepForward, stopRun, summarizeRunArchiveBoundary, workbenchProjectRegistryState, readProjectLanguageSupport:()=>languageSupport.getState(), refreshProjectLanguageSupport:()=>languageSupport.refresh() });
 const multilangDialog = document.querySelector('[data-testid="multilang-dialog"]');
 function readNotebookEquationContext() {
   return { projectId: currentProject().id, path: activeFile().path,
@@ -4636,7 +4708,12 @@ const readMultilangContext=()=>{
         ...((project.authoredArtifact?.source_snapshot.root_path??localProjectTreePayloadFromSnapshot(project.portableSnapshot??{})?.root_path)
           ?{root_path:project.authoredArtifact?.source_snapshot.root_path??localProjectTreePayloadFromSnapshot(project.portableSnapshot??{}).root_path}:{})}};
 };
-const multilangHost = installMultilangHost({
+const languageSupport=createCurrentProjectLanguageSupport({runtimeBridge,readContext:readMultilangContext,storage:createAuthoredSourceStorage(runtimeBridge)});
+let languagePanel;
+function loadLanguagePanel(){
+  return languagePanel??=import('./multilang/host.js').then(({installMultilangHost})=>{
+    if(ownedMenuDisposed)throw Error('닫힌 작업대입니다.');
+    return installMultilangHost({
   root:multilangDialog.querySelector('[data-testid="multilang-root"]'),runtimeBridge,
   rememberNativeSave:({projectId,nativeLocator,title}) => {
     try {
@@ -4649,6 +4726,8 @@ const multilangHost = installMultilangHost({
   },
   readContext:readMultilangContext,
 });
+  }).catch(error=>{languagePanel=null;throw error;});
+}
 // WO17/A.5: only current, complete owned-source evidence may hide the menu.
 const multilangOpenButton=document.querySelector('[data-testid="multilang-open"]');
 let ownedMenuKey=null,ownedMenuGeneration=0,ownedMenuDisposed=false;
@@ -4666,7 +4745,7 @@ const ownedMenuContextKey=(context=readOwnedMenuContext())=>{
   return JSON.stringify({projectId,profile,artifactText,locator,sourceSnapshot});
 };
 const renderOwnedSourceMenu=()=>{
-  const checked=multilangHost.getSupportedLanguages();
+  const checked=languageSupport.getState();
   const owned=checked.status==='verified'?checked.owned_source_languages:null;
   multilangOpenButton.hidden=!(owned?.complete===true&&Number.isInteger(owned.count)&&owned.count>=2);
 };
@@ -4676,7 +4755,7 @@ refreshOwnedSourceMenu=()=>{
   if(context===null){
     ownedMenuKey=null;ownedMenuGeneration++;
     // Synchronize the existing provider so the old complete set is discarded.
-    multilangHost.getSupportedLanguages();
+    languageSupport.getState();
     multilangOpenButton.hidden=true;
     return;
   }
@@ -4686,7 +4765,7 @@ refreshOwnedSourceMenu=()=>{
   ownedMenuKey=key;
   const request=++ownedMenuGeneration;
   multilangOpenButton.hidden=true;
-  Promise.resolve().then(()=>multilangHost.refreshSupportedLanguages()).then(()=>{
+  Promise.resolve().then(()=>languageSupport.refresh()).then(()=>{
     if(!ownedMenuDisposed&&request===ownedMenuGeneration&&key===ownedMenuContextKey())renderOwnedSourceMenu();
   }).catch(()=>{
     if(!ownedMenuDisposed&&request===ownedMenuGeneration)multilangOpenButton.hidden=true;
@@ -4710,10 +4789,13 @@ multilangOpenButton.addEventListener('click',()=>{
     pushDiagnostic('E_MULTILANG_PAUSE_REQUIRED','현재 실행을 일시정지한 뒤 다국어 소비 패널을 여세요.','warning');return;
   }
   if(!multilangDialog.open)multilangDialog.show();
-  void multilangHost.loadCurrent({quietWhenMissing:true});
+  const request=ownedMenuGeneration;
+  loadLanguagePanel().then(host=>{
+    if(multilangDialog.open&&request===ownedMenuGeneration)host.loadCurrent({quietWhenMissing:true});
+  }).catch(error=>pushDiagnostic('E_MULTILANG_OPEN',String(error),'error'));
 });
 document.querySelector('[data-testid="multilang-close"]').addEventListener('click',()=>multilangDialog.close());
-window.addEventListener('pagehide',()=>multilangHost.dispose(),{once:true});
+window.addEventListener('pagehide',()=>{languageSupport.dispose();languagePanel?.then(host=>host.dispose()).catch(()=>{});},{once:true});
 let logicalPictureShown = false;
 workbenchLogicalPresentationState.logicalPanel = createLogicalPresentationPanel({ installLogicalInputPanel, activeSourceText, workbenchAuthoredPanelAccess, nativeSourceAvailable, nativeSourceRequest, renderExecutionControls:()=>{
     renderExecutionControls();notifySelectedTableHost();
@@ -4957,7 +5039,9 @@ const readTemporaryEditorContext=()=>{
   const savedProjectArtifactText = panel.hasNativeSourceContext() && !panel.hasSourceEdits()
     && (state.persistenceStatus?.mode === 'source_only' || panel.nativeSourceRunOptions().nativeSourceFirstRetry)
     ? panel.getRunProjectArtifact() : '';
-  const captured={projectId:project.id,documentId,source,profile:workbenchSourceProfile(project),projectSource,
+  const bookKeys=project.files.length===1&&!project.logicalInput&&!projectSource?.root_path&&
+    !registeredSourceArtifactText&&!savedProjectArtifactText&&readsPhysicalKeys(source);
+  const captured={bookKeys,projectId:project.id,documentId,source,profile:workbenchSourceProfile(project),projectSource,
     savedModelSelection:panel.readAdmittedModelSelection?.()??null,
     portableJ1Tree:isPortableJ1Tree(project,projectSource),nominalSourceArtifactText,registeredSourceArtifactText,
     registeredProjectArtifactText:registeredSourceArtifactText?panel.getArtifactText():'',
@@ -5123,9 +5207,13 @@ mountWorkShare(() => {
     const [{ easyDiagnostic }, items] = await Promise.all([import('./diagnostic_display.js'), sourceNotices(context.source, context.documentId, workbenchSourceProfile(project))]);
     return items.map(item => easyDiagnostic(item.code, item.message, document.documentElement.dataset.displayLocale ?? 'ko'));
   };
-  return { key: JSON.stringify([context.revision, context.profile]), notices, payload: { source: context.source,
+  const profile = workbenchSourceProfile(project);
+  if (!context.source.trim()) throw new Error(uiMessage('share.empty'));
+  if (profile === 'v1-core-v25' && /^#!日本語(?:\r?\n|$)/u.test(context.source)) throw new Error(uiMessage('share.openJapanese'));
+  if (!['v1-core-v25', 'v1-core-v25-ja-base-r1'].includes(profile)) throw new Error(uiMessage('share.profile'));
+  return { key: JSON.stringify([context.revision, profile]), notices, payload: { source: context.source,
     path: project.id.startsWith('새작품_') ? sourceDownloadName(context.documentId, project) : context.documentId,
-    profile: context.profile } };
+    profile } };
 });
 temporaryRunRoot.querySelector('[data-temp="status"]').after(modelCompareOpen);
 temporaryRunRoot.querySelector('[data-temp="madi-bar"]').before(pastResult.panel);
@@ -5154,7 +5242,18 @@ function readMathProductContext(){
   return {projectId:c.projectId,path:c.documentId,sourceText:c.source,generation:mathProductContextEpoch,profile,
     running:Boolean(state.runtimeBusy||state.livePump?.in_flight||state.runtimeStatus==='running')};
 }
-mathWorkbenchProductHost=installMathWorkbenchProductHost({toolbar:document.querySelector('[data-testid="cleanup-extension-tools"]'),readContext:readMathProductContext,
+const mathToolbar=document.querySelector('[data-testid="cleanup-extension-tools"]');
+const mathButton=document.createElement('button');
+mathButton.type='button';mathButton.dataset.testid='math-workbench-r5-open';mathButton.textContent='수학 작업대';
+mathToolbar.append(mathButton);
+let mathClosed=false;
+mathButton.onclick=async()=>{
+  const opening=readMathProductContext();
+  mathButton.disabled=true;
+  try {
+    const {installMathWorkbenchProductHost}=await import('./math_workbench_product_host.mjs');
+    if(mathClosed||JSON.stringify(opening)!==JSON.stringify(readMathProductContext()))return;
+    mathWorkbenchProductHost=installMathWorkbenchProductHost({toolbar:mathToolbar,opener:mathButton,readContext:readMathProductContext,
   readProjectSource:()=>currentVirtualProjectSource(currentProject()),
   applySource:(expected,text)=>{
     const c=readMathProductContext();if(!expected||['projectId','path','generation','sourceText','profile'].some(k=>c[k]!==expected[k]))throw Error('원문·의존 판본이 바뀌어 적용하지 않았습니다.');
@@ -5166,7 +5265,11 @@ mathWorkbenchProductHost=installMathWorkbenchProductHost({toolbar:document.query
     if(p?.phase!=='saved'||current.path!==expected.path||current.sourceText!==expected.sourceText)throw Error('현재 원문 저장 완료를 확인하지 못했습니다.');
     return {outcome:p.outcome,generation:p.generation};
   }});
-window.addEventListener('pagehide',()=>mathWorkbenchProductHost.dispose(),{once:true});
+    mathWorkbenchProductHost.open();
+  }catch(error){pushDiagnostic('E_MATH_OPEN',String(error),'error');}
+  finally{mathButton.disabled=false;}
+};
+window.addEventListener('pagehide',()=>{mathClosed=true;mathWorkbenchProductHost?.dispose();},{once:true});
 // 개발자 보기의 글은 한국어로 만들어진다. 다른 말씨로 볼 때만 표를 받아 옮긴다.
 {const output=temporaryRunRoot.querySelector('[data-temp="output"]');output.dataset.displayLabelKey='output';output.setAttribute('aria-label',uiMessage('output'));
 let asked=false;
@@ -5456,10 +5559,9 @@ document.querySelector('[data-testid="gaji-picker-open"]')?.addEventListener('cl
 let openStoredWork;
 workCopies = createWorkCopies({ noteCopy: copyResults.noteCopy, describe: copyResults.describe, readWork: readWorkForCopy, openWork: (...work) => openStoredWork(...work) });
 workCopies.mount(document.querySelector('[data-testid="save-menu-actions"]'));
-mountLearningFlow({ drafts: editRecoveryGuard,
+await mountLearningFlow({ drafts: editRecoveryGuard,
   workCopies,
-  firstCourseOpened: directFirstCourse && state.projectId === firstCourseProjectId
-    && isOriginalText(state.activeFilePath),
+  firstCourseOpened: directFirstCourse && state.projectId === firstCourseProjectId,
   readEditable: () => !els.sourceEditor.readOnly && !els.sourceEditor.disabled,
   readCurrent: () => {
     const project = currentProject();
@@ -5524,11 +5626,44 @@ mountLearningFlow({ drafts: editRecoveryGuard,
 
 // v1.4 water ledger: rooted input is opened in the ordinary workbench, with
 // the exact supplied project-summary runtime used only for this fixed activity.
-const { mountWaterLedger } = await import('./waterledger_view.mjs');
+const doc=document,launchText=uiMessage,openProject=name=>openWaterLedger(name).catch(error=>pushDiagnostic('E_WATERLEDGER_OPEN',String(error.message??error),'error'));
+  const card=doc.createElement('div'),cardTitle=doc.createElement('strong'),cardText=doc.createElement('span'),launch=doc.createElement('div');
+  card.className='sg-card waterledger-card';card.dataset.testid='waterledger-card';
+  for(const [node,key] of [[cardTitle,'water.title'],[cardText,'water.cardText']]){node.dataset.displayKey=key;node.textContent=launchText(key);}
+  launch.className='waterledger-launch sg-card-links';launch.dataset.displayLabelKey='water.example';launch.setAttribute('aria-label',launchText('water.example'));card.append(cardTitle,cardText,launch);
+  for(const [title,key] of [['water.open','무단위/원본'],['water.openKg','kg명시/원본']]){const button=doc.createElement('button');button.type='button';button.dataset.displayKey=title;button.textContent=launchText(title);button.onclick=()=>openProject(key);launch.append(button);}
+  // 첫 분류의 끝에 두고, 찾는 말이 있으면 맞을 때만 보인다. 카드 목록이 다시 그려질 때마다 제자리에 온다.
+  const place=({tab,word})=>{const squeeze=text=>text.toLocaleLowerCase().replace(/\s+/gu,'');
+    if(word?word.split(/\s+/u).every(part=>squeeze(cardTitle.textContent+cardText.textContent).includes(squeeze(part))):tab===0)doc.querySelector('[data-testid="cleanup-cards"]').append(card);};
+  doc.addEventListener('ddn-browse-cards',event=>place(event.detail));
+  place({tab:[...doc.querySelectorAll('[data-testid="cleanup-browser-tabs"] button')].findIndex(button=>button.getAttribute('aria-pressed')==='true'),word:doc.querySelector('[data-testid="cleanup-search"]').value.trim()});
+
+let waterLoading;
+function loadWater(){
+  return waterLoading??=import('./waterledger_view.mjs').then(({mountWaterLedger})=>{
+    const waterStyle=document.createElement('link');waterStyle.rel='stylesheet';waterStyle.href=new URL('./waterledger.css',import.meta.url);document.head.append(waterStyle);
+    waterLedger=mountWaterLedger({layout:document.querySelector('[data-testid="workbench-layout"]'),launch,readCurrent:()=>{
+  const project=currentProject();if(!project.waterLedger||state.runtimeBusy||state.projectLoadError)return null;
+  const request=currentVirtualProjectSource(project);return request?{id:project.id,request}:null;
+},openProject:name=>openWaterLedger(name).catch(error=>pushDiagnostic('E_WATERLEDGER_OPEN',String(error.message??error),'error')),openFile:path=>selectFile(path),readPageContext:()=>JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]),openRestored:request=>{if(editRecoveryGuard.hasPendingEdit()&&!window.confirm('저장하지 않은 편집이 있습니다. 저장본을 열까요?'))return false;return installWaterLedger('저장본',request);}});
+
+    return waterLedger;
+  }).catch(error=>{waterLoading=null;throw error;});
+}
+async function readFile(file,mode){
+  const origin=JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]);
+  try{
+    const view=await loadWater();
+    if(origin===JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]))return view.readFile(file,mode);
+  }catch(error){pushDiagnostic('E_WATERLEDGER_OPEN',String(error),'error');}
+}
+  for(const [label,mode] of [['water.reopen','reopen'],['water.inspect','inspect']]){const b=doc.createElement('button'),picker=doc.createElement('input');b.type='button';b.dataset.displayKey=label;b.textContent=launchText(label);b.dataset.waterFileMode=mode;picker.type='file';picker.accept='.json,application/json';picker.hidden=true;picker.dataset.waterFileInput=mode;doc.body.append(picker);if(mode==='inspect')launch.append(b);/* 다시 열기는 "파일로 열기"가 맡는다. */b.onclick=()=>picker.click();picker.onchange=()=>{const f=picker.files[0];picker.value='';if(f)readFile(f,mode);};}
+
 let waterLedgerRequests;
 async function openWaterLedger(name) {
   if(editRecoveryGuard.hasPendingEdit()&&!window.confirm('저장하지 않은 편집이 있습니다. 물장부를 열까요?')) return;
   const opening = JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]);
+  await loadWater();
   if(!waterLedgerRequests) {
     const response=await fetch(new URL('./waterledger_requests.json',import.meta.url));
     if(!response.ok)throw Error('물장부 원문을 읽지 못했습니다.');
@@ -5547,14 +5682,10 @@ async function installWaterLedger(name,request) {
   if(state.projectId===id&&!state.projectLoadError){cleanupShell.showWork();return true;}
   return false;
 }
-waterLedger=mountWaterLedger({layout:document.querySelector('[data-testid="workbench-layout"]'),readCurrent:()=>{
-  const project=currentProject();if(!project.waterLedger||state.runtimeBusy||state.projectLoadError)return null;
-  const request=currentVirtualProjectSource(project);return request?{id:project.id,request}:null;
-},openProject:name=>openWaterLedger(name).catch(error=>pushDiagnostic('E_WATERLEDGER_OPEN',String(error.message??error),'error')),openFile:path=>selectFile(path),readPageContext:()=>JSON.stringify([state.projectId,state.projectEditGeneration,coCreationEditEpoch]),openRestored:request=>{if(editRecoveryGuard.hasPendingEdit()&&!window.confirm('저장하지 않은 편집이 있습니다. 저장본을 열까요?'))return false;return installWaterLedger('저장본',request);}});
 const showEventCompareStyle=document.createElement('link');showEventCompareStyle.rel='stylesheet';showEventCompareStyle.href=new URL('./bogae/event_compare/event_compare.css',import.meta.url);document.head.append(showEventCompareStyle);
 const showMotionStyle=document.createElement('link');showMotionStyle.rel='stylesheet';showMotionStyle.href=new URL('./bogae/motion_view/motion_view.css',import.meta.url);document.head.append(showMotionStyle);
 const showTestimonyStyle=document.createElement('link');showTestimonyStyle.rel='stylesheet';showTestimonyStyle.href=new URL('./bogae/testimony_view/testimony_view.css',import.meta.url);document.head.append(showTestimonyStyle);
-const waterStyle=document.createElement('link');waterStyle.rel='stylesheet';waterStyle.href=new URL('./waterledger.css',import.meta.url);document.head.append(waterStyle);
+
 const waterLedgerDirect=new URLSearchParams(location.search).get('waterledger');
 if(new URLSearchParams(location.search).get('copy')==='1')await openSharedCopy();
 else if(waterLedgerDirect)await openWaterLedger(waterLedgerDirect);
@@ -5565,7 +5696,7 @@ async function openSharedCopy() {
     const { profile, path, source } = await readWorkShareLink(location.hash);
     await openStandaloneSource(path, { profile, root: '', entry: path, files: [{ path, role: 'main', source }] });
     // 고친 뒤 새로 고쳤을 때 보낸 원문이 고친 글 대신 다시 열리지 않게 주소에서 뗀다.
-    const url=new URL(location.href);url.searchParams.delete('copy');url.hash='';
+    const url=new URL(location.href);url.searchParams.delete('copy');url.searchParams.set('browse','1');url.hash='';
     history.replaceState(history.state,'',url);
   } catch(error) {
     const text=uiMessage(error?.message==='링크로 나누기에는 큼'?'share.page.tooLarge':'share.page.unreadable');
@@ -5626,4 +5757,69 @@ if(bookId!==null){
   }
   }
 }
+// Only a matching pending edit from this tab can be restored on a reload.
+function rememberTabEdit(){
+  try{
+    const work=editRecoveryGuard.pendingWorks([state.projectId]).find(x=>x.project_id===state.projectId);
+    if(!work){sessionStorage.removeItem('sg-tab-edit');return;}
+    sessionStorage.setItem('sg-tab-edit',JSON.stringify({url:location.href,work}));
+  }catch{}
+}
+async function tabReload(){
+  const params=new URLSearchParams(location.search);
+  if(params.has('copy')||params.has('bookDraft'))return;
+  const reload=performance.getEntriesByType('navigation')[0]?.type==='reload';
+  let record;
+  try{
+    if(reload)record=JSON.parse(sessionStorage.getItem('sg-tab-edit'));
+    if(!record?.work||record.url!==location.href){
+      // A new tab has no tab-local record. Only offer the currently opened project's draft.
+      if(params.has('notebook')||params.has('newPage')||!state.projectId)return;
+      const work=editRecoveryGuard.pendingWorks([state.projectId]).find(x=>x.project_id===state.projectId);
+      if(!work||work.profile!==workbenchSourceProfile(currentProject())||work.files.length!==1||
+        work.files[0].path!==activeFile().path||work.files[0].text===state.fileTexts.get(activeFile().path))return;
+      record={url:location.href,work};
+    }
+  }catch{return;}
+  const same=()=>editRecoveryGuard.pendingWorks([record.work.project_id]).find(x=>JSON.stringify(x)===JSON.stringify(record.work));
+  const work=same();
+  if(!work||state.projectLoadError||state.runtimeBusy||work.files.length!==1)return;
+  const known=allProjects().some(p=>p.id===work.project_id);
+  if(known&&state.projectId!==work.project_id)return;
+  if(!known&&(params.has('notebook')||params.has('newPage'))){
+    if(work.files[0].path!=='쪽.ddn'||activeFile().path!=='쪽.ddn'||work.profile!==workbenchSourceProfile(currentProject()))return;
+  }
+  const before=state.projectId;
+  const restore=async()=>{
+    if(state.projectId!==before||state.runtimeBusy||lastEditRecoveryNotice?.work!==work)return;
+    if(!same()){
+      renderEditRecoveryNotice({visible:true,canRestore:false,canOpen:false,messageKey:'work.recovery.otherTab',message:''});
+      return;
+    }
+    if(known)await editRecoveryGuard.restore();
+    else await continueEdit.openWork(work);
+    cleanupShell.showWork();
+    rememberTabEdit();
+  };
+  if('B'==='A')await restore();
+  else{
+    cleanupShell.showWork();
+    const notice={visible:true,canOpen:true,canRestore:false,work,messageKey:'continue.here'};
+    renderEditRecoveryNotice(notice);
+    const label=document.querySelector('[data-testid="edit-recovery-message"]');
+    label.textContent=({ko:'쓰던 글이 있어요 ·',ja:'編集中の原文があります ·',en:'You have an unfinished edit ·'})[(document.documentElement.lang||'ko').split('-')[0]]||'쓰던 글이 있어요 ·';
+    const button=document.querySelector('[data-testid="edit-recovery-open"]');
+    const root=label.parentElement;
+    root.dataset.tabResume='1';
+    const css=document.createElement('style');
+    css.textContent='[data-tab-resume="1"]:not([hidden]){display:flex;align-items:center;gap:4px;flex-wrap:wrap;line-height:1.35} [data-tab-resume="1"] button:not([hidden]){min-height:44px;padding:4px 8px;white-space:nowrap}';
+    document.head.append(css);
+    button.addEventListener('click',e=>{
+      if(root.dataset.tabResume!=='1')return;
+      e.stopImmediatePropagation();
+      void restore();
+    },{capture:true});
+  }
+}
+await tabReload();
 performance.mark('seamgrim:workbench-ready');

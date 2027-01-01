@@ -315,7 +315,7 @@ pub fn legacy_boim_surface_span(source: &str) -> Option<crate::lexer::Span> {
 pub fn validate_no_legacy_boim_surface(source: &str) -> Result<(), String> {
     if has_legacy_boim_surface(source) {
         return Err(
-            "E_BOIM_LEGACY_REMOVED: `보임 {}` 블록은 제거되었습니다. `(<이름>: <식>, ...) 내보임.`을 사용하세요"
+            "E_BOIM_LEGACY_REMOVED: `보임 {}` 블록은 제거되었습니다. `(<이름>=<식>, ...) 내보임.`을 사용하세요"
                 .to_string(),
         );
     }

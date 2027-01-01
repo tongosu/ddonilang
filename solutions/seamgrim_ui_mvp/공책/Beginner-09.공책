@@ -1,0 +1,91 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 9 - Sharing snacks",
+  "쪽들": [
+    {
+      "이름": "Share seventeen snacks",
+      "글": "## Share seventeen snacks\n\nFive people share 17 snacks equally. Draw the snacks and hand them out one at a time. How many whole snacks does each person get? How many are left over?\n\n`과자` (gwa-ja) means snacks. `사람` (sa-ram) means people. `몫` (mok) means quotient, the result of a division. `내림` (nae-rim) means round down.\n\nIn Ddonilang you divide with a slash: `12 / 4` divides 12 by 4. When a division does not come out evenly, the result is a fraction. `8 / 3` gives the fraction 8/3. Round it down and you keep the whole share, 2.\n\nWhen multiplication and division appear together, work from left to right. Put parentheses around any part that you want done first.\n\nThe program on the next page only divides 17 by 5. Will the result match your drawing?",
+      "글쪽": true
+    },
+    {
+      "이름": "Divide first",
+      "글": "과자 := 17.\n사람 := 5.\n(과자 / 사람) 보여주기.\n",
+      "글쪽": false,
+      "설명": "Predict the exact share before selecting **Run**."
+    },
+    {
+      "이름": "An exact fraction",
+      "글": "## An exact fraction\n\nThe slash `/` means divide. Use it instead of ÷. The result is **17/5**, seventeen fifths. That is each person’s share if you cut the snacks into pieces so that nothing is left over.\n\nTry `(17.0 / 5) 보여주기.` to see the same share in decimal form. The screen shows **3.4**. Try `(1/2 + 1/2) 보여주기.` to put two halves together. The screen shows **1**.\n",
+      "글쪽": true
+    },
+    {
+      "이름": "Count whole snacks",
+      "글": "과자 := 17.\n사람 := 5.\n몫 := (과자 / 사람) 내림.\n몫 보여주기.\n",
+      "글쪽": false,
+      "설명": "Round down the share. How many whole snacks does each person get?"
+    },
+    {
+      "이름": "Rounding down",
+      "글": "## Rounding down\n\nThe result is **3**. Nobody can have 4, because four snacks each would take 20.\n\nPut the value you want to round down in parentheses, just as you did with rounding in Chapter 2. `몫 := 과자 / 사람 내림.` does not work.\n\nWhy not round to the nearest integer here? Because that can give out more snacks than you have. So round down.\n\nYou may also meet `바른수로` (ba-reun-su-ro), which converts a value to an integer. It is used when a division comes out exactly: `(15 / 5) 바른수로` gives 3.",
+      "글쪽": true
+    },
+    {
+      "이름": "Find the leftovers",
+      "글": "과자 := 17.\n사람 := 5.\n몫 := (과자 / 사람) 내림.\n남은과자 := 과자 % 사람.\n몫 보여주기.\n남은과자 보여주기.\n",
+      "글쪽": false,
+      "설명": "The first output is the whole share. The second is what remains. `남은과자` (na-meun-gwa-ja) means leftover snacks."
+    },
+    {
+      "이름": "The remainder",
+      "글": "## The remainder\n\nThe percent sign `%` finds the remainder, the part left over after the whole shares. The outputs are **3, 2**. You can check them: multiply 3 by 5 and add 2, and you get 17.\n\nA remainder of zero means nothing is left. To test whether two values are equal, use two equals signs, `==`. For example, `(남은과자 == 0)이면 { \"딱 맞아요\" 보여주기. }.` shows a message when the remainder is zero. `딱 맞아요` (ttak ma-ja-yo) means “Exactly enough.”",
+      "글쪽": true
+    },
+    {
+      "이름": "No leftovers?",
+      "글": "## No leftovers?\n\nChange 17 to 20. Predict the share and the remainder.\n\nOpen page 6 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 8 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "What if nobody is there?",
+      "글": "## What if nobody is there?\n\nSet the number of people to 0. What do you think happens when the program tries to divide?\n\nOpen page 6 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 9 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Division by zero",
+      "글": "## Division by zero\n\nWhen there are no people, there is no share per person. Neither division nor the remainder operation works when you divide by zero. The run stops with an error. When that happens, no results are shown at all, not even those from the lines before the error. Read the error message to find the problem.\n\nThe fix is to check the number of people first.\n\n`(사람 > 0)이면 { ((과자 / 사람) 내림) 보여주기. }`\n\n`아니면 { \"나눌 사람이 없어요\" 보여주기. }.`\n\nThe message in the second line means “There is nobody to share with.”",
+      "글쪽": true
+    },
+    {
+      "이름": "Share colored paper",
+      "글": "## Share colored paper\n\nShare 23 sheets of colored paper among four people. Show each person’s share first. Then, if nothing is left, show “Exactly enough.” Otherwise show how many sheets are left.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 11 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the sheets",
+      "글": "색종이 := 23.\n사람 := 4.\n몫 := (색종이 / 사람) 내림.\n남은장 := 색종이 % 사람.\n몫 보여주기.\n(남은장 == 0)이면 { \"딱 맞아요\" 보여주기. }\n아니면 { 남은장 보여주기. }.\n",
+      "글쪽": false,
+      "설명": "`색종이` (saek-jong-i) means colored paper. `남은장` (na-meun-jang) means sheets left. Try 24 sheets as well."
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nExplain in your own words the difference between the exact share, the whole share and the remainder.\n\n### Answers and reasons\n\nTwenty snacks give **4, 0**. Twenty-three sheets give **5, 3**: four people get five sheets each, and three are left. With 24 sheets you get **6** and “Exactly enough.”\n\nFor 17 snacks the three answers are **17/5**, **3** and **2**. None of them is wrong. Pick the one that answers the question you are asking.\n\nThe next three pages are an optional exercise. In the next chapter you will keep a running score.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 10 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: how many cars?",
+      "글": "## Optional: how many cars?\n\nSeventeen people are going on a picnic. Each car holds up to five people. How many cars do you need so that everyone gets a seat?",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the number of cars",
+      "글": "사람 := 17.\n한대 := 5.\n차 := (사람 / 한대) 올림.\n차 보여주기.\n",
+      "글쪽": false,
+      "설명": "`한대` (han-dae) means one car. `차` (cha) means cars here. `올림` (ol-lim) means round up."
+    },
+    {
+      "이름": "Round up",
+      "글": "## Round up\n\nThe fraction 17/5 lies between 3 and 4. Three cars hold only 15 people. The other two people need a fourth car, so the answer is **4**. With 15 people the division comes out exactly, and the answer stays at 3.\n\nRounding down and rounding up each have a second name. `바닥` (ba-dak), floor, rounds down. `천장` (cheon-jang), ceiling, rounds up. `(17 / 5) 바닥` gives 3 and `(17 / 5) 천장` gives 4.",
+      "글쪽": true
+    }
+  ]
+}

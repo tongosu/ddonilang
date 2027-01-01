@@ -1086,6 +1086,7 @@ impl<'a> EvalContext<'a> {
             guard_rejected: false,
             aborted: false,
             short_promise_abort: None,
+            promise_values: Default::default(),
             cancelled_outputs: Vec::new(),
             current_seed_name: None,
             pure_seed_depth: 0,
@@ -2687,6 +2688,21 @@ impl<'a> EvalContext<'a> {
             signal: Signal::Diag { event },
             targets: Vec::new(),
         });
+    }
+
+    pub(super) fn notice_math_advice(&mut self, rule: &str, message: &str, source_span: Option<SourceSpan>) {
+        let origin = self.current_seed_name.as_ref()
+            .map(|name| format!("seed:{name}")).unwrap_or_else(|| "#system:ddn".to_owned());
+        let event = DiagEvent {
+            madi: self.tick_id, seq: 0,
+            fault_id: rule.into(),
+            rule_id: rule.into(),
+            reason: rule.into(),
+            sub_reason: None, mode: Some("알림".into()), contract_kind: None,
+            targets: vec![origin.clone()], origin, sam_hash: None, source_span, expr: None,
+            message: Some(message.into()),
+        };
+        self.patch_ops.push(PatchOp::EmitSignal { signal: Signal::Diag { event }, targets: Vec::new() });
     }
 
     pub(super) fn notice_discarded_result(&mut self, value: &Value) {

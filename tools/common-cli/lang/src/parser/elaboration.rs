@@ -529,7 +529,12 @@ impl Parser {
                 self.validate_body_units(body)?;
                 Ok(())
             }
-            Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+            Stmt::RequiredBlock { body, recovery, .. } => {
+                self.validate_body_units(body)?;
+                if let Some(recovery) = recovery { self.validate_body_units(recovery)?; }
+                Ok(())
+            }
+            Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                 self.validate_body_units(body)?;
                 Ok(())
             }
@@ -889,7 +894,13 @@ impl Parser {
                 Stmt::Repeat { body, .. } => {
                     self.apply_defaults_in_body(body, signatures, known_seeds)?;
                 }
-                Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+                Stmt::RequiredBlock { body, recovery, .. } => {
+                    self.apply_defaults_in_body(body, signatures, known_seeds)?;
+                    if let Some(recovery) = recovery {
+                        self.apply_defaults_in_body(recovery, signatures, known_seeds)?;
+                    }
+                }
+                Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                     self.apply_defaults_in_body(body, signatures, known_seeds)?;
                 }
                 Stmt::Hook { body, .. } => {
@@ -1026,10 +1037,6 @@ impl Parser {
                 }
                 if self.static_algebra_calls.contains_key(&expr.id) { return Ok(()); }
                 if let Some((definition, schema)) = self.product_definitions.get(func) {
-                    if self.labelled_in_calls.contains(&expr.id) {
-                        return Err(ParseError { span: expr.span, message:
-                            format!("E_CALL_IN_ACTION: `{func}` 이름은 묶음씨라 `인`을 붙이지 않습니다. `(칸=값) {func}` 꼴로 적으세요") });
-                    }
                     let category=self.schema_categories.get(func).copied();
                     if category.is_some()&&!self.schema_construction_nodes.contains(&expr.id) {
                         return Err(ParseError{span:expr.span,message:"E_SCHEMA_CONSTRUCTION_SURFACE: 이름씨의 값을 만들 때는 '(성분=값)인 이름'으로 쓰세요".into()});

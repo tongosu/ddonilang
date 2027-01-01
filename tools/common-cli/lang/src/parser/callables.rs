@@ -357,8 +357,28 @@ impl Parser {
         false
     }
 
+    pub(super) fn named_schema_head(&self) -> bool {
+        self.source_epoch == SourceEpoch::V25 && self.check(&TokenKind::LParen)
+            && self.find_matching_rparen_after_current_lparen().is_some_and(|end| {
+                self.tokens.get(end + 1..end + 6).is_some_and(|head| {
+                    matches!(head[0].kind, TokenKind::Ident(_))
+                        && matches!(head[1].kind, TokenKind::Colon)
+                        && self.vc04_schema_category(&head[2].raw) == Some(SchemaCategory::NominalValue)
+                        && matches!(head[3].kind, TokenKind::Define)
+                        && matches!(head[4].kind, TokenKind::LBrace)
+                })
+            })
+    }
+
     pub(super) fn parse_vc04_schema(&mut self) -> Result<SeedDef, ParseError> {
         let start = self.current_span();
+        let leading = self.check(&TokenKind::LParen);
+        let mut params = if leading { self.parse_params()? } else { Vec::new() };
+        if leading && params.iter().any(|pin| pin.type_ref == TypeRef::Infer
+            || pin.default_value.is_some() || pin.optional || !pin.josa_list.is_empty()
+            || pin.explicit_local_name.is_some()) {
+            return Err(self.error("E_SCHEMA_SLOT_TYPE: 성분은 이름:씨로 적으세요"));
+        }
         let name = self.expect_ident("schema 이름")?.name().to_owned();
         self.expect(&TokenKind::Colon, ":")?;
         let category_token = self.advance();
@@ -366,7 +386,9 @@ impl Parser {
             .ok_or_else(|| self.error("E_SCHEMA_CATEGORY: 임자 또는 이름씨가 필요합니다"))?;
         self.expect(&TokenKind::Define, ":=")?;
         self.expect(&TokenKind::LBrace, "{")?;
-        let mut params = Vec::new();
+        if leading && !self.check(&TokenKind::RBrace) {
+            return Err(self.error("E_SCHEMA_SLOT_DUPLICATE: 성분은 이름씨 앞에만 적으세요"));
+        }
         let mut names = HashSet::new();
         while !self.check(&TokenKind::RBrace) {
             let slot_start = self.current_span();

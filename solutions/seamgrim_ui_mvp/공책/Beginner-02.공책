@@ -1,0 +1,54 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 2 - Which square is closest?",
+  "쪽들": [
+    {
+      "이름": "Make a prediction",
+      "글": "## Which square is closest?\n\nA sensor measures where the ball stops. It reads 2.5 squares. You want to keep that exact reading, and you also want to note the number of the nearest whole square.\n\nThe reading is exactly halfway between 2 and 3. Which number would you write down? Make a prediction before you run the program.\n\nA note on writing decimals: use a point, not a comma. 1.5 is one number, but 1,5 is two separate values.\n\nThe first line of the program, `눈금 := 2.5.`, stores the reading. The next line, `칸수 := (눈금) 반올림.`, stores the rounded number. Then the program shows the reading, followed by the rounded number.\n\n- `눈금` (nun-geum) means sensor reading.\n- `칸수` (kan-su) means number of squares.\n- `반올림` (ban-ol-lim) means round to the nearest integer.\n\nUse › to open page 2 and select **Run**. Compare the two numbers with your prediction. If you would like to write the program yourself but have no Korean keyboard, copy the lines from page 2 into a **Ddonilang** page.",
+      "글쪽": true
+    },
+    {
+      "이름": "Run the example",
+      "글": "눈금 := 2.5.\n칸수 := (눈금) 반올림.\n눈금 보여주기.\n칸수 보여주기.\n",
+      "설명": "The first line of output is the sensor reading. The second is the whole number to put in your record.",
+      "글쪽": false
+    },
+    {
+      "이름": "How it works",
+      "글": "## How rounding works\n\n`반올림` finds the nearest integer. The integers are the whole numbers, including zero and the negative ones. So −1, 0 and 3 are all integers.\n\nIn `칸수 := (눈금) 반올림.`, the rounded value gets a new name, `칸수`. The reading stored in `눈금` does not change.\n\nWhat about a reading that is exactly halfway between two integers? Then rounding picks the one farther from zero. For 2.5, that is 3. So the original program shows **2.5** and then **3**. (The exact fraction for 2.5 is 5/2. If you ever see 5/2, it is the same number.)\n\n### Two things to check\n\n- Put the value in parentheses. Write `(눈금) 반올림`, not `눈금 반올림`.\n- The original reading has not turned into 3. Look at the output of line 3, `눈금 보여주기.`. It still shows 2.5.",
+      "글쪽": true
+    },
+    {
+      "이름": "Change one number",
+      "글": "## Try a different reading\n\nOpen page 2 from **Contents**. On line 1, `눈금 := 2.5.`, change 2.5 to 2.4 and nothing else. Select **Run**. The first output is the reading and the second is the rounded number. Which of the two changed?\n\nSelect **Save page** if you want to keep your edit. Come back to page 4 through **Contents**, then use › to check your version.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check your change",
+      "글": "눈금 := 2.4.\n칸수 := (눈금) 반올림.\n눈금 보여주기.\n칸수 보여주기.\n",
+      "설명": "Run the program. Compare both lines of output with the first run.",
+      "글쪽": false
+    },
+    {
+      "이름": "Try one more change",
+      "글": "## Look on the other side of zero\n\nCall the starting point 0. Positions on the other side of it get a minus sign. The position −2.5 is halfway between −2 and −3. Which of those is farther from zero?\n\nOpen page 2 from **Contents**. Change the reading to `-2.5`, using the minus key on your keyboard. Select **Run**. To keep the change, select **Save page**. Come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Your turn",
+      "글": "## Does the order matter?\n\nThe ball rolls two stretches. The sensor reads 1.4 squares each time. There are two ways to find a rounded total.\n\n- Add the two distances first, then round the sum once.\n- Round each distance separately, then add the rounded numbers.\n\nStore the two answers under different names. Show the first answer, then the second. Will they be the same?\n\nUse `첫거리` for the first distance and `둘째거리` for the second, as in Chapter 1. You can copy `첫거리 := 1.4.` and `둘째거리 := 1.4.`. For the two answers, use `먼저더함` (meon-jeo-deo-ham), “add first”, and `따로더함` (tta-ro-deo-ham), “add the rounded values”.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Copy the names above as you write your program. Select **Run**, then **Save page**. Come back to page 7 through **Contents** and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "One possible solution",
+      "글": "첫거리 := 1.4.\n둘째거리 := 1.4.\n먼저더함 := (첫거리 + 둘째거리) 반올림.\n따로더함 := ((첫거리) 반올림) + ((둘째거리) 반올림).\n먼저더함 보여주기.\n따로더함 보여주기.\n",
+      "설명": "Check your solution against this example. Your names and the order of your lines can differ.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Which number came from the sensor?\n\nWrite one sentence saying which of `눈금` and `칸수` is the original reading. Then check below.\n\n### Answers and reasons\n\n`눈금` is the reading. `칸수` is the rounded value.\n\n- With 2.4, the outputs are **2.4** and **2**. The reading is closer to 2 than to 3.\n- With −2.5, the outputs are **−2.5** and **−3**. It is a tie, and −3 is farther from zero. Here the number is a position, with a direction. It is not a distance travelled.\n- The two methods give **3** and **2**, in that order. Adding 1.4 and 1.4 gives 2.8, which rounds to 3. Rounding first gives 1 and 1, which add up to 2.\n\nWhen parentheses sit inside other parentheses, work from the inside out. You could also store the two rounded values under their own names and then add them. For these readings, rounding once at the end gives the closer answer.\n\nSo far a name has kept the value you first gave it. In the next chapter you will change the value of a name you have already created.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 3 of the English beginner course.",
+      "글쪽": true
+    }
+  ]
+}

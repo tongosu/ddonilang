@@ -1,0 +1,54 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 4 - Free shipping",
+  "쪽들": [
+    {
+      "이름": "Does eight qualify?",
+      "글": "## Does eight qualify?\n\nA shop charges $3 for shipping when you order fewer than 8 items. For 8 items or more, shipping is free. Predict the charge for exactly 8 items.\n\n`주문` (ju-mun) means order size. `배송비` (bae-song-bi) means shipping charge. `이면` (i-myeon) means if. Use › and select **Run** on page 2 to test your guess. You can also copy the lines from page 2 into a page of your own.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the charge",
+      "글": "주문 := 8.\n배송비 := 3.\n(주문 >= 8)이면 { 배송비 <- 0. }.\n배송비 보여주기.\n",
+      "설명": "Run the program for eight items.",
+      "글쪽": false
+    },
+    {
+      "이름": "A condition",
+      "글": "## A condition\n\nThe program starts with a shipping charge of 3. The test `주문 >= 8` asks whether the order is at least 8. If it is, the block in braces changes the charge to 0. If it is not, the block is skipped and the charge stays at 3. Here the order is exactly 8, so the answer is **0**.\n\nA few details to get right:\n\n- Put the test in parentheses and the action in braces.\n- Write `>=`, not `=>`.\n- Keep the two characters of `<-` together. With a space in between, `배송비 < - 0.` turns into a comparison.\n- Inside the block, use `<-` to update the charge that already exists. Do not create a new name there.",
+      "글쪽": true
+    },
+    {
+      "이름": "One item fewer",
+      "글": "## One item fewer\n\nChange the order from 8 to 7 and nothing else. What will shipping cost?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check seven items",
+      "글": "주문 := 7.\n배송비 := 3.\n(주문 >= 8)이면 { 배송비 <- 0. }.\n배송비 보여주기.\n",
+      "설명": "Compare this result with the charge for eight.",
+      "글쪽": false
+    },
+    {
+      "이름": "Does the boundary count?",
+      "글": "## Does the boundary count?\n\nPut the order back to 8. On line 3, replace `>=` with `>`. Does 8 count as greater than 8?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Two thresholds",
+      "글": "## Two thresholds\n\nHere is a new rule with two cut-off points, or thresholds. Shipping starts at $3. An order of at least 5 items pays $1. An order of at least 8 items pays nothing.\n\nWrite the test for 5 first, then the test for 8. Run your program with 6 items. Then follow both tests by hand for an order of 8.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 7 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check six items",
+      "글": "주문 := 6.\n배송비 := 3.\n(주문 >= 5)이면 { 배송비 <- 1. }.\n(주문 >= 8)이면 { 배송비 <- 0. }.\n배송비 보여주기.\n",
+      "설명": "Compare your two conditions with the example.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWrite down the charges for 7, 8 and 9 items under the original rule. Mark where the charge changes.\n\n### Answers and reasons\n\nWith 7 items the charge is **3**. With 8 or 9 it is **0**. If you use `>` instead, exactly 8 items no longer qualify and the charge stays at **3**.\n\nWith two thresholds, 6 items cost **1** to ship. For 8 items, the first test sets the charge to 1 and then the second sets it to 0. If you swap the two tests, the final charge for 8 items becomes 1. The later update wins.\n\nSo far each name has held one value. In the next chapter you will keep several values together.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 5 of the English beginner course.",
+      "글쪽": true
+    }
+  ]
+}

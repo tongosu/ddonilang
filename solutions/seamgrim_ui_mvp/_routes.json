@@ -1,1 +1,1 @@
-{"exclude": [], "include": ["/*"], "version": 1}
+{"version":1,"include":["/api","/api/*","/ui/wasm/fixed/ddonirang_tool_bg.*"],"exclude":[]}

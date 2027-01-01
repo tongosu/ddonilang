@@ -2047,11 +2047,10 @@ fn finish_source_analysis(request: SourceAnalysisRequest, revision: String,
     }
 }
 
+mod legacy_review;
+
 pub fn source_analysis_snapshot_json(request_json: &str) -> Result<String, String> {
-    let request: SourceAnalysisRequest = serde_json::from_str(request_json)
-        .map_err(|error| format!("E_SOURCE_ANALYSIS_REQUEST_INVALID {error}"))?;
-    serde_json::to_string(&analyze_source(request))
-        .map_err(|error| format!("E_SOURCE_ANALYSIS_SERIALIZE_FAILED {error}"))
+    legacy_review::review(request_json)
 }
 
 #[cfg(test)]

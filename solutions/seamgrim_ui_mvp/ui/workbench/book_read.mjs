@@ -43,7 +43,7 @@ function bookNotice(steps,index,word,details){
  return [...messages,...details].filter(Boolean).join(' ');
 }
 
-async function calculate(source,detail=false){
+async function calculate(source,detail=false,steps=[]){
  const {count=1,profile}=bookSettings(source);
  if(!Number.isSafeInteger(count)||count<1||count>128)throw Error('count');
  const bridge=createRuntimeBridgeV1();
@@ -61,7 +61,7 @@ async function calculate(source,detail=false){
       sourceProfileIdentity:profile});
     await session.updateLogic(source);
   }
-  const steps=[];
+  // The caller keeps only the steps completed by this run.
   return await runHostStep(async()=>{
   for(let i=0;i<count;i++){
    const result=await session.step({n:1});
@@ -131,6 +131,7 @@ export async function displayBook(book,host,word){
   code.hidden=true;toggle.setAttribute('aria-expanded','false');
   toggle.onclick=()=>{code.hidden=!code.hidden;toggle.setAttribute('aria-expanded',String(!code.hidden))};
   const result=element('pre',word.busy);
+  result.style.whiteSpace='pre-wrap';result.style.overflowWrap='anywhere';
   result.tabIndex=0;result.setAttribute('role','status');
   const names=element('p');names.hidden=true;
   article.append(result,names,toggle,code);
@@ -170,9 +171,10 @@ export async function displayBook(book,host,word){
     showCancelledOutput(result,null);
     showWorldNames(names,'');
     notice.hidden=true;notice.textContent='';
+    const completed=[];
     try{
       const source=값넣(page.글,values);
-      const steps=await calculate(source);
+      const steps=await calculate(source,false,completed);
       if(mine!==token)return;
       showWorldNames(names,steps[0]?.worldNames??'');
       baseline??=steps;
@@ -235,6 +237,15 @@ export async function displayBook(book,host,word){
           // 좁은 화면에서는 그림판을 작게 잡아 글자가 덜 줄어들게 한다.
           const narrow=article.clientWidth<420;
           graph.width=narrow?480:640;graph.height=narrow?300:400;graph.hidden=false;
+          // Keep the scene scale on both axes and fit the chart to the available width.
+          if(view.table_projection&&view.elements?.some(el=>el.kind==='circle')&&view.elements.some(el=>el.kind==='polygon')){
+            const width=Number(BigInt(view.horizontal[1])-BigInt(view.horizontal[0]));
+            const height=Number(BigInt(view.vertical[1])-BigInt(view.vertical[0]));
+            if(width>0&&height>0){
+              graph.width=Math.min(640,Math.max(280,article.clientWidth));
+              graph.height=Math.round(Math.min(graph.width*1.4,36+(graph.width-36)*height/width));
+            }
+          }
           graph.setAttribute('aria-label',word.figure);
           drawScene(graph,projection,view);
         }else if(view?.kind==='result_table')graph.hidden=true;
@@ -250,15 +261,26 @@ export async function displayBook(book,host,word){
           const comparison=table.closest('details');
           if(comparison)comparison.open=true;
         }
-        result.textContent=steps.slice(0,i+1).map((step,index)=>{
+        const narrow=matchMedia('(max-width:600px)').matches;
+        result.classList.toggle('book-pair',source!==page.글);
+        result.textContent=foldEmptySteps(steps.slice(0,i+1).map((step,index)=>{
           const previous=baseline[index]?.text;
-          const separator=previous?.includes('\n')||step.text.includes('\n')?' →\n':' → ';
-          const before=source!==page.글&&previous&&step.text?previous+separator:'';
-          return [word.step+' '+(index+1),before+step.text].join('\n');
-        }).join('\n');
+          let output=step.text;
+          if(source!==page.글&&previous&&output){
+            const oldLines=previous.split('\n'),newLines=output.split('\n');
+            output=oldLines.length===newLines.length
+              ?newLines.map((line,j)=>oldLines[j]+(narrow?' →\n':' → ')+line).join('\n')
+              :previous+' →\n'+output;
+          }
+          return {text:output,keep:step.done||step.cancelled||step.alerts.length||
+            (source!==page.글&&previous)};
+        }),word.step,document.documentElement.lang);
       };
       slider.oninput();
       const media=matchMedia('(prefers-color-scheme:dark)');
+      const narrow=matchMedia('(max-width:600px)');
+      const resize=()=>{if(graph.isConnected)slider.oninput();else narrow.removeEventListener('change',resize)};
+      if(!graph.dataset.pair){graph.dataset.pair='1';narrow.addEventListener('change',resize)}
       if(!graph.dataset.theme){
         graph.dataset.theme='yes';
         const redraw=()=>{if(graph.isConnected)slider.oninput();else media.removeEventListener('change',redraw)};
@@ -268,6 +290,10 @@ export async function displayBook(book,host,word){
       clearPlotLinks(graph);graph.hidden=true;table.replaceChildren();choice.refresh();
       const source=값넣(page.글,values);
       await showError(result,error,source,word,()=>mine===token,bookProject(source)?.files);
+      if(mine===token&&completed.some(step=>step.text)){
+        const prior=foldEmptySteps(completed,word.step,document.documentElement.lang);
+        result.prepend(document.createTextNode(prior+'\n\n'));
+      }
     }}
     finally{if(mine===token){
       run.disabled=false;
@@ -586,4 +612,23 @@ function plot(canvas,runs,index,selectedKey){
  visible.forEach((s,i)=>{ctx.fillStyle=s.color;ctx.fillText(s.name,20,241+i*22)});
  canvas.setAttribute('aria-label',visible.map(s=>s.name).join(' · '));
  return links;
+}
+
+// Only the visible text is folded. Graph, table, replay and current step retain their original indices.
+export function foldEmptySteps(steps,label,language){
+ const lang=language.split('-')[0];
+ const empty=({en:'No output',ja:'表示なし'})[lang]??'보여준 것 없음';
+ const lines=[];
+ for(let i=0;i<steps.length;){
+   const step=steps[i];
+   if(step.text||step.keep||i===steps.length-1){
+     lines.push(label+' '+(i+1)+'\n'+step.text);
+     i++;
+     continue;
+   }
+   const start=++i;
+   while(i<steps.length-1&&!steps[i].text&&!steps[i].keep)i++;
+   lines.push(label+' '+start+(start===i?'':'~'+i)+' · '+empty);
+ }
+ return lines.join('\n');
 }

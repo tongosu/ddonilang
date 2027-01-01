@@ -1,12 +1,340 @@
-/ui/wasm/*.wasm
-  Content-Type: application/wasm
-  Cache-Control: no-store, max-age=0
-
 /ui/*.html
   Cache-Control: no-cache
 
-/ui/*.js
-  Cache-Control: no-cache
+/ui/runtime/ddn_preprocess.e906a5c9831cc4399279417e2133efe3ece0585c65148d7bdacb0a3a234754af.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
 
-/ui/*.css
+/ui/runtime/execution_safety.1aec4e6d2654504a03c02eb68f15b2df242ec0cd59e954b059109e90ca87b021.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/wasm_vm_runtime.fad6556f25643df49ae48e866aea17dde70e15b561f34a88d504528617f237a4.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/worker_adapter.1b7c058a77801d7855a409820e3d1495de28830fad226c3d32d73b47a6c19b11.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/seamgrim_runtime_state.ff9eb988f0db9ab8ab7468d507057308415e7e6127d30dd1548b746f1d8d6f9b.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm_ddn_wrapper.22506590276108d669b028c4fc11ac4c2706a8b91ef0e5442d68c22990e99235.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm_page_common.eb840d5bb8b5f44c8df5990f8f8180569565cf6aeac2255cd90e17c5015f9a2c.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm_page_runtime_loader.a101193d00e2af41e72fc7666321dfb509930329a6d35778ff1314f6689ad629.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/runtime_bridge.2bebee901866ec0d7f7fbc1acb4fbb5e5551ef5323477bb6215d8ceff749252e.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/wasm_vm_runtime.106f76259a9a033eaf33e42a89204df6c0f2cf740f52a5b3d57930011d9417ee.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm/fixed/ddonirang_tool.manifest.09cdb1e7c2d870656ac82a0854e8cc589e358a35f159b417d39cc82867394fdb.detjson
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+  Content-Type: application/json; charset=utf-8
+
+/ui/wasm/fixed/ddonirang_tool.manifest.7572c9d74321e803cc7468cf9d173edd77cb0269caec6e3e8a94115e50cab93d.detjson
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+  Content-Type: application/json; charset=utf-8
+
+/ui/wasm/fixed/ddonirang_tool.9e913ba4375e4c97d22bfd6df0f8538296fbf71c9b34d8c545720cb8b87de7ac.js
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm/fixed/ddonirang_tool_bg.04becd64777a9848c473baea756b16a52758f3e850d3b7079e084523532dcbd6.wasm
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+  Content-Type: application/wasm
+
+/ui/workbench/first-screen.5118c4cf6dc081b6.css
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/ui/wasm/ddonirang_tool_bg.wasm
+  Content-Type: application/wasm
+  Cache-Control: no-store, max-age=0
+
+/ui/wasm/starter/ddonirang_tool_bg.wasm
+  Content-Type: application/wasm
+  Cache-Control: no-store, max-age=0
+
+/ui/components/guide_meta.js
   Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/platform_server_adapter_contract.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/project_service_client.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/project_snapshot.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/logical_action_input.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/native_execution_branch.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/native_recording_finish.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/native_source_transport.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/observation_manifest_contract.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/runtime_initialization.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/runtime_worker.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/approved_workbench_api.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/authored_bogae_renderer.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/authored_project_panel.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/canvas_presentation.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/cleanup/shell.css
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/diagnostic_display.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/display_locale.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/editor_presentation.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/execution_controller.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/execution_lifecycle.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/first_steps_catalog.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/gaji_controller.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/logical_input_panel.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/authored_source_save.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/edit_recovery_guard.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/local_fallback.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/portable_project_artifact.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/project_adapter.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/run_archive_adapter.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/persistence/runtime_project_store.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/portable_actions.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_catalog.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_control_model.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_controls.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_metadata.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_navigation.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_persistence.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/project_registry.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/proof_source_inspection.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/run_archive.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/runtime_persistence.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/screen_r1.css
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/semantic_view_payload.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/semantic_view_renderer.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/source_readiness.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/source_readiness_model.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/spatial_view_state.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/view_instance_model.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/view_presentation.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/workbench.css
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/workbench.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/multilang/controller.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/multilang/host.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/notebook_host.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/wasm_page_common.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/seamgrim_runtime_state.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/wasm_vm_runtime.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/runtime_bridge.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/ddn_preprocess.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/wasm_runtime_loader.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/runtime/worker_runtime_adapter.js
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/book
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/ui/workbench/book.html
+  X-Content-Type-Options: nosniff

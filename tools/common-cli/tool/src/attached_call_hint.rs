@@ -30,7 +30,7 @@ impl Reading {
 /// Add the spaced form to an unknown-name rejection, or return it unchanged.
 pub(crate) fn explain(mut diagnostic: ExecutionDiagnostic, source: &str, path: &str) -> ExecutionDiagnostic {
     diagnostic.message = explained(diagnostic.code, diagnostic.message, source, path);
-    diagnostic
+    crate::diagnostic_display::add_beginner_hint(diagnostic, source)
 }
 
 /// The same advice for a caller that keeps the code and the message apart.

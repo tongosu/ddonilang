@@ -1,0 +1,109 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 10 - Keep a running score",
+  "쪽들": [
+    {
+      "이름": "Three rounds",
+      "글": "## Three rounds\n\nYou play three rounds of a game and earn 4 points in each. After each round you write the total so far on the scoreboard. That is called a running total. Which three numbers do you expect?\n\n`한판점수` (han-pan-jeom-su) means points per round. The score starts at zero. Use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Watch the score grow",
+      "글": "설정 { 마디수= 3. }.\n채비 { 점수:바른수 := 0. 한판점수:바른수 := 4. }.\n(매마디)마다 {\n    점수 <- 점수 + 한판점수.\n    점수 보여주기.\n}.\n",
+      "설명": "Compare this program with the three drops in Chapter 3. Here a step is one round.",
+      "글쪽": false
+    },
+    {
+      "이름": "Carry the score forward",
+      "글": "## Carry the score forward\n\nSetup starts the score at 0. Line 4 adds 4 to the total so far. The score carries over into the next round, so you see **4, 8, 12**. The 8 is your total after two rounds. You did not earn 8 points in round two.\n\nTwo mistakes are easy to make on line 4.\n\n- `점수 <- 한판점수.` throws away the old total and puts in the points for one round. It gives 4, 4, 4.\n- Using `:=` inside the block also gives 4, 4, 4, because each step creates a local name. It hides the score from setup, which stays at zero.\n\nTo keep a running total, update the original score with `<-`.",
+      "글쪽": true
+    },
+    {
+      "이름": "Draw the scores",
+      "글": "## Draw the scores\n\nDraw one row for each round and one square for each point. The three rows should have 4, 8 and 12 squares. Compare their lengths.",
+      "글쪽": true
+    },
+    {
+      "이름": "Three points per round",
+      "글": "## Three points per round\n\nOn line 2, change the points per round to 3 and nothing else. Predict the last total.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 5 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Compare the totals",
+      "글": "설정 { 마디수= 3. }.\n채비 { 점수:바른수 := 0. 한판점수:바른수 := 3. }.\n(매마디)마다 {\n    점수 <- 점수 + 한판점수.\n    점수 보여주기.\n}.\n",
+      "설명": "How does the new sequence differ from your first run?",
+      "글쪽": false
+    },
+    {
+      "이름": "Start with two points",
+      "글": "## Start with two points\n\nPut the points per round back to 4. Now change the starting score to 2. Use multiplication to predict the last total.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 7 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "How many more points?",
+      "글": "## How many more points?\n\nStart at 0 again and earn 4 points per round. This time there is a target of 12. After your program shows each total, have it show how many points you still need.\n\n`목표` (mok-pyo) means target.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 8 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check each pair",
+      "글": "설정 { 마디수= 3. }.\n채비 {\n    점수:바른수 := 0.\n    한판점수:바른수 := 4.\n    목표:바른수 := 12.\n}.\n(매마디)마다 {\n    점수 <- 점수 + 한판점수.\n    점수 보여주기.\n    (목표 - 점수) 보여주기.\n}.\n",
+      "설명": "Compare the running total and the points still needed after each round.",
+      "글쪽": false
+    },
+    {
+      "이름": "Make a scoreboard",
+      "글": "## Make a scoreboard\n\nRead the output in pairs: **4 and 8, 8 and 4, 12 and 0**. In each pair, the first number is the running total and the second is the points still needed.\n\nYou could give the second number a name. `남은점수` (na-meun-jeom-su) means points still needed. It is worked out afresh on every step, so you can create it inside the block with `남은점수 := 목표 - 점수.` and then show it. The running score is different. It carries over from step to step, so it needs a starting value in setup and an update in the block.\n\nNow let’s put the running scores in a table. With three rounds of 4 points, how many rows will the table have? Will the last score be at the top or at the bottom? Draw your prediction.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the table",
+      "글": "설정 { 마디수= 3. }.\n채비 { 점수:바른수 := 0. 한판점수:바른수 := 4. }.\n(매마디)마다 {\n    점수 <- 점수 + 한판점수.\n    점수 보여주기.\n    (모은점수=점수) 내보임.\n}.\n",
+      "글쪽": false,
+      "설명": "Only line 6 is new. Compare the table above the output with your drawing."
+    },
+    {
+      "이름": "Record the score",
+      "글": "## Record the score\n\n`내보임` (nae-bo-im) records one row of a table on each step. In `(모은점수=점수) 내보임.`, the word before the equals sign, `모은점수` (mo-eun-jeom-su), means running total. It becomes the label of the column. The value after the colon goes into that column.\n\nThe rows show **4, 8, 12** from top to bottom.\n\nTo record more than one column, separate the columns with commas, as in `(모은점수=점수, 남은점수=12 - 점수) 내보임.`. With two columns, a graph appears first. Open the table below it.",
+      "글쪽": true
+    },
+    {
+      "이름": "Try a slider",
+      "글": "## Try a slider\n\nHow many points per round do you need to reach at least 20 in three rounds? Write down your guess.\n\nYou could edit the program for every guess, but a slider is quicker. Run the program on the next page. Then drag the points-per-round slider from 4 to 5 and select **Run again**. Keep moving it one notch at a time and running again until the last total is 20 or more.",
+      "글쪽": true
+    },
+    {
+      "이름": "Change the points per round",
+      "글": "설정 { 마디수= 3. }.\n채비 {\n    점수:바른수 := 0.\n    한판점수:바른수 := (4) 매김 { 범위= 1..10. 간격= 1. }.\n}.\n(매마디)마다 {\n    점수 <- 점수 + 한판점수.\n    점수 보여주기.\n}.\n",
+      "글쪽": false,
+      "설명": "Setup now spans several lines. Only the points per round have become adjustable."
+    },
+    {
+      "이름": "Optional: the starting value",
+      "글": "채비 {\n    한판점수:바른수 := (4) 매김 { 범위= 1..10. 간격= 1. }.\n}.\n한판점수 보여주기.\n",
+      "글쪽": false,
+      "설명": "Keep the starting value 4 in parentheses. The new syntax requires them. Are the range and increment the same as on the previous page?"
+    },
+    {
+      "이름": "Optional: 128 rounds",
+      "글": "설정 { 마디수= 128. }.\n채비 { 판 := 0. }.\n(매마디)마다 {\n    판 <- 판 + 1.\n    (판 == 128)이면 { 판 보여주기. }.\n}.\n",
+      "글쪽": false,
+      "설명": "Count one round per step. The notebook reader allows at most 128 steps. `판` (pan) means round. If you lower the step count to 127, will 128 appear?"
+    },
+    {
+      "이름": "How the slider works",
+      "글": "## How the slider works\n\n`매김` (mae-gim) turns a starting value into one you can adjust. In `한판점수:바른수 := (4) 매김 { 범위= 1..10. 간격= 1. }.`, the starting value is 4. `범위` (beom-wi) means range, here 1 through 10. `간격` (gan-gyeok) means step size, the amount the slider moves per notch. Here it is 1.\n\nWith 127 steps the program never reaches 128. The original totals are **4, 8, 12**. Drag the slider to 5 and run again, and you see **4 → 5, 8 → 10, 12 → 15**. The value before each arrow comes from the original code. The value after it comes from the slider.\n\nDo not mix up the two sliders. The replay slider looks back at earlier steps. The points-per-round slider changes a value for a new run. Dragging it does not edit the program.\n\nOne more thing. A program without settings, like the optional one on page 15, runs for just one step.",
+      "글쪽": true
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWrite the running totals on one line and the points for each round on another.\n\n### Answers and reasons\n\nThree points per round give **3, 6, 9**. Starting with 2 and adding 4 each time gives **6, 10, 14**. For a target of 12 the pairs are **4 and 8, 8 and 4, 12 and 0**.\n\nThe table has three rows, with 12 at the bottom. To reach 20 you need **7** points per round. Six give 18 and seven give 21.\n\nWould you like to try a slider somewhere else? Go back to the falling ball in Chapter 3 and give the drop a slider from 1 to 4. At 4 the ball reaches the ground: **8, 4, 0**.\n\nYou can get each round’s points back from the running totals. Subtract the previous total: 4 − 0, 8 − 4, 12 − 8. Each gives 4. The next page is an optional extra. In the next chapter you will store those separate scores.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 11 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: five steps to fifteen squares",
+      "글쪽": false,
+      "글": "설정 { 마디수= 5. }.\n채비 {\n    거리:바른수 := 0. 차례:바른수 := 0.\n    한걸음:바른수 := (2) 매김 { 범위= 1..5. 간격= 1. }.\n}.\n(매마디)마다 {\n    차례 <- 차례 + 1.\n    거리 <- 거리 + 한걸음.\n    (차례=차례, 거리=거리) 내보임.\n}.\n그래프 := (가로=관찰.차례, 세로=관찰.거리) 표준보기.좌표선.\n",
+      "설명": "Run the example. Drag the step-length slider and choose **Run again** until the last point reaches 15 squares.\n\n`한걸음` (han-geo-reum) means step length. `거리` (geo-ri) means distance. `차례` (cha-rye) means step number here. The line connects the distances after each step."
+    }
+  ]
+}

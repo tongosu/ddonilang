@@ -245,9 +245,7 @@ impl Parser {
             Some(value) if made && !several => format!(
                 "E_PACK_MIXED_SHAPE: `({0} = {value})`은 `{0}`이라는 이름표에 값을 넣는 꼴인데, 여기는 이름표를 받지 않습니다. 같은지 물으려면 `({0} == {value})`로 적으세요",
                 name.raw),
-            _ => format!(
-                "E_PACK_MIXED_SHAPE: 여기는 이름표를 받지 않습니다. 묶음을 만들려면 `=` 대신 `:`를 써서 `({}: 3)`처럼 적으세요",
-                name.raw),
+            _ => "E_PACK_MIXED_SHAPE: 여기는 이름표를 받지 않습니다. 한 칸 묶음은 지금 이 꼴로 만들 수 없습니다. 여러 칸 묶음은 (이름=값, 수=3)처럼 적으세요".to_owned(),
         })
     }
 }

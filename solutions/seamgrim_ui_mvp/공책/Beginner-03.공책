@@ -1,0 +1,95 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 3 - A falling ball",
+  "쪽들": [
+    {
+      "이름": "One drop",
+      "글": "## One drop\n\nA ball starts 12 squares above the ground. In one step it drops 2 squares. How high is it now? Write down your prediction.\n\n`높이` (no-pi) means height. `감소량` (gam-so-ryang) means the amount of the drop. Use › to open the next page and select **Run**. If you write the program yourself and have no Korean keyboard, copy the names.",
+      "글쪽": true
+    },
+    {
+      "이름": "Run one drop",
+      "글": "높이 := 12.\n감소량 := 2.\n높이 <- 높이 - 감소량.\n높이 보여주기.\n",
+      "설명": "Check the height after one drop.",
+      "글쪽": false
+    },
+    {
+      "이름": "Create a name or change a value?",
+      "글": "## Create a name or change a value?\n\nLine 1, `높이 := 12.`, creates a name. Line 3, `높이 <- 높이 - 감소량.`, changes its value. Read the right side first: take 2 away from 12. Then the arrow stores the result, **10**, back in `높이`.\n\nIn a subtraction, the order matters. `12 - 5` gives 7. Swap the numbers and `5 - 12` gives −7.\n\nSo there are two signs to remember. Use `:=` to create a name and `<-` to update it. You cannot update a name that does not exist yet, because there is no value to change.",
+      "글쪽": true
+    },
+    {
+      "이름": "A bigger drop",
+      "글": "## A bigger drop\n\nOn line 2, change the 2 to 3 and nothing else. How high will the ball be?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Rename the height",
+      "글": "## Rename the height\n\nThe answer on the last page was **9**. Put the drop back to 2. Now find every place where `높이` appears on page 2. Look closely, because one line uses it twice. How many places are there?\n\nChange each one to `공높이` (gong-no-pi), the height of the ball. Will the answer change?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 5 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Choosing a name",
+      "글": "## Choosing a name\n\nThere are four places to change. Line 3 becomes `공높이 <- 공높이 - 감소량.`. The answer is still **10**. When you change a name everywhere, the calculation stays the same.\n\nA name can use Korean or English letters, digits and underscores. `공높이`, `높이2` and `공_높이` all work. A name cannot contain a space or start with a digit, so `공 높이` and `2높이` do not work.\n\nIf you change only line 1, the other lines still use `높이`, which no longer has a value. Capital letters matter too: `Ball` and `ball` are different names.\n\nSome words are already taken. Do not use a word that Ddonilang reserves for itself, such as `보여주기`. Also do not use a Korean particle on its own as a name. Particles are tiny grammar words such as `가`, `이` and `은`.",
+      "글쪽": true
+    },
+    {
+      "이름": "Three steps",
+      "글": "## Three steps\n\nThe ball starts at 12 and drops 2 squares three times. In this program, one `마디` (ma-di) means one drop of the ball.\n\nRead the first two lines before you predict the heights.\n\n- `설정` (seol-jeong) means settings. `마디수` (ma-di-su) is the number of steps. `설정 { 마디수= 3. }.` asks for three steps.\n- `채비` (chae-bi) means setup. It runs **once**, before the first drop. It sets the height to 12 and the drop to 2. `바른수` (ba-reun-su) means integer, such as 0, 5 or −2. `높이:바른수` says that the height is an integer.\n\n`매마디` (mae-ma-di) means each step and `마다` (ma-da) means each time. Between `(매마디)마다 {` and `}.`, the ball drops first. Then the program shows its height. The next step starts from that height.\n\nWrite down all three heights. Use › and select **Run**. On a phone, scroll down to see the results.",
+      "글쪽": true
+    },
+    {
+      "이름": "Run three steps",
+      "글": "설정 { 마디수= 3. }.\n채비 { 높이:바른수 := 12. 감소량:바른수 := 2. }.\n(매마디)마다 {\n    높이 <- 높이 - 감소량.\n    높이 보여주기.\n}.\n",
+      "설명": "Read the first two lines separately from the two lines inside the braces. Will the first step show 12?",
+      "글쪽": false
+    },
+    {
+      "이름": "Settings, setup and steps",
+      "글": "## Settings, setup and steps\n\nThe heights are **10, 8, 6**. Line 4 lowers the ball and line 5 shows its height. That is why you do not see 12. Drag the replay slider left to revisit earlier steps.\n\nDo not put a period after the opening brace. End each statement inside the block with a period. Close the block with `}.`.\n\n### Look back\n\nTry a starting height of 20, a drop of 3 and four steps. Write down your answers before you run it.\n\n- Why does 17 appear first instead of 20?\n- Why is the second number not 17 again?\n- Which line runs just once?\n\nCheck your results. You should see **17, 14, 11, 8**. The program subtracts 3 from 20 first. Next it subtracts 3 from 17. Line 2 sets the starting values once.\n\nIn this model the ball drops the same distance each time. A ball falling in real life speeds up.",
+      "글쪽": true
+    },
+    {
+      "이름": "Plot the path",
+      "글": "## Plot the path\n\nDraw a horizontal axis marked 0, 1, 2, 3 and a vertical axis for the height. Mark 12 at step 0, before the ball moves. Then plot the height after each step and join the points.",
+      "글쪽": true
+    },
+    {
+      "이름": "Compare two paths",
+      "글": "## Compare two paths\n\nOn page 8, change the drop to 3 and nothing else. At step 2, how far apart are the old height and the new one? Plot the new points in another color.\n\nThen put the drop back to 2 and change only the starting height to 15. Compare the heights step by step.\n\nOpen page 8 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 11 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Show the starting height",
+      "글": "## Show the starting height\n\nPut 12 and 2 back on page 8. Now move line 5, `높이 보여주기.`, so that it sits just above line 4, `높이 <- 높이 - 감소량.`. The program will then show the height before each drop.\n\nPredict all three outputs. Will the last number shown be the height after the third drop?\n\nOpen page 8 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 12 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "What belongs in setup?",
+      "글": "## What belongs in setup?\n\nThe program now shows **12, 10, 8**. After it shows 8, the ball still drops to 6, but nothing shows that. Raise the step count to 4 if you want to see the 6.\n\nSetup is only for names and their starting values. Statements that show or update a value go outside it. Setup itself goes at the top level of the program, outside the repeated block.\n\nA setup entry looks like `이름:씨 := 값.` or `이름 := 값.`. Read these as name:type := value. The word `이름` (i-reum) means name. `씨` (ssi) means type. It tells you what kind of value belongs here. If you put a display statement in setup, you get an error.\n\nHere is one more surprise. If you add `높이 보여주기.` just after line 2 of the original program, you get **12, 10, 10, 8, 8, 6**. A display statement outside the block still runs again on every step.",
+      "글쪽": true
+    },
+    {
+      "이름": "Make the ball rise",
+      "글": "## Make the ball rise\n\nNow write a program of your own. The ball starts at 0 and rises 3 squares per step for four steps. Use page 8 as a model. You have four things to decide: the starting height, the amount of change, whether to add or subtract, and the step count.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 14 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "One way to rise",
+      "글": "설정 { 마디수= 4. }.\n채비 { 높이:바른수 := 0. 오름:바른수 := 3. }.\n(매마디)마다 {\n    높이 <- 높이 + 오름.\n    높이 보여주기.\n}.\n",
+      "설명": "Compare your version with this one. The names and order may differ. `오름` (o-reum) means rise.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWhen do you use `:=`, and when do you use `<-`? Write your answer before you check.\n\n### Answers and reasons\n\n- Use `:=` to create a name. Use `<-` to change the value of a name that already exists.\n- A drop of 3 gives **9, 6, 3**. At step 2 the old height is 8 and the new one is 6. One extra square per step adds up to a difference of 2.\n- Starting at 15 gives **13, 11, 9**. Every height is 3 squares higher than before.\n- The rising ball gives **3, 6, 9, 12**. It needs addition and four steps. If you got **0, 3, 6, 9**, your program shows the height before it moves the ball. The final height is still 12.\n\nThe next page is an optional extra. In the next chapter you will learn to do something only when a condition is true.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 4 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: trace the fall",
+      "글쪽": false,
+      "글": "설정 { 마디수= 3. }.\n채비 { 높이:바른수 := 12. 감소량:바른수 := 2. 날:바른수 := 0. }.\n(매마디)마다 {\n    날 <- 날 + 1.\n    높이 <- 높이 - 감소량.\n    (날=날, 높이=높이) 내보임.\n}.\n그래프 := (가로=관찰.날, 세로=관찰.높이) 표준보기.좌표선.\n",
+      "설명": "Start at 12 and drop 2 squares each time. Choose **Run** to see a line through the three points. Change the drop to 3 and predict the last point before running again.\n\n`날` (nal) means day, used here to count steps. `내보임` (nae-bo-im) records each height. `좌표선` (jwa-pyo-seon) connects the points. `가로` (ga-ro) means horizontal and `세로` (se-ro) means vertical. `관찰` (gwan-chal) means observations. `그래프` (geu-rae-peu) means graph. `표준보기` (pyo-jun-bo-gi) means standard view."
+    }
+  ]
+}

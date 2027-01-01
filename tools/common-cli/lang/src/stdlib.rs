@@ -242,7 +242,9 @@ pub(crate) fn unregistered_particle(name: &str, written: &str, args: &[crate::as
         arg.resolved_pin = Some((*pin).to_owned());
         arg
     }).collect::<Vec<_>>();
-    let guide = if sole { format!("`(값의 {written})`처럼 `의`로 쓰세요") }
+    let guide = if canonical == builtin::무작위 && args.len() == 2 {
+        "두 정수 사이에서 뽑으려면 (1, 6) 무작위정수처럼 최소와 최대를 적으세요. 무작위는 () 무작위처럼 값을 넣지 않습니다.".into()
+    } else if sole { format!("`(값의 {written})`처럼 `의`로 쓰세요") }
         else if labels.len() < args.len().min(2) { format!("조사를 빼고 `(값, 값) {written}`처럼 값만 차례로 쓰세요") }
         else if takes_labels && unregistered_pin(canonical, written, &named).is_none() {
             format!("`({}) {written}`처럼 받는자리 이름을 쓰세요", labels.iter().map(|pin| format!("{pin}=값")).collect::<Vec<_>>().join(", "))

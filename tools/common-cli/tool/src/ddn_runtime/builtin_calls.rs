@@ -826,7 +826,6 @@ impl<'a> EvalContext<'a> {
         function_map: Option<&FunctionMapExecution>,
         builtin_selected: bool,
     ) -> Result<PreparedRuntimeCall, EvalError> {
-            let mut mapped_storage = None;
             let rule = builtin_work_cost_rule(func)?;
             // 아직 정체를 결속하지 않은 작성 관계는 순서 있는 차림으로만 운반한다.
             // 그 외 builtin의 열쇠·집합·검색은 내용/표시를 identity로 사용할 수 없다.
@@ -872,6 +871,43 @@ impl<'a> EvalContext<'a> {
                     self.charge_big_number_parts(&args.iter().collect::<Vec<_>>())?;
                 }
             }
+            let value = match func {
+                builtin::씨에스브이_읽기 => in_call_arm_frame(|| data_text::data_text_result(
+                    ddonirang_lang::sum_owner::CSV_READ_RESULT, self.read_csv(&args))),
+                builtin::씨에스브이_쓰기 => in_call_arm_frame(|| data_text::data_text_result("글", self.write_csv(&args))),
+                builtin::제이슨_읽기 => in_call_arm_frame(|| {
+                    let [_, Value::String(value_type)] = args.as_slice() else {
+                        return Err("E_DATA_TEXT_TYPE: 제이슨.읽기에 받을 씨가 필요합니다".to_owned().into());
+                    };
+                    data_text::data_text_result(value_type, self.read_json(&args))
+                }),
+                builtin::제이슨_쓰기 => in_call_arm_frame(|| data_text::data_text_result("글", self.write_json(&args))),
+                _ => return self.prepare_other_runtime_call(
+                    locals, func, args, source_span, exact_formula_inputs, assertion_input_types,
+                    vc17_definition, time_override, collection_numeric_kind, t24_plan, function_map,
+                    ordinary_overload, rule,
+                ),
+            }?;
+            if let Some(rule) = rule {
+                self.charge_runtime_call_result(&args, &value, rule)?;
+            }
+            Ok(PreparedRuntimeCall::Ready(value))
+    }
+
+    #[inline(never)]
+    fn prepare_other_runtime_call(
+        &mut self, locals: &ValueBindings, func: &str, mut args: Vec<Value>,
+        source_span: Option<SourceSpan>,
+        exact_formula_inputs: Option<super::formula_values::FormulaCallKind>,
+        assertion_input_types: Option<&BTreeMap<String, TypeRef>>,
+        vc17_definition: Option<vc17::Definition>,
+        time_override: Option<ddonirang_lang::runtime::BogaeTimePolicy>,
+        collection_numeric_kind: Option<crate::numeric_constraint_plan::NumericKind>,
+        t24_plan: Option<&crate::numeric_constraint_plan::T24CallPlan>,
+        function_map: Option<&FunctionMapExecution>,
+        ordinary_overload: Option<SeedDef>, rule: Option<BuiltinWorkCostRule>,
+    ) -> Result<PreparedRuntimeCall, EvalError> {
+            let mut mapped_storage = None;
             // F5-GA[BUILTIN-ARITY]: 감사한 분기는 첫 len!=N 조기 Err 뒤에만 N 미만의 상수 자리를 읽고, 소유 args의 길이를 바꾸거나 다시 가리지 않는다.
             // F5-GA[BUILTIN-ARITY]: 이 근거는 해당 args 첨자 경계에만 적용하며 값 형식·수 연산·동적 첨자의 안전성을 대신하지 않는다.
             let value = match func {
@@ -1724,12 +1760,16 @@ impl<'a> EvalContext<'a> {
                 }),
                 builtin::인수분해하기 => in_call_arm_frame(|| {
                     let formula = expect_single_formula(&args, "인수분해하기")?;
-                    let transformed = transform_formula_value(
+                    let (transformed, applied) = super::formula_values::transform_formula_with_status(
                         formula,
                         FormulaTransformOptions::default(),
                         "factor",
                         "인수분해하기",
                     )?;
+                    if !applied {
+                        self.notice_math_advice("W_FORMULA_UNFACTORED",
+                            "이번 인수분해에서는 식을 묶지 못했습니다. 더 묶을 수 없다는 뜻은 아닙니다.", source_span);
+                    }
                     Ok(Value::Formula(transformed))
                 }),
                 builtin::미분하기 => in_call_arm_frame(|| {

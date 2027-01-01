@@ -12,7 +12,7 @@
    - 가장 짧은 one-shot console-grid 시작점
 2. 움직임
    - `09_moyang_pendulum_working.ddn`
-   - `모양 {}` + `space2d` representative path
+   - 진자의 좌우 움직임을 살펴본다.
 3. slider
    - `onboarding.json`
    - `매김` 기반 조절 path
@@ -23,10 +23,9 @@
 ## 실험 샘플
 
 - `15_console_grid_maze_probe.ddn`
-  - `보개종류 <- "콘솔격자"`로 text-grid 콘솔 보개를 명시하고, P/G 미로 상태를 마디별로 확인한다.
+  - P의 위치를 마디마다 따라간다.
 - `16_space2d_bounce_probe.ddn`
-  - `모양 {}`으로 벽과 공을 그리고, `보임 {}` 그래프 rows로 x/y 위치 변화를 함께 확인한다. 화면 표시 이름은 `평면 공 튕김 실험`이다.
-  - 벽 충돌은 공 반지름을 포함한 좌표 기준으로 맞춘다. space2d 보개의 x축 눈금, zoom/pan 표시, 벽 선 위치가 그래프 rows와 어긋나지 않는지 확인하는 회귀 샘플이다.
+  - 공이 벽에 닿을 때 방향이 바뀌는지 살펴본다.
 - `grid2d_v0/maze_probe.grid.detjson`
   - 작업실 DDN 샘플이 아니라 네이티브 grid2d 타일/actor 렌더러 fixture다. 현재 작업실 주보개가 grid2d DDN을 직접 받는다고 주장하지 않는다.
 
@@ -35,5 +34,11 @@
 - `index.json`은 sample inventory 스키마를 유지한다.
 - `06_console_grid_scalar_show`, `09_moyang_pendulum_working`에는 `first_run_path` / `tags`가 붙어 canonical first-run entry를 함께 가리킨다.
 - canonical first-run path는 이 README와 `onboarding.json`을 함께 읽는 기준으로 둔다.
-- `01_*`, `04_*` 계열은 과거 호환 샘플로 남아 있으며, 작업실 예제 탭의 현재 rail은 `index.json`에 등록된 06번 이후 샘플을 기준으로 둔다.
+- 직선과 포물선은 01번과 02번의 export 예제에서 확인한다.
 - full polished onboarding UI를 주장하지 않는다.
+
+## 움직이는 보기
+
+- 09_moyang_pendulum_working.ddn · 진자가 좌우로 흔들려요. / Watch the pendulum swing. / 振り子が左右に揺れます。
+- 10_console_grid_mini_tetris.ddn · 두 칸짜리 블록이 내려와요. / Watch the two-cell block fall. / 2マスのブロックが落ちます。
+- 15_console_grid_maze_probe.ddn · P가 목표 G 주위를 돌아요. / Follow P around the goal G. / Pが目標Gの周りを回ります。

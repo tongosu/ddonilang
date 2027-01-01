@@ -5397,128 +5397,11 @@ impl Projection<'_> {
         Ok(Shape::FormulaResult(variable))
     }
 
-    fn expression(&mut self, scope_id: NodeId, scope: &mut Scope, expression: &Expr) -> Result<Shape, String> {
-        // F5-GA[EXPRESSION-SLOTS]: actuals is an unfiltered map of args; successful role resolution returns original arg indices, and local arity guards precede fixed indexing.
-        self.source_sites.insert(expression.id,expression.span);
-        if let Some(shape)=self.shapes.get(&expression.id) {return Ok(shape.clone());}
-        if let ExprKind::Call { func, .. } = &expression.kind {
-            if self.is_resultless_movement(scope, func) {
-                self.resultless_movements.insert(expression.id);
-            }
-        }
-        self.require_child_results(scope_id, scope, expression)?;
-        match crate::function_call_graph::builtin_call(self.program,expression,|name|scope.contains_key(name)) {
-            Some(Ok(())) => { self.pure_builtin_calls.insert(expression.id); }
-            Some(Err(reason)) => { self.effect_builtin_calls.insert(expression.id,reason); }
-            None => {}
-        }
-        let shape = if let Some(operand) = expression.source_negated_operand() {
-            self.expression(scope_id, scope, operand)?
-        } else { match &expression.kind {
-            // Canon shares this plan builder with execution. The static set
-            // supplies no numeric value, slot, or ordinary declared type.
-            ExprKind::MathematicalSet(_) => Shape::Unknown(expression.id),
-            ExprKind::StateMachineSpec(spec) => {
-                let bindings = crate::state_machine_binding::bind(self.program, spec, |name| scope.contains_key(name))
-                    .map_err(|error| self.state_spec_failure(error))?;
-                self.state_machine_bindings.insert(expression.id, bindings);
-                Shape::Unknown(expression.id)
-            }
-            ExprKind::Literal(Literal::Binary64 { value, .. }) => {
-                if value.dim().is_dimensionless() {
-                    self.declared(&NumericKind::Binary64.type_ref(), expression.id)?
-                } else {
-                    Shape::Binary64Unit(value.dim())
-                }
-            }
-            ExprKind::Literal(Literal::ExactDecimal { .. }) => {
-                let variable = self.graph.variable(DefaultPreference::Decimal);
-                self.graph.require(variable, NumericKind::Rational, expression.id)?;
-                Shape::Numeric(variable)
-            }
-            ExprKind::Literal(Literal::ExactInteger { .. }) => {
-                let variable = self.graph.variable(DefaultPreference::Integer);
-                // Too wide for the fixed grid, but every exact kind can hold it.
-                self.graph.restrict(variable, NumericKind::Integer.bit() | NumericKind::Rational.bit() | NumericKind::Exact.bit(), expression.id)?;
-                self.literal_sites.insert(expression.id, variable);
-                self.exact_integer_literals.insert(expression.id, true);
-                Shape::Numeric(variable)
-            }
-            ExprKind::Literal(_) if expression.numeric_literal_source.is_some() => {
-                let source = expression.numeric_literal_source.as_ref().expect("source token");
-                let preference = if source.is_decimal() { DefaultPreference::Decimal } else { DefaultPreference::Integer };
-                let variable = self.graph.variable(preference);
-                // A fractional token cannot satisfy an integer expectation
-                // merely because the fixed-point parser rounded its bits.
-                if source.raw().split_once('.').is_some_and(|(_, fraction)| fraction.chars().any(|digit| digit != '0')) {
-                    self.graph.restrict(variable, NumericKind::Approximate.bit() | NumericKind::Rational.bit(), expression.id)?;
-                }
-                if self.fraction_literals.contains(&expression.id) { self.graph.require(variable, NumericKind::Rational, expression.id)?; }
-                self.literal_sites.insert(expression.id, variable);
-                let (whole,fraction)=source.raw().split_once('.').unwrap_or((source.raw(),""));
-                self.exact_integer_literals.insert(expression.id,fraction.chars().all(|digit|digit=='0')
-                    && whole.trim_start_matches(['+','-']).chars().all(|digit|digit.is_ascii_digit()));
-                Shape::Numeric(variable)
-            }
-            ExprKind::Formula(_)=>Shape::MathFormula,
-            ExprKind::Literal(Literal::Bool(_)) => Shape::Declared(TypeRef::Named("참거짓".into())),
-            ExprKind::Literal(Literal::String(_)) => Shape::Declared(TypeRef::Named("글".into())),
-            ExprKind::Literal(Literal::None) => Shape::Declared(TypeRef::Named("없음".into())),
-            ExprKind::Literal(Literal::Atom(_)) if self.output_atoms.is_some_and(|proof|proof.supplies(self.program,expression.id))=>Shape::RegisteredAtom,
-            ExprKind::SumBranchValue{owner,applied_owner,branch,payload}=>{
-                let schema=self.sum_payload(owner,applied_owner,branch,expression.span);
-                for arg in payload {
-                    let actual=self.expression(scope_id,scope,&arg.value)?;
-                    if let Some(pin)=schema.as_ref().and_then(|pins|pins.iter().find(|pin|pin.binder==arg.pin)) {
-                        let expected=self.declared(&pin.type_ref,arg.value.id)?;
-                        self.same_shape(&expected,&actual,arg.value.id)?;
-                    }
-                }
-                if let Some(schema) = schema {
-                    let fields: BTreeMap<_, _> = payload.iter().map(|arg| (arg.pin.clone(),
-                        (arg.value.id, matches!(arg.value.kind, ExprKind::Var(_))))).collect();
-                    if fields.len() == payload.len() && schema.len() == fields.len()
-                        && schema.iter().all(|pin| fields.contains_key(&pin.binder)) {
-                        self.field_sources.insert(expression.id, StorageFieldSources {
-                            carrier: StorageFieldCarrier::Sum { owner: owner.clone(), branch: branch.clone() }, fields,
-                        });
-                    }
-                    Shape::Declared(applied_owner.clone().unwrap_or_else(||TypeRef::Named(owner.clone())))
-                }
-                else {Shape::Unknown(expression.id)}
-            }
-            // Match the runtime result-place frame rule before numeric
-            // inference reports an unrelated missing operand owner. The
-            // actual active SeedDef, not a matching global spelling, owns it.
-            ExprKind::Var(name) if self.program.items.iter().any(|TopLevelItem::SeedDef(seed)|
-                self.active_result_owners.contains(&seed.id) && seed.canonical_name==*name
-                // A callee's own binding is not the result place of a waiting caller.
-                && !scope.get(name).is_some_and(|(owner,_)|self.callable_globals.get(name).is_none_or(|(global,_)|global!=owner))
-                && (seed.result_type.is_some() || matches!(seed.seed_kind,ddonirang_lang::SeedKind::ValueFunc))) => {
-                return Err(self.located_source_failure(expression.id, "E_RESULTPLACE_READ_FORBIDDEN",
-                    format!("E_RESULTPLACE_READ_FORBIDDEN: '{}' 결과 자리는 쓰기 전용입니다", name)));
-            }
-            ExprKind::Var(name) => {
-                if let Some((owner,shape))=scope.get(name).or_else(||self.callable_globals.get(name)).cloned(){
-                    if matches!(shape, Shape::Unjoined) {
-                        return Err(format!("E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: {name} ({})",
-                            crate::branch_names::advice(crate::branch_names::InnerPlace::Branch)));
-                    }
-                    if let Shape::Numeric(variable)=&shape {
-                        if self.split_slots.contains(name) && owner.declaration!=self.program.id && !self.lexical_locals.contains(&owner) {self.split_reads.push((expression.id,*variable));}
-                    }
-                    let resolved=(owner.scope,owner.declaration);
-                    self.source_capture_reads.entry(expression.id).and_modify(|previous|{if *previous!=Some(resolved){*previous=None;}}).or_insert(Some(resolved));
-                    if self.selected_nominal_field_bindings.contains(&owner) {
-                        self.selected_nominal_field_sites.insert(expression.id);
-                    }
-                    shape
-                }else{match name.as_str(){
-                    "참"|"거짓"=>Shape::Declared(TypeRef::Named("참거짓".into())),
-                    "없음"=>Shape::Declared(TypeRef::Named("없음".into())),
-                    _=>{self.unresolved_names.insert(expression.id,name.clone());Shape::Unknown(expression.id)},
-                }}
-            },
+    #[inline(never)]
+    fn project_infix_expression(
+        &mut self, scope_id: NodeId, scope: &mut Scope, expression: &Expr,
+    ) -> Result<std::ops::ControlFlow<Shape, Shape>, String> {
+        let shape = match &expression.kind {
             ExprKind::Infix { left: left_expr, op, right: right_expr } => {
                 let child_ids = (left_expr.id, right_expr.id);
                 let left = self.expression(scope_id, scope, left_expr)?;
@@ -5538,7 +5421,7 @@ impl Projection<'_> {
                         }
                     };
                     self.shapes.insert(expression.id, shape.clone());
-                    return Ok(shape);
+                    return Ok(std::ops::ControlFlow::Break(shape));
                 }
                 // An unresolved operand is refused below. Read its known
                 // element supply only where that refusal would have happened.
@@ -5556,7 +5439,7 @@ impl Projection<'_> {
                 {
                     let result = self.vector_scale(&left, &right, expression.id)?;
                     self.shapes.insert(expression.id, result.clone());
-                    return Ok(result);
+                    return Ok(std::ops::ControlFlow::Break(result));
                 }
                 // A name declared 수 reads the 정확수 beside it as 수 at this place.
                 let (left,right) = if matches!(op.as_str(), "+" | "-" | "*" | "/" | "==" | "!=" | "<" | "<=" | ">" | ">=") {
@@ -5828,6 +5711,290 @@ impl Projection<'_> {
                     Shape::EquationRelation
                 } else { Shape::Unknown(expression.id) }
             }
+            _ => unreachable!("only the selected form reaches this projection"),
+        };
+        Ok(std::ops::ControlFlow::Continue(shape))
+    }
+
+    #[inline(never)]
+    fn project_field_expression(
+        &mut self, scope_id: NodeId, scope: &mut Scope, expression: &Expr,
+    ) -> Result<std::ops::ControlFlow<Shape, Shape>, String> {
+        let shape = match &expression.kind {
+            ExprKind::FieldAccess { target, field, .. } => {
+                self.storage_reads.insert(expression.id, StorageReadSource {
+                    target: target.id, variable: matches!(target.kind, ExprKind::Var(_)),
+                    selector: StorageReadSelector::Field(field.clone()),
+                });
+                let target = self.expression(scope_id, scope, target)?;
+                if matches!(&target,Shape::EquationRelation) && matches!(field.as_str(),"왼쪽"|"오른쪽") {
+                    self.shapes.insert(expression.id,Shape::MathFormula);
+                    return Ok(std::ops::ControlFlow::Break(Shape::MathFormula));
+                } else if matches!(&target,Shape::EquationSolution) && field=="값" {
+                    self.shapes.insert(expression.id,Shape::EquationAnswer);
+                    return Ok(std::ops::ControlFlow::Break(Shape::EquationAnswer));
+                } else if matches!(&target,Shape::EquationSolution) && matches!(field.as_str(),"왼쪽입력"|"오른쪽입력") {
+                    self.shapes.insert(expression.id,Shape::EquationInputs);
+                    return Ok(std::ops::ControlFlow::Break(Shape::EquationInputs));
+                } else if field == "분해비트수" && self.shape_kind(&target) == Some(NumericKind::Factor) {
+                    let shape = self.declared(&TypeRef::Named("바른수".into()), expression.id)?;
+                    self.shapes.insert(expression.id, shape.clone());
+                    return Ok(std::ops::ControlFlow::Break(shape));
+                } else if self.admitted_input_event(&target) {
+                    // The existing typed projection supplies these values:
+                    // receive_ordinal is an integer; Number/Coordinate raw is
+                    // Fixed64. Runtime still rejects a field absent on the
+                    // selected event kind; a Pack with the same names is not
+                    // this source owner.
+                    let kind = match field.as_str() {
+                        "순서" => Some(TypeRef::Named("바른수".into())),
+                        "수값" => Some(TypeRef::Named("셈수".into())),
+                        "좌표값" => Some(TypeRef::Applied {name:"차림".into(),args:vec![TypeRef::Named("셈수".into())]}),
+                        "채널" | "종류" => Some(TypeRef::Named("글".into())),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        let shape = self.declared(&kind, expression.id)?;
+                        self.shapes.insert(expression.id, shape.clone());
+                        return Ok(std::ops::ControlFlow::Break(shape));
+                    }
+                }
+                if let Shape::BagDraw(owner)=target {
+                    let shape=match field.as_str() {"값"=>Shape::BagElement(owner),"가방"=>Shape::Bag(owner),_=>Shape::Unknown(expression.id)};
+                    self.shapes.insert(expression.id,shape.clone());return Ok(std::ops::ControlFlow::Break(shape));
+                }
+                // A source Pack already carries independently analyzed field
+                // expressions (also used by formula injection). Project only
+                // from that actual receiver fact, never a runtime map or a
+                // global name that happens to spell the same field.
+                if let Shape::FormulaInjection(fields)=&target {
+                    let shape=fields.get(field).cloned().unwrap_or(Shape::Unknown(expression.id));
+                    self.shapes.insert(expression.id,shape.clone());return Ok(std::ops::ControlFlow::Break(shape));
+                }
+                // The field's declaration supplies its type. Neither the
+                // field spelling alone nor an evaluated Pack is an owner.
+                // Anonymous records in a collection carry the shapes of their
+                // original field expressions. Never look up the field as a name.
+                let sources = match &target {
+                    Shape::SelectionCandidates(items) => Some(items.to_vec()),
+                    Shape::DeferredSelection { target, index } =>
+                        self.source_selections(target, *index, &mut BTreeSet::new()),
+                    _ => None,
+                };
+                if let Some(sources) = sources {
+                    let projected = sources.iter().map(|item| match item {
+                        Shape::FormulaInjection(fields) => fields.get(field).cloned(),
+                        _ => None,
+                    }).collect::<Option<Vec<_>>>();
+                    if let Some(mut fields) = projected.filter(|fields| !fields.is_empty()) {
+                        let homogeneous_unit = fields.iter().all(|field| match (&fields[0], field) {
+                            (Shape::Unit(a), Shape::Unit(b))
+                            | (Shape::ExactUnit(a), Shape::ExactUnit(b))
+                            | (Shape::Binary64Unit(a), Shape::Binary64Unit(b)) => a == b,
+                            _ => false,
+                        });
+                        let shape = if fields.len() == 1 || homogeneous_unit {
+                            fields.pop().expect("nonempty selected fields")
+                        } else {
+                            Shape::SelectionCandidates(fields.into())
+                        };
+                        self.shapes.insert(expression.id, shape.clone());
+                        return Ok(std::ops::ControlFlow::Break(shape));
+                    }
+                }
+                if let Some((owner_type, field_type)) = self.selected_nominal_field(&target, field) {
+                    self.selection_equalities.push((expression.id, target.clone(), Shape::Declared(owner_type)));
+                    let shape = self.declared(&field_type, expression.id)?;
+                    self.selected_nominal_field_sites.insert(expression.id);
+                    self.shapes.insert(expression.id, shape.clone());
+                    return Ok(std::ops::ControlFlow::Break(shape));
+                }
+                if let Shape::Declared(TypeRef::Named(owner)) = &target {
+                    if let Some(fields) = self.records.get(owner).or_else(|| self.nominal_fields.get(owner)) {
+                        if !fields.contains_key(field) && field.strip_suffix('에').is_some_and(|base| fields.contains_key(base)) {
+                            let position = self.source_position_label(expression.id);
+                            return Err(self.located_source_failure(expression.id, "E_FIELD_MISSING",
+                                format!("E_FIELD_MISSING: 묶음에 `{field}` 필드가 없습니다. 칸 이름 뒤의 조사는 띄거나 소괄호로 묶으세요.{position}")));
+                        }
+                    }
+                }
+                // Inferred list elements may be deferred. Only recover a unit
+                // from one proved record owner, never from the spelling alone.
+                let candidates = match &target {
+                    Shape::DeferredSelection { target, index } =>
+                        self.source_selections(target, *index, &mut BTreeSet::new()),
+                    Shape::SelectionCandidates(items) => Some(items.to_vec()),
+                    Shape::BagElement(owner) =>
+                        self.source_selections(&Shape::BagPreview(*owner), None, &mut BTreeSet::new()),
+                    _ => None,
+                };
+                if let Some(items) = candidates {
+                    if let Some(Shape::Declared(TypeRef::Named(owner))) = items.first() {
+                        if items.iter().all(|item| matches!(item, Shape::Declared(TypeRef::Named(name)) if name == owner)) {
+                            if let Some(shape @ Shape::ExactUnit(_)) = self.records.get(owner)
+                                .or_else(|| self.nominal_fields.get(owner))
+                                .and_then(|fields| fields.get(field)).and_then(declared_unit_shape) {
+                                self.selection_equalities.push((expression.id, target.clone(), items[0].clone()));
+                                self.shapes.insert(expression.id, shape.clone());
+                                return Ok(std::ops::ControlFlow::Break(shape));
+                            }
+                        }
+                    }
+                }
+                let supplied=match self.supplied(&target) {
+                    Some((SupplyRole::Element,owner))=>Some(owner),
+                    None if matches!(target,Shape::DeferredSelection{..})=>{
+                        self.supply(expression.id,SupplyRole::Element,vec![Shape::Collection(vec![target.clone()].into())]);
+                        self.supplies.get(&expression.id).map(|(_,owner)|*owner)
+                    }
+                    _=>None,
+                };
+                let field_type = match target {
+                    Shape::T24PairRecord(fields) => {
+                        if let Some(TypeRef::Named(name)) = fields.get(field) {
+                            if let Some((base, unit)) = name.split_once('@') {
+                                if let Some(dim) = ddonirang_core::UnitDim::parse_canonical(unit) {
+                                    let shape = match base {
+                                        "수" => Some(Shape::ExactUnit(dim)),
+                                        "8셈수" => Some(Shape::Binary64Unit(dim)),
+                                        _ => None,
+                                    };
+                                    if let Some(shape) = shape {
+                                        self.shapes.insert(expression.id, shape.clone()); return Ok(std::ops::ControlFlow::Break(shape));
+                                    }
+                                }
+                            }
+                        }
+                        fields.get(field).cloned()
+                    },
+                    Shape::Declared(TypeRef::Named(owner)) => self.records.get(&owner)
+                        .or_else(||self.nominal_fields.get(&owner))
+                        .or_else(||self.payload_fields.get(&owner).and_then(Option::as_ref))
+                        .and_then(|fields| fields.get(field)).cloned(),
+                    _ => None,
+                };
+                if let Some(kind) = field_type { self.declared(&kind, expression.id)? }
+                else if let Some(owner) = supplied {
+                    self.supply(expression.id,SupplyRole::Element,vec![Shape::Collection(vec![Shape::SuppliedField{owner,field:field.clone()}].into())])
+                } else { Shape::Unknown(expression.id) }
+            }
+            _ => unreachable!("only the selected form reaches this projection"),
+        };
+        Ok(std::ops::ControlFlow::Continue(shape))
+    }
+
+    // A callable can recurse through another expression. Do not reserve the
+    // space for non-call forms on every such level.
+    #[inline(never)]
+    fn project_non_call_expression(
+        &mut self, scope_id: NodeId, scope: &mut Scope, expression: &Expr,
+    ) -> Result<std::ops::ControlFlow<Shape, Shape>, String> {
+        let shape = match &expression.kind {
+            // Canon shares this plan builder with execution. The static set
+            // supplies no numeric value, slot, or ordinary declared type.
+            ExprKind::MathematicalSet(_) => Shape::Unknown(expression.id),
+            ExprKind::StateMachineSpec(spec) => {
+                let bindings = crate::state_machine_binding::bind(self.program, spec, |name| scope.contains_key(name))
+                    .map_err(|error| self.state_spec_failure(error))?;
+                self.state_machine_bindings.insert(expression.id, bindings);
+                Shape::Unknown(expression.id)
+            }
+            ExprKind::Literal(Literal::Binary64 { value, .. }) => {
+                if value.dim().is_dimensionless() {
+                    self.declared(&NumericKind::Binary64.type_ref(), expression.id)?
+                } else {
+                    Shape::Binary64Unit(value.dim())
+                }
+            }
+            ExprKind::Literal(Literal::ExactDecimal { .. }) => {
+                let variable = self.graph.variable(DefaultPreference::Decimal);
+                self.graph.require(variable, NumericKind::Rational, expression.id)?;
+                Shape::Numeric(variable)
+            }
+            ExprKind::Literal(Literal::ExactInteger { .. }) => {
+                let variable = self.graph.variable(DefaultPreference::Integer);
+                // Too wide for the fixed grid, but every exact kind can hold it.
+                self.graph.restrict(variable, NumericKind::Integer.bit() | NumericKind::Rational.bit() | NumericKind::Exact.bit(), expression.id)?;
+                self.literal_sites.insert(expression.id, variable);
+                self.exact_integer_literals.insert(expression.id, true);
+                Shape::Numeric(variable)
+            }
+            ExprKind::Literal(_) if expression.numeric_literal_source.is_some() => {
+                let source = expression.numeric_literal_source.as_ref().expect("source token");
+                let preference = if source.is_decimal() { DefaultPreference::Decimal } else { DefaultPreference::Integer };
+                let variable = self.graph.variable(preference);
+                // A fractional token cannot satisfy an integer expectation
+                // merely because the fixed-point parser rounded its bits.
+                if source.raw().split_once('.').is_some_and(|(_, fraction)| fraction.chars().any(|digit| digit != '0')) {
+                    self.graph.restrict(variable, NumericKind::Approximate.bit() | NumericKind::Rational.bit(), expression.id)?;
+                }
+                if self.fraction_literals.contains(&expression.id) { self.graph.require(variable, NumericKind::Rational, expression.id)?; }
+                self.literal_sites.insert(expression.id, variable);
+                let (whole,fraction)=source.raw().split_once('.').unwrap_or((source.raw(),""));
+                self.exact_integer_literals.insert(expression.id,fraction.chars().all(|digit|digit=='0')
+                    && whole.trim_start_matches(['+','-']).chars().all(|digit|digit.is_ascii_digit()));
+                Shape::Numeric(variable)
+            }
+            ExprKind::Formula(_)=>Shape::MathFormula,
+            ExprKind::Literal(Literal::Bool(_)) => Shape::Declared(TypeRef::Named("참거짓".into())),
+            ExprKind::Literal(Literal::String(_)) => Shape::Declared(TypeRef::Named("글".into())),
+            ExprKind::Literal(Literal::None) => Shape::Declared(TypeRef::Named("없음".into())),
+            ExprKind::Literal(Literal::Atom(_)) if self.output_atoms.is_some_and(|proof|proof.supplies(self.program,expression.id))=>Shape::RegisteredAtom,
+            ExprKind::SumBranchValue{owner,applied_owner,branch,payload}=>{
+                let schema=self.sum_payload(owner,applied_owner,branch,expression.span);
+                for arg in payload {
+                    let actual=self.expression(scope_id,scope,&arg.value)?;
+                    if let Some(pin)=schema.as_ref().and_then(|pins|pins.iter().find(|pin|pin.binder==arg.pin)) {
+                        let expected=self.declared(&pin.type_ref,arg.value.id)?;
+                        self.same_shape(&expected,&actual,arg.value.id)?;
+                    }
+                }
+                if let Some(schema) = schema {
+                    let fields: BTreeMap<_, _> = payload.iter().map(|arg| (arg.pin.clone(),
+                        (arg.value.id, matches!(arg.value.kind, ExprKind::Var(_))))).collect();
+                    if fields.len() == payload.len() && schema.len() == fields.len()
+                        && schema.iter().all(|pin| fields.contains_key(&pin.binder)) {
+                        self.field_sources.insert(expression.id, StorageFieldSources {
+                            carrier: StorageFieldCarrier::Sum { owner: owner.clone(), branch: branch.clone() }, fields,
+                        });
+                    }
+                    Shape::Declared(applied_owner.clone().unwrap_or_else(||TypeRef::Named(owner.clone())))
+                }
+                else {Shape::Unknown(expression.id)}
+            }
+            // Match the runtime result-place frame rule before numeric
+            // inference reports an unrelated missing operand owner. The
+            // actual active SeedDef, not a matching global spelling, owns it.
+            ExprKind::Var(name) if self.program.items.iter().any(|TopLevelItem::SeedDef(seed)|
+                self.active_result_owners.contains(&seed.id) && seed.canonical_name==*name
+                // A callee's own binding is not the result place of a waiting caller.
+                && !scope.get(name).is_some_and(|(owner,_)|self.callable_globals.get(name).is_none_or(|(global,_)|global!=owner))
+                && (seed.result_type.is_some() || matches!(seed.seed_kind,ddonirang_lang::SeedKind::ValueFunc))) => {
+                return Err(self.located_source_failure(expression.id, "E_RESULTPLACE_READ_FORBIDDEN",
+                    format!("E_RESULTPLACE_READ_FORBIDDEN: '{}' 결과 자리는 쓰기 전용입니다", name)));
+            }
+            ExprKind::Var(name) => {
+                if let Some((owner,shape))=scope.get(name).or_else(||self.callable_globals.get(name)).cloned(){
+                    if matches!(shape, Shape::Unjoined) {
+                        return Err(format!("E_CHECK_UNKNOWN_NAME: 정의되지 않은 이름입니다: {name} ({})",
+                            crate::branch_names::advice(crate::branch_names::InnerPlace::Branch)));
+                    }
+                    if let Shape::Numeric(variable)=&shape {
+                        if self.split_slots.contains(name) && owner.declaration!=self.program.id && !self.lexical_locals.contains(&owner) {self.split_reads.push((expression.id,*variable));}
+                    }
+                    let resolved=(owner.scope,owner.declaration);
+                    self.source_capture_reads.entry(expression.id).and_modify(|previous|{if *previous!=Some(resolved){*previous=None;}}).or_insert(Some(resolved));
+                    if self.selected_nominal_field_bindings.contains(&owner) {
+                        self.selected_nominal_field_sites.insert(expression.id);
+                    }
+                    shape
+                }else{match name.as_str(){
+                    "참"|"거짓"=>Shape::Declared(TypeRef::Named("참거짓".into())),
+                    "없음"=>Shape::Declared(TypeRef::Named("없음".into())),
+                    _=>{self.unresolved_names.insert(expression.id,name.clone());Shape::Unknown(expression.id)},
+                }}
+            },
+            ExprKind::Infix { .. } => return self.project_infix_expression(scope_id, scope, expression),
             ExprKind::TupleConstructor { elements } | ExprKind::CollectionConstructor { elements } => {
                 self.sequence_sources.entry(expression.id).or_insert_with(|| (
                     matches!(expression.kind, ExprKind::TupleConstructor { .. }),
@@ -6052,6 +6219,90 @@ impl Projection<'_> {
                 for (name,value) in inject {inputs.insert(name.clone(),self.expression(scope_id,scope,value)?);}
                 self.formula_result(expression.id,&inputs,Some(formula))?
             }
+            ExprKind::FunctionBlock{statements,result}=>{
+                self.block_result_sources.insert(expression.id, (result.id, matches!(result.kind, ExprKind::Var(_))));
+                // A function owns a new result context, not the caller's named
+                // ResultPlace. Keep call-graph recursion tracking independent.
+                let caller_results=std::mem::take(&mut self.active_result_owners);
+                let checked=(||{
+                    let mut nested=scope.clone();self.statements(statements.id,&mut nested,&statements.stmts,None)?;
+                    self.expression(statements.id,&mut nested,result)
+                })();
+                self.active_result_owners=caller_results;checked?
+            }
+            ExprKind::Thunk(body) => {
+                self.statements(body.id, &mut scope.clone(), &body.stmts, None)?;
+                Shape::Unknown(expression.id)
+            }
+            ExprKind::FieldAccess { .. } => return self.project_field_expression(scope_id, scope, expression),
+            ExprKind::Suffix { value: target, at:ddonirang_lang::AtSuffix::Unit(symbol) }=>{
+                let mut input = self.expression(scope_id,scope,target)?;
+                if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                    // A map lookup supplies its element through a passive bag.
+                    // Read that supply here, as for an ordinary arithmetic operand.
+                    if let Some(element) = self.use_supply(&input, SupplyRole::Element) {
+                        self.shapes.insert(target.id, element.clone());
+                        input = element;
+                    }
+                }
+                if symbol == "도" && self.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+                    let shape = Shape::Declared(TypeRef::Named("도".into()));
+                    self.shapes.insert(expression.id, shape.clone());
+                    return Ok(std::ops::ControlFlow::Break(shape));
+                }
+                let exact = matches!(input, Shape::ExactUnit(_))
+                    || matches!(input, Shape::Numeric(variable)
+                        if self.graph.explicit_kind(variable) == Some(NumericKind::Rational))
+                    || (self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
+                        && matches!(self.finish_shape(&input).as_ref().and_then(NumericKind::from_type),
+                            Some(NumericKind::Integer | NumericKind::Rational)));
+                match ddonirang_core::units::unit_literal_dim(symbol) {
+                    Some(dim) if self.exact_quantity_dimension(&input).is_some() => {
+                        let previous = self.exact_quantity_dimension(&input).unwrap();
+                        if !previous.is_dimensionless() && previous != dim { return Err(self.failure(expression.id, "정확수의 단위 차원이 다릅니다")); }
+                        self.exact_result(dim, expression.id)?
+                    }
+                    Some(dim) if exact => Shape::ExactUnit(dim),
+                    Some(dim) => Shape::Unit(dim),
+                    None => Shape::Unknown(expression.id),
+                }
+            }
+            // 연구92: both sides are checked, and they must agree on one kind and unit.
+            ExprKind::Choice { condition, then_value, else_value } => {
+                self.expression(scope_id, scope, condition)?;
+                let chosen = self.expression(scope_id, scope, then_value)?;
+                let other = self.expression(scope_id, scope, else_value)?;
+                self.choice_sides_agree(&chosen, then_value, &other, else_value, expression.id)?;
+                self.same_shape(&chosen, &other, expression.id)?;
+                chosen
+            }
+            ExprKind::Suffix { value: target, .. }
+            | ExprKind::Eval { thunk: target, .. } | ExprKind::Nuance { expr: target, .. } => {
+                self.expression(scope_id, scope, target)?; Shape::Unknown(expression.id)
+            }
+            _ => Shape::Unknown(expression.id),
+        };
+        Ok(std::ops::ControlFlow::Continue(shape))
+    }
+
+    fn expression(&mut self, scope_id: NodeId, scope: &mut Scope, expression: &Expr) -> Result<Shape, String> {
+        // F5-GA[EXPRESSION-SLOTS]: actuals is an unfiltered map of args; successful role resolution returns original arg indices, and local arity guards precede fixed indexing.
+        self.source_sites.insert(expression.id,expression.span);
+        if let Some(shape)=self.shapes.get(&expression.id) {return Ok(shape.clone());}
+        if let ExprKind::Call { func, .. } = &expression.kind {
+            if self.is_resultless_movement(scope, func) {
+                self.resultless_movements.insert(expression.id);
+            }
+        }
+        self.require_child_results(scope_id, scope, expression)?;
+        match crate::function_call_graph::builtin_call(self.program,expression,|name|scope.contains_key(name)) {
+            Some(Ok(())) => { self.pure_builtin_calls.insert(expression.id); }
+            Some(Err(reason)) => { self.effect_builtin_calls.insert(expression.id,reason); }
+            None => {}
+        }
+        let shape = if let Some(operand) = expression.source_negated_operand() {
+            self.expression(scope_id, scope, operand)?
+        } else { match &expression.kind {
             ExprKind::Call { args, func } if func == ddonirang_lang::ast::EXACT_SQRT_FORM => {
                 let [arg] = args.as_slice() else { return Err(self.failure(expression.id, "정확 제곱근은 값 하나를 받습니다")); };
                 let input = self.expression(scope_id, scope, &arg.expr)?;
@@ -6954,224 +7205,10 @@ impl Projection<'_> {
                     std::ops::ControlFlow::Continue(shape) => shape,
                 }
             }
-            ExprKind::FunctionBlock{statements,result}=>{
-                self.block_result_sources.insert(expression.id, (result.id, matches!(result.kind, ExprKind::Var(_))));
-                // A function owns a new result context, not the caller's named
-                // ResultPlace. Keep call-graph recursion tracking independent.
-                let caller_results=std::mem::take(&mut self.active_result_owners);
-                let checked=(||{
-                    let mut nested=scope.clone();self.statements(statements.id,&mut nested,&statements.stmts,None)?;
-                    self.expression(statements.id,&mut nested,result)
-                })();
-                self.active_result_owners=caller_results;checked?
-            }
-            ExprKind::Thunk(body) => {
-                self.statements(body.id, &mut scope.clone(), &body.stmts, None)?;
-                Shape::Unknown(expression.id)
-            }
-            ExprKind::FieldAccess { target, field, .. } => {
-                self.storage_reads.insert(expression.id, StorageReadSource {
-                    target: target.id, variable: matches!(target.kind, ExprKind::Var(_)),
-                    selector: StorageReadSelector::Field(field.clone()),
-                });
-                let target = self.expression(scope_id, scope, target)?;
-                if matches!(&target,Shape::EquationRelation) && matches!(field.as_str(),"왼쪽"|"오른쪽") {
-                    self.shapes.insert(expression.id,Shape::MathFormula);
-                    return Ok(Shape::MathFormula);
-                } else if matches!(&target,Shape::EquationSolution) && field=="값" {
-                    self.shapes.insert(expression.id,Shape::EquationAnswer);
-                    return Ok(Shape::EquationAnswer);
-                } else if matches!(&target,Shape::EquationSolution) && matches!(field.as_str(),"왼쪽입력"|"오른쪽입력") {
-                    self.shapes.insert(expression.id,Shape::EquationInputs);
-                    return Ok(Shape::EquationInputs);
-                } else if field == "분해비트수" && self.shape_kind(&target) == Some(NumericKind::Factor) {
-                    let shape = self.declared(&TypeRef::Named("바른수".into()), expression.id)?;
-                    self.shapes.insert(expression.id, shape.clone());
-                    return Ok(shape);
-                } else if self.admitted_input_event(&target) {
-                    // The existing typed projection supplies these values:
-                    // receive_ordinal is an integer; Number/Coordinate raw is
-                    // Fixed64. Runtime still rejects a field absent on the
-                    // selected event kind; a Pack with the same names is not
-                    // this source owner.
-                    let kind = match field.as_str() {
-                        "순서" => Some(TypeRef::Named("바른수".into())),
-                        "수값" => Some(TypeRef::Named("셈수".into())),
-                        "좌표값" => Some(TypeRef::Applied {name:"차림".into(),args:vec![TypeRef::Named("셈수".into())]}),
-                        "채널" | "종류" => Some(TypeRef::Named("글".into())),
-                        _ => None,
-                    };
-                    if let Some(kind) = kind {
-                        let shape = self.declared(&kind, expression.id)?;
-                        self.shapes.insert(expression.id, shape.clone());
-                        return Ok(shape);
-                    }
-                }
-                if let Shape::BagDraw(owner)=target {
-                    let shape=match field.as_str() {"값"=>Shape::BagElement(owner),"가방"=>Shape::Bag(owner),_=>Shape::Unknown(expression.id)};
-                    self.shapes.insert(expression.id,shape.clone());return Ok(shape);
-                }
-                // A source Pack already carries independently analyzed field
-                // expressions (also used by formula injection). Project only
-                // from that actual receiver fact, never a runtime map or a
-                // global name that happens to spell the same field.
-                if let Shape::FormulaInjection(fields)=&target {
-                    let shape=fields.get(field).cloned().unwrap_or(Shape::Unknown(expression.id));
-                    self.shapes.insert(expression.id,shape.clone());return Ok(shape);
-                }
-                // The field's declaration supplies its type. Neither the
-                // field spelling alone nor an evaluated Pack is an owner.
-                // Anonymous records in a collection carry the shapes of their
-                // original field expressions. Never look up the field as a name.
-                let sources = match &target {
-                    Shape::SelectionCandidates(items) => Some(items.to_vec()),
-                    Shape::DeferredSelection { target, index } =>
-                        self.source_selections(target, *index, &mut BTreeSet::new()),
-                    _ => None,
-                };
-                if let Some(sources) = sources {
-                    let projected = sources.iter().map(|item| match item {
-                        Shape::FormulaInjection(fields) => fields.get(field).cloned(),
-                        _ => None,
-                    }).collect::<Option<Vec<_>>>();
-                    if let Some(mut fields) = projected.filter(|fields| !fields.is_empty()) {
-                        let homogeneous_unit = fields.iter().all(|field| match (&fields[0], field) {
-                            (Shape::Unit(a), Shape::Unit(b))
-                            | (Shape::ExactUnit(a), Shape::ExactUnit(b))
-                            | (Shape::Binary64Unit(a), Shape::Binary64Unit(b)) => a == b,
-                            _ => false,
-                        });
-                        let shape = if fields.len() == 1 || homogeneous_unit {
-                            fields.pop().expect("nonempty selected fields")
-                        } else {
-                            Shape::SelectionCandidates(fields.into())
-                        };
-                        self.shapes.insert(expression.id, shape.clone());
-                        return Ok(shape);
-                    }
-                }
-                if let Some((owner_type, field_type)) = self.selected_nominal_field(&target, field) {
-                    self.selection_equalities.push((expression.id, target.clone(), Shape::Declared(owner_type)));
-                    let shape = self.declared(&field_type, expression.id)?;
-                    self.selected_nominal_field_sites.insert(expression.id);
-                    self.shapes.insert(expression.id, shape.clone());
-                    return Ok(shape);
-                }
-                if let Shape::Declared(TypeRef::Named(owner)) = &target {
-                    if let Some(fields) = self.records.get(owner).or_else(|| self.nominal_fields.get(owner)) {
-                        if !fields.contains_key(field) && field.strip_suffix('에').is_some_and(|base| fields.contains_key(base)) {
-                            let position = self.source_position_label(expression.id);
-                            return Err(self.located_source_failure(expression.id, "E_FIELD_MISSING",
-                                format!("E_FIELD_MISSING: 묶음에 `{field}` 필드가 없습니다. 칸 이름 뒤의 조사는 띄거나 소괄호로 묶으세요.{position}")));
-                        }
-                    }
-                }
-                // Inferred list elements may be deferred. Only recover a unit
-                // from one proved record owner, never from the spelling alone.
-                let candidates = match &target {
-                    Shape::DeferredSelection { target, index } =>
-                        self.source_selections(target, *index, &mut BTreeSet::new()),
-                    Shape::SelectionCandidates(items) => Some(items.to_vec()),
-                    Shape::BagElement(owner) =>
-                        self.source_selections(&Shape::BagPreview(*owner), None, &mut BTreeSet::new()),
-                    _ => None,
-                };
-                if let Some(items) = candidates {
-                    if let Some(Shape::Declared(TypeRef::Named(owner))) = items.first() {
-                        if items.iter().all(|item| matches!(item, Shape::Declared(TypeRef::Named(name)) if name == owner)) {
-                            if let Some(shape @ Shape::ExactUnit(_)) = self.records.get(owner)
-                                .or_else(|| self.nominal_fields.get(owner))
-                                .and_then(|fields| fields.get(field)).and_then(declared_unit_shape) {
-                                self.selection_equalities.push((expression.id, target.clone(), items[0].clone()));
-                                self.shapes.insert(expression.id, shape.clone());
-                                return Ok(shape);
-                            }
-                        }
-                    }
-                }
-                let supplied=match self.supplied(&target) {
-                    Some((SupplyRole::Element,owner))=>Some(owner),
-                    None if matches!(target,Shape::DeferredSelection{..})=>{
-                        self.supply(expression.id,SupplyRole::Element,vec![Shape::Collection(vec![target.clone()].into())]);
-                        self.supplies.get(&expression.id).map(|(_,owner)|*owner)
-                    }
-                    _=>None,
-                };
-                let field_type = match target {
-                    Shape::T24PairRecord(fields) => {
-                        if let Some(TypeRef::Named(name)) = fields.get(field) {
-                            if let Some((base, unit)) = name.split_once('@') {
-                                if let Some(dim) = ddonirang_core::UnitDim::parse_canonical(unit) {
-                                    let shape = match base {
-                                        "수" => Some(Shape::ExactUnit(dim)),
-                                        "8셈수" => Some(Shape::Binary64Unit(dim)),
-                                        _ => None,
-                                    };
-                                    if let Some(shape) = shape {
-                                        self.shapes.insert(expression.id, shape.clone()); return Ok(shape);
-                                    }
-                                }
-                            }
-                        }
-                        fields.get(field).cloned()
-                    },
-                    Shape::Declared(TypeRef::Named(owner)) => self.records.get(&owner)
-                        .or_else(||self.nominal_fields.get(&owner))
-                        .or_else(||self.payload_fields.get(&owner).and_then(Option::as_ref))
-                        .and_then(|fields| fields.get(field)).cloned(),
-                    _ => None,
-                };
-                if let Some(kind) = field_type { self.declared(&kind, expression.id)? }
-                else if let Some(owner) = supplied {
-                    self.supply(expression.id,SupplyRole::Element,vec![Shape::Collection(vec![Shape::SuppliedField{owner,field:field.clone()}].into())])
-                } else { Shape::Unknown(expression.id) }
-            }
-            ExprKind::Suffix { value: target, at:ddonirang_lang::AtSuffix::Unit(symbol) }=>{
-                let mut input = self.expression(scope_id,scope,target)?;
-                if self.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
-                    // A map lookup supplies its element through a passive bag.
-                    // Read that supply here, as for an ordinary arithmetic operand.
-                    if let Some(element) = self.use_supply(&input, SupplyRole::Element) {
-                        self.shapes.insert(target.id, element.clone());
-                        input = element;
-                    }
-                }
-                if symbol == "도" && self.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
-                    let shape = Shape::Declared(TypeRef::Named("도".into()));
-                    self.shapes.insert(expression.id, shape.clone());
-                    return Ok(shape);
-                }
-                let exact = matches!(input, Shape::ExactUnit(_))
-                    || matches!(input, Shape::Numeric(variable)
-                        if self.graph.explicit_kind(variable) == Some(NumericKind::Rational))
-                    || (self.program.source_epoch == ddonirang_lang::SourceEpoch::V25
-                        && matches!(self.finish_shape(&input).as_ref().and_then(NumericKind::from_type),
-                            Some(NumericKind::Integer | NumericKind::Rational)));
-                match ddonirang_core::units::unit_literal_dim(symbol) {
-                    Some(dim) if self.exact_quantity_dimension(&input).is_some() => {
-                        let previous = self.exact_quantity_dimension(&input).unwrap();
-                        if !previous.is_dimensionless() && previous != dim { return Err(self.failure(expression.id, "정확수의 단위 차원이 다릅니다")); }
-                        self.exact_result(dim, expression.id)?
-                    }
-                    Some(dim) if exact => Shape::ExactUnit(dim),
-                    Some(dim) => Shape::Unit(dim),
-                    None => Shape::Unknown(expression.id),
-                }
-            }
-            // 연구92: both sides are checked, and they must agree on one kind and unit.
-            ExprKind::Choice { condition, then_value, else_value } => {
-                self.expression(scope_id, scope, condition)?;
-                let chosen = self.expression(scope_id, scope, then_value)?;
-                let other = self.expression(scope_id, scope, else_value)?;
-                self.choice_sides_agree(&chosen, then_value, &other, else_value, expression.id)?;
-                self.same_shape(&chosen, &other, expression.id)?;
-                chosen
-            }
-            ExprKind::Suffix { value: target, .. }
-            | ExprKind::Eval { thunk: target, .. } | ExprKind::Nuance { expr: target, .. } => {
-                self.expression(scope_id, scope, target)?; Shape::Unknown(expression.id)
-            }
-            _ => Shape::Unknown(expression.id),
+            _ => match self.project_non_call_expression(scope_id, scope, expression)? {
+                std::ops::ControlFlow::Break(shape) => return Ok(shape),
+                std::ops::ControlFlow::Continue(shape) => shape,
+            },
         }};
         let literal_tree = if expression.numeric_literal_source.is_some() { true }
             else if let Some(operand) = expression.source_negated_operand() { self.literal_trees.contains(&operand.id) }
@@ -7511,6 +7548,26 @@ impl Projection<'_> {
     fn project_nonwrite_statement(&mut self, scope_id: NodeId, scope: &mut Scope, statement: &Stmt,
         callable: Option<&SeedDef>) -> Result<(), String> {
         match statement {
+            Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
+                self.require_result(scope_id, scope, expr)?;
+                self.expression(scope_id, scope, expr)?;
+            }
+            Stmt::Expr { expr, .. } => { self.expression(scope_id, scope, expr)?; }
+            Stmt::If { id, condition, then_body, else_body, .. } => {
+                self.expression(scope_id, scope, condition)?;
+                let mut branches = vec![self.branch_scope(scope_id, scope, &then_body.stmts, callable)?];
+                if let Some(body) = else_body { branches.push(self.branch_scope(scope_id, scope, &body.stmts, callable)?); }
+                self.join_branch_names(*id, &branches, scope, callable);
+            }
+            _ => return self.project_other_statement(scope_id, scope, statement, callable),
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn project_other_statement(&mut self, scope_id: NodeId, scope: &mut Scope, statement: &Stmt,
+        callable: Option<&SeedDef>) -> Result<(), String> {
+        match statement {
             Stmt::DerivedBinding {id,name,value,..} => {
                 let actual=self.expression(scope_id,scope,value)?;
                 if let Some((_,expected))=scope.get(name).cloned() {self.same_shape(&expected,&actual,*id)?;}
@@ -7609,11 +7666,6 @@ impl Projection<'_> {
                     }
                 }
             },
-            Stmt::Show { expr, .. } | Stmt::Inspect { expr, .. } => {
-                self.require_result(scope_id, scope, expr)?;
-                self.expression(scope_id, scope, expr)?;
-            }
-            Stmt::Expr { expr, .. } => { self.expression(scope_id, scope, expr)?; }
             Stmt::Return { value, .. } => {
                 if matches!(&value.kind, ExprKind::Eval { .. } | ExprKind::Choice { .. }) { self.require_result(scope_id, scope, value)?; }
                 let actual=self.expression(scope_id,scope,value)?;
@@ -7621,12 +7673,6 @@ impl Projection<'_> {
                     self.callable_return(seed,&actual,value.id,value.id)?;
                     self.record_result_write(seed.id, value.id, value, false);
                 }
-            }
-            Stmt::If { id, condition, then_body, else_body, .. } => {
-                self.expression(scope_id, scope, condition)?;
-                let mut branches = vec![self.branch_scope(scope_id, scope, &then_body.stmts, callable)?];
-                if let Some(body) = else_body { branches.push(self.branch_scope(scope_id, scope, &body.stmts, callable)?); }
-                self.join_branch_names(*id, &branches, scope, callable);
             }
             Stmt::Hook{id,kind,body,..}=>{
                 let outer=self.every_madi;
@@ -7636,7 +7682,13 @@ impl Projection<'_> {
                 let result=self.block_statements(scope_id, scope, &body.stmts,callable);
                 self.root_world_hook=old;self.every_madi=outer;result?;
             }
-            Stmt::Repeat { body, .. } | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
+            Stmt::RequiredBlock { body, recovery, .. } => {
+                self.block_statements(scope_id, scope, &body.stmts, callable)?;
+                if let Some(recovery) = recovery {
+                    self.block_statements(scope_id, scope, &recovery.stmts, callable)?;
+                }
+            }
+            Stmt::Repeat { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::LifecycleBlock { body, .. } => {
                 self.block_statements(scope_id, scope, &body.stmts, callable)?;
             }
             Stmt::While { condition, body, .. } | Stmt::Guard { condition, body, .. }
@@ -7772,8 +7824,20 @@ impl Projection<'_> {
                 if let Some(sender)=sender {self.expression(scope_id,scope,sender)?;}
                 self.expression(scope_id,scope,payload)?;self.expression(scope_id,scope,receiver)?;
             }
-            Stmt::Contract {condition,then_body,else_body,..} => {
-                self.expression(scope_id,scope,condition)?;
+            Stmt::Contract {id,condition,then_body,else_body,..} => {
+                if self.program.origin.promise_reads_answer(*id) {
+                    if scope.contains_key("답") || self.callable_globals.contains_key("답") {
+                        return Err(self.failure(*id, "마치면의 답과 이미 있는 이름 답이 겹칩니다."));
+                    }
+                    let kind = callable.and_then(|seed| seed.result_type.as_ref())
+                        .ok_or_else(|| self.failure(*id, "답을 돌려주는 셈씨의 마치면에서만 답을 읽으세요."))?;
+                    let mut condition_scope = scope.clone();
+                    let owner = BindingOwner { scope: scope_id, declaration: *id };
+                    condition_scope.insert("답".into(), (owner, self.declared(kind, *id)?));
+                    self.expression(scope_id, &mut condition_scope, condition)?;
+                } else {
+                    self.expression(scope_id,scope,condition)?;
+                }
                 if let Some(body)=then_body {self.block_statements(scope_id, scope, &body.stmts,callable)?;}
                 self.block_statements(scope_id, scope, &else_body.stmts,callable)?;
             }
@@ -7823,6 +7887,8 @@ impl Projection<'_> {
                 self.expression(scope_id, scope, &field.value)?;
             },
             Stmt::MetaBlock { .. } | Stmt::Pragma { .. } | Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } | Stmt::SumDefinition { .. } => {},
+            Stmt::Show { .. } | Stmt::Inspect { .. } | Stmt::Expr { .. } | Stmt::If { .. } =>
+                unreachable!("handled by project_nonwrite_statement"),
             Stmt::Mutate { .. } | Stmt::ResultFlow { .. } => unreachable!("write handled by statements"),
         }
         Ok(())

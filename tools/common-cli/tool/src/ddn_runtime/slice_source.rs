@@ -147,8 +147,12 @@ fn statement_children<'a>(stmt: &'a Stmt, pending: &mut Vec<Node<'a>>) {
         | Stmt::HookWhenBecomes { condition: input, body, .. }
         | Stmt::HookWhile { condition: input, body, .. } =>
             pending.extend([Expression(input), Body(body)]),
+        Stmt::RequiredBlock { body, recovery, .. } => {
+            pending.push(Body(body));
+            if let Some(recovery) = recovery { pending.push(Body(recovery)); }
+        }
         Stmt::LifecycleBlock { body, .. } | Stmt::Repeat { body, .. } | Stmt::Quantifier { body, .. }
-        | Stmt::RequiredBlock { body, .. } | Stmt::BeatBlock { body, .. } | Stmt::Hook { body, .. } =>
+        | Stmt::BeatBlock { body, .. } | Stmt::Hook { body, .. } =>
             pending.push(Body(body)),
         Stmt::MetaBlock { .. } | Stmt::Pragma { .. } | Stmt::SumDefinition { .. }
         | Stmt::Finish { .. } | Stmt::Break { .. } | Stmt::ContinueLoop { .. } => {}

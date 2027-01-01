@@ -2104,7 +2104,8 @@ impl<'a> Parser<'a> {
         let fields = parse_named_record_fields(
             &self.tokens[open..=close],
             "E_MODEL_VIEW_FIELD_CANDIDATE",
-            "결과표 보임 필드는 '이름: 값'이어야 합니다",
+            "결과표 보임 필드는 '이름=값'이어야 합니다",
+            true,
         )?;
         if fields.is_empty() {
             return Err(error(
@@ -2188,7 +2189,9 @@ impl<'a> Parser<'a> {
         let source_hash =
             hash_prefixed(self.source[statement_span.start..statement_span.end].as_bytes());
         let is_recipe = !is_request && outer_paren_contents(expression).is_some_and(|inner|
-            inner.iter().any(|token| matches!(token.kind, TokenKind::Colon)));
+            inner.iter().any(|token| matches!(token.kind, TokenKind::Colon))
+                || matches!(inner, [name, separator, ..] if token_ident(name).is_some()
+                    && matches!(separator.kind, TokenKind::Equal)));
         let data = self.exact_prelude_bindings.iter().any(|binding| binding.name == name);
         let recipe = self.recipes.iter().any(|recipe| recipe.name == name);
         let result = self.requests.iter().any(|request| request.binding_name == name);
@@ -2501,7 +2504,7 @@ fn parse_recipe(
     let inner = outer_paren_contents(expression).ok_or_else(|| {
         error(
             "E_MODEL_RECIPE_SHAPE_CANDIDATE",
-            "방법은 열린 이름형 값꾸러미 '(이름: 값, ...)'여야 합니다",
+            "방법은 열린 이름형 값꾸러미 '(이름=값, ...)'여야 합니다",
             span.start,
             span.end,
         )
@@ -2519,20 +2522,11 @@ fn parse_recipe(
             let item_span = span_of(group);
             error(
                 "E_MODEL_RECIPE_FIELD_DELIMITER_CANDIDATE",
-                "방법 필드에는 ':'가 필요합니다",
+                "방법 필드에는 '='가 필요합니다",
                 item_span.start,
                 item_span.end,
             )
         })?;
-        if matches!(group[delimiter].kind, TokenKind::Equal) {
-            let item_span = span_of(group);
-            return Err(error(
-                "E_MODEL_RECIPE_FIELD_EQUALS_CANDIDATE",
-                "열린 방법 필드는 '='가 아니라 ':'를 사용합니다",
-                item_span.start,
-                item_span.end,
-            ));
-        }
         if delimiter != 1 {
             let item_span = span_of(group);
             return Err(error(
@@ -2934,6 +2928,7 @@ fn parse_run_request(
                     value_tokens,
                     "E_MODEL_RUN_INPUT_FIELD_CANDIDATE",
                     "들임은 열린 이름형 값꾸러미 '(이름: 값, ...)'여야 합니다",
+                    false,
                 )?;
             }
             "처음" => {
@@ -2941,6 +2936,7 @@ fn parse_run_request(
                     value_tokens,
                     "E_MODEL_RUN_INITIAL_FIELD_CANDIDATE",
                     "처음은 열린 이름형 값꾸러미 '(이름: 값, ...)'여야 합니다",
+                    false,
                 )?;
             }
             "실행계약" => {}
@@ -3025,6 +3021,7 @@ fn parse_named_record_fields(
     tokens: &[Token],
     code: &'static str,
     message: &'static str,
+    allow_equals: bool,
 ) -> Result<Vec<RecordField>, ModelParseError> {
     let inner = outer_paren_contents(tokens).ok_or_else(|| {
         let span = span_of(tokens);
@@ -3043,7 +3040,7 @@ fn parse_named_record_fields(
             let span = span_of(group);
             error(code, message, span.start, span.end)
         })?;
-        if delimiter != 1 || matches!(group[delimiter].kind, TokenKind::Equal) {
+        if delimiter != 1 || (!allow_equals && matches!(group[delimiter].kind, TokenKind::Equal)) {
             let span = span_of(group);
             return Err(error(code, message, span.start, span.end));
         }

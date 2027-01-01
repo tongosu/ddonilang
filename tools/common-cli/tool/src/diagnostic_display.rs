@@ -2,7 +2,180 @@ use serde_json::{json, Value};
 
 /// Presentation only. Shared diagnostic codes, source ranges and program
 /// values are produced by the runtime and are never replaced with translations.
+// Match only rejected, unambiguous forms. Do not change the source or the span.
+const FIRST_HINTS: &[(&str, &str, &str)] = &[
+    ("이름 안의 빈칸을 없애세요. 다른 줄에 쓴 이름과 똑같이 적으세요.", "Remove spaces inside the name. Match the spelling on the other line.", "名前の中の空白を取り、別の行と同じ名前を書いてください。"),
+    ("값 뒤에 보여주기를 붙여 쓰고 마침표를 찍으세요.", "Write 보여주기. after the value, with no spaces inside the word.", "値の後に、途中で空白を入れずに 보여주기. と書いてください。"),
+    ("print나 console.log 대신 값 뒤에 보여주기를 쓰고 마침표를 찍으세요.", "Put 보여주기. after the value instead of using print or console.log.", "print や console.log の代わりに、値の後に 보여주기. と書いてください。"),
+    ("문장 끝에는 점(.)을 하나 찍으세요.", "End the statement with a period (.).", "文の末尾に半角のピリオド (.) を一つ書いてください。"),
+    ("계산 기호를 확인하세요. 곱하기는 *, 나누기는 /, 더하기는 +, 빼기는 -로 써요.", "Check the operator. Use * to multiply, / to divide, + to add and - to subtract.", "計算記号を確認してください。掛け算は *、割り算は /、足し算は +、引き算は - です。"),
+    ("계산식 앞뒤의 괄호가 짝을 이루는지 확인하세요.", "Check that each opening parenthesis has a closing one around the calculation.", "計算式を囲む括弧が対になっているか確認してください。"),
+    ("글의 앞뒤에 곧은 큰따옴표를 하나씩 쓰세요.", "Put a straight double quote at each end of the text.", "文字列の前後を半角の二重引用符で囲んでください。"),
+    ("처음 값을 담을 때는 :=를 쓰세요. 이미 만든 이름의 값을 바꿀 때는 <-를 쓰세요.", "Use := to give a name its first value. Use <- to change an existing value.", "初めて値を入れるときは :=、既にある名前の値を変えるときは <- を使ってください。"),
+    ("이 이름을 찾지 못했어요. 앞에서 만든 이름과 글자 하나씩 비교해 보세요.", "This name was not found. Compare it letter by letter with the name you defined.", "この名前が見つかりません。先に定義した名前と一文字ずつ比べてください。"),
+    ("수와 단위는 @로 붙여 쓰세요. 더할 때는 길이와 시간처럼 종류가 다른 단위를 섞지 마세요.", "Join the number and unit with @ and no spaces. Do not add quantities of different kinds, such as length and time.", "数と単位は空白を入れずに @ でつないでください。長さと時間のように種類の違う量は足せません。"),
+    ("옛은 이제 정한 말입니다. 이름에는 다른 낱말을 쓰세요.", "옛 is now a reserved word. Choose another name.", "옛 は予約語です。別の名前を使ってください。"),
+    ("평균을 구하려면 값 뒤에 평균을 쓰세요. 예: (점수) 평균", "Put 평균 after the list, as in (점수) 평균.", "平均はリストの後に書きます。例: (점수) 평균"),
+    ("곱하기는 x 대신 *를 쓰세요. 예: (가로 * 세로)", "Use * for multiplication, as in (가로 * 세로).", "掛け算には x の代わりに * を使います。例: (가로 * 세로)"),
+    ("제곱은 ² 대신 ^ 2를 쓰세요. 예: (반지름 ^ 2)", "Use ^ 2 to square a value, as in (반지름 ^ 2).", "二乗には ² の代わりに ^ 2 を使います。例: (반지름 ^ 2)"),
+    ("숫자와 단위 사이에 @를 쓰세요. 예: 3@cm", "Put @ between the number and the unit, as in 3@cm.", "数と単位の間に @ を書きます。例: 3@cm"),
+];
+
+fn beginner_hint(code: &str, source: &str) -> Option<usize> {
+    let lines: Vec<_> = source.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let last = *lines.last()?;
+    let word = |name: &str| !name.is_empty() && name.chars().all(|c| ('가'..='힣').contains(&c));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let defined = lines[0].split_once(":=").and_then(|(name, value)| {
+        let name = name.trim();
+        (word(&compact(name)) && digits(value.trim().strip_suffix('.')?)).then_some(name)
+    });
+    if code == "E_PARSE" && !source.contains('"') && !source.contains("//") {
+        let value = last.strip_suffix(" 보여주기.").unwrap_or(last);
+        if let Some(name) = value.strip_prefix("평균(").and_then(|x| x.strip_suffix(')')) {
+            if word(name) { return Some(11); }
+        }
+        if let Some((left, right)) = value.strip_prefix('(').and_then(|x| x.strip_suffix(')'))
+            .and_then(|x| x.split_once(" x ")) {
+            if word(left) && word(right) { return Some(12); }
+        }
+        if value.strip_suffix('²').is_some_and(word) { return Some(13); }
+        let number = value.split_once(":=").map_or(value, |(_, rhs)| rhs.trim().trim_end_matches('.'));
+        if number.strip_suffix("cm").is_some_and(digits) { return Some(14); }
+    }
+    let shown = last.strip_suffix(" 보여주기.").map(str::trim);
+    if code == "E_PARSE" && lines[0].starts_with("옛 :=") { return Some(10); }
+    if !matches!(code, "E_PARSE" | "E_CHECK_UNKNOWN_NAME" | "E_UNIT_MISMATCH" | "E_RESULT_FLOW_DESTINATION_PLACE_REQUIRED")
+        || lines.len() > 3 || source.contains("//") || source.contains('#') { return None; }
+    if let Some(reference) = shown {
+        if lines.len() == 2 {
+            if let Some(name) = defined {
+                if name != reference && compact(name) == compact(reference) { return Some(0); }
+                if code == "E_CHECK_UNKNOWN_NAME" && word(reference) { return Some(8); }
+            }
+            if code == "E_CHECK_UNKNOWN_NAME" && word(reference)
+                && lines[0].strip_prefix(reference).is_some_and(|s|s.trim().starts_with("<-")) { return Some(7); }
+        }
+        if word(reference) && lines[..lines.len()-1].iter().any(|line|
+            !line.ends_with('.') && line.starts_with(reference) && (line.contains(":=") || line.contains("<-"))) {
+            return Some(3);
+        }
+        if lines.len() == 3 && defined == Some(reference) {
+            if let Some(middle) = lines[1].strip_prefix(reference).map(str::trim) {
+                if middle == "++." || middle.starts_with("+=") || middle.starts_with(":=")
+                    || middle.strip_prefix("->").is_some_and(|s| digits(s.trim().trim_end_matches('.'))) {
+                    return Some(7);
+                }
+            }
+        }
+        if lines.len() == 1 {
+            if let Some(inner) = reference.strip_prefix('(').and_then(|s|s.strip_suffix(')')) {
+                for op in ['×','÷','X','＋','−'] {
+                    if inner.split_once(op).is_some_and(|(a,b)|digits(a.trim()) && digits(b.trim())) {
+                        return Some(4);
+                    }
+                }
+            }
+            if reference.chars().all(|c|c.is_ascii_digit() || matches!(c, '(' | ')' | '+' | ' '))
+                && reference.contains('+') && reference.matches('(').count().abs_diff(reference.matches(')').count()) == 1 {
+                return Some(5);
+            }
+            if matches!(reference.chars().next(), Some('"' | '“' | '‘' | '\'')) &&
+                word(reference.trim_matches(['"','“','”','‘','’','\''])) { return Some(6); }
+        }
+    }
+    if lines.len() == 3 {
+        if let (Some(name), Some((target, _))) = (defined, lines[1].split_once("<-")) {
+            if name != target.trim() && name == compact(target) && shown == Some(name) {
+                return Some(0);
+            }
+        }
+    }
+    let output = if last.starts_with('(') { last.rsplit_once(") ") } else { last.split_once(' ') };
+    if let Some((value, verb)) = output {
+        let short = compact(verb);
+        if (matches!(short.as_str(), "보여줘." | "보이기.") || (short == "보여주기." && verb != short))
+            && (defined == Some(value) || (last.starts_with('(') && last.contains(')'))) {
+            return Some(1);
+        }
+    }
+    if lines.len() == 1 {
+        let call = last.trim_end_matches(';');
+        if let Some(args) = call.strip_prefix("print(").or_else(||call.strip_prefix("console.log("))
+            .and_then(|s|s.strip_suffix(')')) {
+            if digits(args.trim()) || args.split_once('+').is_some_and(|(a,b)|digits(a.trim()) && digits(b.trim())) {
+                return Some(2);
+            }
+        }
+    }
+    if code == "E_PARSE" && matches!(last.chars().last(),Some(';'|'。'|','))
+        && last.contains(" 보여주기") && !last.contains('{') { return Some(3); }
+    let text = if lines.len() == 2 { lines[0] } else { last };
+    // Only a misplaced or missing separator between a number and the
+    // supported units. A fraction, a compound unit or an exponent may
+    // already have a specific diagnosis; do not replace that diagnosis.
+    let missing = text.char_indices().any(|(i, ch)| {
+        if !ch.is_ascii_digit() { return false; }
+        let after = &text[i+1..];
+        let unit = after.trim_start();
+        let spaced = after.len() != unit.len();
+        let unit = if let Some(right) = unit.strip_prefix('@') {
+            if !spaced && !right.starts_with(char::is_whitespace) { return false; }
+            right.trim_start()
+        } else { unit };
+        ["cm","m","s"].iter().any(|name| unit.strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '.', ')', '+', '-', '*', '/'])))
+    });
+    if !text.contains(['"', '{', '^']) &&
+        ((code == "E_PARSE" && missing)
+            || (code == "E_UNIT_MISMATCH" && text.contains('+') && text.contains("@m") && text.contains("@s"))) {
+        return Some(9);
+    }
+    None
+}
+
+pub(crate) fn add_beginner_hint(mut error: crate::preprocess::ExecutionDiagnostic, source: &str)
+    -> crate::preprocess::ExecutionDiagnostic {
+    if let Some(i) = beginner_hint(error.code, source) {
+        let hint = FIRST_HINTS[i].0;
+        let message = &mut error.message;
+        // The presentation layer only removes a trailing location, source
+        // line and caret. Leave those bytes together at the end.
+        let location = message.rsplit_once('\n').and_then(|(before, caret)| {
+            if caret.trim() != "^" { return None; }
+            let (head, _) = before.rsplit_once('\n')?;
+            let (reason, coords) = head.rsplit_once(" (")?;
+            let (line, col) = coords.strip_suffix(')')?.split_once(':')?;
+            if line.parse::<usize>().is_err() || col.parse::<usize>().is_err() { return None; }
+            Some(reason.len())
+        });
+        if let Some(index) = location {
+            message.insert_str(index, &format!(" {hint}"));
+        } else {
+            message.push('\n');
+            message.push_str(hint);
+        }
+    }
+    error
+}
+
+fn has_first_hint(message: &str, hint: &str) -> bool {
+    message.lines().any(|line| {
+        let body = line.rsplit_once(" (").filter(|(_, tail)| tail.ends_with(')'))
+            .map_or(line, |(body, _)| body);
+        body == hint || body.strip_suffix(hint).is_some_and(|prefix| prefix.ends_with(' '))
+    })
+}
+
 fn approved_guidance(code: &str, message: &str) -> Option<(&'static str, &'static str)> {
+    if code == "E_PARSE" && message.contains("이름 안의 전각 빈칸을 지우고 ") {
+        return Some(("Remove the full-width space inside the name and write it as one word.",
+            "名前の中の全角スペースを取り、続けて書いてください。"));
+    }
+    if let Some((_, en, ja)) = FIRST_HINTS.iter().find(|(ko, _, _)| has_first_hint(message, ko)) {
+        return Some((*en, *ja));
+    }
     if !matches!(code, "E_PARSE" | "E_RUNTIME_EXECUTION" | "E_RENDEZVOUS_PRODUCT_OPEN" | "E_TYPE_MISMATCH") {
         return None;
     }
@@ -429,6 +602,9 @@ pub fn japanese_message<'a>(code: &str, message: &'a str) -> Option<&'a str> {
 
 /// Keep the producer's example or index when the Japanese display needs it.
 pub fn japanese_display_text(code: &str, message: &str) -> Option<String> {
+    if let Some((_, _, ja)) = FIRST_HINTS.iter().find(|(ko, _, _)| has_first_hint(message, ko)) {
+        return Some((*ja).to_owned());
+    }
     let first = message.lines().next().unwrap_or("");
     let detail = first.strip_prefix("파싱 실패: ").unwrap_or(first);
     if code == "E_SCENE_UNIT" || (code == "E_RUNTIME_EXECUTION" && detail.starts_with("E_SCENE_UNIT: ")) {

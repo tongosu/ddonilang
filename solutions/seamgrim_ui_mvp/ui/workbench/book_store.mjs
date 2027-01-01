@@ -1,3 +1,4 @@
+import {beginnerCourse,beginnerName} from './beginner_books.mjs';
 const name='semglim-books-v1';
 const bytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
 const imagePattern=/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/u;
@@ -99,7 +100,8 @@ export async function addBook(input){
 }
 export const japaneseCourses=['跳ねるボール','ボールを描こう','迷路_押した順番'];
 export const courseId=name=>japaneseCourses.includes(name)?'course:'+name:'course:v18:'+name;
-export async function openFirstBook(){
+export async function openFirstBook(lang){
+ if(beginnerName(lang)!=="초급01장")return openCourse(beginnerName(lang));
  const id=courseId('초급01장');
  const existing=await readBook(id);
  if(existing)return existing;
@@ -134,7 +136,7 @@ export async function openSubject(key){
  return storeCourse(id,validate(matches[0].book));
 }
 export async function openCourse(name){
- if(!japaneseCourses.includes(name)&&!/^물길지기(?:0[1-9]|10)장$/u.test(name)&&!/^(?:초급(?:0[1-9]|1[0-4])|중급1부_(?:0[1-9]|1[0-6])|중급2부_(?:0[1-9]|10)|고급(?:게임|수학)0[1-4]|고급(?:경제|물리)0[1-3]|명령줄0[1-5])장$|^(?:강낭콩|물방울|벽돌깨기|용돈기록장)$/u.test(name))throw Error('course');
+ if(!beginnerCourse(name)&&!japaneseCourses.includes(name)&&!/^물길지기(?:0[1-9]|10)장$/u.test(name)&&!/^(?:초급(?:0[1-9]|1[0-4])|중급1부_(?:0[1-9]|1[0-6])|중급2부_(?:0[1-9]|10)|고급(?:게임|수학)0[1-4]|고급(?:경제|물리)0[1-3]|명령줄0[1-5])장$|^(?:강낭콩|물방울|벽돌깨기|용돈기록장)$/u.test(name))throw Error('course');
  if(name==='초급01장')return openFirstBook();
  const id=courseId(name);
  const stored=await readBook(id);

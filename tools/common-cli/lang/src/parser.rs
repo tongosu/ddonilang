@@ -100,6 +100,10 @@ pub struct Parser {
     shadowed_recovery_causes: Vec<Span>,
     authored_advice: Vec<(Span, &'static str, String)>,
     short_promises: std::collections::HashMap<NodeId, ShortPromise>,
+    simultaneous: std::collections::HashSet<NodeId>,
+    promise_old: std::collections::HashMap<NodeId, Vec<Expr>>,
+    promise_answers: std::collections::HashSet<NodeId>,
+    after_condition: Option<(Vec<Expr>, bool)>,
     implicit_j1_numeric_particles: HashSet<NodeId>,
     static_structure_calls: HashMap<NodeId, StaticStructureBinding>,
     static_algebra_calls: HashMap<NodeId, StaticAlgebraBinding>,
@@ -430,6 +434,10 @@ impl Parser {
             shadowed_recovery_causes: Vec::new(),
             authored_advice: Vec::new(),
             short_promises: std::collections::HashMap::new(),
+            simultaneous: std::collections::HashSet::new(),
+            promise_old: Default::default(),
+            promise_answers: Default::default(),
+            after_condition: None,
             implicit_j1_numeric_particles: HashSet::new(),
                 static_structure_calls: HashMap::new(),
                 static_algebra_calls: HashMap::new(),
@@ -1555,6 +1563,10 @@ impl Parser {
         self.shadowed_recovery_causes.clear();
         self.authored_advice.clear();
         self.short_promises.clear();
+        self.simultaneous.clear();
+        self.promise_old.clear();
+        self.promise_answers.clear();
+        self.after_condition = None;
         self.implicit_j1_numeric_particles.clear();
         self.piecewise_definitions.clear();
         self.static_structure_calls.clear();
@@ -1658,7 +1670,7 @@ impl Parser {
                 && self.find_matching_rparen_after_current_lparen().is_some_and(|end|
                     self.tokens.get(end + 1).is_some_and(|token| token.raw == "두고")) {
                 items.push(self.parse_top_level_item().map_err(|error| self.missing_particle_diagnostic(error, &items))?);
-            } else if self.is_vc04_schema_start() {
+            } else if self.is_vc04_schema_start() || self.named_schema_head() {
                 items.push(TopLevelItem::SeedDef(self.parse_vc04_schema()?));
             } else if self.is_lifecycle_block_start() || self.is_sum_definition_stmt_start()
                 || self.is_sum_match_stmt_start()
@@ -1707,6 +1719,9 @@ impl Parser {
             shadowed_recovery_causes: Vec::new(),
             authored_advice: Vec::new(),
             short_promises: std::collections::HashMap::new(),
+            simultaneous: std::collections::HashSet::new(),
+            promise_old: Default::default(),
+            promise_answers: Default::default(),
                 static_structure_calls: HashMap::new(),
                 static_algebra_calls: HashMap::new(),
                 bytes_calls: HashMap::new(),
@@ -1730,6 +1745,9 @@ impl Parser {
         program.origin.shadowed_recovery_causes = self.shadowed_recovery_causes.clone();
         program.origin.authored_advice = self.authored_advice.clone();
         program.origin.short_promises = self.short_promises.clone();
+        program.origin.simultaneous = self.simultaneous.clone();
+        program.origin.promise_old = self.promise_old.clone();
+        program.origin.promise_answers = self.promise_answers.clone();
         if let Some(context)=&self.public_callable_context {
             crate::canonicalizer::bind_public_callable_registered_program(&mut program,context,self.public_callable_module)?;
         }
@@ -1987,6 +2005,7 @@ impl Parser {
             match &expr.kind {
                 ExprKind::Call {func,args} if func == "차림.값" && args.len() == 2 => expr = &args[0].expr,
                 ExprKind::MultiAxisSelection(value) => expr = &value.target,
+                ExprKind::FieldAccess { target, .. } | ExprKind::SelectionPlace { target, .. } => expr = target,
                 _ => return expr,
             }
         }
@@ -2067,14 +2086,14 @@ impl Parser {
         }
         if let ExprKind::FieldAccess { target: base, .. } = &target.kind {
             if self.source_epoch != SourceEpoch::V25 || right_arrow || deferred
-                || keep_on_failure.is_some() || !matches!(&base.kind, ExprKind::Var(_))
+                || keep_on_failure.is_some() || !self.is_simple_target(base)
             {
                 return Err(ParseError {
                     span: target.span,
                     message: "E_PARSE_EXPECTED_TARGET: 묶음 이름 뒤에 칸 하나만 적고 <-로 바꾸세요".into(),
                 });
             }
-            self.ensure_root_declared_for_write(base)?;
+            self.ensure_root_declared_for_write(Self::indexed_root(base))?;
         } else {
             self.ensure_root_declared_for_write(&target)?;
         }
@@ -2269,11 +2288,7 @@ impl Parser {
     }
 
     fn is_simple_target(&self, expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Var(_) => true,
-            ExprKind::FieldAccess { target, .. } => self.is_simple_target(target),
-            _ => false,
-        }
+        matches!(Self::indexed_root(expr).kind, ExprKind::Var(_))
     }
     fn expect(&mut self, k: &TokenKind, m: &str) -> Result<Token, ParseError> {
         if self.check(k) {
@@ -2786,7 +2801,9 @@ impl Parser {
                 {
                     return None;
                 }
-                return Some(if japanese {
+                return Some(if line.contains('\u{3000}') {
+                    format!("이름 안의 전각 빈칸을 지우고 {joined}처럼 붙여 쓰세요.")
+                } else if japanese {
                     format!("名前に空白は入れられません。{joined} のように続けて書いてください。")
                 } else {
                     format!("이름에는 빈칸을 넣지 않습니다. {joined}처럼 붙여 쓰세요.")
@@ -2978,8 +2995,8 @@ impl Parser {
                 });
             }
             if !self.check(&TokenKind::LBracket) {
-                if joined_field && matches!(self.current().kind, TokenKind::Arrow
-                    | TokenKind::PlusArrow | TokenKind::MinusArrow | TokenKind::Define) {
+                if joined_field && matches!(self.current().kind,
+                    TokenKind::PlusArrow | TokenKind::MinusArrow | TokenKind::Define) {
                     return Err(ParseError {
                         span: expr.span,
                         message: "E_PARSE_EXPECTED_TARGET: 칸 하나만 바꾸는 꼴은 아직 없습니다. 칸을 모두 적어 다시 담으세요. 다른 문장이면 온점 뒤를 띄어 쓰세요".into(),
@@ -4446,20 +4463,26 @@ fn bind_j1_trial_structure(tokens: &mut [Token]) {
         let previous = i.checked_sub(1).and_then(|p| tokens.get(p)).map(|t| &t.kind);
         let initial = i == 0 || matches!(previous, Some(TokenKind::Dot));
         let field = matches!(previous, Some(TokenKind::LBrace | TokenKind::Dot))
-            && matches!(next, Some(TokenKind::Colon));
+            && matches!(next, Some(TokenKind::Colon | TokenKind::Equals));
         let key = match tokens[i].raw.as_str() {
             word if word == JA.setting && blocks.is_empty() && initial && matches!(next, Some(TokenKind::LBrace)) => {
                 head = Some(KO.setting);
                 KO.setting
             }
-            word if word == JA.setup && blocks.is_empty() && initial && matches!(next, Some(TokenKind::LBrace)) => KO.setup,
+            word if word == JA.setup && blocks.is_empty() && initial && matches!(next, Some(TokenKind::LBrace)) => {
+                head = Some(KO.setup);
+                KO.setup
+            },
             word if word == JA.guide && field && blocks.last() == Some(&Some(KO.setting)) => KO.guide,
             word if word == JA.step_count && field && blocks.last() == Some(&Some(KO.setting)) => KO.step_count,
             word if word == JA.step && blocks.is_empty() && matches!(previous, Some(TokenKind::LParen))
                 && matches!(next, Some(TokenKind::RParen))
                 && tokens.get(i + 2).is_some_and(|t| t.raw == JA.each)
                 && tokens.get(i + 3).is_some_and(|t| matches!(t.kind, TokenKind::LBrace)) => KO.step,
-            word if word == JA.adjust && matches!(previous, Some(TokenKind::RParen))
+            word if word == JA.adjust && (matches!(previous, Some(TokenKind::RParen))
+                || (blocks.last() == Some(&Some(KO.setup))
+                    && matches!(previous, Some(TokenKind::Integer(_) | TokenKind::Float(_)))
+                    && i >= 2 && matches!(tokens[i-2].kind, TokenKind::Define)))
                 && matches!(next, Some(TokenKind::LBrace)) => {
                 head = Some(KO.adjust);
                 KO.adjust

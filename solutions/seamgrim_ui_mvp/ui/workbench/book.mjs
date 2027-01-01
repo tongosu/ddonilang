@@ -1,3 +1,6 @@
+import {offerUpgrade} from './legacy_upgrade.mjs';
+import {beginnerBooks,beginnerNotice} from './beginner_books.mjs';
+import {courseId} from './book_store.mjs';
 import {warmBookEngine} from '../runtime_asset_urls.mjs';
 import {bookText} from './book_text.mjs';
 import {prepareArrows} from './drop_play.mjs';
@@ -9,6 +12,7 @@ const lang=bookLocale(params.get('ui'));
 document.documentElement.lang=lang;
 const word=bookWords(lang);
 if(lang==='en')document.title='Ddonilang notebook';
+if(lang==='ja')document.title='トニランのノート';
 const back=document.querySelector('#back');
 back.textContent=word.shelf;
 back.href='./web_shelf.html?ui='+lang;
@@ -20,7 +24,7 @@ try{
    const item=await openSubject(params.get('subject'));
    location.replace('./book.html?'+new URLSearchParams({notebook:item.id,ui:lang}));
  }else if(params.get('first-course')==='1'){
-   const item=await openFirstBook();
+   const item=await openFirstBook(lang);
    location.replace('./book.html?'+new URLSearchParams({notebook:item.id,ui:lang}));
  }else if(params.has('course')){
    const course=await openCourse(params.get('course'));
@@ -32,14 +36,34 @@ try{
    const item=await readBook(params.get('notebook'));
    if(!item)throw Error('missing');
    heading.textContent=item.book.이름;
-   if(item.id==='course:v18:초급01장' && lang!=='ko'){
+   if(!params.has('page')&&!params.has('read')){
+     const initial=JSON.stringify(item.book);
+     await offerUpgrade({anchor:heading,lang,pages:item.book.쪽들,
+       still:()=>heading.isConnected&&JSON.stringify(item.book)===initial,
+       open:async (pages,status)=>{
+         const current=await readBook(item.id);
+         if(!current||JSON.stringify(current.book)!==initial)throw Error('changed');
+         const copy=await addBook({...item.book,이름:status+' · '+item.book.이름,쪽들:pages});
+         location.assign('./book.html?'+new URLSearchParams({notebook:copy.id,ui:lang}));
+       }
+     });
+   }
+   const trial=beginnerBooks(lang).find(entry=>courseId(entry.name)===item.id);
+   if(trial){
      const note=document.createElement('p');
-     note.textContent=word.firstBookLanguage;
+     note.textContent=beginnerNotice(lang);note.style.cssText='flex-basis:100%;min-width:0;overflow-wrap:anywhere';
+     heading.after(note);
+   }
+   const readingText=item.book.쪽들.flatMap(page=>[page.이름,page.설명,page.글쪽?page.글:'']).join(' ').replace(/`[^`\n]+`/gu,' ');
+   if(item.id==='course:v18:초급01장' && lang!=='ko' && /[가-힣]/u.test(readingText)){
+     const note=document.createElement('p');
+     note.textContent=word.firstBookLanguage;note.style.minWidth='0';note.style.maxWidth='100%';note.style.overflowWrap='anywhere';note.style.flexBasis='100%';
      heading.after(note);
    }
    if(params.has('page')){
      const index=Number(params.get('page')),page=item.book.쪽들[index];
      if(!Number.isInteger(index)||!page||Object.hasOwn(page,'구분'))throw Error('page');
+     document.body.classList.toggle('japanese-source', /^#!日本語(?:\r?\n|$)/u.test(page.글));
      const {displayBook}=await import('./book_read.mjs');
      back.textContent=word.order;
      back.href='./book.html?'+new URLSearchParams({notebook:item.id,ui:lang});
@@ -101,7 +125,7 @@ try{
        const value=editor.value;
        try{
          revision=await savePage(item.id,revision,index,{...page,글:value});
-         saved=value;
+         saved=value;keepTabPage();
          status.textContent=dirty()?word.unsaved:word.pageSaved;
        status.classList.toggle("no",dirty());
        }catch(error){
@@ -148,6 +172,41 @@ try{
        },()=>{if(!run.disabled)output.textContent=word.error});
      }));
      let token=0;
+     const tabKey='sg-tab-book:'+item.id+':'+index;
+     const keepTabPage=()=>{
+       try{if(dirty())sessionStorage.setItem(tabKey,JSON.stringify({revision,saved,text:editor.value}));
+       else sessionStorage.removeItem(tabKey);}catch{}
+     };
+     let composingText=null;
+     const interruptedKey=tabKey+':interrupted';
+     const leaveComposition=()=>{
+       if(composingText===null)return;
+       const confirmed=composingText;
+       composingText=null;
+       if(editor.value!==confirmed)editor.value=confirmed;
+       if(confirmed===saved)return;
+       // sessionStorage disappears with a closed tab. Offer the confirmed text on reopening only.
+       try{
+         const draft=JSON.stringify({revision,saved,text:confirmed});
+         const prior=localStorage.getItem(interruptedKey);
+         if(!prior||prior===draft)localStorage.setItem(interruptedKey,draft);
+       }catch{}
+     };
+     window.addEventListener('beforeunload',leaveComposition,{capture:true});
+     window.addEventListener('pagehide',leaveComposition,{capture:true});
+     document.addEventListener('pointerdown',event=>{
+       if(event.target.closest?.('#pages a,#back,[href*="page="]'))leaveComposition();
+     },true);
+     editor.addEventListener('compositionstart',()=>{composingText=editor.value});
+     editor.addEventListener('beforeinput',event=>{
+       if(composingText!==null&&event.inputType==='insertLineBreak'&&event.cancelable)event.preventDefault();
+     });
+     editor.addEventListener('compositionend',()=>{
+       const original=composingText;
+       composingText=null;
+       if(original!==null&&editor.value!==original)keepTabPage();
+     });
+     editor.addEventListener('input',()=>{if(composingText===null)keepTabPage()});
      editor.oninput=()=>{
        save.disabled=!dirty();save.hidden=!dirty();
        copy.hidden=true;
@@ -158,6 +217,30 @@ try{
        delete output.dataset.loading;output.replaceChildren();
        run.disabled=false;
      };
+     if(!page.글쪽){
+       try{
+         const reload=performance.getEntriesByType('navigation')[0]?.type==='reload';
+         const pending=localStorage.getItem(interruptedKey);
+         const draft=JSON.parse((reload&&sessionStorage.getItem(tabKey))||pending);
+         if(draft&&draft.revision===revision&&draft.saved===saved&&typeof draft.text==='string'&&!page.글쪽){
+           const apply=()=>{
+             if(dirty())return;
+             editor.value=draft.text;
+             editor.oninput();
+             keepTabPage();
+             if(pending&&pending===JSON.stringify(draft)&&localStorage.getItem(interruptedKey)===pending)
+               localStorage.removeItem(interruptedKey);
+           };
+           if('B'==='A')apply();
+           else{
+             status.textContent=({ko:'쓰던 글이 있어요 · 이어서 하기',en:'Unfinished edit · Continue',ja:'編集中の原文があります · 続ける'})[lang];
+             status.tabIndex=0;status.setAttribute('role','link');
+             const resume=()=>{status.removeAttribute('tabindex');status.setAttribute('role','status');status.onclick=status.onkeydown=null;apply();};
+             status.onclick=resume;status.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();resume();}};
+           }
+         }
+       }catch{}
+     }
      let editText;
      if(page.글쪽){
        editor.style.fieldSizing='content';
@@ -251,6 +334,22 @@ try{
        // Keep the existing read link and the new action in the same tab order.
        toRead.style.position='static';
        menu.append(desk);
+       if(matchMedia('(pointer:coarse)').matches){
+         for(const symbol of [':=','<-']){
+           const insert=document.createElement('button');
+           insert.type='button';insert.textContent=symbol;
+           insert.setAttribute('aria-label',({ko:'입력 ',ja:'入力 ',en:'Insert '})[lang]+symbol);
+           insert.addEventListener('click',()=>{
+             if(editor.disabled||editor.readOnly)return;
+             const from=editor.selectionStart,to=editor.selectionEnd;
+             editor.setRangeText(symbol,from,to,'end');
+             editor.dispatchEvent(new Event('input',{bubbles:true}));
+             menu.open=false;editor.focus({preventScroll:true});
+             editor.scrollIntoView({block:'nearest'});
+           });
+           menu.append(insert);
+         }
+       }
      }
      document.querySelector('header').append(menu);
      if(!page.글쪽){
@@ -275,6 +374,11 @@ try{
              const play=view.querySelector('[data-book-play]');
              if(play){run.textContent=word.again;await play.startPlay(pending)}
              else run.textContent=word.run;
+             if(!play&&matchMedia('(pointer:coarse)').matches){
+               const viewport=window.visualViewport;
+               const bottom=(viewport?.offsetTop??0)+(viewport?.height??innerHeight);
+               if(view.getBoundingClientRect().bottom>bottom)run.scrollIntoView({block:'start',behavior:'instant'});
+             }
            }
          }
          catch{if(current===token){delete output.dataset.loading;output.textContent=word.error}}
@@ -325,7 +429,7 @@ try{
        const short=page.설명?.trim()||page.글.split('\n').find(line=>line.trim()&&!line.startsWith('#'))?.trim()||'';
        if(short){
          const desc=document.createElement('small');
-         const plain=short.replace(/`([^`\n]+)`/gu,'$1');
+         const plain=short.replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/gu,(_,code,bold)=>code??bold);
          desc.textContent=plain.length>62?plain.slice(0,61)+'…':plain;
          row.append(desc);
        }

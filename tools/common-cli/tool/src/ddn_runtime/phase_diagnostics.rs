@@ -197,7 +197,7 @@ pub(super) fn collect(program: &CanonProgram) -> Vec<DdnParseWarning> {
             if !head.trim_start().starts_with('(') { continue; }
             collector.warnings.push(DdnParseWarning {
                 code: "W_V25_HOOK_WHILE_REMOVED".into(),
-                message: "이 되풀이는 한 마디 안에서 조건이 거짓이 될 때까지 돕니다. 마디마다 한 번씩 살피려면 (매마디)마다 { (조건)이면 { … }. }.으로 적으세요.".into(),
+                message: "‘인 동안’은 한 마디 안에서 조건이 거짓이 될 때까지 반복합니다. 이 동작이 맞으면 그대로 두세요. ‘매마디’로 바꾸면 한 마디에 한 번만 검사하므로 같은 답을 보장하지 않습니다.".into(),
                 span_start: span.start,
                 span_end: body.span.start,
             });

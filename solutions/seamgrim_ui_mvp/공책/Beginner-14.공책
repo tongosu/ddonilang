@@ -1,0 +1,70 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 14 - Build a scoreboard",
+  "쪽들": [
+    {
+      "이름": "Design a game",
+      "글": "## Design a game\n\nChoose a game. It can be one you have really played, such as jumping rope or throwing a ball. Write down its name, three scores and a target.\n\nPredict the total and whether you reached the target. Then use › to see a sample scoreboard.",
+      "글쪽": true
+    },
+    {
+      "이름": "Run the sample",
+      "글": "점수들 := 차림[2, 4, 6].\n목표 := 12.\n총점 := (점수들) 합계.\n총점 보여주기.\n(총점 >= 목표)이면 { \"완성\" 보여주기. }\n아니면 { \"도전\" 보여주기. }.\n",
+      "설명": "Compare the total and the message. `완성` (wan-seong) means completed. `도전` (do-jeon) means try again.",
+      "글쪽": false
+    },
+    {
+      "이름": "Put the pieces together",
+      "글": "## Put the pieces together\n\nThis program is built from pieces you already know. Line 1 stores a list of scores, as in Chapter 5. Line 3 adds them up. Lines 5 and 6 choose a message, as in Chapter 6. The outputs are **12** and “Completed.”\n\nPut the score for each round in the list, not the running totals. Look back at Chapter 11 if you need a reminder. When you change the program, change one thing at a time and run it after each change. Then you can see what each change does.",
+      "글쪽": true
+    },
+    {
+      "이름": "One point less",
+      "글": "## One point less\n\nChange the first score from 2 to 1. What difference will one point make?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the result",
+      "글": "점수들 := 차림[1, 4, 6].\n목표 := 12.\n총점 := (점수들) 합계.\n총점 보여주기.\n(총점 >= 목표)이면 { \"완성\" 보여주기. }\n아니면 { \"도전\" 보여주기. }.\n",
+      "설명": "Did the new total change the message?",
+      "글쪽": false
+    },
+    {
+      "이름": "Use your own scores",
+      "글": "## Use your own scores\n\nReplace the three scores and the target with the ones from your own game. Write down the total and the result before you run the program.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Make it yours",
+      "글": "## Make it yours\n\nNow build a scoreboard for your own game. Show the name of the game first. Show how many more points you need to reach the target. If you like, add a fourth round, show the mean, or use a text template to put the result on one line.\n\nYou can copy the example from page 2 and change it. Try your own version before you look at the next page.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 7 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "A star-catching scoreboard",
+      "글": "\"별 잡기 점수판\" 보여주기.\n점수들 := 차림[3, 5, 4, 6].\n목표 := 20.\n총점 := (점수들) 합계.\n총점 보여주기.\n(총점 >= 목표)이면 { \"완성\" 보여주기. }\n아니면 {\n    \"도전\" 보여주기.\n    (목표 - 총점) 보여주기.\n}.\n",
+      "설명": "`별 잡기 점수판` (byeol jap-gi jeom-su-pan) means star-catching scoreboard. Compare this example with your own game.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nCheck your results against your predictions.\n\n### Answers and reasons\n\nThe changed program gives **11** and “Try again.” You are one point short.\n\nThe result for your own game depends on your scores. The sample has four rounds and a target of 20. It shows the name of the game, **18**, “Try again” and **2**. The points still needed are shown only in the second branch, because you need them only when you fall short.\n\nYou have now finished the beginner course. You can create and update names, use conditions, divide, work with lists and steps, record a table of scores and repeat a calculation. Well done.\n\nThe last three pages are an optional exercise. After that, in Intermediate, Part 1, Chapter 1, you will trace a ball’s flight with a moving point.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: leave a note",
+      "글": "## Optional: leave a note\n\nWhen you open your scoreboard again in a few days, will you remember why you chose 20 as the target? Add a note for yourself or for a friend. The program works the same way with or without it.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the notes",
+      "글": "// 별 잡기 점수판\n점수들 := 차림[3, 5, 4, 6].\n목표 := 20. // 네 판에 5점씩\n총점 := (점수들) 합계.\n총점 보여주기.\n(목표 - 총점) 보여주기.\n",
+      "설명": "Look at both lines containing `//`. Add a note to your own scoreboard and run it again.",
+      "글쪽": false
+    },
+    {
+      "이름": "Comments",
+      "글": "## Comments\n\nThe program shows **18, 2**. The notes do not appear in the output.\n\nEverything from `//` to the end of the line is a comment. It is there for the person reading the program. A comment can take up a whole line, or it can follow a statement, as in `목표 := 20. // 네 판에 5점씩`.\n\nA good comment says why you chose a value. The code already says that the target is 20. The note in the example means “Five points in each of four rounds,” and that explains why.\n\nYou can also start a line with `??` for an open question or `!!` for its answer. Neither changes the output.",
+      "글쪽": true
+    }
+  ]
+}

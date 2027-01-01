@@ -42,7 +42,7 @@ impl CapturedOutput {
 }
 
 pub(crate) fn promise_alert(event: &ddonirang_core::signals::DiagEvent) -> Option<&str> {
-    if matches!(event.rule_id.as_str(), "L0-CONTRACT-01" | "W_DISCARDED_FAILURE")
+    if matches!(event.rule_id.as_str(), "L0-CONTRACT-01" | "W_DISCARDED_FAILURE" | "W_FORMULA_UNFACTORED" | "W_NEGATIVE_REMAINDER")
         && event.mode.as_deref() == Some("알림")
     {
         event.message.as_deref()

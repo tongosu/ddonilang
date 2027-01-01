@@ -274,6 +274,12 @@ impl ExactRationalProduct {
     }
 }
 
+enum PendingResume<'expr> {
+    Value(Result<Value, EvalError>),
+    Evaluate(ExpressionInput<'expr>),
+    Step(ExpressionStep<'expr>),
+}
+
 pub(super) enum ExpressionStep<'expr> {
     Paused(ExpressionInput<'expr>),
     Invoke(Box<PreparedRuntimeCall>),
@@ -1279,7 +1285,39 @@ struct HostEvaluationState {
     public_observations: Vec<super::PublicObservationEvent>,
 }
 
+// A paused ordinary VM may carry entry-time values in memory. These are
+// deliberately outside the packet. Export must reject such a pause.
+pub(super) struct LiveBodyPromises {
+    root: Option<super::statement_execution::LivePromises>,
+    activations: Vec<Option<super::statement_execution::LivePromises>>,
+}
+
+impl LiveBodyPromises {
+    fn capture(run: &ExpressionRun<'_>) -> Option<Self> {
+        let root = run.root_body.as_ref().and_then(BodyJobs::live_promises);
+        let activations: Vec<_> = run.stack.iter().map(|activation| match &activation.body {
+            ActiveBody::Seed(frame) => frame.jobs.live_promises(),
+            ActiveBody::Effect(frame) => frame.jobs.live_promises(),
+            ActiveBody::Anonymous(frame) => frame.jobs.live_promises(),
+        }).collect();
+        if root.is_none() && activations.iter().all(Option::is_none) { return None; }
+        Some(Self { root, activations })
+    }
+
+    fn restore(&self, cursors: &mut ReboundEvaluationCursors<'_>) -> Option<()> {
+        if self.activations.len() != cursors.activations.len() { return None; }
+        if let Some(root) = &self.root {
+            cursors.root.as_mut()?.restore_live_promises(root)?;
+        }
+        for (saved, cursor) in self.activations.iter().zip(&mut cursors.activations) {
+            if let Some(saved) = saved { cursor.restore_live_promises(saved)?; }
+        }
+        Some(())
+    }
+}
+
 pub(super) struct SealedEvaluatorPause {
+    pub(super) live_promises: Option<LiveBodyPromises>,
     pub(super) bytes: Vec<u8>,
     pub(super) seal: [u8; 32],
     pub(super) depth: u64,
@@ -5527,11 +5565,16 @@ impl<'a> EvalContext<'a> {
         let (position, complete, flow_depth, rollback, results, calls, host): PausedEvaluationPosition =
             serde_json::from_slice(&supply.position).map_err(|_| ("실행 위치", SnapshotFailure::InvalidInput))?;
         let source = self.slice_source.get_or_init(|| super::slice_source::SliceSource::new(&self.program.program));
-        if !complete || results.is_none() || !position.resolve_cursors(source).is_some_and(|cursors|
+        let live_promises = if slice.ordinary { LiveBodyPromises::capture(run) } else { None };
+        if !complete || results.is_none() || !position.resolve_cursors(source).is_some_and(|mut cursors|
+            {
+                if let Some(live) = &live_promises {
+                    if live.restore(&mut cursors).is_none() { return false; }
+                }
             cursors.can_rebuild_run(position.current_jobs, flow_depth, rollback.as_ref(),
                 calls.as_ref().map(|calls| calls.rollbacks.as_slice()),
                 host.as_ref().and_then(|host| host.value_body_rollback.as_ref()),
-                host.as_ref().map_or(&[], |host| host.pending_value_rollbacks.as_slice())))
+                host.as_ref().map_or(&[], |host| host.pending_value_rollbacks.as_slice())) })
         {
             return Ok(HostEvaluationStep::RetainedPause);
         }
@@ -5546,7 +5589,7 @@ impl<'a> EvalContext<'a> {
             Err(error) => return Err(("실행조각 묶음", error)),
         };
         let seal = Sha256::digest(&bytes).into();
-        Ok(HostEvaluationStep::SealedPause(SealedEvaluatorPause { bytes, seal, depth: admission.depth }))
+        Ok(HostEvaluationStep::SealedPause(SealedEvaluatorPause { bytes, seal, depth: admission.depth, live_promises }))
     }
 
     fn open_host_evaluation(
@@ -5590,7 +5633,10 @@ impl<'a> EvalContext<'a> {
             }).collect::<Result<Vec<_>, _>>()
             .map_err(|error| ("안은문장 자식 계산 되돌리기", error))?;
         let source = self.slice_source.get_or_init(|| super::slice_source::SliceSource::new(&self.program.program));
-        let rebound = position.resolve_cursors(source).ok_or(("실행 위치", SnapshotFailure::CustodyConflict))?;
+        let mut rebound = position.resolve_cursors(source).ok_or(("실행 위치", SnapshotFailure::CustodyConflict))?;
+        if let Some(live) = &pause.live_promises {
+            live.restore(&mut rebound).ok_or(("옛값 보관", SnapshotFailure::CustodyConflict))?;
+        }
         let (mut run, flow) = rebound.rebuild_run(
             position.current_jobs, flow_depth, parts.operands, &digests.operands, rollback, calls.as_mut(), value_frames, pending_frames, self.program, PausedViewSource::context(self),
         ).map_err(|error| ("식 실행 상태 복원", error))?;
@@ -6275,18 +6321,19 @@ impl<'a> EvalContext<'a> {
         run.work = Some(ExpressionWork::Expression(ExpressionInput::Returned(result, producer)));
     }
 
-    fn resume_expression_jobs<'expr>(
-        &mut self, locals: &mut ValueBindings, jobs: &mut ExpressionJobs<'expr>,
+    // Release node evaluation temporaries before resuming pending calls.
+    #[inline(never)]
+    fn evaluate_expression_nodes<'expr>(
+        &mut self, locals: &mut ValueBindings, pending: &mut Vec<PendingExpression<'expr>>,
         mut input: ExpressionInput<'expr>, budget: Option<&WorkSliceBudget>,
     ) -> ExpressionStep<'expr> {
-        let pending = &mut jobs.pending;
         'evaluate: loop {
             if matches!(input, ExpressionInput::Evaluate(..))
                 && budget.is_some_and(|budget| budget.reached(&self.work_cost.borrow()))
             {
                 return ExpressionStep::Paused(input);
             }
-            let mut result = 'node: {
+            let result = 'node: {
                 let (expression, expected) = match input {
                     ExpressionInput::Evaluate(expression, expected) => {
                         self.completed_storage_producer = None;
@@ -6353,6 +6400,9 @@ impl<'a> EvalContext<'a> {
                 let charge = self.work_cost.borrow_mut().charge_dispatch();
                 if let Err(error) = charge {
                     break 'node self.finish_expression_evaluation(expression, Err(error.into()));
+                }
+                if let Some(value) = self.promise_values.get(&expression.id) {
+                    break 'node self.finish_expression_evaluation(expression, Ok(value.clone()));
                 }
                 let answer = match &expression.kind {
                     // 연구92: the condition is read once and only the chosen side is evaluated.
@@ -6600,6 +6650,20 @@ impl<'a> EvalContext<'a> {
                 self.finish_expression_evaluation(expression, answer)
             };
 
+            return ExpressionStep::Complete(result);
+        }
+    }
+
+    fn resume_expression_jobs<'expr>(
+        &mut self, locals: &mut ValueBindings, jobs: &mut ExpressionJobs<'expr>,
+        mut input: ExpressionInput<'expr>, budget: Option<&WorkSliceBudget>,
+    ) -> ExpressionStep<'expr> {
+        let pending = &mut jobs.pending;
+        'evaluate: loop {
+            let mut result = match self.evaluate_expression_nodes(locals, pending, input, budget) {
+                ExpressionStep::Complete(result) => result,
+                step => return step,
+            };
             // A short promise already owns the failure. Do not consume its
             // placeholder as an operand or evaluate the remaining operands.
             if self.aborted && self.short_promise_abort.is_some() {
@@ -6619,46 +6683,7 @@ impl<'a> EvalContext<'a> {
                 return ExpressionStep::Complete(Ok(Value::None));
             }
             while let Some(frame) = pending.pop() {
-                let mut storage_override = None;
                 let (expression, answer) = match frame {
-                    PendingExpression::Left { operation, right_expected } => {
-                        let answer = match result {
-                            Ok(left) => match Self::short_circuit_infix(operation.operator, &left) {
-                                Ok(None) => {
-                                    let producer = self.evaluated_storage_producer(locals, operation.left);
-                                    pending.push(PendingExpression::Right { operation, left, producer });
-                                    input = ExpressionInput::Evaluate(operation.right, right_expected);
-                                    continue 'evaluate;
-                                }
-                                Ok(Some(value)) => Ok(value),
-                                Err(error) => Err(error),
-                            },
-                            Err(error) => Err(error),
-                        };
-                        (operation.expression, answer)
-                    }
-                    PendingExpression::Right { operation, left, .. } => {
-                        let answer = match result {
-                            Ok(right) => match self.begin_integer_product(operation.expression, operation.operator, &left, &right) {
-                                Ok(Some(product)) => {
-                                    input = ExpressionInput::IntegerProduct { expression: operation.expression, product: Box::new(product) };
-                                    continue 'evaluate;
-                                }
-                                Ok(None) => match self.begin_rational_product(operation.expression, operation.operator, &left, &right) {
-                                    Ok(Some(product)) => {
-                                        input = ExpressionInput::RationalProduct { expression: operation.expression, product: Box::new(product) };
-                                        continue 'evaluate;
-                                    }
-                                    Ok(None) => self.finish_infix_evaluation(locals, operation.expression, operation.left,
-                                        operation.operator, operation.right, left, right),
-                                    Err(error) => Err(error),
-                                },
-                                Err(error) => Err(error),
-                            },
-                            Err(error) => Err(error),
-                        };
-                        (operation.expression, answer)
-                    }
                     PendingExpression::BuiltinArgument { mut call, slot } => {
                         let expression = call.expression;
                         let answer = match result {
@@ -6684,395 +6709,443 @@ impl<'a> EvalContext<'a> {
                         };
                         (expression, answer)
                     }
-                    PendingExpression::Argument { mut call, slot } => {
-                        let expression = call.expression;
-                        let answer = match result {
-                            Ok(value) => {
-                                call.producers[slot] = self.evaluated_storage_producer(locals, &call.arguments[slot].expr);
-                                call.values[slot] = Some(value);
-                                if let Some((slot, argument, expected)) = call.next() {
-                                    pending.push(PendingExpression::Argument { call, slot });
-                                    input = ExpressionInput::Evaluate(argument, Some(expected));
-                                    continue 'evaluate;
-                                }
-                                let proof = if call.pinned_function.is_none() && call.generic_application.is_none()
-                                    && !locals.contains_key(call.name) && !self.resource_exists(call.name) {
-                                    self.map_call_storage_producer(expression.id, &call.values, &call.producers)
-                                } else { None };
-                                match self.finish_call_arguments(locals, *call) {
-                                    Ok(prepared) => {
-                                        match self.prepare_expression_return(locals, pending, expression, prepared) {
-                                            Ok((value, produced)) => {
-                                                storage_override = proof.or(produced);
-                                                Ok(value)
-                                            },
-                                            Err(step) => return step,
-                                        }
-                                    }
-                                    Err(error) => Err(error),
-                                }
-                            }
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::NumberConversion { expression, binary64 } => {
-                        (expression, result.and_then(|value| {
-                            if matches!(&expression.kind, ExprKind::Call { func, .. } if func == ddonirang_lang::ast::EXACT_SQRT_FORM) {
-                                self.evaluate_exact_root(&value)
-                            } else if matches!(&expression.kind, ExprKind::Call { func, .. } if func == ddonirang_lang::ast::INTEGER_CONVERSION_FORM) {
-                                self.convert_exact_integer(&value)
-                            } else { self.convert_number(&value, binary64) }
-                        }))
-                    }
-                    PendingExpression::ResultTableTime { expression, selection } => {
-                        let answer = result.and_then(|value| {
-                            let Value::TimePolicy(policy) = value else {
-                                return Err("E_BOGAE_TIME_POLICY_INVALID: 시간은 보개시간값이어야 합니다".to_string().into());
-                            };
-                            self.finish_checked_result_table(selection.map(|selection| *selection), Some(policy))
-                        });
-                        (expression, answer)
-                    }
-                    PendingExpression::MagnifierTarget(call) => {
-                        let MagnifierArguments { expression, seed, recipe, time } = *call;
-                        let answer = match result.and_then(|value|
-                            self.finish_magnifier_target(expression, seed, recipe, value)
-                        ) {
-                            Ok(relation) => {
-                                if let Some(argument) = time {
-                                    pending.push(PendingExpression::MagnifierTime {
-                                        expression, relation: Box::new(Value::BogaeRelation(relation)),
-                                    });
-                                    input = ExpressionInput::Evaluate(argument, None);
-                                    continue 'evaluate;
-                                }
-                                Ok(Value::BogaeRelation(relation))
-                            }
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::MagnifierTime { expression, mut relation } => {
-                        let answer = result.and_then(|value| {
-                            let Value::TimePolicy(policy) = value else {
-                                return Err("E_BOGAE_TIME_POLICY_INVALID: 시간은 보개시간값이어야 합니다".to_string().into());
-                            };
-                            let Value::BogaeRelation(ddonirang_lang::runtime::BogaeRelationValue::Magnifier { time_override, .. }) = relation.as_mut() else {
-                                unreachable!("only magnifier relations wait for this time argument");
-                            };
-                            *time_override = Some(policy);
-                            Ok(*relation)
-                        });
-                        (expression, answer)
-                    }
-                    PendingExpression::BarArgument { mut call, index } => {
-                        let expression = call.expression;
-                        let answer = match result.and_then(|value| call.accept(index, value)) {
-                            Ok(()) => {
-                                if let Some((index, argument)) = call.next() {
-                                    pending.push(PendingExpression::BarArgument { call, index });
-                                    input = ExpressionInput::Evaluate(argument, None);
-                                    continue 'evaluate;
-                                }
-                                self.finish_bar_arguments(*call)
-                            }
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::XyDisplay { expression, display, selection } => {
-                        let answer = result.and_then(|value| {
-                            self.work_cost.borrow_mut().charge_element_visits(2)?;
-                            let selection = crate::authored_bogae::xy::bind_display_units(*selection, display, &value)
-                                .map_err(|failure| self.locate_xy_error(failure))?;
-                            Ok(Value::View(ddonirang_lang::runtime::ViewValue::SelectedXy(selection)))
-                        });
-                        (expression, answer)
-                    }
-                    PendingExpression::CollectionTransform { expression, input, name } => {
-                        let answer = result.and_then(|sequence|
-                            self.finish_collection_transform(locals, expression, input, name, sequence)
-                        );
-                        (expression, answer)
-                    }
-                    PendingExpression::ProgressionArgument { expression, mut call, pin } => {
-                        let answer = match result.and_then(|value| call.add(pin, value)) {
-                            Ok(()) => {
-                                if let Some(argument) = call.remaining.next() {
-                                    let pin = argument.resolved_pin.as_deref();
-                                    pending.push(PendingExpression::ProgressionArgument { expression, call, pin });
-                                    input = ExpressionInput::Evaluate(&argument.expr, Some(TypeRef::Named("바른수".into())));
-                                    continue 'evaluate;
-                                }
-                                self.finish_progression_range(expression, call.values)
-                            }
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::SumPayload { mut sum, slot } => {
-                        let expression = sum.expression;
-                        let answer = result.and_then(|value| {
-                            let expected = &sum.schema[slot];
-                            if let Err(detail) = self.check_value_type(&value, &expected.type_ref) {
-                                return Err(type_mismatch_error(
-                                    &expected.binder, &detail.expected, &detail.actual,
-                                ));
-                            }
-                            let ExprKind::SumBranchValue { payload, .. } = &expression.kind else { unreachable!("sum source") };
-                            let index = payload.len() - sum.remaining.len() - 1;
-                            let child = &payload[index].value;
-                            if let Some(producer) = self.evaluated_storage_producer(locals, child) {
-                                if !matches!(&producer, StorageProducer::Source(node) if *node == child.id) {
-                                    sum.producers.push((index, producer));
-                                }
-                            }
-                            sum.values.insert(expected.binder.clone(), value);
-                            Ok(())
-                        });
-                        let answer = match answer {
-                            Ok(()) => match sum.next() {
-                                Ok(Some((slot, argument))) => {
-                                    pending.push(PendingExpression::SumPayload { sum, slot });
-                                    input = ExpressionInput::Evaluate(argument, None);
-                                    continue 'evaluate;
-                                }
-                                Ok(None) => {
-                                    storage_override = projected_field_producer(self.program, expression, std::mem::take(&mut sum.producers));
-                                    Ok(sum.finish())
-                                },
-                                Err(error) => Err(error),
-                            },
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::AggregatePayload { expression, mut aggregate, key, mut producers } => {
-                        // Only positional containers use this projection. The child
-                        // is captured before the next expression can change locals.
-                        let position = match (&*aggregate, &expression.kind) {
-                            (AggregateArguments::List { values, .. }, ExprKind::CollectionConstructor { elements })
-                            | (AggregateArguments::Tuple { values, .. }, ExprKind::TupleConstructor { elements }) =>
-                                Some((values.len(), elements.as_slice())),
-                            _ => None,
-                        };
-                        let child = position.map(|(index, elements)| (index, &elements[index])).or_else(|| {
-                            if let (AggregateArguments::Pack { remaining, .. }, ExprKind::Pack { fields }) = (&*aggregate, &expression.kind) {
-                                let index = fields.len() - remaining.len() - 1;
-                                Some((index, &fields[index].1))
-                            } else { None }
-                        });
-                        if result.is_ok() {
-                            if let Some((index, child)) = child {
-                                if let Some(producer) = self.evaluated_storage_producer(locals, child) {
-                                    if !matches!(&producer, StorageProducer::Source(node) if *node == child.id) {
-                                        producers.push((index, producer));
-                                    }
-                                }
-                            }
+                    frame => match self.resume_pending_frame(locals, pending, frame, result) {
+                        PendingResume::Value(value) => {
+                            result = value;
+                            continue;
                         }
-                        let scene_pair = self.program.numeric_constraint_plan.as_ref()
-                            .is_some_and(|plan| plan.scene_pairs.contains(&expression.id));
-                        let answer = match result.and_then(|value| aggregate.push(key, value, scene_pair)
-                            .map_err(|error| {
-                                let span = child.and_then(|(_, item)| self.original_expression_span(item.span));
-                                self.program.name_nominal_mismatch(error).with_type_span(span)
-                            })) {
-                            Ok(()) => match aggregate.next(self) {
-                                Ok(Some((key, argument))) => {
-                                    pending.push(PendingExpression::AggregatePayload {
-                                        expression, aggregate, key, producers,
-                                    });
-                                    input = ExpressionInput::Evaluate(argument, None);
-                                    continue 'evaluate;
-                                }
-                                Ok(None) => {
-                                    if let Some((_, elements)) = position {
-                                        let has_source = self.program.numeric_constraint_plan.as_ref()
-                                            .is_some_and(|plan| plan.sequence_sources.contains_key(&expression.id));
-                                        if has_source && (!producers.is_empty()
-                                            || (!elements.is_empty() && self.source_storage_producer(locals, expression).is_none())) {
-                                            storage_override = Some(StorageProducer::Sequence {
-                                                sequence: expression.id,
-                                                children: producers.into_iter().map(|(index, proof)| (index, Arc::new(proof))).collect(),
-                                            });
-                                        }
-                                    } else if matches!(expression.kind, ExprKind::Pack { .. }) {
-                                        storage_override = projected_field_producer(self.program, expression, producers);
-                                    }
-                                    self.finish_aggregate_evaluation(locals, expression, *aggregate)
-                                }
-                                Err(error) => Err(error),
-                            },
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::SelectionTarget { expression, selectors } => {
-                        let answer = match result {
-                            Ok(target) => {
-                                let ExprKind::MultiAxisSelection(source) = &expression.kind else { unreachable!("selection source") };
-                                let producer = self.evaluated_storage_producer(locals, &source.target);
-                                let mut evaluation = SelectionEvaluation::new(&IndexedSelectionExpr::Axes(selectors),self.program.program.source_epoch);
-                                if let Some(index) = evaluation.next() {
-                                    pending.push(PendingExpression::SelectionIndex {
-                                        expression, target: Arc::new(target), evaluation: Box::new(evaluation), producer,
-                                    });
-                                    input = ExpressionInput::Evaluate(index, None);
-                                    continue 'evaluate;
-                                }
-                                evaluation.finish().and_then(|selection| {
-                                    let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
-                                    let answer = self.read_indexed_selection(locals, &target, &selection, expression);
-                                    if answer.is_ok() {
-                                        storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
-                                    }
-                                    answer
-                                })
-                            }
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::SelectionIndex { expression, target, mut evaluation, producer } => {
-                        let answer = match result.and_then(|value| evaluation.accept(value)) {
-                            Ok(()) => {
-                                if let Some(index) = evaluation.next() {
-                                    pending.push(PendingExpression::SelectionIndex {
-                                        expression, target, evaluation, producer,
-                                    });
-                                    input = ExpressionInput::Evaluate(index, None);
-                                    continue 'evaluate;
-                                }
-                                evaluation.finish().and_then(|selection| {
-                                    let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
-                                    let answer = self.read_indexed_selection(locals, &target, &selection, expression);
-                                    if answer.is_ok() {
-                                        storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
-                                    }
-                                    answer
-                                })
-                            }
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::ProductField { mut product, slot } => {
-                        let expression = product.expression;
-                        if result.is_ok() && product.registered.is_none() {
-                            let ExprKind::ProductConstruction { fields, .. } = &expression.kind else { unreachable!("product source") };
-                            let index = fields.len() - product.remaining.len() - 1;
-                            let child = &fields[index].expr;
-                            if let Some(producer) = self.evaluated_storage_producer(locals, child) {
-                                if !matches!(&producer, StorageProducer::Source(node) if *node == child.id) {
-                                    product.producers.push((index, producer));
-                                }
-                            }
+                        PendingResume::Evaluate(next) => {
+                            input = next;
+                            continue 'evaluate;
                         }
-                        let answer = match result.and_then(|value| product.accept(self, slot, value)) {
-                            Ok(()) => match product.next() {
-                                Ok(Some((slot, field))) => {
-                                    pending.push(PendingExpression::ProductField { product, slot });
-                                    input = ExpressionInput::Evaluate(field, None);
-                                    continue 'evaluate;
-                                }
-                                Ok(None) => {
-                                    storage_override = projected_field_producer(self.program, expression, std::mem::take(&mut product.producers));
-                                    self.finish_product_arguments(*product)
-                                },
-                                Err(error) => Err(error),
-                            },
-                            Err(error) => Err(error),
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::PipeStage { expression, mut remaining, flow_slot, mut last_value_source } => {
-                        let answer = match result {
-                            Ok(value) => {
-                                let ExprKind::Pipe { stages } = &expression.kind else { unreachable!("pipe stage source") };
-                                let current = &stages[stages.len() - remaining.len() - 1];
-                                if !matches!(value, Value::None) || self.pipe_stage_has_answer(current) {
-                                    last_value_source = Some(current.id);
-                                    self.flow_stack[flow_slot] = Some(value);
-                                }
-                                if let Some(stage) = remaining.next() {
-                                    pending.push(PendingExpression::PipeStage { expression, remaining, flow_slot, last_value_source });
-                                    input = ExpressionInput::Evaluate(stage, None);
-                                    continue 'evaluate;
-                                }
-                                let last = self.flow_stack[flow_slot].take().unwrap_or(Value::None);
-                                self.flow_stack.truncate(flow_slot);
-                                Ok(last)
-                            }
-                            Err(error) => {
-                                self.flow_stack.truncate(flow_slot);
-                                Err(error)
-                            }
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::ValueBody { expression, mode, jobs, request } => {
-                        input = ExpressionInput::ValueBody {
-                            expression, mode, jobs, input: Some((request, result)),
-                        };
-                        continue 'evaluate;
-                    }
-                    PendingExpression::BlockReturned { expression } => {
-                        if result.is_ok() {
-                            storage_override = self.completed_storage_producer.as_ref()
-                                .filter(|(source, _)| *source == expression.id).map(|(_, producer)| producer.clone());
-                        }
-                        (expression, result)
+                        PendingResume::Step(step) => return step,
                     },
-                    PendingExpression::CallReturned { expression, refresh } => {
-                        if result.is_ok() {
-                            storage_override = self.completed_storage_producer.as_ref()
-                                .and_then(|(_, producer)| self.call_result_storage_producer(expression.id, producer));
-                        }
-                        let answer = match refresh {
-                            Some((resource_names, location)) => match result {
-                                Ok(value) => {
-                                    self.refresh_caller_resource_bindings(locals, &resource_names);
-                                    Ok(value)
-                                }
-                                Err(error) => Err(self.locate_call_result_error(expression, location, error)),
-                            },
-                            None => result,
-                        };
-                        (expression, answer)
-                    }
-                    PendingExpression::ChoiceCondition { expression } => {
-                        let ExprKind::Choice { then_value, else_value, .. } = &expression.kind else { unreachable!("choice job") };
-                        let chosen = match result {
-                            Ok(Value::Bool(true)) => Ok(then_value),
-                            Ok(Value::Bool(false)) => Ok(else_value),
-                            Ok(_) => Err("E_CHOICE_CONDITION: 값을 고르는 조건은 참거짓이어야 합니다".to_string().into()),
-                            Err(error) => Err(error),
-                        };
-                        match chosen {
-                            Ok(side) => {
-                                pending.push(PendingExpression::ChoiceValue { expression });
-                                input = ExpressionInput::Evaluate(side, None);
-                                continue 'evaluate;
-                            }
-                            Err(error) => (expression, Err(error)),
-                        }
-                    }
-                    PendingExpression::ChoiceValue { expression } => (expression, result),
-                    PendingExpression::WidenInteger { .. } => {
-                        result = result.and_then(Self::widen_integer_value);
-                        self.completed_storage_producer = None;
-                        continue;
-                    }
                 };
                 result = self.finish_expression_evaluation(expression, answer);
-                self.completed_storage_producer = if result.is_ok() {
-                    storage_override.map(|producer| (expression.id, producer))
-                } else { None };
+                self.completed_storage_producer = None;
             }
             return ExpressionStep::Complete(result);
         }
+    }
+
+    #[inline(never)]
+    fn resume_pending_frame<'expr>(
+        &mut self, locals: &mut ValueBindings, pending: &mut Vec<PendingExpression<'expr>>,
+        frame: PendingExpression<'expr>, mut result: Result<Value, EvalError>,
+    ) -> PendingResume<'expr> {
+        let mut storage_override = None;
+        let (expression, answer) = match frame {
+            PendingExpression::BuiltinArgument { .. } => unreachable!("builtins are handled by the caller"),
+            PendingExpression::Left { operation, right_expected } => {
+                let answer = match result {
+                    Ok(left) => match Self::short_circuit_infix(operation.operator, &left) {
+                        Ok(None) => {
+                            let producer = self.evaluated_storage_producer(locals, operation.left);
+                            pending.push(PendingExpression::Right { operation, left, producer });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(operation.right, right_expected));
+                        }
+                        Ok(Some(value)) => Ok(value),
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
+                (operation.expression, answer)
+            }
+            PendingExpression::Right { operation, left, .. } => {
+                let answer = match result {
+                    Ok(right) => match self.begin_integer_product(operation.expression, operation.operator, &left, &right) {
+                        Ok(Some(product)) => {
+                            return PendingResume::Evaluate(ExpressionInput::IntegerProduct { expression: operation.expression, product: Box::new(product) });
+                        }
+                        Ok(None) => match self.begin_rational_product(operation.expression, operation.operator, &left, &right) {
+                            Ok(Some(product)) => {
+                                return PendingResume::Evaluate(ExpressionInput::RationalProduct { expression: operation.expression, product: Box::new(product) });
+                            }
+                            Ok(None) => self.finish_infix_evaluation(locals, operation.expression, operation.left,
+                                operation.operator, operation.right, left, right),
+                            Err(error) => Err(error),
+                        },
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
+                (operation.expression, answer)
+            }
+            PendingExpression::Argument { mut call, slot } => {
+                let expression = call.expression;
+                let answer = match result {
+                    Ok(value) => {
+                        call.producers[slot] = self.evaluated_storage_producer(locals, &call.arguments[slot].expr);
+                        call.values[slot] = Some(value);
+                        if let Some((slot, argument, expected)) = call.next() {
+                            pending.push(PendingExpression::Argument { call, slot });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(argument, Some(expected)));
+                        }
+                        let proof = if call.pinned_function.is_none() && call.generic_application.is_none()
+                            && !locals.contains_key(call.name) && !self.resource_exists(call.name) {
+                            self.map_call_storage_producer(expression.id, &call.values, &call.producers)
+                        } else { None };
+                        match self.finish_call_arguments(locals, *call) {
+                            Ok(prepared) => {
+                                match self.prepare_expression_return(locals, pending, expression, prepared) {
+                                    Ok((value, produced)) => {
+                                        storage_override = proof.or(produced);
+                                        Ok(value)
+                                    },
+                                    Err(step) => return PendingResume::Step(step),
+                                }
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::NumberConversion { expression, binary64 } => {
+                (expression, result.and_then(|value| {
+                    if matches!(&expression.kind, ExprKind::Call { func, .. } if func == ddonirang_lang::ast::EXACT_SQRT_FORM) {
+                        self.evaluate_exact_root(&value)
+                    } else if matches!(&expression.kind, ExprKind::Call { func, .. } if func == ddonirang_lang::ast::INTEGER_CONVERSION_FORM) {
+                        self.convert_exact_integer(&value)
+                    } else { self.convert_number(&value, binary64) }
+                }))
+            }
+            PendingExpression::ResultTableTime { expression, selection } => {
+                let answer = result.and_then(|value| {
+                    let Value::TimePolicy(policy) = value else {
+                        return Err("E_BOGAE_TIME_POLICY_INVALID: 시간은 보개시간값이어야 합니다".to_string().into());
+                    };
+                    self.finish_checked_result_table(selection.map(|selection| *selection), Some(policy))
+                });
+                (expression, answer)
+            }
+            PendingExpression::MagnifierTarget(call) => {
+                let MagnifierArguments { expression, seed, recipe, time } = *call;
+                let answer = match result.and_then(|value|
+                    self.finish_magnifier_target(expression, seed, recipe, value)
+                ) {
+                    Ok(relation) => {
+                        if let Some(argument) = time {
+                            pending.push(PendingExpression::MagnifierTime {
+                                expression, relation: Box::new(Value::BogaeRelation(relation)),
+                            });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(argument, None));
+                        }
+                        Ok(Value::BogaeRelation(relation))
+                    }
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::MagnifierTime { expression, mut relation } => {
+                let answer = result.and_then(|value| {
+                    let Value::TimePolicy(policy) = value else {
+                        return Err("E_BOGAE_TIME_POLICY_INVALID: 시간은 보개시간값이어야 합니다".to_string().into());
+                    };
+                    let Value::BogaeRelation(ddonirang_lang::runtime::BogaeRelationValue::Magnifier { time_override, .. }) = relation.as_mut() else {
+                        unreachable!("only magnifier relations wait for this time argument");
+                    };
+                    *time_override = Some(policy);
+                    Ok(*relation)
+                });
+                (expression, answer)
+            }
+            PendingExpression::BarArgument { mut call, index } => {
+                let expression = call.expression;
+                let answer = match result.and_then(|value| call.accept(index, value)) {
+                    Ok(()) => {
+                        if let Some((index, argument)) = call.next() {
+                            pending.push(PendingExpression::BarArgument { call, index });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(argument, None));
+                        }
+                        self.finish_bar_arguments(*call)
+                    }
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::XyDisplay { expression, display, selection } => {
+                let answer = result.and_then(|value| {
+                    self.work_cost.borrow_mut().charge_element_visits(2)?;
+                    let selection = crate::authored_bogae::xy::bind_display_units(*selection, display, &value)
+                        .map_err(|failure| self.locate_xy_error(failure))?;
+                    Ok(Value::View(ddonirang_lang::runtime::ViewValue::SelectedXy(selection)))
+                });
+                (expression, answer)
+            }
+            PendingExpression::CollectionTransform { expression, input, name } => {
+                let answer = result.and_then(|sequence|
+                    self.finish_collection_transform(locals, expression, input, name, sequence)
+                );
+                (expression, answer)
+            }
+            PendingExpression::ProgressionArgument { expression, mut call, pin } => {
+                let answer = match result.and_then(|value| call.add(pin, value)) {
+                    Ok(()) => {
+                        if let Some(argument) = call.remaining.next() {
+                            let pin = argument.resolved_pin.as_deref();
+                            pending.push(PendingExpression::ProgressionArgument { expression, call, pin });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(&argument.expr, Some(TypeRef::Named("바른수".into()))));
+                        }
+                        self.finish_progression_range(expression, call.values)
+                    }
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::SumPayload { mut sum, slot } => {
+                let expression = sum.expression;
+                let answer = result.and_then(|value| {
+                    let expected = &sum.schema[slot];
+                    if let Err(detail) = self.check_value_type(&value, &expected.type_ref) {
+                        return Err(type_mismatch_error(
+                            &expected.binder, &detail.expected, &detail.actual,
+                        ));
+                    }
+                    let ExprKind::SumBranchValue { payload, .. } = &expression.kind else { unreachable!("sum source") };
+                    let index = payload.len() - sum.remaining.len() - 1;
+                    let child = &payload[index].value;
+                    if let Some(producer) = self.evaluated_storage_producer(locals, child) {
+                        if !matches!(&producer, StorageProducer::Source(node) if *node == child.id) {
+                            sum.producers.push((index, producer));
+                        }
+                    }
+                    sum.values.insert(expected.binder.clone(), value);
+                    Ok(())
+                });
+                let answer = match answer {
+                    Ok(()) => match sum.next() {
+                        Ok(Some((slot, argument))) => {
+                            pending.push(PendingExpression::SumPayload { sum, slot });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(argument, None));
+                        }
+                        Ok(None) => {
+                            storage_override = projected_field_producer(self.program, expression, std::mem::take(&mut sum.producers));
+                            Ok(sum.finish())
+                        },
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::AggregatePayload { expression, mut aggregate, key, mut producers } => {
+                // Only positional containers use this projection. The child
+                // is captured before the next expression can change locals.
+                let position = match (&*aggregate, &expression.kind) {
+                    (AggregateArguments::List { values, .. }, ExprKind::CollectionConstructor { elements })
+                    | (AggregateArguments::Tuple { values, .. }, ExprKind::TupleConstructor { elements }) =>
+                        Some((values.len(), elements.as_slice())),
+                    _ => None,
+                };
+                let child = position.map(|(index, elements)| (index, &elements[index])).or_else(|| {
+                    if let (AggregateArguments::Pack { remaining, .. }, ExprKind::Pack { fields }) = (&*aggregate, &expression.kind) {
+                        let index = fields.len() - remaining.len() - 1;
+                        Some((index, &fields[index].1))
+                    } else { None }
+                });
+                if result.is_ok() {
+                    if let Some((index, child)) = child {
+                        if let Some(producer) = self.evaluated_storage_producer(locals, child) {
+                            if !matches!(&producer, StorageProducer::Source(node) if *node == child.id) {
+                                producers.push((index, producer));
+                            }
+                        }
+                    }
+                }
+                let scene_pair = self.program.numeric_constraint_plan.as_ref()
+                    .is_some_and(|plan| plan.scene_pairs.contains(&expression.id));
+                let answer = match result.and_then(|value| aggregate.push(key, value, scene_pair)
+                    .map_err(|error| {
+                        let span = child.and_then(|(_, item)| self.original_expression_span(item.span));
+                        self.program.name_nominal_mismatch(error).with_type_span(span)
+                    })) {
+                    Ok(()) => match aggregate.next(self) {
+                        Ok(Some((key, argument))) => {
+                            pending.push(PendingExpression::AggregatePayload {
+                                expression, aggregate, key, producers,
+                            });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(argument, None));
+                        }
+                        Ok(None) => {
+                            if let Some((_, elements)) = position {
+                                let has_source = self.program.numeric_constraint_plan.as_ref()
+                                    .is_some_and(|plan| plan.sequence_sources.contains_key(&expression.id));
+                                if has_source && (!producers.is_empty()
+                                    || (!elements.is_empty() && self.source_storage_producer(locals, expression).is_none())) {
+                                    storage_override = Some(StorageProducer::Sequence {
+                                        sequence: expression.id,
+                                        children: producers.into_iter().map(|(index, proof)| (index, Arc::new(proof))).collect(),
+                                    });
+                                }
+                            } else if matches!(expression.kind, ExprKind::Pack { .. }) {
+                                storage_override = projected_field_producer(self.program, expression, producers);
+                            }
+                            self.finish_aggregate_evaluation(locals, expression, *aggregate)
+                        }
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::SelectionTarget { expression, selectors } => {
+                let answer = match result {
+                    Ok(target) => {
+                        let ExprKind::MultiAxisSelection(source) = &expression.kind else { unreachable!("selection source") };
+                        let producer = self.evaluated_storage_producer(locals, &source.target);
+                        let mut evaluation = SelectionEvaluation::new(&IndexedSelectionExpr::Axes(selectors),self.program.program.source_epoch);
+                        if let Some(index) = evaluation.next() {
+                            pending.push(PendingExpression::SelectionIndex {
+                                expression, target: Arc::new(target), evaluation: Box::new(evaluation), producer,
+                            });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(index, None));
+                        }
+                        evaluation.finish().and_then(|selection| {
+                            let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
+                            let answer = self.read_indexed_selection(locals, &target, &selection, expression);
+                            if answer.is_ok() {
+                                storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
+                            }
+                            answer
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::SelectionIndex { expression, target, mut evaluation, producer } => {
+                let answer = match result.and_then(|value| evaluation.accept(value)) {
+                    Ok(()) => {
+                        if let Some(index) = evaluation.next() {
+                            pending.push(PendingExpression::SelectionIndex {
+                                expression, target, evaluation, producer,
+                            });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(index, None));
+                        }
+                        evaluation.finish().and_then(|selection| {
+                            let selected = producer.as_ref().and_then(|_| self.storage_selection(&target, &selection));
+                            let answer = self.read_indexed_selection(locals, &target, &selection, expression);
+                            if answer.is_ok() {
+                                storage_override = selected.and_then(|selector| self.read_storage_producer(expression.id, selector, producer));
+                            }
+                            answer
+                        })
+                    }
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::ProductField { mut product, slot } => {
+                let expression = product.expression;
+                if result.is_ok() && product.registered.is_none() {
+                    let ExprKind::ProductConstruction { fields, .. } = &expression.kind else { unreachable!("product source") };
+                    let index = fields.len() - product.remaining.len() - 1;
+                    let child = &fields[index].expr;
+                    if let Some(producer) = self.evaluated_storage_producer(locals, child) {
+                        if !matches!(&producer, StorageProducer::Source(node) if *node == child.id) {
+                            product.producers.push((index, producer));
+                        }
+                    }
+                }
+                let answer = match result.and_then(|value| product.accept(self, slot, value)) {
+                    Ok(()) => match product.next() {
+                        Ok(Some((slot, field))) => {
+                            pending.push(PendingExpression::ProductField { product, slot });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(field, None));
+                        }
+                        Ok(None) => {
+                            storage_override = projected_field_producer(self.program, expression, std::mem::take(&mut product.producers));
+                            self.finish_product_arguments(*product)
+                        },
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
+                (expression, answer)
+            }
+            PendingExpression::PipeStage { expression, mut remaining, flow_slot, mut last_value_source } => {
+                let answer = match result {
+                    Ok(value) => {
+                        let ExprKind::Pipe { stages } = &expression.kind else { unreachable!("pipe stage source") };
+                        let current = &stages[stages.len() - remaining.len() - 1];
+                        if !matches!(value, Value::None) || self.pipe_stage_has_answer(current) {
+                            last_value_source = Some(current.id);
+                            self.flow_stack[flow_slot] = Some(value);
+                        }
+                        if let Some(stage) = remaining.next() {
+                            pending.push(PendingExpression::PipeStage { expression, remaining, flow_slot, last_value_source });
+                            return PendingResume::Evaluate(ExpressionInput::Evaluate(stage, None));
+                        }
+                        let last = self.flow_stack[flow_slot].take().unwrap_or(Value::None);
+                        self.flow_stack.truncate(flow_slot);
+                        Ok(last)
+                    }
+                    Err(error) => {
+                        self.flow_stack.truncate(flow_slot);
+                        Err(error)
+                    }
+                };
+                (expression, answer)
+            }
+            PendingExpression::ValueBody { expression, mode, jobs, request } => {
+                return PendingResume::Evaluate(ExpressionInput::ValueBody {
+                    expression, mode, jobs, input: Some((request, result)),
+                });
+            }
+            PendingExpression::BlockReturned { expression } => {
+                if result.is_ok() {
+                    storage_override = self.completed_storage_producer.as_ref()
+                        .filter(|(source, _)| *source == expression.id).map(|(_, producer)| producer.clone());
+                }
+                (expression, result)
+            },
+            PendingExpression::CallReturned { expression, refresh } => {
+                if result.is_ok() {
+                    storage_override = self.completed_storage_producer.as_ref()
+                        .and_then(|(_, producer)| self.call_result_storage_producer(expression.id, producer));
+                }
+                let answer = match refresh {
+                    Some((resource_names, location)) => match result {
+                        Ok(value) => {
+                            self.refresh_caller_resource_bindings(locals, &resource_names);
+                            Ok(value)
+                        }
+                        Err(error) => Err(self.locate_call_result_error(expression, location, error)),
+                    },
+                    None => result,
+                };
+                (expression, answer)
+            }
+            PendingExpression::ChoiceCondition { expression } => {
+                let ExprKind::Choice { then_value, else_value, .. } = &expression.kind else { unreachable!("choice job") };
+                let chosen = match result {
+                    Ok(Value::Bool(true)) => Ok(then_value),
+                    Ok(Value::Bool(false)) => Ok(else_value),
+                    Ok(_) => Err("E_CHOICE_CONDITION: 값을 고르는 조건은 참거짓이어야 합니다".to_string().into()),
+                    Err(error) => Err(error),
+                };
+                match chosen {
+                    Ok(side) => {
+                        pending.push(PendingExpression::ChoiceValue { expression });
+                        return PendingResume::Evaluate(ExpressionInput::Evaluate(side, None));
+                    }
+                    Err(error) => (expression, Err(error)),
+                }
+            }
+            PendingExpression::ChoiceValue { expression } => (expression, result),
+            PendingExpression::WidenInteger { .. } => {
+                result = result.and_then(Self::widen_integer_value);
+                self.completed_storage_producer = None;
+                return PendingResume::Value(result);
+            }
+        };
+        result = self.finish_expression_evaluation(expression, answer);
+        self.completed_storage_producer = if result.is_ok() {
+            storage_override.map(|producer| (expression.id, producer))
+        } else { None };
+        PendingResume::Value(result)
     }
 
     fn finish_value_body_expression(
@@ -7423,6 +7496,17 @@ impl<'a> EvalContext<'a> {
         mut l: Value,
         mut r: Value,
     ) -> Result<Value, EvalError> {
+        if op == "%" && self.program.program.source_epoch == ddonirang_lang::SourceEpoch::V25 {
+            use super::numeric_values::bigint_from_value;
+            if let (Ok(a), Ok(b)) = (bigint_from_value(&l), bigint_from_value(&r)) {
+                if a.sign() == num_bigint::Sign::Minus && b.sign() == num_bigint::Sign::Plus
+                    && (&a % &b).bits() != 0 {
+                    self.notice_math_advice("W_NEGATIVE_REMAINDER",
+                        "음수를 나눈 나머지는 음수입니다. 시계처럼 0 이상으로 쓰려면 ((값 % 12) + 12) % 12처럼 적으세요.",
+                        self.source_span_for_expr(expr));
+                }
+            }
+        }
         if let Some(value) = super::numeric_analysis::degree_infix(
             &l, &r, op, expr.source_negated_operand().is_some(),
         )? { return Ok(value); }

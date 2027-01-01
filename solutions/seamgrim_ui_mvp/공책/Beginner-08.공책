@@ -1,0 +1,54 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 8 - The bonus threshold",
+  "쪽들": [
+    {
+      "이름": "Will you earn a bonus?",
+      "글": "## Will you earn a bonus?\n\nLet’s add a rule to the star game. A score of at least 12 earns a bonus of 2 points. You catch four stars worth 3 points each. Write down your score before the bonus and after it.\n\n`보너스` (bo-neo-seu) means bonus. The program starts the bonus at zero and changes it only if the score qualifies. Use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check both scores",
+      "글": "한번점수 := 3.\n횟수 := 4.\n점수 := 한번점수 * 횟수.\n보너스 := 0.\n(점수 >= 12)이면 { 보너스 <- 2. }.\n점수 보여주기.\n(점수 + 보너스) 보여주기.\n",
+      "설명": "The first number is the original score. The second includes the bonus.",
+      "글쪽": false
+    },
+    {
+      "이름": "A test before the bonus",
+      "글": "## A test before the bonus\n\nThe score is 12, so the test succeeds and the bonus becomes 2. The score itself stays the same. The two outputs are **12, 14**.\n\nThe test uses the score before the bonus. A score of 10 does not qualify just because adding 2 would bring it to 12.\n\nThe bonus has to exist before the program can update it. That is why line 4 gives it a starting value of 0.",
+      "글쪽": true
+    },
+    {
+      "이름": "One fewer star",
+      "글": "## One fewer star\n\nChange the count from 4 to 3. Will the two outputs be the same as each other?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check three stars",
+      "글": "한번점수 := 3.\n횟수 := 3.\n점수 := 한번점수 * 횟수.\n보너스 := 0.\n(점수 >= 12)이면 { 보너스 <- 2. }.\n점수 보여주기.\n(점수 + 보너스) 보여주기.\n",
+      "설명": "What happened to the bonus?",
+      "글쪽": false
+    },
+    {
+      "이름": "Five stars",
+      "글": "## Five stars\n\nChange the count to 5. Predict both outputs.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "A bigger bonus",
+      "글": "## A bigger bonus\n\nNow there are two bonus levels. A score of 12 or more earns 2 bonus points. A score of 21 or more earns 5. Test the lower threshold first. What happens with seven stars?\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 7 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check both thresholds",
+      "글": "한번점수 := 3.\n횟수 := 7.\n점수 := 한번점수 * 횟수.\n보너스 := 0.\n(점수 >= 12)이면 { 보너스 <- 2. }.\n(점수 >= 21)이면 { 보너스 <- 5. }.\n점수 보여주기.\n(점수 + 보너스) 보여주기.\n",
+      "설명": "Follow each update to the bonus in order.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWhat is the smallest number of stars that earns a bonus? Explain how you know.\n\n### Answers and reasons\n\nThree stars give **9, 9**, so the bonus is 0. Four stars are the first count to reach 12. Five stars give **15, 17**. The bonus is still 2.\n\nSeven stars give **21, 26**. Both tests succeed, and the second one replaces the 2 with 5. That is why you test the smaller threshold first.\n\nIn the next chapter you will share snacks equally.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 9 of the English beginner course.",
+      "글쪽": true
+    }
+  ]
+}

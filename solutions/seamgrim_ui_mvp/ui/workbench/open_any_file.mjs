@@ -16,7 +16,7 @@ export const mayBeJapanese = text => /[\u3040-\u30ff]/u.test(text) || /\p{Script
 export function jsonKind(value, text) {
   if (value?.format === 'seamgrim.web-shelf.v1') return 'shelf';
   if (value?.format === 'seamgrim.work-copy-file.v0-trial') return 'copy';
-  if (value?.project_snapshot?.schema === 'ddn.saved_runtime_project.v2' && text.includes('data/물장부.csv')) return 'water';
+  if (((value?.schema === 'seamgrim.project_snapshot_artifact.v3' && value?.project_snapshot?.schema === 'ddn.saved_runtime_project.v1') || value?.project_snapshot?.schema === 'ddn.saved_runtime_project.v2') && text.includes('data/물장부.csv')) return 'water';
   return 'project';
 }
 

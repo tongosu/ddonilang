@@ -458,6 +458,12 @@ fn guidance_location(language: Language, diagnostic: &serde_json::Value, message
     name.to_owned()
 }
 
+fn failed_answer_promise(message: &str) -> Option<(&str, &str)> {
+    let detail = message.strip_prefix("E_ROOT_PROGRAM_ABORTED: 물림: 마치면 조건이 맞지 않습니다 답은 ")?;
+    let (answer, promise) = detail.split_once("입니다. 약속은 ")?;
+    (!answer.is_empty() && promise.starts_with("마치면")).then_some((answer, promise))
+}
+
 pub(super) fn terminal_guidance(language: Language, terminal: bool, value: &serde_json::Value) -> Option<String> {
     if !terminal { return None; }
     let diagnostic = value.get("diagnostics").and_then(|v| v.as_array())
@@ -473,6 +479,21 @@ pub(super) fn terminal_guidance(language: Language, terminal: bool, value: &serd
         serde_json::from_str(include_str!("human_guidance.json")).ok()?;
     // A broad producer code can still have an actionable, specific cause.
     let specific = match code {
+        "E_V25_DEFINITION_MIGRATION_REQUIRED" if message.contains("같은지 볼 때는 `==`") => Some([
+            ["조건에서 같은지 비교하려고 =를 썼어요.", "같은지 비교할 때는 ==를 쓰세요. 예: (점수 == 3)이면"],
+            ["条件の比較に = を使っています。", "等しいかを比べるには == を使ってください。"],
+            ["The condition uses = for equality.", "Use == to compare two values."],
+        ]),
+        "E_CONTROL_MIXED_SEPARATOR" => Some([
+            ["한 블록에서 :와 =를 섞어 썼어요.", "같은 블록의 항목에는 =를 일관되게 쓰세요."],
+            ["同じブロックで : と = が混在しています。", "同じブロック内の項目には = を統一して使ってください。"],
+            ["The same block mixes : and =.", "Use = consistently for the fields in this block."],
+        ]),
+        "E_CONTROL_DUPLICATE_FIELD" => Some([
+            ["같은 항목을 두 번 적었어요.", "같은 블록에서 항목마다 한 번만 적으세요."],
+            ["同じ項目が二度書かれています。", "同じブロックでは各項目を一度だけ書いてください。"],
+            ["The same field appears twice.", "Write each field only once in the block."],
+        ]),
         "E_RUNTIME_EXECUTION" if message.contains("0으로 나눌 수 없습니다") => Some([
             ["0으로 나누려고 했어요.", "나누는 값이 0인지 먼저 확인하고 0일 때는 따로 처리하세요."],
             ["ゼロで割ろうとしました。", "除数がゼロのときは別の処理を用意してください。"],
@@ -523,8 +544,22 @@ pub(super) fn terminal_guidance(language: Language, terminal: bool, value: &serd
         };
         return Some(format!("{what} · {problem} [{code}]\n{where_} · {location}\n{how} · {repair}"));
     }
-    let fallback = &rows.get(code)?[index];
-    let [problem, repair] = specific.map(|pair| pair[index]).unwrap_or([fallback[0].as_str(), fallback[1].as_str()]);
+    let [problem, repair] = if let Some(pair) = specific {
+        pair[index]
+    } else {
+        let fallback = &rows.get(code)?[index];
+        [fallback[0].as_str(), fallback[1].as_str()]
+    };
+    if code == "E_ROOT_PROGRAM_ABORTED" {
+        if let Some((answer, promise)) = failed_answer_promise(message) {
+            let detail = match language {
+                Language::Ko => format!("답은 {answer}입니다. 약속은 {promise}"),
+                Language::Ja => format!("結果は {answer} です。約束は {promise}"),
+                Language::En => format!("Result: {answer}. Promise: {promise}"),
+            };
+            return Some(format!("{what} · {problem} {detail} [{code}]\n{where_} · {location}\n{how} · {repair}"));
+        }
+    }
 
     let translated = if language == Language::Ja && specific.is_none() {
         japanese_reason(code, message)
@@ -585,9 +620,19 @@ pub(super) fn guidance_at_source(language: Language, original: &str, path: &str,
         return None;
     }
     let words = terminal_guidance(language, true, &value)?;
-    let message = diagnostic["message"].as_str()?.lines().next()?;
+    let full_message = diagnostic["message"].as_str()?;
+    let message = full_message.lines().next()?;
     let span = diagnostic.get("span").or_else(|| diagnostic.get("source_span"));
-    let (line, col) = if let Some(m) = regex::Regex::new(r"\(([1-9][0-9]*):([1-9][0-9]*)\)").ok()?.captures(message) {
+    let (line, col) = if let Some((_, promise)) = failed_answer_promise(full_message) {
+        // A runtime abort may carry the exact promise but no span. Only show
+        // a location when that promise identifies a single source position.
+        let mut matches = source.match_indices(promise);
+        let (start, _) = matches.next()?;
+        if matches.next().is_some() { return None; }
+        let prefix = &source[..start];
+        (prefix.bytes().filter(|b| *b == b'\n').count()+1,
+         prefix.rsplit('\n').next()?.chars().count()+1)
+    } else if let Some(m) = regex::Regex::new(r"\(([1-9][0-9]*):([1-9][0-9]*)\)").ok()?.captures(message) {
         (m[1].parse::<usize>().ok()?, m[2].parse::<usize>().ok()?)
     } else {
         let span = span?;

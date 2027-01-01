@@ -1,0 +1,86 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 13 - Reach the target",
+  "쪽들": [
+    {
+      "이름": "How many more points?",
+      "글": "## How many more points?\n\nYou scored 4, 8 and 5. Your target is 18. Did you reach it? Write down how many more points you need. Reaching the target exactly counts as success.\n\n`총점` (chong-jeom) means total score. You met 목표 (mok-pyo), target, in Chapter 10. Use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check your progress",
+      "글": "점수들 := 차림[4, 8, 5].\n목표 := 18.\n총점 := (점수들) 합계.\n(목표 - 총점) 보여주기.\n(총점 >= 목표)이면 { \"성공\" 보여주기. }\n아니면 { \"한 번 더\" 보여주기. }.\n",
+      "설명": "Read the difference first and the message second.",
+      "글쪽": false
+    },
+    {
+      "이름": "Compare the score with the target",
+      "글": "## Compare the score with the target\n\nAs in Chapter 6, the program first finds the total. Line 4 subtracts the total from the target. Then one of the two branches shows a message.\n\nThe result is **1** and `한 번 더` (han beon deo), “One more try.” You scored 17, one short of the target. If you reversed the subtraction, you would get −1.\n\nThe message is an ordinary part of the program. It does not mean that something went wrong.",
+      "글쪽": true
+    },
+    {
+      "이름": "An exact match",
+      "글": "## An exact match\n\nChange the target from 18 to 17. Which message will you see when the total and the target are equal?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the tie",
+      "글": "점수들 := 차림[4, 8, 5].\n목표 := 17.\n총점 := (점수들) 합계.\n(목표 - 총점) 보여주기.\n(총점 >= 목표)이면 { \"성공\" 보여주기. }\n아니면 { \"한 번 더\" 보여주기. }.\n",
+      "설명": "`성공` (seong-gong) means success. Check the difference as well.",
+      "글쪽": false
+    },
+    {
+      "이름": "Go past the target",
+      "글": "## Go past the target\n\nChange the target to 16. What does the first number mean now?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Add a fourth round",
+      "글": "## Add a fourth round\n\nPut the target back to 18. You play a fourth round and score 3. Add just that score to the list.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 7 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the four scores",
+      "글": "점수들 := 차림[4, 8, 5, 3].\n목표 := 18.\n총점 := (점수들) 합계.\n(목표 - 총점) 보여주기.\n(총점 >= 목표)이면 { \"성공\" 보여주기. }\n아니면 { \"한 번 더\" 보여주기. }.\n",
+      "설명": "Compare your total with the target. What does the sign of the difference tell you?",
+      "글쪽": false
+    },
+    {
+      "이름": "Three possible messages",
+      "글": "## Three possible messages\n\nWith the fourth round, the program showed **−2** and “Success.” Now go back to the original three scores and set the target to 17. This time the program should tell three cases apart.\n\n- Exactly at the target: “Right on target.”\n- Above the target: “You beat the target.”\n- Otherwise: “One more try.”\n\nHow many questions does the program need to ask? Write them down in order. Then run the next page, and try targets of 18 and 16 as well.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the three cases",
+      "글": "점수들 := 차림[4, 8, 5].\n목표 := 17.\n총점 := (점수들) 합계.\n(총점 == 목표)이면 { \"딱 맞았어요\" 보여주기. }\n아니면 (총점 > 목표)이면 { \"목표를 넘겼어요\" 보여주기. }\n아니면 { \"한 번 더\" 보여주기. }.\n",
+      "설명": "`딱 맞았어요` (ttak ma-ja-sseo-yo) means “Right on target.” `목표를 넘겼어요` (mok-pyo-reul neom-gyeo-sseo-yo) means “You beat the target.”",
+      "글쪽": false
+    },
+    {
+      "이름": "Two questions",
+      "글": "## Two questions\n\nThe program first tests for equality with `==`. If that test succeeds, it shows “Right on target” and stops there. Otherwise it tests whether the score is greater than the target. If neither test succeeds, it shows “One more try.”\n\nOnly the first branch that matches runs, so the tests have to be exact. If you replace `==` with `>=` and set the target to 16, the program wrongly says “Right on target” for a score of 17.\n\nThe three branches make up one statement. Put the period only after the last closing brace.",
+      "글쪽": true
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nFor each target, is the difference positive, zero or negative?\n\n### Answers and reasons\n\nA target of 17 gives **0** and “Success.” A target of 16 gives **−1** and “Success.” The negative number means you went one point over. In Chapter 6 a negative number meant you were short of money. What the sign means depends on what you subtract from what.\n\nThe fourth score brings the total to 20, which gives **−2** and “Success.” In the version with three messages, a target of 18 gives “One more try” and a target of 16 gives “You beat the target.”\n\nThe next three pages are an optional exercise. In the next chapter you will design your own scoreboard.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 14 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: who came closer?",
+      "글": "## Optional: who came closer?\n\nYou scored 17 and your friend scored 20. The target is 18. Whose score is closer to the target? One score is below it and the other is above it, so compare the distances.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the distances",
+      "글": "목표 := 18.\n내총점 := 17.\n친구총점 := 20.\n((목표 - 내총점) 절댓값) 보여주기.\n((목표 - 친구총점) 절댓값) 보여주기.\n",
+      "설명": "`내총점` (nae-chong-jeom) means my total score. `친구총점` (chin-gu-chong-jeom) means my friend’s total score. `절댓값` (jeol-daet-gap) means absolute value.",
+      "글쪽": false
+    },
+    {
+      "이름": "Distance from zero",
+      "글": "## Distance from zero\n\nThe results are **1, 2**. Your score is closer. The absolute value of a number is its distance from zero. A difference of −2 becomes 2. A difference of 1 stays 1.\n\nIf you reverse the subtraction, the absolute value is still the same. So the absolute value alone cannot tell you whether you reached the target. One point short and one point over both give 1. Keep the original difference if you need to know which side you are on.",
+      "글쪽": true
+    }
+  ]
+}

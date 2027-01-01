@@ -1,0 +1,59 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 5 - A shopping list",
+  "쪽들": [
+    {
+      "이름": "Add up the prices",
+      "글": "## Add up the prices\n\nA notebook costs $3, a pack of pencils $5 and an eraser $2. What is the total? Write it down.\n\nIn Chapter 1 every number had its own name. How many names would you need for ten items? A list saves you the trouble. It keeps many values under one name.\n\n`가격들` (ga-gyeok-deul) means prices. `차림` (cha-rim) means list. `합계` (hap-gye) means sum. The line `가격들 := 차림[3, 5, 2].` stores the three prices, separated by commas.\n\nEach value has a position in the list, and positions are counted from 0. `가격들[0]` is the first price and `가격들[1]` is the second. You will use positions again in Chapter 11.\n\nThe program stores the sum and then shows it. Use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the receipt",
+      "글": "가격들 := 차림[3, 5, 2].\n합계 := (가격들) 합계.\n합계 보여주기.\n",
+      "설명": "Does the total agree with your guess?",
+      "글쪽": false
+    },
+    {
+      "이름": "One list, one sum",
+      "글": "## One list, one sum\n\nThe first line stores three prices in order. The second line adds them all up. The last line shows **10**. To see the list itself, add `가격들 보여주기.` at the end. It shows `차림[3, 5, 2]`.\n\nDid you notice that the word for sum appears twice on line 2? On the left it is a name chosen for the result. On the right it is the operation that does the adding.\n\nKeep the commas: `차림[3 5 2]` does not work. Use square brackets for the list, and put parentheses around the list name when you take the sum. The program shows a bare number, so remember that it stands for dollars.",
+      "글쪽": true
+    },
+    {
+      "이름": "Draw the receipt",
+      "글": "## Draw the receipt\n\nDraw one square for each dollar, in a different color for each item. The notebook takes 3 squares, the pack of pencils 5 and the eraser 2. Count all the squares. Does your drawing match the total?",
+      "글쪽": true
+    },
+    {
+      "이름": "A more expensive pack of pencils",
+      "글": "## A more expensive pack of pencils\n\nOn line 1, change the price of the pencil pack from 5 to 6 and nothing else. By how much will the total change? Which group of squares in your drawing grows?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 5 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the new price",
+      "글": "가격들 := 차림[3, 6, 2].\n합계 := (가격들) 합계.\n합계 보여주기.\n",
+      "설명": "Compare your answer with the original receipt.",
+      "글쪽": false
+    },
+    {
+      "이름": "Change the eraser price",
+      "글": "## Change the eraser price\n\nPut the price of the pencil pack back to 5. Now change only the eraser price, from 2 to 4. Predict the total.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 7 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Add a ruler",
+      "글": "## Add a ruler\n\nAdd a ruler that costs $4 to the original list of 3, 5 and 2. How many lines of the program do you need to change?\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 8 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check four prices",
+      "글": "가격들 := 차림[3, 5, 2, 4].\n합계 := (가격들) 합계.\n합계 보여주기.\n",
+      "설명": "Compare the list and the sum with your program.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWhich line changes when you add an item? Which lines can stay as they are?\n\n### Answers and reasons\n\nThe more expensive pencil gives **11**, an increase of 1. The more expensive eraser gives **12**. Adding a ruler to the original list gives **14**.\n\nEach time, only the first line needs to change. The sum takes in every entry in the list, however many there are.\n\nIn the next chapter you will compare the total with your allowance.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 6 of the English beginner course.",
+      "글쪽": true
+    }
+  ]
+}

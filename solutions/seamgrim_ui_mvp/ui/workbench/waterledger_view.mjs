@@ -40,7 +40,7 @@ const fill=root=>{
   for(const node of root.querySelectorAll('[data-display-key]'))node.textContent=launchText(node.dataset.displayKey);
   for(const node of root.querySelectorAll('[data-display-label-key]'))node.setAttribute('aria-label',launchText(node.dataset.displayLabelKey));
 };
-export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRestored,readPageContext}) {
+export function mountWaterLedger({layout,readCurrent,launch,openFile,openRestored,readPageContext}) {
   const doc=layout.ownerDocument,source=layout.querySelector('[data-testid="source-panel"]'),bogae=layout.querySelector('[data-testid="bogae-panel"]'),originalNext=bogae.nextSibling;
   const panel=doc.createElement('section');panel.dataset.testid='waterledger-result';panel.hidden=true;
   panel.innerHTML='<h2 data-display-key="water.title"></h2><p role="status" data-water-status></p><p data-water-failure role="alert" hidden></p><section data-water-current hidden><h3 data-display-key="water.perPerson"></h3><table><thead><tr><th data-display-key="water.resident"></th><th data-display-key="water.sum"></th><th data-display-key="water.rowsUsed"></th></tr></thead><tbody data-water-rows></tbody></table><p><span data-display-key="water.all"></span> <strong data-water-total></strong></p><div data-water-bars role="img" data-display-label-key="water.bars"></div><h3 data-display-key="water.evidence"></h3><table><thead><tr><th data-display-key="water.row"></th><th data-display-key="water.resident"></th><th data-display-key="water.amount"></th><th data-display-key="water.unit"></th><th data-display-key="water.state"></th></tr></thead><tbody data-water-evidence></tbody></table><button type="button" data-water-export data-display-key="water.export"></button> <button type="button" data-water-save data-display-key="water.save"></button> <p role="status" data-water-save-status></p> <button type="button" data-water-note data-display-key="water.note"></button></section>';fill(panel);
@@ -56,16 +56,6 @@ export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRe
   // Existing notebook dialog, read-only record reference. Opening never runs or saves.
   note.querySelector('[data-water-note-close]').onclick=()=>{dialog.close();$('[data-water-note]').focus();};
   dialog.addEventListener('close',()=>{note.hidden=true;delete dialog.dataset.waterledgerRecord;});
-  const card=doc.createElement('div'),cardTitle=doc.createElement('strong'),cardText=doc.createElement('span'),launch=doc.createElement('div');
-  card.className='sg-card waterledger-card';card.dataset.testid='waterledger-card';
-  for(const [node,key] of [[cardTitle,'water.title'],[cardText,'water.cardText']]){node.dataset.displayKey=key;node.textContent=launchText(key);}
-  launch.className='waterledger-launch sg-card-links';launch.dataset.displayLabelKey='water.example';launch.setAttribute('aria-label',launchText('water.example'));card.append(cardTitle,cardText,launch);
-  for(const [title,key] of [['water.open','무단위/원본'],['water.openKg','kg명시/원본']]){const button=doc.createElement('button');button.type='button';button.dataset.displayKey=title;button.textContent=launchText(title);button.onclick=()=>openProject(key);launch.append(button);}
-  // 첫 분류의 끝에 두고, 찾는 말이 있으면 맞을 때만 보인다. 카드 목록이 다시 그려질 때마다 제자리에 온다.
-  const place=({tab,word})=>{const squeeze=text=>text.toLocaleLowerCase().replace(/\s+/gu,'');
-    if(word?word.split(/\s+/u).every(part=>squeeze(cardTitle.textContent+cardText.textContent).includes(squeeze(part))):tab===0)doc.querySelector('[data-testid="cleanup-cards"]').append(card);};
-  doc.addEventListener('ddn-browse-cards',event=>place(event.detail));
-  place({tab:[...doc.querySelectorAll('[data-testid="cleanup-browser-tabs"] button')].findIndex(button=>button.getAttribute('aria-pressed')==='true'),word:doc.querySelector('[data-testid="cleanup-search"]').value.trim()});
   let worker=null,sequence=0,loading=false;
   const narrow=matchMedia('(max-width:720px)');
   const gate=createResultGate(()=>binding(readCurrent()),render);
@@ -130,10 +120,9 @@ export function mountWaterLedger({layout,readCurrent,openProject,openFile,openRe
     const data=await call(candidate,'reopen',{raw});if(readPageContext()!==origin)throw Error('화면이 바뀌어 열기를 취소했습니다.');const result=await resultFrom(data.request,data.result,data.engine);if(result.failure)throw Error('저장된 물장부 결과를 확인할 수 없습니다.');
     if(!await openRestored(data.request))throw Error('저장본 열기를 취소했습니다.');const previous=worker;worker=candidate;candidate=null;previous?.terminate();engineIdentity=data.engine;const current=readCurrent(),captured=binding(current),token=gate.begin();if(!jsonEqual(current.request,data.request)||!gate.complete(token,captured,result))throw Error('다시 연 원문과 기록이 다릅니다.');fileStatus.textContent='작품 저장본을 다시 열었습니다. 실행하지 않았습니다.';$('[data-water-save-status]').textContent=fileStatus.textContent;
   }catch(error){fileStatus.textContent=`열지 못했습니다. ${diagnosticText(error)}`;if(!fileStatus.checkVisibility())doc.dispatchEvent(new CustomEvent('ddn-water-file-failed',{detail:fileStatus.textContent}));}finally{candidate?.terminate();}}
-  for(const [label,mode] of [['water.reopen','reopen'],['water.inspect','inspect']]){const b=doc.createElement('button'),picker=doc.createElement('input');b.type='button';b.dataset.displayKey=label;b.textContent=launchText(label);b.dataset.waterFileMode=mode;picker.type='file';picker.accept='.json,application/json';picker.hidden=true;picker.dataset.waterFileInput=mode;doc.body.append(picker);if(mode==='inspect')launch.append(b);/* 다시 열기는 "파일로 열기"가 맡는다. */b.onclick=()=>picker.click();picker.onchange=()=>{const f=picker.files[0];picker.value='';if(f)readFile(f,mode);};}
   $('[data-water-export]').onclick=()=>gate.exportCurrent(result=>{const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=doc.createElement('a');a.href=url;a.download='물장부_현재결과.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
   $('[data-water-note]').onclick=()=>{const state=gate.snapshot(),result=state.current??state.previous;if(!result)return;note.hidden=false;dialog.dataset.waterledgerRecord='true';render(state);if(!dialog.open)dialog.showModal();note.querySelector('[data-water-note-close]').focus();};
   narrow.addEventListener('change',refresh);
   doc.addEventListener('ddn-display-locale-change',()=>render(gate.snapshot()));window.addEventListener('pagehide',()=>worker?.terminate(),{once:true});
-  return {run,refresh,paintRunStatus:()=>paintRunStatus(gate.snapshot())};
+  return {readFile,run,refresh,paintRunStatus:()=>paintRunStatus(gate.snapshot())};
 }

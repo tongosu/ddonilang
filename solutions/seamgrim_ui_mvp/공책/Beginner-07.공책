@@ -1,0 +1,70 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 7 - Stars and points",
+  "쪽들": [
+    {
+      "이름": "Four stars",
+      "글": "## Four stars\n\nIn this game each star you catch is worth 3 points. You catch four. How many points do you earn? Write down the total before you run the program.\n\n`한번점수` (han-beon-jeom-su) means points per catch. `횟수` (hoet-su) means count, here the number of catches. `점수` (jeom-su) means score. Use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check your score",
+      "글": "한번점수 := 3.\n횟수 := 4.\n점수 := 한번점수 * 횟수.\n점수 보여주기.\n",
+      "설명": "Compare the result with your prediction.",
+      "글쪽": false
+    },
+    {
+      "이름": "Multiplication",
+      "글": "## Multiplication\n\nThe asterisk `*` means multiply. Line 3 multiplies the points per catch by the count. Adding 3 four times gives the same answer, **12**.\n\nUse `*`, not the letter x or the sign ×.\n\nHere are two more facts about arithmetic in Ddonilang. `2 ^ 3` means 2 raised to the third power, the same as `2 * 2 * 2`. And multiplication is done before addition and subtraction.\n\nSuppose you swapped the two values, so that the points per catch were 4 and the count 3. The product would be the same. But the names would no longer fit their values, and it would be easy to edit the wrong line when the count changes.",
+      "글쪽": true
+    },
+    {
+      "이름": "One more star",
+      "글": "## One more star\n\nOn line 2, change the count from 4 to 5. How many more points will you earn?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check five stars",
+      "글": "한번점수 := 3.\n횟수 := 5.\n점수 := 한번점수 * 횟수.\n점수 보여주기.\n",
+      "설명": "Compare this score with four stars.",
+      "글쪽": false
+    },
+    {
+      "이름": "A more valuable star",
+      "글": "## A more valuable star\n\nPut the count back to 4. Now change the points per catch to 4. Predict the score.\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Stars and moons",
+      "글": "## Stars and moons\n\nNow there are moons to catch as well. A star is worth 3 points and a moon 5. Find the score for four stars and two moons. Use separate names for the stars and for the moons.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 7 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Compare the two products",
+      "글": "별점수 := 3.\n별횟수 := 4.\n달점수 := 5.\n달횟수 := 2.\n점수 := 별점수 * 별횟수 + 달점수 * 달횟수.\n점수 보여주기.\n",
+      "설명": "Check your program. `별점수` (byeol-jeom-su) and `달점수` (dal-jeom-su) are points per star and moon. `별횟수` (byeol-hoet-su) and `달횟수` (dal-hoet-su) are the two counts.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWhy is multiplication handy here? Write your answer before you check.\n\n### Answers and reasons\n\nFive stars give **15**, an increase of 3. Four stars worth 4 points each give **16**, an increase of 4. Each time you changed one number, and the line that multiplies stayed the same.\n\nFour stars and two moons give **22**. The program multiplies first, then adds 12 and 10.\n\nThe next three pages are an optional exercise. In the next chapter you will earn a bonus for a high score.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 8 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: a bonus per star",
+      "글쪽": true,
+      "글": "## Optional: a bonus per star\n\nToday each star earns one extra point. You catch four stars worth 3 points each. Predict the total.\n\n`덤` (deom) means extra points. Use › to compare two ways of writing the calculation."
+    },
+    {
+      "이름": "Compare two calculations",
+      "설명": "Which line adds the extra point to every star?",
+      "글쪽": false,
+      "글": "한번점수 := 3.\n덤 := 1.\n횟수 := 4.\n(한번점수 + 덤 * 횟수) 보여주기.\n((한번점수 + 덤) * 횟수) 보여주기.\n"
+    },
+    {
+      "이름": "Order of operations",
+      "글쪽": true,
+      "글": "## Order of operations\n\nThe two answers are **7** and **16**. The second is the right one. Multiplication is done first, so `한번점수 + 덤 * 횟수` counts the extra point four times but the original 3 points only once.\n\nThe parentheses in the second line make the program add 3 and 1 first and then multiply by 4. When there is only addition and subtraction, work from left to right: `20 - 5 - 3` gives 12.\n\nParentheses are for grouping. Square brackets are for lists. Also keep the asterisk after a closing parenthesis. Without it, the program may look for a function, an operation with that name, instead of multiplying."
+    }
+  ]
+}

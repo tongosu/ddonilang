@@ -1,0 +1,97 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 6 - Can I afford it?",
+  "쪽들": [
+    {
+      "이름": "Spend your allowance",
+      "글": "## Spend your allowance\n\nYou have $10. The notebook costs 3, the pack of pencils 5 and the eraser 2. How much will you have left? And if nothing is left, can you still afford all three?\n\n`용돈` (yong-don) means allowance. `지출` (ji-chul) means spending. `남은돈` (na-meun-don) means balance, the money you have left. `아니면` (a-ni-myeon) means otherwise. Predict the balance and the message, then use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the balance",
+      "글": "용돈 := 10.\n가격들 := 차림[3, 5, 2].\n지출 := (가격들) 합계.\n남은돈 := 용돈 - 지출.\n남은돈 보여주기.\n(남은돈 >= 0)이면 { \"You can afford it.\" 보여주기. }\n아니면 { \"You are short of money.\" 보여주기. }.\n",
+      "설명": "The number comes first. The message tells you whether you can buy everything.",
+      "글쪽": false
+    },
+    {
+      "이름": "One of two choices",
+      "글": "## One of two choices\n\nLine 3 adds up the prices. Line 4 subtracts the spending from your allowance. If the balance is at least zero, line 6 shows “You can afford it.” Otherwise line 7 shows “You are short of money.”\n\nOnly one of the two branches runs. The result is **0** and “You can afford it.” You have exactly enough.\n\nNotice the double quotes in the program. Put them around text that you want shown exactly as written.",
+      "글쪽": true
+    },
+    {
+      "이름": "A costlier pack of pencils",
+      "글": "## A costlier pack of pencils\n\nOn line 2, change the price of the pencil pack from 5 to 6 and nothing else. What would a negative balance mean?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the shortfall",
+      "글": "용돈 := 10.\n가격들 := 차림[3, 6, 2].\n지출 := (가격들) 합계.\n남은돈 := 용돈 - 지출.\n남은돈 보여주기.\n(남은돈 >= 0)이면 { \"You can afford it.\" 보여주기. }\n아니면 { \"You are short of money.\" 보여주기. }.\n",
+      "설명": "Compare the number and message with the original output.",
+      "글쪽": false
+    },
+    {
+      "이름": "A bigger allowance",
+      "글": "## A bigger allowance\n\nPut the price of the pencil pack back to 5. Now change only the allowance, to 12. What will the program show?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 6 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Put the amount into words",
+      "글쪽": true,
+      "글": "## Put the amount into words\n\nWith $12, the result was **2** and “You can afford it.” The spending was still 10. But a reader might not know what that 2 means. It is clearer to put the amount in a sentence.\n\n`글무늬` (geul-mu-nui) means text template, a sentence with a blank to fill in. `남은` (na-meun) means remaining. Use › to see how the template works."
+    },
+    {
+      "이름": "Show a sentence",
+      "설명": "Run the program and find the balance in the sentence.",
+      "글쪽": false,
+      "글": "용돈 := 10.\n가격들 := 차림[3, 5, 2].\n지출 := (가격들) 합계.\n남은돈 := 용돈 - 지출.\n((남은=남은돈) 글무늬{\"You have ${남은} left.\"}) 보여주기.\n"
+    },
+    {
+      "이름": "A blank in the sentence",
+      "글쪽": true,
+      "글": "## A blank in the sentence\n\nIn `글무늬{\"You have ${남은} left.\"}`, the braces around `남은` mark a blank. `(남은=남은돈)` says how to fill it. The name on the left says which blank, and the name on the right supplies the value.\n\nThe output means “You have $0 left.” Change the eraser price to 1 and it will say $1 instead.\n\nThree things to check:\n\n- Use a single equals sign to fill the blank.\n- Spell the name of the blank exactly as it is spelled inside the template.\n- Keep the template operation. Without it, the braces and the name are shown just as you typed them.\n\nIn other notebooks you may also see templates written without quotation marks."
+    },
+    {
+      "이름": "Store text under a name",
+      "글쪽": true,
+      "글": "## Store text under a name\n\nA name can hold text as well as a number. `물건` (mul-geon) means item. Here is another way to build a message.\n\n- `물건 := \"연필\".`\n- `(물건 + \"도 살 수 있어요\") 보여주기.`\n\nThis says “You can buy the pack of pencils too.” `연필` (yeon-pil) means pencil. Change it to `지우개` (ji-u-gae), eraser, and the message changes with it.\n\nUse `+` to join text to text. When you need to put a number into a sentence, use a template."
+    },
+    {
+      "이름": "A price tag",
+      "글쪽": true,
+      "글": "## A price tag\n\nA sticker sheet costs $2.50 and you have $10. How much will you have left? A shop would write the price as 2.50, with two decimal places. Predict how the price and your balance would look on a price tag.\n\n`값` (gap) means value. `스티커값` (seu-ti-keo-gap) means sticker sheet price. In a template, `{값|@.2}` shows the value with two decimal places. The next page tries this with the price and with the balance."
+    },
+    {
+      "이름": "Compare the displays",
+      "설명": "Look for the sticker sheet price, the balance with two decimal places and the unformatted balance.",
+      "글쪽": false,
+      "글": "용돈 := 10.\n스티커값 := 2.5.\n남은돈 := 용돈 - 스티커값.\n((값=스티커값) 글무늬{\"Sticker sheet ${값|@.2}\"}) 보여주기.\n((남은=남은돈) 글무늬{\"Balance ${남은|@.2}\"}) 보여주기.\n남은돈 보여주기.\n"
+    },
+    {
+      "이름": "Two decimal places",
+      "글쪽": true,
+      "글": "## Two decimal places\n\nThe `|@.2` after the name asks for two decimal places. On many keyboards you type the vertical bar with Shift and the backslash key. You can also copy it from here.\n\nThe first two lines show **$2.50** and **$7.50**. The last line shows **7.5**. The last two lines show the same balance. Formatting changes only how a value looks.\n\nIf you change the sticker sheet price to 2.25 and use `@.1` on line 4, the price is shown as $2.3. That is the halfway rule from Chapter 2 again."
+    },
+    {
+      "이름": "One message only",
+      "글쪽": true,
+      "글": "## One message only\n\nNow write a program that shows just one line. The line says either how much money is left or how much more you need.\n\n- Set the price of the pencil pack to 6.\n- Do not show the balance on a line of its own. Show one message in each branch.\n- For a shortfall, subtract the allowance from the spending. That way the message uses a positive number.\n\nTry your program with $10 and with $12. You can copy the program from page 8 to get started.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 14 and use › to compare your program with the example."
+    },
+    {
+      "이름": "Check the message",
+      "설명": "The message means “You are $1 short.” The name `모자란` (mo-ja-ran) means shortfall. Try an allowance of 12 too.",
+      "글쪽": false,
+      "글": "용돈 := 10.\n가격들 := 차림[3, 6, 2].\n지출 := (가격들) 합계.\n남은돈 := 용돈 - 지출.\n(남은돈 >= 0)이면 { ((남은=남은돈) 글무늬{\"You have ${남은} left.\"}) 보여주기. }\n아니면 { ((모자란=지출 - 용돈) 글무늬{\"You are ${모자란} short.\"}) 보여주기. }.\n"
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWhat does a positive balance mean? A zero balance? A negative one? Write down your answers.\n\n### Answers and reasons\n\nWith the costlier pack of pencils, **−1** means you are $1 short. With the original prices and $12, you have **2** left. The spending is still 10. A zero balance means you can pay exactly.\n\nIn the last exercise the spending is 11. With $10 you are **1 short**. With $12 you have **1 left**. The amount you still need is spending minus allowance, so it comes out positive.\n\nThe next page is an optional extra. In the next chapter you will multiply to keep score.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 7 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: reach the star",
+      "글쪽": false,
+      "글": "설정 { 마디수= 12. }.\n채비 { 자리 := 0. }.\n길 := 차림[\n    \"●·········★\", \"·●········★\", \"··●·······★\", \"···●······★\",\n    \"····●·····★\", \"·····●····★\", \"······●···★\", \"·······●··★\",\n    \"········●·★\", \"·········●★\", \"··········●★ 도착!\"\n].\n(매마디)마다 {\n    ((\"ArrowRight\") 눌렸나 그리고 자리 < 10)이면 { 자리 <- 자리 + 1. }.\n    ((\"ArrowLeft\") 눌렸나 그리고 자리 > 0)이면 { 자리 <- 자리 - 1. }.\n    길[자리] 보여주기.\n}.\n",
+      "설명": "Select **Run**. A ball appears on the first step. Use the left or right arrow key for the next eleven moves. When the ball reaches the star, look for the arrival message.\n\n`눌렸나` (nul-lyeon-na) checks whether a key is pressed. `자리` (ja-ri) means position. `길` (gil) means path. `길[자리]` selects the picture for the current position. `그리고` (geu-ri-go) means and."
+    }
+  ]
+}

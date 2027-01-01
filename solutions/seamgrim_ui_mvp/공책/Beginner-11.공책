@@ -1,0 +1,86 @@
+{
+  "꼴": "셈그림 공책",
+  "이름": "Beginner 11 - Scores by round",
+  "쪽들": [
+    {
+      "이름": "Find the second score",
+      "글": "## Find the second score\n\nYou scored 4, 6 and 5 in three rounds. This time the program keeps the three scores in a list. Which position holds the second score? Remember from Chapter 5 that positions are counted from 0.\n\n`점수들` (jeom-su-deul) means scores. `둘째` (dul-jjae) means second. The program shows the second score first and then the total. Write down your prediction, then use › and select **Run**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the score and sum",
+      "글": "점수들 := 차림[4, 6, 5].\n둘째 := 점수들[1].\n둘째 보여주기.\n((점수들) 합계) 보여주기.\n",
+      "설명": "Which output is the second score? Which is the total?",
+      "글쪽": false
+    },
+    {
+      "이름": "Positions start at zero",
+      "글": "## Positions start at zero\n\nThe first score is `점수들[0]`, the second is `점수들[1]` and the third is `점수들[2]`. The outputs are **6** and **15**.\n\nThe position number inside the square brackets is called an index. An index is always one less than the round number, so the third round is at index 2. This list has no index 3.",
+      "글쪽": true
+    },
+    {
+      "이름": "Change the second score",
+      "글": "## Change the second score\n\nOn line 1, change the second score from 6 to 8. What will happen to each output?\n\nOpen page 2 from **Contents** and select **Run** to check your prediction. To keep your edit, select **Save page**. Then come back to page 4 through **Contents**.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the edit",
+      "글": "점수들 := 차림[4, 8, 5].\n둘째 := 점수들[1].\n둘째 보여주기.\n((점수들) 합계) 보여주기.\n",
+      "설명": "Compare the new score and sum with the first run.",
+      "글쪽": false
+    },
+    {
+      "이름": "Make a table",
+      "글": "## Make a table\n\nCopy the three scores into a table on paper. Circle the highest score. If several scores tie for first place, circle all of them.",
+      "글쪽": true
+    },
+    {
+      "이름": "Add two rounds",
+      "글": "## Add two rounds\n\nGo back to the original scores, 4, 6 and 5. Add only the first and third scores and show the result.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 7 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check two rounds",
+      "글": "점수들 := 차림[4, 6, 5].\n두판합 := 점수들[0] + 점수들[2].\n두판합 보여주기.\n",
+      "설명": "`두판합` (du-pan-hap) means the sum of two rounds. Check that you used the first and third positions.",
+      "글쪽": false
+    },
+    {
+      "이름": "Look back",
+      "글": "## Look back\n\nWrite down the index for each round before you check.\n\n### Answers and reasons\n\nThe positions are **0, 1, 2**. The changed list gives **8, 17**. The second score and the total both went up by 2. The first and third scores stayed the same.\n\nIn the table, circle the second score, 8. If there is a tie, circle all the highest scores. Adding the original first and third scores gives **9**.\n\nThe rest of this chapter is optional. In the next chapter you will visit each position in turn.\n\nTo continue, choose **Contents**, then **Back to shelf**. Under **Learn**, open Chapter 12 of the English beginner course.",
+      "글쪽": true
+    },
+    {
+      "이름": "Optional: correct one score",
+      "글": "## Optional: correct one score\n\nThere was a mistake. The first score should be 7, not 4. Leave the first line as it is, and add a line below it that updates just the first position.",
+      "글쪽": true
+    },
+    {
+      "이름": "Before and after",
+      "글": "점수들 := 차림[4, 6, 5].\n((점수들) 합계) 보여주기.\n점수들[0] <- 7.\n((점수들) 합계) 보여주기.\n",
+      "글쪽": false,
+      "설명": "The first output is the original total. The second is the revised total."
+    },
+    {
+      "이름": "Update a list entry",
+      "글": "## Update a list entry\n\nUse `<-` to update one entry of a list, just as you updated a name in Chapter 3. `점수들[0] <- 7.` changes the first score from 4 to 7. The other scores stay the same.\n\nThe totals are **15, 18**, an increase of 3. Before you change an entry, check that you have the right index.",
+      "글쪽": true
+    },
+    {
+      "이름": "Add a bonus",
+      "글": "## Add a bonus\n\nKeep the original list. Add 2 points to the third score only. Show the third score and then the total.\n\nGo to the bottom of **Contents** and choose **New page**, then **Ddonilang**. Write your program, select **Run**, then **Save page**. Then come back to page 13 and use › to compare your program with the example.",
+      "글쪽": true
+    },
+    {
+      "이름": "Check the bonus",
+      "글": "점수들 := 차림[4, 6, 5].\n점수들[2] <- 점수들[2] + 2.\n점수들[2] 보여주기.\n((점수들) 합계) 보여주기.\n",
+      "글쪽": false,
+      "설명": "Check the score at position 2, then compare the total with the original sum."
+    },
+    {
+      "이름": "Why the total changed",
+      "글": "## Why the total changed\n\nThe outputs are **7, 17**. Read `점수들[2] <- 점수들[2] + 2.` from the right: add 2 to 5, then store 7 back at position 2.\n\nIf you got 7 and 15, you may have updated a separate name instead of the list entry. The sum is taken from the list itself, so the entry in the list has to change.",
+      "글쪽": true
+    }
+  ]
+}

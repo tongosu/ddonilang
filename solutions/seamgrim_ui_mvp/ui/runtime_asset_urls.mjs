@@ -1,9 +1,9 @@
-const paths = {"/ui/wasm/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.9e913ba4375e4c97d22bfd6df0f8538296fbf71c9b34d8c545720cb8b87de7ac.js","/ui/wasm/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.03b5df573f4da94298173e7e1ab402d10570d4ecc584a271b5f8f371855782f5.detjson","/ui/wasm/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.7c7aee7a70757d34f40e2fea6f82e0941134441760a627715bbea3ce8947650c.wasm","/ui/wasm/starter/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.9e913ba4375e4c97d22bfd6df0f8538296fbf71c9b34d8c545720cb8b87de7ac.js","/ui/wasm/starter/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.6c3586534fa12284788434b0e06f335fcbfc824adfc687dbf814b16bcbf6147f.detjson","/ui/wasm/starter/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.7c7aee7a70757d34f40e2fea6f82e0941134441760a627715bbea3ce8947650c.wasm","/ui/wasm_ddn_wrapper.js":"/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js","/ui/runtime/wasm_vm_runtime.js":"/ui/runtime/wasm_vm_runtime.106f76259a9a033eaf33e42a89204df6c0f2cf740f52a5b3d57930011d9417ee.js","/ui/runtime/runtime_bridge.js":"/ui/runtime/runtime_bridge.2bebee901866ec0d7f7fbc1acb4fbb5e5551ef5323477bb6215d8ceff749252e.js"};
-export const starterVerificationInputs = ["/ui/wasm/fixed/ddonirang_tool.manifest.10e64ca7decfafae97b2a02bf5a4ad5988785f02e7003069a79fbb7ae9601971.detjson","/ui/wasm/fixed/ddonirang_tool.fa5f5b6c33e029f40002300dd480e8c6da729d90a665edbcbee1216e6e23fc85.js","/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js"];
+const paths = {"/ui/wasm/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.3de4277144915401ec9e341963c193651c426e4b3e5b5764fb69e76be546969e.js","/ui/wasm/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.f90214820d962505676b670bf1aaefce9951e15737dffac4558fd52231e4da88.detjson","/ui/wasm/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.ded67658e819d7240bb50b21949784cac703bdd6b50b688a7082fe4909b32175.wasm","/ui/wasm/starter/ddonirang_tool.js":"/ui/wasm/fixed/ddonirang_tool.3de4277144915401ec9e341963c193651c426e4b3e5b5764fb69e76be546969e.js","/ui/wasm/starter/ddonirang_tool.manifest.detjson":"/ui/wasm/fixed/ddonirang_tool.manifest.06bf811d6162fa9e4573e14a640514f7a59298b085506235eb5aa221bf501e24.detjson","/ui/wasm/starter/ddonirang_tool_bg.wasm":"/ui/wasm/fixed/ddonirang_tool_bg.ded67658e819d7240bb50b21949784cac703bdd6b50b688a7082fe4909b32175.wasm","/ui/wasm_ddn_wrapper.js":"/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js","/ui/runtime/wasm_vm_runtime.js":"/ui/runtime/wasm_vm_runtime.106f76259a9a033eaf33e42a89204df6c0f2cf740f52a5b3d57930011d9417ee.js","/ui/runtime/runtime_bridge.js":"/ui/runtime/runtime_bridge.2bebee901866ec0d7f7fbc1acb4fbb5e5551ef5323477bb6215d8ceff749252e.js"};
+export const starterVerificationInputs = ["/ui/wasm/fixed/ddonirang_tool.manifest.06bf811d6162fa9e4573e14a640514f7a59298b085506235eb5aa221bf501e24.detjson","/ui/wasm/fixed/ddonirang_tool.3de4277144915401ec9e341963c193651c426e4b3e5b5764fb69e76be546969e.js","/ui/wasm_ddn_wrapper.57184caa27e0d17fe2e37b7d2b2d0f6f15807e0640b0d01c9d29a84fd1a52e81.js"];
 const immutablePaths = new Set(Object.values(paths));
 const localOrigin = new URL(import.meta.url).origin;
 const storageName = 'seamgrim-verified-engine-v1';
-export const primaryRuntime = {"bytes":20643933,"path":"/ui/wasm/fixed/ddonirang_tool_bg.145d49c78df0539e698857e586d2c6f9c1fdd0cf6a37b2d7cf8ef6791b2e5964.wasm","sha256":"145d49c78df0539e698857e586d2c6f9c1fdd0cf6a37b2d7cf8ef6791b2e5964"};
+export const primaryRuntime = {"bytes":21076862,"path":"/ui/wasm/fixed/ddonirang_tool_bg.ded67658e819d7240bb50b21949784cac703bdd6b50b688a7082fe4909b32175.wasm","sha256":"ded67658e819d7240bb50b21949784cac703bdd6b50b688a7082fe4909b32175"};
 const starterStore = 'seamgrim-verified-engine-body-v1';
 const starterSlot = 'primary';
 const starterHint = 'seamgrim.verified-engine-body.v1';
@@ -106,6 +106,10 @@ async function readRuntime(input, options, consume) {
   const url = new URL(input, import.meta.url);
   const fixed = url.origin === localOrigin && immutablePaths.has(url.pathname);
   if (fixed && url.pathname.endsWith('.wasm')) {
+    if(globalThis.navigator?.locks && typeof WorkerGlobalScope!=='undefined'&&globalThis instanceof WorkerGlobalScope){
+      await navigator.locks.request('seamgrim-engine-warm',()=>{});
+    }
+
     try {
       const hit = await (await caches.open(storageName)).match(url);
       if (hit) return await consume(hit);
@@ -180,7 +184,7 @@ async function runtimeBytes(response,input){
    if(done)break;
    chunks.push(value);size+=value.byteLength;
    const now=performance.now();
-   if(now-last>=1000){last=now;globalThis.postMessage({kind:'engineDownload',bytes:size,total:20911935});}
+   if(now-last>=1000){last=now;globalThis.postMessage({kind:'engineDownload',bytes:size,total:21076862});}
  }
  return new Blob(chunks).arrayBuffer();
 }

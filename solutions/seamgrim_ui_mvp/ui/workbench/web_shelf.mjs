@@ -1,3 +1,4 @@
+import {beginnerBooks,beginnerNotice} from './beginner_books.mjs';
 import {courseId,japaneseCourses,books, importBook, manageBook, readBook, bookMode} from './book_store.mjs';
 import {bookLocale,bookWords} from './book_words.mjs';
 import { DISPLAY_STORAGE_KEY, uiMessage } from './display_locale.js';
@@ -258,6 +259,13 @@ for(const el of [...main.querySelectorAll(':scope>p,:scope>label')])if(el!==sear
 tools.append(list);mine.append(tools);
 refresh().then(() => { tools.open = rows.length > 0; })
   .catch(error => { status.textContent = error.message; });
+const localized=beginnerBooks(locale);
+const localizedCard=book=>card(book.title,book.count,1,{course:book.name});
+if(localized.length){
+ const group=shelf(),note=document.createElement('p');note.textContent=beginnerNotice(locale);
+ group.append(...localized.map(localizedCard));
+ learn.append(subtitle(bookWord.beginner),note,group);
+}
 if(locale==='ja'){
  const group=shelf();group.append(...japaneseBooks.map(book=>japaneseCard(book)));
  learn.append(subtitle('日本語'),group);
@@ -266,7 +274,7 @@ const levels=[bookWord.beginner,bookWord.intermediate1,bookWord.intermediate2];
 const intros=[bookWord.introBeginner,bookWord.introIntermediate1,bookWord.introIntermediate2];
 for(const [index,prefix] of ['초급','중급1부_','중급2부_'].entries()){
  const group=shelf();
- learn.append(subtitle(levels[index]));
+ learn.append(subtitle(index===0&&localized.length?(locale==='ja'?'韓国語版':'Korean edition'):levels[index]));
  const intro=document.createElement('p');intro.textContent=intros[index];learn.append(intro);
  for(const name of Object.keys(titles).filter(x=>x.startsWith(prefix)))group.append(courseCard(name,index+1));
  learn.append(group);
@@ -352,8 +360,24 @@ const refreshBooks=async()=>{
  const token=++refreshing,items=await books();
  if(token!==refreshing)return;
  bookList.replaceChildren();
- const first=courseId(locale==='ja'?japanese:'초급01장');
- if(!items.some(item=>item.id===first))bookList.append(locale==='ja'?japaneseCard():courseCard('초급01장',1));
+ const first=courseId(localized[0]?.name??(locale==='ja'?japanese:'초급01장'));
+ if(localized.length){
+   const note=document.createElement('p');note.textContent=beginnerNotice(locale);note.style.gridColumn='1 / -1';
+   bookList.append(note);
+   for(const entry of localized){
+     const saved=items.find(item=>item.id===courseId(entry.name));
+     if(!saved)bookList.append(localizedCard(entry));
+     else if(!saved.removed){
+       const link=card(saved.book.이름,saved.book.쪽들.length,1,{notebook:saved.id});
+       if(mode){const row=document.createElement('div');row.className='managed-book';row.append(link,actionsFor(saved));bookList.append(row)}
+       else bookList.append(link);
+     }
+   }
+ }
+ if(localized.length){
+   for(const name of Object.keys(titles).filter(x=>x.startsWith('초급')))
+     if(!items.some(item=>item.id===courseId(name)))bookList.append(courseCard(name,1));
+ }else if(!items.some(item=>item.id===first))bookList.append(locale==='ja'?japaneseCard():courseCard('초급01장',1));
  const removed=document.createElement('details'),summary=document.createElement('summary');
  summary.textContent=bookWord.removed;
  removed.append(summary);
@@ -366,6 +390,7 @@ const refreshBooks=async()=>{
    }
    continue;
   }
+  if(localized.some(entry=>item.id===courseId(entry.name)))continue;
   const link=document.createElement('a');
   link.className='bk';
   if(item.id===first||item.id==='course-first-book-v1'||item.id.startsWith('course:v18:초급')||isJapanese(item.id))link.dataset.c='1';

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ddonirang_tool::artifact_output::existing_input_output_alias;
 
 const SOURCE_PROFILE_FLAG: &str = "--source-profile";
-const PRODUCT_VERSION: &str = "v1.12.0";
+const PRODUCT_VERSION: &str = "v1.13.0";
 #[path = "ddonirang/korean_surface.rs"]
 mod korean_surface;
 #[path = "ddonirang/display_language.rs"]
@@ -2283,7 +2283,10 @@ fn execute(command: Command, language: display_language::Language) -> Result<(St
         Command::Version => Ok((
             format!(
                 "ddonirang {}\nsupported-source-profile: {}\n",
-                PRODUCT_VERSION,
+                match option_env!("DDN_TRIAL_BUNDLE_NUMBER") {
+                    Some(number) if !number.is_empty() => format!("다음 판 시험판 {number}"),
+                    _ => PRODUCT_VERSION.to_owned(),
+                },
                 ddonirang_tool::ddn_runtime::V1_CORE_SUPPORTED_SOURCE_PROFILE_IDENTITY
             ),
             0,
@@ -2317,6 +2320,24 @@ fn execute(command: Command, language: display_language::Language) -> Result<(St
                 .map_err(|error| ExecutionError::runtime(format!(
                     "E_CLI_INTERRUPT_HANDLER Ctrl+C 중지 요청을 받을 수 없습니다. {error}"
                 )))?;
+            #[cfg(windows)]
+            let _slow_notice = {
+                use std::io::IsTerminal;
+                if !command.json_stdout && io::stderr().is_terminal() {
+                    let (finish, pending) = std::sync::mpsc::channel::<()>();
+                    let message = match language {
+                        display_language::Language::Ja => "実行中です。止めるには Ctrl+C を押してください。",
+                        display_language::Language::En => "Still running. Press Ctrl+C to stop.",
+                        _ => "아직 실행 중입니다. 멈추려면 Ctrl+C를 누르세요.",
+                    };
+                    std::thread::Builder::new().spawn(move || {
+                        if matches!(pending.recv_timeout(std::time::Duration::from_secs(10)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                            let _ = writeln!(io::stderr(), "{message}");
+                        }
+                    }).ok().map(|_| finish)
+                } else { None }
+            };
             let mut human_rational_overrides = std::collections::BTreeMap::new();
             let mut detail = Vec::new();
             let summary = if command.detailed {
@@ -2364,6 +2385,8 @@ fn execute(command: Command, language: display_language::Language) -> Result<(St
                 }
                 ExecutionError { runtime_summary_diagnostic: true, ..ExecutionError::runtime(message) }
             })?;
+            #[cfg(windows)]
+            drop(_slow_notice);
             let mut summary = summary;
             if let Some(path) = summary.get("source_path").and_then(|path| path.as_str()) {
                 summary["source_path"] = display_language::file_name(path).to_owned().into();

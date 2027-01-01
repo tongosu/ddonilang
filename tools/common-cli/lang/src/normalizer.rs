@@ -32,6 +32,7 @@ pub struct Normalizer {
     call_signatures: HashMap<String, Vec<ParamPin>>,
     authored_argument_order: HashMap<NodeId,Vec<NodeId>>,
     short_promises: std::collections::HashMap<NodeId, ShortPromise>,
+    promise_old: std::collections::HashSet<NodeId>,
     legacy_ddl_call_rendering: bool,
     source_epoch: SourceEpoch,
     render_authored_type_names: bool,
@@ -53,6 +54,7 @@ impl Normalizer {
             call_signatures: HashMap::new(),
             authored_argument_order: HashMap::new(),
             short_promises: std::collections::HashMap::new(),
+            promise_old: Default::default(),
             legacy_ddl_call_rendering: false,
             source_epoch: SourceEpoch::PreV25,
             render_authored_type_names: false,
@@ -103,6 +105,7 @@ impl Normalizer {
         self.call_signatures = collect_call_signatures(program);
         self.authored_argument_order = program.origin.authored_argument_order.clone();
         self.short_promises = program.origin.short_promises.clone();
+        self.promise_old = program.origin.promise_old.values().flatten().map(|expr| expr.id).collect();
         if self.render_authored_type_names {
             self.authored_source = Some(program.origin.source.clone());
             self.definition_help = program.origin.definition_help.iter().map(|(id, help)|
@@ -719,7 +722,9 @@ impl Normalizer {
                         self.write(", ");
                     }
                     self.write(&field.name);
-                    self.write(": ");
+                    self.write(if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25 {
+                        "="
+                    } else { ": " });
                     self.normalize_expr(&field.value);
                 }
                 self.write(") 내보임");
@@ -911,12 +916,16 @@ impl Normalizer {
                 self.write(match kind {LifecycleUnitKind::Pan=>"판 ",LifecycleUnitKind::Madang=>"마당 "});
                 self.normalize_body(body);self.write_stmt_terminator(stmt);
             }
-            Stmt::RequiredBlock { body, single, .. } => {
+            Stmt::RequiredBlock { body, single, recovery, .. } => {
                 self.write("꼭 ");
                 if *single {
                     if let [call] = body.stmts.as_slice() { self.normalize_stmt(call); }
                 } else {
                     self.normalize_body(body);
+                    if let Some(recovery) = recovery {
+                        self.write(" 안되면 ");
+                        self.normalize_body(recovery);
+                    }
                     self.write_stmt_terminator(stmt);
                 }
             }
@@ -1149,6 +1158,13 @@ impl Normalizer {
     }
 
     fn normalize_expr(&mut self, expr: &Expr) {
+        if self.promise_old.remove(&expr.id) {
+            self.write("옛 (");
+            self.normalize_expr(expr);
+            self.write(")");
+            self.promise_old.insert(expr.id);
+            return;
+        }
         if let Some(operand) = expr.source_negated_operand() {
             self.write("(-(");
             self.normalize_expr(operand);
@@ -1180,7 +1196,9 @@ impl Normalizer {
                     self.write("=");
                     self.normalize_expr(&field.expr);
                 }
-                self.write(if category.is_some(){")인 "}else{") "});
+                self.write(if category.is_some() || self.render_authored_type_names && self.source_epoch == SourceEpoch::V25 {
+                    ")인 "
+                } else { ") " });
                 self.write(owner);
             }
             ExprKind::MultiAxisSelection(value) => {
@@ -1395,7 +1413,7 @@ impl Normalizer {
                 // callback to the data pin after a format/reparse roundtrip.
                 if self.source_epoch==SourceEpoch::V25 && !self.legacy_ddl_call_rendering && !args.is_empty()
                     && args.iter().all(|arg|matches!(arg.binding_reason,BindingReason::UserFixed)&&arg.resolved_pin.is_some())
-                    && args.iter().any(|arg|!self.can_inline_bound_expr(&arg.expr)) {
+                    && (self.render_authored_type_names || args.iter().any(|arg|!self.can_inline_bound_expr(&arg.expr))) {
                     self.write("(");
                     for (index,arg) in args.iter().enumerate(){
                         if index>0{self.write(", ");}
@@ -1536,7 +1554,8 @@ impl Normalizer {
                     }
                     first = false;
                     self.write(name);
-                    self.write(": ");
+                    self.write(if self.render_authored_type_names && self.source_epoch == SourceEpoch::V25
+                        && fields.len() > 1 { "=" } else { ": " });
                     self.normalize_expr(value);
                 }
                 self.write(")");
@@ -1805,6 +1824,7 @@ impl Normalizer {
         normalizer.source_epoch = self.source_epoch;
         normalizer.authored_argument_order = self.authored_argument_order.clone();
         normalizer.short_promises = self.short_promises.clone();
+        normalizer.promise_old = self.promise_old.clone();
         normalizer.legacy_ddl_call_rendering = self.legacy_ddl_call_rendering;
         normalizer.normalize_expr(expr);
         Some(normalizer.output)
